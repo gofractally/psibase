@@ -289,6 +289,93 @@ TEST_CASE("a block with an altered body is refused on arrival", "[bft]")
    CHECK(node.head().blockId == good.id());
 }
 
+// Every header has the root of the deployment tree
+// (doc/consensus/deployment-directory.md, section 2). A block whose header
+// has none is refused where its header is read, and is never executed.
+// The fork database knows the block itself by then, as it knows any block
+// whose header it refuses, so the same block sent again is skipped: it has
+// no state still. A block whose header has a root that is not the root of
+// the tree its own writes leave reads as a block; the node executes it,
+// ends it with the root of its own tree, and has another block than the
+// one that came: that one is never the head. The twins of
+// a_header_without_the_deployment_root_is_refused_before_execution
+// (rust/node/psinode-native/tests/fork_db.rs) and of
+// a_block_whose_header_has_a_root_that_is_not_the_trees_is_not_taken
+// (rust/node/psinode-native/tests/refused_where_it_arrives.rs).
+TEST_CASE("a block's header has the deployment root, and it is the root of the tree", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto                  root   = node.headState();
+   auto                  good   = makeBlock(root, "b", 5);
+   auto                  rootId = node.head().blockId;
+   auto&                 chain  = node.nodes[0].chain();
+   // The block made here changes no code, so its root is the head's
+   REQUIRE(good.info().header.deploymentRoot.has_value());
+   CHECK(good.info().header.deploymentRoot == node.head().header.deploymentRoot);
+
+   auto withRoot = [&](const std::optional<Checksum256>& value)
+   {
+      SignedBlock copy                 = good.block.block->unpack();
+      copy.block.header.deploymentRoot = value;
+      return BlockMessage{copy};
+   };
+   auto idOf = [](const BlockMessage& message)
+   { return BlockInfo{message.block->block().header().unpack()}.blockId; };
+
+   using Catch::Matchers::ContainsSubstring;
+   // No root: refused where the header is read
+   const auto without = withRoot(std::nullopt);
+   REQUIRE(idOf(without) != good.id());
+   CHECK_THROWS_WITH(chain.insert(without.block),
+                     ContainsSubstring("the header has no deploymentRoot"));
+   for (bool sentAgain : {false, true})
+   {
+      INFO("sent again: " << sentAgain);
+      if (sentAgain)
+      {
+         const auto [state, inserted] = chain.insert(without.block);
+         CHECK(state == nullptr);
+         CHECK(!inserted);
+      }
+      CHECK(!!chain.get(idOf(without)));
+      CHECK(chain.get_state(idOf(without)) == nullptr);
+      CHECK(node.head().blockId == rootId);
+   }
+
+   // A root that is not the tree's: each of them is another block than
+   // the good one, is executed where the node would make it its head, and
+   // is never the head
+   std::vector<BlockMessage> wrong;
+   for (std::size_t at : {std::size_t{0}, std::size_t{31}})
+   {
+      auto other = *good.info().header.deploymentRoot;
+      other[at] ^= 1;
+      wrong.push_back(withRoot(other));
+   }
+   for (const auto& block : wrong)
+   {
+      REQUIRE(idOf(block) != good.id());
+      node.send(block);
+   }
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("d", 5));
+   CHECK(node.head().blockId == rootId);
+   for (const auto& block : wrong)
+   {
+      const auto* state = chain.get_state(idOf(block));
+      CHECK(!!chain.get(idOf(block)));
+      REQUIRE(state != nullptr);
+      CHECK(state->invalid);
+      CHECK(state->revision == nullptr);
+   }
+
+   // The block as it was made is taken afterwards
+   node.send(good);
+   CHECK(node.head().blockId == good.id());
+   CHECK(node.head().header.deploymentRoot == good.info().header.deploymentRoot);
+}
+
 //     ------- B
 // root
 //     --- X ----- A

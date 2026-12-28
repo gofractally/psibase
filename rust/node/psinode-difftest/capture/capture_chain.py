@@ -22,7 +22,10 @@ Scenarios:
   single   One producer `a` with a signing key, a non-producing node that
            syncs from it through a relay, and a tap that receives the chain
            from genesis. Workload: accounts, a signed transaction, a package
-           install, token actions, a producer key rotation (joint consensus).
+           install, token actions, and a change of the consensus after
+           signed blocks: the producer decides its own set again (joint
+           consensus; its key stays, a seated producer changes its key at
+           most once a day).
   cluster  Four producers in a line, every link through a relay: CFT with
            three producers, a change to BFT with four, a leader stop and
            view change, a change back to CFT; then a node loaded from a
@@ -430,16 +433,44 @@ class Capture:
 
         self.workload(a)
 
-        # (ONE KEY FOR THE ONE PRODUCER. A producer takes a key of its own
-        # at most once a day (`takeKey`), and nothing else gives a seated
-        # producer another key: the change from one key to a second that
-        # this run made here is no longer in it.)
         if not self.args.no_conformance:
             self.failures(a, key1)
             self.conformance(a)
         if self.args.loop_service:
             self.loop_service(a)
 
+        # ONE KEY FOR THE ONE PRODUCER, AND STILL A CHANGE OF THE CONSENSUS
+        # AFTER SIGNED BLOCKS. A seated producer changes its key at most
+        # once a day (`takeKey`), and this run's producer took its one key
+        # above: the change from that key to a second, which this run made
+        # here, is not in it. What it makes instead is the producer's own
+        # decision: it proposes the set in force again (its own name, the
+        # same algorithm), and one producer's proposal decides. A decided
+        # set takes over like any other, so the chain still holds what the
+        # tests of the node read here: blocks signed with the producer's
+        # key, then a header that announces a consensus, joint consensus
+        # until that block is irreversible, and a header that ends the
+        # change, signed with the key (a decided set of the same names
+        # changes no key). psinode's tests/catch_up.rs (a refused signed
+        # block before a change) and tests/snapshot.rs (a wrong signature
+        # in the block log of a snapshot) need exactly that.
+        def decides_its_own_set_again():
+            # (the service takes one change of the consensus at a time)
+            a.producers_change_ended()
+            network = a.producers_network()
+            same = {'Set': {'bft': network['bft'],
+                            'producers': [seat['account'] for seat in network['producers']]}}
+            trace = a.push_action('a', 'producers', 'propose', {'change': same})
+            # The one yes decides in that transaction: the set is pending
+            # from its block until that block is irreversible.
+            for _ in range(40):
+                if a.producers_network()['pending'] is not None:
+                    return trace
+                time.sleep(0.25)
+            raise Exception('the decided set is not pending: no change of the consensus was started')
+        self.step('producer a decides its own set again', decides_its_own_set_again, required=True)
+        self.step('the decided set takes over', lambda: a.producers_change_ended(), required=True)
+        self.step('blocks after the change of the consensus', lambda: self.wait_blocks(a, 4), required=True)
         self.workload(a, suffix='b')
         self.follow(a, self.args.follow_seconds)
 
@@ -520,17 +551,19 @@ class Capture:
             'root', 'accounts', 'newAccount',
             {'name': 'alicecapa', 'authService': 'auth-any', 'mode': 2}), fails=True)
         # A proof that is not a signature of the transaction, for a claim
-        # that names a real key.
-        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[bytes([0x11]) * 64],
+        # that names a real key. The claim names the code that checks the
+        # key by the hash this chain's node gives for it now.
+        claim = psinode.producer_claim(a.checkers(), producer_key)
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[claim], proofs=[bytes([0x11]) * 64],
                         name='fails: bad signature', fails=True)
         # The same for an action that would succeed: only the proof is wrong.
         def badly_signed():
             trx = psibase.Transaction(a.get_tapos(), [psibase.Action(
-                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [producer_key])
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [claim])
             return a.push_transaction(psibase.SignedTransaction(a.pack_transaction(trx), [bytes([0x22]) * 64]))
         self.step('fails: bad signature on a good action', badly_signed, fails=True)
         # A claim without a proof.
-        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[],
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[claim], proofs=[],
                         name='fails: claim without proof', fails=True)
         # Code over a limit of the chain's wasm configuration (max_pages is
         # 512): refused when the row is written.

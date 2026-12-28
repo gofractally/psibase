@@ -52,6 +52,7 @@ Navigate between apps only on the supervisor's instructions. Never use an addres
 - `O`'s plugin calls `add_allowed` only immediately after consuming a one-time approval or counting the request against a standing permission. Specify which permission applied. List each call site in `rust/psibase_broker/tests/allowed_sites.rs`.
 - The host signs without prompting when the opening app's own view started the transaction and each other app's plugin added its actions with approval.
 - If a joining plugin uses plain `add`, the terminal prompts for confirmation and the browser refuses the action.
+- An action of an account-control service (`accounts` and the service it fronts, the `auth-` services, `staged-tx`, `packages`, `transact`, `key-roots`) is approved in a page of its owning app and never on a confirmation: the broker refuses a transaction that would be prompted for and holds one, in the terminal and the browser alike.
 
 ### Refusing a caller
 

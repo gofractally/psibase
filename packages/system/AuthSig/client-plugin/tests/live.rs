@@ -74,17 +74,20 @@ const FRANK: &str = r#"{"account": "frank"}"#;
 
 // ------------------------------------------- what the file says is stored
 
-/// The id of the code that checks the keys of the file's records, and of
+/// The hash of the code that checks the keys of the file's records, and of
 /// the first of `frank`'s two sets of new keys.
-const CHECKER: &str = "98a79e4eef215b72";
-/// The id of OTHER code, which checks the keys of `frank`'s second set of
+const CHECKER: &str = "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
+/// The hash of OTHER code, which checks the keys of `frank`'s second set of
 /// new keys. No account of a list these tests give the node holds it.
-const OTHER_CHECKER: &str = "191c49b64864b6ba";
+const OTHER_CHECKER: &str = "191c49b64864b6bae37c2a7fbb0251431b9f430d6b729697ef690b036898e7ad";
+
+/// The hash of code that checks no key of the file's records.
+const K1: &str = "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476";
 
 /// The node's list of checkers in these tests: `verify-r1` holds the code
 /// of [`CHECKER`], and `verify-k1` code that checks no key of the file.
 fn checkers() -> Vec<u8> {
-    checker_list(&[("verify-k1", "93a44bbb96c75121"), ("verify-r1", CHECKER)])
+    checker_list(&[("verify-k1", K1), ("verify-r1", CHECKER)])
 }
 
 /// The name the file's keys' checker is shown under with that list.
@@ -369,11 +372,9 @@ fn the_own_status_is_what_the_sign_in_read_member_by_member() {
         ])
     );
     assert_eq!(stored("frank")["record"]["owner"]["checker"], CHECKER);
-    // (And as the response's text has those 8 bytes: 8 numbers.)
-    assert_eq!(
-        frank["owner"]["checker"],
-        json!([0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72])
-    );
+    // (And as the response's text has those 32 bytes: 32 numbers.)
+    assert_eq!(frank["owner"]["checker"], json!(unhex(CHECKER)));
+    assert_eq!(unhex(CHECKER).len(), 32);
     // As of the block the sign-in's subscription was answered at; changes
     // arrive by themselves; nothing of it waits for the chain.
     assert_eq!((item.block, item.pending, item.followed), (40, false, true));
@@ -549,7 +550,7 @@ fn a_list_is_read_when_a_query_first_selects_it_and_again_when_an_event_names_an
     );
     // The second set's keys are checked by other code than every other key
     // of the file, and no account of the node's list holds that code: the
-    // checker is told, its 8 bytes, and it has no name.
+    // checker is told, its 32 bytes, and it has no name.
     assert_eq!(
         (
             &frank["recoveryRequests"][0]["owner"]["checkerAccount"],
@@ -777,7 +778,7 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
         waits.failure(&item.answer).as_deref(),
         Some(
             "the node's list of this chain's checkers cannot be read: \
-             its 15 bytes are no whole number of 16-byte entries"
+             its 15 bytes are no whole number of 40-byte entries"
         )
     );
     assert_eq!(host.checkers, 1);
@@ -785,7 +786,7 @@ fn a_read_that_fails_is_the_fields_failure_and_a_query_that_is_opened_has_it_rea
 
     // The node's list is one in which no account holds the keys' code:
     // the accounts are told, and each key's checker has no name.
-    host.checker_list = checker_list(&[("verify-k1", "93a44bbb96c75121")]);
+    host.checker_list = checker_list(&[("verify-k1", K1)]);
     let third = host.watch(&waits, "{}");
     assert!(host.read_since().is_empty());
     assert_eq!(host.checkers, 2);

@@ -620,7 +620,16 @@ fn a_change_of_the_verify_services_while_one_is_pending_waits() {
 
 // ---- producers that take claims under a verify service ----
 
-/// A prover with a key for every claim of `verify-x`.
+/// The hash a claim names to be checked by the code of `verify-x`, and
+/// by the code of `verify-y`.
+fn x_code() -> psibase::Checksum256 {
+    verify_hash(&verify_code(1))
+}
+fn y_code() -> psibase::Checksum256 {
+    verify_hash(&verify_code(2))
+}
+
+/// A prover with a key for every claim of `verify-x`'s code.
 struct KeysOfVerifyX;
 
 impl psinode_prover::Prover for KeysOfVerifyX {
@@ -629,7 +638,7 @@ impl psinode_prover::Prover for KeysOfVerifyX {
         _data: &[u8],
         claim: &psibase::Claim,
     ) -> Result<Vec<u8>, psinode_prover::Error> {
-        Ok(if claim.service == account("verify-x") {
+        Ok(if claim.verifier == x_code() {
             b"signed".to_vec()
         } else {
             Vec::new()
@@ -638,7 +647,7 @@ impl psinode_prover::Prover for KeysOfVerifyX {
     fn remove(&self, _claim: &psibase::Claim) -> bool {
         false
     }
-    fn get_claims(&self, _out: &mut Vec<psibase::Claim>) {}
+    fn get_keys(&self, _out: &mut Vec<psinode_prover::HeldKey>) {}
     fn get_claim_keys(&self, _out: &mut Vec<psibase::ClaimKey>) {}
 }
 
@@ -648,7 +657,7 @@ fn keyed(names: &[&str], bft: bool) -> ConsensusData {
         .map(|name| psibase::Producer {
             name: account(name),
             auth: psibase::Claim {
-                service: account("verify-x"),
+                verifier: x_code(),
                 rawData: format!("the key of {name}").into_bytes().into(),
             },
             finality: None,
@@ -725,7 +734,7 @@ fn a_change_to_claims_under_a_verify_service(
                 && state
                     .producers
                     .get_claim(account(names[0]))
-                    .is_some_and(|claim| claim.service == account("verify-x"))
+                    .is_some_and(|claim| claim.verifier == x_code())
         })
     });
     assert!(
@@ -756,6 +765,201 @@ fn cft_producers_take_keys_under_a_verify_service() {
 fn cft_producers_of_the_next_set_alone_take_part_in_a_change_to_keys() {
     let names = ["a", "b", "c"];
     a_change_to_claims_under_a_verify_service(cft(&["a"]), keyed(&names, false), &names, 503);
+}
+
+// ---- the producers move to another checker ----
+
+/// The code of a verify service that accepts a proof whose last byte is
+/// `mark`, and no other. (The proof is the last of what a claim's code is
+/// handed: `psibase::make_verify`.)
+fn verify_code_marked(mark: u8) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (if (i32.eq (i32.const {mark}) (i32.load8_u (i32.sub
+          (i32.add (local.get 3) (local.get 4)) (i32.const 1))))
+      (then (call $setRetval (i32.const 0) (i32.const 1))))))"#
+    ))
+    .unwrap()
+}
+
+/// A prover with a key for every claim under each code of the list: its
+/// signature ends in the mark that code accepts.
+struct MarkedKeys(Vec<(Checksum256, u8)>);
+
+impl psinode_prover::Prover for MarkedKeys {
+    fn prove(
+        &self,
+        _data: &[u8],
+        claim: &psibase::Claim,
+    ) -> Result<Vec<u8>, psinode_prover::Error> {
+        Ok(self
+            .0
+            .iter()
+            .find(|(code, _)| *code == claim.verifier)
+            .map(|(_, mark)| vec![b's', *mark])
+            .unwrap_or_default())
+    }
+    fn remove(&self, _claim: &psibase::Claim) -> bool {
+        false
+    }
+    fn get_keys(&self, _out: &mut Vec<psinode_prover::HeldKey>) {}
+    fn get_claim_keys(&self, _out: &mut Vec<psibase::ClaimKey>) {}
+}
+
+/// What the block being built makes of `transact::setVerify(service,
+/// code)`: the account is given the code and the flag of a verify
+/// service.
+fn try_set_verify(sim: &mut Sim, service: &str, code: Vec<u8>) -> Result<(), String> {
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    sim.try_push_transaction(
+        leader,
+        vec![psibase::Action {
+            sender: account("transact"),
+            service: account("transact"),
+            method: psibase::MethodNumber::from("setVerify"),
+            rawData: psio::to_pssz(&(account(service), code)),
+        }],
+    )
+}
+
+/// Waits until `service` is an entry of the consensus of the first
+/// `nodes` nodes with the code `code`, and no change is pending.
+fn listed_with(sim: &mut Sim, nodes: usize, service: &str, code: &[u8]) {
+    let hash = verify_hash(code);
+    let there = sim.run_until(secs(60), millis(100), |sim| {
+        (0..nodes).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.next_producers.is_none()
+                && state
+                    .producers
+                    .consensus
+                    .services
+                    .iter()
+                    .any(|entry| entry.codeNum == account(service) && entry.codeHash == hash)
+        })
+    });
+    assert!(
+        there,
+        "{service} did not become an entry of the consensus with that code:\n{}",
+        sim.describe()
+    );
+}
+
+/// Asks for the producers `names` under claims that name `code`, and
+/// waits until they are in office in each of their nodes.
+fn moves_under(sim: &mut Sim, names: &[&str], code: Checksum256, bft: bool) {
+    sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
+    let leader = sim.producing().expect("a block is being built");
+    let producers = names
+        .iter()
+        .map(|name| claim_under(code, name, "key"))
+        .collect();
+    let set = if bft {
+        ConsensusData::BftConsensus(psibase::BftConsensus { producers })
+    } else {
+        ConsensusData::CftConsensus(psibase::CftConsensus { producers })
+    };
+    sim.set_producers(leader, &set);
+    let changed_at = sim.nodes[leader].head().header.blockNum + 1;
+    let ended = sim.run_until(secs(120), millis(500), |sim| {
+        (0..names.len()).all(|index| {
+            let state = sim.node(index).chain.get_head_state();
+            state.block_num() > changed_at + 3
+                && state.next_producers.is_none()
+                && names.iter().all(|name| {
+                    state
+                        .producers
+                        .get_claim(account(name))
+                        .is_some_and(|claim| claim.verifier == code)
+                })
+        })
+    });
+    assert!(
+        ended,
+        "the change begun at block {changed_at} did not end:\n{}",
+        sim.describe()
+    );
+}
+
+/// Test 16 of 5.10 (doc/consensus/claims-build.md, 5.2). THE CODE THAT
+/// CHECKS THE PRODUCERS' SIGNATURES IS REPLACED IN THREE STEPS, AND NEVER
+/// UNDER A CLAIM. Each checker accepts a signature that ends in its own
+/// mark and no other, and each node signs for a claim with the mark of
+/// the code the claim names: a signature checked by other code than its
+/// claim names is refused, of a block, of a confirmation and of a vote,
+/// and the chain would stop.
+///
+/// The producers take claims under the first checker. While their claims
+/// name it, other code for its account is refused, in the words of the
+/// rule. Then: 1. a second account is flagged with the new code, and is an
+/// entry of the consensus; 2. the producers are set again under claims
+/// that name the new code, signing under both while that change is
+/// pending; 3. once that is in office the first account's code changes,
+/// and from then on it is the new account's code that stays.
+fn the_producers_move_to_another_checker(names: &[&str], bft_set: bool, seed: u64) {
+    use psinode_native::header_validation::SERVICE_OF_A_CLAIM;
+    let (old, new, third) = (
+        verify_code_marked(b'1'),
+        verify_code_marked(b'2'),
+        verify_code_marked(b'3'),
+    );
+    let (old_hash, new_hash) = (verify_hash(&old), verify_hash(&new));
+    let mut sim = Sim::new(seed_or(seed));
+    sim.add_all(names);
+    sim.connect_all();
+    sim.boot(0, &if bft_set { bft(names) } else { cft(names) });
+    for index in 0..names.len() {
+        sim.with_node(index, |node| {
+            let prover = psinode_prover::CompoundProver::new();
+            prover.add(std::sync::Arc::new(MarkedKeys(vec![
+                (old_hash, b'1'),
+                (new_hash, b'2'),
+            ])));
+            node.set_prover(std::sync::Arc::new(prover));
+        });
+    }
+    sim.run_for(secs(5));
+    sim.assert_progress(secs(10), 2);
+    // The chain takes the first checker, and its producers take claims
+    // under it
+    assert_eq!(try_set_verify(&mut sim, "verify-x", old.clone()), Ok(()));
+    listed_with(&mut sim, names.len(), "verify-x", &old);
+    moves_under(&mut sim, names, old_hash, bft_set);
+    sim.assert_progress(secs(20), 3);
+    // Under the claims the code stays
+    let refused = try_set_verify(&mut sim, "verify-x", third.clone())
+        .expect_err("other code for the account whose code the producers' claims name");
+    assert!(refused.contains(SERVICE_OF_A_CLAIM), "{refused}");
+    // 1. another account is flagged with the new code
+    assert_eq!(try_set_verify(&mut sim, "verify-y", new.clone()), Ok(()));
+    listed_with(&mut sim, names.len(), "verify-y", &new);
+    // 2. the producers are set again, under claims that name it
+    moves_under(&mut sim, names, new_hash, bft_set);
+    sim.assert_progress(secs(20), 3);
+    // 3. the first account's code changes, and the new account's stays
+    let refused = try_set_verify(&mut sim, "verify-y", third.clone())
+        .expect_err("other code for the account whose code the new claims name");
+    assert!(refused.contains(SERVICE_OF_A_CLAIM), "{refused}");
+    assert_eq!(try_set_verify(&mut sim, "verify-x", third.clone()), Ok(()));
+    listed_with(&mut sim, names.len(), "verify-x", &third);
+    sim.assert_progress(secs(20), 3);
+    sim.assert_one_head();
+}
+
+#[test]
+fn cft_producers_move_to_another_checker_in_three_steps() {
+    the_producers_move_to_another_checker(&["a", "b", "c"], false, 511);
+}
+
+#[test]
+fn bft_producers_move_to_another_checker_in_three_steps() {
+    the_producers_move_to_another_checker(&["a", "b", "c", "d"], true, 512);
 }
 
 /// One block is asked for a verify service and for producers with claims
@@ -818,7 +1022,7 @@ fn producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_in
                 && state
                     .producers
                     .get_claim(account("a"))
-                    .is_some_and(|claim| claim.service == account("verify-x"))
+                    .is_some_and(|claim| claim.verifier == x_code())
         })
     });
     assert!(ended, "{}", sim.describe());
@@ -913,11 +1117,11 @@ fn with_keys_of_verify_x(sim: &mut Sim, nodes: usize) {
     }
 }
 
-fn claim_under(service: &str, name: &str, key: &str) -> psibase::Producer {
+fn claim_under(code: psibase::Checksum256, name: &str, key: &str) -> psibase::Producer {
     psibase::Producer {
         name: account(name),
         auth: psibase::Claim {
-            service: account(service),
+            verifier: code,
             rawData: format!("the {key} of {name}").into_bytes().into(),
         },
         finality: None,
@@ -956,8 +1160,8 @@ fn a_change_to_claims_whose_keys_no_node_holds(seed: u64) -> (Sim, u32) {
                 auth: psibase::Claim::default(),
                 finality: None,
             },
-            claim_under("verify-y", "b", "key"),
-            claim_under("verify-y", "c", "key"),
+            claim_under(y_code(), "b", "key"),
+            claim_under(y_code(), "c", "key"),
         ],
     });
     sim.set_producers(leader, &next);
@@ -1083,11 +1287,11 @@ fn cft_producers_that_hold_their_new_keys_change_keys() {
         let next = ConsensusData::CftConsensus(psibase::CftConsensus {
             producers: names
                 .iter()
-                .map(|name| claim_under("verify-x", name, key))
+                .map(|name| claim_under(x_code(), name, key))
                 .collect(),
         });
         sim.set_producers(leader, &next);
-        let expected = claim_under("verify-x", "a", key).auth;
+        let expected = claim_under(x_code(), "a", key).auth;
         let ended = sim.run_until(secs(120), millis(500), |sim| {
             (0..names.len()).all(|index| {
                 let state = sim.node(index).chain.get_head_state();
@@ -1154,7 +1358,7 @@ fn a_line_through_a_relay_goes_on() {
                         && state
                             .producers
                             .get_claim(account("a"))
-                            .is_some_and(|claim| claim.service == account("verify-x"))
+                            .is_some_and(|claim| claim.verifier == x_code())
                 })
             });
             assert!(ended, "{what}: the change did not end:\n{}", sim.describe());

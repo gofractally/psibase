@@ -10,7 +10,8 @@
 //!
 //! The second list is every OTHER place a client plugin adds to a
 //! transaction it joined (`join_transaction`): those actions carry no word,
-//! so a terminal asks about them and a browser refuses them. A new one is
+//! so a terminal asks about them and a browser refuses them (an
+//! account-control service's: the broker refuses the transaction for both). A new one is
 //! flagged here so that whoever adds it says which it is; one that has gone
 //! (retired, or moved to `add_allowed` and so to the first list) is not an
 //! error.
@@ -262,6 +263,6 @@ fn a_new_place_that_adds_to_a_joined_transaction_without_the_word_is_flagged() {
     assert!(
         new.is_empty(),
         "\nThese join another app's transaction and are in neither list of this file: {new:?}\n\
-         Say what each consults, and list it: with the word (`add_allowed`), or without (asked about, or refused in a browser).\n"
+         Say what each consults, and list it: with the word (`add_allowed`), or without (asked about, or refused in a browser; an account-control service's: refused in both).\n"
     );
 }

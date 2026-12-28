@@ -133,9 +133,9 @@ pub type ChangeBytes = Nested<Change, Deferred>;
 pub fn change_bytes(change: &Change) -> ChangeBytes {
     Nested::new(change).expect("a change the service took is packed")
 }
-/// The most bytes of the data of `CandidateSet`: the address, and 64 for
-/// the members beside it.
-pub const MAX_CANDIDATE_DATA: usize = 64 + MAX_ENDPOINT;
+/// The most bytes of the data of `CandidateSet`: the address, and 96 for
+/// the members beside it (two hashes of 32 bytes among them).
+pub const MAX_CANDIDATE_DATA: usize = 96 + MAX_ENDPOINT;
 const _: () = assert!(MAX_DECISION_DATA <= MAX_EVENT_DATA);
 const _: () = assert!(MAX_CANDIDATE_DATA <= MAX_EVENT_DATA);
 
@@ -210,15 +210,24 @@ pub fn fingerprint_text(id: &[u8; 32]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProducersUi {
     /// `account` is a candidate with this registration, whole: new, or
-    /// changed. `keyId`: the SHA-256 of its packed claim (the key is not
-    /// carried: a key may be larger than an event). `keyService` is 0 and
-    /// `proven` false for a candidate with no key. `finality`: it has
-    /// registered a finality key.
+    /// changed. `keyVerifier`: the code that checks the key, by the 32
+    /// bytes of its hash, as the key's claim holds them (a claim's
+    /// member `verifier`). `keyId`: the SHA-256 of its packed claim (the
+    /// key is not carried: a key may be larger than an event).
+    /// `keyVerifier` is 32 zero bytes and `proven` false for a candidate
+    /// with no key. `finality`: it has registered a finality key.
+    ///
+    /// WHAT IS SAID OF A KEY IS A FUNCTION OF ITS CLAIM ALONE. No
+    /// account is said for the code: under which account the chain's
+    /// record lists a hash changes with the record, and a reader that
+    /// held an account from this event could differ from the service's
+    /// answer at a later block. Whoever wants a name for the code asks
+    /// the record when it draws (the query service's `codeAccount`).
     #[bit(0)]
     CandidateSet {
         account: AccountNumber,
         endpoint: BoundedString<MAX_ENDPOINT>,
-        keyService: AccountNumber,
+        keyVerifier: [u8; 32],
         keyId: [u8; 32],
         proven: bool,
         finality: bool,
@@ -266,12 +275,12 @@ pub enum ProducersUi {
     /// `account`, a producer in force, took the key it has registered
     /// in place of its key in force, alone (`takeKey`), in block
     /// `block`: the set with that key in its seat is pending from that
-    /// block. `keyService`, `keyId`: of the key taken, as in
+    /// block. `keyVerifier`, `keyId`: of the key taken, as in
     /// `CandidateSet`.
     #[bit(5)]
     KeyTaken {
         account: AccountNumber,
-        keyService: AccountNumber,
+        keyVerifier: [u8; 32],
         keyId: [u8; 32],
         block: u32,
     },
@@ -455,7 +464,7 @@ mod tests {
         let candidate = ProducersUi::CandidateSet {
             account: account!("alice"),
             endpoint: BoundedString("x".repeat(MAX_ENDPOINT)),
-            keyService: account!("verify-k1"),
+            keyVerifier: [0xff; 32],
             keyId: [0xff; 32],
             proven: true,
             finality: true,
@@ -529,7 +538,7 @@ mod tests {
             ProducersUi::CandidateSet {
                 account: account!("alice"),
                 endpoint: BoundedString("https://alice.example".into()),
-                keyService: account!("verify-k1"),
+                keyVerifier: [9; 32],
                 keyId: [7; 32],
                 proven: true,
                 finality: false,
@@ -562,7 +571,7 @@ mod tests {
             },
             ProducersUi::KeyTaken {
                 account: account!("bob"),
-                keyService: account!("verify-k1"),
+                keyVerifier: [8; 32],
                 keyId: [9; 32],
                 block: 41,
             },

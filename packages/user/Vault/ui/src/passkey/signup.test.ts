@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Checker } from "../../../../CommonApi/common/packages/common-lib/src/checkers";
 import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { accountNumber, publicKeyHex } from "./account-keys";
-import { FILE_HEAD, FILE_SIGN_IN, HOST_CHECKERS, LOGIN_DATA, askOf, checkersOf, idOfCode, packCheckers, readSigned, readTransaction, signedHashOf, toHex, wireOf } from "./new-form.testkit";
+import { FILE_HEAD, FILE_SIGN_IN, HOST_CHECKERS, LOGIN_DATA, askOf, checkersOf, hashOfCode, packCheckers, readSigned, readTransaction, signedHashOf, toHex, wireOf } from "./new-form.testkit";
 import { type SigningHead, askCheckers } from "./signing";
 import { type Outcome, asksAgain, createAccount, signedLogin } from "./signup";
 
@@ -141,21 +141,21 @@ describe("the sign-in the page signs", () => {
         expect(actions.map((a) => [wireOf(a.sender), wireOf(a.service), wireOf(a.method)])).toEqual([[wireOf(inFile.sender), wireOf(inFile.service), wireOf(inFile.method)]]);
     });
 
-    it("has one claim: the active key, and THE ID THE HOST ANSWERED for the code verify-k1 holds now (not that account's number, not another entry's id)", async () => {
+    it("has one claim: the active key, and THE HASH THE HOST ANSWERED for the code verify-k1 holds now, all 32 bytes of it (not that account's number, not another entry's hash)", async () => {
         const { claims } = await signIn();
-        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[toHex(idOfCode("the code verify-k1 holds")), publicHex]]);
-        // (What it would be if the checker were named by its account: these 8 bytes are not that.)
-        expect(toHex(idOfCode("the code verify-k1 holds"))).not.toBe(wireOf(accountNumber("verify-k1")));
+        expect(claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[toHex(hashOfCode("the code verify-k1 holds")), publicHex]]);
+        // (What it would be if the checker were named by its account, the number and then zero bytes: this test's hash is not that.)
+        expect(toHex(hashOfCode("the code verify-k1 holds"))).not.toBe(wireOf(accountNumber("verify-k1")).padEnd(64, "0"));
     });
 
     it("signs nothing where the host's list has no entry for verify-k1: the person reads that this chain cannot check that type of key", async () => {
         const others = HOST_CHECKERS.filter((checker) => checker.account !== accountNumber("verify-k1"));
-        for (const checkers of [[], others, [{ account: accountNumber("verify-k1") + 1n, codeId: idOfCode("the code verify-k1 holds") }]] as Checker[][])
+        for (const checkers of [[], others, [{ account: accountNumber("verify-k1") + 1n, codeHash: hashOfCode("the code verify-k1 holds") }]] as Checker[][])
             await expect(signIn({ checkers }), `${checkers.length} entries`).rejects.toThrow(/^this chain cannot check that type of key$/);
     });
 
-    it("READS THE ID FOR EACH SIGN-IN, from this page's own host: the host's answer changed between two, and the second carries the new id", async () => {
-        const answers = [HOST_CHECKERS, [{ account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds after it was replaced") }]];
+    it("READS THE HASH FOR EACH SIGN-IN, from this page's own host: the host's answer changed between two, and the second carries the new hash", async () => {
+        const answers = [HOST_CHECKERS, [{ account: accountNumber("verify-k1"), codeHash: hashOfCode("the code verify-k1 holds after it was replaced") }]];
         const asked: unknown[][] = [];
         const signInAtHost = async () => {
             vi.stubGlobal("fetch", async (path: string, init?: unknown) => {
@@ -165,9 +165,9 @@ describe("the sign-in the page signs", () => {
             });
             return readSigned(await signedLogin("alice", "chat", publicHex, secret, askOf(FILE_HEAD, []), askCheckers));
         };
-        const ids = [toHex((await signInAtHost()).claims[0].verifier), toHex((await signInAtHost()).claims[0].verifier)];
-        expect([ids, asked]).toEqual([
-            [toHex(idOfCode("the code verify-k1 holds")), toHex(idOfCode("the code verify-k1 holds after it was replaced"))],
+        const hashes = [toHex((await signInAtHost()).claims[0].verifier), toHex((await signInAtHost()).claims[0].verifier)];
+        expect([hashes, asked]).toEqual([
+            [toHex(hashOfCode("the code verify-k1 holds")), toHex(hashOfCode("the code verify-k1 holds after it was replaced"))],
             [
                 ["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }],
                 ["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }],

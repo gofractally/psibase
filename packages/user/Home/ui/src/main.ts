@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
-import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
+import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
@@ -110,7 +110,7 @@ import { pwa } from "./pwa";
 import { type DockApp, type StoreCard, STORE_APP, calledBy, categoryLabel, namedOf, searchOf, storePage } from "./store";
 // (The apps on the account's home screen: one of its own settings. What the dock makes of that list.)
 import { type FileReading, CANT_APPS, added, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, mayChange, removed, startCopy, watchedFile } from "./grid";
-import { type May, ADD_IDS, addLands, addRowShown, mayAdd, mountAddField, whyNot } from "./add-field";
+import { type May, ADD_IDS, addLands, addRowShown, cantAdd, mayAdd, mountAddField, whyNot } from "./add-field";
 
 /**
  * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
@@ -254,7 +254,7 @@ const isListed = (app: string) => list.has(app) || storeKnown.has(app) || app ==
 const inDock = (app: string) => list.has(app);
 /**
  * WHAT THE DOCK MAKES A FRAME FOR: an app the account HAS INSTALLED (its own list), the store, and "Account & keys"
- * (arrive.ts `mayFrame`; README, decision 45). An app the store lists that the account has not installed is never
+ * (arrive.ts `mayFrame`). An app the store lists that the account has not installed is never
  * framed: its page in the store is shown instead (`show`, "carried").
  */
 // (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
@@ -485,7 +485,7 @@ const ownTab = (href: string) => {
  * THE APP IN FRONT ASKS FOR ANOTHER APP (a plain link to it, `dock.open`): it is shown IN THE DOCK if the account
  * has it installed. One the store lists that the account has NOT installed is never opened for a page's asking (a
  * page can ask with nobody pressing anything): the dock shows that app's page in the store and keeps the place
- * (`show`; README, decision 45). An app the dock has not heard of yet is asked of the store, once;
+ * (`show`). An app the dock has not heard of yet is asked of the store, once;
  * what the store does not list is shown only if it is one of the network's own pages (arrive.ts `isNetworksOwn`), and
  * gets the dock's plain line if not (`show`): NO TAB IS OPENED AT AN APP'S OWN ADDRESS. Only a host that keeps its own
  * address (desk.ts `keepsOwnAddress`: the network's front page, say) gets a tab of its own, while the press that asked
@@ -955,7 +955,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // ("Account & keys" has one page, whatever the address says: desk.ts `keysPage`.)
     const keys = app === KEYS_APP;
     const route = keys ? "/" : (path ?? desk.routes[app] ?? "/");
-    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (README, decision 45). No frame is made for any other, nothing
+    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (arrive.ts `mayFrame`). No frame is made for any other, nothing
     // of it is loaded, it is told nothing and entered as nobody.
     if (!mayShow(app)) {
         // (A NAME NO ACCOUNT CAN HAVE: nothing is asked about it, of the store or anybody. arrive.ts `mayBeAccount`.)
@@ -1107,10 +1107,13 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
 };
 
 /**
- * THE STORE'S PAGE TAKES NO PRESS FOR A MOMENT when it comes up with the dock's line at somebody else's bidding (an
- * address, another app's page: arrive.ts `holdsPresses`): a page that sent the person here chose the moment, and a
- * press already on its way must not land on the store's "Add". The stage's frames get no pointer meanwhile
- * (dock.css `body[data-carried-hold]`), and the store's frame is not handed the keyboard until it is over.
+ * THE STORE'S PAGE, AND THE LINE'S OWN "Add to Home", TAKE NO PRESS FOR A MOMENT when the store's page comes up with
+ * the dock's line at somebody else's bidding (an address, another app's page: arrive.ts `holdsPresses`): a page that
+ * sent the person here chose the moment, and a press already on its way must not land on the store's "Add", nor on
+ * "Add to Home". The stage's frames get no pointer meanwhile, and nor does that press of the line (dock.css
+ * `body[data-carried-hold]`); it is drawn as not offered (`fillCarried`) and is not taken, from a key either
+ * (arrive.ts `carriedPress`); and the store's frame is not handed the keyboard until it is over. The line is drawn
+ * again when it is over: the press is offered from then on.
  */
 let carriedHeld = 0;
 const holdCarried = () => {
@@ -1121,6 +1124,7 @@ const holdCarried = () => {
     carriedHeld = window.setTimeout(() => {
         carriedHeld = 0;
         document.body.toggleAttribute("data-carried-hold", false);
+        drawCarried();
         if (active) keyboardTo(active);
     }, ASK_HOLD_MS);
 };
@@ -1475,12 +1479,6 @@ const draw = () => {
 };
 
 /**
- * THE DOCK'S LINE OVER THE STORE'S PAGE while a place is kept (`carried`): which app, that nothing of it has been
- * loaded, and WHERE IT WOULD OPEN, as text (arrive.ts `carriedWords`). Under the bar, the dock's own; the stage is
- * moved down by its height, so that nothing of the store's page is under it. The deciding is in the store's page
- * (its own "Add"); "Not now" lets the place go and leaves the person in the store.
- */
-/**
  * THE ACCOUNT'S KEYS WERE NOT PUBLISHED with something the person did (the supervisor's word, by the carrier): said
  * once in the dock's own corner, with why and what happens next, until they press OK or the keys ride. Nothing of
  * an app's page is covered.
@@ -1530,12 +1528,24 @@ const fillOpened = () => {
 const pressOpened = pressHold($("opened"), window, fillOpened);
 const drawOpened = () => pressOpened.draw();
 
+/**
+ * THE DOCK'S LINE OVER THE STORE'S PAGE while a place is kept (`carried`): which app, that nothing of it has been
+ * loaded, and WHERE IT WOULD OPEN, as text (arrive.ts `carriedWords`). Under the bar, the dock's own; the stage is
+ * moved down by its height, so that nothing of the store's page is under it. THE DECIDING IS THE PERSON'S PRESS:
+ * "Add to Home", the dock's own, in this line (arrive.ts `carriedAdd`), or the store's page's own "Add"; "Not now"
+ * lets the place go and leaves the person in the store.
+ */
 const fillCarried = () => {
     const line = $("carried");
     const on = !!who && !!carried && active === STORE_APP && apart === undefined;
     line.hidden = !on;
     document.body.toggleAttribute("data-carried", on);
-    if (!on || !carried) return void line.replaceChildren();
+    if (!on || !carried) {
+        // (Nothing of what it showed is kept: the same words, when the line comes up again, are drawn again.)
+        delete line.dataset.said;
+        delete line.dataset.offers;
+        return void line.replaceChildren();
+    }
     const words = carriedWords({
         app: carried.app,
         path: carried.path,
@@ -1550,7 +1560,28 @@ const fillCarried = () => {
         // (WHERE IT WOULD OPEN is behind "Details", closed until asked for. The stage is moved again when it opens.)
         const details = el("details", {}, el("summary", {}, words.details), el("span", {}, words.then, " ", el("code", { id: "carried-where" }, words.where), words.hidden, words.after));
         details.addEventListener("toggle", () => document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`));
+        // (The line is put anew: so is its press, below.)
+        delete line.dataset.offers;
         line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", details), el("button", { class: "press quiet", type: "button", "data-do": "carried-no" }, words.no));
+    }
+    // "ADD TO HOME", THE DOCK'S OWN PRESS, before "Not now" (`lineAdd`). Where the app cannot be added now it is drawn
+    // as not offered, the button's own `disabled`, and the reason is said before the presses. While the line is held
+    // (`holdCarried`) it is drawn as not offered too, and nothing is said of that: as the bar's question draws its
+    // answers. THE DOCK NEVER HANDS IT THE FOCUS, and the line is no form: no key that arrives with the tab presses it.
+    // (Under a key of its own, `offers`: what the press shows changes without the sentence being drawn again, so
+    // "Details" stays as the person left it. The key's name is none that the dock's press handler looks for.)
+    const add = lineAdd(carried.app);
+    const held = carriedHeld !== 0;
+    const offers = JSON.stringify([add ?? null, held]);
+    if (line.dataset.offers !== offers) {
+        line.dataset.offers = offers;
+        line.querySelector("#carried-add")?.remove();
+        line.querySelector("#carried-add-why")?.remove();
+        if (add) {
+            const no = line.querySelector('[data-do="carried-no"]');
+            if (add.cant !== undefined) no?.before(el("p", { class: "hint", id: "carried-add-why" }, add.cant));
+            no?.before(el("button", { class: "press", type: "button", id: "carried-add", "data-do": "carried-add", "aria-label": add.label, ...(add.cant === undefined && !held ? {} : { disabled: "" }) }, add.press));
+        }
     }
     document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`);
 };
@@ -1563,14 +1594,14 @@ const drawCarried = () => pressCarried.draw();
 // when no app is in front, and where the welcome ends: THE ACCOUNT'S APPS
 // AS A HOME SCREEN (`drawLauncher`; launcher.tsx). Icons on screens that
 // are swiped, folders, and a mode in which the icons are moved; each icon
-// is an app of `apps` (the dock's list: what the store says the account
-// has) with its picture, its name, and the one line the list says of it
-// as its tip. Nothing is said of an app that the list does not say.
+// is an app of `apps` (the dock's list: the account's own, grid.ts) with
+// its picture, its name, and the one line the list says of it as its
+// tip. Nothing is said of an app that the list does not say.
 
 // ---------------------------------------------------------------------
 // THE STORE (README, decision 36). On a network that has the app store the
-// landing page is two things: THE ACCOUNT'S OWN APPS (its dock, as the
-// store has it on chain), the home screen; and, BEHIND THE STORE'S ICON
+// landing page is two things: THE ACCOUNT'S OWN APPS (its own list, one of
+// its settings: grid.ts), the home screen; and, BEHIND THE STORE'S ICON
 // there, a screen of its own with the way back: THE STORE'S LIST to find
 // more in. The featured apps, the store's categories, and the apps whose
 // name starts with what is typed, each with its picture, its name, its one
@@ -1581,8 +1612,9 @@ const drawCarried = () => pressCarried.draw();
 // EVERYTHING IS ASKED OF THE STORE'S OWN CLIENT PLUGIN, on a channel the
 // dock opens as that app's view (the dock's hooks, decision 17): the dock holds
 // no token, asks no app's host as the account, and shows only what the
-// store itself answers. Add is the store's own action, sent by its plugin
-// as the account; the dock draws no question of its own about it.
+// store itself answers. ADD IS NOT THE STORE'S: it puts the app at the end
+// of the account's own list, one write of its settings (`addApp`), and the
+// store is told nothing of it.
 
 /** THE STORE'S LIST IS UP: the screen behind the store's icon on the landing page. This visit's: nothing keeps it. */
 let storeUp = false;
@@ -1871,8 +1903,9 @@ const removeApp = (app: string): boolean => {
     if (!who || !mayAddRemove()) return false;
     // (The list without it, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT: "may reach you when closed", the camera
     // and microphone and its block go in this one write, grid.ts `removed`. Kept as every setting is; the home
-    // screen follows the list, `listSaid`.)
-    putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));
+    // screen follows the list, `listSaid`. MADE FROM THE SETTINGS AS THEY HOLD NOW, `settingsNow`: made from the
+    // settings themselves, this write would put back what was dropped on this device for another app.)
+    putSettings(removed(settingsNow(), list.names(), app));
     return true;
 };
 
@@ -2553,6 +2586,8 @@ const onHostState = (app: string, status: string, session: number | undefined) =
     drawTop();
     drawPanels();
     drawDesktop();
+    // ("Add to Home" in the dock's line over the store's page is offered, or no longer: the page's own host.)
+    drawCarried();
 };
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
@@ -2807,6 +2842,12 @@ const mayNow = (): May => (settings ? mayAdd({ down: link.down, state: list.stat
  * for drawing the press and for taking it.
  */
 const noteRemove = (app: string, why: "no-referer" | "refused") => mutedRemove({ why, listed: inDock(app), store: app === STORE_APP, cant: whyNot(mayNow())?.line });
+/**
+ * "Add to Home" in the dock's line over the store's page of `app`: whether the press is there (only for an app the
+ * store lists), and why it is not offered now (arrive.ts `carriedAdd`; add-field.ts `cantAdd`: what this device does
+ * not know, then a home screen that is full). The one rule for drawing the press and for taking it.
+ */
+const lineAdd = (app: string) => carriedAdd({ app, name: storeKnown.get(app)?.name ?? "", listed: storeKnown.has(app), cant: cantAdd(mayNow(), list.names().length >= MAX_APPS) });
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (text: string) => {
     // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
@@ -2842,12 +2883,15 @@ const syncSettings = () => {
     const loading = mine.load();
     // WHETHER THIS DEVICE HAS SEEN WHAT THE FILE HOLDS, by this reading (grid.ts `fileSeen`). Noted first: whoever is
     // told that the reading ended goes by it. ("Add" and "Remove" are offered, or no longer: the home screen and
-    // the store's rows say so.)
+    // the store's rows say so, and "Add to Home" in the dock's line over the store's page.)
     const noteRead = (ended: FileReading["ended"]) => {
         if (settings !== mine) return;
         const offered = mayAddRemove();
         settingsRead.set(key, !!watch && fileSeen(watch.ended(ended)));
-        if (mayAddRemove() !== offered) drawDesktop();
+        if (mayAddRemove() !== offered) {
+            drawDesktop();
+            drawCarried();
+        }
     };
     void loading.then(
         (done) => noteRead(done ? "read" : "not"),
@@ -4026,6 +4070,17 @@ document.addEventListener("click", (event) => {
         case "key-round":
             // (The note's one press: the tab goes to the passkey and comes back to this place. key-round.ts.)
             return keys.press();
+        case "carried-add": {
+            // (The person's own press on "Add to Home" in the dock's line: the app of the dock's own record is put on
+            // the home screen, by the home screen's own "Add": `addApp`. Only where the press is offered, by the rule
+            // that drew it, and not while the line is held: arrive.ts `carriedPress`. NOTHING ELSE HAPPENS HERE: the
+            // dock goes on to the place it kept when the account's own list has the app, `listSaid`; where nothing
+            // was written the line stays.)
+            const app = carriedPress(carried, { offered: lineAdd, held: carriedHeld !== 0 });
+            if (app === undefined) return;
+            addApp(app);
+            return draw();
+        }
         case "carried-no":
             // (The place is let go; the person stays where they are, in the store.)
             carried = undefined;
@@ -4977,7 +5032,7 @@ const waysAsked = makeWaysAsker<Standing>({
 /**
  * A BLOCK ON AN APP OUTSIDE THE ACCOUNT'S LIST (what-goes.ts `blockAsker`, where it is tested without a page;
  * gofractally/psibase#3428). Whether the block stays rests on where the app's account stands, and nobody asks the
- * chain that unless a page of the account is opened. So once the store has said the list (`dockSaid`) the dock asks:
+ * chain that unless a page of the account is opened. So once the account's list is read (`listSaid`) the dock asks:
  * the store first, then the chain, THE SAME TWO ASKINGS AS FOR A PAGE, kept the same way, with their time limit;
  * once for an app and a load of the dock, and never for an account with no block outside its list.
  */
@@ -5222,7 +5277,7 @@ const askedAt = new Map<string, number>();
 /**
  * WHAT THE ACCOUNT ALLOWED OR REFUSED AN APP DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING (desk.ts
  * `goneApps`, where the way is tested without a page; gofractally/psibase#3494, #3428). That the app may reach the
- * account while closed and may use the camera and microphone go once the store has said the list and the app is not
+ * account while closed and may use the camera and microphone go once the list is read and the app is not
  * in it; a block of its requests, once the dock knows it may not frame the app. Dropped HERE (this page's memory and a
  * note on this device), holding at once (`settingsNow`); the account's settings file is not written for it: writing
  * is a transaction of the account's, and the person pressed nothing. The drop rides the next settings write the
@@ -5596,7 +5651,7 @@ const start = (account_: string | null) => {
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
     // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
-    // below, once the store has answered: `welcomeDecided`.)
+    // below, once the account's list is drawn: `welcomeDecided`.)
     welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, desk.welcome) : "decided";
     takeSettings();
     draw();
@@ -5862,7 +5917,7 @@ const onDevice = (user: string) => {
     get stray() {
         return stray?.app;
     },
-    /** The place the dock keeps while the store's page of an app that is not installed is shown (README, decision 45); null: none. */
+    /** The place the dock keeps while the store's page of an app that is not installed is shown; null: none. */
     get carried() {
         return carried ? { app: carried.app, path: carried.path, asker: carried.asker ?? null, how: carried.how ?? null, cut: carried.cut ?? null } : null;
     },

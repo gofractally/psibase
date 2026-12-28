@@ -411,7 +411,7 @@ struct FilesArgs {
     dir: Option<PathBuf>,
 
     /// (deploy) Deploy a folder that is ALREADY in the account's files, by
-    /// its path there (/todo-1), reading its psibase.json from the chain: no
+    /// its path there (/todo-1), reading its files from the chain: no
     /// directory of this computer is needed. This is how an earlier
     /// release is rolled back to without its build
     #[clap(long, value_name = "PATH", conflicts_with_all = ["dir", "to", "objective"])]
@@ -789,21 +789,22 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
 
-    /// Print the id of each file as code: the id `deploy` stores it under
+    /// Print the hash of each file as code: the hash `deploy` stores it
+    /// under
     ///
-    /// The chain names code by the first 8 bytes of the SHA-256 of the
-    /// bytes that are stored for it, and what is stored is the module
-    /// COMPRESSED. This prints the id of what THIS build of the tool
-    /// would store for the file: the module compressed exactly as
-    /// `deploy` sends it. Another compressor, or another build of this
-    /// one, can make other bytes of the same module, and so another id
-    /// for the same program, which the chain allows. To compare deployed
-    /// code with a build, compare the modules, never the ids.
+    /// The chain names code by the SHA-256 of the bytes that are stored
+    /// for it, all 32 bytes, and what is stored is the module COMPRESSED.
+    /// This prints the hash of what THIS build of the tool would store
+    /// for the file: the module compressed exactly as `deploy` sends it.
+    /// Another compressor, or another build of this one, can make other
+    /// bytes of the same module, and so another hash for the same
+    /// program, which the chain allows. To compare deployed code with a
+    /// build, compare the modules, never the hashes.
     ///
-    /// One line for each file, as sha256sum writes one: the id (its 8
-    /// bytes as 16 hex digits, in lower case), two spaces, the file. No
+    /// One line for each file, as sha256sum writes one: the hash (its 32
+    /// bytes as 64 hex digits, in lower case), two spaces, the file. No
     /// node is asked.
-    CodeId(CodeIdArgs),
+    CodeHash(CodeHashArgs),
 
     /// Print help for the subcommands
     Help { command: Vec<OsString> },
@@ -813,43 +814,42 @@ enum Command {
 }
 
 #[derive(Args, Debug)]
-struct CodeIdArgs {
+struct CodeHashArgs {
     /// The files: each a module as it was built, not compressed
     #[clap(required = true, value_name = "FILE")]
     files: Vec<PathBuf>,
 
-    /// Write the 8 bytes of each id as they are, in the order of the
+    /// Write the 32 bytes of each hash as they are, in the order of the
     /// files, and nothing else
     #[clap(long)]
     raw: bool,
 }
 
-/// `psibase code-id`: what it writes to standard output. The id of a file
-/// is that of the code `deploy` sends for it: the module compressed as
-/// [`set_code_action`] compresses one ([`psibase::compress_code`]), the
-/// SHA-256 of that, its first 8 bytes ([`psibase::code_id`]). Every file
-/// is read before anything is handed back: a file that cannot be read
-/// fails the whole.
-fn code_id_output(args: &CodeIdArgs) -> Result<Vec<u8>, anyhow::Error> {
+/// `psibase code-hash`: what it writes to standard output. The hash of a
+/// file is that of the code `deploy` sends for it: the module compressed
+/// as [`set_code_action`] compresses one ([`psibase::compress_code`]),
+/// and the SHA-256 of that, whole. Every file is read before anything is
+/// handed back: a file that cannot be read fails the whole.
+fn code_hash_output(args: &CodeHashArgs) -> Result<Vec<u8>, anyhow::Error> {
     let mut out = Vec::new();
     for path in &args.files {
         let module =
             std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-        let id = psibase::code_id(&Sha256::digest(psibase::compress_code(&module)).into());
+        let hash: [u8; 32] = Sha256::digest(psibase::compress_code(&module)).into();
         if args.raw {
-            out.extend_from_slice(&id);
+            out.extend_from_slice(&hash);
         } else {
-            // In lower case, as an id is written wherever a person reads one.
-            let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+            // In lower case, as a hash is written wherever a person reads one.
+            let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
             out.extend_from_slice(format!("{hex}  {}\n", path.display()).as_bytes());
         }
     }
     Ok(out)
 }
 
-fn code_id(args: &CodeIdArgs) -> Result<(), anyhow::Error> {
+fn code_hash(args: &CodeHashArgs) -> Result<(), anyhow::Error> {
     use std::io::Write;
-    std::io::stdout().write_all(&code_id_output(args)?)?;
+    std::io::stdout().write_all(&code_hash_output(args)?)?;
     Ok(())
 }
 
@@ -900,10 +900,10 @@ fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
 /// block's time + 8 seconds, and a refusal of it is answered by reading
 /// the head and signing again, once.
 ///
-/// Each key's claim names the id of the code that checks it, read from
+/// Each key's claim names the hash of the code that checks it, read from
 /// the same node at the same moment (doc/consensus/claims-build.md, 3.4):
-/// the id stored with the key for a --key-of account or, where none of
-/// those holds the key, for a sender (`psibase::SignsFor`); else the id
+/// the hash stored with the key for a --key-of account or, where none of
+/// those holds the key, for a sender (`psibase::SignsFor`); else the hash
 /// of the code the key type's checker account holds now. A refused push
 /// names a key that signed as a key no account holds.
 async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
@@ -2200,7 +2200,88 @@ async fn stored_entry(
     Ok(answer.resolve.map(|found| (found.kind, found.handle)))
 }
 
-use psibase::app_deploy::{profile_of, AppFolder};
+/// Every file of the stored folder `id`, as (path within it, stored
+/// bytes): what [read_folder] answers of a directory of this computer,
+/// for a folder of the chain's file store. A file stored compressed has
+/// `.br` after its name, as its file in a directory has. Everything is
+/// asked by content id, the folder's and then each entry's own, so what
+/// is read is that folder whatever is written to the account's files
+/// meanwhile.
+async fn stored_folder(
+    base_url: &Url,
+    client: &reqwest::Client,
+    id: &str,
+) -> Result<Vec<(String, Vec<u8>)>, anyhow::Error> {
+    use psibase::files_format::{in_address, BR_ENDING};
+    #[derive(Deserialize)]
+    struct Entry {
+        name: String,
+        kind: String,
+        handle: String,
+        encoding: String,
+    }
+    #[derive(Deserialize)]
+    #[allow(non_snake_case)]
+    struct Page {
+        entries: Vec<Entry>,
+        hasNextPage: bool,
+        endCursor: String,
+    }
+    let mut files = Vec::new();
+    // (the folders still to list: the path within the folder, and the id)
+    let mut folders = vec![(String::new(), id.to_string())];
+    while let Some((inside, folder)) = folders.pop() {
+        let mut after: Option<String> = None;
+        loop {
+            let from = match &after {
+                Some(name) => format!("&after={}", in_address(name)),
+                None => String::new(),
+            };
+            let url = account!("ipfs")
+                .url(base_url)?
+                .join(&format!("/ipfs/{folder}?first=200{from}"))?;
+            let reply = client
+                .get(url.clone())
+                .send()
+                .await
+                .with_context(|| format!("Cannot fetch {url}"))?;
+            if !reply.status().is_success() {
+                return Err(anyhow!(
+                    "Files (ipfs) answered {} for {url}",
+                    reply.status()
+                ));
+            }
+            let page: Page = reply
+                .json()
+                .await
+                .with_context(|| format!("{url} did not answer the listing of a folder"))?;
+            for entry in page.entries {
+                let path = format!("{inside}/{}", entry.name);
+                if entry.kind == "folder" {
+                    folders.push((path, entry.handle));
+                    continue;
+                }
+                let name = match (entry.kind.as_str(), entry.encoding.as_str()) {
+                    ("file", "") => path,
+                    ("file", "br") => format!("{path}{BR_ENDING}"),
+                    (kind, encoding) => {
+                        return Err(anyhow!(
+                            "Files (ipfs) listed {path} as {kind:?} with the encoding {encoding:?}: that is no file or folder this tool can read"
+                        ))
+                    }
+                };
+                files.push((name, stored_bytes(base_url, client, &entry.handle).await?));
+            }
+            if !page.hasNextPage {
+                break;
+            }
+            after = Some(page.endCursor);
+        }
+    }
+    Ok(files)
+}
+
+use psibase::app_deploy::AppFolder;
 
 /// The id of the folder the store shows `account` from now. None: the
 /// store does not show it (it is not listed, its listing is no longer
@@ -2233,13 +2314,15 @@ async fn listed_version(
     answer.app.map(|page| page.card.version)
 }
 
-/// An app folder that is in the account's files already, read from the chain.
+/// An app folder that is in the account's files already: every file of it
+/// is read from the chain ([stored_folder]), as [local_folder] reads a
+/// directory, and it is then held to what a folder of a directory is held
+/// to, by the same code (`AppFolder::of_stored`).
 async fn stored_app_folder(
     args: &FilesArgs,
     client: &mut reqwest::Client,
     path: &str,
 ) -> Result<AppFolder, anyhow::Error> {
-    use psibase::app_folder::{AppManifest, APP_MANIFEST};
     let api = &args.node_args.api;
     let app_name = args.sender;
     let account = app_name.number();
@@ -2252,86 +2335,9 @@ async fn stored_app_folder(
     let Some(id) = folder_at(api, client, account, &path).await? else {
         return Err(anyhow!("there is no folder {path} in the files of {app_name} (psibase files ls -S {app_name} lists them)"));
     };
-    let Some((kind, handle)) = stored_entry(api, client, account, &path, APP_MANIFEST).await?
-    else {
-        return Err(anyhow!(
-            "the folder {path} of {app_name}'s files has no {APP_MANIFEST}: it is not an app folder"
-        ));
-    };
-    if kind != "file" {
-        return Err(anyhow!("{path}/{APP_MANIFEST} is not a file"));
-    }
-    let text = stored_bytes(api, client, &handle).await?;
-    let manifest = AppManifest::parse(
-        std::str::from_utf8(&text).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?,
-    )?;
-    manifest.check_account(account)?;
-    let mut code = Vec::new();
-    for (sub, name) in manifest.code_files() {
-        let Some((kind, handle)) = stored_entry(api, client, account, &path, &name).await? else {
-            return Err(anyhow!(
-                "{APP_MANIFEST} names the code file {name}, and the folder {path} has none"
-            ));
-        };
-        if kind != "file" {
-            return Err(anyhow!("{path}/{name} is not a file"));
-        }
-        let schema = psibase::app_folder::schema_file(&name);
-        if stored_entry(api, client, account, &path, &schema)
-            .await?
-            .is_none()
-        {
-            return Err(anyhow!("the code file {name} has no schema beside it: the folder {path} must hold {schema}, extracted from that wasm when it was built"));
-        }
-        // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
-        let hash: [u8; 32] = Sha256::digest(stored_bytes(api, client, &handle).await?).into();
-        code.push((sub, name, hash));
-    }
-    let node_local = stored_entry(
-        api,
-        client,
-        account,
-        &path,
-        psibase::app_folder::NODE_LOCAL_FILE,
-    )
-    .await?
-    .is_some();
-    let terms = stored_entry(
-        api,
-        client,
-        account,
-        &path,
-        psibase::files_format::APP_TERMS,
-    )
-    .await?
-    .is_some();
-    let profile = match stored_entry(
-        api,
-        client,
-        account,
-        &path,
-        psibase::app_profile::APP_PROFILE,
-    )
-    .await?
-    {
-        Some((kind, handle)) if kind == "file" => {
-            Some(profile_of(&stored_bytes(api, client, &handle).await?))
-        }
-        Some(_) => Some(Err(format!(
-            "{} is not a file",
-            psibase::app_profile::APP_PROFILE
-        ))),
-        None => None,
-    };
-    Ok(AppFolder {
-        path,
-        id,
-        manifest,
-        code,
-        node_local,
-        terms,
-        profile,
-    })
+    let files = stored_folder(api, client, &id).await?;
+    AppFolder::of_stored(account, &path, &id, &files)
+        .with_context(|| format!("{app_name}{path} cannot be deployed as it is"))
 }
 
 /// An app folder of this computer, which must be in the account's files as it is here.
@@ -2471,15 +2477,8 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             Some(other) => println!("  store  {}", other.said(account)),
         }
     }
-    if let Some(validator) = code
-        .iter()
-        .find(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
-    {
-        println!(
-            "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
-            validator.name,
-            code_account(account, psibase::app_folder::VALIDATOR_SUB)
-        );
+    if let Some(note) = psibase::app_deploy::validator_note(account, &code) {
+        println!("  note   {note}");
     }
     if !folder.terms {
         println!("  note   the folder has no {}: an app is to carry its terms of service there (not required yet)", psibase::files_format::APP_TERMS);
@@ -3921,7 +3920,7 @@ async fn handle_login(args: &LoginArgs) -> Result<(), anyhow::Error> {
         made_at,
     )];
     // A login is signed with the keys the account would sign a
-    // transaction with: each claim names the id read for its key, from
+    // transaction with: each claim names the hash read for its key, from
     // the account's record first.
     let signs_for = psibase::SignsFor::of_actions(&actions, &args.key_of).with_key_of();
     let tapos = Tapos {
@@ -4212,8 +4211,8 @@ mod token_tests {
 }
 
 #[cfg(test)]
-mod code_id_tests {
-    use super::{code_id_output, BasicArgs, CodeIdArgs, Command};
+mod code_hash_tests {
+    use super::{code_hash_output, BasicArgs, CodeHashArgs, Command};
     use clap::Parser;
     use psibase::services::setcode;
     use sha2::{Digest, Sha256};
@@ -4244,7 +4243,7 @@ mod code_id_tests {
                 .expect("the test program's path")
                 .parent()
                 .expect("its folder")
-                .join(format!("code-id-{test}-{}", std::process::id()));
+                .join(format!("code-hash-{test}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).expect("the folder");
             Files(folder)
         }
@@ -4262,47 +4261,45 @@ mod code_id_tests {
         }
     }
 
-    /// The id of the code `deploy` would send for `module`: of the `code`
-    /// argument of the action it forms, by the library's own id function.
-    fn id_of_what_deploy_sends(module: &[u8]) -> [u8; 8] {
+    /// The hash of the code `deploy` would send for `module`: of the
+    /// `code` argument of the action it forms.
+    fn hash_of_what_deploy_sends(module: &[u8]) -> [u8; 32] {
         let action = psibase::set_code_action(psibase::account!("alice"), module.to_vec());
         let sent: setcode::action_structs::setCode =
             psio::from_pssz(&action.rawData).expect("setCode's arguments");
         assert_ne!(sent.code, module, "what is sent is the module compressed");
-        psibase::code_id(&Sha256::digest(&sent.code).into())
+        Sha256::digest(&sent.code).into()
     }
 
-    fn line(id: [u8; 8], file: &Path) -> String {
-        let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+    fn line(hash: [u8; 32], file: &Path) -> String {
+        let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         format!("{hex}  {}\n", file.display())
     }
 
-    /// THE FAULTS THIS CATCHES: an id printed that is not the id the chain
-    /// stores the file's code under when this tool deploys it (the id of
-    /// the module's own bytes, which are not what is stored; another
-    /// compression than `deploy` sends; other bytes of the hash than its
-    /// first 8, or in another order); the ids of two files swapped; and
-    /// the 8 raw bytes written as text, or with anything around them.
+    /// THE FAULTS THIS CATCHES: a hash printed that is not the hash the
+    /// chain stores the file's code under when this tool deploys it (the
+    /// hash of the module's own bytes, which are not what is stored;
+    /// another compression than `deploy` sends; fewer bytes of the hash
+    /// than its 32, or in another order); the hashes of two files swapped;
+    /// and the 32 raw bytes written as text, or with anything around them.
     #[test]
-    fn the_id_printed_is_the_id_of_the_code_deploy_would_send() {
+    fn the_hash_printed_is_the_hash_of_the_code_deploy_would_send() {
         let files = Files::new("printed");
         let larger = larger();
         let small_at = files.file("small.wasm", SMALL);
         let larger_at = files.file("larger.wasm", &larger);
-        let small = id_of_what_deploy_sends(SMALL);
-        let large = id_of_what_deploy_sends(&larger);
+        let small = hash_of_what_deploy_sends(SMALL);
+        let large = hash_of_what_deploy_sends(&larger);
         assert_ne!(small, large);
-        // The library's own id function, on the small module as the
-        // library compresses one.
-        assert_eq!(
-            small,
-            psibase::code_id(&Sha256::digest(psibase::compress_code(SMALL)).into())
-        );
-        // It is not the id of the module as it was built.
-        assert_ne!(small, psibase::code_id(&Sha256::digest(SMALL).into()));
+        // The small module as the library compresses one.
+        let compressed: [u8; 32] = Sha256::digest(psibase::compress_code(SMALL)).into();
+        assert_eq!(small, compressed);
+        // It is not the hash of the module as it was built.
+        let built: [u8; 32] = Sha256::digest(SMALL).into();
+        assert_ne!(small, built);
 
         let asked = |files: &[&PathBuf], raw: bool| {
-            code_id_output(&CodeIdArgs {
+            code_hash_output(&CodeHashArgs {
                 files: files.iter().map(|file| (*file).clone()).collect(),
                 raw,
             })
@@ -4326,16 +4323,16 @@ mod code_id_tests {
         );
     }
 
-    /// THE FAULT THIS CATCHES: a file that cannot be read printed with an
-    /// id (of no bytes), or the ids of the files before it written as if
-    /// all had been read. Nothing is written, and the file is named.
+    /// THE FAULT THIS CATCHES: a file that cannot be read printed with a
+    /// hash (of no bytes), or the hashes of the files before it written as
+    /// if all had been read. Nothing is written, and the file is named.
     #[test]
     fn a_file_that_cannot_be_read_is_named_and_nothing_is_printed() {
         let files = Files::new("unread");
         let small_at = files.file("small.wasm", SMALL);
         let missing = files.0.join("missing.wasm");
         for raw in [false, true] {
-            let refused = code_id_output(&CodeIdArgs {
+            let refused = code_hash_output(&CodeHashArgs {
                 files: vec![small_at.clone(), missing.clone()],
                 raw,
             })
@@ -4351,25 +4348,25 @@ mod code_id_tests {
     fn the_subcommand_takes_files_and_raw() {
         let parsed =
             |args: &[&str]| match BasicArgs::try_parse_from(args).map(|parsed| parsed.command) {
-                Ok(Some(Command::CodeId(args))) => Ok((args.files, args.raw)),
+                Ok(Some(Command::CodeHash(args))) => Ok((args.files, args.raw)),
                 Ok(other) => panic!("parsed as {other:?}"),
                 Err(why) => Err(why.kind()),
             };
         let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
         assert_eq!(
-            parsed(&["psibase", "code-id", "a.wasm", "b.wasm"]),
+            parsed(&["psibase", "code-hash", "a.wasm", "b.wasm"]),
             Ok((paths(&["a.wasm", "b.wasm"]), false))
         );
         assert_eq!(
-            parsed(&["psibase", "code-id", "--raw", "a.wasm"]),
+            parsed(&["psibase", "code-hash", "--raw", "a.wasm"]),
             Ok((paths(&["a.wasm"]), true))
         );
         assert_eq!(
-            parsed(&["psibase", "code-id", "a.wasm", "--raw"]),
+            parsed(&["psibase", "code-hash", "a.wasm", "--raw"]),
             Ok((paths(&["a.wasm"]), true))
         );
         assert_eq!(
-            parsed(&["psibase", "code-id"]),
+            parsed(&["psibase", "code-hash"]),
             Err(clap::error::ErrorKind::MissingRequiredArgument)
         );
     }
@@ -4427,7 +4424,7 @@ async fn main() -> Result<(), anyhow::Error> {
         Command::ProveKey(args) => prove_key(&args).await?,
         Command::Config(config) => handle_cli_config_cmd(&config)?,
         Command::Key(command) => handle_cli_key_cmd(&command)?,
-        Command::CodeId(args) => code_id(&args)?,
+        Command::CodeHash(args) => code_hash(&args)?,
         Command::Help { command } => print_help(&command)?,
         Command::External(argv) => handle_external(&argv)?,
     }

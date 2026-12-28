@@ -1,14 +1,13 @@
 //! What the plugin decides and packs, with no host in it: the tests ask
 //! these directly (`tests/logic.rs` includes this file).
 
-use psibase::{AccountNumber, Action, Checkers, Claim, CodeId, MethodNumber};
+use psibase::{AccountNumber, Action, Checkers, Checksum256, Claim, MethodNumber};
 use serde_json::Value;
 
-/// A member's key as the record keeps it: a claim that names the key's checker BY ID. The 8 bytes go into
-/// the claim as they are (the place that held an account's number holds the id, least significant byte
-/// first: `psibase::claimed_code_id` reads them back). An id is no account's number, and none is made
-/// from a name anywhere in this plugin. THE LIBRARY'S DEFINITION, and no copy of it: this plugin links the
-/// library already.
+/// A member's key as the record keeps it: a claim that names the key's checker BY ITS HASH. The 32 bytes
+/// go into the claim as they are: they are its first member, `verifier`. A hash is no account's number,
+/// and none is made from a name anywhere in this plugin. THE LIBRARY'S DEFINITION, and no copy of it: this
+/// plugin links the library already.
 pub use psibase::key_claim;
 
 /// One action: who sends it, the service, the method, the packed arguments.
@@ -33,13 +32,13 @@ pub struct PackedMember {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMember {
     pub account: Option<String>,
-    /// A key's checker: the id of the code that checks its signatures.
+    /// A key's checker: the hash of the code that checks its signatures.
     ///
-    /// 8 BYTES: A KEY THAT STAYS. The page read the id with the key in the record and hands both back.
-    /// It is taken as it was read, exactly 8 bytes (`set_record_proposal`), and is never replaced: not
-    /// by the id of the code a checker account holds now.
+    /// 32 BYTES: A KEY THAT STAYS. The page read the hash with the key in the record and hands both back.
+    /// It is taken as it was read, exactly 32 bytes (`set_record_proposal`), and is never replaced: not
+    /// by the hash of the code a checker account holds now.
     ///
-    /// NONE, WITH A KEY: A NEW KEY. No page works out an id. The plugin gives the key the id of the code
+    /// NONE, WITH A KEY: A NEW KEY. No page works out a hash. The plugin gives the key the hash of the code
     /// that the checker account of the key's type holds now (`settle_new_keys`), before anything is
     /// packed.
     pub checker: Option<Vec<u8>>,
@@ -56,14 +55,14 @@ pub fn is_new_key(member: &NewMember) -> bool {
         && member.key.as_ref().is_some_and(|key| !key.is_empty())
 }
 
-/// EVERY NEW KEY OF `members` IS GIVEN ITS CHECKER: the id of the code that the default checker account
+/// EVERY NEW KEY OF `members` IS GIVEN ITS CHECKER: the hash of the code that the default checker account
 /// of the key's type holds now, by `checkers` (the node's list, `GET /common/checkers`, as the library
 /// read it). The rule is the library's one function for a key that no auth service has stored yet
 /// (`psibase::Checkers::for_key`: the `credentials` and `auth-recover` plugins form their claims by it);
 /// it is called here, and there is no copy of it.
 ///
 /// A key that came with a checker is not touched, whatever the list says of its type. Where the list has
-/// no checker for a new key, nothing is settled: the words say why, and no id is made up.
+/// no checker for a new key, nothing is settled: the words say why, and no hash is made up.
 pub fn settle_new_keys(members: &mut [NewMember], checkers: &Checkers) -> Result<(), String> {
     let mut settled = Vec::new();
     for (at, member) in members.iter().enumerate() {
@@ -82,9 +81,10 @@ pub fn settle_new_keys(members: &mut [NewMember], checkers: &Checkers) -> Result
     Ok(())
 }
 
-/// What is said of an id of 8 zero bytes: in a claim they mean "no code", so no key is checked by them.
+/// What is said of 32 zero bytes where a hash stands: in a claim they mean "no code", so no key is checked
+/// by them.
 /// The node's list is refused for such an entry by its reader in the same words.
-pub const ZERO_ID: &str = "8 zero bytes, which name no code";
+pub const ZERO_HASH: &str = "32 zero bytes, which name no code";
 
 pub const SERVICE_NAME: &str = "auth-multi";
 
@@ -319,20 +319,23 @@ pub fn set_record_proposal(
                 level,
                 label: member.label.clone(),
             },
-            // A KEY: with its checker, which is the 8 bytes of an id and nothing else.
+            // A KEY: with its checker, which is the 32 bytes of a hash and nothing else.
             (None, Some(checker), Some(key)) => {
-                let checker: CodeId = checker.as_slice().try_into().map_err(|_| {
-                    format!("A key's checker is 8 bytes; this one is {}.", checker.len())
+                let checker: Checksum256 = checker.as_slice().try_into().map_err(|_| {
+                    format!(
+                        "A key's checker is 32 bytes; this one is {}.",
+                        checker.len()
+                    )
                 })?;
-                if checker == [0; 8] {
-                    return Err(format!("A key's checker is {ZERO_ID}."));
+                if checker == [0; 32] {
+                    return Err(format!("A key's checker is {ZERO_HASH}."));
                 }
                 if key.is_empty() {
                     return Err("A member's key is empty.".to_string());
                 }
                 PackedMember {
                     account: None,
-                    key: Some(key_claim(checker, key)),
+                    key: Some(key_claim(&checker, key)),
                     level,
                     label: member.label.clone(),
                 }
@@ -340,7 +343,7 @@ pub fn set_record_proposal(
             // (A new key has its checker by now: `settle_new_keys`. One that reaches this has none.)
             (None, None, Some(_)) => {
                 return Err(
-                    "A key needs its checker: the 8 bytes that name the code that checks it."
+                    "A key needs its checker: the 32 bytes that name the code that checks it."
                         .to_string(),
                 )
             }
@@ -481,33 +484,33 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A key's checker as the query service answers it: the id of the code that checks the key, its 8 bytes
-/// (a list of 8 numbers in the answer's text, as every list of bytes is there). Anything else is refused,
-/// in words: nothing, text (text is never taken for an id), a list of another length, a number that is
-/// no byte; and 8 ZERO BYTES, which a record cannot hold for a key (they name no code).
-pub fn checker_of(value: &Value) -> Result<CodeId, String> {
-    let not_8 = || "its checker is not 8 bytes".to_string();
-    let bytes = value.as_array().ok_or_else(not_8)?;
-    let mut id = [0u8; 8];
-    if bytes.len() != id.len() {
-        return Err(not_8());
+/// A key's checker as the query service answers it: the hash of the code that checks the key, its 32 bytes
+/// (a list of 32 numbers in the answer's text, as every list of bytes is there). Anything else is refused,
+/// in words: nothing, text (text is never taken for a hash), a list of another length, a number that is
+/// no byte; and 32 ZERO BYTES, which a record cannot hold for a key (they name no code).
+pub fn checker_of(value: &Value) -> Result<Checksum256, String> {
+    let not_32 = || "its checker is not 32 bytes".to_string();
+    let bytes = value.as_array().ok_or_else(not_32)?;
+    let mut hash = [0u8; 32];
+    if bytes.len() != hash.len() {
+        return Err(not_32());
     }
-    for (byte, said) in id.iter_mut().zip(bytes) {
+    for (byte, said) in hash.iter_mut().zip(bytes) {
         *byte = said
             .as_u64()
             .and_then(|said| u8::try_from(said).ok())
-            .ok_or_else(not_8)?;
+            .ok_or_else(not_32)?;
     }
-    if id == [0; 8] {
-        return Err(format!("its checker is {ZERO_ID}"));
+    if hash == [0; 32] {
+        return Err(format!("its checker is {ZERO_HASH}"));
     }
-    Ok(id)
+    Ok(hash)
 }
 
-/// A member's key as the query service answers it, if the member is a key: (its checker's id, its
+/// A member's key as the query service answers it, if the member is a key: (its checker's hash, its
 /// bytes). `Ok(None)`: an account (no checker and no key). Anything else is no member that can be read,
-/// and the words say what is wrong with it: half a key, a checker that is no id, a key that is no bytes.
-pub fn member_key(member: &Value) -> Result<Option<(CodeId, Vec<u8>)>, String> {
+/// and the words say what is wrong with it: half a key, a checker that is no hash, a key that is no bytes.
+pub fn member_key(member: &Value) -> Result<Option<(Checksum256, Vec<u8>)>, String> {
     let key = match &member["key"] {
         Value::Null => "",
         Value::String(key) => key.as_str(),
@@ -524,13 +527,13 @@ pub fn member_key(member: &Value) -> Result<Option<(CodeId, Vec<u8>)>, String> {
     }
 }
 
-/// The members of a record that are keys and may approve: (the checker's id, the key).
+/// The members of a record that are keys and may approve: (the checker's hash, the key).
 ///
 /// A MEMBER THAT CANNOT BE READ IS NOT SKIPPED. A key that is left out is a key this device is then
 /// thought not to hold, and the send goes by proposal as if that had been looked at. The record is
 /// refused whole instead, and the words say which member (counted from 1, in the record's order) and
 /// what is wrong with it.
-pub fn key_members(record: &Value) -> Result<Vec<(CodeId, Vec<u8>)>, String> {
+pub fn key_members(record: &Value) -> Result<Vec<(Checksum256, Vec<u8>)>, String> {
     let mut keys = Vec::new();
     for (at, member) in record["members"]
         .as_array()
@@ -683,7 +686,7 @@ pub const OWN_KEYS_FIELDS: &str =
 pub enum OwnKeys {
     /// This device holds enough of them: the send ends here, signed with at least `needed` of `keys`.
     Sign {
-        keys: Vec<(CodeId, Vec<u8>)>,
+        keys: Vec<(Checksum256, Vec<u8>)>,
         needed: u8,
     },
     /// By proposal. `unread` is none where everything was read and the keys are not enough (the record
@@ -714,7 +717,7 @@ pub fn own_keys(
     account: &str,
     record: &Asked,
     actions: &[Act],
-    vault_holds: impl FnOnce(&[(CodeId, Vec<u8>)]) -> Result<u8, String>,
+    vault_holds: impl FnOnce(&[(Checksum256, Vec<u8>)]) -> Result<u8, String>,
 ) -> OwnKeys {
     let said = |what: String| OwnKeys::Propose {
         unread: Some(format!("{account} sends by proposal here: {what}")),
@@ -1008,15 +1011,15 @@ pub fn duration_words(seconds: u32) -> String {
     }
 }
 
-/// Who a member is: an account, a key (the id of its checker's code and the key as that code reads it), or
-/// what the service would refuse (both, or neither). A key is the same member only under the same id: the
-/// same bytes under another checker's id are another member to the service. To a person they are THE SAME
+/// Who a member is: an account, a key (the hash of its checker's code and the key as that code reads it), or
+/// what the service would refuse (both, or neither). A key is the same member only under the same hash: the
+/// same bytes under another checker's hash are another member to the service. To a person they are THE SAME
 /// KEY, checked by other code, and a description says that (`rechecked_line`); it never shows the two as
 /// two lines that read alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub account: Option<String>,
-    pub key: Option<(CodeId, Vec<u8>)>,
+    pub key: Option<(Checksum256, Vec<u8>)>,
 }
 
 impl Who {
@@ -1037,10 +1040,10 @@ impl Who {
         }
     }
 
-    /// The member, where it is a key and nothing else: the id of its checker's code, and its bytes.
-    fn only_key(&self) -> Option<(&CodeId, &[u8])> {
+    /// The member, where it is a key and nothing else: the hash of its checker's code, and its bytes.
+    fn only_key(&self) -> Option<(&Checksum256, &[u8])> {
         match (&self.account, &self.key) {
-            (None, Some((id, bytes))) => Some((id, bytes)),
+            (None, Some((hash, bytes))) => Some((hash, bytes)),
             _ => None,
         }
     }
@@ -1105,8 +1108,8 @@ pub fn record_now(account: &str, record: &Value) -> Result<RecordNow, String> {
         .enumerate()
     {
         let said = |why: &str| format!("member {}: {why}", at + 1);
-        // A key: its checker's 8 bytes and its bytes, both. An account: neither. Half a key, or a
-        // checker that is not the 8 bytes of an id, and the member cannot be read.
+        // A key: its checker's 32 bytes and its bytes, both. An account: neither. Half a key, or a
+        // checker that is not the 32 bytes of a hash, and the member cannot be read.
         let who = Who {
             account: text(&member["account"]),
             key: member_key(member).map_err(|why| said(&why))?,
@@ -1333,7 +1336,7 @@ fn person_of(member: &PackedMember) -> Person {
             key: member
                 .key
                 .as_ref()
-                .map(|key| (psibase::claimed_code_id(key), key.rawData.to_vec())),
+                .map(|key| (key.verifier, key.rawData.to_vec())),
         },
         level: member.level,
         label: member.label.clone(),
@@ -1402,15 +1405,19 @@ fn of(needed: u32, approvers: u32) -> String {
     format!("{needed} of {approvers}")
 }
 
-/// THE SAME KEY, TO BE CHECKED BY OTHER CODE: the one line of a key the record holds now under one id of
-/// code (`old`) and would hold under another (`person`), in place of it.
+/// THE SAME KEY, TO BE CHECKED BY OTHER CODE: the one line of a key the record holds now under the hash
+/// of one code (`old`) and would hold under that of another (`person`), in place of it.
 ///
 /// To the service these are two members, one taken out and one brought in. Told so, they are two lines
 /// that name the same key, and whoever approves reads that nothing happens to it. What happens is that
 /// OTHER CODE WOULD DECIDE WHETHER A SIGNATURE OF THIS KEY HOLDS, and that is what the line says, with the
-/// id of the code it would be and of the code it is now.
+/// hash of the code it would be and of the code it is now.
 fn rechecked_line(person: &Person, old: &Person) -> Line {
-    let code = |who: &Who| who.only_key().map(|(id, _)| hex(id)).unwrap_or_default();
+    let code = |who: &Who| {
+        who.only_key()
+            .map(|(hash, _)| hex(hash))
+            .unwrap_or_default()
+    };
     Line {
         name: person.who.name(),
         value: format!(
@@ -1434,10 +1441,10 @@ fn rechecked_line(person: &Person, old: &Person) -> Line {
 /// how long proposals stay open. Where the record as it is now is known, every line that differs from it says
 /// what it is now.
 ///
-/// A KEY IS NEVER TWO LINES THAT READ ALIKE. A key the record would hold under another id of code than it
-/// holds it under now, in place of that one, is one line that says so (`rechecked_line`). And where the
-/// same key's bytes still stand on more than one line (kept under one id and brought in under another;
-/// listed twice), each of those lines names the id of its code.
+/// A KEY IS NEVER TWO LINES THAT READ ALIKE. A key the record would hold under the hash of other code than
+/// it holds it under now, in place of that one, is one line that says so (`rechecked_line`). And where the
+/// same key's bytes still stand on more than one line (kept under one hash and brought in under another;
+/// listed twice), each of those lines names the hash of its code.
 fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Section> {
     let (_, members, needed, control, public, lifetime) = record;
     let people: Vec<Person> = members.iter().map(person_of).collect();
@@ -1448,7 +1455,7 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
         .flatten()
         .filter(|old| !people.iter().any(|person| person.who == old.who))
         .collect();
-    // For each of the people as they would be: the member this key is now, under another id, where the
+    // For each of the people as they would be: the member this key is now, under another hash, where the
     // record would hold the one in place of the other. (A key the record keeps as it is has no such.)
     let rechecked: Vec<Option<&Person>> = people
         .iter()
@@ -1465,7 +1472,7 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
         .collect();
     // The name of a line about one member: a key whose bytes stand on another line too says its code.
     let name = |who: &Who| match who.only_key() {
-        Some((id, bytes))
+        Some((hash, bytes))
             if people
                 .iter()
                 .chain(gone.iter().copied())
@@ -1478,7 +1485,7 @@ fn set_record_sections(record: &SetRecord, now: Option<&RecordNow>) -> Vec<Secti
                 .count()
                 > 1 =>
         {
-            format!("{} (checked by code {})", who.name(), hex(id))
+            format!("{} (checked by code {})", who.name(), hex(hash))
         }
         _ => who.name(),
     };

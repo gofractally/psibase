@@ -1,6 +1,6 @@
 // The browser's side of the dock's door to an account's published keys (publish-roots-doors.ts): what it hands on of
 // the account's record. THE CHECKER BESIDE THE KEY IS HANDED ON AS THE RECORD ANSWERED IT (gofractally/psibase#3275):
-// its 8 bytes. This side puts no checker of its own where the record gave none, so that nothing is signed for such
+// its bytes. This side puts no checker of its own where the record gave none, so that nothing is signed for such
 // a key (publish-roots.test.ts). The record's answers are the service's own bytes
 // (packages/system/AuthSig/test/vectors/record-pql.json: read, not copied).
 import { readFileSync } from "node:fs";
@@ -53,7 +53,7 @@ describe("the key an account signs with, as its record has it (`activeKey`)", ()
         expect(await handed(withAnswer(the("erin").answer), "erin")).toEqual({ checker: active.checker, der: active.key });
     });
 
-    it("WHICHEVER ID THE RECORD HOLDS THERE is handed on as its 8 bytes: this side has no checker of its own", async () => {
+    it("WHICHEVER ID THE RECORD HOLDS THERE is handed on as its bytes: this side has no checker of its own", async () => {
         const { active } = the("erin").record!;
         // (The file's answer with the 8 bytes beside the signing key written over: once with another id, once with none.)
         for (const other of ["93a44bbb96c75121", "0000000000000000"]) {

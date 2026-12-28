@@ -841,7 +841,7 @@ impl<R: Read + Seek> PackagedService<R> {
     /// accounts already run that code. A module is compressed once for all
     /// of these steps ([`CodeOfModules`]).
     ///
-    /// (An id names the compressed bytes. Another build of this library,
+    /// (A hash names the compressed bytes. Another build of this library,
     /// or another encoder, may make other bytes of the same module, and
     /// that is accepted: doc/consensus/claims.md, "Who compresses".)
     pub fn get_genesis(&mut self, services: &mut Vec<GenesisService>) -> Result<(), anyhow::Error> {
@@ -880,6 +880,26 @@ impl<R: Read + Seek> PackagedService<R> {
             }
         }
         Ok(())
+    }
+    /// THE HASH A CLAIM NAMES THE CODE OF `service` BY, where this package
+    /// holds the service: the hash of the code as it is stored, which is
+    /// the stream `get_genesis` and `install_code` hand on for the service
+    /// (the module is compressed once, and every step is handed the same
+    /// bytes). A hash taken of the module itself, or of the module
+    /// compressed another way, names no code of the chain
+    /// (doc/consensus/claims-build.md, 5.5, "The boot has no chain to
+    /// read"). `None`: the package has no such service.
+    pub fn stored_code_hash(
+        &mut self,
+        service: AccountNumber,
+    ) -> Result<Option<crate::Checksum256>, anyhow::Error> {
+        for (account, index, _) in &self.services {
+            if *account == service {
+                let module = read(&mut self.archive.by_index(*index)?)?;
+                return Ok(Some(Sha256::digest(self.code.of(&module)).into()));
+            }
+        }
+        Ok(None)
     }
     pub fn has_service(&self, service: AccountNumber) -> bool {
         for (account, _, _) in &self.services {
@@ -3482,6 +3502,19 @@ impl EssentialServices {
     }
     pub fn is_empty(&self) -> bool {
         self.remaining.is_empty()
+    }
+    /// The required services that are not among `present`, the services
+    /// the packages of a set carry code for: what a boot of that set
+    /// would need in the chain's first block and not have.
+    pub fn missing_from<'a>(
+        &self,
+        present: impl IntoIterator<Item = &'a AccountNumber>,
+    ) -> Vec<AccountNumber> {
+        let mut missing = self.remaining.clone();
+        for account in present {
+            missing.retain(|service| service != account);
+        }
+        missing
     }
     /// Whether a package is one of those installed first: one of its
     /// `accounts` is a required service's, or it PROVIDES a verifier (one

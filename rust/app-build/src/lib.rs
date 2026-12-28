@@ -66,7 +66,9 @@
 //! compiler comes from, every command that is run, and how one is run);
 //! [`kit`] reads what a psibase source tree gives that build;
 //! [`library`] compiles psibase's own library from that tree's sources,
-//! into a cache that is named; [`cpp_build`] is the whole build of an
+//! into a cache that is named; [`outside`] takes an outside library from
+//! its archive, in a folder that is named, held to the hash its table
+//! pins; [`cpp_build`] is the whole build of an
 //! app's C++ parts, from places that are each named, to the optimised
 //! module; [`layout`] makes the folder to deploy
 //! from parts that are built. A key or table that is not known is
@@ -79,6 +81,7 @@ pub mod kit;
 mod layout;
 pub mod library;
 mod manifest;
+pub mod outside;
 mod plan;
 
 pub use build::{build, steps, Step};

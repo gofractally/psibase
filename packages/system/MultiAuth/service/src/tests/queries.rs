@@ -318,21 +318,21 @@ fn each_query_answers_only_those_it_is_for(chain: psibase::Chain) -> Result<(), 
 }
 
 // FAULT: the query service hands the checker of a member that is a KEY out
-// as anything but the 8 bytes stored with the key: as an account's name
-// (the text of those bytes), as hex text, or not at all. A key is made a
+// as anything but the 32 bytes stored with the key: as an account's name,
+// as the first 8 of them, as hex text, or not at all. A key is made a
 // member through the service itself, and the record is read back through
-// the query service as it is built: `checker` is the 8 bytes of the id the
-// stored claim names, a list of 8 numbers; `key` is the key's own bytes;
-// the account beside it has neither.
+// the query service as it is built: `checker` is the 32 bytes of the hash
+// the stored claim names, a list of 32 numbers; `key` is the key's own
+// bytes; the account beside it has neither.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
-fn a_member_keys_checker_is_answered_as_the_8_bytes_stored_with_it(
+fn a_member_keys_checker_is_answered_as_the_32_bytes_stored_with_it(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     open_account(&chain, ALICE);
     let safe = key(7);
-    // The id the service stores the key under: of the code its type's
+    // The hash the service stores the key under: of the code its type's
     // checker account holds on this chain now.
-    let id = psibase::claimed_code_id(&claim(&chain, &safe));
+    let hash = claim(&chain, &safe).verifier;
     role_with(
         &chain,
         BOARD,
@@ -367,21 +367,21 @@ fn a_member_keys_checker_is_answered_as_the_8_bytes_stored_with_it(
         members,
         json!([
             {"account": "alice", "checker": null, "key": null, "level": "approve", "label": ""},
-            {"account": null, "checker": id, "key": key, "level": "approve", "label": "safe"},
+            {"account": null, "checker": hash, "key": key, "level": "approve", "label": "safe"},
         ])
     );
-    // 8 numbers that are bytes, and not the number of the checker's account:
-    // an id names code.
+    // 32 numbers that are bytes, and not the number of the checker's
+    // account with zeros after it: a hash names code.
     let checker = record["members"][1]["checker"]
         .as_array()
         .expect("a key's checker is a list of bytes");
-    assert_eq!(checker.len(), 8);
+    assert_eq!(checker.len(), 32);
     assert!(checker
         .iter()
         .all(|byte| byte.as_u64().is_some_and(|byte| byte < 256)));
     let account = psibase::verifier_for(&public(&safe)).unwrap();
-    assert_ne!(id, account.value.to_le_bytes());
-    assert_ne!(id, [0; 8]);
+    assert_ne!(hash[..8], account.value.to_le_bytes());
+    assert_ne!(hash, [0; 32]);
     Ok(())
 }
 

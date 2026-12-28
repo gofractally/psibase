@@ -91,8 +91,8 @@ fn strings(values: &[String]) -> JsonValue {
 ///   `config` is the document itself, not its text
 /// * `options`: every option by its name with the value the node runs
 ///   with. Sizes are bytes, `http-timeout` is its config file text, keys
-///   are their claims (never the private key), and the passphrase is only
-///   said to be set or not.
+///   are their public halves (never the private key), and the passphrase
+///   is only said to be set or not.
 pub fn effective_configuration(options: &Options, startup: &Startup) -> JsonValue {
     let mut opts = JsonValue::from(Vec::<(String, JsonValue)>::new());
     opts.set("proof-timeout-ms", number(options.proof_timeout_ms));
@@ -101,12 +101,12 @@ pub fn effective_configuration(options: &Options, startup: &Startup) -> JsonValu
         "key",
         JsonValue::from(
             options
-                .key_claims()
+                .held_keys()
                 .iter()
-                .map(|claim| {
-                    let text = psio::json::encode::<psio::json::IJson, _>(claim);
+                .map(|key| {
+                    let text = psio::json::encode::<psio::json::IJson, _>(key);
                     psio::json::decode::<psio::json::IJson, JsonValue>(&text)
-                        .expect("a claim is JSON")
+                        .expect("a key is JSON")
                 })
                 .collect::<Vec<_>>(),
         ),

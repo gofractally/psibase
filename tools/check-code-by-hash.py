@@ -27,15 +27,51 @@ WHAT IS LOOKED FOR, line by line:
     key type's checker by its account; and the texts "8 zero bytes",
     "16-byte entries" and "16 hex digits". Where an interface is described
     in words (DESCRIBED), "8 bytes" and "16 hex" wherever they stand;
+  - in the same kinds of file, WHAT A CLAIM IS GIVEN: a member `verifier`
+    given 8 bytes (a helper that makes eight bytes of a number, a slice of
+    8, a member declared 8 wide), an account's name (`verify-...`) or 16
+    hex digits as text; and the width, "8 bytes", "8-byte" or "16 hex", on
+    a line that says `claim` or `verifier` and no word for code;
+  - in every file, in hex text: the 8 bytes of an account whose name
+    begins `verify-` as the first member of a packed record of two
+    (`0c000000`, the 8 bytes, `0c000000`): a claim packed in the form that
+    left, or a key at rest, in a vector file or a fixture that no pattern
+    of words can see; the same record with 8 zero bytes, which is a
+    claim that names no service in that form, or another record of the
+    same shape (an entry that may stay says which); and the same record
+    with 8 bytes none of which is zero, which is what a claim of a
+    transaction had there, the first 8 bytes of a hash, or again another
+    record of the same shape;
   - in every source file: the method verifySys beside a member `service`,
     outside the one place of each language that forms that action
-    (ONE_PLACE).
+    (ONE_PLACE);
+  - in the files written in C++ (CPP_KINDS), which nothing of this set
+    compiles: where a claim is declared with its first member `service`;
+    where one is formed with that member by its name (a brace that
+    begins `.service = ...` after the type's name `Claim`, or handed to
+    a list named `claims`, on one line or with the brace's opening on
+    the line before); and the record's `aggregateFinality` declared as
+    an account.
+
+The check finds the forms in which this tree writes these things, and is
+no proof that none is left: bytes written spaced, wrapped over lines,
+split, as numbers, escaped or in base64 are not seen, nor the first 8
+bytes of a hash where one of them is zero.
 
 THE LIST. LISTED has every file that may still hold any of it, each with:
 
-  - its KEEPER: this set, which takes a claim to the whole hash, or the
-    browser side, by the file's folder (BROWSER_SIDE);
-  - the STEP that mends it;
+  - its KEEPER: this set, which takes a claim to the whole hash; the
+    browser side, by the file's folder (BROWSER_SIDE); or FOLLOWS IN C++,
+    for a file written in C++ that is to be mended and is the node
+    program's, by its folder (follows_in_cpp): the node program written
+    in C++ with its tools, and every test written in C++. Of the node
+    programs only the Rust one is built now, so these are not this
+    set's to mend: they follow, nothing waits for them, and each has
+    its row in doc/consensus/cpp-follows.md. A SERVICE written in C++,
+    and the service library it is built against, are this set's as a
+    service in any language is: a chain of the Rust node program runs
+    them (doc/consensus/claims-build.md, H.5, has the table);
+  - the STEP that mends it (for what follows in C++, CPP_FOLLOWS);
   - its KIND. It FORMS OR SIGNS a claim: code of the file makes, signs,
     checks or carries a claim or the name of a claim's code, or is the
     test, the vector or the script of code that does; every file whose
@@ -48,13 +84,16 @@ THE LIST. LISTED has every file that may still hold any of it, each with:
     fails.
 
 A file that holds a pattern and is not listed fails. So does a listed file
-that holds none any more, and one listed under a keeper its folder is not
-of: the list only shrinks, and it is always the truth.
+that holds none any more, and one listed under a keeper that is not its
+own (its folder's; for a file written in C++ that is to be mended, the
+third): the list only shrinks, and it is always the truth.
 
 usage: check-code-by-hash.py SOURCE_DIR            fails where the tree and the list differ
        check-code-by-hash.py --landing SOURCE_DIR  the same, and fails while the list holds a file
-                                                   that forms or signs a claim, whoever keeps it,
-                                                   or any entry of this set but those that may stay
+                                                   that forms or signs a claim, this set's or the
+                                                   browser side's, or any entry of this set but
+                                                   those that may stay. What follows in C++ is
+                                                   passed over: it lands after
        check-code-by-hash.py --self-test           the patterns' and the list's own cases
 
 Looked at: every file git tracks under SOURCE_DIR that git judges to be
@@ -105,6 +144,9 @@ ONE_PLACE = {
     'libraries/psibase/common/src/serviceEntry.cpp',
 }
 
+# The kinds of file written in C++.
+CPP_KINDS = {'c', 'cc', 'cpp', 'h', 'hpp'}
+
 THIS_SCRIPT = 'tools/check-code-by-hash.py'
 
 
@@ -126,6 +168,25 @@ WIDTH = '8 bytes or 16 hex beside code'
 # The tool's command that prints an id of code (`psibase code-id`), as it
 # is written where it is called, said or made into a longer name.
 COMMAND = 'code-id'
+# What a claim's `verifier` is given where no compiler reads it.
+EIGHT = 'verifier given 8 bytes'
+NAMED = 'verifier given an account'
+CLAIM_WIDTH = '8 bytes or 16 hex beside a claim'
+# The 8 bytes of an account named `verify-...` before one member of bytes,
+# packed, in hex.
+PACKED = 'a verify- account packed before bytes'
+# The same record with 8 zero bytes for the account: a claim that names no
+# service in the form that left, and the shape of other records too.
+PACKED_ZERO = 'eight zero bytes packed before bytes'
+# The same record with 8 bytes none of which is zero: what a claim of a
+# TRANSACTION had there, the first 8 bytes of a hash, which are any bytes.
+# (An account's number, an offset or a count in that place has a zero byte
+# in nearly every case, and a hash's first 8 bytes in about one of 32:
+# that one is not seen.)
+PACKED_ID = 'eight bytes, none of them zero, packed before bytes'
+# A member `verifier` given 16 hex digits as text: 8 bytes, where a hash is
+# 64 digits.
+GIVEN_HEX = 'verifier given 16 hex digits'
 
 # A member `service`, as it is written in a file no compiler reads: bare or
 # in quotes, the quotes as they are or behind backslashes, then `:` or `=`.
@@ -160,6 +221,50 @@ PATTERNS += [
     ('8 bytes', DESCRIBED, re.compile(r'(?<![0-9])8 bytes', re.IGNORECASE), ['8 bytes']),
     ('16 hex', DESCRIBED, re.compile(r'(?<![0-9])16 hex', re.IGNORECASE), ['16 hex']),
 ]
+PATTERNS += [
+    # The value a member `verifier` is given, up to the comma that ends it
+    # (a call's own commas are inside its brackets): it says `eight`, or
+    # holds the number 8 by itself.
+    (EIGHT, UNCOMPILED, re.compile(
+        r"""(?<![A-Za-z0-9_])verifier\\*["']?\]?\s*[:=](?![:=>])(?:[^,;()]|\([^()]*\))*?(?:\([^()]*?)?"""
+        r"""(?:[Ee]ight|(?<![0-9A-Za-z_.])8(?![0-9A-Za-z_]))"""), ['verifier']),
+    (NAMED, UNCOMPILED, re.compile(
+        r"""(?<![A-Za-z0-9_])verifier\\*["']?\s*[:=]\s*\\*["']verify-"""), ['verify-']),
+    # Sixteen hex digits between quotes, no more and no fewer.
+    (GIVEN_HEX, UNCOMPILED, re.compile(
+        r"""(?<![A-Za-z0-9_])verifier\\*["']?\]?\s*[:=](?![:=>])\s*\\*["'][0-9a-fA-F]{16}\\*["']"""), ['verifier']),
+    # Every account whose name begins `verify-` has the same three high
+    # bytes, which stand last: e4 87 71.
+    (PACKED, None, re.compile(r'0c000000[0-9a-f]{10}e487710c000000', re.IGNORECASE), ['e487710c000000']),
+    (PACKED_ZERO, None, re.compile(r'0c000000(?:00){8}0c000000', re.IGNORECASE),
+     ['0c00000000000000000000000c000000']),
+    # Byte by byte from the offset: a zero digit is no zero byte.
+    (PACKED_ID, None, re.compile(r'0c000000(?:(?!00)[0-9a-f]{2}){8}0c000000', re.IGNORECASE), ['0c000000']),
+]
+# Written in C++: the claim declared with an account as its first member,
+# and the record's `aggregateFinality` declared as one. (`ClaimKey`, a key
+# at rest, keeps `service`.)
+DECLARED = 'a claim declared with service'
+DECLARED_AGGREGATE = 'aggregateFinality declared an account'
+PATTERNS += [
+    (DECLARED, CPP_KINDS, re.compile(r'PSIO_REFLECT\(\s*Claim\s*,\s*service(?![A-Za-z0-9_])'), ['psio_reflect']),
+    (DECLARED_AGGREGATE, CPP_KINDS, re.compile(
+        r'optional<\s*(?:psibase::)?AccountNumber\s*>\s+aggregateFinality(?![A-Za-z0-9_])'), ['aggregatefinality']),
+]
+# Written in C++: a claim FORMED with an account as its first member, by
+# the member's name. After the type's name (`Claim claim{.service = x}`,
+# `Claim{.service = x, ...}`), or a brace with no type before it that is
+# handed to a list named `claims` (`claims.push_back({.service = x})`).
+# An action's brace begins with its sender, or has its own type before
+# it; `ClaimKey`, a key at rest, keeps the member.
+FORMED = 'a claim formed with .service'
+_FORMED = re.compile(
+    r'(?<![A-Za-z0-9_])(?:Claim(?![A-Za-z0-9_])[^;{}]*|claims(?![A-Za-z0-9_])[^;{}]*[(=,{]\s*)'
+    r'(?:\{\s*)+\.service\s*=(?!=)')
+PATTERNS += [(FORMED, CPP_KINDS, _FORMED, ['.service'])]
+# The same with the brace's opening, or all that stands before the brace,
+# on the line before.
+FORMED_ENDED = re.compile(r'^\s*(?:\{\s*)*\.service\s*=(?!=)')
 # The same pair with `rawData` on the line after `service`.
 PAIR_BEGUN = re.compile(_SERVICE + r'[^,{}]*,\s*$')
 PAIR_ENDED = re.compile(r"""^\s*\\*["']?rawData(?![A-Za-z0-9_])""")
@@ -171,6 +276,7 @@ VERIFY_SYS = re.compile(r'verifySys')
 WIDTHS = ['8 bytes', '8-byte', '16 hex']
 A_WIDTH = re.compile(r'(?<![0-9])(?:%s)' % '|'.join(WIDTHS), re.IGNORECASE)
 OF_CODE = re.compile(r'code|checker', re.IGNORECASE)
+OF_A_CLAIM = re.compile(r'claim|verifier', re.IGNORECASE)
 MEMBER_SERVICE = re.compile(r"""(?:\.service(?![A-Za-z0-9_])|(?<![A-Za-z0-9_.])service["']?\s*[:=](?![:=]))""")
 
 
@@ -227,8 +333,14 @@ def found_in(path, lines, every_line=False):
                 count(name)
         if kind in UNCOMPILED and at > 0 and PAIR_ENDED.search(line) and PAIR_BEGUN.search(lines[at - 1]):
             count(PAIR)
-        if A_WIDTH.search(line) and OF_CODE.search(line):
-            count(WIDTH)
+        if (kind in CPP_KINDS and at > 0 and FORMED_ENDED.search(line) and not _FORMED.search(line)
+                and _FORMED.search(lines[at - 1].rstrip() + ' ' + line.lstrip())):
+            count(FORMED)
+        if A_WIDTH.search(line):
+            if OF_CODE.search(line):
+                count(WIDTH)
+            elif kind in UNCOMPILED and OF_A_CLAIM.search(line):
+                count(CLAIM_WIDTH)
         beside = lines[max(0, at - 1):at + 2]
         for name, pattern, texts in WIDE_PATTERNS:
             if pattern.search(line) and any(NEIGHBOUR.search(near) for near in beside):
@@ -244,6 +356,25 @@ def found_in(path, lines, every_line=False):
 # Keepers.
 SET = 'this set'
 BROWSER = 'the browser side'
+CPP = 'follows in C++'
+# The step of what follows in C++: it says what follows.
+CPP_FOLLOWS = 'the node program written in C++, its tools and the tests written in C++'
+# What follows in C++, by folder: the node program written in C++, the
+# tester and the tools built with it, and the test services.
+CPP_NODE_SIDE = (
+    'doc/verify-sig/',
+    'libraries/net/',
+    'libraries/psibase/native/',
+    'libraries/psibase/tester/',
+    'packages/psibase_tests/',
+    'programs/',
+)
+# A folder of tests, wherever it is: a test written in C++ runs under the
+# tester of the node program written in C++.
+CPP_TEST_FOLDERS = ('/test/', '/tests/')
+# The C++ form of a service that the package set builds from its Rust
+# form: no chain runs it.
+CPP_FORM_NOT_PACKAGED = ('packages/system/Producers/src/Producers.cpp',)
 # What the browser side keeps, by folder: the browser's hosts and the pages
 # that show a key's checker, the pages' shared library, and the terminal's
 # signer with the two crates beside it. Every other folder is this set's.
@@ -269,8 +400,22 @@ FORMS, SHOWS, TEXT, STAYS = 'forms or signs a claim', 'shows a claim', 'a text',
 KINDS = (FORMS, SHOWS, TEXT, STAYS)
 
 
-def keeper_of(path):
-    return BROWSER if path.startswith(BROWSER_SIDE) else SET
+def follows_in_cpp(path):
+    """Whether a file written in C++ is the node program's, a tool's or a
+    test's: what is not is a service or the service library."""
+    return (path.startswith(CPP_NODE_SIDE) or path in CPP_FORM_NOT_PACKAGED
+            or any(folder in path for folder in CPP_TEST_FOLDERS))
+
+
+def keeper_of(path, kind=None):
+    """Who keeps a file's entry of this kind: its folder's keeper, but for
+    a file written in C++ that is to be mended and is no service's, which
+    follows in C++."""
+    if path.startswith(BROWSER_SIDE):
+        return BROWSER
+    if kind != STAYS and kind_of(path) in CPP_KINDS and follows_in_cpp(path):
+        return CPP
+    return SET
 
 
 def listed(keeper, step, kind, paths, why=None):
@@ -279,6 +424,7 @@ def listed(keeper, step, kind, paths, why=None):
     the number of its lines, as `pattern=lines`, divided by two spaces."""
     assert kind in KINDS, kind
     assert (kind == STAYS) == (why is not None), 'an entry that may stay gives its reason, and no other does'
+    assert (keeper == CPP) == (step == CPP_FOLLOWS), 'what follows in C++ says so as its step, and nothing else does'
     entries = {}
     for line in paths.strip().splitlines():
         parts = [part.strip() for part in line.strip().split('  ') if part.strip()]
@@ -319,219 +465,66 @@ STAGED_AND_WIDE = "the id is a staged upload's, and the 8 bytes are an account's
 REQUEST_AND_WIDE = "the id is a request's, and the 8 bytes are a token name's"
 KEY = ('a key at rest: `service` beside `rawData` names the type of a key, and no code '
        '(doc/consensus/claims-build.md, H.2)')
+KEY_ASKED = ("a key as the node's call for its keys takes and answers it (`/native/admin/keys`), and as "
+             "the library of the node's tests in Python is given a producer's key: `service` beside "
+             '`rawData`, and the word `verifier_for_key_type` gives, name the type of a key, and no code. '
+             'No claim is made of them as they are: that library, and the admin page, form a claim '
+             'with the hash read on the chain (doc/consensus/claims-build.md, H.9)')
+BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
+          'the vectors say the width that left, on purpose')
+WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
+BEGINS_AS = ("the case of a hash that only begins as a checker's does (its first 8 bytes, zeros after "
+             'them), which names no code and is refused: the test says how much of the hash it keeps')
+STAGED_AND_BEGINS = "the id is a staged upload's, a number its sender picks; and " + BEGINS_AS
+ROW_THAT_LEFT = ('the case of a row where the table that bound ids was, which left: a set of state '
+                 'changes that holds one is refused, and the test says what the row was')
+PROOF_BYTES = "the 8 bytes are the last bytes of a proof, which the test's checker reads: no name of code"
+ACCOUNT_ASKED = ("an action that asks an ACCOUNT's `verifySys`, as any service is asked in the run modes "
+                 'that check no claim: the test sets it beside the action that names code by its hash')
+LEFT = 'the text names a member that left the vectors with the file of the id of code, to say that it left'
+REFUSED_WIDTH = ('the case of a checker handed in at the width before the whole hash, 8 bytes, which is '
+                 "refused: the refusal's words, as the test asks for them, count the bytes it was given")
+BEFORE_HELD = BEFORE + '; and those cases hold the claim packed in that form'
+ROW_OF_AN_ACCOUNT = ("the 8 bytes are an account's number in a row of code entries: the account 0, which "
+                     'the cases refuse, and the account of the greatest number; no claim')
+TWINS = ("the 8 zero bytes are a producer's name, the account 0, before its claim, and the claim is of "
+         '32 bytes; and `service` names the verify services whose actions the file describes: no claim '
+         'in the form that left')
+MODULE_OF = ('the name is the verify service a signer module is for, the type of a key at rest: the '
+             "tools find the module's folder by it and compare it with the type asked for; no claim's "
+             'code is made from it or compared with it')
+KEY_NO_READER = ('a key by its type: `service` beside `rawData`, under the member `claim` of a key the '
+                 'file holds, names the type of that key and no code. No test reads the name: the test of '
+                 'the Rust node reads `public`, and the test written in C++ reads `claim.rawData`. No '
+                 'claim of the chain is made of it')
+PRODUCER_ZERO = ("the 8 zero bytes are a producer's name, the account 0, before its claim, and the claim "
+                 'after them is of the whole hash (a fixed part of 36 bytes; its 32 bytes are zero and '
+                 'name no code). The file is held to what the node writes by the test that makes it')
+BINDING_LEFT = ('the text names the binding of an id to code (native table 31), which left, to say that '
+                'it left and that no node asks it; wherever it speaks of the code a claim names it says '
+                'the hash')
+CPP_OWES = ('the text is the list of what the node program written in C++ owes. It names the id of 8 '
+            'bytes, the table that bound it and the names that left with it as what that program and '
+            'the services built from C++ still have, or never had, to say what follows; of the rule '
+            'itself it says the hash')
+RECORD_OF_TIPS = ('the text is the record of this line tip by tip: it says what an earlier tip had where the '
+                  'hash is (its first 8 bytes), and keeps one dated record of a run made at that tip')
+BUILD_TEXT = ('the text of the build itself. Its sections 3 to 5 stand as they were written before the '
+              'whole hash: they tell the id of 8 bytes, the table that bound it and the names that went '
+              'with it as the step which the section of the whole hash replaces; and that section names '
+              'each of them to say what left and what it became')
+RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
+            'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
+            'speaks the whole hash')
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
-        doc/consensus/vectors/candidate-key.json
-        doc/consensus/vectors/checkers.json
-        doc/consensus/vectors/claim-without-service.json
-        doc/consensus/vectors/claim_code_vectors.py
-        doc/consensus/vectors/claim_vectors.py
-        doc/consensus/vectors/code-id.json
-        doc/consensus/vectors/consensus-finality.json
-        doc/consensus/vectors/delta-attest-rules.json
-        doc/consensus/vectors/delta-attest-rules.py
-        doc/consensus/vectors/leaving.json
+        doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
-        doc/verify-sig/diff/gen_cases.cpp
-        doc/verify-sig/gen/gen.cpp
-        libraries/psibase/common/include/psibase/checker.hpp
-        libraries/psibase/common/include/psibase/claims.hpp
-        libraries/psibase/common/tests/claims_vectors.cpp
-        libraries/psibase/common/tests/rust-twins.json
-        libraries/psibase/native/src/TransactionContext.cpp
-        libraries/psibase/service/src/callInto.cpp
-        libraries/psibase/tester/include/psibase/tester.hpp
-        libraries/psibase/tester/src/tester.cpp
-        packages/local/XAdmin/src/Handover.cpp
-        packages/local/XAdmin/ui/e2e/production-walk.mjs
-        packages/local/XAdmin/ui/src/lib/producer-send.ts
-        packages/local/XAdmin/ui/src/lib/vault-key.ts
-        packages/local/XAdmin/ui/test/create-flow.test.mjs
-        packages/local/XAdmin/ui/test/producer-send.test.mjs
-        packages/local/XAdmin/ui/wasm/src/lib.rs
-        packages/local/XKeys/include/services/local/VaultSign.hpp
-        packages/local/XKeys/src/XKeys.cpp
-        packages/local/XKeys/test/XKeys-test.cpp
-        packages/local/XKeys/test/XKeysCaller.hpp
-        packages/local/XRun/src/XRun.cpp
-        packages/local/XSignup/src/XSignup.cpp
-        packages/psibase_tests/include/services/test/CheckerAsker.hpp
-        packages/psibase_tests/src/CheckerAsker.cpp
-        packages/psibase_tests/src/CredResThief.cpp
-        packages/psibase_tests/test/test_checker_accepts.cpp
-        packages/psibase_tests/test/test_service_count.cpp
-        packages/psibase_tests/test/test_verifier_differential.cpp
-        packages/psibase_tests/test/test_verifier_keys.cpp
-        packages/system/AuthSig/cli-view/src/lib.rs
-        packages/system/AuthSig/cli-view/tests/screen.rs
-        packages/system/AuthSig/client-plugin/src/lib.rs
-        packages/system/AuthSig/client-plugin/tests/checkers.rs
-        packages/system/AuthSig/client-plugin/tests/common/mod.rs
-        packages/system/AuthSig/client-plugin/tests/status.rs
-        packages/system/AuthSig/plugin/src/helpers.rs
-        packages/system/AuthSig/plugin/src/lib.rs
-        packages/system/AuthSig/plugin/src/signer.rs
-        packages/system/AuthSig/plugin/src/status.rs
-        packages/system/AuthSig/plugin/src/types.rs
-        packages/system/AuthSig/record/tests/common/mod.rs
-        packages/system/AuthSig/service-rs/src/lib.rs
-        packages/system/AuthSig/src/RAuthSig.cpp
-        packages/system/AuthSig/test/src/AuthSig-pql-test.cpp
-        packages/system/AuthSig/test/vectors/record-pql.json
-        packages/system/Credentials/plugin/src/claim.rs
-        packages/system/Credentials/service/src/lib.rs
-        packages/system/MultiAuth/client-plugin/src/lib.rs
-        packages/system/MultiAuth/client-plugin/tests/checkers.rs
-        packages/system/MultiAuth/client-plugin/tests/new_keys.rs
-        packages/system/MultiAuth/client-plugin/tests/reads.rs
-        packages/system/MultiAuth/plugin/src/lib.rs
-        packages/system/MultiAuth/plugin/src/logic.rs
-        packages/system/MultiAuth/plugin/tests/logic.rs
-        packages/system/MultiAuth/query-service/src/lib.rs
-        packages/system/MultiAuth/service/src/lib.rs
-        packages/system/MultiAuth/service/src/tests.rs
-        packages/system/MultiAuth/service/src/tests/queries.rs
-        packages/system/Producers/service-rs/src/lib.rs
-        packages/system/Producers/src/Producers.cpp
-        packages/system/Producers/test/candidate-key.json
-        packages/system/SetCode/test/RSetCode-test.cpp
-        packages/system/Transact/plugin/admin/src/helpers.rs
-        packages/system/Transact/plugin/query-auth/src/sign_in.rs
-        packages/system/Transact/plugin/shared/packed_claim.rs
-        packages/system/Transact/plugin/transact/src/lib.rs
-        packages/system/Transact/src/RTransact.cpp
-        packages/system/Transact/test/Transact-test.cpp
-        packages/system/VerifyFalcon/service/src/tests.rs
-        packages/system/VerifyMlDsa/service/src/tests.rs
-        packages/system/VerifyP384/service/src/tests.rs
-        packages/system/VirtualServer/service/src/lib.rs
-        packages/user/Bridge/live/two-chains.sh
-        packages/user/CommonApi/common/packages/common-lib/src/checkers.ts
-        packages/user/CommonApi/common/packages/common-lib/src/transaction-bytes.ts
-        packages/user/CommonApi/common/packages/common-lib/test/checkers.test.mjs
-        packages/user/CommonApi/common/packages/common-lib/test/transaction-bytes.test.mjs
-        packages/user/CommonApi/test/CommonApi-test.cpp
-        packages/user/Ipfs/service/src/tests/deploy.rs
-        packages/user/Relay/live/two-chains.sh
-        packages/user/Relay/verify/src/lib.rs
-        programs/psinode/tests/cross_engine.py
-        programs/psinode/tests/psibase.py
-        programs/psinode/tests/psinode.py
-        programs/psinode/tests/test_block_signing.py
-        programs/psinode/tests/test_consensus_record.py
-        programs/psinode/tests/test_crash.py
-        programs/psinode/tests/test_psibase.py
-        programs/psinode/tests/test_psibase_types.py
-        programs/psinode/tests/test_signer_claims.py
-        programs/psinode/tests/test_snapshot.py
-        programs/psinode/tests/test_vault.py
-        programs/snapshot/LightValidator.hpp
-        programs/snapshot/load-snapshot.cpp
-        rust/node/psinode-config/capture/log_capture.py
-        rust/node/psinode-difftest/capture/capture_chain.py
-        rust/node/psinode-http/live/http_diff.py
-        rust/node/psinode-native/src/block_context.rs
-        rust/node/psinode-native/src/claim_memory.rs
-        rust/node/psinode-native/src/db_mode.rs
-        rust/node/psinode-native/src/execution_context.rs
-        rust/node/psinode-native/src/native_functions.rs
-        rust/node/psinode-native/src/transaction_context.rs
-        rust/node/psinode-native/tests/claim_gas_checkers.rs
-        rust/node/psinode-native/tests/index_threads.rs
-        rust/node/psinode-native/tests/native_functions.rs
-        rust/node/psinode-native/tests/nested_check_reuse.rs
-        rust/node/psinode-native/tests/nested_reuse/mod.rs
-        rust/node/psinode-native/tests/state_deltas.rs
-        rust/node/psinode-native/tests/system_services.rs
-        rust/node/psinode-native/tests/tail_calls.rs
-        rust/node/psinode-prover/capture/prover_check.py
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
-        rust/node/psinode/live/bank_bench.py
-        rust/node/psinode/live/delta_attest_live.py
-        rust/node/psinode/tests/consensus_sim/harness.rs
-        rust/node/psitest/compare.py
-        rust/node/psitest/src/host.rs
-        rust/node/psitest/tests/reject_callback.rs
-        rust/node/psitest/tests/run_action.rs
-        rust/psibase/src/checkers.rs
-        rust/psibase/src/claims.rs
-        rust/psibase/src/crypto.rs
-        rust/psibase/src/main.rs
-        rust/psibase/src/native_tables.rs
-        rust/psibase/src/rpc.rs
-        rust/psibase/src/services/auth_sig.rs
-        rust/psibase/src/tester.rs
-        rust/psibase/src/verifier.rs
-        rust/psibase/tests/claim_ids.rs
-        rust/psibase/tests/claims_vectors.rs
-        rust/psibase/tests/id_as_account.rs
-        rust/psibase/tests/p384.rs
-        rust/psibase/tests/sign_for_block.rs
-        rust/psibase_checker_list/src/lib.rs
-        rust/psibase_checker_list/tests/vector.rs
-        tools/check-vector-makers.py
-        tools/roles-demo/roles-demo-check.sh
-        tools/roles-demo/roles-demo.sh
     '''),
     listed(SET, 'Hc', TEXT, '''
-        NEXT.md
-        doc/consensus/claims-build.md
-        doc/consensus/claims.md
-        doc/consensus/cpp-follows.md
-        doc/consensus/service-count.md
-        doc/consensus/state-deltas.md
-        doc/consensus/storage-billing.md
-        doc/consensus/tail-calls.md
-        doc/consensus/vectors/README.md
-        doc/consensus/vectors/claim-code-run.json
-        doc/consensus/vectors/claim-code.json
-        doc/src/development/front-ends/reference/external.md
-        doc/src/run-infrastructure/cli/psibase.md
-        doc/src/specifications/app-architecture/client-plugins/hosts.md
-        doc/verify-sig/lean/VerifySig.cpp
-        libraries/psibase/common/include/psibase/nativeTables.hpp
-        packages/local/XAdmin/ui/src/lib/open-signup.ts
-        packages/local/XAdmin/ui/wasm/wit/world.wit
-        packages/local/XSignup/test/XSignup-test.cpp
-        packages/system/AuthSig/client-plugin/api/schema.graphql
-        packages/system/AuthSig/client-plugin/api/src/lib.rs
-        packages/system/AuthSig/client-plugin/api/src/live.rs
-        packages/system/AuthSig/client-plugin/tests/callers.rs
-        packages/system/AuthSig/client-plugin/tests/live.rs
-        packages/system/AuthSig/client-plugin/tests/record.rs
-        packages/system/AuthSig/plugin/wit/world.wit
-        packages/system/AuthSig/record/src/lib.rs
-        packages/system/AuthSig/record/src/lists.rs
-        packages/system/AuthSig/record/tests/lists.rs
-        packages/system/AuthSig/test/src/AuthSig-control-test.cpp
-        packages/system/Credentials/plugin/src/lib.rs
-        packages/system/MultiAuth/client-plugin/api/src/lib.rs
-        packages/system/MultiAuth/plugin/wit/deps/supervisor-roles.wit
-        packages/system/MultiAuth/plugin/wit/world.wit
-        packages/system/Transact/plugin/query-auth/src/lib.rs
-        packages/system/Transact/plugin/query-auth/wit/impl.wit
-        packages/system/Transact/plugin/transact/wit/world.wit
-        packages/system/Transact/test/VerifyFlagsService.cpp
-        packages/system/VirtualServer/service/src/tests/chain.rs
-        packages/user/CommonApi/common/packages/common-lib/src/index.ts
-        packages/user/CommonApi/common/packages/common-lib/src/verifier.ts
-        packages/user/Relay/carrier/src/main.rs
-        packages/user/Relay/core/src/lib.rs
-        packages/user/Relay/testing/src/lib.rs
-        rust/cargo-psibase/src/main.rs
-        rust/node/conformance/asker/src/lib.rs
-        rust/node/psinode-native/src/vm_engine.rs
-        rust/node/psinode-prover/src/prover.rs
-        rust/node/psinode/tests/consensus_sim/named_block.rs
-        rust/node/psizam/src/admission/mod.rs
-        rust/node/psizam/tests/claim_code.rs
-        rust/node/psizam/tests/sections_the_engine_reads.rs
-        rust/psibase-load/src/bin/psibase-bank.rs
-        rust/psibase/tests/wif.rs
-        rust/psibase_client_plugin/src/host.rs
-        tools/schema-docs/page/tokens.client.schema.graphql
     '''),
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-options/capture/config_check.py  service, then rawData=1
@@ -539,6 +532,23 @@ LISTED = together(
         rust/node/psinode-options/fixtures/config-check.json  "service": "verify-=18  service, then rawData=17
         rust/node/psinode-options/fixtures/config-corpus.json  "service": "verify-=30  service, then rawData=29
     ''', why=KEY),
+    listed(SET, 'none', STAYS, '''
+        packages/local/XAdmin/ui/src/lib/vault-key.ts  service, then rawData=1
+        packages/local/XAdmin/ui/test/create-flow.test.mjs  "service": "verify-=3  service, then rawData=2
+        programs/psinode/tests/cross_engine.py  verifier_for_key_type=1
+        programs/psinode/tests/psinode.py  service, then rawData=1  verifier_for_key_type=1
+        programs/psinode/tests/test_block_signing.py  service, then rawData=1
+        programs/psinode/tests/test_consensus_record.py  verifier_for_key_type=2
+        programs/psinode/tests/test_crash.py  verifier_for_key_type=2
+        programs/psinode/tests/test_psibase.py  verifier_for_key_type=2
+        programs/psinode/tests/test_signer_claims.py  "service": "verify-=1  service, then rawData=1
+        programs/psinode/tests/test_snapshot.py  verifier_for_key_type=2
+        programs/psinode/tests/test_vault.py  verifier_for_key_type=1
+        rust/node/psinode-config/capture/log_capture.py  "service": "verify-=1
+        rust/node/psinode-difftest/capture/capture_chain.py  verifier_for_key_type=1
+        rust/node/psinode-prover/capture/prover_check.py  "service": "verify-=4  service, then rawData=8
+        rust/node/psinode/live/delta_attest_live.py  verifier_for_key_type=1
+    ''', why=KEY_ASKED),
     listed(SET, 'none', STAYS, '''
         tools/schema-docs/page/docs.js  code id=1
     ''', why=ELEMENT),
@@ -575,87 +585,113 @@ LISTED = together(
         packages/system/SetCode/service-rs/src/lib.rs  8 bytes or 16 hex beside code=1  code id=1
     ''', why=STAGED_AND_WIDE),
     listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/checkers.json  8 bytes or 16 hex beside code=1
         doc/consensus/vectors/claim-gas.json  8 bytes or 16 hex beside code=1
         doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md  8 bytes or 16 hex beside code=1
         doc/rust-node-port-plan.md  8 bytes or 16 hex beside code=2
         doc/src/specifications/app-architecture/client-plugins/handoff.md  8 bytes or 16 hex beside code=1
+        packages/system/AuthSig/test/vectors/record-pql.json  8 bytes or 16 hex beside code=1
         packages/system/SetCode/include/services/system/SetCode.hpp  8 bytes or 16 hex beside code=1
         packages/user/Ipfs/APP.md  8 bytes or 16 hex beside code=1
+        packages/user/Ipfs/service/src/tests/deploy.rs  8 bytes or 16 hex beside code=1
         packages/user/Tokens/docs/tokens.md  8 bytes or 16 hex beside code=1
         rust/node/psizam/tests/engine.rs  8 bytes or 16 hex beside code=2
         rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
+        rust/psibase/src/native_tables.rs  8 bytes or 16 hex beside code=1
+        tools/schema-docs/page/tokens.client.schema.graphql  8 bytes=1
         tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
     ''', why=WIDE_OF),
-    listed(BROWSER, 'Hc', FORMS, '''
-        packages/user/Supervisor/ui/e2e/client-host.mjs
-        packages/user/Supervisor/ui/src/auth-record.test.ts
-        packages/user/Supervisor/ui/src/auth-record.ts
-        packages/user/Supervisor/ui/src/host-submit.test.ts
-        packages/user/Supervisor/ui/src/host/consent.ts
-        packages/user/Supervisor/ui/src/host/evidence.test.ts
-        packages/user/Supervisor/ui/src/host/inclusion-proof.ts
-        packages/user/Supervisor/ui/src/host/key-ids.test.ts
-        packages/user/Supervisor/ui/src/host/key-ids.ts
-        packages/user/Supervisor/ui/src/host/publish-roots-doors.test.ts
-        packages/user/Supervisor/ui/src/host/publish-roots-doors.ts
-        packages/user/Supervisor/ui/src/host/publish-roots.test.ts
-        packages/user/Supervisor/ui/src/host/publish-roots.ts
-        packages/user/Supervisor/ui/src/host/signed-rows.ts
-        packages/user/Supervisor/ui/src/host/transaction.ts
-        packages/user/Supervisor/ui/src/plugin/checkers-request.test.ts
-        packages/user/Supervisor/ui/src/plugin/empty-bytes.test.ts
-        packages/user/Supervisor/ui/src/plugin/plugin-host.ts
-        packages/user/Supervisor/ui/src/sign-in/device-record.test.ts
-        packages/user/Supervisor/ui/src/sign-in/device.ts
-        packages/user/Supervisor/ui/src/sign-in/owner-tx.test.ts
-        packages/user/Supervisor/ui/src/stored-checker.ts
-        packages/user/Supervisor/ui/src/supervisor.ts
-        packages/user/Vault/ui/src/passkey/checker-label.test.ts
-        packages/user/Vault/ui/src/passkey/new-form.testkit.ts
-        packages/user/Vault/ui/src/passkey/signing.test.ts
-        packages/user/Vault/ui/src/passkey/signing.ts
-        packages/user/Vault/ui/src/passkey/signup.test.ts
-        packages/user/Vault/ui/src/passkey/signup.ts
-        rust/clpsi/src/checker.rs
-        rust/clpsi/src/checkers.rs
-        rust/clpsi/src/driver.rs
-        rust/clpsi/src/main.rs
-        rust/clpsi/tests/checkers_command.rs
-        rust/clpsi/tests/checkers_on_node.mjs
-        rust/clpsi/tests/new_form_walk.py
+    listed(SET, 'none', STAYS, '''
+        packages/local/XAdmin/ui/wasm/src/lib.rs  8 bytes or 16 hex beside code=2
+    ''', why=REFUSED_WIDTH),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/README.md  codeId=1
+    ''', why=LEFT),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/system_services.rs  8 bytes or 16 hex beside code=5  code id=1
+    ''', why=STAGED_AND_BEGINS),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/state_deltas.rs  8 bytes or 16 hex beside code=1
+    ''', why=ROW_THAT_LEFT),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/native_functions.rs  8 bytes or 16 hex beside code=1
+        rust/node/psinode-native/tests/nested_reuse/mod.rs  8 bytes or 16 hex beside code=1
+    ''', why=PROOF_BYTES),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psitest/tests/run_action.rs  verifySys beside a member service=1
+    ''', why=ACCOUNT_ASKED),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/signed-transaction.json  8 bytes or 16 hex beside a claim=1  eight bytes, none of them zero, packed before bytes=6
+    ''', why=BEFORE_HELD),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/code-entries.json  eight zero bytes packed before bytes=7  eight bytes, none of them zero, packed before bytes=1
+    ''', why=ROW_OF_AN_ACCOUNT),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/claim_vectors.py  8 bytes or 16 hex beside code=1  8 bytes or 16 hex beside a claim=1
+    ''', why=WIDE_OF_AND_BEFORE),
+    listed(SET, 'none', STAYS, '''
+        libraries/psibase/common/tests/rust-twins.json  eight zero bytes packed before bytes=2  "service": "verify-=4
+    ''', why=TWINS),
+    listed(SET, 'none', STAYS, '''
+        packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
+    ''', why=MODULE_OF),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/delta-attest-rules.json  "service": "verify-=10  service, then rawData=10
+        doc/consensus/vectors/delta-attest-rules.py  "service": "verify-=1  service, then rawData=1
+    ''', why=KEY_NO_READER),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/data/index-block-vectors.txt  eight zero bytes packed before bytes=1
+    ''', why=PRODUCER_ZERO),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/claims.md  code's id=1  code id=1
+    ''', why=BINDING_LEFT),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/cpp-follows.md  8 bytes or 16 hex beside code=3  CodeId=1  CodeIdRefusal=1  bindCodeId=1  checkerId=1  code id=1  codeId=1  code_id=1
+    ''', why=CPP_OWES),
+    listed(SET, 'none', STAYS, '''
+        NEXT.md  8 bytes or 16 hex beside code=1  code id=1
+    ''', why=RECORD_OF_TIPS),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/claims-build.md  8 bytes or 16 hex beside code=58  CODE_BY_ID_HAS_TAIL_CALL=3  CODE_ID_TABLE=2  ClaimIds=3  CodeId=14  CodeIdRefusal=3  CodeIdRow=7  ZERO_ID=3  an id is=15  bindCodeId=2  bind_code_id=3  by its id=14  checkerId=10  checker_id=8  claimIds=1  claim_ids=5  claimedCodeId=4  claimed_code_id=3  code id=14  code's id=11  code-id=4  code-id.json=17  codeId=21  codeIdTable=3  codeOfId=1  code_id=11  code_of_id=5  id of the code=19  id_as_account=3  named by its id=21  not_an_id=3  verify_by_id=2  whose id=9
+    ''', why=BUILD_TEXT),
+    listed(SET, 'Hc', FORMS, '''
     '''),
-    # Listed at first for step 5m, as files that only show a claim or say
-    # an id in a text. Each holds the width of a checker IN CODE: it refuses
-    # or throws at a checker that is not 8 bytes, or not 16 hex digits. From
-    # the width on it stops where it seemed only to show, so the landing
-    # waits for these three as for a file that forms a claim.
-    listed(BROWSER, 'Hc', FORMS, '''
-        packages/system/AuthSig/ui/site/security-data.js
-        packages/user/Home/ui/src/roles-core.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.ts
+    listed(CPP, CPP_FOLLOWS, FORMS, '''
+        libraries/net/test/test_exact_bytes.cpp
+        libraries/psibase/native/src/TransactionContext.cpp
+        libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
+        libraries/psibase/native/tests/PsizamTests.cpp
+        libraries/psibase/native/tests/StorageTimeoutTests.cpp
+        packages/system/Producers/src/Producers.cpp
+        programs/snapshot/LightValidator.hpp
+        programs/snapshot/create-snapshot.cpp
+        programs/snapshot/load-snapshot.cpp
     '''),
+    listed(CPP, CPP_FOLLOWS, TEXT, '''
+        libraries/net/test/test_snapshot_tools.cpp
+    '''),
+    listed(BROWSER, 'Hc', FORMS, '''
+    '''),
+    # For a file of the browser side that holds the width of a checker IN
+    # CODE: it refuses or throws at a checker that is not 8 bytes, or not
+    # 16 hex digits. Such a file does more than show a claim or say an id
+    # in a text, so the landing waits for it as for a file that forms a
+    # claim. The entry holds none today.
+    listed(BROWSER, 'Hc', FORMS, '''
+    '''),
+    # These two keep their entry on purpose. Each is the test of a reader
+    # of a layer's set of keys, and holds one row that hands the reader a
+    # key in the form before the whole hash, a verify service's name in a
+    # member `service` beside the key's bytes, and holds that the reader
+    # takes it for no set of keys. That row is all that is found in them,
+    # one line each: the refusal is tested with the form it refuses.
     listed(BROWSER, '5m', SHOWS, '''
-        packages/system/MultiAuth/ui/new/account-page/key-member.test.ts
-        packages/system/MultiAuth/ui/new/account-page/security.test.ts
-        packages/user/Home/ui/e2e/roles.mjs
         packages/user/Home/ui/src/roles-core.test.ts
         packages/user/Home/ui/src/roles-hooks.test.ts
-        packages/user/Supervisor/ui/src/host/roles-wire.test.ts
     '''),
     listed(BROWSER, '5m', TEXT, '''
-        packages/shared-ui/lib/fingerprint.ts
-        packages/system/AuthSig/ui/e2e/account-page.mjs
-        packages/system/AuthSig/ui/e2e/security-mock.mjs
-        packages/system/AuthSig/ui/site/hooks.js
-        packages/system/MultiAuth/ui/e2e/shared-account.mjs
-        packages/system/MultiAuth/ui/new/src/account-hooks.js
-        packages/user/Home/ui/src/roles-hooks.ts
     '''),
     listed(BROWSER, 'Hc', TEXT, '''
-        packages/user/Host/plugin/types/wit/world.wit
-        packages/user/Supervisor/ui/src/queries/record.graphql
-        packages/user/Vault/ui/src/passkey/account-keys.ts
-        rust/clpsi/README.md
     '''),
     listed(BROWSER, 'none', STAYS, '''
         packages/user/Vault/ui/src/passkey/secret-key.test.ts  whose id=1
@@ -667,6 +703,10 @@ LISTED = together(
     listed(BROWSER, 'none', STAYS, '''
         packages/user/Home/ui/src/intro-wire.ts  16 hex digits=1
     ''', why=WIDE_OF),
+    listed(BROWSER, 'none', STAYS, '''
+        packages/user/Supervisor/ui/src/host/answers.applied.fixture.json  a verify- account packed before bytes=1
+        packages/user/Supervisor/ui/src/host/answers.refused.fixture.json  a verify- account packed before bytes=1
+    ''', why=RECORDED),
 )
 
 
@@ -683,15 +723,18 @@ def judge(found, entries, landing=False):
             wrong.append('%s: not on the list (%s)' % (path, _shown(found[path])))
     for path in sorted(entries):
         keeper, step, kind, why, counts = entries[path]
-        if keeper != keeper_of(path):
-            wrong.append('%s: listed as kept by %s, and its folder is kept by %s' % (path, keeper, keeper_of(path)))
+        if keeper != keeper_of(path, kind):
+            wrong.append('%s: listed as kept by %s, and it is kept by %s' % (path, keeper, keeper_of(path, kind)))
         if path not in found:
             wrong.append('%s: listed, and holds no pattern any more: its entry goes' % path)
         elif kind == STAYS and found[path] != counts:
             wrong.append('%s: may stay with (%s), and holds (%s)' % (path, _shown(counts), _shown(found[path])))
-        if landing and kind == FORMS:
+        if not landing or keeper == CPP:
+            # (what follows in C++ lands after: the landing passes over it)
+            continue
+        if kind == FORMS:
             wrong.append('%s: %s and is still listed (keeper: %s; step %s)' % (path, kind, keeper, step))
-        elif landing and keeper == SET and kind != STAYS:
+        elif keeper == SET and kind != STAYS:
             wrong.append('%s: %s, is of this set and is still listed (step %s)' % (path, kind, step))
     return wrong
 
@@ -821,6 +864,80 @@ def self_test():
         holds('a/b.' + kind, '/// 1 to 16 of them, 48 bytes', {}, 'other numbers')
     holds('a/b.ts', '// a number of 8 bytes', {}, '8 bytes outside an interface in words')
 
+    # What a claim is given where no compiler reads: 8 bytes made of a
+    # number, or an account's name.
+    for line in (
+            'const claims = [{ verifier: eightBytes(checker), rawData: key }];',
+            'const Claim = record("Claim", { verifier: fixedBytes(8), rawData: bytes });',
+            'claim = {"verifier": number.to_bytes(8, "little"), "rawData": key}',
+            'const claim = { verifier: packed.subarray(4, 4 + 8), rawData };',
+            "claim['verifier'] = le64(checker_number)[:8]",
+    ):
+        for kind in ('ts', 'py', 'mjs'):
+            holds('a/b.' + kind, line, {EIGHT: 1}, 'a verifier given 8 bytes')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+    holds('a/b.ts', 'const claims = [{ verifier: checker.codeHash, rawData: key }];', {}, 'a verifier given a hash')
+    holds('a/b.ts', 'record("Claim", { verifier: fixedBytes(32), rawData: bytes })', {}, 'a verifier of 32 bytes')
+    holds('a/b.ts', '{ verifier: hash, rawData: key, weight: 8 }', {}, 'an 8 in another member')
+    holds('a/b.ts', 'verifier: sha256(code), // 8 lines above', {}, 'an 8 after the value')
+    holds('a/b.ts', 'if (claim.verifier === other.verifier) return 8;', {}, 'a comparison')
+    holds('a/b.ts', 'const verifier = hashes[18];', {}, 'another number')
+    for line in ('verifier = "verify-sig",', "{ id: 'k1', verifier: 'verify-k1' }", '"verifier": "verify-k1",'):
+        for kind in ('ts', 'py', 'json'):
+            holds('a/b.' + kind, line, {NAMED: 1}, 'a verifier given an account')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+    holds('a/b.json', '"verifier": "%s",' % ('5e' * 32), {}, 'a verifier given a hash, as text')
+    # A verifier given 16 hex digits as text: an account's number, eight
+    # zero bytes, the first 8 bytes of a hash.
+    for line in ('"verifier": "0000fa8f55e48771",', '"verifier": "0000000000000000"',
+                 "{ verifier: '93a44bbb96c75121', rawData }", 'verifier = "93A44BBB96C75121"',
+                 '\\"verifier\\": \\"93a44bbb96c75121\\"'):
+        for kind in ('ts', 'py', 'json'):
+            holds('a/b.' + kind, line, {GIVEN_HEX: 1}, 'a verifier given 16 hex digits')
+        holds('a/b.rs', line, {}, 'a file a compiler reads')
+    holds('a/b.json', '"verifier": "%s",' % ('5e' * 31), {}, 'a verifier given 62 hex digits')
+    holds('a/b.json', '"verifier": "0000fa8f55e4877",', {}, 'a verifier given 15 hex digits')
+    holds('a/b.json', '"verifier": "0000fa8f55e487710",', {}, 'a verifier given 17 hex digits')
+    holds('a/b.json', '"verified": "0000fa8f55e48771",', {}, 'another member given 16 hex digits')
+    for width in WIDTHS:
+        for kind in ('ts', 'py', 'sh'):
+            holds('a/b.' + kind, "/** A claim's %s from the number they are. */" % width, {CLAIM_WIDTH: 1},
+                  'a width beside a claim')
+            holds('a/b.' + kind, '# the VERIFIER, %s' % width.upper(), {CLAIM_WIDTH: 1}, 'a width beside a claim, in capitals')
+            holds('a/b.' + kind, "// the claim's checker is %s" % width, {WIDTH: 1}, 'a width beside code and a claim: once')
+    holds('a/b.wit', "/// a claim's 8 bytes", {'8 bytes': 1, CLAIM_WIDTH: 1}, 'an interface in words, of a claim')
+
+    # A verify- account packed before bytes, in hex, in every kind of file.
+    k1, sig = '0000fa8f55e48771', '0000d6ee54e48771'
+    for account in (k1, sig, k1.upper()):
+        for path in ('a/b.json', 'a/b.rs', 'a/b.hpp', 'a/b.txt'):
+            holds(path, '"packed": "04000000%s%s%s0102"' % ('0c000000', account, '0c000000'), {PACKED: 1},
+                  'a claim packed in the form that left')
+    holds('a/b.json', '"packed": "0c0000000000000000e0cd610c000000"', {}, 'another account before bytes')
+    holds('a/b.json', '"packed": "24000000%s240000000102"' % ('5e' * 32), {}, 'a claim packed with its hash')
+    holds('a/b.json', '"packed": "%s"' % k1, {}, 'the account alone')
+    none = '0c000000' + '00' * 8 + '0c000000'
+    for path in ('a/b.json', 'a/b.txt', 'a/b.rs'):
+        holds(path, '"claim": "%s",' % none, {PACKED_ZERO: 1}, 'a claim that names no service, in the form that left')
+        # (in capitals, and with one capital)
+        holds(path, '"claim": "%s",' % none.upper(), {PACKED_ZERO: 1}, 'the same in capitals')
+        holds(path, '"claim": "0C000000%s0c000000",' % ('00' * 8), {PACKED_ZERO: 1}, 'the same with one capital')
+    # What a transaction's claim had before bytes: the first 8 bytes of a
+    # hash, none of them zero here.
+    short = '93a44bbb96c75121'
+    for eight in (short, short.upper()):
+        for path in ('a/b.json', 'a/b.txt', 'a/b.rs'):
+            holds(path, '"transaction": "15000000%s%s%s3036301006"' % ('0c000000', eight, '0c000000'), {PACKED_ID: 1},
+                  "a transaction's claim packed in the form that left")
+    holds('a/b.json', '"x": "0c000000aabbccddeee487710c000000"', {PACKED: 1, PACKED_ID: 1},
+          'a verify- account with no zero byte: found as both')
+    holds('a/b.json', '"x": "0c000000%s0c000000"' % ('93a44bbb96c751' + '00'), {}, 'eight bytes with a zero among them')
+    holds('a/b.json', '"x": "0c000000%s0c000000"' % ('0' + short[1:]), {PACKED_ID: 1},
+          'a zero digit is no zero byte')
+    holds('a/b.json', '"x": "24000000%s24000000"' % short, {}, 'the 8 bytes before another offset')
+    holds('a/b.json', '"claim": "24000000%s24000000",' % ('00' * 32), {}, 'a claim that names no code')
+    holds('a/b.json', '"x": "0c000000%s0c000000"' % ('00' * 7 + '01'), {}, 'another number before bytes')
+
     # The entry action formed by hand.
     by_hand = 'let action = Action {\n    service: claim.service,\n    method: MethodNumber::from("verifySys"),\n};'
     holds('a/b.rs', by_hand, {ENTRY: 1}, 'the entry formed by hand')
@@ -833,6 +950,52 @@ def self_test():
     holds('a/b.rs', 'method: MethodNumber::from("verifySys"),', {}, 'the method alone')
     holds('a/b.rs', 'the verifySys of a verify service', {}, 'the method beside a word and no member')
     holds('a/b.md', by_hand, {}, 'a text that shows the entry')
+
+    # Written in C++: the claim declared with an account, and the record's
+    # `aggregateFinality` declared as one. In no other kind of file, and
+    # not the key at rest.
+    for kind in sorted(CPP_KINDS):
+        holds('a/b.' + kind, '      PSIO_REFLECT(Claim, service, rawData)', {DECLARED: 1}, 'a claim declared with service')
+        holds('a/b.' + kind, 'PSIO_REFLECT( Claim ,service,rawData)', {DECLARED: 1}, 'the same, spaced otherwise')
+        holds('a/b.' + kind, '      PSIO_REFLECT(Claim, verifier, rawData)', {}, 'a claim declared with its hash')
+        holds('a/b.' + kind, '      PSIO_REFLECT(ClaimKey, service, rawData)', {}, 'a key at rest, declared')
+        holds('a/b.' + kind, '      PSIO_REFLECT(Claim, serviceName, rawData)', {}, 'a longer member')
+        holds('a/b.' + kind, '      std::optional<AccountNumber> aggregateFinality;', {DECLARED_AGGREGATE: 1},
+              'aggregateFinality declared an account')
+        holds('a/b.' + kind, 'std::optional<psibase::AccountNumber>  aggregateFinality = {})', {DECLARED_AGGREGATE: 1},
+              'the same, as an argument')
+        holds('a/b.' + kind, '      std::optional<Checksum256> aggregateFinality;', {}, 'aggregateFinality declared a hash')
+    # Written in C++: a claim formed with the member `service` by name,
+    # after the type's name or handed to a list named `claims`; on one
+    # line, or with the brace's opening on the line before. Not an
+    # action, not a key at rest, not a comparison, and in no other kind
+    # of file.
+    for kind in sorted(CPP_KINDS):
+        for line in ('   Claim claim{.service = VerifyWithCall::service};',
+                     '       .signer   = Claim{.service = AccountNumber{"verify-sig"},',
+                     '   psibase::Claim         pubkey{.service = psibase::requireVerifierFor(key),',
+                     '   trx.claims.push_back({.service = AccountNumber{"nobody"}});',
+                     '   trx.claims = {{.service = service, .rawData = key}};',
+                     '   std::vector<Claim> all{{.service = a}, {.service = b}};',
+                     '   Claim claim{\n       .service = verifier,',
+                     '   trx.claims.push_back(\n       {.service = verifier, .rawData = key});'):
+            holds('a/b.' + kind, line, {FORMED: 1}, 'a claim formed with .service')
+        for line in ('   Claim claim{*verifyHash, {}};',
+                     '   trx.claims.push_back({.verifier = hash, .rawData = key});',
+                     '   ClaimKey key{.service = verifier, .rawData = bytes};',
+                     '   Action act{.service = claim.verifier,',
+                     '   check(claims.empty(), "no claims"); Action act{.service = service};',
+                     '   call(claims, Action{.service = service});',
+                     '   out.push_back(GenesisService{\n       .service = account,',
+                     '   if (claims.size() && row.service == service)',
+                     '   Claim claim{\n       .verifier = hash,'):
+            holds('a/b.' + kind, line, {}, 'no claim formed with .service')
+    holds('a/b.rs', 'Claim claim{.service = VerifyWithCall::service};', {},
+          'a claim formed with .service, quoted in another kind of file')
+    holds('a/b.md', '`Claim claim{.service = VerifyWithCall::service}`', {},
+          'a claim formed with .service, quoted in a text')
+    holds('a/b.rs', '// PSIO_REFLECT(Claim, service, rawData)', {}, 'the declaration quoted in another kind of file')
+    holds('a/b.md', '`std::optional<AccountNumber> aggregateFinality`', {}, 'the declaration quoted in a text')
 
     # The list. A key at rest may stay, with its pattern and its lines.
     verify_k1 = '"service": "verify-'
@@ -861,6 +1024,10 @@ def self_test():
            "a file of the browser side's folders listed as this set's")
     judged({'node/run.rs': {'code_id': 1}}, listed(BROWSER, 'Hc', FORMS, 'node/run.rs'), 1,
            "a file of this set's folders listed as the browser side's")
+    judged({host + 'owner.ts': {EIGHT: 1}}, signs, 2, 'a file that gives a claim 8 bytes and is not listed')
+    owner = listed(BROWSER, 'Hc', FORMS, host + 'owner.ts')
+    judged({host + 'owner.ts': {EIGHT: 1}}, owner, 0, 'the same file, listed')
+    judged({host + 'owner.ts': {EIGHT: 1}}, owner, 1, 'the landing: a file that gives a claim 8 bytes', landing=True)
     judged({'node/keys.json': key}, stays, 0, 'the landing: what may stay', landing=True)
     judged({host + 'sign.ts': {'codeId': 1}}, signs, 1, "the landing: a file that forms a claim, the browser side's",
            landing=True)
@@ -872,6 +1039,48 @@ def self_test():
            landing=True)
     judged({'a.ts': {'codeId': 1}}, listed(SET, 'Hc', SHOWS, 'a.ts'), 1,
            'the landing: a file of this set that shows a claim', landing=True)
+
+    # What is written in C++, is to be mended and is the node program's, a
+    # tool's or a test's follows in C++, and the landing passes over it
+    # whatever its kind. A service written in C++ and the service library
+    # are this set's, and the landing asks them mended.
+    for path in ('libraries/psibase/native/src/Claim.cpp', 'programs/snapshot/Claim.hpp',
+                 'packages/system/Some/test/Some-test.cpp', 'libraries/psibase/common/tests/claim.cpp',
+                 'packages/system/Producers/src/Producers.cpp'):
+        cpp = {path: {DECLARED: 1}}
+        follows = listed(CPP, CPP_FOLLOWS, FORMS, path)
+        judged(cpp, follows, 0, 'a file written in C++ that follows in C++: ' + path)
+        judged(cpp, follows, 0, 'the landing: a file that follows in C++ and forms a claim: ' + path, landing=True)
+        judged({path: {'code id': 1}}, listed(CPP, CPP_FOLLOWS, TEXT, path), 0,
+               'the landing: a text that follows in C++: ' + path, landing=True)
+        judged({}, follows, 1, 'a file that follows in C++ and holds nothing any more: ' + path)
+        judged({}, follows, 1, 'the landing: a file that follows in C++ and holds nothing any more: ' + path,
+               landing=True)
+        judged(cpp, listed(SET, 'Hc', FORMS, path), 1, "a file that follows in C++ listed as this set's: " + path)
+        judged(cpp, {}, 1, 'a file that follows in C++ and is not listed: ' + path)
+    for path in ('libraries/psibase/common/include/psibase/claim.hpp', 'libraries/psibase/service/src/claim.cpp',
+                 'packages/system/Some/src/Some.cpp', 'packages/local/Some/include/services/local/Some.hpp'):
+        cpp = {path: {DECLARED: 1}}
+        ours = listed(SET, 'Hc', FORMS, path)
+        judged(cpp, ours, 0, "a service written in C++ is this set's: " + path)
+        judged(cpp, ours, 1, 'the landing: a service written in C++ that forms a claim: ' + path, landing=True)
+        judged({path: {'code id': 1}}, listed(SET, 'Hc', TEXT, path), 1,
+               'the landing: a text of a service written in C++: ' + path, landing=True)
+        judged(cpp, listed(CPP, CPP_FOLLOWS, FORMS, path), 1,
+               'a service written in C++ listed as following in C++: ' + path)
+        judged(cpp, listed(CPP, CPP_FOLLOWS, FORMS, path), 1,
+               'the landing: a service written in C++ listed as following in C++: ' + path, landing=True)
+    judged({'libraries/psibase/native/src/setcode.cpp': {'code id': 1}},
+           listed(SET, 'none', STAYS, 'libraries/psibase/native/src/setcode.cpp  code id=1', why='a staged upload'),
+           0, 'a file written in C++ that may stay keeps its keeper')
+    judged({'node/run.rs': {'code_id': 1}}, listed(CPP, CPP_FOLLOWS, FORMS, 'node/run.rs'), 1,
+           'a file not written in C++ listed as following in C++')
+    for keeper, step in ((CPP, 'Hc'), (CPP, 'none'), (SET, CPP_FOLLOWS), (BROWSER, CPP_FOLLOWS)):
+        try:
+            listed(keeper, step, FORMS, 'lib/claim.hpp')
+            failed.append('an entry of %s with the step %r was taken' % (keeper, step))
+        except AssertionError:
+            pass
 
     for line in failed:
         print('self-test: wrong answer: %s' % line)
@@ -942,7 +1151,7 @@ def main(argv):
     for line in wrong:
         print(line)
     summary = '%d file(s) hold a short name for code; the list has %d' % (len(found), len(LISTED))
-    for keeper in (SET, BROWSER):
+    for keeper in (SET, BROWSER, CPP):
         kinds = [entry[2] for entry in LISTED.values() if entry[0] == keeper]
         if kinds:
             summary += '; %s %d (%s)' % (keeper, len(kinds), ', '.join(
@@ -953,8 +1162,8 @@ def main(argv):
         print('A file that is not listed names code by an id: name it by its hash, or give it an entry')
         print('with its keeper, step and kind. A listed file that holds nothing any more loses its entry.')
         if landing:
-            print('The landing waits for every file that forms or signs a claim, whoever keeps it, and for')
-            print('every entry of this set that is to be mended.')
+            print("The landing waits for every file that forms or signs a claim, this set's or the browser")
+            print("side's, and for every entry of this set that is to be mended. Not for what follows in C++.")
         return 1
     print('check-code-by-hash: %s' % summary)
     return 0

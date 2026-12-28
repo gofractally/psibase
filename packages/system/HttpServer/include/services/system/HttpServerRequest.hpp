@@ -173,6 +173,18 @@ namespace SystemService::http_detail
    /// request carried under this name is removed with the other.
    inline constexpr std::string_view hostSessionHeader = "X-Psibase-Host-Session";
 
+   /// The header by which the last step of a sign-in
+   /// (`POST /common/accept-session`) is told whether this browser has a
+   /// visitor's cookie that stands (gofractally/psibase#3532): `1` where
+   /// the node reads the cookie as somebody, `0` where the browser has
+   /// none or the one it has names nobody. A service is never shown that
+   /// cookie (stripAuthenticationHeaders), and the route may be asked to
+   /// leave one that stands as it is. Only the node sets it, only on a
+   /// POST to that route, and always one of the two values there: a route
+   /// that finds neither was not told. Whatever a request carried under
+   /// this name is removed with the other two.
+   inline constexpr std::string_view visitorStandsHeader = "X-Psibase-Visitor-Stands";
+
    /// WHAT A REPLY THROUGH `/proxy/<service>/...` MAY BE
    /// (gofractally/psibase#2328, 4.3). Such a reply is another service's
    /// answer delivered on the asking host's origin, for that host's page
@@ -279,8 +291,12 @@ namespace SystemService::http_detail
 
    inline void stripViaHeader(psibase::HttpRequest& request)
    {
-      std::erase_if(request.headers, [](const auto& header)
-                    { return header.matches(viaHeader) || header.matches(hostSessionHeader); });
+      std::erase_if(request.headers,
+                    [](const auto& header)
+                    {
+                       return header.matches(viaHeader) || header.matches(hostSessionHeader) ||
+                              header.matches(visitorStandsHeader);
+                    });
    }
 
    /// How long a browser may keep the answer to a preflight, in seconds.

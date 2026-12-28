@@ -6,7 +6,8 @@ six vector files beside it:
                               that names a block
     claim-gas.json            the 16-bit budget, the limit in force, the sum over a
                               transaction's claims, the row that keeps the limit
-    code-id.json              the 64-bit id of verify code and the rule that binds it
+    code-hash.json            the hash that names verify code, and the one action a node
+                              enters such code with
     stored-code.json          code as one Brotli stream, and the size its uploader states
     code-window.json          the window the tools' compressor states for a module of a length
                               (the tools' choice, no rule of the chain)
@@ -82,9 +83,57 @@ def login_data(root_host, nonce):
     return u32(8) + u32(8) + u32(nonce) + root_host.encode()
 
 
-def claim(code_id, raw):
-    assert len(code_id) == 8
-    return u32(12) + code_id + u32(12) + raw
+def claim(named, raw):
+    """A claim (doc/consensus/claims-build.md, H.2): 36 as a u32 (the size of the fixed part:
+    the 32 bytes and one offset), the hash of the code that checks the claim, 36 as a u32
+    (where rawData begins, from the start of the fixed part), then rawData to the end."""
+    assert len(named) == 32
+    return u32(36) + named + u32(36) + raw
+
+
+# What a reader refuses a claim's bytes with. The texts are those of the Rust library's
+# reader of a record; a reader in another language need only refuse.
+CUTS = "pssz: header cuts a known field"
+MISSING = "pssz: required record field missing"
+PARTIAL = "pssz: partial unknown optional slot"
+NO_OFFSET = "pssz: invalid record payload offset"
+TRUNCATED = "pssz: record fixed region truncated"
+
+
+def read_claim(packed):
+    """THE FORMAT'S READER OF A RECORD, FOR A CLAIM (the 32 bytes, then the offset of rawData).
+    The rule is the format's own (PSSZ: external/psio/docs/pssz-optional-evolution.md, and
+    pssz-spec.md, 7.3 and 7.4): a record's fixed part may be LONGER than a reader knows, by
+    whole places of 4 bytes, each an offset; "The first payload begins at the writer's
+    fixed-region size; offsets are monotone, within the enclosing value"; "A header that
+    cuts through a known slot or omits a required field is invalid". What a longer fixed
+    part names beyond rawData, this reader drops.
+
+    Returns (the 32 bytes, rawData, the bytes dropped), or the text of the refusal."""
+    if len(packed) < 4:
+        return "pssz: record header truncated"
+    fixed = int.from_bytes(packed[:4], "little")
+    body = packed[4:]
+    if fixed > len(body):
+        return TRUNCATED
+    if fixed > 36 and (fixed - 36) % 4:
+        return PARTIAL
+    at = 0
+    for size in (32, 4):
+        if size > fixed - at:
+            # the fixed part ends inside this member, or before it begins
+            return CUTS if at != fixed else MISSING
+        at += size
+    places = [int.from_bytes(body[i:i + 4], "little") for i in range(32, fixed, 4)]
+    if places[0] != fixed:
+        return NO_OFFSET
+    for before, place in zip(places, places[1:]):
+        if place < before:
+            return NO_OFFSET
+    if places[-1] > len(body):
+        return NO_OFFSET
+    ends = places[1] if len(places) > 1 else len(body)
+    return body[:32], body[places[0]:ends], body[ends:]
 
 
 def packed_list(items):
@@ -363,8 +412,9 @@ KEY = bytes.fromhex("3036301006072a8648ce3d020106052b8104000a03220002207bba70bc6
                     "d68026c51f6326f8ccedcbd2c1b7eb82")
 
 
-def code_id(code):
-    return sha256(code)[:8]
+def code_hash(code):
+    """What names code: the hash of its bytes, all 32."""
+    return sha256(code)
 
 
 def hx(b):
@@ -372,7 +422,7 @@ def hx(b):
 
 
 def signed_transaction_file():
-    verifier = code_id(EMPTY_MODULE)
+    verifier = code_hash(EMPTY_MODULE)
     headers = []
     for expiration in (0, 1, 2**32 - 1, 1_700_000_000, I64_MIN, I64_MAX):
         headers.append((expiration, 0, 0, 0))
@@ -453,7 +503,7 @@ def signed_transaction_file():
                 [credit], one_claim, 8192, b8192),
         tx_case("two actions, two claims", (1_800_000_008, 0, 387 & 0x7F, 0x4000),
                 [credit, action(ALICE, TOKENS, CREDIT, b"")],
-                [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")], 387, b387),
+                [claim(verifier, KEY), claim(code_hash(b"another verifier"), b"\x01\x02")], 387, b387),
         tx_case("no claim", (1_800_000_008, 0, 387 & 0x7F, 0), [credit], [], 387, b387,
                 "nothing signs it, and its budget is 0"),
         tx_case("a sign-in: it names no block", (1_800_000_008, 1, 0, 0x2000),
@@ -476,7 +526,7 @@ def signed_transaction_file():
     with_one = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000), [credit], one_claim)
     with_two = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x4000),
                            [credit, action(ALICE, TOKENS, CREDIT, b"")],
-                           [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")])
+                           [claim(verifier, KEY), claim(code_hash(b"another verifier"), b"\x01\x02")])
     pushed = [
         pushed_case("no claim, no proof", with_no_claim, []),
         pushed_case("one proof of 64 bytes", with_one, [some_bytes("proof 1", 64)]),
@@ -486,6 +536,145 @@ def signed_transaction_file():
         pushed_case("an empty proof before one of 64 bytes", with_two,
                     [b"", some_bytes("proof 2", 64)]),
     ]
+    # A claim alone, member by member and packed (H.2). In JSON `verifier` is the 32 bytes as
+    # 64 hex digits.
+    def claim_case(name, named, raw, note=None):
+        case = {"name": name, "verifier": hx(named), "rawData": hx(raw),
+                "packed": hx(claim(named, raw))}
+        if note:
+            case["note"] = note
+        return case
+
+    claim_cases = [
+        claim_case("a key's claim", verifier, KEY),
+        claim_case("no rawData", code_hash(b"another verifier"), b""),
+        claim_case("a hash whose first eight bytes are zero (made up): it names code as any "
+                   "other does", bytes(8) + bytes(range(0x09, 0x21)), b"\x01\x02"),
+        claim_case("32 zero bytes, which name no code", bytes(32), b"",
+                   "a producer without a key has this claim, with the empty proof; a "
+                   "transaction that holds it is refused by the node, not by the reader"),
+    ]
+
+    # BYTES OF THE FORM BEFORE THE WHOLE HASH ARE NO CLAIM (H.8, test 2). That form was 12 as
+    # a u32 (the size of a fixed part of 8 bytes and one offset), the 8 bytes, 12 again, then
+    # rawData. A reader refuses the transaction that holds one, at the size of the fixed part:
+    # 12 ends inside the 32 bytes.
+    def old_claim(raw):
+        return u32(12) + verifier[:8] + u32(12) + raw
+
+    def refused_case(name, claims, why, words):
+        # (`words` is this program's own reading of the claims, by `read_claim`: the first
+        # claim that is refused, and what with)
+        read = [read_claim(c) for c in claims]
+        assert [r for r in read if isinstance(r, str)][:1] == [words], (name, read)
+        packed = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000 * len(claims)),
+                             [credit], claims)
+        proofs = [some_bytes("proof %d" % (i + 1), 64) for i in range(len(claims))]
+        return {"name": name, "transaction": hx(packed), "proofs": [hx(p) for p in proofs],
+                "packed": hx(signed_transaction(packed, proofs)), "why": why, "words": words}
+
+    def shaped(fixed, places, after):
+        """A claim's bytes written out: the size of its fixed part, the 32 bytes, what stands
+        in the fixed part after them, what stands after the fixed part."""
+        return u32(fixed) + verifier + b"".join(u32(p) for p in places) + after
+
+    data = b"\xd1\xd2"
+
+    # The third case is for a reader that does not read the size of the fixed part and takes
+    # the 32 bytes and the offset where a claim of 32 bytes has them: this claim of the old
+    # form has 36 there, and everything after its first four bytes is a claim of 32 bytes.
+    looks_whole = old_claim(bytes(range(0x40, 0x54)) + u32(36) + b"\x01\x02")
+    assert looks_whole[:4] == u32(12)
+    assert looks_whole[4:] == claim(looks_whole[4:36], b"\x01\x02")[4:]
+    refused = [
+        refused_case("one claim of the form before the whole hash", [old_claim(KEY)],
+                     "the claim's fixed part is 12: 8 bytes and one offset", CUTS),
+        refused_case("two claims, the second of the form before the whole hash",
+                     [claim(verifier, KEY), old_claim(KEY)],
+                     "the second claim's fixed part is 12", CUTS),
+        refused_case("a claim of the form before the whole hash whose bytes after the size "
+                     "are those of a claim of 32 bytes", [looks_whole],
+                     "the claim's fixed part is 12. A reader that skips that number finds 32 "
+                     "bytes, then 36 where the offset of rawData would be, then two bytes: it "
+                     "takes what is refused", CUTS),
+        # EVERY OTHER SIZE UNDER 36, each with the whole body of a claim of 32 bytes behind
+        # it: a reader that refuses 12 alone takes them.
+        refused_case("a fixed part of 0", [shaped(0, [36], data)],
+                     "the fixed part ends before the 32 bytes begin", MISSING),
+        refused_case("a fixed part of 13", [shaped(13, [36], data)],
+                     "the fixed part ends inside the 32 bytes", CUTS),
+        refused_case("a fixed part of 32", [shaped(32, [36], data)],
+                     "the fixed part ends before the offset of rawData begins", MISSING),
+        refused_case("a fixed part of 35", [shaped(35, [36], data)],
+                     "the fixed part ends inside the offset of rawData", CUTS),
+        # OVER 36 a fixed part grows by whole places of 4 bytes
+        refused_case("a fixed part of 37", [shaped(37, [37], b"\x00" + data)],
+                     "one byte over 36 is no whole place of 4 bytes", PARTIAL),
+        refused_case("a fixed part of 38", [shaped(38, [38], b"\x00\x00" + data)],
+                     "two bytes over 36 are no whole place of 4 bytes", PARTIAL),
+        refused_case("a fixed part of 39", [shaped(39, [39], b"\x00\x00\x00" + data)],
+                     "three bytes over 36 are no whole place of 4 bytes", PARTIAL),
+        # AT 36 the offset is 36
+        refused_case("a fixed part of 36 and an offset of 38",
+                     [shaped(36, [38], b"\xee\xee" + data)],
+                     "two bytes would stand between the fixed part and rawData: rawData "
+                     "begins at once after the fixed part", NO_OFFSET),
+        refused_case("a fixed part of 36 and an offset of 32", [shaped(36, [32], data)],
+                     "the offset points into the fixed part", NO_OFFSET),
+        refused_case("a fixed part of 36 and an offset of 0", [shaped(36, [0], data)],
+                     "the offset points at the fixed part's first byte", NO_OFFSET),
+        refused_case("a fixed part of 36 and an offset one past the end of the claim",
+                     [shaped(36, [36 + len(data) + 1], data)],
+                     "the offset is not 36, and points past the claim's last byte",
+                     NO_OFFSET),
+        # A LONGER FIXED PART whose places are not offsets in order
+        refused_case("a fixed part of 40 whose first place is 36",
+                     [shaped(40, [36, 40 + len(data)], data)],
+                     "the offset of rawData is not the size of the fixed part, 40: it points "
+                     "into the fixed part", NO_OFFSET),
+        refused_case("a fixed part of 40 whose second place is before the first",
+                     [shaped(40, [40, 39], data)],
+                     "the second place, 39, is under the first, 40: the places are offsets "
+                     "in order", NO_OFFSET),
+        refused_case("a fixed part of 40 whose second place is past the end of the claim",
+                     [shaped(40, [40, 40 + len(data) + 1], data)],
+                     "the second place points past the claim's last byte", NO_OFFSET),
+    ]
+    assert {case["words"] for case in refused} == {CUTS, MISSING, PARTIAL, NO_OFFSET}
+
+    # A LONGER FIXED PART THAT IS TAKEN. The format lets a record gain members at its end,
+    # each one more place of 4 bytes in the fixed part, and a reader that does not know them
+    # reads the record without them (`read_claim`). So these bytes are read as a claim, and
+    # the claim that is read packs to OTHER bytes, the plain form: one claim, two byte
+    # strings. Nothing forms the longer one today.
+    def longer_case(name, places, after, note):
+        fixed = 36 + 4 * (len(places) - 1)
+        assert places[0] == fixed
+        packed = shaped(fixed, places, after)
+        named, raw, dropped = read_claim(packed)
+        assert named == verifier and raw + dropped == after
+        plain = claim(named, raw)
+        assert plain != packed and read_claim(plain) == (named, raw, b"")
+        trx = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000), [credit], [packed])
+        return {"name": name, "packed": hx(packed), "verifier": hx(named), "rawData": hx(raw),
+                "dropped": hx(dropped), "plain": hx(plain), "transaction": hx(trx),
+                "note": note}
+
+    taken_longer = [
+        longer_case("a fixed part of 40, places 40 and 40", [40, 40], data,
+                    "rawData ends where it begins: it is empty, and the two bytes are dropped"),
+        longer_case("a fixed part of 40, places 40 and 41", [40, 41], data,
+                    "rawData is one byte, and one byte is dropped"),
+        longer_case("a fixed part of 40, places 40 and 42 (the end)", [40, 42], data,
+                    "rawData is both bytes, and nothing is dropped: what the second place "
+                    "names is empty"),
+        longer_case("a fixed part of 44, places 44, 44 and 46", [44, 44, 46], data,
+                    "two places more: rawData is empty, and the two bytes are dropped"),
+    ]
+    # (the plain form and every refused shape, read by the same reader)
+    assert all(read_claim(bytes.fromhex(case["packed"])) ==
+               (bytes.fromhex(case["verifier"]), bytes.fromhex(case["rawData"]), b"")
+               for case in claim_cases)
     named = []
     for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
         for index in (0, 1, 2, 3, 127, 128, 129, 130, 255):
@@ -501,7 +690,73 @@ def signed_transaction_file():
                  "refBlockIndex under 128 names the newest block whose number has those low 7 "
                  "bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has "
                  "those low 7 bits; the first block of a chain is 2, and it stands for the multiple "
-                 "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
+                 "0 until block 1,048,576 takes that slot; a slot never written names nothing",
+                 "a claim = 24000000 | codeHash | 24000000 | rawData: 36 as a u32 (the size of "
+                 "its fixed part: the 32 bytes and one offset), the 32 bytes of the hash of the "
+                 "code that checks the claim, 36 again (where rawData begins), then rawData to "
+                 "the end of the claim",
+                 "A CLAIM IS READ BY THE FORMAT'S OWN READER OF A RECORD, and by no reader "
+                 "made for it. The rule is PSSZ's (external/psio at the pin: "
+                 "docs/pssz-optional-evolution.md, lines 5 and 9; docs/pssz-spec.md, 7.3 and "
+                 "7.4), in its words: 'Every appended optional occupies one width-sized offset "
+                 "slot when present in that region'; 'An older reader can therefore read "
+                 "unknown suffix slots as offsets without knowing the appended payload types. "
+                 "These offsets also delimit its last known variable payload'; 'The first "
+                 "payload begins at the writer's fixed-region size; offsets are monotone, "
+                 "within the enclosing value, and may be equal for empty optional payloads. "
+                 "The unknown suffix length is a multiple of the offset width relative to the "
+                 "known fixed region'; 'A header that cuts through a known slot or omits a "
+                 "required field is invalid'. The width is 4",
+                 "for a claim that is: the fixed part is 36 OR MORE. UNDER 36 the claim is "
+                 "REFUSED and never read as a shorter claim: a size that ends inside a member "
+                 "(12, the form before the whole hash; 13; 35) and a size that ends before a "
+                 "member begins (0; 32). AT 36 the offset is 36: rawData begins at once after "
+                 "the fixed part, and every byte after it to the end of the claim is rawData. "
+                 "OVER 36 the fixed part grows only by whole places of 4 bytes, each an "
+                 "offset, in order: the offset of rawData is then the size of the fixed part "
+                 "itself, the place after it says where rawData ends, and the bytes from there "
+                 "on THIS VERSION DROPS. 37, 38 and 39 are refused, and so is a place that is "
+                 "no offset in order or that points past the end of the claim",
+                 "what follows from it: one claim (the 32 bytes and rawData) has more than "
+                 "one byte string. The id and the signatures are over the bytes as they are "
+                 "sent, so two byte strings are two transactions "
+                 "(doc/consensus/header-v2.md, 'What L3 does not reach'); a claim's code is "
+                 "shown the 32 bytes and rawData and never the dropped bytes. FORM THE PLAIN "
+                 "FORM ONLY (`claim`). `takenLonger` has claims with a longer fixed part, "
+                 "which a reader takes: `packed` is the claim as it is read, `verifier` and "
+                 "`rawData` what is read, `dropped` the bytes after rawData, `plain` the "
+                 "bytes the claim that was read packs to, and `transaction` the first "
+                 "transaction of this file with `packed` as its claim",
+                 "`refused` has the cases. THE BYTES TO REFUSE ARE `transaction`, where it is "
+                 "read as a transaction. `packed` is NOT bytes that are refused as they stand, "
+                 "which `packed` of a refused case is in other files of this folder: it is the "
+                 "record that is pushed around the transaction, with a proof for each claim. "
+                 "Its own two offsets read well, and the transaction in it is refused the "
+                 "same way wherever it is read. `why` is for a person and is not compared. "
+                 "`words` is the text the Rust library's reader refuses with, which that "
+                 "library's test compares: a reader in another language need only refuse",
+                 "`claim` is a claim alone, member by member and `packed`. In JSON `verifier` "
+                 "is the 32 bytes as 64 hex digits and `rawData` is hex. 32 zero bytes name "
+                 "no code; no other 32 bytes are special, and no part of them is read by "
+                 "itself",
+                 "every size and every offset is a u32, least significant byte first. A record "
+                 "begins with the size of its fixed part, and an offset in that part counts "
+                 "from the START OF THE FIXED PART, which is the byte after the size: so the "
+                 "FIRST thing that follows a fixed part of 36 (a claim), of 28 (an action) or "
+                 "of 8 (the record that is pushed) stands at that same number, and what comes "
+                 "after it stands where its own offset says. In a list of records each offset "
+                 "counts from the start of the list",
+                 "a list has no count in front: its first offset divided by 4 is the number "
+                 "of its items, a list of none is no bytes at all, and an item ends where the "
+                 "next begins or where the list ends. Bytes (rawData, a proof, the "
+                 "transaction in the record that is pushed) have no size of their own: they "
+                 "run to the end of their place. The record that is pushed has a fixed part "
+                 "of 8 here because its third member is absent",
+                 "the hashes in the claims of `transactions`, `signedTransaction` and "
+                 "`refused` are of two of the `codes` of code-hash.json, bytes that are not "
+                 "compressed: they name no code that a chain stores, and nothing in this file "
+                 "needs them to. Do not look them up. Two cases of `claim` have 32 bytes that "
+                 "are the hash of nothing: a made-up hash, and 32 zero bytes"],
         "header": header_cases,
         "signingHead": heads,
         "headNamed": head_named_cases,
@@ -509,8 +764,11 @@ def signed_transaction_file():
                        "packed": hx(login_data(host, nonce))}
                       for host, nonce in (("psibase.io", 0x01020304), ("psibase.io", 0),
                                           ("", 7), ("m\u00fcnchen.example", 0xFFFFFFFF))],
+        "claim": claim_cases,
+        "takenLonger": taken_longer,
         "transactions": tx,
         "signedTransaction": pushed,
+        "refused": refused,
         "namedBlock": named,
     }
 
@@ -873,9 +1131,6 @@ SERVICE_MODULE = (EMPTY_MODULE
 assert len(SERVICE_MODULE) == 41
 
 
-CODE_ID_TABLE = 31
-
-
 # The method verifySys as a number, least significant byte first. TYPED IN, not worked out
 # here: doc/method-names/names.csv has the number (0x7cfdcf0000000000).
 VERIFY_SYS = bytes.fromhex("0000000000cffd7c")
@@ -883,10 +1138,11 @@ VERIFY_SYS = bytes.fromhex("0000000000cffd7c")
 
 def verify_args(signed, claim_bytes, proof):
     """What the code a claim names is handed to check one proof: the record of the hash a key
-    signs, the claim as the transaction holds it, and the proof. 40 as a u32 (the size of the
-    fixed part: the hash and two offsets), the hash, the offset of the claim from the start of
-    the fixed part (40), the offset of the proof, the claim's bytes, then the proof's bytes
-    with no length before them."""
+    signs, the claim IN ITS PLAIN FORM, and the proof. 40 as a u32 (the size of the fixed
+    part: the hash and two offsets), the hash, the offset of the claim from the start of the
+    fixed part (40), the offset of the proof, the claim's bytes, then the proof's bytes with
+    no length before them. The claim is packed here from what was read of it: where a
+    transaction carries it with a longer fixed part, these are not the bytes it carries."""
     assert len(signed) == 32
     return u32(40) + signed + u32(40) + u32(40 + len(claim_bytes)) + claim_bytes + proof
 
@@ -894,131 +1150,105 @@ def verify_args(signed, claim_bytes, proof):
 def entry_cases():
     key = b"\x02" + bytes(range(0x40, 0x60))
     cases = [
-        ("a key's claim and a proof of 64 bytes", sha256(EMPTY_MODULE)[:8], key,
+        ("a key's claim and a proof of 64 bytes", code_hash(EMPTY_MODULE), key,
          bytes(range(0x80, 0xC0))),
-        ("a claim with no data and an empty proof", sha256(MODULE_1)[:8], b"", b""),
-        ("an id whose last byte is the number's highest", bytes.fromhex("0102030405060788"),
-         b"\x00", b"\xff"),
-        ("a proof of 300 bytes", sha256(b"another verifier")[:8], key, bytes(300)),
+        ("a claim with no data and an empty proof", code_hash(MODULE_1), b"", b""),
+        ("a hash whose first eight bytes are zero (made up): it names code as any other does",
+         bytes(8) + bytes(range(0x09, 0x21)), b"\x00", b"\xff"),
+        ("a proof of 300 bytes", code_hash(b"another verifier"), key, bytes(300)),
     ]
     out = []
-    for i, (name, code_id, raw, proof) in enumerate(cases):
+    for i, (name, named, raw, proof) in enumerate(cases):
+        assert len(named) == 32
         signed = sha256(b"entry vector %d" % i)
-        args = verify_args(signed, claim(code_id, raw), proof)
-        out.append({"name": name, "signedHash": hx(signed), "codeId": hx(code_id),
-                    "number": str(int.from_bytes(code_id, "little")), "rawData": hx(raw),
-                    "proof": hx(proof), "args": hx(args),
-                    "action": hx(action(bytes(8), code_id, VERIFY_SYS, args))})
+        args = verify_args(signed, claim(named, raw), proof)
+        out.append({"name": name, "signedHash": hx(signed), "codeHash": hx(named),
+                    "rawData": hx(raw), "proof": hx(proof), "args": hx(args),
+                    "action": hx(action(bytes(8), bytes(8), VERIFY_SYS, named + args)),
+                    "handed": hx(action(bytes(8), bytes(8), VERIFY_SYS, args))})
+
+    # THE CODE IS HANDED THE PLAIN FORM, WHATEVER THE TRANSACTION CARRIED. One case made
+    # from a transaction whose claim has a longer fixed part (signed-transaction.json,
+    # `takenLonger`): the claim that is read of it is the 32 bytes and `rawData`, and the
+    # arguments hold THAT claim packed, 36 | hash | 36 | rawData. Neither the place more nor
+    # the byte that was dropped reaches the code. A node that handed the code the claim's
+    # bytes as the transaction carries them would run it on other arguments.
+    longer = {case["name"]: case for case in signed_transaction_file()["takenLonger"]}[
+        "a fixed part of 40, places 40 and 41"]
+    named, raw = bytes.fromhex(longer["verifier"]), bytes.fromhex(longer["rawData"])
+    carried, plain = bytes.fromhex(longer["packed"]), bytes.fromhex(longer["plain"])
+    assert plain == claim(named, raw) and carried != plain and len(raw) == 1
+    assert bytes.fromhex(longer["dropped"]) == b"\xd2"
+    assert carried in bytes.fromhex(longer["transaction"])
+    signed = sha256(b"entry vector %d" % len(out))
+    proof = bytes(range(0x20, 0x60))
+    args = verify_args(signed, plain, proof)
+    assert plain in args and carried not in args and b"\xd2" not in args
+    out.append({"name": "a claim the transaction carries with a longer fixed part: the code "
+                        "is handed the plain form",
+                "signedHash": hx(signed), "codeHash": hx(named), "rawData": hx(raw),
+                "proof": hx(proof), "args": hx(args),
+                "action": hx(action(bytes(8), bytes(8), VERIFY_SYS, named + args)),
+                "handed": hx(action(bytes(8), bytes(8), VERIFY_SYS, args)),
+                "takenLonger": longer["name"], "transaction": longer["transaction"],
+                "carried": longer["packed"]})
     return out
 
 
-def code_id_key(code_id):
-    """The key of the row of native table 31 that binds `code_id`: the table (2 bytes, most
-    significant first), the index (zero) and the id."""
-    return CODE_ID_TABLE.to_bytes(2, "big") + bytes(1) + code_id
-
-
-def code_id_row(code_hash):
-    """The row: the id (the first 8 bytes of the hash) and the hash. Its definition will not
-    change, so the packing is the two fields one after the other."""
-    return code_hash[:8] + code_hash
-
-
-def code_id_file():
+def code_hash_file():
     codes = [("the empty module", EMPTY_MODULE),
              ("a module with one custom section", MODULE_1),
-             ("not a module at all (the id is of the bytes, whatever they are)", b"another verifier")]
-    ids = []
-    for name, code in codes:
-        h = sha256(code)
-        ids.append({"name": name, "code": hx(code), "codeHash": hx(h), "codeId": hx(h[:8])})
-    h = sha256(EMPTY_MODULE)
-    other = h[:8] + sha256(b"other code that meets the same id")[8:]
-    zero = bytes(8) + h[8:]
-    binding = [
-        {"name": "an id that is free", "bound": None, "put": hx(h), "outcome": "accepted",
-         "after": {"codeId": hx(h[:8]), "codeHash": hx(h)}},
-        {"name": "the same code set again (its bytes were removed, or another account sets it)",
-         "bound": {"codeId": hx(h[:8]), "codeHash": hx(h)}, "put": hx(h), "outcome": "accepted",
-         "after": {"codeId": hx(h[:8]), "codeHash": hx(h)}},
-        {"name": "other code that meets a bound id",
-         "bound": {"codeId": hx(h[:8]), "codeHash": hx(other)}, "put": hx(h), "outcome": "refused",
-         "after": {"codeId": hx(h[:8]), "codeHash": hx(other)},
-         "note": "the hash in `bound` is made up: a test puts this entry in place and then sets "
-                 "the empty module"},
-        {"name": "code whose id is zero", "bound": None, "put": hx(zero), "outcome": "refused",
-         "after": None,
-         "note": "the hash is made up: 8 zero bytes are a claim that names no code"},
-    ]
-    def row_case(name, key, value, why=None):
-        case = {"name": name, "key": hx(key), "value": hx(value),
-                "outcome": "refused" if why else "accepted"}
-        if why:
-            case["why"] = why
-        return case
-
-    h1 = sha256(MODULE_1)
-    no_form, no_key, no_id = ("CodeIdRow has invalid format", "CodeIdRow has incorrect key",
-                              "CodeIdRow has incorrect codeId")
-    rows = [
-        row_case("the row of the empty module", code_id_key(h[:8]), code_id_row(h)),
-        row_case("the row of another module", code_id_key(h1[:8]), code_id_row(h1)),
-        row_case("a row one byte short", code_id_key(h[:8]), code_id_row(h)[:-1], no_form),
-        row_case("a row with one byte more", code_id_key(h[:8]), code_id_row(h) + bytes(1),
-                 no_form),
-        row_case("no bytes", code_id_key(h[:8]), b"", no_form),
-        row_case("the row under the key of another id", code_id_key(h1[:8]), code_id_row(h),
-                 no_key),
-        row_case("the row under a key with a byte after the id", code_id_key(h[:8]) + bytes(1),
-                 code_id_row(h), no_key),
-        row_case("the row under a key that is the table and the index alone",
-                 code_id_key(b""), code_id_row(h), no_key),
-        row_case("an id that is not the first 8 bytes of its hash, under that id's key",
-                 code_id_key(h1[:8]), h1[:8] + h, no_id),
-        row_case("the same under the key of the hash's own id: the key is looked at first",
-                 code_id_key(h[:8]), h1[:8] + h, no_key),
-        row_case("the id of 8 zero bytes, with a hash that begins with them (made up)",
-                 code_id_key(bytes(8)), code_id_row(zero), no_id),
-    ]
-    assert all(len(bytes.fromhex(r["value"])) == 40 for r in rows[:2])
-
+             ("not a module at all (the hash is of the bytes, whatever they are)",
+              b"another verifier")]
     return {
-        "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes "
-                 "of its hash, and an id once bound to a hash is bound for good. Bytes are "
-                 "lower-case hex.",
-        "rule": ["codeHash = SHA-256(the code's bytes as they are stored: the compressed module); "
-                 "the id does not look inside the bytes, and the `code` of the cases below is "
-                 "not compressed",
-                 "codeId = the first 8 bytes of codeHash, in order",
-                 "when code is stored: an id not bound yet is bound to the hash; an id bound to "
-                 "the same hash is accepted; an id bound to another hash is refused; 8 zero bytes "
-                 "are refused",
-                 "removing the code's bytes does not remove the entry",
-                 "what is bound is kept in native table 31 (`table`)"],
-        "ids": ids,
-        "binding": binding,
-        "table": {"note": "where a node keeps what is bound: native table 31 of the database "
-                          "`native`, written by the node alone when a code row is put (and for "
-                          "each code of the first block), never changed and never removed. Its "
-                          "key is the table (2 bytes), the index (1 byte, zero) and the id; its "
-                          "value is the id and the hash, 40 bytes. `row` is the row of the "
-                          "empty module. `rows` is what a node that is given the table's rows "
-                          "in a state delta holds each to, in the order form, key, id: a "
-                          "refusal reads `state delta: native table 31: ` and the text",
-                  "number": CODE_ID_TABLE,
-                  "row": {"codeId": hx(h[:8]), "codeHash": hx(h),
-                          "key": hx(code_id_key(h[:8])), "value": hx(code_id_row(h))},
-                  "rows": rows},
+        "about": "gofractally/psibase#3275: verify code is named by the hash of its bytes, all "
+                 "32 of them, and by nothing shorter. Bytes are lower-case hex.",
+        "rule": ["codeHash = SHA-256(the code's bytes as they are stored); the hash does not look "
+                 "inside the bytes",
+                 "ON A CHAIN the bytes that are stored are the module COMPRESSED, one Brotli "
+                 "stream (stored-code.json): a chain's codeHash is the hash of that stream and "
+                 "never of the bare module. A reader that hashes a bare module gets a hash no "
+                 "node knows",
+                 "IN THIS FILE the `code` of each case is NOT compressed, and its codeHash is of "
+                 "those bare bytes as they stand. A reader that compresses them first gets other "
+                 "hashes here",
+                 "a claim names the code that checks it by the 32 bytes of codeHash; no part of "
+                 "them stands for the whole, and nothing finds code by fewer",
+                 "32 zero bytes name no code, and nothing else names none: a hash whose first "
+                 "eight bytes are zero is a hash like any other (the third case of `entry`)",
+                 "an action that names code, and no account, is entered with sender 0, service 0 "
+                 "and the hash as the first 32 bytes of its data (`entry`)",
+                 "`entry` gives ONE action as TWO values, on purpose: `action` is what a trace "
+                 "shows (the hash in front of the data), `handed` is what the code receives "
+                 "(the same without the 32 bytes). A reader of traces wants the first",
+                 "an offset counts from the start of the fixed part it stands in, the byte "
+                 "after that part's 4-byte size: what follows a fixed part of 40 (`args`) or of "
+                 "28 (an action) stands at that same number (signed-transaction.json, `rule`)",
+                 "the numbers of accounts and of methods are packed bytes, least significant "
+                 "first, typed into the program that wrote this file. Names with their numbers "
+                 "are in account-names.json beside this file (some accounts) and in "
+                 "doc/method-names/names.csv (some methods: `id`, most significant digit "
+                 "first; `verifySys` is there)"],
+        "codes": [{"name": name, "code": hx(code), "codeHash": hx(code_hash(code))}
+                  for name, code in codes],
         "entry": {"note": "how a node enters the code a claim names, to check one proof: ONE "
-                          "action. sender: the zero account. service: the claim's codeId, its "
-                          "8 bytes as they are (as a number: least significant byte first; "
-                          "`number` is that number in decimal). method: verifySys (`method`: "
-                          "its 8 bytes, least significant byte first; typed into the program "
-                          "that wrote this file, not worked out by it). rawData (`args`): the "
-                          "packed record of signedHash (what a key signs), the claim as the "
-                          "transaction holds it, and the proof. `action` is the packed "
-                          "action, as a trace has it. The signedHash of case N is made up: "
-                          "SHA-256 of the text `entry vector N`.",
+                          "action, which is two values. AS IT IS ENTERED (`action`: the packed "
+                          "action, as a trace has it): sender, the zero account; service, zero; "
+                          "method, verifySys (`method`: its number, least significant byte "
+                          "first; typed into the program that wrote this file, not worked out "
+                          "by it); rawData, the 32 bytes of the claim's codeHash and then the "
+                          "arguments. WHAT THE CODE IS HANDED (`handed`): the same action "
+                          "without the 32 bytes, so that its rawData is the arguments alone. "
+                          "The arguments (`args`) are the packed record of signedHash (what a "
+                          "key signs), the claim IN ITS PLAIN FORM (36, the 32 bytes, 36, "
+                          "rawData), and the proof. The claim is packed from what was read of "
+                          "it, and is not the bytes a transaction carried where those have a "
+                          "longer fixed part: THE LAST CASE is made from such a transaction "
+                          "(`transaction`, the case `takenLonger` of signed-transaction.json "
+                          "that it names; `carried`, the claim's bytes in it), and its `args` "
+                          "hold neither the place more nor the byte that was dropped. "
+                          "The signedHash of case N is made up: SHA-256 of the text `entry "
+                          "vector N`.",
                   "method": hx(VERIFY_SYS),
                   "cases": entry_cases()},
     }
@@ -1038,7 +1268,7 @@ VERIFY_NEW = bytes.fromhex("0048aad354e48771")       # verify-new: an account no
 
 
 def checkers_file():
-    of_k1, of_r1, of_384 = (code_id(code)
+    of_k1, of_r1, of_384 = (code_hash(code)
                             for code in (EMPTY_MODULE, MODULE_1, b"another verifier"))
 
     def packed(entries):
@@ -1047,14 +1277,14 @@ def checkers_file():
     def accepted(name, entries):
         return {"name": name, "packed": hx(packed(entries)), "outcome": "accepted",
                 "entries": [{"account": str(int.from_bytes(account, "little")),
-                             "codeId": hx(code)} for account, code in entries]}
+                             "codeHash": hx(code)} for account, code in entries]}
 
     def refused(name, answer, why):
         return {"name": name, "packed": hx(answer), "outcome": "refused", "why": why}
 
     def no_multiple(name, answer, more=""):
-        assert len(answer) % 16
-        return refused(name, answer, "%d bytes: no multiple of 16%s" % (len(answer), more))
+        assert len(answer) % 40
+        return refused(name, answer, "%d bytes: no multiple of 40%s" % (len(answer), more))
 
     three = [(VERIFY_K1, of_k1), (VERIFY_R1, of_r1), (VERIFY_384, of_384)]
     whole = packed(three)
@@ -1067,24 +1297,26 @@ def checkers_file():
         accepted("the empty list", []),
         accepted("one entry", [(VERIFY_R1, of_k1)]),
         accepted("the default checker of each key type (verify-k1, verify-r1, verify-384) with "
-                 "the three ids", three),
+                 "the three hashes", three),
         accepted("an account the reader does not know among them (verify-new)",
                  with_second((VERIFY_NEW, of_r1), (VERIFY_R1, of_r1))),
-        accepted("two accounts holding the same id (verify-r1 and verify-br1)",
+        accepted("two accounts holding the same hash (verify-r1 and verify-br1)",
                  with_second((VERIFY_R1, of_r1), (VERIFY_BR1, of_r1))),
+        accepted("a hash whose first eight bytes are zero (made up): it names code as any "
+                 "other does", with_second((VERIFY_R1, bytes(8) + of_r1[8:]))),
         no_multiple("one byte short", whole[:-1]),
         no_multiple("one byte more", whole + bytes(1)),
-        no_multiple("8 bytes more (half an entry)", whole + VERIFY_BR1,
-                    "; the last 8 are an account with no id"),
-        refused("an id of 8 zero bytes", packed(with_second((VERIFY_R1, bytes(8)))),
-                "verify-r1's id is 8 zero bytes, which names no code"),
+        no_multiple("8 bytes more (an account and no hash)", whole + VERIFY_BR1,
+                    "; the last 8 are an account with no hash"),
+        refused("a hash of 32 zero bytes", packed(with_second((VERIFY_R1, bytes(32)))),
+                "verify-r1's hash is 32 zero bytes, which name no code"),
         refused("the same account twice",
                 packed(with_second((VERIFY_R1, of_r1), (VERIFY_R1, of_r1))),
-                "verify-r1 is listed twice (with one id: an account is listed once, whatever "
-                "the ids)"),
-        refused("the same account twice, with another id",
+                "verify-r1 is listed twice (with one hash: an account is listed once, whatever "
+                "the hashes)"),
+        refused("the same account twice, with another hash",
                 packed(with_second((VERIFY_R1, of_r1), (VERIFY_R1, of_384))),
-                "verify-r1 is listed twice (with two ids: which code it holds now cannot be "
+                "verify-r1 is listed twice (with two hashes: which code it holds now cannot be "
                 "said)"),
     ]
     return {
@@ -1092,9 +1324,8 @@ def checkers_file():
                  "network's key checkers and the code each holds now. A reader takes an answer "
                  "whole or refuses it whole. Bytes are lower-case hex.",
         "rule": ["Checkers = list of Checker; Checker = account (8 bytes: the account's number, "
-                 "little-endian), codeId (8 bytes: the first 8 bytes of the code's hash, in "
-                 "order)",
-                 "the bytes are pSSZ as the packer writes them: a bare list, 16 bytes for each "
+                 "little-endian), codeHash (32 bytes: the hash of the code the account holds)",
+                 "the bytes are pSSZ as the packer writes them: a bare list, 40 bytes for each "
                  "entry, no size in front; there is no count in them, so none can disagree with "
                  "them",
                  "one entry for each checker account that holds code the chain runs, in the "
@@ -1102,14 +1333,24 @@ def checkers_file():
                  "the empty table is zero bytes: an empty body (status 200, "
                  "application/octet-stream) is a valid answer and means this chain has no key "
                  "checker",
-                 "refused as a whole: a length that is no multiple of 16; an id of 8 zero bytes "
-                 "(it names no code); the same account twice (with the same id or with another)",
-                 "accepted: two accounts with the same id (two checker accounts may hold one "
-                 "code); an account the reader does not know (kept as it is, never looked up)",
+                 "refused as a whole: a length that is no multiple of 40; a hash of 32 zero "
+                 "bytes (it names no code); the same account twice (with the same hash or with "
+                 "another)",
+                 "accepted: two accounts with the same hash (two checker accounts may hold one "
+                 "code); an account the reader does not know (kept as it is, never looked up); "
+                 "a hash of which a part is zero bytes (no part of a hash is read by itself)",
                  "`packed` is the whole answer; `entries` (accepted cases) is what it says, in "
-                 "its order: `account` is the account's number as a decimal string, `codeId` 16 "
-                 "hex digits; `why` (refused cases) is for a reader and is not compared",
-                 "the ids are those of code-id.json"],
+                 "its order: `account` is the account's number as a decimal string, `codeHash` "
+                 "64 hex digits; `why` (refused cases) is for a reader and is not compared",
+                 "`account` is a whole number of 64 bits, written as decimal text because a "
+                 "number of 53 bits does not hold it; in `packed` it is least significant byte "
+                 "first",
+                 "the hashes are those of `codes` in code-hash.json, which are of bytes that are "
+                 "not compressed; on a chain a hash in this answer is of the compressed bytes "
+                 "(code-hash.json, `rule`)",
+                 "ONE HASH IS MADE UP: the one whose first eight bytes are zero is verify-r1's "
+                 "with those bytes set to zero, and is another than the made-up hash of "
+                 "code-hash.json's own such case"],
         "cases": cases,
     }
 
@@ -1517,7 +1758,7 @@ def stored_code_file():
                  "whoever stores code states the size it inflates to; a node that is given the "
                  "code to store inflates it, never past the stated size, and refuses it unless "
                  "it is one stream that inflates to exactly that size",
-                 "the hash a code is known by, and its id, are of the compressed bytes",
+                 "the hash a code is known by is of the compressed bytes",
                  "the stated size is at most `limit` (the most a module may be on any chain), "
                  "which a node checks before it inflates anything",
                  "where storage is billed a code's row is counted as its key (37 bytes) and the "
@@ -1569,8 +1810,8 @@ def stored_code_file():
 
 # ---------------------------------------------------------------------------------------------
 # The window the tools' compressor states. No rule of the chain: a node takes any window the
-# rules of stored code allow. No compressed bytes and no id are in this file: what an encoder
-# makes of a module is not pinned anywhere.
+# rules of stored code allow. No compressed bytes and no hash of them are in this file: what
+# an encoder makes of a module is not pinned anywhere.
 # ---------------------------------------------------------------------------------------------
 
 WINDOWS = (16, 18, 19, 20, 21, 22, 23, 24)   # as exponents; never 17
@@ -1628,8 +1869,8 @@ def code_window_file():
                  "stored code is that long)",
                  "`headerBits` and `header`: how the stream states the window, as the lowest "
                  "`headerBits` bits of its first byte",
-                 "no case holds compressed bytes or an id: what an encoder makes of a module, "
-                 "at any setting, is not pinned"],
+                 "no case holds compressed bytes or a hash of them: what an encoder makes of a "
+                 "module, at any setting, is not pinned"],
         "windows": list(WINDOWS),
         "cases": cases,
     }
@@ -1640,7 +1881,7 @@ def files():
     return [(name, json.dumps(make(), indent=1) + "\n")
             for name, make in (("signed-transaction.json", signed_transaction_file),
                                ("claim-gas.json", claim_gas_file),
-                               ("code-id.json", code_id_file),
+                               ("code-hash.json", code_hash_file),
                                ("stored-code.json", stored_code_file),
                                ("code-window.json", code_window_file),
                                ("checkers.json", checkers_file))]
@@ -1674,6 +1915,10 @@ def main():
     assert value(0xFFFF) == TOP
     assert all(value(p) < value(p + 1) for p in range(0xFFFF)), "strictly increasing"
     assert tapos(1_700_000_000, 0, 7, 0).hex() == "00f15365000000000000070000"
+    # (the form of a claim, written out by hand: what holds `claim` itself)
+    assert claim(bytes(range(1, 33)), b"\xd1\xd2").hex() == (
+        "24000000" "0102030405060708090a0b0c0d0e0f10" "1112131415161718191a1b1c1d1e1f20"
+        "24000000" "d1d2")
     sys.stderr.write("named-block checks against a walk of the record: %d\n" % checked)
     if check:
         beside = arguments[1] if len(arguments) == 2 else os.path.dirname(os.path.abspath(__file__))

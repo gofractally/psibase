@@ -55,7 +55,7 @@ fn block(previous: &Checksum256, num: u32, n: u8) -> SignedBlock {
                     rawData: vec![i ^ num as u8; 150],
                 }],
                 claims: vec![Claim {
-                    service: account("verify-sig"),
+                    verifier: [0x5c; 32],
                     rawData: vec![3; 60],
                 }],
             })

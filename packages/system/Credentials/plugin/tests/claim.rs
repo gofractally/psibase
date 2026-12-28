@@ -50,12 +50,29 @@ fn k1() -> Vec<u8> {
 }
 
 const THREE: &str =
-    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids";
+    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
 
-/// THE FAULT THIS CATCHES: a credential's claim under anything but the id
-/// of the code that the default checker account of the key's type holds
-/// now, as the node lists it: under that account's NUMBER (what a claim
-/// named before), under another type's checker, or under the id of another
+/// The 32 bytes of a hash written as 64 hex digits.
+fn hash(hex: &str) -> psibase::Checksum256 {
+    assert_eq!(hex.len(), 64, "a hash is 32 bytes: {hex}");
+    let mut bytes = [0u8; 32];
+    for (at, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).unwrap();
+    }
+    bytes
+}
+
+/// The code `verify-k1` holds in the list of three, and `verify-r1` in the
+/// list of one.
+const K1_CODE: &str = "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476";
+/// The code `verify-r1` holds in the list of three.
+const R1_CODE: &str = "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
+
+/// THE FAULT THIS CATCHES: a credential's claim under anything but the
+/// WHOLE HASH of the code that the default checker account of the key's
+/// type holds now, as the node lists it: under that account's NUMBER (what
+/// a claim named before), under the first 8 bytes of the hash (what it
+/// named next), under another type's checker, or under the code of another
 /// account that is allowed for the type.
 #[test]
 fn a_credentials_claim_names_the_code_its_key_types_default_checker_holds_now() {
@@ -63,25 +80,26 @@ fn a_credentials_claim_names_the_code_its_key_types_default_checker_holds_now() 
     let r1 = psibase::verifier_for(&p256()).expect("a P-256 key has a checker");
     assert_eq!(r1.to_string(), "verify-r1");
     // The entry of `verify-r1` in the list: the second of the three.
-    let id = checker_of(&list, &p256()).unwrap();
-    assert_eq!(id, [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72]);
-    assert_ne!(id, r1.value.to_le_bytes(), "the account's number is no id");
-    // Another type of key, another account's entry.
-    assert_eq!(
-        checker_of(&list, &k1()).unwrap(),
-        [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21]
+    let named: psibase::Checksum256 = checker_of(&list, &p256()).unwrap();
+    assert_eq!(named, hash(R1_CODE), "all 32 bytes, as the node lists them");
+    assert_ne!(
+        named[..8],
+        r1.value.to_le_bytes(),
+        "the account's number is no part of a hash"
     );
+    // Another type of key, another account's entry.
+    assert_eq!(checker_of(&list, &k1()).unwrap(), hash(K1_CODE));
 
-    // The id is whatever the node lists NOW for that account, not a
+    // The hash is whatever the node lists NOW for that account, not a
     // constant: in this list `verify-r1` holds other code.
     assert_eq!(
         checker_of(&checkers("one entry"), &p256()).unwrap(),
-        [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21]
+        hash(K1_CODE)
     );
 }
 
 /// THE FAULT THIS CATCHES: a claim made where the chain has no checker for
-/// the key's type, or for bytes that are no key: under a made-up id (the
+/// the key's type, or for bytes that are no key: under made-up bytes (the
 /// account's number, zeros, another account's entry). No claim is made,
 /// and the words say why.
 #[test]

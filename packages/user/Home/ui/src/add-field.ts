@@ -75,6 +75,13 @@ export const mayAdd = (of: { down: boolean; state: ListState; own: boolean; remo
  */
 export const whyNot = (may: May): { line: string; again?: true } | undefined =>
     may === "no-network" ? { line: networkWords(true) } : may === "loading" ? { line: ADD_WORDS.loading } : may === "cant" ? { line: CANT_APPS, again: true } : undefined;
+/**
+ * WHY AN APP THAT IS NOT ON THE HOME SCREEN CANNOT BE PUT THERE NOW, as the one line said beside a press that is not
+ * offered; undefined: it can. What this device does not know comes first (`whyNot`); then a home screen that holds as
+ * many apps as it can (`full`). For a press that needs no name typed and no asking of the chain: "Add to Home" in
+ * the dock's line over the store's page (arrive.ts `carriedAdd`).
+ */
+export const cantAdd = (may: May, full: boolean): string | undefined => whyNot(may)?.line ?? (full ? ADD_WORDS.full : undefined);
 
 /**
  * WHETHER THE ROW IS SHOWN on the landing page: somebody is signed in; the home screen is what the page shows, not

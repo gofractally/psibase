@@ -4,6 +4,7 @@ import { loadBasic } from "./component-loading";
 import {
     guestBearerFor,
     guestFetchOptions,
+    isNetworkUrl,
     isSignInRequired,
     requestSignIn,
 } from "./guest-session";
@@ -12,6 +13,10 @@ import { notTaken } from "./host/not-taken";
 import { keepFile } from "./plugin/file-cache";
 
 export const wasmFromUrl = async (url: string, keep = false) => {
+    // ONLY AT AN ADDRESS OF THIS NETWORK. What comes by this road is code this frame runs, and whoever asks by it
+    // makes its address for a host of this network. For any other address NO REQUEST IS MADE: the file is not had,
+    // and neither the account's token nor the guest's leaves the network by this road.
+    if (!isNetworkUrl(url)) throw new DownloadFailed(url);
     let headers: [string, string][] = [];
     // An account's token when one is active, otherwise the guest's, so the
     // download is attributed to someone.

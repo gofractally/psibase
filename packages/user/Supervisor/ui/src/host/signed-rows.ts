@@ -49,12 +49,17 @@ import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type ProvenB
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
-const { bytes, u8, u16, u64, i64 } = psio;
+const { bytes, fixedBytes, u8, u16, u64, i64 } = psio;
 
 // As rust/psibase/src/block.rs, and as ./transaction.ts has them for the check (doc/consensus/claims.md).
 const Tapos = record("Tapos", { expiration: i64, flags: u16, refBlockIndex: u8, claimBudget: u16 }, { fixed: true });
 const Action = record("Action", { sender: u64, service: u64, method: u64, rawData: bytes });
-const Claim = record("Claim", { service: u64, rawData: bytes });
+// A claim names the code that checks it by the 32 bytes of that code's hash. THE LOG READS WHAT WAS SENT AS A NODE
+// READS IT, by the format's own rule for a record: a claim whose fixed part is longer than the plain form's, by whole
+// places that are offsets in order, is read (its known members; what the further places name is dropped), and one
+// with a shorter fixed part, or with places that are no such offsets, is no transaction. The check before a signing
+// (./transaction.ts) takes the plain form only; this reader does not pack again, on purpose.
+const Claim = record("Claim", { verifier: fixedBytes(32), rawData: bytes });
 const Transaction = record("Transaction", { tapos: Tapos, actions: list(Action), claims: list(Claim) });
 const SignedTransaction = record("SignedTransaction", {
     transaction: nested(Transaction, { deferred: true }),

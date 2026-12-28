@@ -72,7 +72,7 @@ describe("the two questions the pages ask for an account's record", () => {
 });
 
 describe("the record the pages hold, from the service's bytes", () => {
-    it("an account in its usual state: its two keys, each with its sequence and the 8 bytes of its checker's id; its partner by name; its delays; nothing that waits", async () => {
+    it("an account in its usual state: its two keys, each with its sequence and what the record answered for its checker; its partner by name; its delays; nothing that waits", async () => {
         const { record } = the("alice");
         node(bytesOf(the("alice").answer));
         expect(await fetchRecord(ORIGIN, "alice")).toEqual({

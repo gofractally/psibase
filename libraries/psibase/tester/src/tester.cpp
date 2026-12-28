@@ -582,26 +582,23 @@ psibase::Transaction psibase::TestChain::makeTransaction(std::vector<Action>&& a
    return t;
 }
 
-std::optional<psibase::CodeId> psibase::TestChain::codeIdOf(AccountNumber account)
+std::optional<psibase::Checksum256> psibase::TestChain::codeHashOf(AccountNumber account)
 {
    const auto code = kvGet<CodeRow>(CodeRow::db, codeKey(account));
    if (!code || code->codeHash == Checksum256{})
       return std::nullopt;
-   return codeId(code->codeHash);
+   return code->codeHash;
 }
 
 psibase::Claim psibase::TestChain::keyClaim(std::span<const unsigned char> key)
 {
    const AccountNumber checker = requireVerifierFor(key);
-   const auto          id      = codeIdOf(checker);
-   check(id.has_value(),
+   const auto          hash    = codeHashOf(checker);
+   check(hash.has_value(),
          "`" + checker.str() + "` holds no code on this chain: no claim is formed for its keys");
-   // The id's 8 bytes where an account's number was, the first the lowest
-   // (psibase/checker.hpp, `keyClaim`, for a service)
-   std::uint64_t number = 0;
-   for (std::size_t i = 0; i < id->size(); ++i)
-      number |= std::uint64_t{(*id)[i]} << (8 * i);
-   return Claim{AccountNumber{number}, std::vector<char>(key.begin(), key.end())};
+   // The whole hash and the key (psibase/checker.hpp, `keyClaim`, for a
+   // service)
+   return Claim{*hash, std::vector<char>(key.begin(), key.end())};
 }
 
 psibase::Claim psibase::TestChain::keyClaim(std::span<const char> key)
@@ -811,11 +808,10 @@ namespace
       };
       for (auto&& [claim, proof, token] : std::views::zip(claims, trx.proofs, tokens))
       {
-         VerifyArgs args{handed, claim.unpack(), proof};
-         Action     act{.sender  = AccountNumber{},
-                        .service = claim.service(),
-                        .method  = MethodNumber("verifySys"),
-                        .rawData = psio::to_pssz(args)};
+         // The entry of a claim's code, formed in the library's one place
+         // (psibase/serviceEntry.hpp): an action by hash, as the node forms
+         // it for the token this is compared with.
+         const Action act = makeVerify(handed, claim.unpack(), proof);
          if (token && token->success && token->mode == RunMode::verify && token->action == act &&
              matchesContext(token->context))
          {

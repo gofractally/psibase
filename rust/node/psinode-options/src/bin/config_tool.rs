@@ -46,7 +46,7 @@ fn run(args: &[String]) -> Result<String, String> {
             std::fs::write(&config_path, rewritten).map_err(|e| e.to_string())?;
             Ok(added
                 .iter()
-                .map(psio::json::encode::<psio::json::IJson, psibase::Claim>)
+                .map(psio::json::encode::<psio::json::IJson, psinode_prover::HeldKey>)
                 .collect::<Vec<_>>()
                 .join("\n"))
         }

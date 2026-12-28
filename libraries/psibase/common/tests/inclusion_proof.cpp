@@ -7,10 +7,11 @@
 // (psibase::BlockInfo).
 //
 // The cases are also doc/consensus/vectors/inclusion-proof.json, which the
-// readers in other languages are held to: this test writes the file's
-// text and requires the file to be that text
-// (PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 writes it again: see the last
-// test for which file that is in each build).
+// readers in every language are held to. The file is made by
+// rust/psibase/tests/inclusion_proof_vectors.rs, and this test READS it
+// and writes nothing: what is built here must be the file's text, case
+// for case, and every refused case of the file must be refused here (the
+// last two tests; the last says which file that is in each build).
 //
 // Built for wasm too (psibase-common-tests under the build's tester). There
 // a refusal ends the program instead of throwing, so the lines that expect
@@ -22,7 +23,9 @@
 #include <psibase/blockStore.hpp>
 
 #include <catch2/catch_all.hpp>
+#include <rapidjson/document.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -32,6 +35,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace psibase;
@@ -172,20 +176,41 @@ namespace
       all,        // newConsensus, previousDelta and deltaSet
    };
 
+   // The hash of the code that checks a producer's signature, and of the
+   // code that checks its finality key. A claim names its code by the 32
+   // bytes of the code's hash, and the record lists both: `services` has
+   // the code of each kind of key, a producer's `auth` names the first,
+   // and its `finality` and the record's `aggregateFinality` name the
+   // second. (As the file's maker builds the record.)
+   Checksum256 signatureCode()
+   {
+      return hashOf("code");
+   }
+   Checksum256 finalityCode()
+   {
+      return hashOf("finality code");
+   }
+
    Consensus consensusOf(Header shape)
    {
       Consensus             result;
       std::vector<Producer> producers = {
-          Producer{AccountNumber{"alice"}, Claim{AccountNumber{"verify-sig"}, {1, 2, 3}}, {}},
-          Producer{AccountNumber{"bob"}, Claim{AccountNumber{"verify-sig"}, {4, 5}},
-                   Claim{AccountNumber{"verify-bls"}, {6, 7, 8, 9}}}};
+          Producer{AccountNumber{"alice"}, Claim{signatureCode(), {1, 2, 3}}, {}},
+          Producer{AccountNumber{"bob"}, Claim{signatureCode(), {4, 5}},
+                   Claim{finalityCode(), {6, 7, 8, 9}}}};
       if (shape == Header::bft)
          result.data = BftConsensus{producers};
       else
          result.data = CftConsensus{producers};
-      result.services = {BlockHeaderAuthAccount{AccountNumber{"verify-sig"}, hashOf("code"), 0, 0}};
+      result.services = {
+          BlockHeaderAuthAccount{AccountNumber{"verify-sig"}, signatureCode(), 0, 0},
+          BlockHeaderAuthAccount{AccountNumber{"verify-bls"}, finalityCode(), 0, 0}};
+      // (in the order of the accounts' numbers, as a record lists them)
+      std::sort(result.services.begin(), result.services.end(),
+                [](const BlockHeaderAuthAccount& a, const BlockHeaderAuthAccount& b)
+                { return a.codeNum.value < b.codeNum.value; });
       if (shape == Header::aggregate || shape == Header::all)
-         result.aggregateFinality = AccountNumber{"verify-bls"};
+         result.aggregateFinality = finalityCode();
       return result;
    }
 
@@ -461,28 +486,16 @@ namespace
       return result;
    }
 
-   std::string vectorsText()
+   // The file's text from the line `"proves": [` to the end of the
+   // nineteenth refused case: everything of the file that is built here.
+   // Before it the file has its first line and the line `about`, which is
+   // its maker's; after it one refused case more, which only its maker
+   // builds (a header no packer of this library writes), and the two
+   // lines that close the file.
+   std::string builtText()
    {
       std::ostringstream out;
       auto               str = [](const std::string& s) { return "\"" + s + "\""; };
-      out << "{\n";
-      out << " \"about\": \"The proof that a transaction is in a block (gofractally/psibase#3278). "
-             "Written by libraries/psibase/common/tests/inclusion_proof.cpp, which builds every "
-             "value by hand. Hashes and bytes are lower-case hex. `packed` is the PSSZ of the "
-             "record { place: u32, leaves: u32, subjective: list of byte lists, siblings: bytes, "
-             "proofHash: 32 bytes, header: bytes }, which is declared never to change: no length "
-             "leads it, its fixed part is 52 bytes, and a reader refuses bytes that are not "
-             "exactly this packing (the last cases of `refused`). `header` is the block's header "
-             "as it is hashed, exactly packed and without authCode. Every header here has "
-             "deploymentRoot, as every block's has: the same 32 bytes in all of them, "
-             "SHA-256('deployment root'), the root of no tree; a reader of a proof checks it "
-             "against nothing. A reader: leaf = SHA-256(00, transactionId, "
-             "SHA-256(subjectiveList)); for each step, value = the first 16 bytes of SHA-256(01, "
-             "previous, le32(level), le32(index), left, right), where what it has is on `side` and "
-             "`other` is the other one; the last value (or the leaf, with no step) is the root; "
-             "trxHash = SHA-256(trxPreimage) = SHA-256(root, proofHash) must be the header's; the "
-             "block's id is SHA-256(header) with the block's number, high byte first, over its "
-             "first four bytes.\",\n";
       out << " \"proves\": [\n";
       const auto all = cases();
       for (std::size_t i = 0; i < all.size(); ++i)
@@ -534,11 +547,40 @@ namespace
          const auto& r = refused[i];
          out << "  {\"name\": " << str(r.name) << ",\n   \"transactionId\": "
              << str(hex(r.transactionId)) << ",\n   \"blockId\": " << str(hex(r.blockId))
-             << ",\n   \"packed\": " << str(hex(std::span<const char>{r.packed}))
-             << "}" << (i + 1 < refused.size() ? "," : "") << "\n";
+             << ",\n   \"packed\": " << str(hex(std::span<const char>{r.packed})) << "},\n";
       }
-      out << " ]\n}\n";
       return out.str();
+   }
+
+   const char* const theLongerClaimIsOf = "header with new producers, one with a finality key";
+
+   rapidjson::Document loadVectors()
+   {
+      std::ifstream in(PSIBASE_INCLUSION_PROOF_VECTORS, std::ios::binary);
+      REQUIRE(in.good());
+      const std::string   text{std::istreambuf_iterator<char>(in), {}};
+      rapidjson::Document doc;
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+      return doc;
+   }
+   std::vector<char> unhex(const rapidjson::Value& v)
+   {
+      const std::string_view text{v.GetString(), v.GetStringLength()};
+      auto                   nibble = [](char ch) -> unsigned
+      { return ch <= '9' ? ch - '0' : (ch | 0x20) - 'a' + 10; };
+      std::vector<char> result;
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         result.push_back(static_cast<char>(nibble(text[i]) * 16 + nibble(text[i + 1])));
+      return result;
+   }
+   Checksum256 checksum(const rapidjson::Value& v)
+   {
+      const auto  bytes = unhex(v);
+      Checksum256 result;
+      REQUIRE(bytes.size() == result.size());
+      std::memcpy(result.data(), bytes.data(), result.size());
+      return result;
    }
 }  // namespace
 
@@ -1119,26 +1161,109 @@ TEST_CASE("A row that is not a stored block gives no proof, and nothing aborts",
    }
 }
 
-// The native program reads, and with the variable writes, the tree's file
-// (doc/consensus/vectors/inclusion-proof.json). The wasm program reads and
-// writes the build's copy of it,
-// psibase-common-tests-vectors/inclusion-proof.json in the build directory.
-// To make the tree's file again where only the wasm program is built: in the
-// build directory, run the tester on psibase-common-tests.wasm with
-// PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 in its environment, and copy that
-// file over the tree's. (A configure of the build puts the tree's file over
-// the copy again.)
-TEST_CASE("The vector file of inclusion proofs is what this test writes", "[inclusion-proof]")
+// EVERY REFUSED CASE OF THE FILE, read from the file: the check of the
+// packed bytes says no. Nineteen are the ones built above (the last test
+// holds the file to them). The twentieth is built by the file's maker
+// alone, and is held here to what makes it a case:
+//
+// A PROOF'S HEADER IS HELD TO EXACTNESS INSIDE ITS CONSENSUS RECORD TOO
+// (doc/consensus/header-v2.md, L3). It is the proof of the case with new
+// producers, with one claim of the header's record in the longer form that
+// a transaction's reader takes: a fixed part of 40 where a claim's is 36.
+// The record is exactly a record. A plain reader READS the header in it,
+// as the header of that case. The id the file gives is the id of the
+// header's bytes as they are. It is refused because those bytes are not
+// the packing of the header they hold. The twin of
+// a_proof_whose_header_holds_a_claim_in_a_longer_form_is_refused in
+// rust/psibase/tests/inclusion_proof.rs.
+TEST_CASE("Every refused case of the vector file proves nothing, a header that is not exact too",
+          "[inclusion-proof]")
 {
-   const std::string path = PSIBASE_INCLUSION_PROOF_VECTORS;
-   const auto        text = vectorsText();
-   if (std::getenv("PSIBASE_WRITE_INCLUSION_PROOF_VECTORS"))
+   const auto  doc     = loadVectors();
+   const auto& refused = doc["refused"];
+   REQUIRE(refused.IsArray());
+   REQUIRE(refused.Size() == 20);
+   for (const auto& r : refused.GetArray())
    {
-      std::ofstream out(path, std::ios::binary);
-      out << text;
+      INFO(r["name"].GetString());
+      const auto packed = unhex(r["packed"]);
+      CHECK(!checkInclusionProof(checksum(r["transactionId"]), std::span<const char>{packed},
+                                 checksum(r["blockId"])));
    }
-   std::ifstream in(path, std::ios::binary);
+
+   const auto&            last = refused[refused.Size() - 1];
+   const std::string_view name{last["name"].GetString(), last["name"].GetStringLength()};
+   REQUIRE(name.find("one claim has a fixed part of 40") != std::string_view::npos);
+   const auto of = makeCase(theLongerClaimIsOf, 3, 1, false, Header::producers);
+   const auto transactionId = checksum(last["transactionId"]);
+   const auto blockId       = checksum(last["blockId"]);
+   const auto packed        = unhex(last["packed"]);
+   CHECK(transactionId == of.transactionId);
+   // Exactly a record, and that case's record but for its header
+   REQUIRE(isExactPssz<InclusionProof>(std::span<const char>{packed}));
+   const auto record = psio::from_pssz<InclusionProof>(std::span<const char>{packed});
+   {
+      auto withThePlainHeader   = record;
+      withThePlainHeader.header = of.headerBytes;
+      CHECK(withThePlainHeader == of.expected);
+   }
+   // The header in it is four bytes longer; a plain reader reads it as
+   // that case's header, so it is not the packing of the header it holds
+   const std::span<const char> header{record.header};
+   REQUIRE(psio::validate_pssz<BlockHeader>(header).ok());
+   const auto read = psio::from_pssz<BlockHeader>(header);
+   CHECK(psio::to_pssz(read) == of.headerBytes);
+   CHECK(record.header.size() == of.headerBytes.size() + 4);
+   CHECK(!isExactPssz<BlockHeader>(header));
+   // The id the file gives is the id of the header's bytes as they are
+   // given, which is another than that case's
+   auto ofTheBytes = sha256(record.header.data(), record.header.size());
+   for (int i = 0; i < 4; ++i)
+      ofTheBytes[i] = static_cast<unsigned char>(read.blockNum >> (24 - 8 * i));
+   CHECK(ofTheBytes == blockId);
+   CHECK(blockId != of.blockId);
+   // And it shows no block at all: not the one given, not that case's
+   CHECK(!inclusionProofBlock(transactionId, record));
+   CHECK(!inclusionProofBlock(transactionId, std::span<const char>{packed}));
+   for (const auto& block : {blockId, of.blockId})
+   {
+      CHECK(!checkInclusionProof(transactionId, record, block));
+      CHECK(!checkInclusionProof(transactionId, std::span<const char>{packed}, block));
+   }
+   // (with its own header the record proves its block)
+   CHECK(checkInclusionProof(of.transactionId, of.expected, of.blockId));
+}
+
+// THE FILE IS WHAT IS BUILT HERE, to the byte, but for what its maker
+// alone writes: its line `about` and its last refused case (read in the
+// test above). The native program reads the tree's file
+// (doc/consensus/vectors/inclusion-proof.json). The wasm program reads the
+// build's copy of it, psibase-common-tests-vectors/inclusion-proof.json in
+// the build directory, which a configure of the build takes from the
+// tree. Neither writes: the file is made again by its maker,
+// rust/psibase/tests/inclusion_proof_vectors.rs.
+TEST_CASE("The vector file of inclusion proofs is what this test builds", "[inclusion-proof]")
+{
+   std::ifstream in(PSIBASE_INCLUSION_PROOF_VECTORS, std::ios::binary);
    REQUIRE(in.good());
    const std::string file{std::istreambuf_iterator<char>(in), {}};
-   CHECK(file == text);
+   const auto        built = builtText();
+
+   // The first line and the line `about`, then what is built here
+   const std::string_view opening = "{\n \"about\": \"";
+   REQUIRE(file.starts_with(opening));
+   const auto at = file.find(" \"proves\": [\n");
+   REQUIRE(at != std::string::npos);
+   CHECK(std::count(file.begin(), file.begin() + at, '\n') == 2);
+   REQUIRE(file.size() > at + built.size());
+   CHECK(file.substr(at, built.size()) == built);
+
+   // After it: the one refused case more (four lines), and the two lines
+   // that close the list and the file
+   const std::string_view rest{file.data() + at + built.size(), file.size() - at - built.size()};
+   const std::string      lastBegins =
+       std::string("  {\"name\": \"of the case `") + theLongerClaimIsOf + "`: ";
+   CHECK(rest.starts_with(lastBegins));
+   CHECK(rest.ends_with("\"}\n ]\n}\n"));
+   CHECK(std::count(rest.begin(), rest.end(), '\n') == 6);
 }

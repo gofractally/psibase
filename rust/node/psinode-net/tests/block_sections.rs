@@ -62,7 +62,7 @@ fn transaction(n: u8, claims: usize) -> Vec<u8> {
         }],
         claims: (0..claims)
             .map(|i| Claim {
-                service: account("verify-sig"),
+                verifier: [0x5c; 32],
                 rawData: vec![0xc0 + i as u8; 3],
             })
             .collect(),

@@ -113,12 +113,23 @@ impl J {
     }
 }
 
+/// A claim as the vector files write one: the hash of the code that
+/// checks it, 64 hex digits, and its data.
 pub fn claim(claim: &Claim) -> J {
     J::Obj(vec![
-        ("service", J::account(claim.service)),
+        ("verifier", J::hex(&claim.verifier)),
         ("rawData", J::hex(&claim.rawData)),
     ])
 }
+
+/// The code a made vector's claim names where a secp256k1 key signs: the
+/// hash doc/consensus/vectors/checkers.json gives the account `verify-k1`.
+/// (A claim is a chain's, and whoever forms one reads the hash there; a
+/// vector has one that does not move with a build.)
+pub const K1_CODE: Checksum256 = [
+    0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+    0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
+];
 
 fn confirms(list: &[ProducerConfirm]) -> J {
     J::Arr(
@@ -488,6 +499,12 @@ pub fn decode(frame: &[u8], enveloped: bool) -> Decoded {
     }
 }
 
+/// The code a made vector's claim for finality names: a hash that stands
+/// for the code that checks BLS signatures. Nothing runs it.
+pub fn bls_code() -> Checksum256 {
+    sha256(b"psibase consensus vector: code of verify-bls")
+}
+
 /// The DER prefix of a SubjectPublicKeyInfo holding a compressed secp256k1
 /// point: SEQUENCE { SEQUENCE { id-ecPublicKey, secp256k1 }, BIT STRING }.
 const K1_SPKI_PREFIX: [u8; 23] = [
@@ -495,30 +512,13 @@ const K1_SPKI_PREFIX: [u8; 23] = [
     0x81, 0x04, 0x00, 0x0a, 0x03, 0x22, 0x00,
 ];
 
-/// Verifies a signature the C++ node's software prover made for the
-/// `verify-k1` service: ECDSA over secp256k1 of the SHA-256 of `data`, as
-/// 64 bytes `r || s`; the claim's `rawData` is the key's
-/// SubjectPublicKeyInfo. `None` when the claim is of another kind.
+/// Verifies a signature a node's software prover made with a secp256k1
+/// key: ECDSA over secp256k1 of the SHA-256 of `data`, as 64 bytes
+/// `r || s`; the claim's `rawData` is the key's SubjectPublicKeyInfo.
+/// `None` when the key is of another kind: the kind is asked of the key's
+/// own bytes, and the code the claim names is not looked at.
 pub fn verify_k1(claim: &Claim, data: &[u8], signature: &[u8]) -> Option<bool> {
-    verify_k1_for(
-        AccountNumber::from_exact("verify-k1").unwrap(),
-        claim,
-        data,
-        signature,
-    )
-}
-
-fn verify_k1_for(
-    service: AccountNumber,
-    claim: &Claim,
-    data: &[u8],
-    signature: &[u8],
-) -> Option<bool> {
-    if claim.service != service
-        || claim.rawData.len() != 56
-        || claim.rawData[..23] != K1_SPKI_PREFIX
-        || signature.len() != 64
-    {
+    if claim.rawData.len() != 56 || claim.rawData[..23] != K1_SPKI_PREFIX || signature.len() != 64 {
         return None;
     }
     let Ok(key) = secp256k1::PublicKey::from_slice(&claim.rawData[23..]) else {

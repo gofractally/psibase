@@ -384,7 +384,8 @@ const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, by
     if (!signsForIt) throw new Refused(words.notSigning(name));
     // The account's, and its present key: the vault keeps it from here on
     // (and no older one), whatever it kept before.
-    await adopt(unlocked, name, record.owner.seq, record.active.seq, begun);
+    // (FOUND TO BE THE ACCOUNT'S BY THE KEY, just above, against the record read from the chain: `adopt` is told so.)
+    await adopt(unlocked, name, record.owner.seq, record.active.seq, begun, true);
     return { active };
 };
 

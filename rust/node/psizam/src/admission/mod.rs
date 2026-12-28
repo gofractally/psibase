@@ -180,7 +180,7 @@ impl Refusal {
     /// Whether the module was refused for a tail-call instruction
     /// (`return_call`, `return_call_indirect`) under a version that has
     /// none: the first thing in it that admission refused. A node asks
-    /// where code is named by its id, which is judged by the rules of
+    /// where code is named by its hash, which is judged by the rules of
     /// version 0 whatever version it is stored under
     /// (`doc/consensus/tail-calls.md`, section 1).
     pub fn is_for_a_tail_call(&self) -> bool {

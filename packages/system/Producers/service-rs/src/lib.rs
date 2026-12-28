@@ -23,10 +23,12 @@
 //!
 //! `../../src/Producers.cpp` is the C++ form of the tables 0 to 2. It
 //! has none of the decisions yet and still has the doors that took this
-//! service's own account as sender (doc/consensus/cpp-follows.md). One
-//! more difference until that build has moved: here a checker's yes is
-//! the `true` it returns, for a candidate's key and for a finality key
-//! alike (doc/consensus/claims-build.md, 3.3).
+//! service's own account as sender (doc/consensus/cpp-follows.md). IT IS
+//! OUT OF THE BUILD: it reads the code of a claim as an account, where
+//! a claim names its code by the 32 bytes of the code's hash, and it is
+//! not compiled until it is written again
+//! (doc/consensus/claims-build.md, H.9). This is the service a chain
+//! runs.
 
 use psibase::AccountNumber;
 
@@ -515,7 +517,7 @@ pub mod service {
     use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::{self, ServiceMethod};
-    use psibase::services::{auth_delegate, ipfs, setcode, verify_bls, verify_k1};
+    use psibase::services::{auth_delegate, ipfs, setcode};
     use psibase::*;
     use psio::pssz::BoundedString;
 
@@ -615,7 +617,7 @@ pub mod service {
 
     // Whether two of the claims are the same one
     fn has_duplicate(mut keys: Vec<Claim>) -> bool {
-        keys.sort_by(|a, b| (a.service.value, &a.rawData).cmp(&(b.service.value, &b.rawData)));
+        keys.sort_by(|a, b| (&a.verifier, &a.rawData).cmp(&(&b.verifier, &b.rawData)));
         keys.windows(2).any(|pair| pair[0] == pair[1])
     }
 
@@ -639,40 +641,11 @@ pub mod service {
         }
     }
 
-    // Verifies that all the auth services have the correct flags set
-    fn check_verify_services(producers: &[Producer], aggregate_finality: Option<AccountNumber>) {
-        let mut accounts: Vec<AccountNumber> = Vec::new();
-        for prod in producers {
-            if !no_claim(&prod.auth) {
-                accounts.push(prod.auth.service);
-            }
-            if let Some(finality) = &prod.finality {
-                accounts.push(finality.service);
-            }
-        }
-        if let Some(service) = aggregate_finality {
-            accounts.push(service);
-        }
-        accounts.sort_by_key(|account| account.value);
-        accounts.dedup();
-        for account in accounts {
-            let Some(code) = code_row(account) else {
-                abort_message(&format!("Unknown service account: {}", account))
-            };
-            if code.flags & CodeRow::IS_VERIFY == 0 {
-                abort_message(&format!(
-                    "Service account {} cannot be used for block production",
-                    account
-                ));
-            }
-        }
-    }
-
     // The finality keys of a set of producers: a producer's finality key is
     // the one it registered; no two producers have the same one; where
     // finality is proved by one aggregated signature, every producer has
-    // one, of the service that checks the proof.
-    fn check_finality(producers: &[Producer], aggregate_finality: Option<AccountNumber>) {
+    // one, of the code that checks the proof.
+    fn check_finality(producers: &[Producer], aggregate_finality: Option<Checksum256>) {
         let candidates = CandidateInfoTable::read();
         let mut keys: Vec<Claim> = Vec::new();
         for prod in producers {
@@ -686,17 +659,17 @@ pub mod service {
                 }
                 keys.push(finality.clone());
             }
-            // (Not reachable today: nothing sets a service for aggregate
+            // (Not reachable today: nothing sets the code for aggregate
             // finality, at the first block or after.)
-            if let Some(service) = aggregate_finality {
+            if let Some(code) = aggregate_finality {
                 if !prod
                     .finality
                     .as_ref()
-                    .is_some_and(|finality| finality.service == service)
+                    .is_some_and(|finality| finality.verifier == code)
                 {
                     abort_message(&format!(
-                        "Producer {} has no finality key of {}",
-                        prod.name, service
+                        "Producer {} has no finality key of the code that checks the proof",
+                        prod.name
                     ));
                 }
             }
@@ -753,12 +726,17 @@ pub mod service {
     // - in the block that announces other verify services ("a change of
     //   consensus changes the producers or the verify services, not
     //   both");
-    // - where a claim names a verify service the consensus in force
-    //   does not have ("a producer's claim names a verify service the
-    //   chain does not have yet").
+    // - where a claim names code the record that is written does not
+    //   list, or code no entry of that list holds any more ("a
+    //   producer's claim names a verify service the chain does not have
+    //   yet").
     // A rule is written once. This service checks what is its own to
     // know (who is registered, with which key, how many seats) and asks
-    // for the set; the node says whether the chain takes it now.
+    // for the set; the node says whether the chain takes it now. So no
+    // set this service asks for is asked here what code its claims
+    // name: a key was held to the record when it was registered
+    // (`check_listed`), for the sake of whoever registers it, and what
+    // the record lists when the set is written is the node's to say.
 
     // What a change of consensus made in this block starts from: the
     // change already made in this block, if there is one, or else the
@@ -785,7 +763,7 @@ pub mod service {
         native: &KvHandle,
         mut status: StatusRow,
         data: ConsensusData,
-        aggregate_finality: Option<AccountNumber>,
+        aggregate_finality: Option<Checksum256>,
     ) {
         status.consensus.next = Some(PendingConsensus {
             consensus: Consensus {
@@ -806,7 +784,6 @@ pub mod service {
 
         let producers = producers_of(&consensus);
         check_count(producers, max_prods());
-        check_verify_services(producers, None);
         let Some(status) = status else {
             abort_message("Missing status row")
         };
@@ -824,7 +801,6 @@ pub mod service {
     // current consensus, or the change this block already asked for).
     fn put_producers(status: StatusRow, from: ConsensusData, prods: Vec<Producer>, max: u8) {
         check_count(&prods, max);
-        check_verify_services(&prods, None);
         let aggregate_finality = pending_or_current(&status).aggregateFinality;
         check_finality(&prods, aggregate_finality);
         check_keys(&prods, &status.consensus.current);
@@ -937,22 +913,52 @@ pub mod service {
         sha256(&bytes)
     }
 
-    fn check_is_verify(service: AccountNumber) {
-        if !code_row(service).is_some_and(|code| code.flags & CodeRow::IS_VERIFY != 0) {
-            abort_message(&format!(
-                "Service account {} cannot be used for block production",
-                service
-            ));
+    // What a key is registered against: the record the next change of
+    // the set will carry. That is the pending record where a change is
+    // pending, and the record in office otherwise (a set this service
+    // asks for is written with the list in office).
+    fn record_to_come(status: &StatusRow) -> &Consensus {
+        match &status.consensus.next {
+            Some(next) => &next.consensus,
+            None => &status.consensus.current,
         }
     }
 
+    // A KEY THAT IS REGISTERED NAMES CODE THE CHAIN'S RECORD LISTS
+    // (doc/consensus/claims-build.md, 5.5). A claim names the code that
+    // checks it by the code's hash, and the code that may check a
+    // producer's signature is what the consensus record lists: asked of
+    // the record by the library's one function for it
+    // (`Consensus::listed`), and of no account. Said here for the sake
+    // of whoever registers: a key under other code could never be
+    // seated, and its account would learn it only at its admission.
+    //
+    // IN A CHAIN'S FIRST BLOCK THERE IS NO RECORD TO ASK, and nothing is
+    // asked. No producers are in office (what `setProducers` knows the
+    // first block by), and the node writes the list of the chain's
+    // verify code at that block's end: a record that lists nothing
+    // would refuse every key, and no first set could have one. What a
+    // first block seats is the node's to hold to its rule.
+    fn check_listed(claim: &Claim) {
+        let status = get_status();
+        if producers_of(&status.consensus.current.data).is_empty() {
+            return;
+        }
+        check(
+            record_to_come(&status).listed(&claim.verifier).is_some(),
+            "a producer's claim names code the consensus does not list",
+        );
+    }
+
     // Says the registration of a candidate, whole, to anybody. The key is
-    // not said but its id: a key may be larger than an event.
+    // not said but its id: a key may be larger than an event. Its code
+    // is said by the hash the claim holds: what is said of a key is a
+    // function of the claim alone.
     fn say_candidate(candidate: &CandidateInfo) {
         ProducersUi::CandidateSet {
             account: candidate.account,
             endpoint: BoundedString(candidate.endpoint.clone()),
-            keyService: candidate.claim.service,
+            keyVerifier: candidate.claim.verifier,
             keyId: key_id(&candidate.claim),
             proven: candidate.proven,
             finality: candidate.finality.is_some(),
@@ -986,18 +992,22 @@ pub mod service {
             // The key it has proven already: another endpoint.
             proven = true;
         } else {
-            check_is_verify(claim.service);
+            check_listed(&claim);
             // The proof that the account holds the key: the key's signature
-            // of a digest made here, for this account and this claim. A
-            // verify service accepts by answering `true` and by nothing
-            // else (doc/consensus/claims-build.md, 3.3): one that answers
+            // of a digest made here, for this account and this claim,
+            // checked by the code the claim names. The node is asked to
+            // run that code by its hash, as it runs the code of a
+            // transaction's claim (the library's `checker_accepts`), and
+            // the code accepts by answering `true` and by nothing else
+            // (doc/consensus/claims-build.md, 3.3): one that answers
             // anything else has not proven the key, whether it aborts or
             // not.
             check(
-                verify_k1::Wrapper::call_to(claim.service).verifySys(
-                    candidate_key_digest(sender, &claim),
-                    claim.clone(),
-                    proof,
+                checker_accepts(
+                    &claim.verifier,
+                    &candidate_key_digest(sender, &claim),
+                    &claim.rawData,
+                    &proof,
                 ),
                 "the claim's code did not accept the proof",
             );
@@ -1087,7 +1097,7 @@ pub mod service {
         }
 
         if let Some(finality) = &finality {
-            check_is_verify(finality.service);
+            check_listed(finality);
             // One holder for a key. (The sender's own key is not found
             // here: registering it again returned above.)
             let id = finality_key_id(finality);
@@ -1112,14 +1122,12 @@ pub mod service {
                     }
                 }
             }
-            // The proof of possession, made for this account. The service
-            // aborts if it is not one, and a yes is `true` and nothing else.
+            // The proof of possession, made for this account, checked by
+            // the code the claim names, which the node is asked to run by
+            // its hash (the library's `checker_accepts_possession`). A
+            // yes is `true` and nothing else.
             check(
-                verify_bls::Wrapper::call_to(finality.service).verifyPop(
-                    sender,
-                    finality.rawData.clone(),
-                    proof,
-                ),
+                checker_accepts_possession(&finality.verifier, sender, &finality.rawData, &proof),
                 "the claim's code did not accept the proof",
             );
             keys.put(&FinalityKeyRow {
@@ -1861,7 +1869,7 @@ pub mod service {
             .unwrap();
         ProducersUi::KeyTaken {
             account: sender,
-            keyService: claim.service,
+            keyVerifier: claim.verifier,
             keyId: key_id(&claim),
             block,
         }

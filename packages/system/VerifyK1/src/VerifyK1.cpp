@@ -3,6 +3,9 @@
 #include <psibase/api.hpp>
 #include <psibase/check.hpp>
 #include <psibase/dispatch.hpp>
+// libsecp256k1's two default callbacks: the library is built to take them
+// from the module that links it.
+#include <psibase/secp256k1Callbacks.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/verifier.hpp>
 

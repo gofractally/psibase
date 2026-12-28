@@ -413,7 +413,8 @@ fn keyless(account: AccountNumber, endpoint: &str) -> ProducersUi {
     ProducersUi::CandidateSet {
         account,
         endpoint: BoundedString(endpoint.into()),
-        keyService: AccountNumber::new(0),
+        // (no key: its claim names no code)
+        keyVerifier: [0; 32],
         keyId: sha256(&psio::to_pssz(&Claim::default())),
         proven: false,
         finality: false,
@@ -1189,7 +1190,7 @@ fn a_block_key_signs_nothing_of_the_joint_account(
         register_key(&chain, producer, block_key)?;
         send(&chain, taking(producer)).get()?;
         settle(&chain);
-        assert_eq!(key_in_force(&chain, producer), claim_of(block_key));
+        assert_eq!(key_in_force(&chain, producer), claim_of(&chain, block_key));
     }
     keyed(&chain, A, &account_a);
     keyed(&chain, B, &account_b);
@@ -1502,12 +1503,11 @@ fn what_cannot_be_decided_is_refused(chain: psibase::Chain) -> Result<(), psibas
     Ok(())
 }
 
-/// The claim of a block key: the code that checks its kind, and the key.
-fn claim_of(key: &SigningKey) -> Claim {
-    Claim {
-        service: verifier_for(&public(key)).unwrap(),
-        rawData: public(key).into(),
-    }
+/// The claim of a block key: the code that checks its kind, by the hash
+/// of that code as `chain` holds it (the code of the key type's checker
+/// account), and the key.
+fn claim_of(chain: &Chain, key: &SigningKey) -> Claim {
+    chain.key_claim(&public(key))
 }
 
 /// `account` registers the block key `key`, with the proof that it holds
@@ -1517,7 +1517,7 @@ fn register_key(
     account: AccountNumber,
     key: &SigningKey,
 ) -> Result<(), psibase::Error> {
-    let claim = claim_of(key);
+    let claim = claim_of(chain, key);
     let proof = sign(key, &candidate_key_digest(account, &claim));
     send(
         chain,
@@ -1543,13 +1543,15 @@ fn key_in_force(chain: &Chain, account: AccountNumber) -> Claim {
 
 /// `KeyTaken` as it is said, to anybody, of `account` taking `key` in
 /// `block`.
-fn taken(block: u32, account: AccountNumber, key: &SigningKey) -> Said {
+fn taken(chain: &Chain, block: u32, account: AccountNumber, key: &SigningKey) -> Said {
+    let claim = claim_of(chain, key);
     to_anybody(
         block,
         ProducersUi::KeyTaken {
             account,
-            keyService: claim_of(key).service,
-            keyId: sha256(&psio::to_pssz(&claim_of(key))),
+            // (the code of the key, as its claim names it)
+            keyVerifier: claim.verifier,
+            keyId: sha256(&psio::to_pssz(&claim)),
             block,
         },
     )
@@ -1618,11 +1620,11 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(names(&next.consensus), vec![A, B]);
     assert!(!is_bft(&next.consensus));
     assert_eq!(key_in(&next.consensus, A), Claim::default());
-    assert_eq!(key_in(&next.consensus, B), claim_of(&first));
+    assert_eq!(key_in(&next.consensus, B), claim_of(&chain, &first));
     // (nothing in force has changed yet)
     assert_eq!(key_in_force(B), Claim::default());
     assert_eq!(last_own_key(&chain, B), Some(at));
-    assert_eq!(said(&chain), vec![taken(block, B, &first)]);
+    assert_eq!(said(&chain), vec![taken(&chain, block, B, &first)]);
 
     // WHILE A CHANGE IS PENDING nobody takes a key: A, which never took
     // one and has one to take. (The node refuses the set this would ask
@@ -1630,7 +1632,7 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert!(pending(&chain).is_some());
     take(A).match_error(PENDING)?;
     settle(&chain);
-    assert_eq!(key_in_force(B), claim_of(&first));
+    assert_eq!(key_in_force(B), claim_of(&chain, &first));
     assert_eq!(key_in_force(A), Claim::default());
 
     // The key in force is not taken again.
@@ -1644,7 +1646,7 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     push_in_block(&chain, vec![taking(B)], &[]).match_error(ONCE_A_DAY)?;
     chain.start_block_at(block_time_from_seconds(i64::from(at + DAY)).unwrap());
     assert_eq!(pending(&chain), None);
-    assert_eq!(key_in_force(B), claim_of(&first));
+    assert_eq!(key_in_force(B), claim_of(&chain, &first));
     assert_eq!(last_own_key(&chain, B), Some(at));
     said(&chain);
 
@@ -1652,17 +1654,17 @@ fn own_key_alone_once_a_day(chain: psibase::Chain) -> Result<(), psibase::Error>
     assert_eq!(now, at + DAY);
     take(B).get()?;
     let next = status(&chain).consensus.next.expect("the set with B's key");
-    assert_eq!(key_in(&next.consensus, B), claim_of(&second));
+    assert_eq!(key_in(&next.consensus, B), claim_of(&chain, &second));
     assert_eq!(last_own_key(&chain, B), Some(now));
-    assert_eq!(said(&chain), vec![taken(block, B, &second)]);
+    assert_eq!(said(&chain), vec![taken(&chain, block, B, &second)]);
     settle(&chain);
-    assert_eq!(key_in_force(B), claim_of(&second));
+    assert_eq!(key_in_force(B), claim_of(&chain, &second));
 
     // THE DAY IS EACH PRODUCER'S OWN: A takes its first key the same day.
     take(A).get()?;
     settle(&chain);
-    assert_eq!(key_in_force(A), claim_of(&others));
-    assert_eq!(key_in_force(B), claim_of(&second));
+    assert_eq!(key_in_force(A), claim_of(&chain, &others));
+    assert_eq!(key_in_force(B), claim_of(&chain, &second));
 
     // THE TIME GOES WITH THE REGISTRATION. B is removed by the two of
     // them and is a candidate still, with the time it last took a key;
@@ -1725,16 +1727,16 @@ fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(
     assert_eq!(names(&next.consensus), vec![A, B, C]);
     assert_eq!(
         key_in(&next.consensus, B),
-        claim_of(&of_b),
+        claim_of(&chain, &of_b),
         "the set decided after B took its key has lost that key"
     );
     assert_eq!(key_in(&next.consensus, A), Claim::default());
-    assert_eq!(key_in(&next.consensus, C), claim_of(&of_c));
+    assert_eq!(key_in(&next.consensus, C), claim_of(&chain, &of_c));
     assert_eq!(last_own_key(&chain, B), Some(at));
     settle(&chain);
-    assert!(said(&chain).contains(&taken(block, B, &of_b)));
+    assert!(said(&chain).contains(&taken(&chain, block, B, &of_b)));
     assert_eq!(in_force(&chain), vec![A, B, C]);
-    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+    assert_eq!(key_in_force(&chain, B), claim_of(&chain, &of_b));
 
     // THE SET FIRST. A opens the set of four: one yes of the two needed
     // of three.
@@ -1751,14 +1753,14 @@ fn a_key_taken_and_a_set_decided_in_one_block(chain: psibase::Chain) -> Result<(
         vec![A, B, C, D],
         "the key A took has undone the set decided before it"
     );
-    assert_eq!(key_in(&next.consensus, A), claim_of(&of_a));
-    assert_eq!(key_in(&next.consensus, B), claim_of(&of_b));
-    assert_eq!(key_in(&next.consensus, D), claim_of(&of_d));
+    assert_eq!(key_in(&next.consensus, A), claim_of(&chain, &of_a));
+    assert_eq!(key_in(&next.consensus, B), claim_of(&chain, &of_b));
+    assert_eq!(key_in(&next.consensus, D), claim_of(&chain, &of_d));
     assert_eq!(last_own_key(&chain, A), Some(at));
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B, C, D]);
-    assert_eq!(key_in_force(&chain, A), claim_of(&of_a));
-    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+    assert_eq!(key_in_force(&chain, A), claim_of(&chain, &of_a));
+    assert_eq!(key_in_force(&chain, B), claim_of(&chain, &of_b));
     Ok(())
 }
 
@@ -4122,7 +4124,11 @@ fn a_changed_key_ends_the_open_admission(chain: psibase::Chain) -> Result<(), ps
     assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
 
     // Another address, the same key: the seat voted on is the same.
-    send(&chain, registering(X, ELSEWHERE, &claim_of(&first), &[])).get()?;
+    send(
+        &chain,
+        registering(X, ELSEWHERE, &claim_of(&chain, &first), &[]),
+    )
+    .get()?;
     assert_eq!(decision(&chain, id).expect("open").yes, vec![A]);
     assert_eq!(outcome(&chain, id), None);
     said(&chain);
@@ -4173,7 +4179,7 @@ fn a_changed_key_ends_the_open_admission(chain: psibase::Chain) -> Result<(), ps
     assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B, C, X]);
-    assert_eq!(key_in_force(&chain, X), claim_of(&second));
+    assert_eq!(key_in_force(&chain, X), claim_of(&chain, &second));
     Ok(())
 }
 
@@ -4199,7 +4205,7 @@ fn a_registration_with_no_key_is_no_seat_beside_a_key(
     register_key(&chain, B, &of_b)?;
     send(&chain, taking(B)).get()?;
     settle(&chain);
-    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+    assert_eq!(key_in_force(&chain, B), claim_of(&chain, &of_b));
     assert_eq!(key_in_force(&chain, A), Claim::default());
 
     // Refused when proposed, alone and in a set, and nothing is open.
@@ -4229,7 +4235,7 @@ fn a_registration_with_no_key_is_no_seat_beside_a_key(
     assert_eq!(ended(&chain, both), Some((APPLIED, 2, 0)));
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B, X]);
-    assert_eq!(key_in_force(&chain, X), claim_of(&of_x));
+    assert_eq!(key_in_force(&chain, X), claim_of(&chain, &of_x));
     assert_eq!(key_in_force(&chain, A), Claim::default());
     Ok(())
 }
@@ -4265,7 +4271,7 @@ fn nor_beside_a_key_of_the_set_that_waits(chain: psibase::Chain) -> Result<(), p
     propose(&chain, A, Change::Admit(X)).match_error(NO_KEY_BESIDE_ONE)?;
     settle(&chain);
     assert_eq!(in_force(&chain), vec![A, B]);
-    assert_eq!(key_in_force(&chain, B), claim_of(&of_b));
+    assert_eq!(key_in_force(&chain, B), claim_of(&chain, &of_b));
     Ok(())
 }
 
@@ -4498,12 +4504,12 @@ fn a_seats_key_is_the_one_its_account_registered(
     register_key(&chain, B, &first)?;
 
     in_block(taking(B)).get()?;
-    let claim = claim_of(&second);
+    let claim = claim_of(&chain, &second);
     let proof = sign(&second, &candidate_key_digest(B, &claim));
     in_block(registering(B, &address(B), &claim, &proof)).get()?;
     in_block(taking(A)).match_error("The key of bob is not one it registered with a proof")?;
     let next = status(&chain).consensus.next.expect("the set with B's key");
-    assert_eq!(key_in(&next.consensus, B), claim_of(&first));
+    assert_eq!(key_in(&next.consensus, B), claim_of(&chain, &first));
     assert_eq!(key_in(&next.consensus, A), Claim::default());
     Ok(())
 }
@@ -4524,7 +4530,7 @@ fn no_two_seats_have_one_key(chain: psibase::Chain) -> Result<(), psibase::Error
     register_key(&chain, Y, &shared)?;
     decide(&chain, Change::Admit(X))?;
     settle(&chain);
-    assert_eq!(key_in_force(&chain, X), claim_of(&shared));
+    assert_eq!(key_in_force(&chain, X), claim_of(&chain, &shared));
 
     let admit = propose(&chain, A, Change::Admit(Y)).get()?;
     vote(&chain, X, admit, YES).match_error("Two producers have the same key")?;
@@ -4533,68 +4539,91 @@ fn no_two_seats_have_one_key(chain: psibase::Chain) -> Result<(), psibase::Error
     Ok(())
 }
 
-/// S46. A SEAT'S KEY IS OF A CHECKER THE CHAIN HAS. A service that
-/// checks signatures is one the chain's consensus names, and it names
-/// one from the block after the block that gave the service its code.
+/// S46. A SEAT'S KEY IS OF CODE THE CHAIN'S RECORD LISTS. A claim names
+/// the code that checks it by the code's hash, and the code that may
+/// check a producer's signature is what the consensus record lists. It
+/// lists the code of an account from the block after the block that
+/// marked the account as a verify service.
 ///
-/// In the block that makes a new checker, a candidate registers a key of
-/// it (the checker's code proves it there) and its admission is refused:
-/// the chain does not have that checker yet. Once it has, the checker
-/// loses its mark, and the admission is refused for that; then its code,
-/// and the admission is refused because it is no service at all.
+/// In the block that makes a new checker, a key under its code is not
+/// registered: the record does not list the code yet, and the service
+/// says so. Once the record lists it the key is registered, proven by
+/// that code. Then the checker's account loses its mark: the record
+/// that follows does not list the code, and the candidate's admission is
+/// refused, by the node and in the node's words.
 ///
-/// WHO HOLDS THE FIRST REFUSAL: the node, not the service. It is the
-/// node's rule, in the node's words (`CLAIM_WITHOUT_SERVICE`,
-/// rust/node/psinode-native/src/header_validation.rs:28), asked at the
-/// service's put of the status row (`check_claims`,
-/// rust/node/psinode-native/src/native_functions.rs:407). The service
-/// does not write it a second time, so no fault planted in the service
-/// turns that step: the rule is held by the node's own test
-/// `the_writes_of_a_service_that_would_change_both`
-/// (rust/node/psinode-native/tests/replaced_change.rs), which goes
-/// red with the node's check taken out. The step stays here as what
-/// the chain does, and with it what the client is told: that what it
-/// sent is refused, which the service's own refusal used to say and
-/// the node's now does (its cause, read below).
+/// THE CHECKER HERE IS OTHER CODE THAN THE KEY TYPE'S OWN CHECKER: the
+/// same module with a mark in it, so that its hash is another. (The
+/// same module under a second account is the code the record lists
+/// already: by its hash it is no new checker at all.)
 ///
-/// Faults it catches: the service no longer looking for the checker's
-/// code, or for its mark. (The node refuses such a set too, in its one
-/// text for a claim it cannot place; what a fault here loses is the
-/// service's text, which says which of the two it is.)
+/// WHO HOLDS EACH REFUSAL. The first is the service's, said for the
+/// sake of whoever registers (`check_listed`, ../lib.rs): with the
+/// record not asked there, the registration is taken in that block and
+/// this test is red at its first step. The last is the node's rule, in
+/// the node's words (`CLAIM_WITHOUT_SERVICE`,
+/// rust/node/psinode-native/src/header_validation.rs), asked at the
+/// service's put of the status row (`verify_status_change`,
+/// rust/node/psinode-native/src/native_functions.rs). The service does
+/// not write it a second time, so no fault planted in the service turns
+/// that step: the rule is held by the node's own tests
+/// (`the_writes_of_a_service_that_would_change_both`,
+/// rust/node/psinode-native/tests/replaced_change.rs, and
+/// `the_node_refuses_a_set_whose_claim_names_code_the_record_lost`,
+/// rust/node/psinode-native/tests/system_services.rs), which go red
+/// with the node's check taken out. The step stays here as what the
+/// chain does, and with it what the client is told: that what it sent
+/// is refused (its cause, read below).
 #[psibase::test_case(packages("Producers"))]
 fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    const NOT_LISTED: &str = "a producer's claim names code the consensus does not list";
     let in_block = |actions: Vec<Action>| push_in_block(&chain, actions, &[]);
     settle(&chain);
     let checker = account!("verify-x");
     chain.new_account(checker)?;
     chain.new_account(X)?;
     let signer = key(75);
-    let module = module_of(&chain, verifier_for(&public(&signer)).unwrap());
-    let claim = Claim {
-        service: checker,
-        rawData: public(&signer).into(),
-    };
-    let proof = sign(&signer, &candidate_key_digest(X, &claim));
+    let standard = verifier_for(&public(&signer)).unwrap();
+    // (the key type's own checker, marked: other code, which checks the
+    // same signatures)
+    let module = marked(&module_of(&chain, standard), b"verify-x");
     let marks = |flags: u64| setcode::Wrapper::pack().setFlags(checker, flags);
-    // (no bytes and size 0 take an account's code away)
-    let code = |module: &[u8]| {
-        let packed = match module {
-            [] => Vec::new(),
-            module => compress_code_quick(module),
-        };
-        setcode::Wrapper::pack_from(checker).setCode(
-            checker,
-            0,
-            0,
-            module.len() as u32,
-            packed.into(),
-        )
-    };
+    let code = setcode::Wrapper::pack_from(checker).setCode(
+        checker,
+        0,
+        0,
+        module.len() as u32,
+        compress_code_quick(&module).into(),
+    );
 
-    // THE BLOCK THAT MAKES THE CHECKER.
-    in_block(vec![code(&module), marks(CodeRow::IS_VERIFY)]).ok()?;
-    in_block(vec![registering(X, &address(X), &claim, &proof)]).ok()?;
-    assert!(candidate_row(&chain, X).expect("registered").proven);
+    // THE BLOCK THAT MAKES THE CHECKER. Its code is stored and its
+    // account is marked; the record lists neither until the block ends.
+    in_block(vec![code, marks(CodeRow::IS_VERIFY)]).ok()?;
+    let hash = chain.code_hash_of(checker).expect("the checker's code");
+    assert_ne!(
+        Some(hash),
+        chain.code_hash_of(standard),
+        "the checker is other code than the key type's own"
+    );
+    let claim = psibase::key_claim(&hash, &public(&signer));
+    let proof = sign(&signer, &candidate_key_digest(X, &claim));
+    in_block(vec![registering(X, &address(X), &claim, &proof)]).match_error(NOT_LISTED)?;
+    assert!(candidate_row(&chain, X).is_none(), "nothing is registered");
+    chain.start_block();
+    settle(&chain);
+
+    // THE RECORD LISTS IT: the key is registered, proven by that code.
+    send(&chain, registering(X, &address(X), &claim, &proof)).get()?;
+    let row = candidate_row(&chain, X).expect("registered");
+    assert!(row.proven);
+    assert_eq!(row.claim, claim);
+
+    // THE CHECKER LOSES ITS MARK (no seat has a key of it, so the node
+    // lets it go), and the record that follows does not list its code.
+    // The admission asks for a set with X's key in it.
+    in_block(vec![marks(0)]).ok()?;
+    chain.start_block();
+    settle(&chain);
     let refused = in_block(vec![proposing(A, &Change::Admit(X))])
         .match_error("a producer's claim names a verify service the chain does not have yet")?;
     // WHAT THE CLIENT IS TOLD: that what it sent is refused, and not
@@ -4608,19 +4637,13 @@ fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<()
     // other refusals of a set that is asked for are.
     assert_eq!(refused.cause, Some(8), "the cause of the refusal");
     chain.start_block();
-    settle(&chain);
-
-    // The checker loses its mark; then its code.
-    in_block(vec![marks(0)]).ok()?;
-    chain.start_block();
-    settle(&chain);
-    propose(&chain, A, Change::Admit(X))
-        .match_error("Service account verify-x cannot be used for block production")?;
-    in_block(vec![code(&[])]).ok()?;
-    chain.start_block();
-    settle(&chain);
-    propose(&chain, A, Change::Admit(X)).match_error("Unknown service account: verify-x")?;
     assert_eq!(in_force(&chain), vec![A]);
+    assert_eq!(pending(&chain), None);
+    // (A key under that code is not registered any more, either.)
+    chain.new_account(Y)?;
+    let again = psibase::key_claim(&hash, &public(&key(76)));
+    let proof = sign(&key(76), &candidate_key_digest(Y, &again));
+    send(&chain, registering(Y, &address(Y), &again, &proof)).match_error(NOT_LISTED)?;
     Ok(())
 }
 
@@ -4645,16 +4668,16 @@ fn a_set_of_the_same_names_changes_no_key(chain: psibase::Chain) -> Result<(), p
     register_key(&chain, B, &second)?;
     assert_eq!(
         candidate_row(&chain, B).expect("registered").claim,
-        claim_of(&second)
+        claim_of(&chain, &second)
     );
 
     let same = propose(&chain, A, set_of(false, &[A, B])).get()?;
     vote(&chain, B, same, YES).get()?;
     assert_eq!(ended(&chain, same), Some((APPLIED, 2, 0)));
     let next = status(&chain).consensus.next.expect("the decided set");
-    assert_eq!(key_in(&next.consensus, B), claim_of(&first));
+    assert_eq!(key_in(&next.consensus, B), claim_of(&chain, &first));
     settle(&chain);
-    assert_eq!(key_in_force(&chain, B), claim_of(&first));
+    assert_eq!(key_in_force(&chain, B), claim_of(&chain, &first));
     // (and its own takeKey is held to the day)
     send(&chain, taking(B)).match_error("takes a key of its own at most once a day")?;
     Ok(())

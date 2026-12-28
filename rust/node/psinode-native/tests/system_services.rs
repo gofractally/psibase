@@ -363,10 +363,10 @@ impl Chain {
         action: Action,
     ) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
-        // A run of code by its id is counted, whoever makes it: it is
+        // A run of code by its hash is counted, whoever makes it: it is
         // given far more than any check here uses, and the node draws
         // nothing for a code or a page from it.
-        if mode.verify_by_id() {
+        if mode.verify_by_hash() {
             tc.count_claim(1 << 40, ClaimDraws::NOTHING);
         }
         let session = bc.db.start_write(self.writer.clone()).unwrap();
@@ -2996,8 +2996,19 @@ fn producers_its_rows_checks_and_texts() {
     let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("producers", result, text);
     let not_the_service = "sender must match service account";
     let by_decisions = "the producers are changed by their own decisions";
-    let key = |service: &str| Claim {
-        service: account(service),
+    // (what a registration is told whose claim names code the chain's
+    // record does not list: the service asks the record, and no account)
+    let not_listed = "a producer's claim names code the consensus does not list";
+    // (a claim names code by its hash: the code `auth-any` holds, which
+    // is no verify service's and so is not listed, and for `nobody` a
+    // hash no code of the chain has)
+    let any_code = code_of(&chain, "auth-any").expect("its code").codeHash;
+    let key = move |service: &str| Claim {
+        verifier: match service {
+            "auth-any" => any_code,
+            "nobody" => [9; 32],
+            other => panic!("{other}"),
+        },
         rawData: vec![1, 2, 3],
     };
     // What a producer packs to open a decision, and the number of the
@@ -3234,7 +3245,7 @@ fn producers_its_rows_checks_and_texts() {
             "regCandidate",
             candidate("a:1", &key("auth-any"), b"proof"),
         ),
-        "Service account auth-any cannot be used for block production",
+        not_listed,
     );
     no(
         pr(
@@ -3243,7 +3254,7 @@ fn producers_its_rows_checks_and_texts() {
             "regCandidate",
             candidate("a:1", &key("nobody"), b"proof"),
         ),
-        "Service account nobody cannot be used for block production",
+        not_listed,
     );
     assert_eq!(
         pr(
@@ -3296,7 +3307,7 @@ fn producers_its_rows_checks_and_texts() {
             "regFinality",
             psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new())),
         ),
-        "Service account auth-any cannot be used for block production",
+        not_listed,
     );
     assert_eq!(
         pr(
@@ -3437,13 +3448,14 @@ struct DecisionEnd {
 /// The data of the service's UI events, by their bits
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProducersSaid {
-    /// bit 0: the account, its node's address, its key's service, the
-    /// hash of its packed key, whether the key is proven, whether it has
-    /// a finality key
+    /// bit 0: the account, its node's address, the hash of the code its
+    /// key's claim names (32 zero bytes with no key), the hash of its
+    /// packed key, whether the key is proven, whether it has a finality
+    /// key
     CandidateSet(
         AccountNumber,
         psio::pssz::BoundedString<256>,
-        AccountNumber,
+        [u8; 32],
         [u8; 32],
         bool,
         bool,
@@ -3458,6 +3470,9 @@ enum ProducersSaid {
     Voted(u32, AccountNumber, u8),
     /// bit 4
     Decided(DecisionEnd),
+    /// bit 5: the account, the hash of the code the claim of the key it
+    /// took names, the hash of that packed key, the block
+    KeyTaken(AccountNumber, [u8; 32], [u8; 32], u32),
     /// Another of the service's events, by its bit: its data is not read
     /// here (packages/system/Producers/service-rs/src/tests.rs reads
     /// them all).
@@ -3565,9 +3580,9 @@ fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, Produce
             let data = &event.data;
             let said = match event.r#type & ((1 << 56) - 1) {
                 1 => {
-                    let (account, endpoint, service, id, proven, finality) =
+                    let (account, endpoint, verifier, id, proven, finality) =
                         psio::from_pssz(data).unwrap();
-                    ProducersSaid::CandidateSet(account, endpoint, service, id, proven, finality)
+                    ProducersSaid::CandidateSet(account, endpoint, verifier, id, proven, finality)
                 }
                 2 => {
                     let (account,) = psio::from_pssz(data).unwrap();
@@ -3609,6 +3624,10 @@ fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, Produce
                         block,
                         at,
                     })
+                }
+                32 => {
+                    let (account, verifier, id, block) = psio::from_pssz(data).unwrap();
+                    ProducersSaid::KeyTaken(account, verifier, id, block)
                 }
                 other => ProducersSaid::Other(other),
             };
@@ -3712,7 +3731,8 @@ fn producers_decide_a_change_by_the_votes_of_their_accounts() {
             ProducersSaid::CandidateSet(
                 alice,
                 psio::pssz::BoundedString("a:1".into()),
-                zero,
+                // (no key: the claim names no code)
+                [0; 32],
                 no_key,
                 false,
                 false
@@ -4191,11 +4211,21 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
             ("says-yes", CodeRow::IS_VERIFY, answers(Some(1))),
             ("says-no", CodeRow::IS_VERIFY, answers(Some(0))),
             ("says-nothing", CodeRow::IS_VERIFY, answers(None)),
+            // (aborts with the one byte 01: the node writes an abort's
+            // bytes where a value's would be)
+            ("says-aborts", CodeRow::IS_VERIFY, says(&[1], true)),
         ],
         |_| {},
     );
-    let key = |service: &str| Claim {
-        service: account(service),
+    // (a claim names the code a verify service holds, by its hash)
+    let codes = ["says-yes", "says-no", "says-nothing", "says-aborts"]
+        .map(|name| (name, code_of(&chain, name).expect("its code").codeHash));
+    let key = move |service: &str| Claim {
+        verifier: codes
+            .iter()
+            .find(|(name, _)| *name == service)
+            .expect("one of the four")
+            .1,
         rawData: vec![1, 2, 3],
     };
     let candidate =
@@ -4222,24 +4252,32 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
         ),
         "the claim's code did not accept the proof",
     );
-    // (an answer that is no `bool` at all: the caller stops where it reads it)
-    let no_bool = |result: Result<Vec<u8>, String>, action: &str| {
-        let text = result.unwrap_err();
-        assert!(
-            text.contains(&format!(
-                "value returned from {action} was not serialized as expected"
-            )),
-            "{text}"
-        );
-    };
-    no_bool(
+    // (no answer at all is no `true` either. The code is asked by its
+    // hash, and the library takes the one byte 01 and nothing else: an
+    // answer of no bytes is a no, in the same words, where a caller by
+    // account stopped at reading it)
+    refused_by(
+        "producers",
         pr(
             &mut chain,
             "alice",
             "regCandidate",
             candidate(&key("says-nothing")),
         ),
-        "verifySys",
+        "the claim's code did not accept the proof",
+    );
+    // (an abort is no `true` either, whatever its bytes are: this code
+    // aborts with the one byte 01. The service's run goes on, and it
+    // refuses in the same words)
+    refused_by(
+        "producers",
+        pr(
+            &mut chain,
+            "alice",
+            "regCandidate",
+            candidate(&key("says-aborts")),
+        ),
+        "the claim's code did not accept the proof",
     );
     assert_eq!(proven(&mut chain, "alice"), None);
     assert_eq!(
@@ -4254,8 +4292,8 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
     assert_eq!(proven(&mut chain, "alice"), Some(true));
 
     // THE PROOF THAT A FINALITY KEY IS HELD, the same way (`verifyPop`).
-    // FAULT (found by the second reading, second round): `regFinality`
-    // went on wherever the checker returned, whatever it answered.
+    // THE FAULT THIS HOLDS: `regFinality` went on wherever the checker
+    // returned, whatever it answered.
     let finality = |service: &str| psio::to_pssz(&(Some(key(service)), b"proof".to_vec()));
     let registered = |chain: &mut Chain| {
         let row = pr(
@@ -4274,9 +4312,15 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
         pr(&mut chain, "alice", "regFinality", finality("says-no")),
         "the claim's code did not accept the proof",
     );
-    no_bool(
+    refused_by(
+        "producers",
         pr(&mut chain, "alice", "regFinality", finality("says-nothing")),
-        "verifyPop",
+        "the claim's code did not accept the proof",
+    );
+    refused_by(
+        "producers",
+        pr(&mut chain, "alice", "regFinality", finality("says-aborts")),
+        "the claim's code did not accept the proof",
     );
     assert_eq!(registered(&mut chain), None);
     assert_eq!(
@@ -4287,14 +4331,13 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
 }
 
 // A SEAT'S FINALITY KEY IS ITS ACCOUNT'S REGISTRATION, AND STAYS SO
-// (gofractally/psibase#2484, the second reading of the service, A1).
-// Every set the service asks for is held to that, seat by seat. FAULT
-// (found by that reading): `regFinality` was open to a seated producer,
-// and `None` needs no proof. One producer that sent it had a seat that
-// was no longer its registration, and from then on every set that kept
-// it was refused: no admission, no removal of another, no key taken by
-// another. One account stopped every change of the set but its own
-// removal.
+// (gofractally/psibase#2484). Every set the service asks for is held to
+// that, seat by seat. THE FAULT THIS HOLDS: `regFinality` was open to a
+// seated producer, and `None` needs no proof. One producer that sent it
+// had a seat that was no longer its registration, and from then on every
+// set that kept it was refused: no admission, no removal of another, no
+// key taken by another. One account stopped every change of the set but
+// its own removal.
 //
 // So `regFinality` is refused while the sender has a seat, in force or
 // waiting. A seated producer changes its finality key by leaving the set
@@ -4314,21 +4357,28 @@ fn chain_of_finality_keys(name: &str) -> Chain {
         |_| {},
     );
     accounts_to_seat(&mut chain, &["alice", "bob", "carol"]);
-    // (a seat's key names a checker the chain has, or the node
-    // refuses the set at the put of the status row)
+    // (a seat's key names code the chain's record lists, or the node
+    // refuses the set at the put of the status row: the record lists
+    // the code of `says-yes` under the hash `yes_key` names)
     assert!(status(&chain)
         .consensus
         .current
         .services
         .iter()
-        .any(|service| service.codeNum == account("says-yes")));
+        .any(|service| service.codeNum == account("says-yes") && service.codeHash == yes_code()));
     chain
 }
 
-/// A key of the checker `says-yes`
+/// The hash of the code of the checker `says-yes`, as a chain of this
+/// file stores it
+fn yes_code() -> psibase::Checksum256 {
+    psibase::CodeByHashRow::of_module(&answers(Some(1)), 0, 1).codeHash
+}
+
+/// A key of the checker `says-yes`: a claim names the checker's code
 fn yes_key(n: u8) -> Claim {
     Claim {
-        service: account("says-yes"),
+        verifier: yes_code(),
         rawData: vec![n, n, n],
     }
 }
@@ -4439,8 +4489,33 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
     // its seat, and every other seat as it is.
     let did = producers_act(&mut chain, 0, bob, "regCandidate", offers(&yes_key(2)));
     assert_eq!(did.answer, nothing);
+    // (WHAT IS SAID OF A KEY names the code of its claim by the hash
+    // the claim holds, and no account: a function of the claim alone.)
+    let key_id: [u8; 32] = psibase::sha256(&psio::to_pssz(&yes_key(2))).into();
+    assert_eq!(
+        did.said,
+        vec![(
+            None,
+            ProducersSaid::CandidateSet(
+                bob,
+                psio::pssz::BoundedString("x:1".into()),
+                yes_code(),
+                key_id,
+                true,
+                false
+            )
+        )]
+    );
     let did = producers_act(&mut chain, 0, bob, "takeKey", Vec::new());
     assert_eq!(did.answer, nothing, "bob takes its key");
+    assert!(
+        did.said.contains(&(
+            None,
+            ProducersSaid::KeyTaken(bob, yes_code(), key_id, did.block)
+        )),
+        "{:?}",
+        did.said
+    );
     a_block_more(&mut chain);
     assert_eq!(seat_in_force(&chain, bob).unwrap().auth, yes_key(2));
 
@@ -4460,6 +4535,101 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
         Some(yes_key(1))
     );
     assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(1)));
+}
+
+// THE NODE REFUSES A SET WHOSE CLAIM NAMES CODE THE RECORD NO LONGER
+// LISTS, THROUGH EACH ACTION BY WHICH THE SERVICE ASKS FOR A SET
+// (doc/consensus/claims-build.md, 5.5). The service holds a key to the
+// record where the key is REGISTERED, and asks nothing of a claim's code
+// where it asks for a set: that rule is the node's, written in the node
+// alone and asked at the service's put of the status row
+// (`verify_status_change`). Between a registration and a seat the
+// record may change, and then the node is what refuses.
+//
+// alice has a seat and bob is a candidate. Each registers a key of the
+// checker `says-yes`, whose code the record lists. The checker's account
+// loses its mark, and the record that follows lists its code no more.
+// alice's `takeKey` and the vote that decides bob's admission each ask
+// for a set with such a key in a seat: each is refused in the node's
+// words, and the set in force is what it was.
+//
+// (The third action that asks for a set, `setProducers`, is a first
+// block's alone, and of a first block's claims the node asks nothing
+// yet: "The first block is held to the claims rule", 5.2 of that text,
+// is a later step with a test of its own.)
+#[test]
+fn the_node_refuses_a_set_whose_claim_names_code_the_record_lost() {
+    use psinode_native::header_validation::CLAIM_WITHOUT_SERVICE;
+    let mut chain = chain_of_finality_keys("producers-code-not-listed");
+    let no = |did: ProducersDid, text: &str| refused_by("the node", did.answer, text);
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let zero = AccountNumber::new(0);
+    let (alice, bob) = (account("alice"), account("bob"));
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let yes = |id: u32| psio::to_pssz(&(id, VOTE_YES));
+
+    // alice is seated, with no key. Then she and bob each register one.
+    let did = producers_act(
+        &mut chain,
+        0,
+        alice,
+        "regCandidate",
+        offers(&Claim::default()),
+    );
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    for (who, key) in [(alice, yes_key(1)), (bob, yes_key(2))] {
+        let did = producers_act(&mut chain, 0, who, "regCandidate", offers(&key));
+        assert_eq!(did.answer, nothing, "{who} registers a key of listed code");
+    }
+
+    // THE CHECKER LOSES ITS MARK. No seat has a key of it, so the node
+    // lets the mark go; the block announces the list without it, and
+    // that list is in office once the change has ended.
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setFlags",
+            psio::to_pssz(&(account("says-yes"), 0u64))
+        ),
+        nothing
+    );
+    for _ in 0..4 {
+        a_block_more(&mut chain);
+    }
+    let record = status(&chain).consensus;
+    assert!(record.next.is_none(), "the change of the list has ended");
+    assert!(
+        record.current.listed(&yes_code()).is_none(),
+        "the record lists the code no more"
+    );
+
+    // `takeKey`: the set with alice's key in her seat.
+    no(
+        producers_act(&mut chain, 0, alice, "takeKey", Vec::new()),
+        CLAIM_WITHOUT_SERVICE,
+    );
+    // The vote that decides an admission: the set with bob's key in a
+    // seat. (The proposal is the first yes of the two it needs.)
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    no(
+        producers_act(&mut chain, 0, alice, "vote", yes(2)),
+        CLAIM_WITHOUT_SERVICE,
+    );
+    // Nothing of either was kept.
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    assert_eq!(seat_in_force(&chain, alice).unwrap().auth, Claim::default());
+    assert!(status(&chain).consensus.next.is_none(), "no set waits");
+    assert_eq!(
+        open_decision(&chain, 2).map(|row| row.yes),
+        Some(vec![zero])
+    );
 }
 
 // WHO CHANGES A FINALITY KEY, AND WHEN. A candidate with no seat, as it
@@ -4775,6 +4945,111 @@ fn a_first_block_seats_no_finality_key_its_account_has_not_registered() {
                 name: account("alice"),
                 auth: Claim::default(),
                 finality: Some(yes_key(1)),
+            }],
+        }))
+    );
+}
+
+// IN A FIRST BLOCK THE PROOF OF A KEY IS ASKED ALL THE SAME. A chain's
+// first block has no record yet, so there the service does not ask
+// whether the record lists the code of a key that is registered (the
+// test above registers one). That is the only thing it leaves out. The
+// claim's code is asked for the proof, by its hash, in a first block as
+// in every other: a key whose code does not answer `true` is registered
+// in no block, as a candidate's key or as a finality key. (That the
+// record IS asked from the second block on:
+// `producers_its_rows_checks_and_texts`, a candidate's key and a finality
+// key of code the record does not list.)
+#[test]
+fn a_first_block_asks_the_proof_of_a_key_all_the_same() {
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    // A key of the checker `says-no`, whose code answers `false`
+    let no_key = |n: u8| Claim {
+        verifier: psibase::CodeByHashRow::of_module(&answers(Some(0)), 0, 1).codeHash,
+        rawData: vec![n, n, n],
+    };
+    let seated = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let wrote = seated.clone();
+    let _chain = Chain::with_services(
+        "producers-first-proof",
+        transact_wasm(),
+        true,
+        vec![
+            ("says-yes", CodeRow::IS_VERIFY, answers(Some(1))),
+            ("says-no", CodeRow::IS_VERIFY, answers(Some(0))),
+        ],
+        move |bc| {
+            let boot = || Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            // A first block in which alice registers `key` to sign
+            // blocks with and `finality`, and the set seats alice with
+            // the two
+            let first = |key: Claim, finality: Claim| {
+                let set = vec![Producer {
+                    name: account("alice"),
+                    auth: key.clone(),
+                    finality: Some(finality.clone()),
+                }];
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    action(
+                        "accounts",
+                        "accounts",
+                        "newAccount",
+                        psio::to_pssz(&(
+                            account("alice"),
+                            account("auth-any"),
+                            NewAccountMode::RequireNew,
+                        )),
+                    ),
+                    action("alice", "producers", "regCandidate", offers(&key)),
+                    action(
+                        "alice",
+                        "producers",
+                        "regFinality",
+                        finality_of(Some(finality)),
+                    ),
+                    action(
+                        "producers",
+                        "producers",
+                        "setProducers",
+                        psio::to_pssz(&(set,)),
+                    ),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ]
+            };
+            // A candidate's key whose code says no; a finality key whose
+            // code says no.
+            transact_refused_by(
+                "producers",
+                push(bc, boot(), first(no_key(1), yes_key(2))),
+                NOT_ACCEPTED,
+            );
+            transact_refused_by(
+                "producers",
+                push(bc, boot(), first(yes_key(1), no_key(2))),
+                NOT_ACCEPTED,
+            );
+            // The same block with both keys under the code that says
+            // yes is taken: what was refused was the proof.
+            push(bc, boot(), first(yes_key(1), yes_key(2))).unwrap();
+            let status: StatusRow = bc
+                .db
+                .kv_get(DbId::Native, &psibase::status_key())
+                .unwrap()
+                .unwrap();
+            *wrote.borrow_mut() = status.consensus.next.map(|next| next.consensus.data);
+        },
+    );
+    assert_eq!(
+        seated.borrow().clone(),
+        Some(ConsensusData::CftConsensus(CftConsensus {
+            producers: vec![Producer {
+                name: account("alice"),
+                auth: yes_key(1),
+                finality: Some(yes_key(2)),
             }],
         }))
     );
@@ -5485,9 +5760,10 @@ fn a_first_block_names_two_producers_and_the_next_block_is_signed_under_them() {
             .to_bytes()
             .to_vec()
     }
+    /// (a claim names code by its hash: the code `verify-k1` holds)
     fn claim_of(key: &Key) -> Claim {
         Claim {
-            service: account("verify-k1"),
+            verifier: checker(VERIFY_K1_WASM),
             rawData: key.spki.clone().into(),
         }
     }
@@ -5875,8 +6151,8 @@ fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_ch
     let wif = psibase::wif_encode(&[21; 32], true, psibase::WifNetwork::Mainnet).unwrap();
     let key = psibase::AnyPrivateKey::from_str(&wif).unwrap();
     // (the claim names the code this chain's first block stored for
-    // `verify-k1`, by its id)
-    let keys = [key.checked_by(genesis_id(VERIFY_K1_WASM))];
+    // `verify-k1`, by its hash)
+    let keys = [key.checked_by(genesis_hash(VERIFY_K1_WASM))];
 
     let mut chain = chain_of_alice("signing-pair-taken");
     let change = status(&chain).head.unwrap().header.blockNum + 1;
@@ -8545,8 +8821,9 @@ fn the_verify_services_accept_and_refuse_by_their_vectors() {
     for curve in [k1(), r1()] {
         let name = curve.service;
         // As the node runs the code a transaction's claim names: by the
-        // id of the stored code (doc/consensus/claims-build.md, 3.2 and
-        // 3.3). An accepted case is the one byte 01 the code returned.
+        // hash of the stored code, entered by the action the library's
+        // one place forms (doc/consensus/claims-build.md, 3.2, 3.3 and
+        // H.5). An accepted case is the one byte 01 the code returned.
         let named = checker(if name == "verify-k1" {
             VERIFY_K1_WASM
         } else {
@@ -8555,20 +8832,14 @@ fn the_verify_services_accept_and_refuse_by_their_vectors() {
         let mut verify = |hash: &[u8; 32], key: Vec<u8>, proof: &[u8]| {
             chain.act(
                 DbMode::verify(),
-                Action {
-                    sender: AccountNumber::default(),
-                    service: named,
-                    method: MethodNumber::from("verifySys"),
-                    rawData: psio::to_pssz(&(
-                        *hash,
-                        Claim {
-                            service: named,
-                            rawData: key.into(),
-                        },
-                        proof.to_vec(),
-                    ))
-                    .into(),
-                },
+                psibase::make_verify(
+                    hash,
+                    &Claim {
+                        verifier: named,
+                        rawData: key,
+                    },
+                    proof,
+                ),
             )
         };
         let invalid = "signature invalid";
@@ -8738,26 +9009,32 @@ impl Key {
     }
 }
 
-/// What a claim names to be checked by the code of this id: the number
-/// its 8 bytes are, least significant first.
-fn id_number(id: psibase::CodeId) -> AccountNumber {
-    AccountNumber::new(u64::from_le_bytes(id))
+/// What a claim names to be checked by the code the first block stored
+/// for this module: the code's hash
+fn checker(module: &[u8]) -> psibase::Checksum256 {
+    genesis_hash(module)
 }
 
-/// The id of the code the first block stored for this module
-fn genesis_id(module: &[u8]) -> psibase::CodeId {
-    psibase::code_id(&genesis_hash(module))
+/// An account's number where a hash belongs: its 8 bytes, and zeros after
+/// them. No code has such a hash.
+fn number_as_hash(account: AccountNumber) -> psibase::Checksum256 {
+    let mut hash = [0u8; 32];
+    hash[..8].copy_from_slice(&account.value.to_le_bytes());
+    hash
 }
 
-/// [`id_number`] of the code the first block stored for this module
-fn checker(module: &[u8]) -> AccountNumber {
-    id_number(genesis_id(module))
+/// A hash no code has that begins like `hash`: its first 8 bytes, and
+/// zeros after them.
+fn look_alike(hash: &psibase::Checksum256) -> psibase::Checksum256 {
+    let mut like = [0u8; 32];
+    like[..8].copy_from_slice(&hash[..8]);
+    like
 }
 
 /// A transaction with a claim and a proof for each key, signed for the
 /// block of this id (`psibase::signed_hash`): the block its header names,
 /// if the node is to accept it. Each claim names the code the chain's
-/// first block stored for `verify-k1`, by its id.
+/// first block stored for `verify-k1`, by its hash.
 fn signed_by(
     block_id: &psibase::Checksum256,
     tapos: Tapos,
@@ -8769,7 +9046,7 @@ fn signed_by(
 
 /// [`signed_by`] with claims that name `named`
 fn signed_naming(
-    named: AccountNumber,
+    named: psibase::Checksum256,
     block_id: &psibase::Checksum256,
     tapos: Tapos,
     actions: Vec<Action>,
@@ -8779,7 +9056,7 @@ fn signed_naming(
     let claims = keys
         .iter()
         .map(|key| Claim {
-            service: named,
+            verifier: named,
             rawData: key.spki.clone().into(),
         })
         .collect();
@@ -8840,7 +9117,7 @@ fn run_naming(
     chain: &mut Chain,
     now: &mut i64,
     nonce: &mut u32,
-    named: AccountNumber,
+    named: psibase::Checksum256,
     act: Action,
     keys: &[&Key],
 ) -> (Result<(), String>, Result<Vec<u8>, String>) {
@@ -8854,7 +9131,7 @@ fn run_emitting(
     chain: &mut Chain,
     now: &mut i64,
     nonce: &mut u32,
-    named: AccountNumber,
+    named: psibase::Checksum256,
     act: Action,
     keys: &[&Key],
 ) -> (
@@ -8896,7 +9173,7 @@ fn run_emitting(
 // with its checker's ACCOUNT, so whoever could replace that account's code
 // replaced the check of every key stored with it.
 #[test]
-fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
+fn auth_sig_stores_a_key_with_the_hash_of_its_checkers_code() {
     let (owner, active, active2) = (k1_key(11), k1_key(12), k1_key(13));
     const USER: &str = "keyholder";
     let mut chain = Chain::with_services(
@@ -8975,7 +9252,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
             "getRecord",
             psio::to_pssz(&(account(USER),)),
         );
-        let (_, answer) = run_naming(chain, now, nonce, AccountNumber::default(), get, &[]);
+        let (_, answer) = run_naming(chain, now, nonce, [0; 32], get, &[]);
         psio::from_pssz::<Option<AuthRecord>>(&answer.unwrap())
             .unwrap()
             .unwrap()
@@ -8995,13 +9272,13 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     // The two streams of the one module: what the first block stored, and
     // the module not compressed. Different bytes, so different ids; the
     // same check.
-    let first = genesis_id(VERIFY_K1_WASM);
+    let first = genesis_hash(VERIFY_K1_WASM);
     let plain = psibase::code_not_compressed(VERIFY_K1_WASM);
-    let second = psibase::code_id(&psibase::sha256(&plain));
+    let second = psibase::sha256(&plain);
     assert_ne!(first, second);
-    let (by_first, by_second) = (id_number(first), id_number(second));
+    let (by_first, by_second) = (first, second);
 
-    // Both keys were stored with the id of the code their checker's
+    // Both keys were stored with the hash of the code their checker's
     // account holds
     let r = record(&mut chain, &mut now, &mut nonce);
     assert_eq!((r.owner.verifier, r.active.verifier), (first, first));
@@ -9018,21 +9295,22 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         ),
         (Ok(()), taken.clone())
     );
-    // A claim that names the checker's ACCOUNT names no code: the node
-    // refuses the proof, and the auth service does not count the claim
+    // A claim that names a hash which only begins like the checker's
+    // names no code: the node refuses the proof, and the auth service
+    // does not count the claim
     assert_eq!(
         run_naming(
             &mut chain,
             &mut now,
             &mut nonce,
-            account("verify-k1"),
+            look_alike(&first),
             ordinary(),
             &[&active]
         ),
         (not_held.clone(), unauthorized("getAuthOf", "accounts"))
     );
 
-    // A key of another type is stored with the id of the code its own
+    // A key of another type is stored with the hash of the code its own
     // type's checker holds; then the checker named for a key.
     let r1_point = {
         let mut point = vec![0x02];
@@ -9066,7 +9344,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     let r = record(&mut chain, &mut now, &mut nonce);
     assert_eq!(
         (r.owner.verifier, r.active.verifier),
-        (first, genesis_id(VERIFY_R1_WASM))
+        (first, genesis_hash(VERIFY_R1_WASM))
     );
     // (an allowed checker the chain does not have)
     let mut other_checker = r1_key.clone();
@@ -9196,7 +9474,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         Ok(Vec::new())
     );
     assert_eq!(
-        code_of(&chain, "verify-k1").map(|row| psibase::code_id(&row.codeHash)),
+        code_of(&chain, "verify-k1").map(|row| row.codeHash),
         Some(second)
     );
     let r = record(&mut chain, &mut now, &mut nonce);
@@ -9226,8 +9504,8 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         ),
         (Ok(()), unauthorized("getAuthOf", "accounts"))
     );
-    // A key stored again takes the id of the code the account holds now;
-    // the key not stored again keeps its own
+    // A key stored again takes the hash of the code the account holds
+    // now; the key not stored again keeps its own
     assert_eq!(
         run_naming(
             &mut chain,
@@ -9318,7 +9596,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     // A PAIR IS SETTLED WHEN ITS ACTION RUNS, NOT WHEN IT TAKES EFFECT. A
     // change of the owner key is asked while the checker's account holds
     // one code and confirmed after the account was given another: the new
-    // keys have the id of the code held at the asking.
+    // keys have the hash of the code held at the asking.
     // (A change of a checker's code is a change of consensus, and setcode
     // refuses the next one until that one is final: `Cannot update verify
     // services while a consensus update is pending`. Seen here first, then
@@ -9363,7 +9641,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         (Ok(()), Ok(Vec::new()))
     );
     let third_stream = psibase::compress_code(VERIFY_K1_WASM);
-    let third = psibase::code_id(&psibase::sha256(&third_stream));
+    let third = psibase::sha256(&third_stream);
     assert!(third != first && third != second);
     assert_eq!(
         direct(
@@ -9408,7 +9686,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(third),
+            third,
             ordinary(),
             &[&active3]
         ),
@@ -9495,10 +9773,10 @@ fn run_claiming(
 // the same question of authority whatever it is.
 //
 // The claim that is taken is formed as the page's builders form theirs:
-// `psibase::key_claim`, with the id of the code that the key type's
+// `psibase::key_claim`, with the hash of the code that the key type's
 // default checker account holds (what a node lists at `/common/checkers`).
 #[test]
-fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id() {
+fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_hash() {
     const PROD: &str = "prod";
     let held = p256_key(81);
     let held_public = psibase::AnyPublicKey::from_spki(held.spki.clone()).unwrap();
@@ -9542,20 +9820,22 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
     let mut now = seconds(status(&chain).head.unwrap().header.time);
     let mut nonce = 0u32;
 
-    // The id of the code that the key type's checker account holds
+    // The hash of the code that the key type's checker account holds
     let checker_account = psibase::verifier_for(&held.spki).unwrap();
     assert_eq!(checker_account, account("verify-r1"));
     let checker = code_of(&chain, "verify-r1")
-        .map(|row| psibase::code_id(&row.codeHash))
+        .map(|row| row.codeHash)
         .unwrap();
-    assert_eq!(checker, genesis_id(VERIFY_R1_WASM));
-    let by_id = psibase::key_claim(checker, &held.spki);
-    // The claim the page's builder formed: it names the account
-    let by_account = held_public.key.clone();
+    assert_eq!(checker, genesis_hash(VERIFY_R1_WASM));
+    let by_hash = psibase::key_claim(&checker, &held.spki);
+    // The key as it is at rest names the checker's account
     assert_eq!(
-        (by_account.service, &by_account.rawData[..]),
+        (held_public.key.service, &held_public.key.rawData[..]),
         (checker_account, &held.spki[..])
     );
+    // What the page's builder formed stood for that account: the claim
+    // that holds the account's number where the hash belongs
+    let by_account = psibase::key_claim(&number_as_hash(checker_account), &held.spki);
 
     let ordinary = || {
         action(
@@ -9573,14 +9853,15 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
     };
     let not_held = Err::<(), String>("the claim names code this chain does not hold".to_string());
 
-    // TAKEN: claimed by the id of the checker's code, signed by the held key
+    // TAKEN: claimed by the hash of the checker's code, signed by the held
+    // key
     assert_eq!(
         run_claiming(
             &mut chain,
             &mut now,
             &mut nonce,
             ordinary(),
-            by_id.clone(),
+            by_hash.clone(),
             &held
         ),
         (Ok(()), Ok(psio::to_pssz(&account("auth-delg"))))
@@ -9599,7 +9880,7 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
         ),
         (not_held.clone(), unauthorized("getAuthOf", "accounts"))
     );
-    // (the id alone is not the authority: another key under it, with its
+    // (the hash alone is not the authority: another key under it, with its
     // own good signature, is nobody's here)
     let other = p256_key(82);
     assert_eq!(
@@ -9608,7 +9889,7 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
             &mut now,
             &mut nonce,
             ordinary(),
-            psibase::key_claim(checker, &other.spki),
+            psibase::key_claim(&checker, &other.spki),
             &other
         ),
         (Ok(()), unauthorized("getAuthOf", "accounts"))
@@ -9616,7 +9897,7 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
 
     // "OPEN SIGN-UP" BY HAND, its first action: the sign-up account made
     // on a key, the producer's account its recovery partner. Refused by
-    // the account's number, taken by the id; the refused one made nothing,
+    // the account's number, taken by the hash; the refused one made nothing,
     // or the second would find the name taken.
     const SIGNUP: &str = "signupsvc";
     let signup_key = psibase::AnyPublicKey::from_spki(p256_spki(83)).unwrap();
@@ -9638,7 +9919,7 @@ fn a_producers_account_held_by_the_node_acts_by_a_claim_of_the_checkers_code_id(
         &mut now,
         &mut nonce,
         make_signup(),
-        by_id,
+        by_hash,
         &held,
     );
     assert_eq!((proof, made.map(|_| ())), (Ok(()), Ok(())));
@@ -9722,14 +10003,7 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
 
     // No claim: none is active
     assert_eq!(
-        run_naming(
-            &mut chain,
-            &mut now,
-            &mut nonce,
-            AccountNumber::default(),
-            active(),
-            &[]
-        ),
+        run_naming(&mut chain, &mut now, &mut nonce, [0; 32], active(), &[]),
         (Ok(()), answer(None))
     );
     // The key's claim names the code its checker's account holds: active
@@ -9743,6 +10017,25 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             &[&key]
         ),
         (Ok(()), answer(Some(id)))
+    );
+    // THE SAME KEY UNDER A HASH THAT ONLY BEGINS LIKE ITS CHECKER'S: the
+    // first 8 bytes of the hash of the code `verify-k1` holds, and zeros
+    // after them. All 32 bytes are asked of a current checker, so the
+    // credential is not the active one. (No code has that hash, so the
+    // node refuses the proof; what is shown beside it is the service's
+    // own answer.) It fails where the hashes are compared by their first
+    // bytes. The answer is held to its value at this test's end, in one
+    // assertion with `checkAuthSys`, so that one run shows both.
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let not_held: Result<(), String> =
+        Err("the claim names code this chain does not hold".to_string());
+    let active_by_look_alike = run_naming(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        look_alike(&k1),
+        active(),
+        &[&key],
     );
     // THE FAULT: the same key, claimed with code that accepts everything.
     // The node takes the proof (that code said yes); the credential is
@@ -9806,6 +10099,61 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             &[&p256_key]
         ),
         (Ok(()), answer(None))
+    );
+
+    // `checkAuthSys` BY THE SAME RULE, asked as transact asks it: with the
+    // one claim of a transaction whose sender is the credentials' account.
+    // A credential that allows one action of its issuer; the claim for its
+    // key under the hash of the code `verify-k1` holds is taken, and under
+    // a hash that only begins like that one it is refused in the rule's
+    // words. It fails where the hashes are compared by their first bytes:
+    // the look-alike is then taken as the checker's own.
+    let spender = k1_key(35);
+    chain
+        .call_started(
+            "alice",
+            "credential",
+            "issue",
+            psio::to_pssz(&(
+                psibase::sha256(&spender.spki),
+                None::<u32>,
+                vec![MethodNumber::from("ping")],
+            )),
+        )
+        .unwrap();
+    let mut asked = |named: psibase::Checksum256| {
+        chain.call_started(
+            "alice",
+            "credential",
+            "checkAuthSys",
+            psio::to_pssz(&(
+                0u32,
+                account("cred-sys"),
+                psibase::ServiceMethod {
+                    service: account("alice"),
+                    method: MethodNumber::from("ping"),
+                },
+                vec![Claim {
+                    verifier: named,
+                    rawData: spender.spki.clone().into(),
+                }],
+            )),
+        )
+    };
+    // BOTH DOORS IN ONE ASSERTION: `get_active` under the look-alike
+    // (asked above), then `checkAuthSys` under the checker's hash and
+    // under the look-alike. Where the hashes are compared by their first
+    // bytes, the first answer names the credential and the third is
+    // `true`.
+    let by_checker = asked(k1);
+    let by_look_alike = asked(look_alike(&k1));
+    assert_eq!(
+        (active_by_look_alike, by_checker, by_look_alike),
+        (
+            (not_held, answer(None)),
+            Ok(psio::to_pssz(&true)),
+            Err("Claim must name a verifier allowed for its key".to_string())
+        )
     );
 }
 
@@ -10008,7 +10356,7 @@ fn auth_sig_keys_and_the_states_of_an_account() {
         (
             owner.spki.clone(),
             active2.spki.clone(),
-            genesis_id(VERIFY_K1_WASM)
+            genesis_hash(VERIFY_K1_WASM)
         )
     );
     // A key no verifier takes
@@ -11355,7 +11703,7 @@ fn auth_sig_sign_in_question(user: &str, key: &Key) -> Action {
             account(user),
             (AccountNumber::new(0), MethodNumber::new(0)),
             vec![Claim {
-                service: checker(VERIFY_K1_WASM),
+                verifier: checker(VERIFY_K1_WASM),
                 rawData: key.spki.clone().into(),
             }],
         )),
@@ -11986,23 +12334,13 @@ fn verify_bls_accepts_and_refuses() {
         true,
         |_| {},
     );
-    // verifySys as the node runs the code a claim names, by the id of the
-    // stored code; the other two as a service is called, by its account
+    // Each action as the node runs the code a claim names: by the hash
+    // of the stored code
     let named = checker(VERIFY_BLS_WASM);
     let mut call = |method: &str, args: Vec<u8>| {
-        let (mode, service) = if method == "verifySys" {
-            (DbMode::verify(), named)
-        } else {
-            (DbMode::verify_listed(), account("verify-bls"))
-        };
         chain.act(
-            mode,
-            Action {
-                sender: AccountNumber::default(),
-                service,
-                method: MethodNumber::from(method),
-                rawData: args.into(),
-            },
+            DbMode::verify(),
+            psibase::action_by_hash(&named, MethodNumber::from(method), &args),
         )
     };
     let secrets: Vec<SecretKey> = (1u8..=3)
@@ -12018,7 +12356,7 @@ fn verify_bls_accepts_and_refuses() {
         .collect();
     // (a claim names the code, as the claim the node hands a checker does)
     let claim = |key: &[u8]| Claim {
-        service: named,
+        verifier: named,
         rawData: key.to_vec().into(),
     };
     // (each action accepts by answering `true`, the one byte 01)
@@ -13408,7 +13746,7 @@ fn an_auth_service_not_taught_the_gateway_facts_answers_as_before() {
 
     // auth-sig: the account's key decides
     let claim_of = |key: &Key| Claim {
-        service: checker(VERIFY_K1_WASM),
+        verifier: checker(VERIFY_K1_WASM),
         rawData: key.spki.clone().into(),
     };
     // with the key: yes
@@ -13545,7 +13883,7 @@ fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [boo
     // with them)
     let spend = (account("tokens"), MethodNumber::from("credit"));
     let claim = Claim {
-        service: checker(VERIFY_K1_WASM),
+        verifier: checker(VERIFY_K1_WASM),
         rawData: k1_key(45).spki.clone().into(),
     };
     for (flags, action, claims) in [
@@ -15123,13 +15461,13 @@ fn auth_multi_passes_the_gateway_facts_on_to_a_members_service() {
         &mut chain,
         &mut now,
         TEAM,
-        &[key_member(genesis_id(VERIFY_K1_WASM), &first.spki)],
+        &[key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)],
         1,
     );
     members_become(&mut chain, &mut now, &mut nonce, TEAM, &first, &[MEMBER], 1);
 
     let claim = Claim {
-        service: checker(VERIFY_K1_WASM),
+        verifier: checker(VERIFY_K1_WASM),
         rawData: k1_key(72).spki.clone().into(),
     };
     let ask = |chain: &mut Chain, expected: [bool; 7], when: &str| {
@@ -15208,7 +15546,7 @@ fn team_of_accounts(
     needed: u8,
 ) {
     let first = k1_key(73);
-    let starts = [key_member(genesis_id(VERIFY_K1_WASM), &first.spki)];
+    let starts = [key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)];
     multi_team(chain, now, team, &starts, 1);
     members_become(chain, now, nonce, team, &first, names, needed);
 }
@@ -15216,7 +15554,7 @@ fn team_of_accounts(
 /// The claim a transaction carries for this K1 key
 fn k1_claim(key: &Key) -> Claim {
     Claim {
-        service: checker(VERIFY_K1_WASM),
+        verifier: checker(VERIFY_K1_WASM),
         rawData: key.spki.clone().into(),
     }
 }
@@ -15346,7 +15684,7 @@ fn auth_multi_pairs_a_sign_in_with_one_member_and_a_key_with_another() {
     const OTHER: &str = "otherhost";
     host_account(&mut chain, &mut now, HOST);
     host_account(&mut chain, &mut now, OTHER);
-    let starts = [key_member(genesis_id(VERIFY_K1_WASM), &first.spki)];
+    let starts = [key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)];
     multi_team(&mut chain, &mut now, TEAM, &starts, 1);
     assert_eq!(
         accounts_join_the_first_key(&mut chain, &mut now, &mut nonce, TEAM, &first, &[HOST], 2),
@@ -15615,13 +15953,13 @@ fn p256_spki(seed: u8) -> Vec<u8> {
     )
 }
 
-/// A member that is a key: the claim a transaction carries for it, whose
-/// 8 bytes are `id`
-fn key_member(id: psibase::CodeId, spki: &[u8]) -> MultiMember {
+/// A member that is a key: the claim a transaction carries for it, which
+/// names `code`
+fn key_member(code: psibase::Checksum256, spki: &[u8]) -> MultiMember {
     MultiMember {
         account: None,
         key: Some(Claim {
-            service: id_number(id),
+            verifier: code,
             rawData: spki.to_vec().into(),
         }),
         level: 3,
@@ -15836,21 +16174,21 @@ fn give_k1_other_code(chain: &mut Chain, now: &mut i64) -> psibase::Checksum256 
     hash
 }
 
-// A NEW KEY IS STORED BY THE ID OF THE CODE ITS TYPE'S CHECKER HOLDS NOW,
-// AND `auth-multi` THEN HOLDS THAT CODE at `setcode`, as `auth-sig` does:
+// A NEW KEY IS STORED BY THE HASH OF THE CODE ITS TYPE'S CHECKER HOLDS
+// NOW, AND `auth-multi` THEN HOLDS THAT CODE at `setcode`, as `auth-sig` does:
 // the hold is what keeps the key usable when the checker's account is
 // given other code. FAULT (before this change): `setRecord` looked at the
 // length of a key's bytes and at nothing else, and nothing held the code
 // a stored key names.
 #[test]
-fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_code() {
+fn auth_multi_stores_a_new_key_by_the_hash_of_its_checkers_code_and_holds_that_code() {
     let (a, b) = (k1_key(41), k1_key(42));
     let p256 = p256_spki(43);
     let (mut chain, mut now) = multi_chain("auth-multi-new-key", Vec::new());
     let mut nonce = 0u32;
     const TEAM: &str = "team";
     let (k1_hash, r1_hash) = (genesis_hash(VERIFY_K1_WASM), genesis_hash(VERIFY_R1_WASM));
-    let (k1, r1) = (genesis_id(VERIFY_K1_WASM), genesis_id(VERIFY_R1_WASM));
+    let (k1, r1) = (genesis_hash(VERIFY_K1_WASM), genesis_hash(VERIFY_R1_WASM));
 
     // Each checker's code has one holder, the checker's account
     assert_eq!(
@@ -15879,7 +16217,7 @@ fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_cod
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(k1),
+            k1,
             asks_its_auth(TEAM),
             &[&a]
         ),
@@ -15887,7 +16225,7 @@ fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_cod
     );
 
     // UNDER THE SERVICE, BY ITS CONTROL RULE: a key of another type comes
-    // in with the id of the code its own type's checker holds, and that
+    // in with the hash of the code its own type's checker holds, and that
     // code is held too. A second key of the first type: the code is held
     // already, and is held once.
     let second = vec![
@@ -15900,7 +16238,7 @@ fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_cod
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(k1),
+            k1,
             set_record(TEAM, &second, 1),
             &[&a]
         ),
@@ -15917,7 +16255,7 @@ fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_cod
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(k1),
+            k1,
             asks_its_auth(TEAM),
             &[&b]
         ),
@@ -15928,10 +16266,10 @@ fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_cod
 // A NEW KEY THAT NAMES ANYTHING ELSE IS REFUSED, in the rule's words, as
 // an account's first record and beside the key of an account under the
 // service alike. FAULT (before this change): each of these was stored. The
-// first is the form the pages and the terminal still write (a checker
-// account's NUMBER: 8 bytes that name no code, which code could be made
-// for on purpose); the third and fourth are keys that code which accepts
-// everything would have signed for.
+// first is what the pages and the terminal once wrote (a checker
+// account's NUMBER where the hash belongs: bytes that name no code); the
+// third and fourth are keys that code which accepts everything would
+// have signed for.
 #[test]
 fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
     let (a, b) = (k1_key(44), k1_key(45));
@@ -15940,15 +16278,14 @@ fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
     let mut nonce = 0u32;
     const TEAM: &str = "team";
     const NEW: &str = "newteam";
-    let (k1, r1) = (genesis_id(VERIFY_K1_WASM), genesis_id(VERIFY_R1_WASM));
+    let (k1, r1) = (genesis_hash(VERIFY_K1_WASM), genesis_hash(VERIFY_R1_WASM));
     let (yes, br1) = (
-        genesis_id(&accepts_anything()),
-        genesis_id(&accepts_anything_too()),
+        genesis_hash(&accepts_anything()),
+        genesis_hash(&accepts_anything_too()),
     );
     // (what holds the two on this chain: neither carries the flag)
-    let holds = |chain: &Chain, name: &str| {
-        code_of(chain, name).map(|row| (psibase::code_id(&row.codeHash), row.flags))
-    };
+    let holds =
+        |chain: &Chain, name: &str| code_of(chain, name).map(|row| (row.codeHash, row.flags));
     assert_eq!(holds(&chain, "yes-code"), Some((yes, 0)));
     assert_eq!(holds(&chain, "verify-br1"), Some((br1, 0)));
     assert_ne!(yes, br1);
@@ -15959,12 +16296,19 @@ fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
 
     let cases = [
         (
-            "the number of the checker's account (today's form)",
-            key_member(account("verify-k1").value.to_le_bytes(), &b.spki),
+            "the number of the checker's account where the hash belongs",
+            key_member(number_as_hash(account("verify-k1")), &b.spki),
         ),
         (
-            "the zero id, which names no code",
-            key_member([0; 8], &b.spki),
+            "32 zero bytes, which name no code",
+            key_member([0; 32], &b.spki),
+        ),
+        // (The service asks this one twice over: the library's test of a
+        // current checker, and then the code row to hold, found by the
+        // whole hash. Either alone refuses it in these words.)
+        (
+            "a hash that only begins like the checker's: its first 8 bytes, zeros after",
+            key_member(look_alike(&k1), &b.spki),
         ),
         (
             "code that accepts everything, under an account the table does not name",
@@ -15996,7 +16340,7 @@ fn auth_multi_refuses_a_new_key_that_names_no_current_checker_of_its_type() {
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(k1),
+            k1,
             set_record(TEAM, &members, 1),
             &[&a],
         );
@@ -16030,8 +16374,8 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
     let mut nonce = 0u32;
     const TEAM: &str = "team";
     let first_hash = genesis_hash(VERIFY_K1_WASM);
-    let first = genesis_id(VERIFY_K1_WASM);
-    let by_first = id_number(first);
+    let first = genesis_hash(VERIFY_K1_WASM);
+    let by_first = first;
     let no = not_approved(TEAM, "accounts", "getAuthOf");
 
     multi_team(&mut chain, &mut now, TEAM, &[key_member(first, &a.spki)], 1);
@@ -16051,8 +16395,8 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
     // code any more; the key still signs by the id it was stored with,
     // checked by that code, which `auth-multi` alone holds now.
     let second_hash = give_k1_other_code(&mut chain, &mut now);
-    let second = psibase::code_id(&second_hash);
-    let by_second = id_number(second);
+    let second = second_hash;
+    let by_second = second;
     assert_ne!(first, second);
     assert_eq!(
         run_naming(
@@ -16152,8 +16496,9 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
     assert_eq!(members_of(&chain, TEAM), Some((kept, None)));
 
     // THE KEY MOVES to the code its checker's account holds now when the
-    // record names it with that id (other 8 bytes: a new key by the rule).
-    // From then the id it had is not in the record, and it cannot go back.
+    // record names it with that hash (other 32 bytes: a new key by the
+    // rule). From then the hash it had is not in the record, and it cannot
+    // go back.
     let moved = vec![key_member(second, &a.spki), key_member(second, &b.spki)];
     assert_eq!(
         run_naming(
@@ -16204,13 +16549,13 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
 }
 
 // A CLAIM COUNTS FOR A MEMBER'S KEY WHERE IT IS THAT MEMBER'S STORED
-// CLAIM: the same 8 bytes and the same key. Any stored code can check a
+// CLAIM: the same 32 bytes and the same key. Any stored code can check a
 // claim, so the key a claim carries says nothing by itself. (The service
 // compared whole claims before this change too: this did not fail against
 // the module as it was. It fails where a claim is counted by its key
 // alone.)
 #[test]
-fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it() {
+fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_hash_stored_with_it() {
     let (a, b, c) = (k1_key(50), k1_key(51), k1_key(52));
     let (mut chain, mut now) = multi_chain("auth-multi-claim", Vec::new());
     let mut nonce = 0u32;
@@ -16218,7 +16563,7 @@ fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it(
     const PAIR: &str = "pair";
     let by_k1 = checker(VERIFY_K1_WASM);
     let by_yes = checker(&accepts_anything());
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let no = not_approved(TEAM, "accounts", "getAuthOf");
 
     let stored = vec![key_member(k1, &a.spki)];
@@ -16234,6 +16579,24 @@ fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it(
             &[&a]
         ),
         (Ok(()), taken_as_multi())
+    );
+    // THE SAME KEY UNDER A HASH THAT ONLY BEGINS LIKE THE STORED ONE: its
+    // first 8 bytes, and zeros after them. It names no code, so the node
+    // refuses the proof; and the claim is not the member's, whose claim
+    // is all 32 bytes.
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            look_alike(&k1),
+            asks_its_auth(TEAM),
+            &[&a]
+        ),
+        (
+            Err("the claim names code this chain does not hold".to_string()),
+            no.clone()
+        )
     );
     // THE SAME KEY UNDER ANOTHER ID. The code named accepts everything, so
     // the node takes the proof; the claim is not the member's.
@@ -16324,7 +16687,7 @@ fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it(
 // key under code which accepts everything had made an account anybody
 // could send as who knew that key's public bytes.
 #[test]
-fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
+fn auth_multi_counts_a_definers_key_only_under_the_hash_of_a_current_checker() {
     let (a, d1, d2) = (k1_key(53), k1_key(54), k1_key(55));
     let d3 = Key {
         spki: p256_spki(56),
@@ -16335,11 +16698,14 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
     // (a K1 key that the definer answers under the code of the P-256
     // checker)
     let d4 = k1_key(65);
-    let first = genesis_id(VERIFY_K1_WASM);
-    let r1 = genesis_id(VERIFY_R1_WASM);
+    // (a K1 key that the definer answers under a hash that only begins
+    // like its checker's)
+    let d5 = k1_key(66);
+    let first = genesis_hash(VERIFY_K1_WASM);
+    let r1 = genesis_hash(VERIFY_R1_WASM);
     let (yes, br1) = (
-        genesis_id(&accepts_anything()),
-        genesis_id(&accepts_anything_too()),
+        genesis_hash(&accepts_anything()),
+        genesis_hash(&accepts_anything_too()),
     );
     let answer = MultiSet {
         members: vec![
@@ -16347,6 +16713,7 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
             key_member(yes, &d2.spki),
             key_member(br1, &d3.spki),
             key_member(r1, &d4.spki),
+            key_member(look_alike(&first), &d5.spki),
         ],
         needed: 1,
         control: 1,
@@ -16358,7 +16725,7 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
     );
     let mut nonce = 0u32;
     const TEAM: &str = "team";
-    let by_first = id_number(first);
+    let by_first = first;
     let no = not_approved(TEAM, "accounts", "getAuthOf");
 
     // The account names the definer, a change of control by its key. From
@@ -16391,7 +16758,8 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
         (Ok(()), no.clone())
     );
 
-    // The definer's key under the id of the code its type's checker holds
+    // The definer's key under the hash of the code its type's checker
+    // holds
     assert_eq!(
         run_naming(
             &mut chain,
@@ -16410,7 +16778,7 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(yes),
+            yes,
             asks_its_auth(TEAM),
             &[&d2]
         ),
@@ -16423,7 +16791,7 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(br1),
+            br1,
             asks_its_auth(TEAM),
             &[&d3]
         ),
@@ -16434,28 +16802,48 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
     // keys, and this key is none. The id is asked for the key's own type.
     // (That code takes no proof for such a key, so the node refuses the
     // proof here; what is shown is the service's own answer.)
-    assert!(code_of(&chain, "verify-r1").is_some_and(|row| {
-        row.flags & CodeRow::IS_VERIFY != 0 && psibase::code_id(&row.codeHash) == r1
-    }));
+    assert!(code_of(&chain, "verify-r1")
+        .is_some_and(|row| { row.flags & CodeRow::IS_VERIFY != 0 && row.codeHash == r1 }));
     assert_eq!(
         run_naming(
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(r1),
+            r1,
             asks_its_auth(TEAM),
             &[&d4]
         )
         .1,
         no.clone()
     );
+    // A KEY UNDER A HASH THAT ONLY BEGINS LIKE ITS CHECKER'S: the first 8
+    // bytes of the hash of the code `verify-k1` holds, and zeros after
+    // them. The claim is the definer's to the byte, and it counts for
+    // nothing: all 32 bytes are asked of a current checker. (No code has
+    // that hash, so the node refuses the proof; what is shown beside it
+    // is the service's own answer.) It fails where the hashes are
+    // compared by their first bytes: the key then approves.
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            look_alike(&first),
+            asks_its_auth(TEAM),
+            &[&d5]
+        ),
+        (
+            Err("the claim names code this chain does not hold".to_string()),
+            no.clone()
+        )
+    );
 
     // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. The definer's key, under
-    // the id of the code that account held, counts no more (the code is
+    // the hash of the code that account held, counts no more (the code is
     // still stored, held for the key the record had, so the node takes
-    // the proof); and a claim under the id of the code held now is not
+    // the proof); and a claim under the hash of the code held now is not
     // what the definer answers.
-    let second = psibase::code_id(&give_k1_other_code(&mut chain, &mut now));
+    let second = give_k1_other_code(&mut chain, &mut now);
     assert!(code_by_hash(&chain, &genesis_hash(VERIFY_K1_WASM)).is_some());
     assert_eq!(
         run_naming(
@@ -16473,7 +16861,7 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(second),
+            second,
             asks_its_auth(TEAM),
             &[&d1]
         ),
@@ -16491,11 +16879,14 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
 fn auth_multi_takes_the_members_back_from_a_definer_by_the_rule_of_set_record() {
     let (a, d1, d2) = (k1_key(58), k1_key(59), k1_key(60));
     let p256 = p256_spki(61);
-    let first = genesis_id(VERIFY_K1_WASM);
+    let first = genesis_hash(VERIFY_K1_WASM);
     let second_hash = psibase::sha256(&psibase::code_not_compressed(VERIFY_K1_WASM));
-    let second = psibase::code_id(&second_hash);
+    let second = second_hash;
     let r1_hash = genesis_hash(VERIFY_R1_WASM);
-    let (r1, yes) = (genesis_id(VERIFY_R1_WASM), genesis_id(&accepts_anything()));
+    let (r1, yes) = (
+        genesis_hash(VERIFY_R1_WASM),
+        genesis_hash(&accepts_anything()),
+    );
     let answers_members = |members: Vec<MultiMember>| {
         answering(&psio::to_pssz(&MultiSet {
             members,
@@ -16536,7 +16927,7 @@ fn auth_multi_takes_the_members_back_from_a_definer_by_the_rule_of_set_record() 
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(first),
+            first,
             set_definer(TEAM, TEAM, Some("def-yes")),
             &[&a]
         ),
@@ -16597,7 +16988,7 @@ fn auth_multi_takes_the_members_back_from_a_definer_by_the_rule_of_set_record() 
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(second),
+            second,
             asks_its_auth(TEAM),
             &[&d1]
         ),
@@ -16622,16 +17013,13 @@ const KEY_TWICE: &str = "the same key is a member twice";
 fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
     let a = k1_key(62);
     let p256 = p256_spki(64);
-    let first = genesis_id(VERIFY_K1_WASM);
-    let by_first = id_number(first);
+    let first = genesis_hash(VERIFY_K1_WASM);
+    let by_first = first;
     let r1_hash = genesis_hash(VERIFY_R1_WASM);
     let br1_hash = genesis_hash(&accepts_anything_too());
     // One P-256 key under the code of each of the two checkers the table
     // allows for its type
-    let twice = vec![
-        key_member(psibase::code_id(&r1_hash), &p256),
-        key_member(psibase::code_id(&br1_hash), &p256),
-    ];
+    let twice = vec![key_member(r1_hash, &p256), key_member(br1_hash, &p256)];
     // ON THIS CHAIN `verify-br1` IS A CHECKER (the flag, from the first
     // block): a P-256 key has two checkers, and the code of either can be
     // named for it.
@@ -16680,14 +17068,11 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
         ),
     ));
     // THE KEY THE RECORD HAS, A SECOND TIME: its checker's account is
-    // given other code, and the key is named under the id it is stored
-    // with (kept) and under the id of the code held now (a new key that
+    // given other code, and the key is named under the hash it is stored
+    // with (kept) and under the hash of the code held now (a new key that
     // names a current checker).
     let second_hash = give_k1_other_code(&mut chain, &mut now);
-    let again = vec![
-        key_member(first, &a.spki),
-        key_member(psibase::code_id(&second_hash), &a.spki),
-    ];
+    let again = vec![key_member(first, &a.spki), key_member(second_hash, &a.spki)];
     seen.push((
         "the stored key again, under the code its checker's account holds now",
         run_naming(
@@ -16767,7 +17152,7 @@ fn members_become_at(
     names: &[(&str, u8)],
     needed: u8,
 ) -> Vec<MultiMember> {
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let invites: Vec<MultiInvite> = names
         .iter()
         .map(|(name, level)| MultiInvite {
@@ -16783,7 +17168,7 @@ fn members_become_at(
         psio::to_pssz(&(account(team), invites)),
     );
     assert_eq!(
-        run_naming(chain, now, nonce, id_number(k1), invited, &[first]),
+        run_naming(chain, now, nonce, k1, invited, &[first]),
         (Ok(()), Ok(Vec::new()))
     );
     for (name, _) in names {
@@ -16811,7 +17196,7 @@ fn members_become_at(
             chain,
             now,
             nonce,
-            id_number(k1),
+            k1,
             set_record(team, &members, needed),
             &[first]
         ),
@@ -16844,7 +17229,7 @@ fn team_of_three(
         chain,
         now,
         team,
-        &[key_member(genesis_id(VERIFY_K1_WASM), &first.spki)],
+        &[key_member(genesis_hash(VERIFY_K1_WASM), &first.spki)],
         1,
     );
     members_become(chain, now, nonce, team, first, &names, 2)
@@ -16867,8 +17252,8 @@ fn auth_multi_counts_a_claim_a_transaction_carries_twice_once() {
     const ONE: &str = "memberone";
     const TWO: &str = "membertwo";
     const THREE: &str = "memberthree";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // Three accounts under the service, each with one key, the first two
     // with THE SAME key; and a team of the three, two of them needed
@@ -17010,7 +17395,7 @@ fn run_claims(
     now: &mut i64,
     nonce: &mut u32,
     act: Action,
-    claimed: &[(psibase::CodeId, Signs)],
+    claimed: &[(psibase::Checksum256, Signs)],
 ) -> (Result<(), String>, Result<Vec<u8>, String>) {
     let (proofs, answers) = run_all_claims(chain, now, nonce, vec![act], claimed);
     (
@@ -17026,7 +17411,7 @@ fn run_all_claims(
     now: &mut i64,
     nonce: &mut u32,
     acts: Vec<Action>,
-    claimed: &[(psibase::CodeId, Signs)],
+    claimed: &[(psibase::Checksum256, Signs)],
 ) -> (Result<(), String>, Result<Vec<Vec<u8>>, String>) {
     *now += 1;
     *nonce += 1;
@@ -17041,8 +17426,8 @@ fn run_all_claims(
     };
     let claims = claimed
         .iter()
-        .map(|(id, key)| Claim {
-            service: id_number(*id),
+        .map(|(code, key)| Claim {
+            verifier: *code,
             rawData: key.spki().to_vec().into(),
         })
         .collect();
@@ -17097,10 +17482,10 @@ fn auth_multi_counts_one_key_once_in_the_accounts_own_transaction_under_whatever
     const ONE: &str = "memberone";
     const TWO: &str = "membertwo";
     const THREE: &str = "memberthree";
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let (r1, br1) = (
-        genesis_id(VERIFY_R1_WASM),
-        genesis_id(&accepts_anything_too()),
+        genesis_hash(VERIFY_R1_WASM),
+        genesis_hash(&accepts_anything_too()),
     );
     // The claims: the shared key under the code of each of its type's two
     // checkers, and the other key
@@ -17323,7 +17708,7 @@ fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
         let args = psio::to_pssz(&(
             *hash,
             Claim {
-                service: named,
+                verifier: named,
                 rawData: key.clone().into(),
             },
             proof.to_vec(),
@@ -17337,9 +17722,9 @@ fn a_service_has_a_signature_checked_by_the_code_of_verify_k1() {
                 rawData: Script::new()
                     .u32(9)
                     .u64(account("conformcap").value)
-                    .u64(named.value)
+                    .u64(0)
                     .u64(MethodNumber::from("verifySys").value)
-                    .bytes(&args)
+                    .bytes(&[&named[..], &args[..]].concat())
                     .u64(3)
                     .u32(8)
                     // (and `getResult`, into 16 bytes, from the 9th byte
@@ -17420,38 +17805,51 @@ fn the_library_asks_a_code_and_takes_only_true() {
     let aborts_with_text = says(b"no", true);
     let hash = [0x5au8; 32];
     let question = (b"a key".to_vec(), b"a proof".to_vec());
-    // Code that accepts only a claim that names it: where the 8 bytes of
-    // the claim's `service` in its arguments are the id it was entered as.
-    // (Where those bytes lie in the packed arguments of this question is
-    // found with a number in their place that occurs nowhere else.)
-    let claim_names = |service: u64| {
+    // Code that accepts only a claim that names it. Code cannot know its
+    // own hash and is told no name (doc/consensus/claims-build.md, H.5),
+    // so it asks the node: it calls the code that the claim in its
+    // arguments names, by the 32 bytes of the claim's `verifier`, with
+    // the method 1. Where they are its own hash, the one instance this
+    // run has of it is entered again and sets a mark in its memory; where
+    // they name other code, that code runs and the mark stays unset. It
+    // accepts where the mark is set. (Where the 32 bytes lie in the
+    // packed arguments of this question is found with bytes in their
+    // place that occur nowhere else.)
+    let claim_names = |code: psibase::Checksum256| {
         psio::to_pssz(&(
             hash,
             Claim {
-                service: AccountNumber::new(service),
+                verifier: code,
                 rawData: question.0.clone().into(),
             },
             question.1.clone(),
         ))
     };
-    let mark = 0x0123_4567_89ab_cdefu64;
+    let mark: psibase::Checksum256 = std::array::from_fn(|i| 0xa0 + i as u8);
     let marked = claim_names(mark);
-    let places: Vec<usize> = (0..marked.len() - 7)
-        .filter(|at| marked[*at..*at + 8] == mark.to_le_bytes())
+    let places: Vec<usize> = (0..marked.len() - 31)
+        .filter(|at| marked[*at..*at + 32] == mark)
         .collect();
     assert_eq!(places.len(), 1);
     let named_itself = wat::parse_str(format!(
         r#"(module
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
   (memory (export "memory") 1)
   (data (i32.const 16) "\01")
   (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
   (func (export "called")
-    (param i64) (param $service i64) (param i64) (param $args i32) (param $len i32)
+    (param i64 i64) (param $method i64) (param $args i32) (param $len i32)
+    ;; entered again, by its own call: the mark
+    (if (i64.eq (local.get $method) (i64.const 1))
+      (then (i32.store8 (i32.const 32) (i32.const 1)) (return)))
     (if (i32.lt_u (local.get $len) (i32.const {}))
       (then (return)))
-    (if (i64.eq (i64.load align=1 (i32.add (local.get $args) (i32.const {})))
-          (local.get $service))
+    (drop (call $call (i64.const 0) (i64.const 0) (i64.const 1)
+      (i32.add (local.get $args) (i32.const {})) (i32.const 32)
+      (i64.const 0) (i32.const 64) (i32.const 8)))
+    (if (i32.load8_u (i32.const 32))
       (then (call $setRetval (i32.const 16) (i32.const 1))))))"#,
         marked.len(),
         places[0]
@@ -17475,15 +17873,15 @@ fn the_library_asks_a_code_and_takes_only_true() {
         |_| {},
     );
     // What the service returned: a packed `bool` is one byte
-    let accepts = |chain: &mut Chain, id: u64| {
+    let accepts = |chain: &mut Chain, code: psibase::Checksum256| {
         chain.call(
             "conformcap",
             "asker",
             "accepts",
-            psio::to_pssz(&(id, hash, question.0.clone(), question.1.clone())),
+            psio::to_pssz(&(code, hash, question.0.clone(), question.1.clone())),
         )
     };
-    let id = |module: &[u8]| checker(module).value;
+    let id = checker;
     assert_eq!(accepts(&mut chain, id(&yes)), Ok(vec![1]));
     for (name, module) in [
         ("00", &no),
@@ -17497,16 +17895,11 @@ fn the_library_asks_a_code_and_takes_only_true() {
     }
 
     // THE CLAIM THE LIBRARY FORMS NAMES THE CODE THAT IS ASKED: its
-    // `service` is the id. The code that accepts only such a claim
-    // accepts the library's; asked with the same question under another
-    // number in that place, and under the number of the account that
-    // asks, it returns nothing.
+    // `verifier` is the hash. The code that accepts only such a claim
+    // accepts the library's; asked with the same question under the hash
+    // of other code in that place, it returns nothing.
     assert_eq!(accepts(&mut chain, id(&named_itself)), Ok(vec![1]));
-    for (named, answer) in [
-        (id(&named_itself), 1u64),
-        (mark, 0),
-        (account("conformcap").value, 0),
-    ] {
+    for (named, answer) in [(id(&named_itself), 1u64), (id(&yes), 0), (id(&no), 0)] {
         let answered = chain.act(
             DbMode::transaction(),
             Action {
@@ -17516,9 +17909,9 @@ fn the_library_asks_a_code_and_takes_only_true() {
                 rawData: Script::new()
                     .u32(9)
                     .u64(account("conformcap").value)
-                    .u64(id(&named_itself))
+                    .u64(0)
                     .u64(MethodNumber::from("verifySys").value)
-                    .bytes(&claim_names(named))
+                    .bytes(&[&id(&named_itself)[..], &claim_names(named)[..]].concat())
                     .u64(3)
                     .u32(8)
                     .0
@@ -17528,7 +17921,7 @@ fn the_library_asks_a_code_and_takes_only_true() {
         assert_eq!(
             answered.map(|output| output[..8].to_vec()),
             Ok(answer.to_le_bytes().to_vec()),
-            "{named:#x}"
+            "{named:x?}"
         );
     }
 
@@ -17556,13 +17949,13 @@ fn the_library_asks_a_code_and_takes_only_true() {
     assert_eq!(twice(&mut chain, &yes, &yes), Ok((true, true)));
 
     // A REAL CHECKER AND A REAL SIGNATURE: the stored code of `verify-k1`,
-    // asked by its id. The hash, the key and the proof reach it at
+    // asked by its hash. The hash, the key and the proof reach it at
     // `verifySys` as the node hands them to the code of a transaction's
     // claim: it accepts the signature of the hash by the key, and not that
     // signature for another hash, a changed signature, or the key named as
     // one of another curve (each of which it refuses by aborting).
     let curve = k1();
-    let k1_code = checker(VERIFY_K1_WASM).value;
+    let k1_code = checker(VERIFY_K1_WASM);
     let key = spki(curve.algorithm, &curve.points[1]);
     let signed = |chain: &mut Chain, hash: [u8; 32], key: &[u8], proof: &[u8]| {
         chain.call(
@@ -17589,10 +17982,10 @@ fn the_library_asks_a_code_and_takes_only_true() {
         Ok(vec![0])
     );
 
-    // WHAT THE NODE REFUSES IS NO `false`: the service's run ends. (An id
-    // the chain has bound to nothing.)
+    // WHAT THE NODE REFUSES IS NO `false`: the service's run ends. (A hash
+    // no code of the chain has.)
     refused(
-        accepts(&mut chain, u64::from_le_bytes([7; 8])),
+        accepts(&mut chain, [7; 32]),
         "the claim names code this chain does not hold",
     );
 
@@ -17713,8 +18106,8 @@ fn auth_multi_counts_a_proposals_approvals_by_seat() {
     const PROPOSER: &str = "proposer";
     const VIEWER: &str = "viewonly";
     const ANYBODY: &str = "anybody";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // A TEAM THAT NEEDS TWO OF THREE accounts under `auth-sig`. THE FIRST
     // TWO HAVE THE SAME KEY (one holder), the third has another. Beside
@@ -18007,8 +18400,8 @@ fn auth_multi_counts_a_member_teams_approval_by_its_own_proposal_for_the_teams_s
     const INNER: &str = "innerteam";
     const MIDDLE: &str = "middleteam";
     const SOLE: &str = "soleperson";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // A TEAM THAT NEEDS TWO OF THREE: an account with the shared key, an
     // account with another key, and A TEAM, which needs one of its two: an
@@ -18230,8 +18623,8 @@ fn auth_multi_counts_an_owned_members_approval_through_its_owner_for_the_owned_s
     const OWNER: &str = "memberone";
     const OWNED: &str = "memberowned";
     const THREE: &str = "memberthree";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // A TEAM THAT NEEDS TWO OF THREE: an account under `auth-sig`, AN
     // ACCOUNT IT OWNS, and an account with another key.
@@ -18395,8 +18788,8 @@ fn auth_multi_counts_whoever_pays_for_a_send_for_nothing() {
     const ONE: &str = "memberone";
     const TWO: &str = "membertwo";
     const THREE: &str = "memberthree";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // AN INNER TEAM THAT NEEDS TWO OF THREE accounts under `auth-sig`, each
     // with a key of its own. THE TEAM NEEDS ALL THREE of its members: the
@@ -18543,8 +18936,8 @@ fn auth_multi_takes_a_key_in_either_of_its_forms_for_one_key() {
     const TWO: &str = "membertwo";
     const THREE: &str = "memberthree";
     const NEW: &str = "newteam";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // Three accounts under the service, the members of a team that needs
     // two. The first two have THE SAME KEY, ONE IN EACH FORM; the third has
@@ -18671,18 +19064,21 @@ fn auth_multi_takes_a_key_in_either_of_its_forms_for_one_key() {
 #[test]
 fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
     let (a, d1, d2, d3) = (k1_key(95), k1_key(96), k1_key(97), k1_key(98));
+    let d4 = k1_key(100);
     let shared = p256_key(99);
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let r1_hash = genesis_hash(VERIFY_R1_WASM);
     let br1_hash = genesis_hash(&accepts_anything_too());
-    let (r1, br1) = (psibase::code_id(&r1_hash), psibase::code_id(&br1_hash));
+    let (r1, br1) = (r1_hash, br1_hash);
     // (code that accepts everything, under an account the table of
     // verifiers does not name: the id of no checker)
-    let nobodys = genesis_id(&accepts_anything());
+    let nobodys = genesis_hash(&accepts_anything());
     // THE DEFINER'S ANSWER, two of its members needed: a key once; ONE KEY
     // UNDER THE IDS OF ITS TYPE'S TWO CHECKERS; THE SAME WHOLE CLAIM
-    // TWICE; and one key under an id that is no checker's and then under
-    // its checker's.
+    // TWICE; one key under an id that is no checker's and then under
+    // its checker's; and one key under a hash that only BEGINS like its
+    // checker's (its first 8 bytes, zeros after) and then under its
+    // checker's.
     let answer = vec![
         key_member(k1, &d1.spki),
         key_member(r1, &shared.spki),
@@ -18691,6 +19087,8 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         key_member(k1, &d2.spki),
         key_member(nobodys, &d3.spki),
         key_member(k1, &d3.spki),
+        key_member(look_alike(&k1), &d4.spki),
+        key_member(k1, &d4.spki),
     ];
     // (`verify-br1` is a checker of this chain: a P-256 key has two)
     let (mut chain, mut now) = multi_chain_with(
@@ -18714,7 +19112,7 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
             &mut chain,
             &mut now,
             &mut nonce,
-            id_number(k1),
+            k1,
             set_definer(DEFINED, DEFINED, Some("def-twice")),
             &[&a]
         ),
@@ -18723,15 +19121,16 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
 
     let by_r1 = (r1, Signs::P256(&shared));
     let by_br1 = (br1, Signs::P256(&shared));
-    let (by_d1, by_d2, by_d3) = (
+    let (by_d1, by_d2, by_d3, by_d4) = (
         (k1, Signs::K1(&d1)),
         (k1, Signs::K1(&d2)),
         (k1, Signs::K1(&d3)),
+        (k1, Signs::K1(&d4)),
     );
     let no = not_approved(DEFINED, "accounts", "getAuthOf");
     // An ordinary action of the account, by these claims: what the node
     // said of the proofs and what the action answered
-    let mut by = |chain: &mut Chain, now: &mut i64, claims: &[(psibase::CodeId, Signs)]| {
+    let mut by = |chain: &mut Chain, now: &mut i64, claims: &[(psibase::Checksum256, Signs)]| {
         run_claims(chain, now, &mut nonce, asks_its_auth(DEFINED), claims)
     };
     let mut seen = Vec::new();
@@ -18760,9 +19159,22 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         "the key under its checker's id and a key answered once",
         by(&mut chain, &mut now, &[by_d3, by_d1]),
     ));
+    // (Of the two members of this key the one under its checker's whole
+    // hash is the one that counts and stays. While the definer answers,
+    // this entry holds whichever of the two stays: the claim is met by
+    // the member it equals. Which one stays is shown at the next step.)
+    seen.push((
+        "the key answered under a hash that begins like its checker's, by its checker's",
+        by(&mut chain, &mut now, &[by_d4, by_d1]),
+    ));
 
     // GIVEN BACK TO THE RECORD, which never holds one key twice: each key
-    // stays once, under the id it counted by
+    // stays once, under the id it counted by. Here a comparison of the
+    // hashes by their first bytes fails: the look-alike, which stands
+    // first, is then the member that stays for its key, and the record
+    // refuses a new key under a hash no code has. So this entry is
+    // refused, and the entry after it reads the record that was not
+    // written.
     let back = by_itself(
         &mut chain,
         &mut now,
@@ -18774,6 +19186,7 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         answer[1].clone(),
         answer[3].clone(),
         answer[6].clone(),
+        answer[8].clone(),
     ];
     let record = multi_record(&chain, DEFINED).map(|record| {
         (
@@ -18804,6 +19217,10 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         ("the two repeated keys", taken()),
         (
             "the key under its checker's id and a key answered once",
+            taken(),
+        ),
+        (
+            "the key answered under a hash that begins like its checker's, by its checker's",
             taken(),
         ),
         (
@@ -18867,8 +19284,8 @@ fn auth_multi_counts_at_most_one_seat_from_a_walk_of_who_stands_behind_whom() {
     // needs one of its two members, for a change of control too
     const OF_ANY: &str = "teamofany";
     const NO_KEY: &str = "membernokey";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
 
     // A MEMBER AND AN ACCOUNT IT OWNS, both members: the owner's one key
     // stands behind both.
@@ -19442,8 +19859,8 @@ fn auth_multi_goes_on_from_a_proposal_as_it_is_after_a_definers_code_ran() {
         ],
     );
     let mut nonce = 0u32;
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
     sig_account(&mut chain, &mut now, ONE, &a.spki);
     sig_account(&mut chain, &mut now, TWO, &b.spki);
     plain_account(&mut chain, &mut now, ANYBODY);
@@ -19502,7 +19919,7 @@ fn auth_multi_goes_on_from_a_proposal_as_it_is_after_a_definers_code_ran() {
     macro_rules! step {
         ($name:expr, $acts:expr, $keys:expr) => {
             let keys: &[&Key] = $keys;
-            let claimed: Vec<(psibase::CodeId, Signs)> =
+            let claimed: Vec<(psibase::Checksum256, Signs)> =
                 keys.iter().map(|key| (k1, Signs::K1(key))).collect();
             let (proofs, ran) = run_all_claims(&mut chain, &mut now, &mut nonce, $acts, &claimed);
             assert_eq!(proofs, Ok(()));
@@ -19656,8 +20073,8 @@ fn auth_multi_counts_no_approval_of_whoever_a_definers_answer_no_longer_names() 
         vec![(DEFINER, 0, answers(&[ONE, TWO, THREE]))],
     );
     let mut nonce = 0u32;
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
     sig_account(&mut chain, &mut now, ONE, &a.spki);
     sig_account(&mut chain, &mut now, TWO, &b.spki);
     sig_account(&mut chain, &mut now, THREE, &c.spki);
@@ -19788,8 +20205,8 @@ fn auth_multi_takes_no_approval_from_an_owner_or_an_owned_account_that_is_no_mem
     const OWNER: &str = "memberone";
     const OWNED: &str = "memberowned";
     const OTHER: &str = "memberthree";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
     sig_account(&mut chain, &mut now, OWNER, &owners.spki);
     sig_account(&mut chain, &mut now, OTHER, &a.spki);
     let owned = by_itself(
@@ -19970,8 +20387,8 @@ fn auth_multi_takes_a_services_approval_as_that_services_own() {
         ],
     );
     let mut nonce = 0u32;
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
     sig_account(&mut chain, &mut now, ONE, &a.spki);
     sig_account(&mut chain, &mut now, TWO, &b.spki);
     sig_account(&mut chain, &mut now, NOBODY, &first.spki);
@@ -20075,8 +20492,8 @@ fn auth_multi_reads_the_approvals_of_one_proposal_for_no_other() {
     const TEAM: &str = "team";
     const ONE: &str = "memberone";
     const TWO: &str = "membertwo";
-    let k1 = genesis_id(VERIFY_K1_WASM);
-    let by_k1 = id_number(k1);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let by_k1 = k1;
     sig_account(&mut chain, &mut now, ONE, &a.spki);
     sig_account(&mut chain, &mut now, TWO, &b.spki);
     multi_team(
@@ -20182,7 +20599,7 @@ fn accounts_join_the_first_key(
     names: &[&str],
     needed: u8,
 ) -> Option<(Vec<(Option<AccountNumber>, bool)>, u8, u8)> {
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let invites: Vec<MultiInvite> = names
         .iter()
         .map(|name| MultiInvite {
@@ -20198,7 +20615,7 @@ fn accounts_join_the_first_key(
         psio::to_pssz(&(account(team), invites)),
     );
     assert_eq!(
-        run_naming(chain, now, nonce, id_number(k1), invited, &[first]),
+        run_naming(chain, now, nonce, k1, invited, &[first]),
         (Ok(()), Ok(Vec::new()))
     );
     for name in names {
@@ -20221,7 +20638,7 @@ fn accounts_join_the_first_key(
             chain,
             now,
             nonce,
-            id_number(k1),
+            k1,
             set_record(team, &members, needed),
             &[first]
         ),
@@ -20263,7 +20680,7 @@ fn auth_multi_takes_nobodys_rejection_for_none_and_counts_a_key_as_a_seat() {
     const TWO: &str = "membertwo";
     const THREE: &str = "memberthree";
     const ANYBODY: &str = "anybody";
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     for name in [ONE, TWO, THREE, ANYBODY] {
         plain_account(&mut chain, &mut now, name);
     }
@@ -20366,7 +20783,7 @@ fn members_become_for(
     needed: u8,
     control: u8,
 ) -> Vec<MultiMember> {
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     let invites: Vec<MultiInvite> = names
         .iter()
         .map(|name| MultiInvite {
@@ -20382,7 +20799,7 @@ fn members_become_for(
         psio::to_pssz(&(account(team), invites)),
     );
     assert_eq!(
-        run_naming(chain, now, nonce, id_number(k1), invited, &[first]),
+        run_naming(chain, now, nonce, k1, invited, &[first]),
         (Ok(()), Ok(Vec::new()))
     );
     for name in names {
@@ -20413,7 +20830,7 @@ fn members_become_for(
         )),
     );
     assert_eq!(
-        run_naming(chain, now, nonce, id_number(k1), record, &[first]),
+        run_naming(chain, now, nonce, k1, record, &[first]),
         (Ok(()), Ok(Vec::new()))
     );
     assert_eq!(
@@ -20449,7 +20866,7 @@ fn auth_multi_takes_the_accounts_own_rejection_and_asks_every_action_where_none_
     const TWO: &str = "membertwo";
     const THREE: &str = "memberthree";
     const ANYBODY: &str = "anybody";
-    let k1 = genesis_id(VERIFY_K1_WASM);
+    let k1 = genesis_hash(VERIFY_K1_WASM);
     for name in [ONE, TWO, THREE, ANYBODY] {
         plain_account(&mut chain, &mut now, name);
     }

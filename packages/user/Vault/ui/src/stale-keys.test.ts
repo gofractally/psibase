@@ -122,7 +122,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(await keystore.forgetStaleKeys({ bob: 3 })).toEqual([]);
         expect(keysKept()).toEqual(["bob"]);
         expect(await keystore.keepsAccountKey("bob", { bob: 3 })).toBe(true);
-        expect(await session.stateOf("bob")).toBe("unlocked");
+        expect(await session.ownStateOf("bob")).toBe("unlocked");
     });
 
     it("THE ACCOUNT LEFT SINCE ITS KEY WAS KEPT (its epoch moved): the key's record is deleted and the account's vault is locked, not by its holder; ANOTHER ACCOUNT'S key and vault are as they were", async () => {
@@ -132,13 +132,13 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(keysKept()).toEqual(["carol"]);
         // (Asked with the epoch the key was kept at, where one that is still here stands: it is the record that is gone.)
         expect(await keystore.keepsAccountKey("bob", { bob: 3, carol: 5 })).toBe(false);
-        expect(await session.stateOf("bob")).toBe("locked");
+        expect(await session.ownStateOf("bob")).toBe("locked");
         // (What the vault keeps is still there, sealed: only the passkey opens it. And it was not its holder's lock.)
         const bob = await store.load(await session.idOf("bob"));
         expect(bob).toBeDefined();
         expect(bob?.lockedAt).toBeUndefined();
         expect(await keystore.keepsAccountKey("carol", { bob: 4, carol: 5 })).toBe(true);
-        expect(await session.stateOf("carol")).toBe("unlocked");
+        expect(await session.ownStateOf("carol")).toBe("unlocked");
     });
 
     it("THE ACCOUNT'S PRESENT EPOCH CANNOT BE READ (no cookie for it): behind, and the same is done", async () => {
@@ -146,7 +146,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await signedIn("carol", 0x2b, 5);
         expect(await keystore.forgetStaleKeys({ carol: 5 })).toEqual(["bob"]);
         expect(keysKept()).toEqual(["carol"]);
-        expect(await session.stateOf("bob")).toBe("locked");
+        expect(await session.ownStateOf("bob")).toBe("locked");
     });
 
     it("A KEY KEPT WITH NO EPOCH counts as behind, whatever the account's epoch is now", async () => {
@@ -154,8 +154,8 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await signedIn("carol", 0x2b, 1);
         expect(await keystore.forgetStaleKeys({ bob: 1, carol: 1 })).toEqual(["bob"]);
         expect(keysKept()).toEqual(["carol"]);
-        expect(await session.stateOf("bob")).toBe("locked");
-        expect(await session.stateOf("carol")).toBe("unlocked");
+        expect(await session.ownStateOf("bob")).toBe("locked");
+        expect(await session.ownStateOf("carol")).toBe("unlocked");
     });
 
     it("A KEY THAT FELL LOCKS ITS ACCOUNT'S VAULT WHATEVER THE VAULT'S OWN STAMP SAYS: the vault was opened again at the account's present epoch (its opening stands), and the key beside it was kept before", async () => {
@@ -164,7 +164,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         await openVault(session, store, "bob", k.key, k.credentialId, { derived: k.p, stamp: 4 });
         expect(await keystore.forgetStaleKeys({ bob: 4 })).toEqual(["bob"]);
         expect(keysKept()).toEqual([]);
-        expect(await session.stateOf("bob")).toBe("locked");
+        expect(await session.ownStateOf("bob")).toBe("locked");
     });
 
     it("ONLY ACCOUNTS' KEYS ON THIS CHAIN: a key a caller handed in (it names no account) and a key kept for another chain are not touched", async () => {
@@ -219,7 +219,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
         expect(keysKept()).toEqual(["alice"]);
         expect(await keystore.forgetStaleKeys({ alice: 3, bob: 6 })).toEqual(["bob"]);
         expect(keysKept()).toEqual([]);
-        expect(await session.stateOf("alice")).toBe("unlocked");
+        expect(await session.ownStateOf("alice")).toBe("unlocked");
     });
 });
 

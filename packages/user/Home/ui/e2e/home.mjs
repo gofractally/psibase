@@ -1329,8 +1329,8 @@ await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a go to a folder o
 });
 
 await step(p, `A PAGE THAT REWRITES ITS OWN ADDRESS AS IT STARTS IS GREETED: a page of ${SHOP}'s that the dock starts at /page/rewrite?funds=back and that turns its address into /page/rewritten as soon as its library is loaded (as an app's page does that drops a mark from its address on mount); its hello says the path it LOADED with, the one the dock started, and the slot is shown`, async () => {
-    // (NOT THE EXPLORER, whose page does this at /producers: it has no listing in the store, cannot have one (the
-    // store lists only apps whose site is in Files) and is not in the one list of apps' names, so no dock holds it.)
+    // (THE PAGE IS THE WALK'S OWN: one of the test app's further pages, which rewrites its address as soon as its
+    // library is there (the script at the top of this file). The step leans on no other app's page doing so.)
     let f = await slotFrame(SHOP);
     await askGo(f, { path: "/page/rewrite?funds=back" });
     await page.waitForFunction((a) => window.__home.slots[a]?.path === "/page/rewrite?funds=back" && window.__home.slots[a]?.loads === 1, SHOP, { timeout: T }).catch(() => undefined);

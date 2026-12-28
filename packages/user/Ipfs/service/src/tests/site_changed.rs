@@ -329,7 +329,9 @@ fn a_follow_that_finds_the_store_in_agreement_proves_and_tells_nothing(
 /// (The chain a test is handed is not booted so: `store_listings::booted`.)
 #[test]
 fn a_boot_publishes_its_sites_after_init_and_each_is_proven_and_told_once() {
-    let chain = super::store_listings::booted_sets(&["Ipfs", "Packages"]);
+    // Producers is named because every boot sends the chain's first producers to it in its
+    // first block (`create_boot_transactions`) and no other package of this boot brings it in.
+    let chain = super::store_listings::booted_sets(&["Ipfs", "Packages", "Producers"]);
     let (sites, _) = told(&chain);
 
     // The file store's own pages, for one.

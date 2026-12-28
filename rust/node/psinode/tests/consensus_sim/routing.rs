@@ -174,7 +174,7 @@ fn a_producer_message_of_someone_who_is_not_the_producer_is_dropped() {
     sim.run_for(secs(8));
     sim.assert_progress(secs(5), 2);
     let own = Claim {
-        service: account("verify-x"),
+        verifier: verify_hash(&verify_anything()),
         rawData: b"a key of the peer's own".to_vec().into(),
     };
     let puppet = sim.add_puppet("mallory");

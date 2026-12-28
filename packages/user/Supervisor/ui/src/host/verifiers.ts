@@ -29,7 +29,7 @@
 // (gofractally/psibase#3275): a code row's flag `isVerify` says "one of the
 // chain's own verify services", is set by the network's own authority
 // (`setcode.setFlags`) and by no app's deploy, and a validator carries none.
-// What keeps a key checker's code out of evidence is the check by the ID of
+// What keeps a key checker's code out of evidence is the check by the HASH of
 // the code (./consent.ts EVIDENCE; ./key-ids.ts), whatever account holds it.
 // An app that is itself a sub-account has no validator. NO OTHER
 // SUB-ACCOUNT IS EVER ON A LIST: not another number of the app's, and NOT

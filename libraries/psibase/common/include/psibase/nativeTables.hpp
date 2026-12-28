@@ -55,8 +55,8 @@ namespace psibase
    static constexpr NativeTableNum markedOutletTable = 29;  // subjective
    // The record of recent blocks (RecentBlockRow): the node's alone
    static constexpr NativeTableNum recentBlockTable = 30;  // objective
-   // 31 is kept for the code ID table, which this library does not
-   // declare yet (the Rust library's CODE_ID_TABLE).
+   // 31 is the number of no table: no code is bound to a name shorter
+   // than its hash (doc/consensus/claims-build.md, H.4).
    // The claim gas record (ClaimGasRow): one row, which a service writes
    static constexpr NativeTableNum claimGasTable = 32;  // objective
    // Node-owned deployment directory committed by the block header.
@@ -1411,8 +1411,7 @@ namespace psibase
                                   // 30 is the node's own; a service
                                   // reads it
                                   RecentBlockTable,
-                                  // 31 is kept for the code ID table,
-                                  // which is not declared here yet:
+                                  // 31 is the number of no table:
                                   // `void` holds its place
                                   void,
                                   // 32: a service writes it

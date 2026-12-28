@@ -51,7 +51,8 @@ namespace SystemService
          std::uint64_t seq = 0;
          /// The service that verifies signatures made with the key: one of the
          /// verifiers allowed for the key's type (psibase/verifier.hpp). The
-         /// default for the type if absent.
+         /// default for the type if absent. What is stored with the key is
+         /// the hash of the code this account holds then (AuthKey::verifier).
          std::optional<psibase::AccountNumber> verifier;
 
          /// For a caller that has one key and no sequence values: used as both
@@ -64,10 +65,13 @@ namespace SystemService
       /// A key of an account
       struct AuthKey
       {
-         /// The service that verifies signatures made with the key. A claim
-         /// counts for this key only if it names this service.
-         psibase::AccountNumber verifier;
-         SubjectPublicKeyInfo   key;
+         /// The code that verifies signatures made with the key, by its
+         /// hash: the 32 bytes of the code the key's verifier
+         /// (KeySpec::verifier) held when the key was stored. A claim counts
+         /// for this key only if it names this hash
+         /// (doc/consensus/claims-build.md, 3.3 and H.2).
+         psibase::Checksum256 verifier = {};
+         SubjectPublicKeyInfo key;
          /// See KeySpec::seq
          std::uint64_t seq = 0;
 
@@ -80,9 +84,10 @@ namespace SystemService
       /// freeze it.
       struct PriorOwnerKey
       {
-         psibase::AccountNumber verifier;
-         SubjectPublicKeyInfo   key;
-         std::uint64_t          seq = 0;
+         /// As AuthKey::verifier
+         psibase::Checksum256 verifier = {};
+         SubjectPublicKeyInfo key;
+         std::uint64_t        seq = 0;
          /// The end of the key's freeze window. While the account is paused
          /// this already includes the whole of the pause; while it is frozen
          /// the window does not run out.

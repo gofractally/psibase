@@ -4,7 +4,7 @@
 //! THREE PARTS, AND ONLY THE FIRST ASKS THE KEY SERVICE:
 //!
 //! - THE ONE READ ([`read_records`]): the records the key service answers,
-//!   each as plain members ([`Record`]). A key's checker is there as its 8
+//!   each as plain members ([`Record`]). A key's checker is there as its 32
 //!   bytes. What is asked and how the answer's bytes are read is not this
 //!   crate's: the request is made and the answer read by the crate
 //!   `auth-sig-record` (`../record`), which the older plugin links too.
@@ -14,12 +14,12 @@
 //!   screen is told of a record ([`status_about`], [`status_of`]), and the
 //!   name a key's checker is shown under ([`checker_account`]).
 //!
-//! A KEY'S CHECKER IS AN ID: the first 8 bytes of the hash of the code that
-//! checks the key's signatures (doc/consensus/claims-build.md, 3.3 and
-//! 3.4). It is read, held and handed on as those 8 bytes. An id is no
-//! account's number and is never written as a name. What a person is SHOWN
-//! is the account that holds that code now, where one of the chain's
-//! checker accounts does: a name for showing, looked up by the id.
+//! A KEY'S CHECKER IS A HASH: the hash of the code that checks the key's
+//! signatures, whole (doc/consensus/claims-build.md, H.2). It is read, held
+//! and handed on as those 32 bytes. A hash is no account's number and is
+//! never written as a name. What a person is SHOWN is the account that
+//! holds that code now, where one of the chain's checker accounts does: a
+//! name for showing, looked up by the hash.
 //!
 //! WHO IS ANSWERED: auth-sig's own view, and nobody else ([`own_view_only`],
 //! gofractally/psibase#3383). Every read here is made as the signed-in
@@ -71,9 +71,9 @@ fn bad(what: &str) -> Error {
 pub struct StoredKey {
     /// The key's text (PEM).
     pub key: String,
-    /// The id of the code that checks signatures made with the key: its 8
-    /// bytes, as they are stored with the key.
-    pub checker: [u8; 8],
+    /// The hash of the code that checks signatures made with the key: its
+    /// 32 bytes, as they are stored with the key.
+    pub checker: [u8; 32],
     /// The sequence value the key was derived with.
     pub seq: u64,
 }
@@ -170,7 +170,7 @@ pub enum Asked<'a> {
 /// about a failed request has to be read for what it means.
 ///
 /// What is no record fails the read, in words ([`not_read`]): a key whose
-/// stored id is 8 zero bytes (they name no code), a request the service
+/// stored hash is 32 zero bytes (they name no code), a request the service
 /// refused, a field it could not answer, an answer that is not one, the
 /// record of another account, a page a list cannot be read on from. "No
 /// record" and "no account" are said only where the service says so. A
@@ -286,18 +286,18 @@ fn plain(record: auth_sig_record::Record, sets: u32) -> Record {
 // ------------------------------------------------ a key's checker, by name
 
 /// One entry of the node's list of checkers (`GET /common/checkers`), as
-/// the list's one reader gives it: an account's number, and the id of the
-/// code that account holds now.
+/// the list's one reader gives it: an account's number, and the hash of
+/// the code that account holds now.
 pub use psibase_checker_list::Entry as Checker;
 
-/// The account of `checkers` that holds the code of the id `checker` now:
-/// the first entry with that id, in the list's order (two accounts may
-/// hold the same code). None: no entry has it (the key is checked by code
-/// that no checker account holds any more).
-pub fn checker_account(checkers: &[Checker], checker: &[u8; 8]) -> Option<u64> {
+/// The account of `checkers` that holds the code of the hash `checker`
+/// now: the first entry with that hash, in the list's order (two accounts
+/// may hold the same code). None: no entry has it (the key is checked by
+/// code that no checker account holds any more).
+pub fn checker_account(checkers: &[Checker], checker: &[u8; 32]) -> Option<u64> {
     checkers
         .iter()
-        .find(|entry| &entry.code_id == checker)
+        .find(|entry| &entry.code_hash == checker)
         .map(|entry| entry.account)
 }
 
@@ -341,7 +341,7 @@ pub fn ending(pem: &str) -> String {
     body.get(from..).unwrap_or("").to_string()
 }
 
-/// A key as a screen says it: its checker as the 8 bytes of the record,
+/// A key as a screen says it: its checker as the 32 bytes of the record,
 /// and, for showing only, the account of `checkers` that holds that code
 /// now (empty: none does).
 pub fn key_info(key: &StoredKey, checkers: &[Checker]) -> KeyInfo {

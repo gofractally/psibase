@@ -1515,7 +1515,7 @@ fn send_view_change(script: &mut Script, msg: &ViewChangeMessage) {
 
 fn other_key() -> Claim {
     Claim {
-        service: account("verify-sig"),
+        verifier: [0x5c; 32],
         rawData: vec![1, 2, 3],
     }
 }

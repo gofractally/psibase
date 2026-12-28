@@ -5,7 +5,7 @@
 // account, paying it) is two transactions sent as that account. For each,
 // the admin's passkey is touched ONCE; then the chain's head is read, and
 // which code checks the key now (the node's list of key checkers: the
-// claim names that code by its id), and the transaction is built here for
+// claim names that code by its hash), and the transaction is built here for
 // them (the page's wasm); what a key signs for it is signed by the key of
 // the node's vault that signs for the producer's account
 // (`node.account.producer`), and it is pushed and waited for until it is
@@ -78,7 +78,7 @@ export interface AsProducer {
  * account, pushes it and waits until it is in a block
  * (src/lib/producer-send.ts). `producerKey`: that key's public half, the
  * key of the transaction's claim. `build` is handed the head and
- * `checker`, the id of the code that checks that key AT THIS SENDING (8
+ * `checker`, the hash of the code that checks that key AT THIS SENDING (32
  * bytes), which the claim names: it gives both to the builder as they are.
  *
  * The list is asked of the chain's own host, where the head is asked, by

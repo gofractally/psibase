@@ -2,8 +2,9 @@ use crate::{
     check_inclusion_proof, get_block_num, inclusion_proof_block, key_claim, next_sequence,
     services::{auth_sig, packages, transact},
     transaction_id, AccountNumber, Action, ActionFormatter, AnyPrivateKey, CheckedKey, Checkers,
-    Checksum256, Claim, ClaimIds, InclusionProof, SchemaFetcher, ServiceSchema, SignedTransaction,
-    SigningHead, SignsFor, StoredKeys, StoredKeysQuery, Tapos, Transaction, TransactionTrace,
+    Checksum256, Claim, ClaimHashes, InclusionProof, SchemaFetcher, ServiceSchema,
+    SignedTransaction, SigningHead, SignsFor, StoredKeys, StoredKeysQuery, Tapos, Transaction,
+    TransactionTrace,
 };
 use anyhow::Context;
 use async_trait::async_trait;
@@ -187,7 +188,7 @@ fn not_a_refusal(failure: anyhow::Error) -> anyhow::Error {
 /// The line that follows a send the node refused, where a key signed as a
 /// key no account holds ([`crate::key_of_hint`]). None where `failure` is
 /// not the node's refusal of what was sent ([`node_refused`]), and none
-/// where every key's id came from a record. The line follows such a
+/// where every key's hash came from a record. The line follows such a
 /// refusal and nothing else: a send that failed for another reason says
 /// nothing of how the keys signed.
 pub fn refused_key_line(keys: &[CheckedKey], failure: &anyhow::Error) -> Option<String> {
@@ -422,7 +423,7 @@ pub async fn get_signing_head(
 
 /// The list a reply of `/common/checkers` gives, or why it gives none
 /// (doc/consensus/claims-build.md, 3.4). There is no other source of the
-/// id a claim names for a key that no auth service stored: a node that
+/// hash a claim names for a key that no auth service stored: a node that
 /// does not give the list there is an error, not a reason to name the
 /// checker's account.
 pub fn checkers_of_reply(
@@ -850,7 +851,7 @@ impl<'a> KeysReading<'a> {
 }
 
 /// Reads the keys `auth-sig` holds for each of `accounts`, each key with
-/// the id of its checker, from the service's query service by pql
+/// the hash of its checker, from the service's query service by pql
 /// ([`StoredKeysQuery`]). An account `auth-sig` has no record of gives
 /// nothing. No account: nothing is asked.
 ///
@@ -862,7 +863,7 @@ impl<'a> KeysReading<'a> {
 /// made at the node, which asks as that guest from the start:
 /// [`HeldGuests`]). The record is read either way, and decides the same.
 /// A reading the node refuses a guest too, or fails in any other way, is
-/// the error: no id is taken from anywhere else for a key whose record
+/// the error: no hash is taken from anywhere else for a key whose record
 /// could not be read.
 pub async fn get_stored_keys(
     base_url: &Url,
@@ -947,11 +948,11 @@ impl Readings for Node<'_> {
     }
 }
 
-/// Reads, from the node a transaction is then sent to, the id each of
+/// Reads, from the node a transaction is then sent to, the hash each of
 /// `keys` names in its claim, and gives the keys as they sign
 /// ([`crate::sign_transaction`]). `signs_for` says whose records are read
-/// ([`SignsFor`]): a key `auth-sig` holds for one of them takes the id
-/// stored with it; any other takes the id of the code its type's checker
+/// ([`SignsFor`]): a key `auth-sig` holds for one of them takes the hash
+/// stored with it; any other takes the hash of the code its type's checker
 /// account holds now (`/common/checkers`, asked only if such a key is
 /// there). Called each time a transaction is formed. No key: nothing is
 /// read.
@@ -978,7 +979,7 @@ async fn checked_keys<R: Readings>(
     signs_for: &SignsFor,
 ) -> Result<Vec<CheckedKey>, anyhow::Error> {
     let public: Vec<Vec<u8>> = keys.iter().map(|key| key.public_key()).collect();
-    Ok(claim_ids(node, &public, signs_for).await?.keys(keys)?)
+    Ok(claim_hashes(node, &public, signs_for).await?.keys(keys)?)
 }
 
 /// The same for a program that holds its keys some other way (a
@@ -995,27 +996,27 @@ pub async fn get_key_claims(
         client,
         read_for: ReadFor::Program,
     };
-    let ids = claim_ids(&node, keys, signs_for).await?;
+    let hashes = claim_hashes(&node, keys, signs_for).await?;
     keys.iter()
-        .map(|key| Ok(key_claim(ids.checker_of(key)?, key)))
+        .map(|key| Ok(key_claim(&hashes.checker_of(key)?, key)))
         .collect()
 }
 
-/// What the node says of the ids the claims of `keys` (public keys) name:
+/// What the node says of the hashes the claims of `keys` (public keys) name:
 /// the one reading both functions above are made of. The records of
 /// `signs_for.accounts()` are asked, in that order; the list of checkers
 /// only where some key is in no record that decides for it. A list that
 /// is needed and cannot be read stops the signing ([`list_not_read`]).
-async fn claim_ids<R: Readings>(
+async fn claim_hashes<R: Readings>(
     node: &R,
     keys: &[Vec<u8>],
     signs_for: &SignsFor,
-) -> Result<ClaimIds, anyhow::Error> {
+) -> Result<ClaimHashes, anyhow::Error> {
     if keys.is_empty() {
-        return Ok(ClaimIds::default());
+        return Ok(ClaimHashes::default());
     }
     let stored = node.stored_keys(&signs_for.accounts()).await?;
-    let records = ClaimIds::of(signs_for, stored.clone(), Checkers::default());
+    let records = ClaimHashes::of(signs_for, stored.clone(), Checkers::default());
     let mut in_no_record = Vec::new();
     for key in keys {
         if records.stored_checker(key)?.is_none() {
@@ -1029,7 +1030,7 @@ async fn claim_ids<R: Readings>(
         .checkers()
         .await
         .with_context(|| list_not_read(&in_no_record, signs_for))?;
-    Ok(ClaimIds::of(signs_for, stored, checkers))
+    Ok(ClaimHashes::of(signs_for, stored, checkers))
 }
 
 /// What a person is told where the list of checkers is needed and cannot
@@ -1220,12 +1221,12 @@ where
     }
 }
 
-/// Reads the node's head and the ids the claims of `keys` name
+/// Reads the node's head and the hashes the claims of `keys` name
 /// ([`get_checked_keys`]; `signs_for` says whose records are read), has
 /// `make` build and sign a transaction for them, and pushes it to the same
 /// node, waiting until it is final ([`push_transaction`]) or, with
 /// `optimistic`, in a block. Signs again once if the node says the
-/// expiration is outside its window ([`with_one_resign`]); the ids are
+/// expiration is outside its window ([`with_one_resign`]); the hashes are
 /// read again with the head. A transaction refused because the code a
 /// claim names is gone or is no longer the key's checker is refused:
 /// nothing signs again for that.
@@ -1284,7 +1285,7 @@ where
     .await
 }
 
-/// [`push_at_head`], with the node's readings and the push given: the ids,
+/// [`push_at_head`], with the node's readings and the push given: the hashes,
 /// then the head (its few seconds are not spent on the other reading),
 /// then `make`, then `send`. All of it again, once, on a refusal of the
 /// expiration.
@@ -1320,7 +1321,7 @@ where
     })
 }
 
-/// Reads, from the node a login is then sent to, the ids the claims of
+/// Reads, from the node a login is then sent to, the hashes the claims of
 /// `keys` name ([`get_checked_keys`]; `signs_for` says whose records are
 /// read) and the pair of that node's signing head, which is the pair its
 /// door holds a login to, signs `login` for them
@@ -1351,7 +1352,7 @@ where
     sign_login_and_send(&node, keys, signs_for, login, send).await
 }
 
-/// [`login_at_head`], with the node's readings given: the ids, then the
+/// [`login_at_head`], with the node's readings given: the hashes, then the
 /// head, then `send`.
 async fn sign_login_and_send<R, T, S, Fut>(
     node: &R,
@@ -2078,17 +2079,28 @@ mod tapos_tests {
 /// the login is read as `psibase login` reads it ([`as_json`]). Nothing
 /// leaves this machine.
 #[cfg(test)]
-mod claim_id_tests {
+mod claim_hash_tests {
     use super::*;
-    use crate::{
-        claimed_code_id, key_ending, sign_transaction, CodeId, StoredKey, StoredKeys, VERIFY_K1,
-    };
+    use crate::{key_ending, sign_transaction, StoredKey, StoredKeys, VERIFY_K1};
     use std::str::FromStr;
     use std::sync::{Arc, Mutex};
 
-    const OLD: CodeId = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-    const NEW: CodeId = [0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10];
-    const NOW: CodeId = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+    /// A hash of code: `first`, then 24 bytes `rest`.
+    const fn hash_of(first: [u8; 8], rest: u8) -> Checksum256 {
+        let mut hash = [rest; 32];
+        let mut i = 0;
+        while i < 8 {
+            hash[i] = first[i];
+            i += 1;
+        }
+        hash
+    }
+
+    // `OLD` and `NEW` begin with the same eight bytes: whatever reads
+    // less than all 32 bytes of a hash takes one for the other.
+    const OLD: Checksum256 = hash_of([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef], 0x11);
+    const NEW: Checksum256 = hash_of([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef], 0x22);
+    const NOW: Checksum256 = hash_of([0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21], 0x33);
 
     fn account(name: &str) -> AccountNumber {
         AccountNumber::from_exact(name).unwrap()
@@ -2103,11 +2115,11 @@ mod claim_id_tests {
     }
 
     /// `account`'s record with `key` as its owner key and its active key,
-    /// stored with `id`.
-    fn holds(account_name: &str, key: &AnyPrivateKey, id: CodeId) -> StoredKeys {
+    /// stored with `checker`.
+    fn holds(account_name: &str, key: &AnyPrivateKey, checker: Checksum256) -> StoredKeys {
         let stored = StoredKey {
             key: key.public_key(),
-            checker: id,
+            checker,
         };
         StoredKeys {
             account: account(account_name),
@@ -2172,7 +2184,7 @@ mod claim_id_tests {
             if self.no_list {
                 anyhow::bail!("404 Not Found: no such page");
             }
-            let entry = [VERIFY_K1.value.to_le_bytes(), NOW].concat();
+            let entry = [&VERIFY_K1.value.to_le_bytes()[..], &NOW[..]].concat();
             Ok(Checkers::of_bytes(&entry).unwrap())
         }
         async fn head(&self) -> Result<SigningHead, anyhow::Error> {
@@ -2226,7 +2238,7 @@ mod claim_id_tests {
         assert!(keys.iter().all(|key| !key.from_the_list()));
 
         // One key is in none: the list is asked, after the records, and
-        // only that key takes its id.
+        // only that key takes its hash.
         let node = Played::holding(vec![records.clone()]);
         let keys = checked_keys(&node, &[prods.clone(), nobodys.clone()], &signs_for)
             .await
@@ -2258,8 +2270,8 @@ mod claim_id_tests {
         assert_eq!(node.asked(), [""; 0]);
     }
 
-    /// The ids of the claims of each transaction `send` was given.
-    fn pushed_ids(pushed: &Mutex<Vec<Vec<u8>>>) -> Vec<Vec<CodeId>> {
+    /// The hashes the claims of each transaction `send` was given.
+    fn pushed_hashes(pushed: &Mutex<Vec<Vec<u8>>>) -> Vec<Vec<Checksum256>> {
         pushed
             .lock()
             .unwrap()
@@ -2267,7 +2279,11 @@ mod claim_id_tests {
             .map(|packed| {
                 let signed: SignedTransaction = psio::from_pssz(packed).unwrap();
                 let transaction: Transaction = signed.transaction.decode().unwrap();
-                transaction.claims.iter().map(claimed_code_id).collect()
+                transaction
+                    .claims
+                    .iter()
+                    .map(|claim| claim.verifier)
+                    .collect()
             })
             .collect()
     }
@@ -2313,7 +2329,7 @@ mod claim_id_tests {
             node.asked(),
             ["keys of alice", "the head", "keys of alice", "the head"]
         );
-        assert_eq!(pushed_ids(&pushed), [[OLD], [NEW]]);
+        assert_eq!(pushed_hashes(&pushed), [[OLD], [NEW]]);
     }
 
     /// What signs for a transaction `root` sends, as `psibase` says it: it
@@ -2569,7 +2585,7 @@ mod claim_id_tests {
             "{words}: more than one line"
         );
 
-        // Named: the id came from the producer's record, and a refusal
+        // Named: the hash came from the producer's record, and a refusal
         // says nothing of the option.
         let words = refused(records.clone(), prods.clone(), root_sends(&["prod"])).await;
         assert!(words.contains("Authorization for root failed"), "{words}");
@@ -3088,11 +3104,11 @@ mod claim_id_tests {
         )
         .await
         .unwrap();
-        // The node's answer is handed back; the ids were read before the
-        // head; the login's claim names the id stored with the key.
+        // The node's answer is handed back; the hashes were read before the
+        // head; the login's claim names the hash stored with the key.
         assert_eq!(token, "a token");
         assert_eq!(node.asked(), ["keys of alice", "the head"]);
-        assert_eq!(pushed_ids(&posted), [[OLD]]);
+        assert_eq!(pushed_hashes(&posted), [[OLD]]);
 
         // What was posted is a login and no transaction: its header names
         // no block (index 0, whatever the head's is) ...
@@ -3178,7 +3194,7 @@ mod claim_id_tests {
             "{line}: the account asked about is not named"
         );
 
-        // Refused, the id from the account's record: the node's reason,
+        // Refused, the hash from the account's record: the node's reason,
         // and nothing of the option.
         let words = failed_login_at(records.clone(), alices, login_failed()).await;
         assert!(words.contains("Login failed"), "{words}");
@@ -3385,7 +3401,7 @@ mod claim_id_tests {
     }
 
     /// `auth-sig`'s query service as far as a signer asks it (`account`,
-    /// with the record's keys, each with the id of its checker), played by
+    /// with the record's keys, each with the hash of its checker), played by
     /// psio's own engine: the schema it publishes and what it answers are
     /// one service's, as a node's are.
     mod played_auth_sig {
@@ -3397,16 +3413,16 @@ mod claim_id_tests {
         pub struct Bytes(pub Vec<u8>);
         psio::graphql_scalar!(Bytes as "Bytes");
 
-        /// The 8 bytes of a code id.
+        /// The 32 bytes of a code's hash.
         #[derive(Clone, Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
         #[psio(transparent)]
-        pub struct Id(pub [u8; 8]);
-        psio::graphql_scalar!(Id as "CodeId");
+        pub struct Hash(pub [u8; 32]);
+        psio::graphql_scalar!(Hash as "Checksum256");
 
         #[derive(Clone, psio::GraphqlObject)]
         pub struct AuthKey {
             pub key: Bytes,
-            pub checker: Id,
+            pub checker: Hash,
         }
 
         #[derive(Clone, psio::GraphqlObject)]
@@ -3433,7 +3449,7 @@ mod claim_id_tests {
             pub fn holding(records: &[StoredKeys]) -> Self {
                 let key = |stored: &StoredKey| AuthKey {
                     key: Bytes(stored.key.clone()),
-                    checker: Id(stored.checker),
+                    checker: Hash(stored.checker),
                 };
                 let status = |record: &StoredKeys| AccountStatus {
                     owner: key(&record.owner),
@@ -3668,10 +3684,10 @@ mod claim_id_tests {
                 "transact.node.test: POST /login, as nobody",
             ]
         );
-        // The login's claim names the id stored with the key: the record
+        // The login's claim names the hash stored with the key: the record
         // was read, and the list of checkers was not asked for
         let login = received.last().unwrap().body.clone();
-        assert_eq!(pushed_ids(&Mutex::new(vec![login])), [[OLD]]);
+        assert_eq!(pushed_hashes(&Mutex::new(vec![login])), [[OLD]]);
         // The guest's proof is good for a minute from when it was made
         let guest: serde_json::Value = serde_json::from_slice(&received[1].body).unwrap();
         let exp = guest["exp"].as_i64().unwrap();
@@ -3694,7 +3710,7 @@ mod claim_id_tests {
             ]
         );
         let login = received.last().unwrap().body.clone();
-        assert_eq!(pushed_ids(&Mutex::new(vec![login])), [[OLD]]);
+        assert_eq!(pushed_hashes(&Mutex::new(vec![login])), [[OLD]]);
     }
 
     /// What a person reads where `alice`'s signing in stopped, and what
@@ -3927,8 +3943,8 @@ mod claim_id_tests {
                 "node.test: GET /common/tapos/head, as nobody",
             ]
         );
-        // Each claim names the id stored with its key
-        assert_eq!(pushed_ids(&pushed), [[OLD, NEW], [OLD, NEW]]);
+        // Each claim names the hash stored with its key
+        assert_eq!(pushed_hashes(&pushed), [[OLD, NEW], [OLD, NEW]]);
     }
 
     /// How a node that wants a sign-in for the reading leaves a signer
@@ -4121,7 +4137,7 @@ mod claim_id_tests {
             let stopped = get_checked_keys(&url, &client, keys, &signs_for)
                 .await
                 .err()
-                .expect("the keys were given ids");
+                .expect("the keys were given hashes");
             assert_eq!(
                 causes(&stopped),
                 told(how, &url, A_PROGRAM_IS_TOLD),
@@ -4164,17 +4180,17 @@ mod claim_id_tests {
         }
     }
 
-    /// The ids the claims of `key` name after one reading of the stored
+    /// The hashes the claims of `key` name after one reading of the stored
     /// keys at the node at `url`, as a program that signs itself reads
     /// them ([`get_key_claims`]).
-    async fn read_ids(
+    async fn read_hashes(
         url: &Url,
         client: &reqwest::Client,
         key: &AnyPrivateKey,
-    ) -> Result<Vec<CodeId>, anyhow::Error> {
+    ) -> Result<Vec<Checksum256>, anyhow::Error> {
         let signs_for = SignsFor::of_actions(&[sent_by("alice")], &[]);
         let claims = get_key_claims(url, client, &[key.public_key()], &signs_for).await?;
-        Ok(claims.iter().map(claimed_code_id).collect())
+        Ok(claims.iter().map(|claim| claim.verifier).collect())
     }
 
     /// What a played node has been asked since `seen` requests, which is
@@ -4291,7 +4307,7 @@ mod claim_id_tests {
             guests.hold(&url, "a-guests-token".into(), since);
         };
         held(ago(30));
-        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(read_hashes(&url, &client, &alices).await.unwrap(), [OLD]);
         assert_eq!(
             asked_since(&mut 0, &received),
             [
@@ -4309,7 +4325,7 @@ mod claim_id_tests {
             guests.hold(&url, "a-guests-token".into(), since);
         };
         held(ago(60));
-        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(read_hashes(&url, &client, &alices).await.unwrap(), [OLD]);
         assert_eq!(
             asked_since(&mut 0, &received),
             [
@@ -4349,7 +4365,7 @@ mod claim_id_tests {
         .await;
         let mut seen = 0;
 
-        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(read_hashes(&url, &client, &alices).await.unwrap(), [OLD]);
         assert_eq!(
             asked_since(&mut seen, &received),
             [
@@ -4365,7 +4381,7 @@ mod claim_id_tests {
         *taken.lock().unwrap() = Some("bearer a-second-guests-token".into());
         // The next reading begins as the guest it holds, is answered 401,
         // and makes ONE guest login for a new one
-        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(read_hashes(&url, &client, &alices).await.unwrap(), [OLD]);
         assert_eq!(
             asked_since(&mut seen, &received),
             [
@@ -4376,7 +4392,7 @@ mod claim_id_tests {
             ]
         );
         // It is the new one that is held from then on
-        assert_eq!(read_ids(&url, &client, &alices).await.unwrap(), [OLD]);
+        assert_eq!(read_hashes(&url, &client, &alices).await.unwrap(), [OLD]);
         assert_eq!(
             asked_since(&mut seen, &received),
             [
@@ -4412,11 +4428,13 @@ mod claim_id_tests {
             a_chain_played_by(a_node_that_answers_a_guest(&records)).await;
         let (mut seen_by_one, mut seen_by_other) = (0, 0);
         assert_eq!(
-            read_ids(&one, &client_of_one, &alices).await.unwrap(),
+            read_hashes(&one, &client_of_one, &alices).await.unwrap(),
             [OLD]
         );
         assert_eq!(
-            read_ids(&other, &client_of_other, &alices).await.unwrap(),
+            read_hashes(&other, &client_of_other, &alices)
+                .await
+                .unwrap(),
             [OLD]
         );
         assert_eq!(
@@ -4430,11 +4448,13 @@ mod claim_id_tests {
         // Each is then held for its own node, the first not put out by
         // the second
         assert_eq!(
-            read_ids(&one, &client_of_one, &alices).await.unwrap(),
+            read_hashes(&one, &client_of_one, &alices).await.unwrap(),
             [OLD]
         );
         assert_eq!(
-            read_ids(&other, &client_of_other, &alices).await.unwrap(),
+            read_hashes(&other, &client_of_other, &alices)
+                .await
+                .unwrap(),
             [OLD]
         );
         assert_eq!(
@@ -4476,7 +4496,7 @@ mod claim_id_tests {
         // begin as the guest that was refused: it asks as whoever the
         // client is, and makes its own guest login.
         for reading in ["the first", "the next"] {
-            let stopped = read_ids(&url, &client, &alices).await.unwrap_err();
+            let stopped = read_hashes(&url, &client, &alices).await.unwrap_err();
             assert!(format!("{stopped:?}").contains(KEYS_NOT_READ), "{reading}");
             assert_eq!(
                 asked_since(&mut seen, &received),

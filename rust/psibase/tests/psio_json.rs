@@ -200,7 +200,7 @@ fn an_action_and_a_transaction() {
 
     // `POST /common/pack/Transaction`: every member of `tapos` is required
     // and `expiration` is in whole seconds.
-    let text = r#"{"tapos":{"expiration":"2023-11-14T22:13:20Z","flags":0,"refBlockIndex":7,"claimBudget":8192},"actions":[{"sender":"alice","service":"tokens","method":"credit","rawData":"0102AB"}],"claims":[{"service":"verify-k1","rawData":"00"}]}"#;
+    let text = r#"{"tapos":{"expiration":"2023-11-14T22:13:20Z","flags":0,"refBlockIndex":7,"claimBudget":8192},"actions":[{"sender":"alice","service":"tokens","method":"credit","rawData":"0102AB"}],"claims":[{"verifier":"C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5","rawData":"00"}]}"#;
     assert_eq!(reread::<psibase::Transaction>(text), text);
     assert!(reread::<psibase::Transaction>(
         r#"{"tapos":{"expiration":"2023-11-14T22:13:20Z","refBlockIndex":7,"claimBudget":1},"actions":[],"claims":[]}"#
@@ -237,13 +237,13 @@ fn a_variant_is_an_object_of_one_member() {
         producers: vec![Producer {
             name: account("prod"),
             auth: psibase::Claim {
-                service: account("verify-k1"),
+                verifier: [0xc5; 32],
                 rawData: vec![0x30],
             },
             finality: None,
         }],
     });
-    let text = r#"{"CftConsensus":{"producers":[{"name":"prod","auth":{"service":"verify-k1","rawData":"30"},"finality":null}]}}"#;
+    let text = r#"{"CftConsensus":{"producers":[{"name":"prod","auth":{"verifier":"C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5C5","rawData":"30"},"finality":null}]}}"#;
     pinned(&consensus, text);
     for wrong in [
         r#"{"cftConsensus":{"producers":[]}}"#,

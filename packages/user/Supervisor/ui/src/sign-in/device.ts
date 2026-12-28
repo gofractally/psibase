@@ -441,6 +441,20 @@ export const settleWayFor = (name: string): void => pressedAgainst(signsInHere(n
 export const withWayFor = (name: string, params: Record<string, string>): Record<string, string> => (signsInHere(name) === "key" ? { ...params, other: "1" } : params);
 
 /**
+ * WHAT A `step=vault` LINK TO THIS PAGE IS SENT ON TO THE VAULT'S UNLOCK WITH (main.ts `begin`): the account and the
+ * way back, as its address has them, and this page's own word of the way (`withWayFor`). NOTHING ELSE OF THE ADDRESS
+ * GOES ON: whatever else the vault's unlock reads in its own address is the vault's own pages' to say.
+ */
+export const vaultStepSentOn = (query: URLSearchParams): Record<string, string> => {
+    const to: Record<string, string> = { do: "vault" };
+    for (const name of ["account", "return"]) {
+        const value = query.get(name);
+        if (value) to[name] = value;
+    }
+    return withWayFor(query.get("account") ?? "", to);
+};
+
+/**
  * Notes that the signing key of `name` (the one with this sequence value)
  * was sealed for a terminal at `at` (seconds since 1970), as the vault says
  * it was (passkey.ts `terminalNote`). Nothing if the account is not on this
@@ -1095,9 +1109,9 @@ export interface ChainKey {
     key: string;
     seq: bigint;
     /**
-     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the 8 bytes of
-     * the id of that checker's code. A claim's 8 bytes are made of it in one place, ../stored-checker.ts; nothing
-     * here reads it.
+     * What the record answered beside the key for the checker the chain holds with it, AS IT CAME: the hash of
+     * that checker's code. A claim's verifier is made of it in one place, ../stored-checker.ts; nothing here
+     * reads it.
      */
     checker?: unknown;
 }
@@ -1122,7 +1136,7 @@ export interface ChainRecord {
     recoveryRequests: { id: number }[];
 }
 
-// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is 8 bytes
+// THE RECORD IS READ FROM THE SERVICE'S PACKED ANSWER (../auth-record.ts: a prepared query, where `checker` is bytes
 // and a key its DER bytes), and so are the recovery requests that wait, which are no member of the record: a second
 // prepared query beside it, by their ids alone. Nothing is asked of the service as text.
 

@@ -137,6 +137,14 @@ NAMED = [
      'account, told to the entering post (POST /common/enter), a route that takes the '
      'post from the sign-in page alone, which is another origin by design, and uses of '
      'what it is told only that there is an account'),
+    # The request that is read is built at the read, as for a token alone,
+    # and carries the token as a visitor's cookie: that is the cookie the
+    # question is about (gofractally/psibase#3532).
+    ('packages/user/CommonApi/src/CommonApi.cpp', 'after', 'return !session.visitor.empty();',
+     "a request built where it is read, whose one header is a visitor's cookie written "
+     "from the token of a form (POST /common/accept-session with `ifNoVisitor`): no "
+     "browser's cookie is in it and no session is read from it. Of the answer only whether "
+     'it names a visitor is taken, as yes or no, and nobody is served as anyone by it'),
 ]
 
 # From the repository's top. '*' crosses folders in a git pathspec.

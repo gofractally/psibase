@@ -1,20 +1,20 @@
 // WHICH CODE CHECKS A KEY NOW (gofractally/psibase#3275; doc/consensus/claims.md).
 //
-// A claim names its checker by the id of its CODE (transaction-bytes.ts
-// `codeId`: the first 8 bytes of the code's hash), not by the account that
-// holds the code. A key that NO AUTH SERVICE HAS STORED for an account (a
-// new account's key proven for the first time, an invitation's or a
-// credential's key, a recovery key) is claimed with the id of the code that
-// the default checker ACCOUNT of the key's type holds NOW. Every host
-// answers that at `GET /common/checkers`, to anybody, as bytes:
+// A claim names its checker by the hash of its CODE (transaction-bytes.ts
+// `codeHash`: all 32 bytes), not by the account that holds the code. A key
+// that NO AUTH SERVICE HAS STORED for an account (a new account's key
+// proven for the first time, an invitation's or a credential's key, a
+// recovery key) is claimed with the hash of the code that the default
+// checker ACCOUNT of the key's type holds NOW. Every host answers that at
+// `GET /common/checkers`, to anybody, as bytes:
 //
-//   Checkers = Checker, Checker, ...   16 bytes each, nothing before, between or after
-//   Checker  = account (8 bytes), codeId (8 bytes)
+//   Checkers = Checker, Checker, ...   40 bytes each, nothing before, between or after
+//   Checker  = account (a 64-bit number), codeHash (32 bytes)
 //
 // one entry for each of the chain's checker accounts that holds code the
 // chain runs, in the table's order. The HOST lists only what the chain
 // itself counts as a key checker, so a reader asks nothing more of an
-// entry; and a checker's id is read HERE AND NOWHERE ELSE: an account's
+// entry; and a checker's hash is read HERE AND NOWHERE ELSE: an account's
 // name alone says nothing, anybody can make an account a chain lacks. An
 // account with no entry: this chain cannot check that type of key, and
 // nothing is signed with one.
@@ -25,7 +25,7 @@
 // A SIGNER READS IT WITH THE HEAD (tapos.ts `fetchHead`): after the person
 // said yes, once for one signing, and builds, signs and sends for that one
 // answer. NOTHING OF IT IS KEPT from one transaction to the next: the code
-// an account holds may be replaced at any block, so an id is never built
+// an account holds may be replaced at any block, so a hash is never built
 // into a program and never remembered.
 //
 // THE FIXED FORM IS READ BY PLACE, as `readSigningHead` reads the head
@@ -40,11 +40,11 @@
 // supervisor's host hands the same bytes on unread to a client plugin
 // (`key_checkers`), which reads them itself.
 
-/** One entry of the list: a checker account, by its number, and the id of the code it holds now (8 bytes, in order). */
-export type Checker = { account: bigint; codeId: Uint8Array };
+/** One entry of the list: a checker account, by its number, and the hash of the code it holds now (32 bytes, in order). */
+export type Checker = { account: bigint; codeHash: Uint8Array };
 
-/** The size of one entry: the account's 8 bytes and the id's 8. */
-const CHECKER_BYTES = 16;
+/** The size of one entry: the account's number and the hash. */
+const CHECKER_BYTES = 40;
 
 /**
  * THE LIST'S FRAMING, in this one place: the bytes of the entries of a packed list. The packer writes a list of
@@ -54,29 +54,30 @@ const CHECKER_BYTES = 16;
 const entriesOf = (packed: Uint8Array): Uint8Array => packed;
 
 /**
- * The list from its packed bytes: the entries, 16 bytes each, the
- * account's number (least significant byte first) and then the id, and
- * nothing else. Throws on bytes whose length is no multiple of 16 (a byte
- * short, a byte more), and REFUSES THE WHOLE LIST for an id of 8 zero
- * bytes (it names no code) and for an account that is listed twice. Two
- * accounts that hold the same code have the same id: that is a list. No
+ * The list from its packed bytes: the entries, 40 bytes each, the
+ * account's number (least significant byte first) and then the hash, and
+ * nothing else. Throws on bytes whose length is no multiple of 40 (a byte
+ * short, a byte more), and REFUSES THE WHOLE LIST for a hash of 32 zero
+ * bytes (it names no code; a hash with any other byte names code, its
+ * first bytes zero or not) and for an account that is listed twice. Two
+ * accounts that hold the same code have the same hash: that is a list. No
  * bytes are the empty list: this chain has no key checker, and every
  * `checkerOf` of it refuses. An account this reader's caller does not know
  * is kept, and never looked up.
  */
 export const readCheckers = (packed: Uint8Array): Checker[] => {
     const entries = entriesOf(packed);
-    if (entries.length % CHECKER_BYTES !== 0) throw new Error("not a packed list of checkers: the length is no multiple of 16");
+    if (entries.length % CHECKER_BYTES !== 0) throw new Error("not a packed list of checkers: the length is no multiple of 40");
     const view = new DataView(entries.buffer, entries.byteOffset, entries.byteLength);
     const checkers: Checker[] = [];
     const listed = new Set<bigint>();
     for (let at = 0; at < entries.length; at += CHECKER_BYTES) {
         const account = view.getBigUint64(at, true);
-        const codeId = entries.slice(at + 8, at + CHECKER_BYTES);
-        if (codeId.every((byte) => byte === 0)) throw new Error("a checker whose id names no code");
+        const codeHash = entries.slice(at + 8, at + CHECKER_BYTES);
+        if (codeHash.every((byte) => byte === 0)) throw new Error("a checker whose hash is 32 zero bytes, which name no code");
         if (listed.has(account)) throw new Error("a checker account listed twice");
         listed.add(account);
-        checkers.push({ account, codeId });
+        checkers.push({ account, codeHash });
     }
     return checkers;
 };
@@ -128,7 +129,7 @@ export const fetchCheckersBytes = async (baseUrl = ""): Promise<Uint8Array> => {
  * Asks the host at `baseUrl` (this page's own if empty) which code checks a key now: that one request
  * (`fetchCheckersBytes`), asked anew for every signing, and its bytes read as the packed list. Throws what the
  * request throws; and that the network did not say, with the reason, for bytes that are not the packed list or
- * a list that is refused. There is no other source of a checker's id, and none is put in its place.
+ * a list that is refused. There is no other source of a checker's hash, and none is put in its place.
  */
 export const fetchCheckers = async (baseUrl = ""): Promise<Checker[]> => {
     const packed = await fetchCheckersBytes(baseUrl);

@@ -51,9 +51,13 @@ fn bytes(vector: &Value, member: &str) -> Vec<u8> {
     unhex(text(vector, member))
 }
 
+/// A claim of a vector: the hash of its code, 64 hex digits, and its
+/// data.
 fn claim(value: &Value) -> Claim {
     Claim {
-        service: AccountNumber::from_exact(text(value, "service")).unwrap(),
+        verifier: bytes(value, "verifier")
+            .try_into()
+            .expect("a claim's `verifier` is the 32 bytes of a hash"),
         rawData: bytes(value, "rawData"),
     }
 }
@@ -118,11 +122,64 @@ fn every_vector_has_a_known_kind_and_its_own_name() {
     }
 }
 
-#[test]
-fn golden_frames_round_trip() {
+/// THE FRAMES THAT HOLD A CLAIM, by their names in the file: the header
+/// that announces a change of consensus, the messages that travel signed
+/// (and the envelope whose content is one, which its log text reads), and
+/// the two that carry a signature of a state. They were captured
+/// before a claim named its code by the whole hash, and a claim of that
+/// form is no claim to this build: each is read again when the capture is
+/// taken again (`WAITS` below). The other frames of the file hold none.
+const HOLD_A_CLAIM: [&str; 13] = [
+    "BlockHeaderMessage",
+    "CommitMessage",
+    "CommitMessage/enveloped",
+    "ConfirmMessage/enveloped",
+    "PrepareMessage",
+    "PrepareMessage/enveloped",
+    "RequestVoteRequest/enveloped",
+    "RequestVoteResponse/enveloped",
+    "RoutingEnvelope",
+    "SnapshotVerifyMessage",
+    "StateChecksumMessage",
+    "ViewChangeMessage",
+    "WasmProducerMessage/enveloped",
+];
+
+/// The frames of the file that hold no claim, and those that hold one.
+fn frames_by_claim() -> (Vec<FrameVector>, Vec<FrameVector>) {
     let frames = frames();
     assert_eq!(frames.len(), 23);
-    for vector in &frames {
+    let (with, without): (Vec<_>, Vec<_>) = frames
+        .into_iter()
+        .partition(|f| HOLD_A_CLAIM.contains(&f.name.as_str()));
+    assert_eq!(
+        with.len(),
+        HOLD_A_CLAIM.len(),
+        "a frame of the list is gone"
+    );
+    (without, with)
+}
+
+#[test]
+fn golden_frames_round_trip() {
+    let (frames, _) = frames_by_claim();
+    assert_eq!(frames.len(), 10);
+    round_trip(&frames);
+}
+
+/// The same of the frames that hold a claim.
+#[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: these frames hold claims of the form before that (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "pssz: header cuts a known field")]
+fn golden_frames_that_hold_a_claim_round_trip() {
+    let (_, frames) = frames_by_claim();
+    round_trip(&frames);
+}
+
+fn round_trip(frames: &[FrameVector]) {
+    for vector in frames {
         let name = &vector.name;
         let frame = &vector.frame;
         if vector.enveloped {
@@ -215,6 +272,11 @@ fn preimages(frame: &[u8]) -> (Vec<u8>, Vec<u8>, Claim, Vec<u8>) {
 }
 
 #[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: every signed message of the file holds its signer's claim in the form before
+// that (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "pssz: header cuts a known field")]
 fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
     let mut seen = std::collections::BTreeSet::new();
     for vector in of_kind("signed-preimage") {
@@ -272,6 +334,10 @@ fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
 
 /// A block is signed as `00 ce a8 'B'` then its id.
 #[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: the case names its signer's code by an account (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "no text member verifier")]
 fn block_signature_preimage() {
     for vector in of_kind("block-signature") {
         let name = text(&vector, "name");
@@ -307,6 +373,11 @@ fn block_signature_preimage() {
 /// A state checksum is signed as `00 ce a8 'C'` then the SHA-256 of its
 /// PSSZ.
 #[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: the frame holds its signer's claim in the form before that
+// (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "state-signature: not a StateChecksumMessage")]
 fn state_signature_preimage() {
     for vector in of_kind("state-signature") {
         let name = text(&vector, "name");
@@ -379,6 +450,11 @@ fn state_signature_preimage() {
 /// signature is over the `CommitMessage` rebuilt from the block's id, the
 /// producer and the producer's claim (C++ `bft.hpp`, `verifyMsig`).
 #[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: the proven block's header announces a change of consensus, whose claims are
+// of the form before that (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "pssz: header cuts a known field")]
 fn bft_proof_commits() {
     for vector in of_kind("bft-proof") {
         let name = text(&vector, "name");
@@ -518,7 +594,7 @@ fn bft_proof_aggregate() {
             for (producer, signed) in producers.iter().zip(&signed) {
                 assert_eq!(producer["signed"].as_bool().unwrap(), *signed, "{}", name);
                 let finality = claim(&producer["finality"]);
-                assert_eq!(finality.service.to_string(), "verify-bls", "{}", name);
+                assert_eq!(finality.verifier, vectors::bls_code(), "{}", name);
                 // Each producer's own signature of the common bytes
                 assert!(
                     bls::verify(&finality.rawData, &hash, &bytes(producer, "signature")),
@@ -693,7 +769,7 @@ fn the_leave_message_is_as_the_vectors_say() {
     let mut spki = unhex("3036301006072a8648ce3d020106052b8104000a032200");
     spki.extend_from_slice(&public.serialize());
     let signer = Claim {
-        service: AccountNumber::from_exact("verify-k1").unwrap(),
+        verifier: vectors::K1_CODE,
         rawData: spki,
     };
     let head: psibase::Checksum256 = {

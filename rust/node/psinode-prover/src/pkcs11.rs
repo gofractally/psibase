@@ -25,7 +25,7 @@
 use crate::der;
 use crate::keys::{fingerprint, normalize_signature, spki_from_point, PrivateKey};
 use crate::pkcs11_uri::{self, LibraryInfo, SlotInfo, TokenInfo};
-use crate::prover::{answers_for, check_verifier, CompoundProver, Prover};
+use crate::prover::{answers_for, check_verifier, CompoundProver, HeldKey, Prover};
 use crate::Error;
 use cryptoki::context::{CInitializeArgs, Pkcs11};
 use cryptoki::mechanism::{Mechanism, MechanismType};
@@ -478,15 +478,17 @@ impl PKCS11Prover {
         prover
     }
 
-    pub fn claim(&self) -> Claim {
-        Claim {
+    /// This prover's key: its type and its public half. A key and no
+    /// claim.
+    pub fn key(&self) -> HeldKey {
+        HeldKey {
             service: self.service,
             rawData: self.pub_key.clone(),
         }
     }
 
     fn is_for(&self, claim: &Claim) -> bool {
-        claim.rawData == self.pub_key && answers_for(self.service, claim)
+        answers_for(&self.pub_key, claim)
     }
 }
 
@@ -516,8 +518,8 @@ impl Prover for PKCS11Prover {
         self.is_for(claim)
     }
 
-    fn get_claims(&self, out: &mut Vec<Claim>) {
-        out.push(self.claim());
+    fn get_keys(&self, out: &mut Vec<HeldKey>) {
+        out.push(self.key());
     }
 
     fn get_claim_keys(&self, _out: &mut Vec<ClaimKey>) {

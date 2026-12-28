@@ -1,16 +1,15 @@
 // setcode's query `code(account)` (the query service `setcode+1`), as a host
-// reads it to name a checker by the id of its code (doc/consensus/
-// claims-build.md, 3.4, "the reading of row 3"): the members `codeHash` and
-// `vmType`, with `vmVersion`, and `flags` for a reader that asks whether an
-// account is one of the chain's own checkers. The id is the first 8 bytes of
-// `codeHash`; the test a host makes is "the row is there, `codeHash` is not
-// zero, `vmType` is 0".
+// reads it to name a checker by the hash of what it holds (doc/consensus/
+// claims-build.md, 3.4, "the reading of row 3"; H.2): the members
+// `codeHash` and `vmType`, with `vmVersion`, and `flags` for a reader that
+// asks whether an account is one of the chain's own checkers. A claim
+// carries `codeHash` whole, all 32 bytes; the test a host makes is "the row
+// is there, `codeHash` is not zero, `vmType` is 0".
 //
 // What is expected is the chain's own code row of the account. Each case
 // names the fault it fails for.
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
-#include <psibase/claims.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/verifier.hpp>
 #include <services/system/RSetCode.hpp>
@@ -74,8 +73,8 @@ namespace
 // Fails when `code` leaves out one of the four members, answers the hash,
 // the kind of machine or the version of another row or in another member's
 // place, or does not say `isVerify` of an account the chain made a checker
-// (a host that reads a standard checker's id here asks the flag: without it
-// an account anybody made under a checker's name would be read as one).
+// (a host that reads a standard checker's hash here asks the flag: without
+// it an account anybody made under a checker's name would be read as one).
 TEST_CASE("setcode answers the hash, the machine and the flags of a checker's code")
 {
    DefaultTestChain t;
@@ -90,8 +89,8 @@ TEST_CASE("setcode answers the hash, the machine and the flags of a checker's co
       CHECK(code->vmType == row.vmType);
       CHECK(code->vmVersion == row.vmVersion);
       CHECK(code->flags == std::vector<std::string>{"isVerify"});
-      // What a host takes from it: the id a claim carries.
-      CHECK(codeId(code->codeHash) == codeId(row.codeHash));
+      // What a host takes from it: the hash a claim carries, whole (held
+      // above), and a kind of machine the chain runs.
       CHECK(code->vmType == 0);
    }
    // Two checkers, two modules: an answer that is always the same row's

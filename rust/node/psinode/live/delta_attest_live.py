@@ -181,27 +181,32 @@ class Live(delta_join_live.Live):
         return node
 
     def new_key(self, node):
-        """A secp256k1 key the node makes and keeps: its claim. The key
-        itself is read from the node's config file, where the node wrote
-        it: the transactions that change the producers are signed with
-        the producers' keys (`self.signers`)."""
+        """A secp256k1 key the node makes and keeps, as the node answers
+        it: the word of the key's type (the name of the type's checker
+        account) and the key's bytes. No claim: a claim is formed of it
+        with the hash of the code that account holds on the chain
+        (psinode.producer_claim). The key itself is read from the node's
+        config file, where the node wrote it: the transactions that
+        change the producers are signed with the producers' keys
+        (`self.signers`)."""
         import psinode
         with node.api().post('/native/admin/keys', service='x-admin',
                              json={'service': psinode.verifier_for_key_type('secp256k1')}) as reply:
             reply.raise_for_status()
-            claim = reply.json()[0]
+            held = reply.json()[0]
         with open(os.path.join(node.dir, 'config')) as f:
             raws = re.findall(r'^key\s*=.*?rawData[\\"]+:[\\"]+([0-9A-Fa-f]+)', f.read(), re.M)
         key = psinode.PrivateKey(bytes.fromhex(raws[-1]))
         # A transaction signed with this key claims the key's bytes AS THE
-        # NODE GAVE THEM, checked by the service the node named. (The signer
-        # asks a key for exactly these two, and reads the id of that
-        # service's code from the node when it signs: psinode.key_claim.)
-        public = bytes.fromhex(claim['rawData'])
+        # NODE GAVE THEM, checked by the code of the account the node named.
+        # (The signer asks a key for exactly these two, and reads the hash
+        # of that account's code from the node when it signs:
+        # psinode.key_claim.)
+        public = bytes.fromhex(held['rawData'])
         key.spki_der = lambda: public
-        key.verifier = claim['service']
-        self.signers[claim['rawData']] = key
-        return claim
+        key.verifier = held['service']
+        self.signers[held['rawData']] = key
+        return held
 
     def proof_of_possession(self, a, b, keys):
         """POST /native/admin/keys/prove: a node proves that it holds the
@@ -210,17 +215,22 @@ class Live(delta_join_live.Live):
         that the verify service takes such a proof is the test
         consensus_sim/candidate_key.rs)."""
         import psibase
+        import psinode
         def ask(node, account, claim):
             with node.api().post('/native/admin/keys/prove', service='x-admin',
                                  json={'account': account, 'claim': claim}) as reply:
                 return reply.status_code, (reply.json() if reply.status_code == 200 else reply.text)
-        claim = keys['a']
+        # The claims of the two keys: each names the code that checks the
+        # key by the hash the chain's node gives for it now, all 32 bytes
+        checkers = a.api().checkers()
+        claim = psinode.producer_claim(checkers, keys['a'])
+        of_b = psinode.producer_claim(checkers, keys['b'])
         status, first = ask(a, 'alice', claim)
         raw = bytes.fromhex(claim['rawData'])
-        service = psibase.AccountNumber.parse(claim['service']).value.to_bytes(8, 'little')
-        # PSSZ of {service, rawData}: the size of the fixed part, the
-        # service, the place of the bytes, the bytes
-        packed = (12).to_bytes(4, 'little') + service + (12).to_bytes(4, 'little') + raw
+        code_hash = bytes.fromhex(claim['verifier'])
+        # PSSZ of {verifier, rawData}: the size of the fixed part, the 32
+        # bytes of the hash, the place of the bytes, the bytes
+        packed = (36).to_bytes(4, 'little') + code_hash + (36).to_bytes(4, 'little') + raw
         digest = hashlib.sha256(b'psibase:candidate-key:v1'
                                 + psibase.AccountNumber.parse('alice').value.to_bytes(8, 'little') + packed).hexdigest()
         self.check(status == 200 and first['digest'].lower() == digest and len(first['proof']) == 128
@@ -231,23 +241,23 @@ class Live(delta_join_live.Live):
         other = ask(a, 'bob', claim)[1]
         self.check(again == first and other['digest'] != first['digest'] and other['proof'] != first['proof'],
                    'keys: asked again the proof is the same; for another account it is another')
-        status, text = ask(a, 'alice', keys['b'])
+        status, text = ask(a, 'alice', of_b)
         self.check(status == 404 and 'this node holds no key for that claim' in text,
                    'keys: a is asked to prove the key of b: %s %s' % (status, text[:100]))
-        status, text = ask(b, 'alice', keys['b'])
+        status, text = ask(b, 'alice', of_b)
         self.check(status == 200, 'keys: b proves its own: %s' % status)
 
     def set_keyed(self, node, producers, signed_by, algorithm='BftConsensus'):
         """The producers `producers`, each with its key, by the producers'
-        own acts (psinode.py, set_producers), signed with the keys of the
-        claims `signed_by`. Each producer registers its key as a
+        own acts (psinode.py, set_producers), signed with the producers'
+        keys `signed_by`. Each producer registers its key as a
         candidate, with the proof of the node that holds it; a producer
         in force takes a new key itself, alone (takeKey: one producer at
         a time, and each at most once a day); the set is the decision of
         the producers in force."""
         return node.api().set_producers(producers, 'bft' if algorithm == 'BftConsensus' else 'cft',
                                         provers=[n.api() for n in self.nodes if n.running()],
-                                        keys=[self.signers[c['rawData']] for c in signed_by])
+                                        keys=[self.signers[held['rawData']] for held in signed_by])
 
     def phase_rotate(self):
         algorithm = self.args.rotate_algorithm
@@ -424,7 +434,7 @@ class Live(delta_join_live.Live):
         self.signers = {}
         keys = {p.name: self.new_key(p) for p in producers}
         self.check(all(k['service'] == 'verify-k1' and len(k['rawData']) > 60 for k in keys.values()),
-                   'each of the seven nodes made a secp256k1 key; the claims name verify-k1')
+                   'each of the seven nodes made a secp256k1 key; its type is named verify-k1')
         self.proof_of_possession(a, producers[1], keys)
         auth = lambda names: [{'name': n, 'auth': keys[n]} for n in names]
         names = [p.name for p in producers]

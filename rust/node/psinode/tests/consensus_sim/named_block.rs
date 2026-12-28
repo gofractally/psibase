@@ -48,10 +48,11 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
 
     let key = test_key();
     // The prover knows its key by the account of the standard verifier;
-    // the transaction's claim names the code that account holds, by its id
-    let own = key.claim();
+    // the transaction's claim names the code that account holds, by its
+    // hash
+    let own = key.key();
     let claim = psibase::Claim {
-        service: verify_k1_id(),
+        verifier: verify_k1_hash(),
         rawData: own.rawData.clone(),
     };
     // The budget one check by `verify-k1` needs under the pair this chain
@@ -73,7 +74,7 @@ fn a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for(
         let packed = psio::to_pssz(transaction);
         let id = psibase::sha256(&packed);
         let proof = key
-            .prove(&psibase::signed_hash_preimage(block, &id), &own)
+            .prove(&psibase::signed_hash_preimage(block, &id), &claim)
             .unwrap();
         assert!(!proof.is_empty());
         SignedTransaction {

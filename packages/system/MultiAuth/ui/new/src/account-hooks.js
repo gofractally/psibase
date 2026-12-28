@@ -46,7 +46,7 @@ const record = (r) =>
     r && {
         account: r.account,
         status: r.status,
-        // A KEY'S CHECKER IS 8 BYTES, NEVER A NAME: the id of the code that checks the key's signatures, as the record
+        // A KEY'S CHECKER IS A HASH, NEVER A NAME: the hash of the code that checks the key's signatures, as the record
         // holds it (hex text from the client plugin; empty for an account). The name the plugin answers beside it
         // (`checker_account`: for showing only) is not carried into the page: nothing here shows it, so nothing can
         // hand it back.
@@ -282,9 +282,9 @@ export const hooks = {
     },
     proposeSetRecord: async (account, next, reason) => {
         const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
-        // (A key that stays goes back with the 8 bytes it was read with: auth-multi:plugin/api `member`. A NEW key
-        // goes in with none: the plugin takes a key with no checker for a new one and gives it the id of the code
-        // the chain holds now. No id is worked out or put in its place here.)
+        // (A key that stays goes back with the checker it was read with: auth-multi:plugin/api `member`. A NEW key
+        // goes in with none: the plugin takes a key with no checker for a new one and gives it the hash of the code
+        // the chain holds now. No hash is worked out or put in its place here.)
         const members = next.members.map((m) => ({ account: m.account, checker: m.key?.checker, key: m.key?.rawData, level: m.level, label: m.label }));
         await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
         return shown(proposedIn(account, before));

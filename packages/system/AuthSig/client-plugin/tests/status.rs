@@ -1,6 +1,6 @@
 //! What a screen is told of an account's record: the plugin's mapping from
 //! the record as the key service answers it (`Record`: plain members, a
-//! key's checker as its 8 bytes) and the node's list of checkers (which
+//! key's checker as its 32 bytes) and the node's list of checkers (which
 //! account holds which code now) to `Status`.
 //!
 //! Nothing here asks anything. The read of the record and the read of the
@@ -18,16 +18,24 @@ fn number(name: &str) -> u64 {
     AccountNumber::from_text(name).unwrap().value
 }
 
-/// The id of the code `verify-k1` holds now, in these tests.
-const K1_NOW: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-/// The id of code that `verify-r1` and `verify-br1` both hold now.
-const R1_NOW: [u8; 8] = [9, 9, 9, 9, 0, 0, 0, 1];
-/// The id of code a key was once stored with and no checker account holds any more. (8 bytes that are
-/// no account's name.)
-const HELD_BY_NOBODY: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
+/// The hash of the code `verify-k1` holds now, in these tests.
+const K1_NOW: [u8; 32] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 30, 31, 32,
+];
+/// The hash of code that `verify-r1` and `verify-br1` both hold now. IT BEGINS AS THE ONE ABOVE, for
+/// its first 8 bytes, and ends otherwise: one hash is told from another by all 32 bytes.
+const R1_NOW: [u8; 32] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9, 0, 0, 0, 1, 9, 9, 9, 9, 0, 0, 0, 2, 9, 9, 9, 9, 0, 0, 0, 3,
+];
+/// The hash of code a key was once stored with and no checker account holds any more.
+const HELD_BY_NOBODY: [u8; 32] = [
+    0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d, 0x52, 0xe9, 0x06, 0xb4, 0x1c, 0x77, 0xd8, 0x20,
+    0x93, 0x4a, 0x65, 0x0e, 0xf1, 0x38, 0xac, 0x5b, 0x07, 0xc2, 0x19, 0x6d, 0xe4, 0x80, 0x3f, 0xb6,
+];
 
 /// The node's list of checkers, as the library's reader hands it on: each an account's number and the
-/// id of the code it holds now.
+/// hash of the code it holds now.
 fn checkers() -> Vec<Checker> {
     [
         ("verify-k1", K1_NOW),
@@ -35,9 +43,9 @@ fn checkers() -> Vec<Checker> {
         ("verify-br1", R1_NOW),
     ]
     .into_iter()
-    .map(|(account, code_id)| Checker {
+    .map(|(account, code_hash)| Checker {
         account: number(account),
-        code_id,
+        code_hash,
     })
     .collect()
 }
@@ -71,7 +79,7 @@ fn alice() -> Record {
 }
 
 /// THE FAULT THIS CATCHES: a key told with the other key's checker, number or ending, or its checker
-/// told as anything but the 8 bytes of the record.
+/// told as anything but the 32 bytes of the record.
 #[test]
 fn an_account_is_told_as_its_record_has_it() {
     let s = status_about("alice", Some(&alice()), &checkers()).unwrap();
@@ -83,7 +91,7 @@ fn an_account_is_told_as_its_record_has_it() {
     assert_eq!(s.partner, "bob");
     assert_eq!((s.pause_seconds, s.freeze_seconds), (86400, 604800));
     // The sign-in key is the ACTIVE key and the owner key the owner's: each with its own checker (the
-    // record's 8 bytes, as bytes), its own number and its own ending.
+    // record's 32 bytes, as bytes), its own number and its own ending.
     assert_eq!(
         (
             s.sign_in.checker.as_slice(),
@@ -107,9 +115,10 @@ fn an_account_is_told_as_its_record_has_it() {
 }
 
 /// THE FAULT THIS CATCHES: a key's checker shown under a name that the node's list does not give for
-/// its id. The name is that of the entry whose id is the key's checker, and of nothing else: not of an
-/// entry whose ACCOUNT NUMBER is those 8 bytes (an id is no account's number), not of the first entry,
-/// and none where no entry has the id (the key is checked by code no checker account holds any more).
+/// its hash. The name is that of the entry whose hash is the key's checker, WHOLE, and of nothing
+/// else: not of an entry whose hash only begins alike (here `verify-k1`'s and `verify-r1`'s have their
+/// first 8 bytes in common), not of the first entry, and none where no entry has the hash (the key is
+/// checked by code no checker account holds any more).
 #[test]
 fn a_keys_checker_is_named_by_the_account_that_holds_its_code_now() {
     let list = checkers();
@@ -117,28 +126,27 @@ fn a_keys_checker_is_named_by_the_account_that_holds_its_code_now() {
     // Two accounts hold the same code: the first of the list, which is in the order of the table of verifiers.
     assert_eq!(checker_account(&list, &R1_NOW), Some(number("verify-r1")));
     assert_eq!(checker_account(&list, &HELD_BY_NOBODY), None);
-    // The NUMBER of a checker's account, as 8 bytes, is not the id of its code.
-    assert_eq!(
-        checker_account(&list, &number("verify-k1").to_le_bytes()),
-        None
-    );
+    assert_eq!(K1_NOW[..8], R1_NOW[..8]);
     assert_eq!(checker_account(&[], &K1_NOW), None);
 
-    // As a screen is told a key: the name beside the 8 bytes, which stay what the record has.
-    let key = |checker: [u8; 8]| StoredKey {
+    // As a screen is told a key: the name beside the 32 bytes, which stay what the record has.
+    let key = |checker: [u8; 32]| StoredKey {
         key: OWNER_PEM.into(),
         checker,
         seq: 1,
     };
-    let told = |checker: [u8; 8]| {
+    let told = |checker: [u8; 32]| {
         let info = key_info(&key(checker), &list);
-        assert_eq!(info.checker, checker, "the 8 bytes of the record");
+        assert_eq!(info.checker, checker, "the 32 bytes of the record");
         info.checker_account
     };
     assert_eq!(told(K1_NOW), "verify-k1");
     assert_eq!(told(R1_NOW), "verify-r1");
     assert_eq!(told(HELD_BY_NOBODY), "");
-    assert_eq!(told(number("verify-k1").to_le_bytes()), "");
+    // An account's number is no hash: 32 bytes that begin with it name nobody.
+    let mut begins_with_the_number = [0u8; 32];
+    begins_with_the_number[..8].copy_from_slice(&number("verify-k1").to_le_bytes());
+    assert_eq!(told(begins_with_the_number), "");
 
     // And of a whole record: each key under its own checker's name.
     let s = status_about("alice", Some(&alice()), &list).unwrap();

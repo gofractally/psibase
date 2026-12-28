@@ -95,9 +95,9 @@ impl Api for TransactQueryAuth {
         let (sender, service) = (action_account(&user)?, action_account(&app)?);
 
         let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;
-        // (The auth plugin's claim, with the id of the code that checks it
-        // as the plugin handed it in. One whose checker is not an id: no
-        // sign-in is made and nothing is signed.)
+        // (The auth plugin's claim, with the hash of the code that checks
+        // it as the plugin handed it in. One whose checker is no whole
+        // hash: no sign-in is made and nothing is signed.)
         let claims = sign_in::claims(user_auth.claim().cloned()).map_err(BadClaim)?;
 
         let now = chrono::Utc::now();

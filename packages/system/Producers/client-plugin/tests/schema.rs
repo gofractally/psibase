@@ -72,5 +72,5 @@ fn the_schema_text_says_what_the_plugin_says_of_its_schema() {
             field.name
         );
     }
-    assert_eq!(fields, 14, "the root's fields");
+    assert_eq!(fields, 15, "the root's fields");
 }

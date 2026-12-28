@@ -1,5 +1,6 @@
 #include <psibase/stateDeltaJoin.hpp>
 
+#include <psibase/deploymentTree.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/stateDeltaMerger.hpp>
 
@@ -14,6 +15,33 @@ namespace psibase::state_delta
       {
          if (!ok)
             throw Fault(why);
+      }
+
+      // As every header: it has the root of the deployment tree
+      // (doc/consensus/deployment-directory.md, section 2). Fault, with
+      // the rule's own text: it has none.
+      Checksum256 deploymentRootOf(const BlockHeader& header)
+      {
+         if (!header.deploymentRoot)
+            throw Fault(std::string(deployment::noDeploymentRoot));
+         return *header.deploymentRoot;
+      }
+
+      // The state deltas made holds the tree its head names (7.2 of the
+      // same document): the root row names `root`, the root in the head's
+      // header, and is absent where that is the root of a tree with no
+      // leaf. The root row is what is compared: the rows of the tree came
+      // in the deltas, each held to its form, and are not walked.
+      void deploymentRootHeld(Database& database, const Checksum256& root)
+      {
+         try
+         {
+            deployment::checkRoot(database, root);
+         }
+         catch (const deployment::Refusal& e)
+         {
+            throw Fault(e.what());
+         }
       }
 
       StateDeltaRef referenceOf(View bytes)
@@ -100,6 +128,9 @@ namespace psibase::state_delta
               "delta set: the state is not the state of the checkpoint");
          must(headIdIsOfItsHeader(database),
               "delta set: the state's head has another id than its header");
+         // As for one delta: the head has the root of the deployment tree
+         // and the state's root row names it.
+         deploymentRootHeld(database, deploymentRootOf(head.header));
          // The light tree of a block within a change of consensus holds
          // the auth services of the outgoing producers as they were when
          // the change began: a set does not carry them.
@@ -118,6 +149,7 @@ namespace psibase::state_delta
             must(headDelta->nextHeader->blockNum == checkpoint + 1 &&
                      headDelta->nextHeader->previous == head.blockId,
                  "delta set: the state is not the state of the block the next header builds on");
+            (void)deploymentRootOf(*headDelta->nextHeader);
             if (headDelta->store)
                writeBlockDelta(*headDelta->store, head.blockId, headDelta->bytes);
             named = reference;
@@ -199,6 +231,14 @@ namespace psibase::state_delta
                  "state delta: the state is not the state of the block the next header builds on");
             must(headIdIsOfItsHeader(database),
                  "state delta: the state's head has another id than its header");
+            // The head the delta makes and the header that names the
+            // delta each have the root of the deployment tree, and the
+            // state's root row names the head's.
+            {
+               const auto root = deploymentRootOf(newHead.header);
+               (void)deploymentRootOf(nextHeader);
+               deploymentRootHeld(database, root);
+            }
             const bool changed = !status || !sameConsensus(status->consensus, after->consensus);
             if (changed && head)
             {

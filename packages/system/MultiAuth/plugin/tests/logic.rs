@@ -23,10 +23,19 @@ fn name(text: &str) -> AccountNumber {
     AccountNumber::from_exact(text).unwrap()
 }
 
-/// The ids of two checkers' code, as a key carries one: 8 bytes that are nobody's name (the second one's
-/// first byte is over 127, so nothing reads it as text).
-const CHECKER: [u8; 8] = [0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d];
-const OTHER_CHECKER: [u8; 8] = [0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c];
+/// The hashes of two checkers' code, as a key carries one: 32 bytes that are nobody's name (the first
+/// byte of each is over 127, so nothing reads it as text).
+const CHECKER: [u8; 32] = [
+    0x8f, 0x11, 0xc0, 0x00, 0xff, 0x01, 0x7a, 0x3d, 0x52, 0xe9, 0x06, 0xb4, 0x1c, 0x77, 0xd8, 0x20,
+    0x93, 0x4a, 0x65, 0x0e, 0xf1, 0x38, 0xac, 0x5b, 0x07, 0xc2, 0x19, 0x6d, 0xe4, 0x80, 0x3f, 0xb6,
+];
+const OTHER_CHECKER: [u8; 32] = [
+    0xe2, 0x9a, 0x04, 0x51, 0x00, 0xb7, 0x66, 0x1c, 0x3b, 0xd0, 0x85, 0x12, 0xfa, 0x49, 0x6e, 0xa7,
+    0x21, 0xcc, 0x58, 0x03, 0x9f, 0x74, 0xe6, 0x1d, 0xb0, 0x47, 0x8a, 0x35, 0xd2, 0x69, 0x0c, 0xf3,
+];
+/// The two in hex, as a line of a description shows a hash: whole, all 64 digits.
+const CHECKER_HEX: &str = "8f11c000ff017a3d52e906b41c77d820934a650ef138ac5b07c2196de4803fb6";
+const OTHER_CHECKER_HEX: &str = "e29a045100b7661c3bd08512fa496ea721cc58039f74e61db0478a35d2690cf3";
 
 type Proposed = (AccountNumber, Vec<Action>, String, Option<u32>);
 type Record = (AccountNumber, Vec<PackedMember>, u8, u8, bool, u32);
@@ -187,9 +196,9 @@ fn a_change_of_the_people_is_one_set_record_inside_one_propose() {
     assert_eq!(packed[0].key, None);
     assert_eq!((packed[0].level, packed[0].label.as_str()), (3, "Alice"));
     assert_eq!(packed[1].account, None);
-    // The key's claim names its checker by the 8 bytes that were handed in, as the service reads them.
+    // The key's claim names its checker by the 32 bytes that were handed in, as the service reads them.
     let key = packed[1].key.as_ref().unwrap();
-    assert_eq!(psibase::claimed_code_id(key), CHECKER);
+    assert_eq!(key.verifier, CHECKER);
     assert_eq!(key.rawData, vec![4, 5, 6]);
     assert_eq!(
         (packed[1].level, packed[1].label.as_str()),
@@ -249,11 +258,12 @@ fn a_change_of_control_needs_the_control_number() {
     )]));
 }
 
-/// A key is handed in with its checker as exactly the 8 bytes of an id. Nothing else is packed: not a key
-/// alone (no id is made up for it), not a checker alone, not an id of another length, not an account's name
-/// as bytes that happen to be given. Each refusal says what is wrong in plain words.
+/// A key is handed in with its checker as exactly the 32 bytes of a hash. Nothing else is packed: not a
+/// key alone (no hash is made up for it), not a checker alone, not bytes of another length (the first 8
+/// of a hash are no checker, and nothing fills them up), not an account's name as bytes that happen to be
+/// given. Each refusal says what is wrong in plain words.
 #[test]
-fn a_key_is_taken_only_with_the_8_bytes_of_its_checker() {
+fn a_key_is_taken_only_with_the_32_bytes_of_its_checkers_hash() {
     let key = |checker: Option<Vec<u8>>, key: Option<Vec<u8>>| {
         let member = NewMember {
             account: None,
@@ -267,39 +277,43 @@ fn a_key_is_taken_only_with_the_8_bytes_of_its_checker() {
     assert!(key(Some(CHECKER.to_vec()), Some(vec![4, 5, 6])).is_ok());
     assert_eq!(
         key(None, Some(vec![4, 5, 6])).unwrap_err(),
-        "A key needs its checker: the 8 bytes that name the code that checks it."
+        "A key needs its checker: the 32 bytes that name the code that checks it."
     );
     assert_eq!(
         key(Some(CHECKER.to_vec()), None).unwrap_err(),
         "A checker was given without a key."
     );
     assert_eq!(
-        key(Some(CHECKER[..7].to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
-        "A key's checker is 8 bytes; this one is 7."
+        key(Some(CHECKER[..31].to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 32 bytes; this one is 31."
     );
-    let mut nine = CHECKER.to_vec();
-    nine.push(0);
+    let mut one_more = CHECKER.to_vec();
+    one_more.push(0);
     assert_eq!(
-        key(Some(nine), Some(vec![4, 5, 6])).unwrap_err(),
-        "A key's checker is 8 bytes; this one is 9."
+        key(Some(one_more), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 32 bytes; this one is 33."
+    );
+    assert_eq!(
+        key(Some(CHECKER[..8].to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 32 bytes; this one is 8."
     );
     assert_eq!(
         key(Some(Vec::new()), Some(vec![4, 5, 6])).unwrap_err(),
-        "A key's checker is 8 bytes; this one is 0."
+        "A key's checker is 32 bytes; this one is 0."
     );
-    // A name's letters are not an id: "verify-384" is 10 bytes, and it is refused as any 10 are.
+    // A name's letters are not a hash: "verify-384" is 10 bytes, and it is refused as any 10 are.
     assert_eq!(
         key(Some(b"verify-384".to_vec()), Some(vec![4, 5, 6])).unwrap_err(),
-        "A key's checker is 8 bytes; this one is 10."
+        "A key's checker is 32 bytes; this one is 10."
     );
     assert_eq!(
         key(Some(CHECKER.to_vec()), Some(Vec::new())).unwrap_err(),
         "A member's key is empty."
     );
-    // THE FAULT: 8 zero bytes packed as a key's checker. In a claim they mean "no code".
+    // THE FAULT: 32 zero bytes packed as a key's checker. In a claim they mean "no code".
     assert_eq!(
-        key(Some(vec![0; 8]), Some(vec![4, 5, 6])).unwrap_err(),
-        "A key's checker is 8 zero bytes, which name no code."
+        key(Some(vec![0; 32]), Some(vec![4, 5, 6])).unwrap_err(),
+        "A key's checker is 32 zero bytes, which name no code."
     );
 }
 
@@ -326,10 +340,16 @@ fn checkers(case: &str) -> psibase::Checkers {
 
 /// The list in which each key type's default checker account holds code of its own.
 const THREE: &str =
-    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids";
+    "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes";
 /// What `verify-r1` and `verify-k1` hold in it.
-const R1_NOW: [u8; 8] = [0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72];
-const K1_NOW: [u8; 8] = [0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21];
+const R1_NOW: [u8; 32] = [
+    0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72, 0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
+    0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a, 0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11,
+];
+const K1_NOW: [u8; 32] = [
+    0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21, 0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+    0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62, 0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76,
+];
 
 /// A key's DER SubjectPublicKeyInfo: the type's fixed head, and a point (which no reader here examines).
 fn der(head: &[u8]) -> Vec<u8> {
@@ -363,12 +383,12 @@ fn key_handed_in(checker: Option<Vec<u8>>, key: Vec<u8>) -> NewMember {
     }
 }
 
-/// THE FAULT: a new key (handed in with no checker) refused, packed under a made-up id (zeros, the
-/// checker account's number, another type's entry), or under an id a page worked out. It is given the id
+/// THE FAULT: a new key (handed in with no checker) refused, packed under a made-up hash (zeros, the
+/// checker account's number, another type's entry), or under one a page worked out. It is given the hash
 /// of the code that the checker account of ITS type holds now in the node's list, by the library's one
-/// function for that; and what is then packed is the key as a claim under exactly that id.
+/// function for that; and what is then packed is the key as a claim under exactly that hash.
 #[test]
-fn a_new_key_is_given_the_id_its_types_checker_account_holds_now() {
+fn a_new_key_is_given_the_hash_of_the_code_its_types_checker_account_holds_now() {
     let list = checkers(THREE);
     let mut members = vec![
         NewMember {
@@ -389,15 +409,10 @@ fn a_new_key_is_given_the_id_its_types_checker_account_holds_now() {
     assert_eq!(members[0].checker, None, "an account is given no checker");
     assert_eq!(members[1].checker.as_deref(), Some(&R1_NOW[..]));
     assert_eq!(members[2].checker.as_deref(), Some(&K1_NOW[..]));
-    // The library's function, and no other rule: the same ids.
+    // The library's function, and no other rule: the same hashes.
     assert_eq!(list.for_key(&p256()), Ok(R1_NOW));
     assert_eq!(list.for_key(&k1()), Ok(K1_NOW));
-    assert_ne!(
-        R1_NOW,
-        name("verify-r1").value.to_le_bytes(),
-        "the account's number is no id"
-    );
-    // None of them is a new key any more, and what is packed is each key under its id.
+    // None of them is a new key any more, and what is packed is each key under its checker's hash.
     assert!(!members.iter().any(is_new_key));
     let args = set_record_proposal("acme-llc", &members, 1, 1, false, 0, "").unwrap();
     let (_, actions, _, _): Proposed = psio::from_pssz(&args).unwrap();
@@ -405,18 +420,18 @@ fn a_new_key_is_given_the_id_its_types_checker_account_holds_now() {
     let claimed: Vec<_> = packed
         .iter()
         .filter_map(|member| member.key.as_ref())
-        .map(|claim| (psibase::claimed_code_id(claim), claim.rawData.clone()))
+        .map(|claim| (claim.verifier, claim.rawData.clone()))
         .collect();
     assert_eq!(claimed, [(R1_NOW, p256()), (K1_NOW, k1())]);
 }
 
-/// THE FAULT: the checker of a key that STAYS replaced by the id of the code its type's checker account
-/// holds now (the service would take that for a new key, and the key could never be given back the id it
-/// had). A key that came with 8 bytes is taken as it was read, whatever the list says of its type.
+/// THE FAULT: the checker of a key that STAYS replaced by the hash of the code its type's checker account
+/// holds now (the service would take that for a new key, and the key could never be given back the hash
+/// it had). A key that came with 32 bytes is taken as it was read, whatever the list says of its type.
 #[test]
 fn a_key_that_came_with_its_checker_is_taken_as_it_was_read_and_never_replaced() {
     let list = checkers(THREE);
-    // (The id the record holds for the key is not what `verify-r1` holds now.)
+    // (The hash the record holds for the key is not what `verify-r1` holds now.)
     assert_ne!(CHECKER, R1_NOW);
     let mut members = vec![
         key_handed_in(Some(CHECKER.to_vec()), p256()),
@@ -435,7 +450,7 @@ fn a_key_that_came_with_its_checker_is_taken_as_it_was_read_and_never_replaced()
     assert_eq!(stays[0].checker.as_deref(), Some(&CHECKER[..]));
 }
 
-/// THE FAULT: a new key given a made-up id where the list has no checker for its type (zeros, the
+/// THE FAULT: a new key given a made-up hash where the list has no checker for its type (zeros, the
 /// account's number, another type's entry), or the other members settled while one could not be. Nothing
 /// is settled, and the words say why, in the library's words.
 #[test]
@@ -536,10 +551,15 @@ fn the_keys_of_a_record_are_its_approving_key_members() {
 /// record is refused whole, and the words say which member (from 1, in the record's order) and what is
 /// wrong with it.
 ///
-/// A checker is the 8 bytes of an id, and nothing else is read as one: not a name in text, not the id in
-/// hex text, not 7 numbers, not a number that is no byte. And not 8 zero bytes: they name no code.
+/// A checker is the 32 bytes of a hash, and nothing else is read as one: not a name in text, not the hash
+/// in hex text, not 31 numbers, not the first 8 of them, not a number that is no byte. And not 32 zero
+/// bytes: they name no code.
 #[test]
 fn a_member_that_cannot_be_read_refuses_the_record_and_says_which_and_why() {
+    // 32 numbers of which the last is no byte, and 32 zero bytes.
+    let mut no_byte: Vec<u32> = CHECKER.iter().map(|&byte| byte.into()).collect();
+    no_byte[31] = 256;
+    let zeros = [0u8; 32];
     let after_two = |member: serde_json::Value| {
         key_members(&json!({ "members": [
             { "account": "alice", "level": "approve", "checker": null, "key": null },
@@ -570,23 +590,27 @@ fn a_member_that_cannot_be_read_refuses_the_record_and_says_which_and_why() {
         ),
         (
             json!({ "level": "approve", "checker": "verify-k1", "key": "0d" }),
-            "its checker is not 8 bytes",
+            "its checker is not 32 bytes",
         ),
         (
-            json!({ "level": "approve", "checker": "8f11c000ff017a3d", "key": "0e" }),
-            "its checker is not 8 bytes",
+            json!({ "level": "approve", "checker": CHECKER_HEX, "key": "0e" }),
+            "its checker is not 32 bytes",
         ),
         (
-            json!({ "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7], "key": "0f" }),
-            "its checker is not 8 bytes",
+            json!({ "level": "approve", "checker": CHECKER[..31], "key": "0f" }),
+            "its checker is not 32 bytes",
         ),
         (
-            json!({ "level": "approve", "checker": [1, 2, 3, 4, 5, 6, 7, 256], "key": "1a" }),
-            "its checker is not 8 bytes",
+            json!({ "level": "approve", "checker": CHECKER[..8], "key": "0f" }),
+            "its checker is not 32 bytes",
         ),
         (
-            json!({ "level": "approve", "checker": [0, 0, 0, 0, 0, 0, 0, 0], "key": "1c" }),
-            "its checker is 8 zero bytes, which name no code",
+            json!({ "level": "approve", "checker": no_byte, "key": "1a" }),
+            "its checker is not 32 bytes",
+        ),
+        (
+            json!({ "level": "approve", "checker": zeros, "key": "1c" }),
+            "its checker is 32 zero bytes, which name no code",
         ),
         (
             json!({ "checker": CHECKER, "key": "1d" }),
@@ -605,8 +629,8 @@ fn a_member_that_cannot_be_read_refuses_the_record_and_says_which_and_why() {
     }
     // (The same reader, where a record is compared: such a record is not whole.)
     assert_eq!(
-        checker_of(&json!([0, 0, 0, 0, 0, 0, 0, 0])),
-        Err("its checker is 8 zero bytes, which name no code".to_string())
+        checker_of(&json!(vec![0; 32])),
+        Err("its checker is 32 zero bytes, which name no code".to_string())
     );
     assert_eq!(checker_of(&json!(CHECKER)), Ok(CHECKER));
 }
@@ -631,13 +655,13 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
         (CHECKER, vec![0x0a, 0xff, 0x10]),
         (OTHER_CHECKER, vec![0x1b]),
     ];
-    let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
+    let never = |_: &[(psibase::Checksum256, Vec<u8>)]| -> Result<u8, String> {
         panic!("the vault is asked only about a record that was read and has enough keys")
     };
 
     let shown = Asked::Shown(record.clone());
 
-    // Everything read, and this device holds enough: signed here, with the record's keys under its ids.
+    // Everything read, and this device holds enough: signed here, with the record's keys under its hashes.
     assert_eq!(
         own_keys("acme", &shown, &acts, |asked| {
             assert_eq!(asked, &keys[..]);
@@ -692,14 +716,14 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
     );
     // A MEMBER OF IT CANNOT BE READ: the other keys are not counted without it.
     let mut garbled = record.clone();
-    garbled["members"][2]["checker"] = json!([0, 0, 0, 0, 0, 0, 0, 0]);
+    garbled["members"][2]["checker"] = json!(vec![0; 32]);
     garbled["approvalsNeeded"] = json!(1);
     assert_eq!(
         own_keys("acme", &Asked::Shown(garbled), &acts, never),
         OwnKeys::Propose {
             unread: Some(
                 "acme sends by proposal here: its record was answered and cannot be read \
-                 (member 3: its checker is 8 zero bytes, which name no code)"
+                 (member 3: its checker is 32 zero bytes, which name no code)"
                     .to_string()
             )
         }
@@ -773,7 +797,7 @@ fn a_send_that_goes_by_proposal_because_something_was_not_read_says_what_and_why
 #[test]
 fn a_read_that_failed_and_a_record_that_cannot_be_read_are_two_sentences_on_every_surface() {
     let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
-    let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
+    let never = |_: &[(psibase::Checksum256, Vec<u8>)]| -> Result<u8, String> {
         panic!("the vault is not asked about a record that was not read")
     };
     // THE SAME WORDS IN THE BRACKETS FOR BOTH: a read that failed with them, and a record that came
@@ -1130,10 +1154,10 @@ fn member(account: &str, level: u8, label: &str) -> PackedMember {
     }
 }
 
-fn key_member(checker: [u8; 8], key: &[u8], label: &str) -> PackedMember {
+fn key_member(checker: [u8; 32], key: &[u8], label: &str) -> PackedMember {
     PackedMember {
         account: None,
-        key: Some(key_claim(checker, key)),
+        key: Some(key_claim(&checker, key)),
         level: 3,
         label: label.to_string(),
     }
@@ -1171,7 +1195,7 @@ fn answer_of(held: &Held) -> serde_json::Value {
     json!({
         "members": members.iter().map(|m| json!({
             "account": m.account.map(|a| a.to_string()),
-            "checker": m.key.as_ref().map(psibase::claimed_code_id),
+            "checker": m.key.as_ref().map(|k| k.verifier),
             "key": m.key.as_ref().map(|k| hex(&k.rawData)),
             "level": word(m.level),
             "label": m.label,
@@ -1192,14 +1216,14 @@ fn as_now(account: &str, held: &Held) -> RecordNow {
 }
 
 /// A line as a test names it: (section, name, value, what it is now, how it stands, label, the label now).
-type Told = (
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
+type Told<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
 );
 
 /// The same, as a description holds it.
@@ -1233,7 +1257,7 @@ fn said(described: &Described) -> Vec<ToldLine> {
         .collect()
 }
 
-fn owned(lines: &[Told]) -> Vec<ToldLine> {
+fn owned(lines: &[Told<'_>]) -> Vec<ToldLine> {
     lines
         .iter()
         .map(|(section, name, value, now, change, label, label_now)| {
@@ -1680,16 +1704,30 @@ fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one
 /// THE FAULT: a change of record that takes a key out and brings THE SAME KEY in under another checker's
 /// code told as two lines that name the same key ("Key …01010101", not in it; "Key …01010101", taken
 /// out). Whoever approves reads that nothing happens to the key, while other code would decide whether
-/// its signatures hold. It is ONE line, which says so, with the id of the code it would be and of the
+/// its signatures hold. It is ONE line, which says so, with the hash of the code it would be and of the
 /// code it is now. And where the same key does stand on more than one line, each of them names its code.
 #[test]
 fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_read_alike() {
     const KEY: [u8; 8] = [9, 9, 9, 9, 1, 1, 1, 1];
-    const THIRD_CHECKER: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    const THIRD_CHECKER: [u8; 32] = [0x5c; 32];
+    const THIRD_CHECKER_HEX: &str =
+        "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c";
     assert_eq!(
         [hex(&CHECKER), hex(&OTHER_CHECKER), hex(&THIRD_CHECKER)],
-        ["8f11c000ff017a3d", "e29a045100b7661c", "1122334455667788"]
+        [CHECKER_HEX, OTHER_CHECKER_HEX, THIRD_CHECKER_HEX]
     );
+    // What a line says of code: its hash WHOLE, in hex, and never a shorter form of it.
+    let key_by = |hash: &str| format!("Key …01010101 (checked by code {hash})");
+    let key_by_code = key_by(CHECKER_HEX);
+    let key_by_other = key_by(OTHER_CHECKER_HEX);
+    let key_by_third = key_by(THIRD_CHECKER_HEX);
+    let now_by_code = format!("Approve. Checked by code {CHECKER_HEX}");
+    let to_be_by = |level: &str, hash: &str| {
+        format!("{level}. The same key, to be checked by other code than now: {hash}")
+    };
+    let approve_by_other = to_be_by("Approve", OTHER_CHECKER_HEX);
+    let propose_by_other = to_be_by("Propose", OTHER_CHECKER_HEX);
+    let approve_by_third = to_be_by("Approve", THIRD_CHECKER_HEX);
     // alice, bob (Approve), carol (View), and these keys.
     let with = |keys: &[PackedMember]| {
         let mut record = held();
@@ -1706,8 +1744,8 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
         owned(&[(
             "People",
             "Key …01010101",
-            "Approve. The same key, to be checked by other code than now: e29a045100b7661c",
-            Some("Approve. Checked by code 8f11c000ff017a3d"),
+            approve_by_other.as_str(),
+            Some(now_by_code.as_str()),
             "changed",
             "cold",
             None
@@ -1722,8 +1760,8 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
             (
                 "People",
                 "Key …01010101",
-                "Propose. The same key, to be checked by other code than now: e29a045100b7661c",
-                Some("Approve. Checked by code 8f11c000ff017a3d"),
+                propose_by_other.as_str(),
+                Some(now_by_code.as_str()),
                 "changed",
                 "warm",
                 Some("cold")
@@ -1787,7 +1825,7 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
         said(&describe(&set_record("acme", &both), Some(&now))).contains(
             &owned(&[(
                 "People",
-                "Key …01010101 (checked by code 8f11c000ff017a3d)",
+                key_by_code.as_str(),
                 "Approve",
                 None,
                 "",
@@ -1801,7 +1839,7 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
         owned(&[
             (
                 "People",
-                "Key …01010101 (checked by code e29a045100b7661c)",
+                key_by_other.as_str(),
                 "Approve",
                 Some("Not in it"),
                 "added",
@@ -1841,16 +1879,16 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
         owned(&[
             (
                 "People",
-                "Key …01010101 (checked by code 1122334455667788)",
-                "Approve. The same key, to be checked by other code than now: 1122334455667788",
-                Some("Approve. Checked by code 8f11c000ff017a3d"),
+                key_by_third.as_str(),
+                approve_by_third.as_str(),
+                Some(now_by_code.as_str()),
                 "changed",
                 "cold",
                 None
             ),
             (
                 "People",
-                "Key …01010101 (checked by code e29a045100b7661c)",
+                key_by_other.as_str(),
                 "Taken out",
                 Some("Approve"),
                 "removed",
@@ -1889,7 +1927,7 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
         owned(&[
             (
                 "People",
-                "Key …01010101 (checked by code 8f11c000ff017a3d)",
+                key_by_code.as_str(),
                 "Approve",
                 None,
                 "",
@@ -1898,7 +1936,7 @@ fn the_same_key_under_other_code_is_one_line_that_says_so_and_never_two_that_rea
             ),
             (
                 "People",
-                "Key …01010101 (checked by code e29a045100b7661c)",
+                key_by_other.as_str(),
                 "Approve",
                 None,
                 "",
@@ -2119,7 +2157,7 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
             ),
         )
     };
-    // A key member: its checker is the 8 bytes of an id beside the key, and is kept as those 8 bytes.
+    // A key member: its checker is the 32 bytes of a hash beside the key, and is kept as those 32 bytes.
     assert_eq!(
         key(json!(CHECKER), json!("0a0b")).unwrap().members[0].who,
         Who {
@@ -2127,18 +2165,19 @@ fn a_record_that_cannot_be_read_is_told_from_one_that_is_not_shown() {
             key: Some((CHECKER, vec![0x0a, 0x0b]))
         }
     );
-    // Not one: a key that is not hex, a checker that is a name or hex in text, one of 7 bytes, one of 8
-    // zero bytes, a key without its checker, a checker without a key.
+    // Not one: a key that is not hex, a checker that is a name or hex in text, one of 31 bytes, the
+    // first 8 of one, one of 32 zero bytes, a key without its checker, a checker without a key.
     let not_bytes = Err("member 1: its key is not bytes".to_string());
-    let not_8 = Err("member 1: its checker is not 8 bytes".to_string());
+    let not_32 = Err("member 1: its checker is not 32 bytes".to_string());
     let no_key = Err("member 1: it has a checker and no key".to_string());
     assert_eq!(key(json!(CHECKER), json!("zz")), not_bytes);
-    assert_eq!(key(json!("verify-k1"), json!("0a0b")), not_8);
-    assert_eq!(key(json!("8f11c000ff017a3d"), json!("0a0b")), not_8);
-    assert_eq!(key(json!(CHECKER[..7]), json!("0a0b")), not_8);
+    assert_eq!(key(json!("verify-k1"), json!("0a0b")), not_32);
+    assert_eq!(key(json!(CHECKER_HEX), json!("0a0b")), not_32);
+    assert_eq!(key(json!(CHECKER[..31]), json!("0a0b")), not_32);
+    assert_eq!(key(json!(CHECKER[..8]), json!("0a0b")), not_32);
     assert_eq!(
-        key(json!([0, 0, 0, 0, 0, 0, 0, 0]), json!("0a0b")),
-        Err("member 1: its checker is 8 zero bytes, which name no code".to_string())
+        key(json!(vec![0; 32]), json!("0a0b")),
+        Err("member 1: its checker is 32 zero bytes, which name no code".to_string())
     );
     assert_eq!(
         key(json!(null), json!("0a0b")),
@@ -2330,7 +2369,7 @@ fn what_is_not_shown_is_the_services_own_answer_and_never_the_words_of_a_failure
 #[test]
 fn each_state_a_record_is_not_read_in_is_said_as_what_it_is() {
     let acts = [act("acme", "tokens", "credit", &[1, 2, 3])];
-    let never = |_: &[(psibase::CodeId, Vec<u8>)]| -> Result<u8, String> {
+    let never = |_: &[(psibase::Checksum256, Vec<u8>)]| -> Result<u8, String> {
         panic!("the vault is not asked about a record that was not read")
     };
     let proposal = |unread: Option<&str>| OwnKeys::Propose {

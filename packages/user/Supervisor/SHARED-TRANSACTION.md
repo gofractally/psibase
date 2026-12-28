@@ -43,7 +43,9 @@ action. A shared transaction is signed with no question from any host when the
 view that started it is the opener's own app's and every action that is not
 the opener's own carries that word from its own service's plugin. An action
 added without the word is treated as before: the terminal asks, a browser
-refuses.**
+refuses. The exception is an account-control service's action: a transaction
+that would be asked about and holds one is refused by the broker, for the
+terminal as for a browser.**
 
 Approval is something the owning plugin SAYS, at a named line. It is not
 inferred from the plugin having added the action: the broker stamps every
@@ -81,7 +83,23 @@ at the two add sites of `request_payment` and nowhere else.
   actions was allowed that way. One action without the word and nothing is
   said: `confirm` is true as before. Started by another app's view, it is asked
   about whatever was said.
-- `submit_under` and the fuel prefix are unchanged; fuel is not among `joined`.
+- Where a transaction leaves (`hand_to_driver`), with `confirm` true: an action
+  of an account-control service (`guarded`: the denylist, a service that names
+  a front judged as its front) has the submitting plugin answered `an action of
+  <service> is never signed on a confirmation: it is approved in a page of
+  <its owning app>`, and no host is handed the transaction. Such an action is
+  approved in a page of its owning app; a host's question is about the whole
+  transaction and is not that approval. The rule reads the actions and not the
+  word: the word of each action is not kept past `tx_submit`, so a transaction
+  that holds an account-control service's action WITH the word beside another
+  app's action without it is refused whole, and so is an account-control app's
+  plugin's own `submit` made on another app's request.
+- `submit_under` is unchanged. The fuel prefix (what the fuel app's plugins
+  added to the broker's own transaction, put first and counted in `fuel`) holds
+  no account-control service's action: where what they added holds one, none of
+  it is put first, the log names the service, and the transaction goes on as
+  after a top-up that failed. No plugin is refused for it. Fuel is not among
+  `joined`.
 
 ### Browser host (`consent.ts`): the branch JOINED
 
@@ -108,8 +126,11 @@ compared byte for byte with what was checked.
 The same rule, because it lives in the broker: a transaction whose other apps'
 actions all carry the word is signed with no question. The terminal's own
 question stays for `confirm = true`, which is where every joiner that does not
-say the word still lands. The terminal has one user for every app, so it
-checks nothing more.
+say the word still lands; a transaction that holds an account-control
+service's action is not among them: the broker refuses it, the terminal is not
+handed it, and its question is never about such an action, with a person
+there, with nobody, or under `--yes`. The terminal has one user for every app,
+so it checks nothing more.
 
 **Not done: the transaction's id in a browser.** A plugin's `submit` is answered
 `Applied { id, block, answers }`. The terminal answers the id it computed from the
@@ -212,12 +233,15 @@ app's page.
   one of two, it is asked about; the word is the caller's own service's and is
   said by nobody for another; refused from the opener, from a plugin not asked,
   on the broker's own transaction, and in an unknown form; a chain another
-  app's view started is asked about whatever was said; evidence and an allowed
+  app's view started is asked about whatever was said; one that would be asked
+  about and holds an account-control service's action is refused, and no host
+  is handed it; evidence and an allowed
   action share a transaction; fuel leads and is not among `joined`.
 - Source, `rust/psibase_broker/tests/allowed_sites.rs`: the two lists above.
 - Terminal, `rust/clpsi/src/driver.rs`: with the word, no question and on to
   signing (`once` and `standing`); the opener cannot say it; without it, the
-  transaction waits for the user.
+  transaction waits for the user; one that holds an account-control service's
+  action and would be asked about is refused, and nothing waits.
 - Browser host, `consent.test.ts` (JOINED), `evidence.test.ts` (beside a joined
   action), `host-evidence.test.ts` (the worker passes the broker's `joined` on
   and refuses the same actions without it).

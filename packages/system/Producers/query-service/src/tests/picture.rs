@@ -58,9 +58,9 @@ const CHANGE: &str = "change { __typename ... on Admit { account } ... on Remove
 fn queries(me: AccountNumber) -> Vec<Subsets> {
     let all = format!(
         "{{ network {{ bft needed maxProducers \
-            producers {{ account keyService keyId key {CARD} }} \
-            pending {{ sinceBlock bft producers {{ account keyService keyId key {CARD} }} }} }} \
-        candidates {{ candidates {{ account endpoint keyService keyId key proven finality \
+            producers {{ account keyVerifier keyId key {CARD} }} \
+            pending {{ sinceBlock bft producers {{ account keyVerifier keyId key {CARD} }} }} }} \
+        candidates {{ candidates {{ account endpoint keyVerifier keyId key proven finality \
             producer {CARD} }} next }} \
         decisions {{ id kind {CHANGE} proposer proposed expires yes no needed }} \
         results {{ id kind {CHANGE} outcome yes no block at }} \
@@ -309,6 +309,61 @@ fn the_audit_of_the_producers_picture(chain: psibase::Chain) -> Result<(), psiba
     );
     // D9: the host held answers from the picture to this service's, and
     // found none that differs.
+    let (equal, different, _) = report.guard;
+    assert!(equal > 0 && different == 0, "{:?}", report.guard);
+    Ok(())
+}
+
+/// A2. WHAT IS HELD OF A KEY IS WHAT THE SERVICE ANSWERS, WHATEVER THE
+/// CHAIN'S RECORD LISTS LATER. Carol registers with a key: the event of
+/// her registration says the code of the key by the 32 bytes her claim
+/// holds, and the plugin holds them. Then the listing changes: the
+/// account that held that code as a verify service loses its mark, and
+/// the record that follows does not list the code. No event of
+/// `producers` says so, and none has to: every query a page asks is
+/// still answered from the plugin's memory as the service answers it,
+/// `keyVerifier` among what is asked, with nothing asked of the node.
+///
+/// Fault it catches: something said of a key that is not of its claim
+/// alone. (An account for the key's code, taken from the record when
+/// the event was made, is what the plugin would hold; the service,
+/// asked after the listing changed, would answer another, and D9 finds
+/// the two different.)
+#[psibase::test_case(packages("Producers"))]
+fn what_is_held_of_a_key_is_the_services_answer_when_the_listing_changes(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::setcode;
+    let report = play(&chain, |scenario| {
+        // (Of the steps, the first: carol registers, with a key.)
+        scenario.steps.truncate(1);
+        scenario.steps.push(step(
+            "the checker of carol's key loses its mark",
+            None,
+            |chain| {
+                // (the keys of these tests are P-256 keys: `key`)
+                setcode::Wrapper::push_from(chain, setcode::SERVICE)
+                    .setFlags(VERIFY_R1, 0)
+                    .get()
+                    .unwrap();
+                // (until the record without it is the one in force)
+                settle(chain);
+                settle(chain);
+                assert!(status(chain)
+                    .consensus
+                    .current
+                    .services
+                    .iter()
+                    .all(|listed| listed.codeNum != VERIFY_R1));
+            },
+        ));
+    });
+    report.print();
+    assert_eq!(
+        report.failed(),
+        [] as [&str; 0],
+        "a check of the audit fails where a listing changed"
+    );
     let (equal, different, _) = report.guard;
     assert!(equal > 0 && different == 0, "{:?}", report.guard);
     Ok(())

@@ -5,10 +5,10 @@
 //! This crate has no dependencies, a test's included, so the file is read
 //! by its lines: it is written one member to a line (`"name": "..."`,
 //! `"packed": "..."`, `"outcome": "..."`, and for an accepted case each
-//! entry's `"account": "..."` and `"codeId": "..."`). A file that is not
+//! entry's `"account": "..."` and `"codeHash": "..."`). A file that is not
 //! written so reads as too few cases, and the first test says so.
 
-use psibase_checker_list::{of_bytes, Entry, NotCheckers};
+use psibase_checker_list::{of_bytes, Entry, NotCheckers, ENTRY_BYTES};
 
 const FILE: &str = include_str!("../../../doc/consensus/vectors/checkers.json");
 
@@ -61,10 +61,10 @@ fn cases() -> Vec<Case> {
         if let Some(number) = member(line, "account") {
             account = Some(number.parse::<u64>().expect("an account's number"));
         }
-        if let Some(code_id) = member(line, "codeId") {
+        if let Some(code_hash) = member(line, "codeHash") {
             case.entries.push(Entry {
-                account: account.take().expect("an entry's account before its id"),
-                code_id: unhex(code_id).try_into().expect("an id of 8 bytes"),
+                account: account.take().expect("an entry's account before its hash"),
+                code_hash: unhex(code_hash).try_into().expect("a hash of 32 bytes"),
             });
         }
     }
@@ -72,19 +72,30 @@ fn cases() -> Vec<Case> {
 }
 
 /// THE FAULT THIS CATCHES: a reader that takes an answer the file says is
-/// refused (a size that is no multiple of 16, an id of 8 zero bytes, an
-/// account twice), refuses one it says is accepted, or says other entries
-/// or another order than the file's.
+/// refused (a size that is no multiple of 40, a hash of 32 zero bytes, an
+/// account twice), refuses one it says is accepted (a hash whose first
+/// eight bytes are zero among them), or says other entries or another
+/// order than the file's.
 #[test]
 fn the_reader_takes_and_refuses_what_the_vector_says() {
-    let (mut accepted, mut refused) = (0, 0);
+    let (mut accepted, mut refused, mut begins_with_zero) = (0, 0, 0);
     for case in cases() {
         let read = of_bytes(&case.packed);
         match case.outcome.as_str() {
             "accepted" => {
                 assert_eq!(read.as_deref(), Ok(&case.entries[..]), "{}", case.name);
                 // (What the file says the answer says is as long as the answer.)
-                assert_eq!(case.entries.len() * 16, case.packed.len(), "{}", case.name);
+                assert_eq!(
+                    case.entries.len() * ENTRY_BYTES,
+                    case.packed.len(),
+                    "{}",
+                    case.name
+                );
+                begins_with_zero += case
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.code_hash[..8] == [0; 8])
+                    .count();
                 accepted += 1;
             }
             "refused" => {
@@ -97,8 +108,13 @@ fn the_reader_takes_and_refuses_what_the_vector_says() {
     }
     // Both kinds were there: the file was read, and not an empty one.
     assert!(
-        accepted >= 5 && refused >= 6,
+        accepted >= 6 && refused >= 6,
         "{accepted} accepted, {refused} refused"
+    );
+    // (the case that a reader of a hash's first bytes alone would refuse)
+    assert!(
+        begins_with_zero >= 1,
+        "no accepted entry's hash begins with eight zero bytes"
     );
 }
 
@@ -125,17 +141,31 @@ fn an_account_listed_twice_is_refused_wherever_its_entries_are() {
     let first = of_bytes(&three).unwrap()[0];
     let second = of_bytes(&three).unwrap()[1];
     // The three entries, then the first again.
-    let apart = [&three[..], &three[..16]].concat();
+    let apart = [&three[..], &three[..ENTRY_BYTES]].concat();
     assert_eq!(
         of_bytes(&apart),
         Err(NotCheckers::Twice {
             account: first.account
         })
     );
-    assert_eq!(of_bytes(&apart[..47]), Err(NotCheckers::Size { bytes: 47 }));
-    // The id of the LAST entry is zero (the file's is in the middle).
-    let mut no_code = three[..32].to_vec();
-    no_code[24..].fill(0);
+    assert_eq!(
+        of_bytes(&apart[..119]),
+        Err(NotCheckers::Size { bytes: 119 })
+    );
+    // The hash of the LAST entry is zero (the file's is in the middle).
+    let mut no_code = three[..2 * ENTRY_BYTES].to_vec();
+    no_code[ENTRY_BYTES + 8..].fill(0);
+    assert_eq!(
+        of_bytes(&no_code),
+        Err(NotCheckers::NoCode {
+            account: second.account
+        })
+    );
+    // All 32 bytes are asked: with one byte of the hash left, the last of
+    // them, the entry names code and the list is taken.
+    *no_code.last_mut().unwrap() = 1;
+    assert_eq!(of_bytes(&no_code).map(|list| list.len()), Ok(2));
+    no_code[ENTRY_BYTES + 8..].fill(0);
     assert_eq!(
         of_bytes(&no_code),
         Err(NotCheckers::NoCode {
@@ -153,11 +183,11 @@ fn a_refusal_is_said_in_the_same_words_by_whoever_says_it() {
     let name = |number: u64| format!("<{number}>");
     assert_eq!(
         NotCheckers::Size { bytes: 47 }.words(name),
-        "its 47 bytes are no whole number of 16-byte entries"
+        "its 47 bytes are no whole number of 40-byte entries"
     );
     assert_eq!(
         NotCheckers::NoCode { account: 7 }.words(name),
-        "the id it gives `<7>` is 8 zero bytes, which name no code"
+        "the hash it gives `<7>` is 32 zero bytes, which name no code"
     );
     assert_eq!(
         NotCheckers::Twice { account: 9 }.words(name),

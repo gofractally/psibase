@@ -331,11 +331,18 @@ pub fn verify_k1() -> Vec<u8> {
 }
 
 /// What a transaction's claim names to be checked by that code on a chain
-/// of [`make_boot_keyed`]: the id of the code as the first block stores
-/// it, as the number its 8 bytes are (doc/consensus/claims-build.md, 3.2).
-pub fn verify_k1_id() -> AccountNumber {
-    let code_hash = psibase::CodeByHashRow::of_module(&verify_k1(), 0, 0).codeHash;
-    AccountNumber::new(u64::from_le_bytes(psibase::code_id(&code_hash)))
+/// of [`make_boot_keyed`]: the hash of the code as the first block stores
+/// it (doc/consensus/claims-build.md, H.2).
+pub fn verify_k1_hash() -> psibase::Checksum256 {
+    psibase::CodeByHashRow::of_module(&verify_k1(), 0, 0).codeHash
+}
+
+/// What a claim names to be checked by the module `code` once
+/// [`Sim::set_verify`] has made it a verify service's: the hash of the
+/// code as the mock `transact` stores it, which is the module itself in a
+/// stream that is not compressed.
+pub fn verify_hash(code: &[u8]) -> psibase::Checksum256 {
+    psibase::sha256(&psibase::code_not_compressed(code))
 }
 
 /// [`make_boot`] of a chain whose `transact` is `transact`.

@@ -22,6 +22,8 @@ function(add_system_test_impl suffix name)
      ${CMAKE_CURRENT_LIST_DIR})
     target_link_libraries(${TARGET} services_system${suffix} services_user${suffix} services_test psitestlib${suffix} catch2)
     set_target_properties(${TARGET} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    # Built by the target wasm-tests, not by the default build (wasm/CMakeLists.txt)
+    wasm_test_only(${TARGET})
 endfunction()
 
 function(add_system_test_release name)

@@ -1458,8 +1458,9 @@ impl crate::node::Node {
     }
 }
 
-/// Whether the node can make and hold a key for `service`'s claims
-/// (`POST /native/admin/keys`): a verify service of a 256-bit curve. P-384
+/// Whether the node can make and hold a key of the type `service` names
+/// (`POST /native/admin/keys`; the word names a key's TYPE, as a key at
+/// rest does, and no code): a type of a 256-bit curve. P-384
 /// is an account key type, but the node's prover does not sign with it yet,
 /// so a producer's key stays secp256k1 or P-256 and is refused here by
 /// name, before a key that could sign nothing is made
@@ -1528,7 +1529,7 @@ pub fn prove_key_answer(
     }
     let claim = member_of(request, "claim", "an object", |v| v.is_object())?;
     let claim = claim.as_object().expect("checked");
-    member_of(claim, "service", "a string", |v| v.is_string())?;
+    member_of(claim, "verifier", "a string", |v| v.is_string())?;
     member_of(claim, "rawData", "a string", |v| v.is_string())?;
     // (Of the members the request has: one it does not have is passed
     // over whatever it holds.)
@@ -1562,8 +1563,11 @@ pub const NO_KEY_FOR_CLAIM: &str = "this node holds no key for that claim";
 /// The proof that `prover` holds the key of `claim`, for `account` (a
 /// candidate that registers the key): the signature, by that key, of
 /// `psibase::candidate_key_digest(account, claim)`, made as the node
-/// signs anything for the claim's verify service, so that the service
-/// takes the digest, the claim and the proof. The digest is made here
+/// signs anything for the claim's code, so that the code takes the
+/// digest, the claim and the proof. THE CLAIM IS THE CHAIN'S: whoever
+/// asks formed it with the hash of the checker's code read on the chain,
+/// and the node signs for its key under whatever code that is; a claim
+/// that names no code has no proof. The digest is made here
 /// from the account and the claim; nothing the caller hashed is signed.
 /// `None`: the prover does not hold the key (a prover that does not
 /// gives no proof).
@@ -1572,7 +1576,7 @@ pub fn prove_candidate_key(
     account: AccountNumber,
     claim: &Claim,
 ) -> Result<Option<(psibase::Checksum256, Vec<u8>)>, String> {
-    if claim.service == AccountNumber::default() {
+    if claim.verifier == psibase::Checksum256::default() {
         return Ok(None);
     }
     // (a prover signs the SHA-256 of what it is given)
@@ -1588,6 +1592,13 @@ pub fn prove_candidate_key(
 /// produces: `push_boot`, `GET` and `POST /native/admin/keys`, and
 /// `POST /native/admin/keys/prove`. (The PKCS #11
 /// endpoints stay those of a node without a module.)
+///
+/// WHAT `/native/admin/keys` ANSWERS IS KEYS AND NO CLAIMS
+/// (doc/consensus/claims-build.md, 5.5): each is `{service, rawData}`
+/// with the name of the key's type and the public half
+/// (`psinode_prover::HeldKey`). The call keeps its bytes. Nothing may hand
+/// an answer on as a claim: a claim names code by its hash, which is read
+/// on the chain the claim is for.
 pub fn install_native_endpoints(
     http: &mut psinode_http::handle_request::HttpConfig,
     hooks: &HubHooks,
@@ -1597,9 +1608,9 @@ pub fn install_native_endpoints(
         let prover = hooks.prover.clone();
         http.get_keys = Some(Box::new(move |_| {
             use psinode_prover::Prover;
-            let mut claims = Vec::new();
-            prover.get_claims(&mut claims);
-            psio::to_ijson(&claims).into_bytes()
+            let mut keys = Vec::new();
+            prover.get_keys(&mut keys);
+            psio::to_ijson(&keys).into_bytes()
         }));
         // Not there at all (the server answers 404): no key is added to
         // this node and it boots no chain.
@@ -1632,9 +1643,9 @@ pub fn install_native_endpoints(
     let prover = hooks.prover.clone();
     http.get_keys = Some(Box::new(move |_| {
         use psinode_prover::Prover;
-        let mut claims = Vec::new();
-        prover.get_claims(&mut claims);
-        psio::to_ijson(&claims).into_bytes()
+        let mut keys = Vec::new();
+        prover.get_keys(&mut keys);
+        psio::to_ijson(&keys).into_bytes()
     }));
     // `POST /native/admin/keys/prove` (the C++ node's twin has it too).
     let prover = hooks.prover.clone();
@@ -1659,7 +1670,7 @@ pub fn install_native_endpoints(
         // A key the node is asked to make is the vault's block-signing key
         // (`VAULT.md`: the node's keys are in its vault and nowhere else):
         // made at the first ask, the same one after, never in the config
-        // file. The answer is its claim, as for any key. (While the vault
+        // file. The answer is the key, as for any key. (While the vault
         // is not unlocked, and for a kind of key it does not make yet,
         // which is every kind but P-256, the key is made as before.)
         if let (None, Some(vault)) = (&key.rawData, &hooks2.vault) {
@@ -1667,11 +1678,11 @@ pub fn install_native_endpoints(
                 vault.clone(),
                 psinode_prover::vault::BLOCK_SIGNING,
             );
-            let mut claim = Vec::new();
-            prover.get_claims(&mut claim);
-            if claim.first().is_some_and(|c| c.service == key.service) {
+            let mut made = Vec::new();
+            prover.get_keys(&mut made);
+            if made.first().is_some_and(|k| k.service == key.service) {
                 let _ = hooks2.events.send(crate::http::HubEvent::KeyUpdate);
-                return Ok(psio::to_ijson(&claim).into_bytes());
+                return Ok(psio::to_ijson(&made).into_bytes());
             }
         }
         let result = match &key.rawData {
@@ -1679,12 +1690,12 @@ pub fn install_native_endpoints(
             None => psinode_prover::SoftwareProver::generate(key.service),
         }
         .map_err(|e| e.to_string())?;
-        let mut claim = Vec::new();
-        result.get_claims(&mut claim);
+        let mut made = Vec::new();
+        result.get_keys(&mut made);
         // Check for duplicates
         let mut existing = Vec::new();
-        hooks2.prover.get_claims(&mut existing);
-        let store_config = !claim.is_empty() && !existing.contains(&claim[0]);
+        hooks2.prover.get_keys(&mut existing);
+        let store_config = !made.is_empty() && !existing.contains(&made[0]);
         if store_config {
             hooks2.prover.add(Arc::new(result));
             let existing_file = std::fs::read(&hooks2.config_path).unwrap_or_default();
@@ -1692,7 +1703,7 @@ pub fn install_native_endpoints(
             std::fs::write(&hooks2.config_path, text).map_err(|e| e.to_string())?;
             let _ = hooks2.events.send(crate::http::HubEvent::KeyUpdate);
         }
-        Ok(psio::to_ijson(&claim).into_bytes())
+        Ok(psio::to_ijson(&made).into_bytes())
     }));
 }
 

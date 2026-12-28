@@ -1,6 +1,9 @@
 function(add suffix)
     add_system_service("${suffix}" GetUser GetUser.cpp)
     add_system_service("${suffix}" VerifyFlagsService VerifyFlagsService.cpp)
+    # Services of the tests: built by the target wasm-tests (wasm/CMakeLists.txt)
+    wasm_test_only_service(GetUser${suffix})
+    wasm_test_only_service(VerifyFlagsService${suffix})
 endfunction(add)
 
 if(DEFINED IS_WASM)
@@ -21,5 +24,6 @@ if(DEFINED IS_WASM AND BUILD_RELEASE_WASM)
     )
     set_tests_properties(t-Transact-push-callbacks PROPERTIES
         ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}"
-        FAIL_REGULAR_EXPRESSION "onTransaction failed;onBlock failed")
+        FAIL_REGULAR_EXPRESSION "onTransaction failed;onBlock failed"
+        FIXTURES_REQUIRED wasm-tests)
 endif()

@@ -601,6 +601,9 @@ namespace SystemService
       constexpr std::string_view vaultProxied = "/proxy/auth-sig/graphql";
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = http_detail::vaultEnterFramePath;
+      // The last step of a sign-in: the route that is told whether a
+      // visitor's cookie stands (http_detail::visitorStandsHeader).
+      constexpr std::string_view acceptSessionPath = "/common/accept-session";
       // The supervisor's page that switches an app to another account
       // (gofractally/psibase#2390), and what it is told when the visitor
       // started the navigation to it.
@@ -1019,6 +1022,20 @@ namespace SystemService
       if (session.user && !session.bearer && req.method == "POST" && req.path() == enteringPath)
          req.headers.push_back(
              {std::string{http_detail::hostSessionHeader}, registeredName(*session.user)});
+
+      // The last step of a sign-in may be asked to leave a visitor's cookie
+      // that stands as it is (gofractally/psibase#3532). The route is never
+      // shown that cookie, so it is told whether one stands: what the gate
+      // below goes by (`session.visitor`, from the one lookup above), read
+      // here and nowhere else. Said on every POST to the route, one way or
+      // the other, so that the route can tell "none stands" from not having
+      // been told. The target is compared as the route itself reads it:
+      // the whole of it, with no query. (Not `path()`, which decodes the
+      // target and fails the request where an escape is malformed: this
+      // is asked of every POST.)
+      if (req.method == "POST" && req.target == acceptSessionPath)
+         req.headers.push_back(
+             {std::string{http_detail::visitorStandsHeader}, session.visitor.empty() ? "0" : "1"});
 
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);

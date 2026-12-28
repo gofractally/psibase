@@ -874,15 +874,15 @@ fn a_caller_of_the_auth_interface_that_names_no_sign_in_packs_todays_call() {
 /// argument) and for one that names bob's. The Rust caller of the service
 /// packs both, and the service's record reads both and packs them again.
 ///
-/// WHAT THIS SHOWS TODAY, AND WHAT IT DOES NOT. The fixture's first call
-/// (no sign-in) was written by the C++ twins program before the argument
-/// was there: that half compares Rust with C++. Its second call (bob's
-/// sign-in), and its lines of the names of auth-any and auth-delg, were
-/// TYPED IN from what Rust packs, on a machine with no C++ build, and the
-/// fixture's schema line is older than both. So the second half compares
-/// Rust with Rust, until the C++ twins program has written those lines
+/// WHAT THIS SHOWS TODAY, AND WHAT IT DOES NOT. Both calls hold a claim by
+/// the whole hash of its code, and no C++ program has written either. The
+/// first (no sign-in) was written by hand with the set of the whole hash;
+/// the second (bob's sign-in) by a script from what Rust packs; the lines
+/// of the names of auth-any and auth-delg were TYPED IN from what Rust
+/// packs, on a machine with no C++ build. So neither half compares Rust
+/// with C++ yet: not until the C++ twins program has written those lines
 /// (`PSIBASE_WRITE_RUST_TWINS=1 psibase-psio-tests '[twins]'`): the schema
-/// line is made again, and the others must come out as they were typed.
+/// line is made again, and the others must come out as they stand.
 #[test]
 fn auth_delg_check_auth_sys_with_no_sign_in_and_with_one_is_what_cpp_packs() {
     use psibase::services::auth_delegate;
@@ -1072,7 +1072,7 @@ fn rust_callers_pack_what_cpp_packs() {
     let producer = Producer {
         name: account!("prod1"),
         auth: Claim {
-            service: account!("verify-k1"),
+            verifier: digest,
             rawData: bytes.clone(),
         },
         finality: None,
