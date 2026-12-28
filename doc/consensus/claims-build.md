@@ -1636,7 +1636,7 @@ services).
    (`the_verify_services_accept_and_refuse_by_their_vectors`,
    `verify_bls_accepts_and_refuses`). That the node takes nothing but `01` for a yes is
    shown by the node's own tests (3.2), not here.
-2. `auth_sig_stores_a_key_with_the_id_of_its_checkers_code`. A key is stored with the id
+2. `auth_sig_stores_a_key_with_the_hash_of_its_checkers_code`. A key is stored with the id
    of the code its checker's account holds; a transaction signed with it is taken where
    its claim names that id. A claim that names the checker's ACCOUNT: the node refuses the
    proof and the service does not count the claim. A key of another type is stored with
@@ -1702,7 +1702,7 @@ one set of members to every `authSet`). Two more modules are made by the tests: 
 definer whose code acts while it is asked (24), and a service that sends on to
 `auth-multi`, as itself, the action it is called with (27).
 
-8. `auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_code`. An
+8. `auth_multi_stores_a_new_key_by_the_hash_of_its_checkers_code_and_holds_that_code`. An
    account sets its first record with a key that names the code `verify-k1` holds: the
    key is stored as that claim, `auth-multi` is one more holder of the code, and the key
    signs for the account once it has selected the service. Then, by the control rule: a
@@ -1724,7 +1724,7 @@ definer whose code acts while it is asked (24), and a service that sends on to
     taken, the key unchanged, the new code held. Another key under the stored key's id
     is refused. The key named with the id of the code held now is taken as a new key,
     signs by that id and no more by the first, and cannot be given the first again.
-11. `auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it`. The
+11. `auth_multi_counts_a_claim_for_a_members_key_only_under_the_hash_stored_with_it`. The
     stored claim approves; the same key claimed under code that accepts everything
     passes the node's check and approves nothing, for an ordinary action and for a
     change of the record; another key under the stored id, and no claim, approve

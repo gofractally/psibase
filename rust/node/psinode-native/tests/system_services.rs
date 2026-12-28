@@ -9173,7 +9173,7 @@ fn run_emitting(
 // with its checker's ACCOUNT, so whoever could replace that account's code
 // replaced the check of every key stored with it.
 #[test]
-fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
+fn auth_sig_stores_a_key_with_the_hash_of_its_checkers_code() {
     let (owner, active, active2) = (k1_key(11), k1_key(12), k1_key(13));
     const USER: &str = "keyholder";
     let mut chain = Chain::with_services(
@@ -13560,7 +13560,7 @@ fn give_k1_other_code(chain: &mut Chain, now: &mut i64) -> psibase::Checksum256 
 // length of a key's bytes and at nothing else, and nothing held the code
 // a stored key names.
 #[test]
-fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_code() {
+fn auth_multi_stores_a_new_key_by_the_hash_of_its_checkers_code_and_holds_that_code() {
     let (a, b) = (k1_key(41), k1_key(42));
     let p256 = p256_spki(43);
     let (mut chain, mut now) = multi_chain("auth-multi-new-key", Vec::new());
@@ -13934,7 +13934,7 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
 // the module as it was. It fails where a claim is counted by its key
 // alone.)
 #[test]
-fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it() {
+fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_hash_stored_with_it() {
     let (a, b, c) = (k1_key(50), k1_key(51), k1_key(52));
     let (mut chain, mut now) = multi_chain("auth-multi-claim", Vec::new());
     let mut nonce = 0u32;

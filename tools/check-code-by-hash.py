@@ -473,6 +473,15 @@ KEY_ASKED = ("a key as the node's call for its keys takes and answers it (`/nati
 BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
           'the vectors say the width that left, on purpose')
 WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
+BEGINS_AS = ("the case of a hash that only begins as a checker's does (its first 8 bytes, zeros after "
+             'them), which names no code and is refused: the test says how much of the hash it keeps')
+STAGED_AND_BEGINS = "the id is a staged upload's, a number its sender picks; and " + BEGINS_AS
+ROW_THAT_LEFT = ('the case of a row where the table that bound ids was, which left: a set of state '
+                 'changes that holds one is refused, and the test says what the row was')
+PROOF_BYTES = "the 8 bytes are the last bytes of a proof, which the test's checker reads: no name of code"
+ACCOUNT_ASKED = ("an action that asks an ACCOUNT's `verifySys`, as any service is asked in the run modes "
+                 'that check no claim: the test sets it beside the action that names code by its hash')
+LEFT = 'the text names a member that left the vectors with the file of the id of code, to say that it left'
 REFUSED_WIDTH = ('the case of a checker handed in at the width before the whole hash, 8 bytes, which is '
                  "refused: the refusal's words, as the test asks for them, count the bytes it was given")
 BEFORE_HELD = BEFORE + '; and those cases hold the claim packed in that form'
@@ -490,7 +499,6 @@ RECORDED = ('the bytes are answers a node gave, recorded as they came, with a cl
 
 LISTED = together(
     listed(SET, 'Hc', FORMS, '''
-        doc/consensus/vectors/claim_code_vectors.py
         doc/consensus/vectors/delta-attest-rules.json
         doc/consensus/vectors/delta-attest-rules.py
         doc/consensus/vectors/join-fallback.json
@@ -503,17 +511,11 @@ LISTED = together(
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
         rust/node/psinode-native/tests/data/index-block-vectors.txt
-        rust/node/psinode-native/tests/native_functions.rs
-        rust/node/psinode-native/tests/nested_reuse/mod.rs
-        rust/node/psinode-native/tests/state_deltas.rs
-        rust/node/psinode-native/tests/system_services.rs
         rust/node/psinode-prover/capture/prover_check.py
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
         rust/node/psinode/live/bank_bench.py
         rust/node/psinode/live/delta_attest_live.py
-        rust/node/psitest/tests/run_action.rs
-        rust/psibase/src/native_tables.rs
         tools/roles-demo/roles-demo-check.sh
         tools/roles-demo/roles-demo.sh
     '''),
@@ -522,19 +524,8 @@ LISTED = together(
         doc/consensus/claims-build.md
         doc/consensus/claims.md
         doc/consensus/cpp-follows.md
-        doc/consensus/service-count.md
         doc/consensus/tail-calls.md
-        doc/consensus/vectors/README.md
-        doc/consensus/vectors/claim-code-run.json
-        doc/consensus/vectors/claim-code.json
         doc/src/development/front-ends/reference/external.md
-        doc/src/run-infrastructure/cli/psibase.md
-        doc/src/specifications/app-architecture/client-plugins/hosts.md
-        packages/local/XAdmin/ui/src/lib/open-signup.ts
-        packages/user/Relay/testing/src/lib.rs
-        rust/cargo-psibase/src/main.rs
-        rust/psibase-load/src/bin/psibase-bank.rs
-        rust/psibase_client_plugin/src/host.rs
         tools/schema-docs/page/tokens.client.schema.graphql
     '''),
     listed(SET, 'none', STAYS, '''
@@ -603,11 +594,28 @@ LISTED = together(
         packages/user/Tokens/docs/tokens.md  8 bytes or 16 hex beside code=1
         rust/node/psizam/tests/engine.rs  8 bytes or 16 hex beside code=2
         rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
+        rust/psibase/src/native_tables.rs  8 bytes or 16 hex beside code=1
         tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
     ''', why=WIDE_OF),
     listed(SET, 'none', STAYS, '''
         packages/local/XAdmin/ui/wasm/src/lib.rs  8 bytes or 16 hex beside code=2
     ''', why=REFUSED_WIDTH),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/vectors/README.md  codeId=1
+    ''', why=LEFT),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/system_services.rs  8 bytes or 16 hex beside code=5  code id=1
+    ''', why=STAGED_AND_BEGINS),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/state_deltas.rs  8 bytes or 16 hex beside code=1
+    ''', why=ROW_THAT_LEFT),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psinode-native/tests/native_functions.rs  8 bytes or 16 hex beside code=1
+        rust/node/psinode-native/tests/nested_reuse/mod.rs  8 bytes or 16 hex beside code=1
+    ''', why=PROOF_BYTES),
+    listed(SET, 'none', STAYS, '''
+        rust/node/psitest/tests/run_action.rs  verifySys beside a member service=1
+    ''', why=ACCOUNT_ASKED),
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/signed-transaction.json  8 bytes or 16 hex beside a claim=1  eight bytes, none of them zero, packed before bytes=6
     ''', why=BEFORE_HELD),

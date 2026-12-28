@@ -837,7 +837,7 @@ impl TestChain {
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
-        // (A claim names code by its id here, and no need goes by an id:
+        // (A claim names code by its hash here, and no need goes by a hash:
         // the budget is for the verifier of each key's type.)
         let verifiers: Vec<_> = keys
             .iter()

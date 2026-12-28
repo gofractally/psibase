@@ -2252,7 +2252,7 @@ mod tests {
     #[test]
     fn the_signing_options_are_given_on_to_psibase() {
         // `psibase` reads the record of each account a key is a key of
-        // for the id of the code that checks the key
+        // for the hash of the code that checks the key
         // (doc/consensus/claims-build.md, 3.4): an account named here
         // must reach it, or the key is signed for as a key no account
         // holds.
