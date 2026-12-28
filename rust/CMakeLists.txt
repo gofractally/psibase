@@ -409,6 +409,29 @@ add_test(
 )
 set_tests_properties(one-form-per-service-option PROPERTIES TIMEOUT 300)
 
+# A second build with nothing changed starts no step for a reason of its
+# own (tools/build-time/check-second-build.py says what is held to, and
+# which sub-builds are asked at every build and why). The build that was
+# just made is asked with `ninja -n -d explain`: nothing is built. It is
+# for a tree as a build left it, so it runs alone and before a source is
+# changed. Only ninja can be asked, so the entry is there for a build made
+# with it. -unit is the rules' own cases, on output made up there: no build
+# is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME second-build-does-nothing
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-second-build.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM}
+    )
+    set_tests_properties(second-build-does-nothing PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+endif()
+add_test(
+    NAME second-build-does-nothing-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-second-build.py
+            --self-test
+)
+set_tests_properties(second-build-does-nothing-unit PROPERTIES TIMEOUT 300)
+
 # The directory the wasm libraries are kept in for every build directory of
 # a machine (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake): which directory
 # it is for each value and environment; that two build directories
