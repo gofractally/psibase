@@ -147,29 +147,14 @@ pub fn settle_storage(storage: &[StorageUsage], system: &StorageUsage) {
     disk.pricing.account(objective_net(system));
     // [DB WRITE] Rows that exist and keep their size, and at most one new
     // disk account row; all after the reading `Transact` took of the
-    // transaction's storage: nobody's charge.
+    // transaction's storage: nobody's charge, and told with the next
+    // settlement, in the system's bytes.
     disk.close();
 
     if charge > 0 {
         balance_cache::charge(user, sub.clone(), charge);
     }
     balance_cache::stored(user, sub, &whole);
-}
-
-/// What the system stored after settlement, or outside any transaction:
-/// bytes nobody paid for.
-pub fn account_system_storage(net: i128) {
-    if net == 0 {
-        return;
-    }
-    let Some(mut pricing) = CapacityPricing::get(ResourceType::Disk) else {
-        return;
-    };
-    let before = (pricing.remaining_capacity, pricing.unpaid);
-    pricing.account(net);
-    if (pricing.remaining_capacity, pricing.unpaid) != before {
-        pricing.put();
-    }
 }
 
 /// End-of-tx settlement (gofractally/psibase#2408). NO TOKENS MOVE for a

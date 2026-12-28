@@ -380,8 +380,10 @@ Transact makes two calls for a transaction. `startTransaction` comes before the 
 authority is checked, with who pays, the size, the gas stated for the claims and the block;
 its answer is the transaction's run limit (none: the default stays). `endTransaction` comes
 at the end, with the time of the run, what each root action stored, and what the system
-stored. Where `endTransaction` itself stored something net, a third call, `settlementStored`,
-tells it. Each call takes one record, and a record grows only by optional members at its end.
+stored. It is the last call of a transaction: Transact reads nothing and calls nobody when it
+has returned, and what the service stored in it is told with the next transaction's end, as
+the system's. Each call takes one record, and a record grows only by optional members at its
+end.
 
 What a billing service stores in a call of the interface is the system's own: no account is
 charged for it. `startTransaction` is made before a transaction's first action has returned;
@@ -446,12 +448,13 @@ its removal is in the end that takes it, so the billing service is told what the
 stored to the byte. A chain that names no billing service writes no such row, and the row
 goes, told to nobody, when another service is named or none is.
 
-**What is stored after the last reading** waits in the same row. Transact saves the root of
-the event tree last, after `endTransaction` and `settlementStored` have returned, so that an
-event of the proven kind a billing service emits while it settles is under the root. What
-that save stored, and what `settlementStored` itself stored, is added to the row where it is
-not zero net, and told with the next end. An ordinary transaction stores nothing net there
-and writes no row.
+**What is stored after the last reading** waits in the same row. The last reading a billing
+service is told is the one taken before `endTransaction` is called. Transact saves the root
+of the event tree last, after `endTransaction` has returned, so that an event of the proven
+kind a billing service emits while it settles is under the root. What `endTransaction` itself
+stored, and what that save stored, is added to the row where it is not zero net, and told
+with the next end: a billing service is told what its own end stored one transaction later,
+and once. An ordinary transaction stores nothing net there and writes no row.
 
 ## The run limit of a transaction
 

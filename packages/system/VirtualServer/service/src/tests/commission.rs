@@ -302,7 +302,7 @@ fn a_commission_accrues_only_for_a_payer_with_an_inviter(
             Vec::<i64>::new(),
             "transaction {i}"
         );
-        assert_eq!(stored_after(&his.trace), 0, "transaction {i}");
+        assert_eq!(stored_after(&chain), 0, "transaction {i}");
         total += commission;
         println!(
             "COMMISSION transaction {i}: fees {fees} (net {}, cpu {}), commission {commission}",
@@ -756,12 +756,12 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(
         held + cost - owed
     );
     // Erin's two escrows are new rows, made after the transaction's
-    // storage was read: told with what the system stored after
-    // settlement, and no part of what Bob stored.
+    // storage was read: they wait for the next settlement, which is told
+    // of them as the system's, and are no part of what Bob stored.
     // (With them, the log entries of the three transfers settlement
     // made: the take of his escrow and the two that pay the commission.)
     assert_eq!(
-        stored_after(&ran.trace),
+        stored_after(&chain),
         2 * ESCROW_ROW + 3 * super::helpers::TRANSFER_LOG
     );
     assert_eq!(ran.billed.disk_added, 0);
@@ -811,7 +811,7 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(
         (after.1 - before.1, after.2 - before.2),
         (owed - owed / 2, owed / 2)
     );
-    assert_eq!(stored_after(&ran.trace), 0);
+    assert_eq!(stored_after(&chain), 0);
     // (The log entries of the three transfers the refill made, and
     // nothing else.)
     assert_eq!(

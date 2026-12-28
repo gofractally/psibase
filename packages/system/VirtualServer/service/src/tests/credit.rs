@@ -978,12 +978,14 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     send(&chain, token, alice, bob, 1).get()?;
     send(&chain, token, bob, alice, 1).get()?;
     chain.finish_block();
-    // What was stored after settlement, net: `Transact` tells it to the
-    // service at the transaction's end, for the capacity curve, and
-    // nobody is charged (gofractally/psibase#2437).
+    // What was stored after settlement, net: it waits in `Transact`'s
+    // row, and the service is told of it with the next settlement, for
+    // the capacity curve; nobody is charged (gofractally/psibase#2437).
+    // (Read after the start of the next block, which empties the tree of
+    // proven events again: what waits is never less than nothing.)
     let after = |trace: &TransactionTrace| {
         assert_eq!(settlements(trace), 1);
-        super::helpers::stored_after(trace)
+        super::helpers::stored_after(&chain)
     };
 
     // 1. The sender asks for a proof of its own transfer (flag 1): the

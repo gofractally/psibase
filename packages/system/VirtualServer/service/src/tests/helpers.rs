@@ -211,10 +211,13 @@ pub(super) fn enable_billing_with_receiver(
 
 /// What a transaction stored on the system's account, net, in billed
 /// bytes, as `Transact` told it at settlement (gofractally/psibase#2437),
-/// LESS THE RECORD OF THE TRANSACTION ITSELF, to be compared with what it
+/// LESS THE RECORD OF THE TRANSACTION ITSELF AND LESS WHAT WAITED FROM
+/// BEFORE IT ([`Waiting`]: what the settlement before stored, which
+/// `Transact` hands on with this one), to be compared with what it
 /// stored besides: `assert_eq!(system_writes(&records, &chain, &trace),
 /// vec![…])`, an empty list for nothing. The comparison is exact. What
-/// settlement itself writes comes after that reading (`stored_after`).
+/// settlement itself writes comes after that reading, and is told with
+/// the next settlement (`stored_after`).
 ///
 /// THE RECORD OF THE TRANSACTION (gofractally/psibase#2512), for one that
 /// is not sequenced, is a row of its own in `transact`'s table of applied
@@ -235,7 +238,8 @@ pub(super) fn system_writes(
     SystemWrites(
         settled.system.objectiveAdded as i64
             - settled.system.objectiveRemoved as i64
-            - records.net_of_one(chain),
+            - records.net_of_one(chain)
+            - records.waited().net(),
     )
 }
 
@@ -267,7 +271,8 @@ pub(super) fn all_writes(
         settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64
             + settled.user.objectiveAdded as i64
             - settled.user.objectiveRemoved as i64
-            - records.net_of_one(chain),
+            - records.net_of_one(chain)
+            - records.waited().net(),
     )
 }
 
@@ -301,16 +306,82 @@ impl PartialEq<Vec<i64>> for SystemWrites {
 /// 51.
 pub(super) const TRANSACTION_RECORD: i64 = psibase::storage_cost(23, 12) as i64;
 
-/// `transact`'s rows of applied transactions as they stood at one moment.
-pub(super) struct Records(Vec<(Vec<u8>, usize)>);
+/// `transact`'s rows of applied transactions as they stood at one moment,
+/// and what waited in its row for the next settlement at that moment.
+pub(super) struct Records(Vec<(Vec<u8>, usize)>, Waiting);
 
-/// `transact`'s rows of applied transactions as they stand now: read
-/// before a transaction, to say afterwards what its record came to.
+/// `transact`'s rows of applied transactions as they stand now, and what
+/// waits for the next settlement: read before a transaction, to say
+/// afterwards what its record came to and what it was handed from before.
 pub(super) fn records(chain: &psibase::Chain) -> Records {
-    Records(transaction_record_rows(chain))
+    Records(transaction_record_rows(chain), waiting(chain))
+}
+
+/// WHAT WAITS IN `transact`'S ROW FOR THE NEXT SETTLEMENT
+/// (gofractally/psibase#3478; `transact`'s table 8, one row of two
+/// counts). A transaction has two calls of its billing service and none
+/// after its end: what a settlement itself stores (a credit row or a disk
+/// account row it makes, an escrow it takes), what the save of the event
+/// tree's root stores after it, and what a block's start stores, are told
+/// to nobody when they happen. `transact` keeps them, added and removed,
+/// with the row's own bytes, and the next settlement is told of them in
+/// the system's bytes and takes the row away. UNTIL THEN THE SERVICE'S
+/// COUNT OF WHAT THE CHAIN HOLDS IS BEHIND BY WHAT THE ROW HOLDS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Waiting {
+    /// The row's two counts; nothing where no row is
+    pub added: u64,
+    pub removed: u64,
+    /// What the row itself is counted as, where it is there. It is in
+    /// `added`, from when the row was made.
+    pub own_row: u64,
+}
+
+impl Waiting {
+    /// What the chain holds that the service was not told of yet, in
+    /// billed bytes: the row's own bytes are in it.
+    pub(super) fn held(&self) -> i64 {
+        self.added as i64 - self.removed as i64
+    }
+
+    /// What the next settlement is told for it in the system's bytes,
+    /// added and removed: the row's own bytes are in both (it was made,
+    /// and that settlement takes it away).
+    pub(super) fn told(&self) -> (u64, u64) {
+        (self.added, self.removed + self.own_row)
+    }
+
+    /// The net of what the next settlement is told for it: what was
+    /// stored after the last reading a settlement was given, the row
+    /// apart.
+    pub(super) fn net(&self) -> i64 {
+        self.held() - self.own_row as i64
+    }
+}
+
+/// What waits in `transact`'s row now ([`Waiting`]); nothing where no row
+/// is.
+pub(super) fn waiting(chain: &psibase::Chain) -> Waiting {
+    let key = psio::to_key(&(psibase::services::transact::SERVICE, 8u16, 0u8));
+    match chain.kv_get_bytes(psibase::DbId::Service, &key) {
+        None => Waiting::default(),
+        Some(row) => {
+            let (added, removed): (u64, u64) = psio::from_pssz(&row).expect("two counts");
+            Waiting {
+                added,
+                removed,
+                own_row: psibase::storage_cost(key.len() as u64, row.len() as u64),
+            }
+        }
+    }
 }
 
 impl Records {
+    /// What waited for the next settlement when these were read.
+    pub(super) fn waited(&self) -> Waiting {
+        self.1
+    }
+
     /// How many of the rows have gone since, and how many are new.
     pub(super) fn changed(&self, chain: &psibase::Chain) -> (usize, usize) {
         let now = transaction_record_rows(chain);
@@ -339,31 +410,14 @@ impl Records {
     }
 }
 
-/// What settlement itself stored, net, in billed bytes: what `Transact`
-/// told the service when its settlement had returned
-/// (`settlementStored`); 0 when it told nothing.
-pub(super) fn stored_after(trace: &psibase::TransactionTrace) -> i64 {
-    fn walk(atrace: &psibase::ActionTrace) -> i64 {
-        let action = &atrace.action;
-        let own = if action.service == Wrapper::SERVICE
-            && action.method == psibase::MethodNumber::from("settlementStored")
-        {
-            let args = psio::from_pssz::<crate::action_structs::settlementStored>(&action.rawData)
-                .unwrap();
-            args.stored.stored.objectiveAdded as i64 - args.stored.stored.objectiveRemoved as i64
-        } else {
-            0
-        };
-        own + atrace
-            .inner_traces
-            .iter()
-            .map(|inner| match &inner.inner {
-                InnerTraceEnum::ActionTrace(child) => walk(child),
-                _ => 0,
-            })
-            .sum::<i64>()
-    }
-    trace.action_traces.iter().map(walk).sum()
+/// What the settlement of the transaction just applied stored itself,
+/// net, in billed bytes: what waits in `transact`'s row for the next
+/// settlement ([`Waiting`]), the row apart; 0 when nothing waits. Read
+/// right after the transaction: what the save of the event tree's root
+/// stored after that settlement is in it too, and what the start of the
+/// block since stored (which empties the tree again).
+pub(super) fn stored_after(chain: &psibase::Chain) -> i64 {
+    waiting(chain).net()
 }
 
 /// What is in an escrow, asked by its beneficiary. Asked as a query, which is

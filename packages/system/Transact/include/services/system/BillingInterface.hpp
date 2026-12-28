@@ -25,13 +25,13 @@
 //                                     before the first authority is checked
 //   endTransaction(usage)             Transact, once for a transaction, at
 //                                     its end
-//   settlementStored(stored)          Transact, after endTransaction, only
-//                                     when something was stored net since the
-//                                     reading endTransaction was told
 //   canPushTransaction(block) -> bool the queue service, outside consensus
 //
-// There is no action for a block's start. The one call back a billing
-// service makes is `Transact::setTransactionLimits`.
+// A TRANSACTION HAS EXACTLY TWO CALLS, its start and its end. There is no
+// action for a block's start, and none after the end: what a billing service
+// stores in `endTransaction` is told with the next end, in `systemStored`, as
+// the system's. The one call back a billing service makes is
+// `Transact::setTransactionLimits`.
 //
 // HOW A RECORD OF THESE CALLS GROWS. Every action takes ONE argument, a
 // record, and the records grow by the rule of the format and by no other.
@@ -68,7 +68,7 @@
 // absent. A change the other side MUST understand is not growth: it is a new
 // action under a new name.
 //
-// THE CAPS ARE STATED FROM THE FIRST SHAPE. Five of the six records hold a
+// THE CAPS ARE STATED FROM THE FIRST SHAPE. Four of the five records hold a
 // few members of fixed size and declare maxDynamicData(253). Why 253 and not
 // 255: an action's argument list is the tuple of its one argument, whose
 // bound is the record's cap and 2 more, so with 253 the list is 1 byte wide
@@ -169,8 +169,8 @@ namespace SystemService
       /// to the reading taken before this call, and what was stored where
       /// no billing service was told since a transaction was last ended:
       /// by blocks' starts, and after the last reading of an earlier
-      /// transaction (the save of the event tree's root, which is the last
-      /// thing of a transaction)
+      /// transaction (what its end stored, and the save of the event
+      /// tree's root, which is the last thing of a transaction)
       psibase::StorageUsage systemStored;
       /// What each root action stored, in order
       std::vector<psibase::StorageUsage> storedByAction;
@@ -188,17 +188,6 @@ namespace SystemService
                    storedByAction,
                    attr(calledServices, max<64>))
       friend bool operator==(const TransactionUsage&, const TransactionUsage&) = default;
-   };
-
-   /// The argument of `settlementStored`.
-   struct SettlementStored
-   {
-      /// What was stored between the reading handed in `endTransaction` and
-      /// the reading taken when that call returned
-      psibase::StorageUsage stored;
-
-      PSIO_REFLECT(SettlementStored, stored, maxDynamicData(253))
-      friend bool operator==(const SettlementStored&, const SettlementStored&) = default;
    };
 
    /// The argument of `canPushTransaction`: the block the queue is asked
@@ -250,7 +239,9 @@ namespace SystemService
       /// A transaction ends: called once, after its last action and the
       /// callbacks, with what it used. The service settles here; it may
       /// move tokens. A call that fails fails the transaction, and nothing
-      /// else.
+      /// else. IT IS THE LAST CALL OF A TRANSACTION: what the service stores
+      /// in it is told with the next end, in `systemStored`, as the
+      /// system's.
       ///
       /// It is also the end of a transaction this service was not called
       /// `startTransaction` in (a boot's, and the transaction that named
@@ -258,14 +249,6 @@ namespace SystemService
       ///
       /// A billing service takes it from Transact alone.
       void endTransaction(TransactionUsage usage);
-
-      /// What was stored while `endTransaction` ran, told ONLY where it has
-      /// a net (objective bytes added and removed differ): nobody's charge.
-      /// An ordinary transaction has none. It moves a count and should
-      /// refuse nothing.
-      ///
-      /// A billing service takes it from Transact alone.
-      void settlementStored(SettlementStored stored);
 
       /// Whether the queue may offer another transaction to the block being
       /// produced. Outside consensus; anybody may ask. The question names
@@ -276,7 +259,6 @@ namespace SystemService
                 method(startBilling, facts),
                 method(startTransaction, start),
                 method(endTransaction, usage),
-                method(settlementStored, stored),
                 method(canPushTransaction, block))
 
    /// THE FIRST SHAPE OF EACH RECORD, frozen. Nothing here ever changes: a
@@ -328,12 +310,6 @@ namespace SystemService
                       attr(calledServices, max<64>))
       };
 
-      struct SettlementStored
-      {
-         psibase::StorageUsage stored;
-         PSIO_REFLECT(SettlementStored, stored, maxDynamicData(253))
-      };
-
       struct QueueQuestion
       {
          psibase::BlockNum  blockNum  = 0;
@@ -350,21 +326,18 @@ namespace SystemService
    static_assert(psio::pssz_evolves_from<BillingFirstShapes::TransactionStart, TransactionStart>);
    static_assert(psio::pssz_evolves_from<BillingFirstShapes::TransactionLimits, TransactionLimits>);
    static_assert(psio::pssz_evolves_from<BillingFirstShapes::TransactionUsage, TransactionUsage>);
-   static_assert(psio::pssz_evolves_from<BillingFirstShapes::SettlementStored, SettlementStored>);
    static_assert(psio::pssz_evolves_from<BillingFirstShapes::QueueQuestion, QueueQuestion>);
 
    static_assert(psio::auto_pssz_width_v<BillingInit> == 1);
    static_assert(psio::auto_pssz_width_v<TransactionStart> == 1);
    static_assert(psio::auto_pssz_width_v<TransactionLimits> == 1);
    static_assert(psio::auto_pssz_width_v<TransactionUsage> == 4);
-   static_assert(psio::auto_pssz_width_v<SettlementStored> == 1);
    static_assert(psio::auto_pssz_width_v<QueueQuestion> == 1);
 
    static_assert(psio::max_dynamic_data_v<BillingInit> == billingRecordCap);
    static_assert(psio::max_dynamic_data_v<TransactionStart> == billingRecordCap);
    static_assert(psio::max_dynamic_data_v<TransactionLimits> == billingRecordCap);
    static_assert(!psio::max_dynamic_data_v<TransactionUsage>.has_value());
-   static_assert(psio::max_dynamic_data_v<SettlementStored> == billingRecordCap);
    static_assert(psio::max_dynamic_data_v<QueueQuestion> == billingRecordCap);
 
    // (the argument lists, in the order of PSIO_REFLECT above)
@@ -375,7 +348,5 @@ namespace SystemService
    static_assert(psio::auto_pssz_width_v<psio::reflect<BillingInterface>::method_arg_tuple<2>> ==
                  4);
    static_assert(psio::auto_pssz_width_v<psio::reflect<BillingInterface>::method_arg_tuple<3>> ==
-                 1);
-   static_assert(psio::auto_pssz_width_v<psio::reflect<BillingInterface>::method_arg_tuple<4>> ==
                  1);
 }  // namespace SystemService

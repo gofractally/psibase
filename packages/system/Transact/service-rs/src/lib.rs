@@ -212,10 +212,13 @@ pub mod tables {
     // called for it.
     //
     // THE SAME ROW KEEPS WHAT A TRANSACTION STORED AFTER THE LAST READING
-    // ITS BILLING SERVICE WAS TOLD: the root of the event tree is saved
-    // after everything of the billing service has run, and what that
-    // save stores (in a transaction that emitted an event of the proven
-    // kind) is told with the next end.
+    // ITS BILLING SERVICE WAS TOLD, which is the reading taken before its
+    // end is called: what the end itself stored (a transaction has two
+    // calls of its billing service, and none after the end), and what
+    // the save of the event tree's root stored, which comes after
+    // everything of the billing service has run (in a transaction that
+    // emitted an event of the proven kind). Both are told with the next
+    // end.
     //
     // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY
     // WHERE SOMETHING WAS STORED NET. A chain that names no billing

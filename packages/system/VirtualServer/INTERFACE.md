@@ -72,7 +72,7 @@ The design book's `services/virtual-server.md`, "A commission to the inviter"
 | Paying | At a refill that takes something (`take_escrow`: the start of a transaction, settlement, `refresh_res`), of the account's fuel or of a reserve's: all that is due, and the figure is zero in the same write as the fuel. `commission - commission / 2` in one transfer from `vserver`'s balance to the inviter's fuel escrow; `commission / 2` in one transfer to the inviter's balance where `tokens.canReceive` says it lands, and otherwise to `vserver.<inviter>.<KIND_COMMISSION>` (`commission_address`) |
 | The inviter's inviter | `inviter2` in the account's row, copied from the inviter's row by `set_inviter` (one row read) and never changed. At a refill the sum due is divided once: `due x rate / 1,000,000`, rounded down, to `inviter2`, the rest to `inviter`; each share is paid as above, and a share of zero is not paid. One level only. A refill is then at most four transfers and two reads of `tokens` more |
 | The commission escrow | Kind `Kind::FIRST_FREE + 18` (34), offered at `init_billing`: the beneficiary withdraws, in part; kept at zero. The inviter takes from it with a `tokens` transfer of its own |
-| Rows a payment makes | The inviter's fuel escrow and its commission escrow, the first time each is paid into: the system's own (inside an action the service measures its own write and takes it off the action's figure, `tx_cache/started.rs`; at settlement, told with `settlementStored`) |
+| Rows a payment makes | The inviter's fuel escrow and its commission escrow, the first time each is paid into: the system's own (inside an action the service measures its own write and takes it off the action's figure, `tx_cache/started.rs`; at settlement, told with the next settlement, in the system's bytes) |
 | Not paid | When nothing waits in the payer's escrow (no refill), and by `del_res_sub`. An account that is never refilled again leaves what is due in `vserver`'s balance (VS-O40) |
 
 
@@ -480,8 +480,7 @@ WHAT IT COSTS. In `startTransaction`, the first call of every billed
 transaction: two reads, of the node's status row and of the disk row; no
 write and no call when the figures are of the block. THAT LOOK IS NOT MADE
 ONCE A TRANSACTION: each of the calls `transact` makes of this service in a
-billed transaction (`startTransaction`, `endTransaction`, and
-`settlementStored` where it is made) makes it, and so does every read (`get`) and every
+billed transaction (`startTransaction`, `endTransaction`) makes it, and so does every read (`get`) and every
 write (`save`, `put`) of a figure's row inside them, two rows read each time
 (a read of the disk row has that row and reads the status row beside it; the
 status row is decoded whole). The first billed transaction after a

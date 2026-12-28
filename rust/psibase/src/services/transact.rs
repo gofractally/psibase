@@ -440,12 +440,11 @@ mod service {
     /// Names the service that bills, or none (gofractally/psibase#3467).
     ///
     /// While one is named, this service tells it of every transaction
-    /// (`startTransaction`, `endTransaction`, and `settlementStored`
-    /// where the end stored something net: the interface of
-    /// `services::billing`, sent to the account named here), and takes
-    /// `setTransactionLimits` from it alone. While none is named it makes
-    /// none of these calls and stores nothing for them: a chain that
-    /// never sends this has no billing.
+    /// in two calls (`startTransaction` and `endTransaction`: the
+    /// interface of `services::billing`, sent to the account named
+    /// here), and takes `setTransactionLimits` from it alone. While none
+    /// is named it makes none of these calls and stores nothing for
+    /// them: a chain that never sends this has no billing.
     ///
     /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
     /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT

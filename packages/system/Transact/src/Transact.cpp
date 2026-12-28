@@ -263,12 +263,17 @@ namespace SystemService
       // * what the node's own transaction at a block's start stored: no
       //   billing service is called in it;
       // * what a transaction stored AFTER THE LAST READING ITS BILLING
-      //   SERVICE WAS TOLD: the root of the event tree is saved last,
-      //   after everything of the billing service has run, so that a
-      //   billing service can emit an event of the proven kind while it
-      //   settles. What the save stores (the tree's row grows in a
+      //   SERVICE WAS TOLD, which is the reading taken before its end is
+      //   called. A transaction has exactly two calls of its billing
+      //   service: nothing is read and nobody is called when the end has
+      //   returned. So what the end itself stored (a row a settlement
+      //   made) is here, and what the save of the event tree's root
+      //   stored: the root is saved last, after everything of the billing
+      //   service has run, so that a billing service can emit an event of
+      //   the proven kind while it settles (the tree's row grows in a
       //   transaction that emitted such an event, and a block's start
-      //   empties it again) is told with the next end.
+      //   empties it again). Both are told with the next end, as the
+      //   system's, and once: that end takes the row away.
       //
       // An ordinary transaction stores nothing net after its last
       // reading, and writes no row for it.
@@ -1794,8 +1799,8 @@ namespace SystemService
       // THE END (`endTransaction`), with the billing service that is named
       // NOW: an action of the transaction may have set the service, or
       // another, or none. A boot's transaction is ended too, though it was
-      // never started. `told` is the last reading that service was told
-      // of.
+      // never started. `told` is the last reading that service is told of:
+      // the one taken before its end is called.
       std::optional<StorageUsage> told;
       if (auto service = billing())
       {
@@ -1834,13 +1839,10 @@ namespace SystemService
                               .systemStored   = stored.system,
                               .storedByAction = storedByAction,
                               .calledServices = std::move(called)});
-         // What the end itself stored: nobody's charge, and told only
-         // where there is a net. (An ordinary transaction has none.)
-         const auto ended = getStorageUsage();
-         const auto tail  = since(ended, reading);
-         if (tail.objectiveAdded != tail.objectiveRemoved)
-            to<BillingInterface>(*service).settlementStored(SettlementStored{.stored = tail});
-         told = ended;
+         // THE END IS THE LAST CALL OF A TRANSACTION: no reading follows
+         // it and nobody is called. What the end itself stored is nobody's
+         // charge, and is told with the next end (below).
+         told = reading;
       }
 
       // THE ROOT OF THE EVENT TREE IS SAVED LAST: after the end, so that an
@@ -1852,9 +1854,10 @@ namespace SystemService
          saveEventMerkleRoot(eventIndexer->service);
 
       // What was stored after the last reading the billing service was
-      // told (the save, and what `settlementStored` stored itself): kept
-      // for the next end. And all of the node's own transaction at a
-      // block's start, which told no billing service anything.
+      // told (what its end stored, and the save): kept for the next end,
+      // which hands it on in `systemStored`. And all of the node's own
+      // transaction at a block's start, which told no billing service
+      // anything.
       if (told)
          keepUntold(*told);
       else if (startBlockTrx)

@@ -90,8 +90,8 @@ mod tx_cache;
 /// 2. (The transaction's actions run. THIS SERVICE IS NOT CALLED WHEN A SERVICE WRITES.)
 /// 3. `endTransaction`: THE SETTLEMENT. The size is charged; the time the transaction
 ///    ran, and with it the time its stated gas stands for (`cpu_proof_rate`); and what
-///    the transaction stored.
-/// 4. `settlementStored`, only when settlement itself stored something, net (below).
+///    the transaction stored. Nothing is called after it: what settlement itself stores
+///    is told with the next settlement (below).
 ///
 /// While the actions run this service may set another CPU limit, with the one call back
 /// of the interface (`transact::setTransactionLimits`): when the payer's fuel is
@@ -134,10 +134,12 @@ mod tx_cache;
 /// in the transaction (`systemStored`: the payer's credit row when its escrow is
 /// first taken, the record of the transaction, and what was stored since the last
 /// end that no billing service was told of: blocks' starts, the block's event
-/// merkle tree), what settlement itself stored (`settlementStored`: a credit or
-/// disk account row it made), and everything a transaction without a payer stored
+/// merkle tree, and what the settlement before stored itself, a credit or disk
+/// account row it made), and everything a transaction without a payer stored
 /// (the boot's; any transaction while billing is off). Such bytes move the bytes
-/// left and not the collateral, and are counted (`unpaid`).
+/// left and not the collateral, and are counted (`unpaid`). WHAT A SETTLEMENT
+/// ITSELF STORES IS COUNTED ONE TRANSACTION LATER, with the next settlement: until
+/// then the bytes left do not have it.
 ///
 /// A transaction that fails is not settled: no charge, no row, the curve where it was.
 ///
@@ -286,8 +288,7 @@ mod service {
     use crate::tx_cache::accrual;
     use crate::tx_cache::balance_cache;
     use psibase::services::billing::{
-        BillingInit, QueueQuestion, SettlementStored, TransactionLimits, TransactionStart,
-        TransactionUsage,
+        BillingInit, QueueQuestion, TransactionLimits, TransactionStart, TransactionUsage,
     };
     use psibase::services::events;
     use psibase::services::{
@@ -1178,7 +1179,9 @@ mod service {
     /// `usage.systemStored` is what the system's own bookkeeping stored (a
     /// credit row made when an escrow was taken at the start, the record
     /// of the transaction, what blocks' starts stored since the last
-    /// end): accounted on the capacity curve, charged to nobody.
+    /// end, and what the settlement before stored itself: a credit or
+    /// disk account row it made): accounted on the capacity curve,
+    /// charged to nobody.
     ///
     /// `usage.calledServices` (the services that ran in the transaction)
     /// IS TAKEN AND NOTHING IS DONE WITH IT (the owner, 2026-12-28:
@@ -1237,24 +1240,6 @@ mod service {
 
         billing::settle_storage(&storage, &system);
         billing::reconcile();
-    }
-
-    /// What settlement itself stored (`settlementStored` of the billing
-    /// interface): `Transact` reads the node's counters once more when
-    /// `endTransaction` has returned and tells the difference when there
-    /// is a net (a credit row settlement made). Accounted on the capacity
-    /// curve, charged to nobody. The write this makes is of a row that
-    /// exists and keeps its size, so nothing follows it.
-    #[action]
-    fn settlementStored(stored: SettlementStored) {
-        assert_eq!(
-            get_sender(),
-            Transact::SERVICE,
-            "[settlementStored] Unauthorized"
-        );
-        crate::figures::bring_up();
-
-        billing::account_system_storage(billing::objective_net(&stored.stored));
     }
 
     /// The fuel `user` has, and what waits in its fuel escrow to be taken

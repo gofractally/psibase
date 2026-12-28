@@ -11,11 +11,11 @@
 //! | `startBilling(facts)` | `transact`, inside `setBillingService` |
 //! | `startTransaction(start) -> TransactionLimits` | `transact`, once for a transaction, before the first authority is checked |
 //! | `endTransaction(usage)` | `transact`, once for a transaction, at its end |
-//! | `settlementStored(stored)` | `transact`, after `endTransaction`, only when something was stored net since the reading `endTransaction` was told |
 //! | `canPushTransaction(block) -> bool` | the queue service, outside consensus |
 //!
-//! There is no action for a block's start. The one call back a billing
-//! service makes is `transact::setTransactionLimits`.
+//! A TRANSACTION HAS EXACTLY TWO CALLS, its start and its end. There is no
+//! action for a block's start, and none after the end. The one call back
+//! a billing service makes is `transact::setTransactionLimits`.
 //!
 //! # What a billing service is called with
 //!
@@ -45,56 +45,58 @@
 //!    and for each one after it, and `cpuNs` is 0: the clock is read,
 //!    and the run billed, only where the service the transaction is
 //!    ended with is the one it was started with.
-//! 4. `settlementStored(stored)`. After the end: what was stored since
-//!    the reading the end was told, only where it is not zero net.
-//! 5. `canPushTransaction(block) -> bool`. Asked by the queue service
+//! 4. `canPushTransaction(block) -> bool`. Asked by the queue service
 //!    (`r-transact`, which is the sender) before it offers a transaction
 //!    to a block, with the block it is filling: whether the block has
 //!    room for another. NOT ASKED for the one transaction that names the
 //!    billing service (the next section).
 //!
 //! 2 is made for a transaction whose authority is checked: not for the
-//! transactions of a chain's first block. 3 and 4 are made for every
-//! transaction applied while the service is named, those too. None of 2
-//! to 4 is made in the two transactions of the next section.
+//! transactions of a chain's first block. 3 is made for every transaction
+//! applied while the service is named, those too. Neither 2 nor 3 is made
+//! in the two transactions of the next section.
 //!
 //! WHAT A BILLING SERVICE STORES IN A CALL OF THE INTERFACE IS THE
 //! SYSTEM'S OWN: no account is charged for it. 2 is made before a
 //! transaction's first action runs: `transact` takes what the service
 //! stored in it out of what that action is told to have stored, and
-//! tells it in `systemStored` of 3. What it stores in 3 is told in 4.
-//! What it stores in 4, and in 1, is told to nobody: a service knows its
-//! own rows. (So a service may bring its figures up to the block being
-//! built in the first call a block makes of it, which is 2, and its rows
-//! are nobody's charge.) WHAT IT STORES WHILE THE TRANSACTION'S ACTIONS
+//! tells it in `systemStored` of 3. What it stores in 3 is told in
+//! `systemStored` of the NEXT 3 (the next paragraph). What it stores in 1
+//! is told to nobody: a service knows its own rows. (So a service may
+//! bring its figures up to the block being built in the first call a
+//! block makes of it, which is 2, and its rows are nobody's charge.)
+//! WHAT IT STORES WHILE THE TRANSACTION'S ACTIONS
 //! RUN (called by an action, or by the check of an authority) IS IN THAT
 //! ROOT ACTION'S FIGURE: `transact` marks nothing as the system's there.
 //! A service that wants such bytes charged to nobody counts them itself
 //! and takes them off the figure.
 //!
 //! WHAT IS STORED AFTER THE LAST READING A SERVICE WAS TOLD IS KEPT FOR
-//! THE NEXT END. `transact` saves the root of the event tree last, after
-//! 3 and 4, so that an event of the proven kind a billing service emits
-//! while it settles is under the root. What that save stored, what 4
-//! itself stored, and what blocks' starts stored (the next section) wait
-//! in one row of `transact`'s, added and removed, and are in
-//! `systemStored` of the next 3.
+//! THE NEXT END. The last reading a service is told is the one taken
+//! before its end (3) is called: `transact` reads nothing and calls
+//! nobody when the end has returned. It saves the root of the event tree
+//! last, after 3, so that an event of the proven kind a billing service
+//! emits while it settles is under the root. What 3 itself stored, what
+//! that save stored, and what blocks' starts stored (the next section)
+//! wait in one row of `transact`'s, added and removed, and are in
+//! `systemStored` of the next 3: one transaction later, as the system's,
+//! and told once.
 //!
 //! # Two transactions call no billing service
 //!
 //! A call that aborts fails the transaction it is made in, and a billing
 //! service is a network's own code. So that one that ABORTS IN ITS CALLS,
 //! OR HAS NO CODE, can stop neither every block nor its own removal
-//! (gofractally/psibase#3478), two transactions make none of the calls 2
-//! to 4. Each is known by its form alone. (A service that DOES NOT RETURN
+//! (gofractally/psibase#3478), two transactions make neither of the calls
+//! 2 and 3. Each is known by its form alone. (A service that DOES NOT RETURN
 //! from a call is not held by this: the run in which the queue asks it
-//! (5) has no time limit in either node program, and a limit a billing
+//! (4) has no time limit in either node program, and a limit a billing
 //! service sets has no upper bound. gofractally/psibase#3507.)
 //!
 //! - THE NODE'S OWN TRANSACTION AT A BLOCK'S START. A billing service is
 //!   not told that a block starts. It learns the block's number and time
 //!   from the first call it gets in a block (2 carries them, and so does
-//!   5), and does there what it does once a block, for the blocks that
+//!   4), and does there what it does once a block, for the blocks that
 //!   passed without a call too. WHAT THAT TRANSACTION STORED IS NOT
 //!   LOST: it is kept and handed on in `systemStored` of the next 3.
 //!   (Most starts store nothing net. One stores where it is a chain's
@@ -123,7 +125,7 @@
 //!   THE QUEUE SERVICE OFFERS IT TO A BLOCK FIRST AND ASKS NOBODY: once
 //!   it has passed the checks of a push (its signatures and its trial
 //!   run among them) it waits in a table of the queue's own, which the
-//!   queue reads before it asks `canPushTransaction` (5). A service that
+//!   queue reads before it asks `canPushTransaction` (4). A service that
 //!   aborts in that call, or never says yes, holds back every other
 //!   transaction and not this one. A NODE'S QUEUE OFFERS IT ONCE: where
 //!   the block it was offered to is given up, the queue does not offer
@@ -161,8 +163,8 @@
 //!   is named. So nobody starts the service who did not name it.
 //! - A SERVICE THAT KEEPS A COUNT OF WHAT THE CHAIN STORES TAKES IT HERE.
 //!   `transact` reads the node's counters when the start action has
-//!   RETURNED, and tells (`endTransaction`, `settlementStored`) of what
-//!   is stored after that reading only. So the count must hold every
+//!   RETURNED, and tells (in `endTransaction`) of what is stored after
+//!   that reading only. So the count must hold every
 //!   byte that is stored when the action returns: what was there before,
 //!   the row that names the service, and the rows the service writes in
 //!   the action itself. Nothing is told twice and nothing falls between,
@@ -220,7 +222,7 @@
 //! out as absent. A change the other side MUST understand is not growth:
 //! it is a new action under a new name.
 //!
-//! THE CAPS ARE STATED FROM THE FIRST SHAPE. Five of the six records hold
+//! THE CAPS ARE STATED FROM THE FIRST SHAPE. Four of the five records hold
 //! a few members of fixed size and declare `max-dynamic-data: 253`
 //! ([`RECORD_CAP`]). Why 253 and not 255: an action's argument list is the
 //! tuple of its one argument, whose bound is the record's cap and 2 more,
@@ -352,8 +354,8 @@ pub struct TransactionUsage {
     /// to the reading taken before this call, and what was stored where
     /// no billing service was told since a transaction was last ended:
     /// by blocks' starts, and after the last reading of an earlier
-    /// transaction (the save of the event tree's root, which is the last
-    /// thing of a transaction)
+    /// transaction (what its end stored, and the save of the event
+    /// tree's root, which is the last thing of a transaction)
     pub systemStored: StorageUsage,
     /// What each root action stored, in order
     pub storedByAction: Vec<StorageUsage>,
@@ -365,26 +367,6 @@ pub struct TransactionUsage {
     /// once, at the end of a transaction, and keeps nothing of it.
     #[psio(max = 64)]
     pub calledServices: Vec<AccountNumber>,
-}
-
-/// The argument of `settlementStored`.
-#[derive(
-    Debug,
-    Clone,
-    Default,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-#[pssz(max_dynamic_data = 253)]
-pub struct SettlementStored {
-    /// What was stored between the reading handed in `endTransaction` and
-    /// the reading taken when that call returned
-    pub stored: StorageUsage,
 }
 
 /// The argument of `canPushTransaction`: the block the queue is asked
@@ -450,12 +432,6 @@ pub mod first_shapes {
 
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
     #[pssz(max_dynamic_data = 253)]
-    pub struct SettlementStored {
-        pub stored: StorageUsage,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
-    #[pssz(max_dynamic_data = 253)]
     pub struct QueueQuestion {
         pub blockNum: BlockNum,
         pub blockTime: BlockTime,
@@ -482,10 +458,6 @@ const _: () = {
         TransactionUsage,
     >());
     assert!(pssz_evolves_from::<
-        first_shapes::SettlementStored,
-        SettlementStored,
-    >());
-    assert!(pssz_evolves_from::<
         first_shapes::QueueQuestion,
         QueueQuestion,
     >());
@@ -494,14 +466,12 @@ const _: () = {
     assert!(auto_pssz_width::<TransactionStart>() == 1);
     assert!(auto_pssz_width::<TransactionLimits>() == 1);
     assert!(auto_pssz_width::<TransactionUsage>() == 4);
-    assert!(auto_pssz_width::<SettlementStored>() == 1);
     assert!(auto_pssz_width::<QueueQuestion>() == 1);
 
     use interface::billing_action_structs as args;
     assert!(auto_pssz_width::<args::startBilling>() == 1);
     assert!(auto_pssz_width::<args::startTransaction>() == 1);
     assert!(auto_pssz_width::<args::endTransaction>() == 4);
-    assert!(auto_pssz_width::<args::settlementStored>() == 1);
     assert!(auto_pssz_width::<args::canPushTransaction>() == 1);
 };
 
@@ -562,7 +532,9 @@ pub mod interface {
     /// A transaction ends: called once, after its last action and the
     /// callbacks, with what it used. The service settles here; it may
     /// move tokens. A call that fails fails the transaction, and nothing
-    /// else.
+    /// else. IT IS THE LAST CALL OF A TRANSACTION: what the service stores
+    /// in it is told with the next end, in `systemStored`, as the
+    /// system's.
     ///
     /// It is also the end of a transaction this service was not called
     /// `startTransaction` in (a boot's, and the transaction that named
@@ -571,17 +543,6 @@ pub mod interface {
     /// A billing service takes it from `transact` alone.
     #[action]
     fn endTransaction(usage: crate::services::billing::TransactionUsage) {
-        unimplemented!()
-    }
-
-    /// What was stored while `endTransaction` ran, told ONLY where it has
-    /// a net (objective bytes added and removed differ): nobody's charge.
-    /// An ordinary transaction has none. It moves a count and should
-    /// refuse nothing.
-    ///
-    /// A billing service takes it from `transact` alone.
-    #[action]
-    fn settlementStored(stored: crate::services::billing::SettlementStored) {
         unimplemented!()
     }
 

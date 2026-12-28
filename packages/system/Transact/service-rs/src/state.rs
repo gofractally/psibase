@@ -5,7 +5,7 @@
 use crate::tables::*;
 use psibase::services::billing::interface::{BillingActions, BillingWrapper};
 use psibase::services::billing::{
-    BillingInit, SettlementStored, TransactionLimits, TransactionStart, TransactionUsage,
+    BillingInit, TransactionLimits, TransactionStart, TransactionUsage,
 };
 use psibase::services::transact::auth_interface::{
     AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
@@ -510,11 +510,16 @@ fn close_storage_window() -> (StorageUsage, StorageUsage) {
 // * what the node's own transaction at a block's start stored: no billing
 //   service is called in it;
 // * what a transaction stored AFTER THE LAST READING ITS BILLING SERVICE
-//   WAS TOLD: the root of the event tree is saved last, after everything
-//   of the billing service has run, so that a billing service can emit an
-//   event of the proven kind while it settles. What the save stores (the
-//   tree's row grows in a transaction that emitted such an event, and a
-//   block's start empties it again) is told with the next end.
+//   WAS TOLD, which is the reading taken before its end is called. A
+//   transaction has exactly two calls of its billing service: nothing is
+//   read and nobody is called when the end has returned. So what the end
+//   itself stored (a row a settlement made) is here, and what the save of
+//   the event tree's root stored: the root is saved last, after
+//   everything of the billing service has run, so that a billing service
+//   can emit an event of the proven kind while it settles (the tree's row
+//   grows in a transaction that emitted such an event, and a block's
+//   start empties it again). Both are told with the next end, as the
+//   system's, and once: that end takes the row away.
 //
 // An ordinary transaction stores nothing net after its last reading, and
 // writes no row for it.
@@ -1112,7 +1117,8 @@ pub fn process_transaction(
     // THE END (`endTransaction`), with the billing service that is named
     // NOW: an action of the transaction may have set the service, or
     // another, or none. A boot's transaction is ended too, though it was
-    // never started. `told` is the last reading that service was told of.
+    // never started. `told` is the last reading that service is told of:
+    // the one taken before its end is called.
     let mut told: Option<StorageUsage> = None;
     if let Some(billing) = billing() {
         // What nobody was told of yet (`StartBytesTable`): handed on
@@ -1151,14 +1157,10 @@ pub fn process_transaction(
             storedByAction: unsafe { STORED_BY_ACTION.clone() },
             calledServices: called,
         });
-        // What the end itself stored: nobody's charge, and told only
-        // where there is a net. (An ordinary transaction has none.)
-        let ended = kv_get_storage_usage();
-        let stored = since(ended, reading);
-        if stored.objectiveAdded != stored.objectiveRemoved {
-            billing.settlementStored(SettlementStored { stored });
-        }
-        told = Some(ended);
+        // THE END IS THE LAST CALL OF A TRANSACTION: no reading follows it
+        // and nobody is called. What the end itself stored is nobody's
+        // charge, and is told with the next end (below).
+        told = Some(reading);
     }
 
     // THE ROOT OF THE EVENT TREE IS SAVED LAST: after the end, so that an
@@ -1171,9 +1173,10 @@ pub fn process_transaction(
     }
 
     // What was stored after the last reading the billing service was
-    // told (the save, and what `settlementStored` stored itself): kept
-    // for the next end. And all of the node's own transaction at a
-    // block's start, which told no billing service anything.
+    // told (what its end stored, and the save): kept for the next end,
+    // which hands it on in `systemStored`. And all of the node's own
+    // transaction at a block's start, which told no billing service
+    // anything.
     if let Some(told) = told {
         keep_untold(told);
     } else if start_block {
