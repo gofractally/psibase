@@ -16231,6 +16231,151 @@ fn auth_delg_passes_the_gateway_facts_on_to_the_owners_service() {
     );
 }
 
+// THE C++ CASE OF THE SAME QUESTION, SET UP AS IT IS SET UP THERE
+// (packages/system/AuthDelegate/test/src/AuthDelegate-test.cpp, "auth-delg:
+// at a gateway an owned account is its owner's sign-in's"). The accounts
+// of the test above are made THROUGH `auth-delg` (`newAccount`). Those of
+// the C++ case are made as its tester's `addAccount` makes them, each an
+// account of `auth-any`, and then name their owners (`setOwner`): `owned`
+// names `owner`, `kiosk` names `owned`, and `owner` is left to its host.
+// The questions, who asks them (`other`) and the answers asked for are
+// that case's, check for check. The stored Rust modules of auth-delg,
+// auth-any and accounts.
+
+/// A chain past its boot with the four accounts of the C++ case, each
+/// made as the C++ tester's `addAccount` makes one: an account of
+/// `auth-any`, which asks nothing.
+fn chain_of_the_cpp_gateway_case(name: &str) -> Chain {
+    Chain::with_transact(name, transact_wasm(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new = |name: &str| {
+            let mode = NewAccountMode::RequireNew;
+            let arguments = psio::to_pssz(&(account(name), account("auth-any"), mode));
+            action("accounts", "accounts", "newAccount", arguments)
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("owner"),
+                new("owned"),
+                new("kiosk"),
+                new("other"),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
+}
+
+/// `account` names `owner` its owner at `auth-delg`
+fn set_owner(chain: &mut Chain, account_name: &str, owner: &str) -> Result<Vec<u8>, String> {
+    let arguments = psio::to_pssz(&(account(owner),));
+    chain.call_started(account_name, "auth-delg", "setOwner", arguments)
+}
+
+/// Every call of `checkAuthSys` made below the first action of a trace,
+/// in the order made: the service asked and, of `names`, the account it
+/// was asked about with these `flags` and this sign-in (`?` where the
+/// question is none of those).
+fn auth_services_asked(
+    trace: &psibase::TransactionTrace,
+    names: &[&str],
+    flags: u32,
+    signed_in: Option<&str>,
+) -> Vec<String> {
+    fn within(trace: &psibase::ActionTrace, out: &mut Vec<(AccountNumber, Vec<u8>)>) {
+        for inner in &trace.inner_traces {
+            if let psibase::InnerTraceEnum::ActionTrace(inner) = &inner.inner {
+                if inner.action.method == MethodNumber::from("checkAuthSys") {
+                    out.push((inner.action.service, inner.action.rawData[..].to_vec()));
+                }
+                within(inner, out);
+            }
+        }
+    }
+    let mut calls = Vec::new();
+    for trace in &trace.action_traces {
+        within(trace, &mut calls);
+    }
+    calls
+        .into_iter()
+        .map(|(service, question)| {
+            let about = names.iter().find(|name| {
+                question == auth_question(flags, name, NO_ACTION, &[], Some(signed_in))
+            });
+            format!("{service} about {}", about.unwrap_or(&"?"))
+        })
+        .collect()
+}
+
+#[test]
+fn auth_delg_at_a_gateway_with_the_accounts_of_the_cpp_case() {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    const NAMES: [&str; 4] = ["owner", "owned", "kiosk", "other"];
+    let (gateway, first) = (GATEWAY_FLAG, FIRST_AUTH_FLAG);
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let mut chain = chain_of_the_cpp_gateway_case("gateway-auth-delg-cpp-case");
+
+    // owned is owner's, and kiosk is owned's: two steps to the owner
+    assert_eq!(set_owner(&mut chain, "owned", "owner"), ok);
+    assert_eq!(set_owner(&mut chain, "kiosk", "owned"), ok);
+
+    // Every check of the case is made, as there (its CHECK goes on after
+    // a difference), and the differences are said together at the end:
+    // each with the services auth-delg's question went through.
+    let mut differences: Vec<String> = Vec::new();
+    let mut asked =
+        |chain: &mut Chain, flags: u32, sender: &str, signed_in: Option<&str>, expected: bool| {
+            let question = auth_question(flags, sender, NO_ACTION, &[], Some(signed_in));
+            let (trace, answer) =
+                chain.call_started_traced("other", "auth-delg", "checkAuthSys", question);
+            if answer != Ok(psio::to_pssz(&expected)) {
+                differences.push(format!(
+                    "asked about {sender}, flags {flags:#x}, signed in {signed_in:?}: answered \
+                     {answer:?} where {expected} is right; auth-delg's question went to {:?}",
+                    auth_services_asked(&trace, &NAMES, flags, signed_in)
+                ));
+            }
+        };
+
+    // The owner has no host data: open, and so is what it owns
+    for sender in ["owned", "kiosk"] {
+        asked(&mut chain, 0, sender, None, true);
+        asked(&mut chain, gateway, sender, None, true);
+        asked(&mut chain, gateway, sender, Some("other"), true);
+    }
+
+    assert_eq!(set_host(&mut chain, "owner", b"k"), ok);
+
+    for sender in ["owned", "kiosk"] {
+        // In a block (no flag): yes, whoever is signed in
+        asked(&mut chain, 0, sender, None, true);
+        asked(&mut chain, first, sender, None, true);
+        asked(&mut chain, 0, sender, Some("other"), true);
+        // At a gateway: the owner's sign-in, and no other
+        asked(&mut chain, gateway, sender, Some("owner"), true);
+        asked(&mut chain, gateway | first, sender, Some("owner"), true);
+        asked(&mut chain, gateway, sender, None, false);
+        asked(&mut chain, gateway | first, sender, None, false);
+        asked(&mut chain, gateway, sender, Some("other"), false);
+        asked(&mut chain, gateway, sender, Some(sender), false);
+    }
+    // ... nor the one that stands between
+    asked(&mut chain, gateway, "kiosk", Some("owned"), false);
+
+    assert!(
+        differences.is_empty(),
+        "{} of the checks of the C++ case differ:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+}
+
 // WHAT A GATEWAY TELLS TRANSACT. A node runs a transaction that came to it
 // over HTTP twice before it is in any block: it asks whether the first
 // sender's auth service lets it in (`checkFirstAuth`), and it runs it on
