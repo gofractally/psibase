@@ -499,7 +499,7 @@ pub struct EntryIn {
 }
 
 /// One code file of an app folder, as `deploy` takes it: the file at
-/// `name` in the folder (a path within it: `server/service.wasm`) is the
+/// `name` in the folder (a path within it: `server/<project>.wasm`) is the
 /// code of the sender's account (`sub` 0) or of its numbered sub-account
 /// `sub` (1: the query service `<account>+1`; 2 and up: index services;
 /// 255: a validator).
@@ -722,7 +722,7 @@ pub mod service {
     /// compressed: #2480), and is one chunk or one node of chunks. Refused
     /// otherwise, in words that say which file.
     ///
-    /// The client reads the folder's `app.json` and passes what it says:
+    /// The client reads the folder's `psibase.json` and passes what it says:
     /// no JSON is read here. Answers the `sub`s whose code was set.
     #[action]
     fn deploy(folder: String, code: Vec<CodeFile>, site: bool) -> Vec<u8> {
