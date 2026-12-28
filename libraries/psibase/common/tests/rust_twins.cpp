@@ -696,6 +696,7 @@ namespace
       using LocalService::XPeers;
       using LocalService::XProxy;
       using SystemService::Accounts;
+      using SystemService::AuthAny;
       using SystemService::HttpServer;
       using SystemService::Producers;
       using SystemService::Sites;
@@ -729,6 +730,11 @@ namespace
       CALL(Accounts, "accounts", newAccount, alice, AccountNumber{"auth-sig"},
            NewAccountMode::requireNew);
       CALL(Accounts, "accounts", signOut);
+      // (auth-any: an account made with its host data, by its number and by
+      // its spelling, and host data set by an account that is there)
+      CALL(AuthAny, "auth-any", newAccount, AccountNumber{"hostedone"}, bytes);
+      CALL(AuthAny, "auth-any", newNamed, std::string{"abcdefghijklmnopqrstuvwx"}, bytes);
+      CALL(AuthAny, "auth-any", setHost, bytes);
       CALL(AuthSigService, "auth-sig", newAccount, alice,
            SystemService::AuthSig::KeySpec{spki, 7, AccountNumber{"verify-r1"}},
            SystemService::AuthSig::KeySpec::of(spki),

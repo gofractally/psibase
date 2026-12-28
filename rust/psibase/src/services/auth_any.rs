@@ -57,6 +57,26 @@ mod service {
         unimplemented!()
     }
 
+    /// Makes the account `name` on this service with `data` as its host
+    /// data, in one action: the account is left to its host from the
+    /// start and is open at no time. `data` as for `setHost`, and not
+    /// empty: an account with no host data is an open account, which
+    /// `accounts` makes. Refused if the name is an account already.
+    ///
+    /// Anybody may send it, as anybody may make an account: the rules of
+    /// `accounts` for a new name hold (its length, its first characters).
+    #[action]
+    fn newAccount(name: AccountNumber, data: Vec<u8>) {
+        unimplemented!()
+    }
+
+    /// `newAccount` for a name that is kept by its spelling (a name too
+    /// long to be its own number)
+    #[action]
+    fn newNamed(name: String, data: Vec<u8>) {
+        unimplemented!()
+    }
+
     /// The host data of `account`, or none. Answers anybody: host data
     /// never holds a secret, and a value kept there must stand guessing
     /// by anybody.

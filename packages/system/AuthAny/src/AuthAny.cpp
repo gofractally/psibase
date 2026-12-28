@@ -15,6 +15,17 @@ using namespace psibase;
 
 namespace SystemService
 {
+   namespace
+   {
+      // Refuses more host data than an account has
+      void checkSize(const std::vector<char>& data)
+      {
+         if (data.size() > AuthAny::maxHostData)
+            abortMessage("host data is at most " + std::to_string(AuthAny::maxHostData) +
+                         " bytes");
+      }
+   }  // namespace
+
    bool AuthAny::checkAuthSys(uint32_t                     flags,
                               AccountNumber                sender,
                               ServiceMethod                action,
@@ -68,8 +79,7 @@ namespace SystemService
    void AuthAny::setHost(std::vector<char> data)
    {
       auto sender = getSender();
-      if (data.size() > maxHostData)
-         abortMessage("host data is at most " + std::to_string(maxHostData) + " bytes");
+      checkSize(data);
       auto table = open<HostTable>();
       if (data.empty())
          table.erase(sender);
@@ -80,6 +90,33 @@ namespace SystemService
       // a sign-in made before is no longer the account. Accounts acts on
       // this only for an account whose auth service this is.
       to<Accounts>().incAuthSeq(sender);
+   }
+
+   void AuthAny::newAccount(AccountNumber name, std::vector<char> data)
+   {
+      createAccount(name, std::nullopt, std::move(data));
+   }
+
+   void AuthAny::newNamed(std::string name, std::vector<char> data)
+   {
+      auto id = AccountNumber{name};
+      check(isAccountName(name) && id.isHashed(), "expected a hashed account name");
+      createAccount(id, std::move(name), std::move(data));
+   }
+
+   void AuthAny::createAccount(AccountNumber              name,
+                               std::optional<std::string> spelling,
+                               std::vector<char>          data)
+   {
+      if (data.empty())
+         abortMessage("no host data: an account made here is left to its host");
+      checkSize(data);
+      open<HostTable>().put(HostRecord{.account = name, .data = std::move(data)});
+      // Aborts, and with it the row above, if the account exists.
+      if (spelling)
+         to<Accounts>().newNamed(*spelling, AuthAny::service, NewAccountMode::requireNew);
+      else
+         to<Accounts>().newAccount(name, AuthAny::service, NewAccountMode::requireNew);
    }
 
    std::optional<std::vector<char>> AuthAny::getHost(AccountNumber account)

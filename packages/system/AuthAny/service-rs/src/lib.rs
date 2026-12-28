@@ -48,13 +48,20 @@ pub mod tables {
 #[psibase::service(name = "auth-any", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use psibase::services::accounts;
+    use psibase::services::accounts::{self, NewAccountMode};
     use psibase::services::transact::auth_interface::GATEWAY_FLAG;
     use psibase::services::transact::ServiceMethod;
     use psibase::*;
 
     /// The most bytes of host data an account has
     const MAX_HOST_DATA: usize = 2048;
+
+    /// Refuses more host data than an account has
+    fn check_size(data: &[u8]) {
+        if data.len() > MAX_HOST_DATA {
+            abort_message(&format!("host data is at most {} bytes", MAX_HOST_DATA));
+        }
+    }
 
     /// `signedIn`: the account whose sign-in the request carries, where a
     /// node's gateway asks; otherwise none.
@@ -117,9 +124,7 @@ pub mod service {
     #[action]
     fn setHost(data: Vec<u8>) {
         let sender = get_sender();
-        if data.len() > MAX_HOST_DATA {
-            abort_message(&format!("host data is at most {} bytes", MAX_HOST_DATA));
-        }
+        check_size(&data);
         let table = HostTable::read_write();
         if data.is_empty() {
             table.erase(&sender);
@@ -137,6 +142,56 @@ pub mod service {
         // Accounts acts on this only for an account whose auth service
         // this is.
         accounts::Wrapper::call().incAuthSeq(sender);
+    }
+
+    /// Makes the account `name` on this service with `data` as its host
+    /// data, in one action: the account is left to its host from the
+    /// start and is open at no time. `data` as for `setHost`, and not
+    /// empty: an account with no host data is an open account, which
+    /// `accounts` makes. Refused if the name is an account already.
+    ///
+    /// Anybody may send it, as anybody may make an account: the rules of
+    /// `accounts` for a new name hold (its length, its first characters).
+    #[action]
+    fn newAccount(name: AccountNumber, data: Vec<u8>) {
+        create_account(name, None, data);
+    }
+
+    /// `newAccount` for a name that is kept by its spelling (a name too
+    /// long to be its own number)
+    #[action]
+    fn newNamed(name: String, data: Vec<u8>) {
+        let Ok(id) = AccountNumber::from_exact(&name) else {
+            abort_message("expected a hashed account name")
+        };
+        if !is_account_name(&name) || !id.is_hashed() {
+            abort_message("expected a hashed account name");
+        }
+        create_account(id, Some(name), data);
+    }
+
+    fn create_account(name: AccountNumber, spelling: Option<String>, data: Vec<u8>) {
+        if data.is_empty() {
+            abort_message("no host data: an account made here is left to its host");
+        }
+        check_size(&data);
+        HostTable::read_write()
+            .put(&HostRecord {
+                account: name,
+                data,
+            })
+            .unwrap();
+        // Aborts, and with it the row above, if the account exists.
+        match spelling {
+            Some(text) => {
+                accounts::Wrapper::call().newNamed(text, get_service(), NewAccountMode::RequireNew)
+            }
+            None => accounts::Wrapper::call().newAccount(
+                name,
+                get_service(),
+                NewAccountMode::RequireNew,
+            ),
+        };
     }
 
     /// The host data of `account`, or none. Answers anybody: a row never

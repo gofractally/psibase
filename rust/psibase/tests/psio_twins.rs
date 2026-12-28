@@ -1083,6 +1083,29 @@ fn rust_callers_pack_what_cpp_packs() {
     assert_eq!(hex(&sign_out.rawData), hex(&call("accounts", "signOut")));
     assert_eq!(hex(&sign_out.rawData), "00");
     assert_eq!(sign_out.method, MethodNumber::from("signOut"));
+    // auth-any: an account made with its host data, by its number and by
+    // its spelling, and host data set by an account that is there
+    use psibase::services::auth_any;
+    let new_hosted = auth_any::Wrapper::pack().newAccount(account!("hostedone"), bytes.clone());
+    let spelled = "abcdefghijklmnopqrstuvwx".to_string();
+    assert!(AccountNumber::from_exact(&spelled).unwrap().is_hashed());
+    let new_spelled = auth_any::Wrapper::pack().newNamed(spelled, bytes.clone());
+    let set_host = auth_any::Wrapper::pack().setHost(bytes.clone());
+    assert_eq!(
+        [
+            hex(&new_hosted.rawData),
+            hex(&new_spelled.rawData),
+            hex(&set_host.rawData)
+        ],
+        [
+            hex(&call("auth-any", "newAccount")),
+            hex(&call("auth-any", "newNamed")),
+            hex(&call("auth-any", "setHost"))
+        ]
+    );
+    assert_eq!(new_hosted.method, MethodNumber::from("newAccount"));
+    assert_eq!(new_spelled.method, MethodNumber::from("newNamed"));
+    assert_eq!(set_host.method, MethodNumber::from("setHost"));
     let set_producers = producers::Wrapper::pack().setProducers(vec![producer.clone()]);
     assert_eq!(
         hex(&set_producers.rawData),
@@ -1229,10 +1252,12 @@ fn rust_and_cpp_declare_the_same_services() {
     // What a boot packs for services implemented in C++, calls of services
     // implemented in Rust, and the two callbacks with a capped argument list.
     use psibase::services::{
-        accounts, auth_sig, http_server, nft, packages, producers, sites, tokens, transact,
+        accounts, auth_any, auth_sig, http_server, nft, packages, producers, sites, tokens,
+        transact,
     };
     arguments!(transact: startBoot, checkFirstAuth, execTrx);
     arguments!(accounts: newAccount, signOut);
+    arguments!(auth_any: newAccount, newNamed, setHost);
     arguments!(auth_sig: newAccount);
     arguments!(packages: postinstall, setSchema);
     arguments!(sites: storeSys);

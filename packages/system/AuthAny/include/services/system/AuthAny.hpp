@@ -8,6 +8,7 @@
 #include <psibase/Table.hpp>
 #include <psio/reflect.hpp>
 #include <services/system/Transact.hpp>
+#include <string>
 #include <vector>
 
 namespace SystemService
@@ -91,10 +92,32 @@ namespace SystemService
       /// itself host data protects no account.
       void setHost(std::vector<char> data);
 
+      /// Makes the account `name` on this service with `data` as its host
+      /// data, in one action
+      ///
+      /// The account is left to its host from the start and is open at no
+      /// time. `data` as for `setHost`, and not empty: an account with no
+      /// host data is an open account, which `accounts` makes. Refused if
+      /// the name is an account already.
+      ///
+      /// Anybody may send it, as anybody may make an account: the rules
+      /// of `accounts` for a new name hold (its length, its first
+      /// characters).
+      void newAccount(psibase::AccountNumber name, std::vector<char> data);
+
+      /// `newAccount` for a name that is kept by its spelling (a name too
+      /// long to be its own number)
+      void newNamed(std::string name, std::vector<char> data);
+
       /// The host data of `account`, or none
       ///
       /// Answers anybody: a row never holds a secret (see [HostRecord]).
       std::optional<std::vector<char>> getHost(psibase::AccountNumber account);
+
+     private:
+      void createAccount(psibase::AccountNumber     name,
+                         std::optional<std::string> spelling,
+                         std::vector<char>          data);
    };
    PSIO_REFLECT(AuthAny,  //
                 method(checkAuthSys, flags, sender, action, claims, signedIn),
@@ -103,6 +126,8 @@ namespace SystemService
                 method(isAuthSys, sender, authorizers),
                 method(isRejectSys, sender, rejecters),
                 method(setHost, data),
+                method(newAccount, name, data),
+                method(newNamed, attr(name, utf8), data),
                 method(getHost, account)
                 //
    )

@@ -323,6 +323,77 @@ TEST_CASE("auth-any: setHost moves the account's authSequence")
    CHECK(authSequence(t, bob, keyed) == other);
 }
 
+// AN ACCOUNT MADE WITH ITS HOST DATA, IN ONE ACTION (`newAccount`): it is
+// on auth-any with the bytes it was made with, and a gateway that names no
+// sign-in is told no about it from the start. Made by two actions
+// (`accounts.newAccount`, then its own `setHost`) it is open between them.
+// Empty data, more than the bound and a name that is an account already
+// are refused, and a refusal leaves no row.
+// FAULT: the account is made and no row is written, so it is an open
+// account.
+// FAULT: the row is written and stays when the account is refused, so
+// whoever makes that name later is left to a host that never knew it.
+TEST_CASE("auth-any: an account is made with its host data in one action")
+{
+   DefaultTestChain t;
+   auto             alice  = t.from(t.addAccount("alice"_a));
+   auto             bob    = t.from(t.addAccount("bob"_a));
+   const auto       none   = std::optional<AccountNumber>{};
+   const auto       hosted = "hostedone"_a;
+   auto             hostOf = [&](AccountNumber account)
+   { return bob.to<AuthAny>().getHost(account).returnVal(); };
+   auto asked =
+       [&](std::uint32_t flags, AccountNumber sender, std::optional<AccountNumber> signedIn)
+   {
+      return bob.to<AuthAny>()
+          .checkAuthSys(flags, sender, ServiceMethod{}, std::vector<Claim>{}, signedIn)
+          .returnVal();
+   };
+
+   // The three refusals; none leaves an account or a row
+   CHECK(alice.to<AuthAny>()
+             .newAccount(hosted, std::vector<char>{})
+             .failed("no host data: an account made here is left to its host"));
+   const std::vector<char> more(AuthAny::maxHostData + 1, 'x');
+   CHECK(alice.to<AuthAny>().newAccount(hosted, more).failed("host data is at most 2048 bytes"));
+   CHECK(alice.to<AuthAny>().newAccount(bob.id, bytes("kept")).failed("account already exists"));
+   CHECK(!bob.to<Accounts>().exists(hosted).returnVal());
+   CHECK(!hostOf(hosted));
+   CHECK(!hostOf(bob.id));
+   CHECK(asked(gateway, bob.id, none));
+
+   // Made: on auth-any, with the bytes as given
+   const std::vector<char> kept{'\0', '\x01', '\x7f', '\x80', '\xff'};
+   REQUIRE(alice.to<AuthAny>().newAccount(hosted, kept).succeeded());
+   auto row = bob.to<Accounts>().getAccount(hosted).returnVal();
+   REQUIRE(row.has_value());
+   CHECK(row->authService == AuthAny::service);
+   CHECK(hostOf(hosted) == std::optional{kept});
+   // ... and left to its host at once: its own sign-in and no other
+   CHECK(asked(0, hosted, none));
+   CHECK(!asked(gateway, hosted, none));
+   CHECK(!asked(gateway, hosted, alice.id));
+   CHECK(asked(gateway, hosted, hosted));
+   // (nothing of whoever made it: alice is open as she was)
+   CHECK(!hostOf(alice.id));
+   CHECK(asked(gateway, alice.id, none));
+
+   // A second time: the name is an account
+   CHECK(alice.to<AuthAny>().newAccount(hosted, bytes("other")).failed("account already exists"));
+   CHECK(hostOf(hosted) == std::optional{kept});
+
+   // By its spelling, for a name too long to be its own number
+   const std::string spelled = "abcdefghijklmnopqrstuvwx";
+   REQUIRE(AccountNumber{spelled}.isHashed());
+   REQUIRE(alice.to<AuthAny>().newNamed(spelled, bytes("kept")).succeeded());
+   CHECK(hostOf(AccountNumber{spelled}) == std::optional{bytes("kept")});
+   CHECK(!asked(gateway, AccountNumber{spelled}, none));
+   // ... and a name that is its own number is not taken there
+   CHECK(alice.to<AuthAny>()
+             .newNamed("hostedtwo", bytes("kept"))
+             .failed("expected a hashed account name"));
+}
+
 // THE AUTH SERVICES THAT WERE NOT TAUGHT THE GATEWAY'S FACTS ANSWER AS
 // BEFORE. auth-none and auth-sig declare four arguments. Asked with the
 // flag, and with a sign-in named (five arguments, which each must take
