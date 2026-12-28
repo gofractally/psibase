@@ -66,10 +66,6 @@ class Transact(Service):
         with self.post('/login', headers={'Content-Type': 'application/octet-stream', 'Accept': 'application/json'}, data=packed) as reply:
             reply.raise_for_status()
             return reply.json()['access_token']
-    def get_jwt_key(self, token):
-        with self.get('/jwt_key', headers={"Authorization": "Bearer " + token}) as reply:
-            reply.raise_for_status()
-            return reply.content
 
 class Accounts(Service):
     service = 'accounts'

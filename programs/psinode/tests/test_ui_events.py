@@ -60,8 +60,9 @@ def websocket_url(node, path='/', service=None):
     return urllib3.util.Url('ws', url.auth, host, url.port, path).url
 
 def token_key(node):
-    '''The node's key for sign-in tokens. An admin may read it, and a test's
-    own connection to its node is an admin's.'''
+    '''The node's key for sign-in tokens. It is answered on the node's own
+    admin connection only, which a test's connection to its test node is,
+    and never to a session.'''
     with node.get('/jwt_key', 'transact') as reply:
         reply.raise_for_status()
         return reply.content
