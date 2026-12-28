@@ -276,21 +276,43 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     // on another device) is not handed on. It goes, and the passkey makes
     // the present one. Where the record cannot be read, what is kept is
     // taken as it is, and the numbers the sign-in page passed are used.
-    const chain = await readRecord(account).catch(() => undefined);
+    let read = true;
+    const chain = await readRecord(account).catch(() => {
+        read = false;
+        return undefined;
+    });
     const keptId = await accountKeyPublicId(account);
     if (chain && keptId !== undefined && keptId !== safeKeyId(chain.active.key)) await forgetAccountKey(account);
+    // A VAULT THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS NOBODY'S YET (store.ts `VaultRecord.provisional`):
+    // its secret is taken in hand here only together with the mark going, and the mark goes only by the chain's
+    // word. WHERE THE CHAIN'S RECORD COULD NOT BE READ THE PAGE SAYS SO AT ONCE and asks for no passkey: none can
+    // take the mark off while the chain is not read (passkey/ops.ts `adopt` is then told that nobody found the
+    // passkey to be the account's, and such an opening opens no marked vault: session.ts `openWith`).
+    if (record?.provisional && !read) {
+        v?.fill(0);
+        const said = couldNotCheckAccount(account);
+        return stop(said.title, said.detail, { label: "Try again", run: () => location.reload() });
+    }
     if (record && v && (await keepsAccountKey(account, epochs()))) {
+        if (!record.provisional) return { v, whole: true };
         // A vault made with a new account's passkey, whose keys went to the
         // app the account was made for in that same visit (passkey/page.ts):
         // this page was not come by then. The chain names the key kept
         // beside it, so the account exists and the vault is its own.
         // (Said of the record as it was read above, and held to its count: where that moved since, nothing is
-        // marked here, and the passkey's next opening of the vault marks it. session.ts `openWith`.)
-        if (record.provisional && chain && keptId !== undefined && keptId === safeKeyId(chain.active.key))
-            await store.confirm(id, store.locksOf(record)).catch((e: unknown) => {
-                if (!(e instanceof store.LockedMeanwhile)) throw e;
-            });
-        return { v, whole: true };
+        // marked here and nothing of the vault is taken in hand, and the page goes on by the passkey.)
+        // WHERE THE CHAIN DOES NOT NAME THAT KEY (it was read and has no such account), the vault stays marked and
+        // the page goes on as where no key of the account stands here.
+        if (chain && keptId !== undefined && keptId === safeKeyId(chain.active.key)) {
+            const own = await store.confirm(id, store.locksOf(record)).then(
+                () => true,
+                (e: unknown) => {
+                    if (!(e instanceof store.LockedMeanwhile)) throw e;
+                    return false;
+                },
+            );
+            if (own) return { v, whole: true };
+        }
     }
     v?.fill(0);
     // Not here, or not whole: from what the account's passkey unlocked.

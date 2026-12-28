@@ -778,10 +778,16 @@ const signUp = async (via: Channel) => {
         outcome = await make();
     }
 
-    // The account exists, with this passkey's keys: the vault is its own. THE VAULT THIS VISIT MADE, which is what
-    // its count says: where the count moved since the making (the vault was locked, or a later sign-up of the name
-    // made it anew while this page waited for the account), nothing is marked here. A vault that is still this
-    // passkey's is marked the next time the passkey opens it (session.ts `openWith`).
+    // The account exists, with this passkey's keys: the vault is its own. WHO SAYS SO HERE IS THE INVITATION'S PAGE,
+    // and no other window can: an answer is taken only from the window that opened this one, sent from the invitation
+    // service's origin on this network, and only for a question this page put (invite.ts `openChannel`). The question
+    // carried this visit's name and its two public keys; where its answer did not arrive, the one that follows asks
+    // where the sign-up of that name stands (signup.ts `createAccount`). THE CHAIN IS NOT ASKED HERE: that the account
+    // was made with those keys is the invitation page's word.
+    // THE VAULT THIS VISIT MADE, which is what its count says: where the count moved since the making (the vault was
+    // locked, or a later sign-up of the name made it anew while this page waited for the account), nothing is marked
+    // here. A vault that is still this passkey's then becomes the account's own where the passkey is used for it and
+    // the chain names its key (ops.ts `openOwnWith`).
     screen("One moment", `Taking you to ${app}.${rootName} as ${account}.`, true);
     if (vault.madeAt !== undefined)
         await store.confirm(await idOf(account), vault.madeAt).catch((e: unknown) => {
@@ -965,9 +971,9 @@ const openVault = async () => {
             if (!record) {
                 // No vault here yet (a new browser, or one being restored
                 // from its file): it is made for the account's passkey.
-                // (A vault that is kept here: the passkey that opens one of its wrappers needs no test, and what
-                // one that opens none is given, and after which test, is the opening's own to decide: ops.ts
-                // `openOwnWith`.)
+                // (A vault that is kept here: the passkey that opens one of its wrappers needs no test unless the
+                // vault carries the mark of a new account's making, and what one that opens none is given, and after
+                // which test, is the opening's own to decide: ops.ts `openOwnWith`.)
                 // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
                 // record can be read, or it says the account. Refused only where neither holds.
                 let read = true;
@@ -985,9 +991,10 @@ const openVault = async () => {
             // THE VAULT'S OWN UNLOCK (ops.ts `openOwnWith`). Where what was used opens no wrapper of a vault that has
             // something to give it (the vault is open; or its secret is held from its backup file), the opening reads
             // the account's record from the chain to tell whose it is, and gives nothing to one that is not the
-            // account's. What is said where the vault was not opened, and whether the vault's backup file is offered
-            // (only where the record has what a file is checked against and the vault is locked at the look below):
-            // opened-with-words.ts `ownUnlockSays`.
+            // account's. At a vault that carries the mark of a new account's making it reads that record before it
+            // opens anything. What is said where the vault was not opened, and whether the vault's backup file is
+            // offered (only where the record has what a file is checked against and the vault is locked at the look
+            // below): opened-with-words.ts `ownUnlockSays`.
             const opened = await begun.openOwn(unlocked, fresh, () => readRecord(account));
             // THE LOOK AFTER THE ANSWER, where the vault took nothing: whether it is open here now. The answer alone
             // does not say (another tab may open the vault after it), and a vault that is open is offered no file and

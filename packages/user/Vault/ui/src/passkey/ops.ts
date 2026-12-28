@@ -334,7 +334,9 @@ export const beginUnlock = async (account: string) => {
  * been read. Only then does an OPEN vault give a passkey that opens no wrapper one of its own, and take its use for
  * the proof (session.ts `openWith`). Said by the vault's own unlock once it read the chain (`openOwnWith`), by the
  * page on the way into an app where it read the chain (`adopt`), and for the sign-in page (`FOUND_BY_SIGN_IN`). A
- * sign-up's passkey is never the account's: its making says nothing.
+ * sign-up's passkey is never the account's: its making says nothing. AND ONLY WHERE IT IS SAID is a vault that
+ * carries the mark of a new account's making opened by an opening that is not for a new account: it becomes the
+ * account's own there, and everywhere else its record is left as it is (session.ts `openWith`).
  */
 export const openVaultWith = async (
     kept: Unlocked,
@@ -403,7 +405,8 @@ const isOpen = async (id: string): Promise<boolean> => {
 
 /**
  * THE VAULT'S OWN UNLOCK (passkey/page.ts `openVault`): the vault is opened or made with what the passkey unlocked,
- * as `openVaultWith` does it. A passkey that opens a wrapper is the vault's own, and nothing more is asked. WHERE THE
+ * as `openVaultWith` does it. A passkey that opens a wrapper is the vault's own, and nothing more is asked (but see
+ * the vault that carries the mark, further down). WHERE THE
  * PASSKEY OPENS NO WRAPPER OF A VAULT THAT IS KEPT HERE, the first try leaves the vault exactly as it is, and:
  *
  *   - THE VAULT IS OPEN: it gives this passkey a wrapper of its own, and takes its use for the proof, ONLY WHERE THE
@@ -424,6 +427,14 @@ const isOpen = async (id: string): Promise<boolean> => {
  * NO OTHER OPENING TAKES WHAT IS HELD: for the sign-in's (`adopt`) and the frame's (`pk/open-vault`), a passkey that
  * opens no wrapper of a locked vault opens nothing.
  *
+ * A VAULT THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING (store.ts `VaultRecord.provisional`) IS OPENED HERE ONLY
+ * TOGETHER WITH THE MARK GOING, and that is where the passkey is found to be the account's by the key. So at such a
+ * vault THE CHAIN IS ASKED BEFORE ANYTHING IS OPENED, whatever the passkey opens: a passkey that opens its wrapper is
+ * the one the vault was made with, which says nothing of whose the account is. The record could not be read:
+ * `"not-checked"`. Read, and not its key, or the chain has no such account: `"not-its-passkey"`. Read, and its key:
+ * the opening, which takes the mark off (session.ts `openWith`, `foundOwn`). The record is as it was in the first
+ * two. A vault with no mark asks the chain nothing where its passkey opens a wrapper.
+ *
  * `chainOf`: reads the account's record from the chain; where it fails, the record counts as not read.
  */
 export const openOwnWith = async (kept: Unlocked, account: string, fresh: boolean, begun: UnlockBegun, chainOf: () => Promise<ChainNames | undefined>): Promise<OwnOutcome> => {
@@ -435,9 +446,20 @@ export const openOwnWith = async (kept: Unlocked, account: string, fresh: boolea
                 throw e;
             },
         );
+    const id = await idOf(account);
+    if ((await load(id))?.provisional) {
+        let read = true;
+        const chain = await chainOf().catch(() => {
+            read = false;
+            return undefined;
+        });
+        if (!read) return { outcome: "not-checked" };
+        // (A chain that has no such account names no key: a label alone is never taken here.)
+        if (!chain || !whoseIs(kept, account, chain).its) return { outcome: "not-its-passkey", read };
+        return opens(false, true);
+    }
     const first = await opens(false, false);
     if (first.outcome !== "wrong-passkey") return first;
-    const id = await idOf(account);
     const open = await isOpen(id);
     if (!open && !(await holdsRestore(id))) return first;
     let read = true;

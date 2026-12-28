@@ -196,6 +196,10 @@ export const openWith = async (
      * wrapper of an OPEN vault given one, and its use taken for the proof (`fresh`). For every other caller it is
      * not: at an open vault such a key opens nothing, as at a locked one, and the vault is left exactly as it is. A
      * key that opens a wrapper is the vault's own, whatever is said here.
+     *
+     * AND ONLY THEN DOES A VAULT THAT CARRIES THE MARK BECOME THE ACCOUNT'S OWN (store.ts `VaultRecord.provisional`):
+     * the mark goes in that opening, and no other opening that is not for a new account opens such a vault at all,
+     * whatever its key opens.
      */
     foundOwn: boolean,
 ): Promise<"created" | "restored" | "unlocked"> => {
@@ -204,6 +208,12 @@ export const openWith = async (
     // A vault left by a sign-up that was given up holds nothing and was
     // wrapped for a passkey that is gone: a new sign-up starts it again.
     const record = found?.provisional && forNewAccount && startAgain ? undefined : found;
+    // A VAULT THAT CARRIES THE MARK IS NOBODY'S YET (store.ts `VaultRecord.provisional`). It is opened for the new
+    // account it was made for (`forNewAccount`), or TOGETHER WITH THE MARK GOING, which is where the caller found
+    // the passkey to be the account's by the key (`foundOwn`; the mark goes further down, `confirm`). FOR EVERY OTHER
+    // OPENING THE KEY OPENS NOTHING, said before anything of the vault is read or written: that the key opens a
+    // wrapper says only that it is the passkey the vault was made with, and nobody tested whose that is.
+    if (record?.provisional && !forNewAccount && !foundOwn) throw new Error("wrong-passkey");
     let outcome: "created" | "restored" | "unlocked" = "unlocked";
     let v: Uint8Array | undefined;
     // THE COUNT EVERY WRITE BELOW IS HELD TO: the one this unlock read where it began; and, once it has made the
@@ -312,6 +322,8 @@ export const openWith = async (
         }
         // (FROM HERE A COUNT THAT MOVED ENDS THE OPENING, `LockedMeanwhile`: the vault was locked since this unlock
         // began, or a sign-up made it anew and the record is another vault's.)
+        // (THE MARK GOES HERE, of a record that carried it: this opening is then one whose caller found the passkey to
+        // be the account's, as said where the record was read.)
         if (!forNewAccount) await store.confirm(id, since);
         // (Which kind of thing opened it, now that it did: a key that opened nothing leaves the record as it was.)
         await store.noteOpenedBy(id, byKey, since);

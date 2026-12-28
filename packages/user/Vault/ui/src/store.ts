@@ -90,8 +90,12 @@ export interface VaultRecord {
      * read out of it for an app, open or locked (`recallOwn`, `ownState`).
      * If that sign-up is given up and the name is asked for again with a
      * new passkey, this vault is made anew for that passkey. The mark goes
-     * the first time the vault is opened for the account once it exists
-     * (`confirm`); a vault without the mark is never replaced.
+     * (`confirm`) where the sign-up that made the vault learns that its
+     * account came to be, where the chain names the key that making kept
+     * beside the vault (enter/page.ts), and where a passkey that was found
+     * to be the account's, by the key the chain names, opens the vault;
+     * until then no opening but one for the new account opens it
+     * (session.ts `openWith`). A vault without the mark is never replaced.
      */
     provisional?: boolean;
     /**
@@ -619,7 +623,10 @@ export const opensCheck = async (id: string, key: Uint8Array, check: VaultRecord
 };
 
 /**
- * The account exists and its passkey opened this vault: it is the account's from now on.
+ * The account exists and this vault's passkey is the account's: the vault is the account's from now on. Said by an
+ * opening whose caller found the passkey to be the account's by the key the chain names (session.ts `openWith`), by
+ * the sign-up that made the vault once its account came to be (passkey/page.ts), and by the page on the way into an
+ * app where the chain names the key kept beside the vault (enter/page.ts).
  *
  * `since`: the vault's count as the one who says so holds it: an unlock (`Begun`), or the page that made the vault or
  * read its record. Where it moved, nothing is marked (`LockedMeanwhile`): the record may be a vault that a later
