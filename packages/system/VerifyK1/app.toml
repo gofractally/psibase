@@ -1,9 +1,48 @@
 # The verify-k1 app, described for the build (gofractally/psibase#3422).
 # The tree's own build does not read this file yet.
+#
+# This folder holds the service twice: src/ is the service in C++, which this
+# file describes, and service-rs/ is the same service in Rust, a crate built
+# by cargo-psibase from its own Cargo.toml, which the packages carry today.
 account = "verify-k1"
 
-# The crate in service-rs/. Its outside crate (k256) and its stack are in
-# its Cargo.toml and are not repeated here. (The folder also holds this
-# service in C++, src/, which is to be a project of its own.)
+# Every .cpp file in src/. The folder's include/ is given unasked. The stack
+# is the one the service's CMakeLists.txt links it with.
 [service]
-source = "service-rs"
+source = "src"
+uses = ["secp256k1"]
+stack-size = 32768
+
+# libsecp256k1 0.6.0, at the commit its tag v0.6.0 names. sha256 is of the
+# archive of that commit (<git>/archive/<commit>.tar.gz). The root
+# CMakeLists.txt pins the archive of the tag (WASM_SECP256K1_SHA256), which
+# is other bytes with the same files: the two were unpacked and compared when
+# this hash was taken. Its header is in include/ and is asked for as
+# <secp256k1.h>.
+#
+# `sources` are the three files its own build compiles into the library
+# (its src/CMakeLists.txt): the rest of src/ is headers, tests and tools.
+#
+# `defines` are what its own build makes of the options the root
+# CMakeLists.txt gives it: SECP256K1_ECMULT_WINDOW_SIZE=8 (the verification
+# table, 8 KiB), SECP256K1_ECMULT_GEN_KB=2 (COMB_BLOCKS and COMB_TEETH: the
+# smallest of its tables for signing) and
+# SECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128 (64-bit arithmetic, whose
+# 64x64->128 multiply is one wide-arithmetic instruction). No module, no
+# assembly and no Valgrind check is switched on there, and none has a define
+# here.
+[lib.secp256k1]
+git = "https://github.com/bitcoin-core/secp256k1"
+commit = "0cdc758a56360bf58a851fe91085a327ec97685a"
+sha256 = "385c115a21ee1ff31d0b0320acc2b278c92f7bde971f510566ad481a38835be0"
+sources = [
+    "src/secp256k1.c",
+    "src/precomputed_ecmult.c",
+    "src/precomputed_ecmult_gen.c",
+]
+defines = [
+    "ECMULT_WINDOW_SIZE=8",
+    "COMB_BLOCKS=2",
+    "COMB_TEETH=5",
+    "USE_FORCE_WIDEMUL_INT128=1",
+]

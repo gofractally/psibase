@@ -15,7 +15,8 @@ const USAGE: &str = "usage: app-build plan [<project>]
        app-build build <project> <built> <target> <cargo-psibase>
        app-build build-cpp <project> <built> [--toolchain <folder>]
                  [--psibase <folder>] [--boost <folder>] [--cache <folder>]
-                 [--wasm-opt <program> | --not-optimised] [--jobs <number>]
+                 [--archives <folder>] [--wasm-opt <program> | --not-optimised]
+                 [--jobs <number>]
        app-build layout <project> <built> <folder>
 
   plan    read the project's app.toml and print every part, where its source
@@ -31,8 +32,9 @@ const USAGE: &str = "usage: app-build plan [<project>]
           it always does (CARGO_PSIBASE_PSITEST, or psitest beside it).
   build-cpp
           compile the app's C++ services into <built>: psibase's own
-          library from its sources, each service's sources, the link, and
-          the optimiser. Every command is printed before it is run. EVERY
+          library from its sources, the sources of each outside library a
+          service uses, each service's sources, the link, and the
+          optimiser. Every command is printed before it is run. EVERY
           PLACE IS NAMED, by its option or else by its variable, and none
           is looked for: the toolchain's folder, a WASI SDK (--toolchain,
           WASI_SDK_PREFIX); the psibase source tree, with PSIO at its pin
@@ -44,6 +46,14 @@ const USAGE: &str = "usage: app-build plan [<project>]
           optimiser named the build refuses, unless --not-optimised is
           said: then it stops after the link, and what it leaves is named
           <kind>.not-optimised.wasm, which is not what a deploy takes.
+          A service that uses an outside library ([lib.NAME]) needs one
+          place more: the folder that holds the library's archive, as the
+          file <name>-<commit>.tar.gz with the bytes of
+          <git>/archive/<commit>.tar.gz (--archives, APP_BUILD_ARCHIVES).
+          Nothing is fetched: the archive is held to the sha256 its table
+          pins and unpacked into <built>/outside/. Not built yet: a
+          library that is a folder of the project, and an outside library
+          with include-as.
           --jobs says how many compilers may run at one time (unsaid: 1).
   layout  make <folder>, the folder to deploy, from the modules in <built>
           (a file for each part the app has: service.wasm and

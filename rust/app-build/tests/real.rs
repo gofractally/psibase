@@ -198,6 +198,7 @@ fn auth_any_in_cpp_is_really_compiled() {
             made_by: "nothing: there is none".into(),
         },
         optimiser: None,
+        outside: Vec::new(),
     };
     let all = commands(&project, &app, &built, &with).unwrap();
     assert_eq!(all.len(), 2);
@@ -291,6 +292,7 @@ fn auth_any_in_cpp_is_linked_with_the_library_this_build_compiled() {
         },
         // (stopped after the link: the whole build is the next test)
         optimiser: None,
+        outside: Vec::new(),
     };
     let all = commands(&project, &app, &built, &with).unwrap();
     for command in &all {

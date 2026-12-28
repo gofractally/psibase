@@ -26,3 +26,9 @@ ipfs-core = { path = "../../packages/user/Ipfs/core", version = "0.29.0" }
 # nothing new comes into the lock.
 sha2 = "0.10.9"
 toml_edit = { version = "0.22.27", default-features = false, features = ["parse"] }
+# What reads the archive of an outside library a C++ part uses
+# (src/outside.rs): the archive is a tar that is compressed with gzip, and
+# this is its decompression, in Rust alone. The version the node's lock
+# holds, and of the crates it brings (miniz_oxide, crc32fast, adler2) the
+# versions that lock holds.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
