@@ -27,10 +27,18 @@ dependencies = [
 name = "app-build"
 version = "0.29.0"
 dependencies = [
+ "app-reader",
  "flate2",
  "ipfs-core",
  "psizam",
  "sha2",
+ "toml_edit",
+]
+
+[[package]]
+name = "app-reader"
+version = "0.29.0"
+dependencies = [
  "toml_edit",
 ]
 

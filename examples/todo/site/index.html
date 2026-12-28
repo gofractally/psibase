@@ -4,7 +4,12 @@
 
     What it is. A VIEW of the app's client plugin: it draws what the plugin
     answers and tells the plugin what the person did. All of that is in
-    src/todo.ts; this file is only the page's frame.
+    ../ui/src/todo.ts; this file is only the page's frame, its shell.
+
+    This folder is carried into the app's folder as it is. The one line a
+    build changes is the last of the body: it names the script by the file
+    the script is made from (app.toml's `entry`), and in the app's folder it
+    names what a build makes of that file, ./app.js.
 
     The same page runs in two places without knowing which: at the top of
     its own host, and in a frame of the network's home page (the dock). The
@@ -46,6 +51,6 @@
             <!-- What just happened, or what went wrong, in words. -->
             <p id="status" role="status"></p>
         </main>
-        <script type="module" src="/todo.js"></script>
+        <script type="module" src="/ui/src/todo.ts"></script>
     </body>
 </html>

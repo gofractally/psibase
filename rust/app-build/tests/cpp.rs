@@ -707,9 +707,8 @@ uses = [\"z\"]
 stack-size = 32768
 
 [lib.z]
-git = \"https://example.invalid/them/z\"
-commit = \"0123456789abcdef0123456789abcdef01234567\"
-sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"
+handle = \"bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu\"
+locations = [\"https://example.invalid/them/z/archive/0123.tar.gz\"]
 include = \"inc\"
 defines = [\"A=1\", \"B\"]
 ";

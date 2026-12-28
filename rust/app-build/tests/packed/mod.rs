@@ -6,7 +6,6 @@
 #![allow(dead_code)]
 
 use app_build::{Library, Origin, Role};
-use sha2::{Digest, Sha256};
 use std::io::Write;
 
 /// One entry of an archive.
@@ -22,8 +21,9 @@ pub enum Entry<'a> {
     Other(&'a str, u8, &'a str),
 }
 
-/// A commit, as a table names one.
-pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// Where the archive of the library `z` is to be had, as its table says
+/// it. (No test asks for it: nothing is fetched.)
+pub const LOCATION: &str = "https://example.invalid/them/z/archive/0123.tar.gz";
 
 /// The record a commit's archive begins with: it holds the commit's id.
 pub const OF_A_COMMIT: Entry<'static> = Entry::Other(
@@ -85,29 +85,28 @@ pub fn archive(entries: &[Entry]) -> Vec<u8> {
     gzip(&tar(entries))
 }
 
-/// The hash a table pins an archive by.
-pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+/// The handle a table names an archive by: the one the file store gives
+/// a file of these bytes.
+pub fn handle(bytes: &[u8]) -> String {
+    ipfs_core::handle_of(bytes).to_string()
 }
 
-/// The outside library `name` at [`COMMIT`], as a description's table
-/// says it: pinned by `sha256`, its headers in `include`, with the
-/// sources it lists (or none) and two defines.
-pub fn library(name: &str, sha256: &str, include: &str, sources: Option<&[&str]>) -> Library {
+/// The outside library `name`, as a description's table says it: its
+/// archive named by `handle` and to be had from [`LOCATION`], its
+/// headers in `include`, with the sources it lists (or none) and two
+/// defines.
+pub fn library(name: &str, handle: &str, include: &str, sources: Option<&[&str]>) -> Library {
     Library {
         name: name.to_string(),
         origin: Origin::Outside {
-            git: "https://example.invalid/them/z".to_string(),
-            commit: COMMIT.to_string(),
-            sha256: sha256.to_string(),
+            handle: handle.to_string(),
+            locations: vec![LOCATION.to_string()],
             include: include.to_string(),
             include_as: None,
             sources: sources.map(|listed| listed.iter().map(|s| s.to_string()).collect()),
             defines: vec!["A=1".to_string(), "B".to_string()],
         },
         used_by: vec![Role::Service],
+        used_by_modules: Vec::new(),
     }
 }

@@ -48,20 +48,23 @@ const USAGE: &str = "usage: app-build plan [<project>]
           <kind>.not-optimised.wasm, which is not what a deploy takes.
           A service that uses an outside library ([lib.NAME]) needs one
           place more: the folder that holds the library's archive, as the
-          file <name>-<commit>.tar.gz with the bytes of
-          <git>/archive/<commit>.tar.gz (--archives, APP_BUILD_ARCHIVES).
-          Nothing is fetched: the archive is held to the sha256 its table
-          pins and unpacked into <built>/outside/. Not built yet: a
-          library that is a folder of the project, and an outside library
-          with include-as.
+          file <name>-<handle>.tar.gz (--archives, APP_BUILD_ARCHIVES);
+          the handle is the one its table names, as `psibase files id`
+          prints it of the archive. Nothing is fetched: the archive is
+          held to that handle and unpacked into <built>/outside/, and
+          where it is not there the build says the locations the table
+          names. Not built yet: a library that is a folder of the
+          project, and an outside library with include-as.
           --jobs says how many compilers may run at one time (unsaid: 1).
   layout  make <folder>, the folder to deploy, from the modules in <built>
           (a file for each part the app has: service.wasm and
           service.schema.json, query.wasm and its schema, plugin.wasm,
-          cli.wasm), the pages where their own build left them, and the
-          project's profile.json, terms-of-service.md and appstore/.
-          psibase.json is written from the description. <folder> must not
-          exist yet. Nothing is compiled.";
+          cli.wasm), the pages that are a folder taken as it is ([pages]
+          source), and the project's profile.json, terms-of-service.md
+          and appstore/. psibase.json is written from the description.
+          <folder> must not exist yet. Nothing is compiled, and no
+          bundler runs: pages bundled from a file ([pages] entry) are the
+          toolkit's to build, and an app that has them is refused here.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

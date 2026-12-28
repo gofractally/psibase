@@ -17,6 +17,9 @@ publish = false
 [workspace]
 
 [dependencies]
+# What reads app.toml: the one reader, which the toolkit runs too (as a
+# WebAssembly module). It reads no file; src/lib.rs gives it the folder.
+app-reader = { path = "../app-reader", version = "0.29.0" }
 # The plugin and the terminal view are stored compressed, by the file
 # store's own rule of how a file is compressed (`compress::compress`): a
 # module has one compressed form in the tree, whichever tool made it.
@@ -25,6 +28,7 @@ ipfs-core = { path = "../../packages/user/Ipfs/core", version = "0.29.0" }
 # (src/library.rs). The version the file store's own rule is built with:
 # nothing new comes into the lock.
 sha2 = "0.10.9"
+# What reads a psibase source tree's own description (src/kit.rs).
 toml_edit = { version = "0.22.27", default-features = false, features = ["parse"] }
 # What reads the archive of an outside library a C++ part uses
 # (src/outside.rs): the archive is a tar that is compressed with gzip, and

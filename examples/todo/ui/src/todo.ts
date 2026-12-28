@@ -1,8 +1,8 @@
 // THE PAGE'S SCRIPT: a view of the app's client plugin.
 //
-// What it is. The code behind index.html. It does three things: asks the
-// plugin for the list and draws it; tells the plugin what the person did
-// (add, done, remove); and shows who is signed in.
+// What it is. The code behind ../../site/index.html. It does three things:
+// asks the plugin for the list and draws it; tells the plugin what the
+// person did (add, done, remove); and shows who is signed in.
 //
 // What it does NOT do, and cannot: build a transaction, send a query, hold
 // a session or a key. It has no `fetch`. Everything goes through

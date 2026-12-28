@@ -6,6 +6,10 @@
 //! the order account, code, site, dependencies, one line break at the end.
 
 use crate::App;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// A value of the manifest: a text, yes or no, or members in order.
 enum Json {

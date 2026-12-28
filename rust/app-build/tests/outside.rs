@@ -1,6 +1,6 @@
 //! An outside library a C++ part uses: its archive is taken from a folder
-//! that is named, held to the hash its table pins, and unpacked by the
-//! build itself.
+//! that is named, held to the handle its table names it by, and unpacked
+//! by the build itself.
 //!
 //! Nothing is fetched by these tests and no program is run: each archive
 //! is a small one the test makes (tests/packed), written into a folder
@@ -9,9 +9,9 @@
 
 mod packed;
 
-use app_build::outside::{address, archive, file_name, take, Taken, ARCHIVES_VARIABLE};
+use app_build::outside::{archive, file_name, take, Taken, ARCHIVES_VARIABLE};
 use app_build::{Library, Origin, Role};
-use packed::{Entry, COMMIT, OF_A_COMMIT};
+use packed::{Entry, LOCATION, OF_A_COMMIT};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,9 +28,16 @@ impl Scratch {
         Scratch(dir)
     }
 
-    /// The archive of the library `z`, with these bytes: where it is.
+    /// The archive of the library `z`, with these bytes, under the name
+    /// their handle gives it: where it is.
     fn archive(&self, bytes: &[u8]) -> PathBuf {
-        let file = self.0.join("archives").join(file_name("z", COMMIT));
+        self.archive_as(&packed::handle(bytes), bytes)
+    }
+
+    /// These bytes as the archive of the library `z` that `handle`
+    /// names, whether it is their handle or not: where it is.
+    fn archive_as(&self, handle: &str, bytes: &[u8]) -> PathBuf {
+        let file = self.0.join("archives").join(file_name("z", handle));
         fs::write(&file, bytes).unwrap();
         file
     }
@@ -39,13 +46,13 @@ impl Scratch {
         self.0.join("built")
     }
 
-    /// Where the library `z` is unpacked.
-    fn tree(&self) -> PathBuf {
-        self.built().join("outside").join(format!("z-{COMMIT}"))
+    /// Where the library `z` whose archive `handle` names is unpacked.
+    fn tree(&self, handle: &str) -> PathBuf {
+        self.built().join("outside").join(format!("z-{handle}"))
     }
 
-    fn read(&self, path: &str) -> String {
-        let file = self.tree().join(path);
+    fn read(&self, handle: &str, path: &str) -> String {
+        let file = self.tree(handle).join(path);
         fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()))
     }
 
@@ -110,8 +117,8 @@ fn of_a_library() -> Vec<u8> {
 }
 
 /// AN OUTSIDE LIBRARY IS TAKEN FROM ITS ARCHIVE: the file of the named
-/// folder that is named for the library and its commit, held to the hash
-/// the table pins, and unpacked into `<built>/outside/<name>-<commit>`
+/// folder that is named for the library and its handle, held to that
+/// handle, and unpacked into `<built>/outside/<name>-<handle>`
 /// without the archive's one top folder. The sources are the ones the
 /// table lists, in its order; where it lists none, every `.c` and `.cpp`
 /// file under `src/`, in order, and no file from anywhere else.
@@ -122,15 +129,30 @@ fn of_a_library() -> Vec<u8> {
 fn an_outside_library_is_taken_from_its_archive_and_unpacked() {
     let scratch = Scratch::new("taken");
     let bytes = of_a_library();
-    let hash = packed::sha256(&bytes);
+    let handle = packed::handle(&bytes);
     let file = scratch.archive(&bytes);
+    // (the handle is the one the file store gives a file of one chunk)
+    assert!(
+        handle.len() == 59 && handle.starts_with("bafkrei"),
+        "{handle}"
+    );
     assert_eq!(
-        file_name("z", COMMIT),
-        "z-0123456789abcdef0123456789abcdef01234567.tar.gz"
+        file_name(
+            "z",
+            "bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu"
+        ),
+        "z-bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu.tar.gz"
+    );
+    assert_eq!(
+        file,
+        scratch
+            .0
+            .join("archives")
+            .join(format!("z-{handle}.tar.gz"))
     );
     assert_eq!(ARCHIVES_VARIABLE, "APP_BUILD_ARCHIVES");
 
-    let listed = packed::library("z", &hash, "inc", Some(&["src/b.cpp", "src/a.c"]));
+    let listed = packed::library("z", &handle, "inc", Some(&["src/b.cpp", "src/a.c"]));
     assert_eq!(
         archive(&listed, Some(&scratch.0.join("archives"))).unwrap(),
         file
@@ -140,13 +162,13 @@ fn an_outside_library_is_taken_from_its_archive_and_unpacked() {
         taken,
         Taken {
             name: "z".to_string(),
-            folder: scratch.tree(),
-            include: scratch.tree().join("inc"),
+            folder: scratch.tree(&handle),
+            include: scratch.tree(&handle).join("inc"),
             sources: vec!["src/b.cpp".to_string(), "src/a.c".to_string()],
             defines: vec!["A=1".to_string(), "B".to_string()],
         }
     );
-    let tree = format!("z-{COMMIT}");
+    let tree = format!("z-{handle}");
     assert_eq!(
         scratch.unpacked(),
         [
@@ -160,39 +182,39 @@ fn an_outside_library_is_taken_from_its_archive_and_unpacked() {
         ]
         .map(|path| format!("{tree}/{path}"))
     );
-    assert_eq!(scratch.read("inc/z.h"), "// z.h\n");
-    assert_eq!(scratch.read("src/deep/d.c"), "// d\n");
+    assert_eq!(scratch.read(&handle, "inc/z.h"), "// z.h\n");
+    assert_eq!(scratch.read(&handle, "src/deep/d.c"), "// d\n");
 
     // changed and added since: gone with the next build
-    fs::write(scratch.tree().join("src/a.c"), "// mine\n").unwrap();
-    fs::write(scratch.tree().join("src/more.c"), "// more\n").unwrap();
-    let unsaid = packed::library("z", &hash, "inc", None);
+    fs::write(scratch.tree(&handle).join("src/a.c"), "// mine\n").unwrap();
+    fs::write(scratch.tree(&handle).join("src/more.c"), "// more\n").unwrap();
+    let unsaid = packed::library("z", &handle, "inc", None);
     let taken = take(&unsaid, &file, &scratch.built()).unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(taken.sources, ["src/a.c", "src/b.cpp", "src/deep/d.c"]);
-    assert_eq!(scratch.read("src/a.c"), "// a\n");
-    assert!(!scratch.tree().join("src/more.c").exists());
+    assert_eq!(scratch.read(&handle, "src/a.c"), "// a\n");
+    assert!(!scratch.tree(&handle).join("src/more.c").exists());
     assert_eq!(scratch.unpacked().len(), 7);
 }
 
 /// AN ARCHIVE OF OTHER BYTES IS REFUSED BEFORE IT IS READ AS ONE: the
-/// refusal names the hash it has and the hash the table pins, and
+/// refusal names the handle it has and the handle the table names, and
 /// nothing of it is unpacked. (One byte more after a whole archive: it
 /// would unpack to the same files.)
 #[test]
 fn an_archive_of_other_bytes_is_refused_and_nothing_is_unpacked() {
     let scratch = Scratch::new("other-bytes");
-    let pinned = packed::sha256(&of_a_library());
+    let named = packed::handle(&of_a_library());
     let mut other = of_a_library();
     other.push(0);
-    let file = scratch.archive(&other);
-    let library = packed::library("z", &pinned, "inc", None);
+    let file = scratch.archive_as(&named, &other);
+    let library = packed::library("z", &named, "inc", None);
     assert_eq!(
         take(&library, &file, &scratch.built()).unwrap_err(),
         format!(
-            "{} is not the archive [lib.z] pins: its sha256 is {}, and the description says \
-             {pinned}. Nothing of it was unpacked",
+            "{} is not the archive [lib.z] names: its handle is {}, and the description says \
+             {named}. Nothing of it was unpacked",
             file.display(),
-            packed::sha256(&other)
+            packed::handle(&other)
         )
     );
     assert!(!scratch.built().exists());
@@ -200,21 +222,20 @@ fn an_archive_of_other_bytes_is_refused_and_nothing_is_unpacked() {
 
 /// NOTHING IS FETCHED. Where no folder of archives is named, or the
 /// library's archive is not in the one that is, the build refuses and
-/// says which file it is and where its bytes are.
+/// says which file it is and where the description says its bytes are
+/// to be had: every location, in the order written, or that it names
+/// none.
 #[test]
 fn an_archive_that_is_not_there_is_never_fetched() {
     let scratch = Scratch::new("not-there");
-    let library = packed::library("z", &"0".repeat(64), "inc", None);
-    assert_eq!(
-        address("https://example.invalid/them/z/", "abc"),
-        "https://example.invalid/them/z/archive/abc.tar.gz"
+    let handle = packed::handle(b"an archive that is nowhere");
+    let library = packed::library("z", &handle, "inc", None);
+    let file = format!("z-{handle}.tar.gz");
+    let put = format!(
+        "This build fetches nothing: put the archive's bytes into a folder, as the file {file}, \
+         and name that folder with --archives or in APP_BUILD_ARCHIVES."
     );
-    let file = format!("z-{COMMIT}.tar.gz");
-    let at = format!("https://example.invalid/them/z/archive/{COMMIT}.tar.gz");
-    let how = format!(
-        "This build fetches nothing: put the bytes of {at} into a folder, as the file {file}, \
-         and name that folder with --archives or in APP_BUILD_ARCHIVES"
-    );
+    let how = format!("{put} The description says where they are to be had: {LOCATION}");
     assert_eq!(
         archive(&library, None).unwrap_err(),
         format!("[lib.z] is an outside library, and no folder of archives is named. {how}")
@@ -228,9 +249,35 @@ fn an_archive_that_is_not_there_is_never_fetched() {
             archives.join(&file).display()
         )
     );
-    // (an archive of another commit of the same library is not its)
-    fs::write(archives.join(file.replace("0123", "9999")), "").unwrap();
+    // (an archive of other bytes of the same library is not its)
+    let other = file_name("z", &packed::handle(b"other bytes"));
+    fs::write(archives.join(other), "").unwrap();
     assert!(archive(&library, Some(&archives)).is_err());
+
+    // two locations, and none
+    let mut several = packed::library("z", &handle, "inc", None);
+    let Origin::Outside { locations, .. } = &mut several.origin else {
+        panic!()
+    };
+    locations.push("https://example.invalid/mirror/z.tar.gz".to_string());
+    assert_eq!(
+        archive(&several, None).unwrap_err(),
+        format!(
+            "[lib.z] is an outside library, and no folder of archives is named. {how}, \
+             https://example.invalid/mirror/z.tar.gz"
+        )
+    );
+    let Origin::Outside { locations, .. } = &mut several.origin else {
+        panic!()
+    };
+    locations.clear();
+    assert_eq!(
+        archive(&several, None).unwrap_err(),
+        format!(
+            "[lib.z] is an outside library, and no folder of archives is named. {put} The \
+             description names no place they are to be had from"
+        )
+    );
 
     // A library of the project has no archive.
     let own = Library {
@@ -239,6 +286,7 @@ fn an_archive_that_is_not_there_is_never_fetched() {
             folder: "libraries/own".to_string(),
         },
         used_by: vec![Role::Service],
+        used_by_modules: Vec::new(),
     };
     assert_eq!(
         archive(&own, Some(&archives)).unwrap_err(),
@@ -300,13 +348,13 @@ fn an_archive_that_holds_more_than_files_and_folders_is_refused() {
         (
             "beside",
             with(Entry::File("other/b.c", "// b\n")),
-            "it holds `other/b.c` beside its top folder `z-1`: a commit's archive has one top \
+            "it holds `other/b.c` beside its top folder `z-1`: a library's archive has one top \
              folder and everything below it",
         ),
         (
             "beside-file",
             with(Entry::File("b.c", "// b\n")),
-            "it holds `b.c` beside its top folder `z-1`: a commit's archive has one top folder \
+            "it holds `b.c` beside its top folder `z-1`: a library's archive has one top folder \
              and everything below it",
         ),
         ("cut-short", cut_short, "it is cut short in `z-1/src/a.c`"),
@@ -315,7 +363,7 @@ fn an_archive_that_holds_more_than_files_and_folders_is_refused() {
     for (name, bytes, why) in cases {
         let scratch = Scratch::new(&format!("refused-{name}"));
         let file = scratch.archive(&bytes);
-        let library = packed::library("z", &packed::sha256(&bytes), "inc", None);
+        let library = packed::library("z", &packed::handle(&bytes), "inc", None);
         assert_eq!(
             take(&library, &file, &scratch.built()).unwrap_err(),
             format!(
@@ -331,7 +379,7 @@ fn an_archive_that_holds_more_than_files_and_folders_is_refused() {
     let scratch = Scratch::new("refused-no-gzip");
     let bytes = packed::tar(&good);
     let file = scratch.archive(&bytes);
-    let library = packed::library("z", &packed::sha256(&bytes), "inc", None);
+    let library = packed::library("z", &packed::handle(&bytes), "inc", None);
     let said = take(&library, &file, &scratch.built()).unwrap_err();
     assert!(
         said.contains(" is not an archive this build unpacks: it is not compressed with gzip ("),
@@ -343,7 +391,7 @@ fn an_archive_that_holds_more_than_files_and_folders_is_refused() {
     let scratch = Scratch::new("refused-none");
     let bytes = packed::archive(&good);
     let file = scratch.archive(&bytes);
-    let library = packed::library("z", &packed::sha256(&bytes), "inc", None);
+    let library = packed::library("z", &packed::handle(&bytes), "inc", None);
     assert_eq!(
         take(&library, &file, &scratch.built()).unwrap().sources,
         ["src/a.c"]
@@ -353,25 +401,27 @@ fn an_archive_that_holds_more_than_files_and_folders_is_refused() {
 /// NOTHING IS REMOVED BESIDE THE LIBRARY'S OWN FOLDER. The folder a
 /// library is unpacked into, which is removed before it is unpacked
 /// anew, is one name below `<built>/outside`: a library whose name or
-/// commit is more than one name of a path is refused before anything is
+/// handle is more than one name of a path is refused before anything is
 /// made or removed, and a folder such a name would reach is as it was.
+/// (A description that is read holds no such name and no such handle;
+/// this holds for a library however it was made.)
 #[test]
 fn nothing_is_removed_beside_the_librarys_own_folder() {
     let scratch = Scratch::new("one-name");
     let bytes = of_a_library();
-    let hash = packed::sha256(&bytes);
+    let handle = packed::handle(&bytes);
     let file = scratch.archive(&bytes);
-    // (`<built>/outside/../kept-<commit>` is `<built>/kept-<commit>`)
-    let beside = scratch.built().join(format!("kept-{COMMIT}"));
+    // (`<built>/outside/../kept-<handle>` is `<built>/kept-<handle>`)
+    let beside = scratch.built().join(format!("kept-{handle}"));
     fs::create_dir_all(scratch.built().join("outside")).unwrap();
     fs::create_dir_all(&beside).unwrap();
     fs::write(beside.join("mine.txt"), "mine\n").unwrap();
 
-    let library = packed::library("../kept", &hash, "inc", None);
+    let library = packed::library("../kept", &handle, "inc", None);
     assert_eq!(
         take(&library, &file, &scratch.built()).unwrap_err(),
         format!(
-            "[lib.../kept] at the commit `{COMMIT}`: a library's name and its commit are each \
+            "[lib.../kept] with the handle `{handle}`: a library's name and its handle are each \
              one name of a path, since they name the folder its archive is unpacked into, \
              which is removed before it is unpacked anew. Nothing was made or removed"
         )
@@ -382,16 +432,17 @@ fn nothing_is_removed_beside_the_librarys_own_folder() {
     );
     assert_eq!(scratch.left(), [""; 0]);
 
-    // a commit that is a path, and names that are none
-    for (name, commit) in [("z", "x/../../kept"), ("", COMMIT), ("..", COMMIT)] {
-        let mut library = packed::library(name, &hash, "inc", None);
-        if let Origin::Outside { commit: its, .. } = &mut library.origin {
-            *its = commit.to_string();
-        }
+    // a handle that is a path, and names that are none
+    for (name, named) in [
+        ("z", "x/../../kept"),
+        ("", handle.as_str()),
+        ("..", handle.as_str()),
+    ] {
+        let library = packed::library(name, named, "inc", None);
         let said = take(&library, &file, &scratch.built()).unwrap_err();
         assert!(
             said.ends_with("Nothing was made or removed"),
-            "{name} {commit}: {said}"
+            "{name} {named}: {said}"
         );
         assert_eq!(scratch.left(), [""; 0]);
     }
@@ -415,11 +466,11 @@ fn copy<'a>(entry: &Entry<'a>) -> Entry<'a> {
 fn a_tables_sources_and_headers_are_held_to_the_librarys_tree() {
     let scratch = Scratch::new("held");
     let bytes = of_a_library();
-    let hash = packed::sha256(&bytes);
+    let handle = packed::handle(&bytes);
     let file = scratch.archive(&bytes);
-    let tree = scratch.tree();
+    let tree = scratch.tree(&handle);
     for source in ["src/none.c", "src/inner.h", "src/../src/a.c", "src"] {
-        let library = packed::library("z", &hash, "inc", Some(&["src/a.c", source]));
+        let library = packed::library("z", &handle, "inc", Some(&["src/a.c", source]));
         assert_eq!(
             take(&library, &file, &scratch.built()).unwrap_err(),
             format!(
@@ -429,7 +480,7 @@ fn a_tables_sources_and_headers_are_held_to_the_librarys_tree() {
             )
         );
     }
-    let library = packed::library("z", &hash, "include", None);
+    let library = packed::library("z", &handle, "include", None);
     assert_eq!(
         take(&library, &file, &scratch.built()).unwrap_err(),
         format!(
@@ -446,16 +497,17 @@ fn a_tables_sources_and_headers_are_held_to_the_librarys_tree() {
         Entry::File("z-1/src/notes.txt", "notes\n"),
     ]);
     let file = scratch.archive(&bytes);
-    let library = packed::library("z", &packed::sha256(&bytes), "inc", None);
+    let handle = packed::handle(&bytes);
+    let library = packed::library("z", &handle, "inc", None);
     assert_eq!(
         take(&library, &file, &scratch.built()).unwrap_err(),
         format!(
             "[lib.z] lists no sources, and the library's tree has no .c or .cpp file under \
              `src/` ({}). Say which files are compiled: sources = [\"...\"]",
-            tree.display()
+            scratch.tree(&handle).display()
         )
     );
-    let library = packed::library("z", &packed::sha256(&bytes), "inc", Some(&["lib/a.c"]));
+    let library = packed::library("z", &handle, "inc", Some(&["lib/a.c"]));
     assert_eq!(
         take(&library, &file, &scratch.built()).unwrap().sources,
         ["lib/a.c"]

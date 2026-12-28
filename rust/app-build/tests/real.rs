@@ -12,8 +12,8 @@
 //! APP_BUILD_WASM_OPT   Binaryen's wasm-opt (133 or newer), the program itself
 //! APP_BUILD_JOBS       how many compilers may run at one time (unsaid: 1)
 //! APP_BUILD_ARCHIVES   for verify-k1 alone: the folder that holds the archive
-//!                      of libsecp256k1 its description pins, as the file
-//!                      `secp256k1-<commit>.tar.gz` (src/outside.rs)
+//!                      of libsecp256k1 its description names, as the file
+//!                      `secp256k1-<handle>.tar.gz` (src/outside.rs)
 //! ```
 //!
 //! The psibase source tree is the tree this crate is in, with PSIO in

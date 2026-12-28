@@ -13,12 +13,12 @@ source = "src"
 uses = ["secp256k1"]
 stack-size = 32768
 
-# libsecp256k1 0.6.0, at the commit its tag v0.6.0 names. sha256 is of the
-# archive of that commit (<git>/archive/<commit>.tar.gz). The root
-# CMakeLists.txt pins the archive of the tag (WASM_SECP256K1_SHA256), which
-# is other bytes with the same files: the two were unpacked and compared when
-# this hash was taken. Its header is in include/ and is asked for as
-# <secp256k1.h>.
+# libsecp256k1 0.6.0: the archive of its tag v0.6.0, which the root
+# CMakeLists.txt fetches too, from the same address. `handle` is the handle
+# the file store gives that archive (`psibase files id <archive>`), taken
+# from the bytes that build holds to its hash (WASM_SECP256K1_SHA256); the
+# archive is larger than one chunk, so the handle is not that hash written
+# another way. Its header is in include/ and is asked for as <secp256k1.h>.
 #
 # `sources` are the three files its own build compiles into the library
 # (its src/CMakeLists.txt): the rest of src/ is headers, tests and tools.
@@ -40,9 +40,10 @@ stack-size = 32768
 # library's own callbacks call fprintf, the C library's printing is linked
 # with them, and that holds floats, which a claim's code may not.
 [lib.secp256k1]
-git = "https://github.com/bitcoin-core/secp256k1"
-commit = "0cdc758a56360bf58a851fe91085a327ec97685a"
-sha256 = "385c115a21ee1ff31d0b0320acc2b278c92f7bde971f510566ad481a38835be0"
+handle = "bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q"
+locations = [
+    "https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz",
+]
 sources = [
     "src/secp256k1.c",
     "src/precomputed_ecmult.c",

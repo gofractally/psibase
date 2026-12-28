@@ -1,0 +1,34 @@
+# The reader of an app's description (app.toml): what the file says, held
+# to the names of the project's files. It reads no file itself, so the same
+# code is what psibase's own build calls (rust/app-build) and what the
+# toolkit runs in a browser, as a WebAssembly module with no imports
+# (module.sh builds it).
+#
+# A workspace of its own, with its own lock: the module is built from this
+# folder alone. Its lock holds, for every crate from outside, the version
+# the lock of rust/app-build holds: `cargo update` or `cargo
+# generate-lockfile` undoes that.
+[package]
+name = "app-reader"
+description = "Reads an app.toml against the names of the project's files; builds as a WebAssembly module with no imports"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+# rlib: what rust/app-build links. cdylib: the module (module.sh).
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+toml_edit = { version = "=0.22.27", default-features = false, features = ["parse"] }
+
+# The module's build (module.sh). A build of rust/app-build does not read
+# this: a profile is the building workspace's.
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "z"
+panic = "abort"
+strip = true
