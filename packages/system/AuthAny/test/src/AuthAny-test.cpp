@@ -543,3 +543,55 @@ TEST_CASE("auth-none and auth-sig answer the same with the gateway's facts")
    CHECK(!answered(t, bob, service, five(gateway, keyed, keyed)));
    CHECK(!answered(t, bob, service, five(gateway, keyed, bob)));
 }
+
+// A FIFTH ARGUMENT THAT IS NOT AN ACCOUNT IS REFUSED: `signedIn` is eight
+// bytes where it is named, and bytes of any other size in its place are
+// refused by the entry, before the action runs ("invalid argument
+// encoding for <method>: ", and then the codec's own words). The same
+// call and the same expectation as for the Rust form
+// (`the_new_arguments_are_refused_where_they_are_not_well_formed` of
+// rust/node/psinode-native/tests/system_services.rs).
+// FAULT this keeps out: `checkAuthSys` declares four arguments. Whatever
+// bytes stand in the fifth place are then passed over as a later member
+// is, and the question is answered as if no sign-in were named.
+TEST_CASE("auth-any: a fifth argument of the wrong size is refused")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   // alice is left to her host
+   REQUIRE(t.from(alice).to<AuthAny>().setHost(bytes("kept")).succeeded());
+
+   // The arguments with these bytes where the sign-in stands
+   auto withBytes = [&](std::vector<char> signedIn)
+   {
+      return psio::to_pssz(
+          std::tuple(gateway, alice, ServiceMethod{}, std::vector<Claim>{}, std::move(signedIn)));
+   };
+   const auto number = psio::to_pssz(alice);
+   REQUIRE(number.size() == 8);
+   // (eight bytes in that place are the argument: alice's own sign-in)
+   REQUIRE(withBytes(number) == five(gateway, alice, alice));
+   CHECK(answered(t, bob, AuthAny::service, withBytes(number)));
+
+   const auto words = "invalid argument encoding for " + MethodNumber{"checkAuthSys"}.str() + ": ";
+   auto       nine  = number;
+   nine.push_back('\0');
+   const std::vector<std::vector<char>> wrong{
+       {number.begin(), number.begin() + 1},
+       {number.begin(), number.begin() + 4},
+       {number.begin(), number.begin() + 7},
+       nine,
+   };
+   for (const auto& signedIn : wrong)
+   {
+      INFO(signedIn.size() << " bytes where the sign-in stands");
+      t.startBlock(0);
+      TraceResult asked(
+          t.pushTransaction(t.makeTransaction({Action{.sender  = bob,
+                                                      .service = AuthAny::service,
+                                                      .method  = "checkAuthSys"_m,
+                                                      .rawData = withBytes(signedIn)}})));
+      CHECK(asked.failed(words));
+   }
+}

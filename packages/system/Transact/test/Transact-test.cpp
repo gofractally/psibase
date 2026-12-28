@@ -7279,8 +7279,9 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
 // (The cases of the Rust form are in
 // rust/node/psinode-native/tests/system_services.rs:
 // `transact_tells_the_first_senders_auth_service_what_a_gateway_told_it`,
-// `a_trial_holds_every_sender_to_what_the_gateway_told` and
-// `a_block_names_no_gateway`.)
+// `a_trial_holds_every_sender_to_what_the_gateway_told`,
+// `a_block_names_no_gateway` and
+// `the_new_arguments_are_refused_where_they_are_not_well_formed`.)
 namespace
 {
    // The arguments of `checkAuthSys` as Transact packs them for `sender`'s
@@ -7349,6 +7350,15 @@ namespace
       const auto words = "Authorization for " + sender.str() + " -> accounts::exists failed";
       return trace.error && trace.error->find(words) != std::string::npos;
    }
+
+   // A gateway as a later reader may have it: one more optional member
+   // after `signedIn`
+   struct GatewayOfLater
+   {
+      std::optional<AccountNumber> signedIn;
+      std::optional<std::uint32_t> more;
+      PSIO_REFLECT(GatewayOfLater, signedIn, more)
+   };
 }  // namespace
 
 // FAULT this keeps out: the bit is not set where a gateway is named, so an
@@ -7445,4 +7455,85 @@ TEST_CASE("Transact: what a gateway told reaches the auth service of every sende
    auto applied = t.pushTransaction(both);
    INFO(applied.error.value_or(""));
    CHECK(!applied.error);
+}
+
+// A GATEWAY THAT IS NOT WELL FORMED: the same calls as for the Rust form,
+// with one expectation each.
+// 1. A gateway with a member after `signedIn` that no reader knows yet is
+//    READ: the member a reader knows is taken and the later one is passed
+//    over (a record grows by optional members at its end).
+// 2. A gateway that is not in its shortest form is REFUSED. A last member
+//    that is absent is left out by whoever writes the bytes: nobody signed
+//    in is not an absent `signedIn` written in its place, and no gateway is
+//    not an absent `gateway` written in its place.
+// A refusal is the entry's, before the action runs: "invalid argument
+// encoding for <method>: ", and then the codec's own words.
+// FAULT this keeps out: `checkFirstAuth` declares no `gateway`. Whatever
+// bytes stand in that place are then passed over as a later member is.
+TEST_CASE("Transact: a gateway that is not well formed")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice"_a);
+   auto             bob   = t.addAccount("bob"_a);
+   // alice is left to her host
+   REQUIRE(t.from(alice).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+
+   const auto flags  = AuthInterface::readOnlyFlag | AuthInterface::gatewayFlag;
+   const auto nobody = std::optional<AccountNumber>{};
+   const auto number = psio::to_pssz(alice);
+   REQUIRE(number.size() == 8);
+   auto then = [](std::vector<char> bytes, const std::vector<char>& more)
+   {
+      bytes.insert(bytes.end(), more.begin(), more.end());
+      return bytes;
+   };
+   auto asked = [&](const auto& gateway)
+   { return firstAuthAsked(t, bob, {existsAskedBy(alice)}, gateway); };
+   auto questionWith = [&](const TransactionTrace& trace, std::optional<AccountNumber> signedIn)
+   {
+      return std::ranges::count(authQuestionsIn(trace, AuthAny::service),
+                                gatewayQuestion(flags, alice, signedIn)) == 1;
+   };
+
+   // Bytes in the place of the gateway are the gateway as written: a
+   // present gateway packs as its own bytes
+   REQUIRE(psio::to_pssz(Gateway{}) == std::vector<char>{0});
+   REQUIRE(psio::to_pssz(Gateway{alice}) == then({1, 1}, number));
+   REQUIRE(psio::to_pssz(std::tuple(Checksum256{}, Transaction{}, psio::to_pssz(Gateway{alice}))) ==
+           psio::to_pssz(
+               std::tuple(Checksum256{}, Transaction{}, std::optional<Gateway>{Gateway{alice}})));
+   // (the bytes of a gateway as every caller writes it are taken)
+   {
+      auto trace = asked(psio::to_pssz(Gateway{alice}));
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+      CHECK(questionWith(trace, alice));
+   }
+
+   // 1. A LATER MEMBER: read, for the member that is known
+   {
+      // (two members written, the account, then the later member)
+      const auto later = psio::to_pssz(GatewayOfLater{alice, 7});
+      REQUIRE(later == then(then({2, 2, 10}, number), {7, 0, 0, 0}));
+      auto trace = asked(later);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      CHECK(psio::from_pssz<bool>(actionResult(trace, 0)));
+      CHECK(questionWith(trace, alice));
+   }
+   {
+      const auto later = psio::to_pssz(GatewayOfLater{nobody, 7});
+      REQUIRE(later == std::vector<char>{2, 2, 2, 7, 0, 0, 0});
+      CHECK(noAuthorityFor(asked(later), alice));
+   }
+
+   // 2. NOT THE SHORTEST FORM: refused by the entry
+   const auto words =
+       "invalid argument encoding for " + MethodNumber{"checkFirstAuth"}.str() + ": ";
+   // nobody signed in, written as an absent member (one member written,
+   // and it is absent)
+   CHECK(TraceResult(asked(std::vector<char>{1, 1})).failed(words));
+   // no gateway, written as an absent argument
+   CHECK(TraceResult(asked(std::vector<char>{})).failed(words));
 }
