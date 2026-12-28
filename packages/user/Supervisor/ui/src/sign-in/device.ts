@@ -441,6 +441,20 @@ export const settleWayFor = (name: string): void => pressedAgainst(signsInHere(n
 export const withWayFor = (name: string, params: Record<string, string>): Record<string, string> => (signsInHere(name) === "key" ? { ...params, other: "1" } : params);
 
 /**
+ * WHAT A `step=vault` LINK TO THIS PAGE IS SENT ON TO THE VAULT'S UNLOCK WITH (main.ts `begin`): the account and the
+ * way back, as its address has them, and this page's own word of the way (`withWayFor`). NOTHING ELSE OF THE ADDRESS
+ * GOES ON: whatever else the vault's unlock reads in its own address is the vault's own pages' to say.
+ */
+export const vaultStepSentOn = (query: URLSearchParams): Record<string, string> => {
+    const to: Record<string, string> = { do: "vault" };
+    for (const name of ["account", "return"]) {
+        const value = query.get(name);
+        if (value) to[name] = value;
+    }
+    return withWayFor(query.get("account") ?? "", to);
+};
+
+/**
  * Notes that the signing key of `name` (the one with this sequence value)
  * was sealed for a terminal at `at` (seconds since 1970), as the vault says
  * it was (passkey.ts `terminalNote`). Nothing if the account is not on this

@@ -72,10 +72,11 @@ const toPasskey = (back: string, fresh: boolean) => {
 
 /** This page again, to carry on with `go` once the passkey has been used. */
 const hereWith = (go: string) => {
-    // (Noted where only this origin writes: the address alone carries nothing on. go-mark.ts.)
-    noteGo(window.sessionStorage, go, account, ticketId);
     const url = new URL(location.href);
     url.searchParams.set("go", go);
+    // (Noted where only this origin writes: the address alone carries nothing on, and by an address alone no use of
+    // the passkey counts for what this page does next. The note says where the visitor comes back to. go-mark.ts.)
+    noteGo(window.sessionStorage, go, account, ticketId, url.href);
     return url.href;
 };
 

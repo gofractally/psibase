@@ -42,7 +42,8 @@
 //   ?do=vault&account=<name>[&fresh=1][&again=1]&return=<a page of this network>
 //        Opens the account's vault with its passkey, for the vault's own
 //        page or an app that found it locked. `fresh`: the passkey is used
-//        anew for one action on the vault's page.
+//        anew for one action on the vault's page, which asks by its own
+//        note (../go-mark.ts); in an address alone it says nothing.
 //
 //   `other=1` on any of them: whoever sent the visitor says they chose "Other options" there. The account's secret
 //        key is asked for at once, in place of the passkey, and no passkey is asked for unless they go back to it
@@ -65,6 +66,7 @@ import { wifEncode } from "./common-lib";
 import { readRecord } from "../cli-login/chain-record";
 import { noteChosen } from "../enter/chosen";
 import { epochs } from "../enter/epoch";
+import { takeAsked } from "../go-mark";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { toVaultPage, wayOn } from "./way-on";
@@ -846,7 +848,11 @@ const exportActive = async () => {
 
 /** The vault's own unlock: nothing goes back but the visitor. */
 const openVault = async () => {
-    const fresh = query.get("fresh") === "1";
+    // THE PROOF THAT THE PASSKEY WAS JUST USED IS THE VAULT'S OWN PAGE'S TO ASK FOR, AND IT ASKS BY ITS NOTE
+    // (../go-mark.ts `takeAsked`): for this account, on the way back to that page's own address for the one thing the
+    // visitor pressed for there, once. `fresh=1` in an address that has no such note behind it asks for nothing: the
+    // vault is opened as by an address that does not say it, and no proof is left.
+    const fresh = query.get("fresh") === "1" && takeAsked(window.sessionStorage, account, back?.href ?? "");
     const done = back?.href ?? `/?${new URLSearchParams({ account })}`;
     $("who").textContent = `${account} on ${rootName}`;
     const stop = async (title: string, detail: string, again: boolean, file = false) => {

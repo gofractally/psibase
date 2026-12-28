@@ -103,6 +103,7 @@ import {
     loginFor,
     loginProvingKey,
     tokenFor,
+    vaultStepSentOn,
     wayBackHere,
     withWayFor,
 } from "./device";
@@ -2219,13 +2220,9 @@ const begin = async () => {
     // "step=vault": the account's passkey for its vault. That is the
     // vault's own page now; links that still come here are sent on.
     if (step === "vault") {
-        const to = new URLSearchParams({ do: "vault" });
-        for (const name of ["account", "return", "fresh"]) {
-            const value = query.get(name);
-            if (value) to.set(name, value);
-        }
-        // (The account's secret key in the passkey's place where it signs in here with that: device.ts `withWayFor`.)
-        window.location.replace(`${siblingOrigin("vault")}/passkey.html?${new URLSearchParams(withWayFor(query.get("account") ?? "", Object.fromEntries(to)))}`);
+        // (With its account and its way back, and nothing else of this address; and the account's secret key in the
+        // passkey's place where it signs in here with that: device.ts `vaultStepSentOn`.)
+        window.location.replace(`${siblingOrigin("vault")}/passkey.html?${new URLSearchParams(vaultStepSentOn(query))}`);
         return;
     }
     // A CALL IN AN APP NEEDED THE ACCOUNT'S SIGNATURE AND THIS DEVICE COULD NOT GIVE IT (vault-locked.ts), and the
