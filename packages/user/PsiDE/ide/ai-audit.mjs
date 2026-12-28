@@ -379,6 +379,11 @@ function inspect(path, text, hint) {
         const rule = layer === "service" ? "json-service" : "json-plugin";
         let b = 0, line = 0;
         for (const m of code.matchAll(codecUse)) {
+            // A byte stream and a single UTF-8 decoding operation do not
+            // parse JSON. Still inspect other codec matches on this line.
+            if (m[0] === "rapidjson" && /\.(?:cpp|cc|cxx|hpp|h)$/.test(path) &&
+                /^rapidjson\s*::\s*(?:MemoryStream\b|UTF8\s*<\s*>\s*::\s*Decode\s*\()/.test(code.slice(m.index, m.index + 96)))
+                continue;
             while (offsets[line + 1] <= m.index)
                 ++line;
             if (specific.has(line + 1))

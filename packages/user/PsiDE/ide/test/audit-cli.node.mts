@@ -78,6 +78,17 @@ test("critical source findings have precise locations and reasons in both format
     }
   });
 });
+test("C++ Unicode validation leaves real JSON readers visible to the audit", () => {
+  const decoder = "rapidjson::MemoryStream input(ptr, size); rapidjson::UTF8<>::Decode(input, &cp);";
+  scenario({"services/check.cpp":decoder}, dir => {
+    assert.equal(report(dir, 0).count, 0);
+    writeFileSync(join(dir, "services/check.cpp"),
+      decoder + " rapidjson::Document doc; doc.ParseStream(input);\nrapidjson::Reader reader;");
+    const result = report(dir, 1);
+    assert.deepEqual(result.findings.filter((hit: {rule:string}) => hit.rule === "json-service")
+      .map((hit: {line:number}) => hit.line), [1, 2]);
+  });
+});
 test("warning-only audit exits cleanly and migration requires explicit opt-in",()=>{
   scenario({"ui/main.ts":"localStorage.setItem(k,JSON.stringify(store));"},dir=>{
     const ordinary=report(dir,0);
