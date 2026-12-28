@@ -175,6 +175,41 @@ struct VerifyTokenData {
     context: Checksum256,
 }
 
+/// THE TOKEN OF A RUN (C++ `VerifyTokenData`, hashed): whether it
+/// accepted, the mode it ran in, the action that was run and what of the
+/// state its outcome hangs on. The one maker: a posted run's
+/// (`run_queue::run_action`), the run of a claim in a transaction's
+/// pre-check ([`BlockContext::pre_check_proofs`]) and what a check
+/// expects of a token it is handed (`BlockContext::remembered_run`).
+pub(crate) fn run_token(
+    success: bool,
+    mode: RunMode,
+    action: &Action,
+    context: Checksum256,
+) -> Checksum256 {
+    psibase::sha256(&psio::to_pssz(&VerifyTokenData {
+        success,
+        mode,
+        action: action.clone(),
+        context,
+    }))
+}
+
+/// WHAT A NODE'S OWN PRE-CHECK OF A PUSHED TRANSACTION MADE
+/// ([`BlockContext::pre_check_proofs`]; doc/consensus/claims-build.md,
+/// 4.5).
+#[derive(Debug, Clone, Default)]
+pub struct PreChecked {
+    /// The token of each claim's run, in the order of the claims, where
+    /// the transaction was accepted; none where it was refused.
+    pub tokens: Vec<Checksum256>,
+    /// How many claims' code was run.
+    pub runs: u64,
+    /// The time those runs took, loading and compiling left out
+    /// (`TransactionContext::get_billable_time`).
+    pub time: std::time::Duration,
+}
+
 /// WHAT THE CHECK OF A TRANSACTION'S PROOFS LEAVES of a transaction it
 /// accepted ([`BlockContext::verify_proofs`]; doc/consensus/
 /// claims-build.md, 4.3).
@@ -1241,6 +1276,15 @@ impl BlockContext {
     /// objective check. A node without local services has no such row and
     /// verifies everything.)
     ///
+    /// WHAT THE CALLBACK ANSWERS is a list of what the node's own runs
+    /// gave their continuations, which the service kept as it got them.
+    /// Each entry is the tokens of one or more claims, 32 bytes each, in
+    /// the order of the claims, and the entries follow each other in that
+    /// order: the one token of a transaction's pre-check holds the tokens
+    /// of all its claims (`run_queue::check_transaction`). An entry that
+    /// is none, or whose bytes are no such tokens, stands for one claim
+    /// with no token.
+    ///
     /// IT IS ASKED BY THE CHECK OF A TRANSACTION'S PROOFS AND NOT BEFORE
     /// IT: a door gives this as the question of
     /// [`verify_proofs_asking`](Self::verify_proofs_asking), which asks
@@ -1313,12 +1357,21 @@ impl BlockContext {
                     if psio::validate_pssz::<Tokens>(&retval).is_ok() {
                         let result: Tokens = psio::from_pssz_trusted(&retval);
                         if let Some(result) = result {
-                            for (slot, token) in tokens.iter_mut().zip(result) {
-                                *slot = [0u8; 32];
-                                if let Some(token) = token {
-                                    if token.len() == 32 {
-                                        slot.copy_from_slice(&token);
+                            tokens.fill([0u8; 32]);
+                            // The claim the next entry begins at
+                            let mut claim = 0usize;
+                            for token in result {
+                                match token {
+                                    Some(token) if !token.is_empty() && token.len() % 32 == 0 => {
+                                        for token in token.chunks_exact(32) {
+                                            if let Some(slot) = tokens.get_mut(claim) {
+                                                slot.copy_from_slice(token);
+                                            }
+                                            claim += 1;
+                                        }
                                     }
+                                    // (none, or bytes that are no token)
+                                    _ => claim += 1,
                                 }
                             }
                             break;
@@ -2230,6 +2283,88 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         tokens: impl FnOnce() -> Result<Vec<Checksum256>>,
     ) -> Result<(Vec<TransactionTrace>, Result<ProofsChecked>)> {
+        self.check_proofs(
+            transaction,
+            proofs,
+            watchdog_limit,
+            error_context,
+            tokens,
+            None,
+        )
+    }
+
+    /// A NODE'S OWN PRE-CHECK OF A PUSHED TRANSACTION'S CLAIMS IS HELD TO
+    /// THE BUDGET THE TRANSACTION STATES (doc/consensus/claims-build.md,
+    /// 4.5). It is the check of [`verify_proofs`](Self::verify_proofs),
+    /// by the same function, made on the head: everything that check asks
+    /// before any run, then the claims in their order, each given what
+    /// the runs before it left and one more, the first that fails ending
+    /// it. So a transaction with more claims than the gas it states pays
+    /// setups for is refused with nothing run, no claim is run after one
+    /// that failed, and the runs together use `R + 1` units at most. The
+    /// words of a refusal are the check's.
+    ///
+    /// It decides no block: what it refuses, this node does not queue or
+    /// send on. It is handed no token and takes none, so every claim it
+    /// comes to is run.
+    ///
+    /// `limit`: the node's own time limit of each claim's run, if it has
+    /// one. On a thread with a time budget (`budget.rs`: a worker of the
+    /// run queue) the budget counts it; elsewhere the context's watchdog.
+    ///
+    /// What it leaves: the traces of the claims that were run, in their
+    /// order, the last with the error where the transaction was refused;
+    /// the verdict; and, of a transaction it accepted, the token of each
+    /// claim's run, which the node remembers with what the run used
+    /// (`claim_memory`). A check of the transaction that is handed the
+    /// tokens takes the runs by them.
+    pub fn pre_check_proofs(
+        &self,
+        transaction: &[u8],
+        proofs: &[Vec<u8>],
+        limit: Option<std::time::Duration>,
+    ) -> (Vec<TransactionTrace>, Result<ProofsChecked>, PreChecked) {
+        let mut made = PreChecked::default();
+        let none_at_hand = || Ok(Vec::new());
+        let (traces, result) = match self.check_proofs(
+            transaction,
+            proofs,
+            limit,
+            None,
+            none_at_hand,
+            Some(&mut made),
+        ) {
+            Ok(answer) => answer,
+            // (cannot be: the question above has its answer)
+            Err(e) => (Vec::new(), Err(e)),
+        };
+        if result.is_err() {
+            // The tokens are of the transaction: a refused one has none.
+            // (A run that accepted before the refusal stays in the node's
+            // memory, as any run of a claim that accepted does; nobody
+            // is handed its token.)
+            made.tokens.clear();
+        }
+        (traces, result, made)
+    }
+
+    /// The check of [`verify_proofs`](Self::verify_proofs), for the door
+    /// of a block (`pre_check` none) and for a node's own pre-check of a
+    /// pushed transaction ([`pre_check_proofs`](Self::pre_check_proofs)).
+    /// ONE FUNCTION, so the budget rules, their order and their words are
+    /// the same at both. What differs is the node's own and decides
+    /// nothing of the verdict: a pre-check counts its runs as a worker's
+    /// (`claim_memory`), makes the token of each run that accepted and
+    /// remembers the run under it.
+    fn check_proofs(
+        &self,
+        transaction: &[u8],
+        proofs: &[Vec<u8>],
+        watchdog_limit: Option<std::time::Duration>,
+        error_context: Option<&BlockContext>,
+        tokens: impl FnOnce() -> Result<Vec<Checksum256>>,
+        mut pre_check: Option<&mut PreChecked>,
+    ) -> Result<(Vec<TransactionTrace>, Result<ProofsChecked>)> {
         use psibase::claim_gas;
         let id = psibase::sha256(transaction);
         let mut traces = Vec::new();
@@ -2295,7 +2430,14 @@ impl BlockContext {
                 let run = match self.remembered_run(&act, &token)? {
                     Some(run) => run,
                     None => {
-                        let (trace, run) = self.run_claim(act, left, over, draws, watchdog_limit);
+                        let (trace, run) = self.run_claim(
+                            act,
+                            left,
+                            over,
+                            draws,
+                            watchdog_limit,
+                            pre_check.as_deref_mut(),
+                        );
                         traces.push(trace);
                         traced = run.is_err();
                         run?
@@ -2393,12 +2535,7 @@ impl BlockContext {
                 crate::claim_memory::calling_context(&code, &limits, depth_limit, called)
             }
         };
-        let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
-            success: true,
-            mode: RunMode::VERIFY,
-            action: act.clone(),
-            context,
-        }));
+        let expected = run_token(true, RunMode::VERIFY, act, context);
         if expected != *token {
             return Ok(None);
         }
@@ -2413,6 +2550,10 @@ impl BlockContext {
     /// before it left of the budget, and one more, in a context of its
     /// own in the mode of a transaction's claim. Its trace, and what the run left or the
     /// claim's refusal: `over` where it could not end in `left`.
+    ///
+    /// `pre_check`: the run is one of a node's own pre-check
+    /// ([`pre_check_proofs`](Self::pre_check_proofs)), which is told of
+    /// the run and, where it accepted, given its token.
     fn run_claim(
         &self,
         act: Action,
@@ -2420,6 +2561,7 @@ impl BlockContext {
         over: psibase::claim_gas::Refusal,
         draws: crate::transaction_context::ClaimDraws,
         watchdog_limit: Option<std::time::Duration>,
+        pre_check: Option<&mut PreChecked>,
     ) -> (TransactionTrace, Result<psibase::claim_gas::Run>) {
         let t = TransactionContext::new(
             &self.rc(),
@@ -2429,10 +2571,29 @@ impl BlockContext {
         if let Some(limit) = watchdog_limit {
             t.set_watchdog(limit);
         }
+        // A pre-check may be on a thread with a time budget, which is
+        // then what counts the limit the context was given a line above
+        // (`TransactionContext::set_watchdog`); it is begun for this run
+        // and ended with it. (A token is made over the action that was
+        // run, which the run takes.)
+        let budget = match &pre_check {
+            Some(_) => self.system_context.thread_budget.borrow().clone(),
+            None => None,
+        };
+        let kept = pre_check.is_some().then(|| act.clone());
+        if let Some(budget) = &budget {
+            budget.begin(watchdog_limit);
+        }
         // (`left` itself where one more does not fit 64 bits)
         let given = left.saturating_add(1);
         t.count_claim(given, draws);
         let mut result = t.exec_non_trx_action(0, act);
+        if let Some(budget) = &budget {
+            // The flag is down for whatever this thread runs next. (The
+            // failure, if the run was cut off, is `Error::Timeout`
+            // already.)
+            budget.end();
+        }
         CLAIM_WORK.with(|work| {
             let so_far = work.get();
             work.set(ClaimWork {
@@ -2440,26 +2601,76 @@ impl BlockContext {
                 units: so_far.units + (given - t.fuel.get().unwrap_or(0)),
             });
         });
-        crate::claim_memory::count_at_block();
+        match &pre_check {
+            Some(_) => crate::claim_memory::count_on_worker(),
+            None => crate::claim_memory::count_at_block(),
+        }
         if result.is_ok() && !t.subjective_data.borrow().is_empty() {
             result = Err(Error::msg("proof called a subjective service"));
         }
-        // OVER (4.4, `claim_run`), whatever else the run did. A producer's
+        // OVER (4.4, `claim_run`), whatever else the run did. A node's
         // own time limit is told apart: it declines the transaction and
         // says nothing of the budget.
         let run = t.claim_run();
         if run.is_none() && !matches!(result, Err(Error::Timeout)) {
             result = Err(Error::caused(Cause::Gas, over.to_string()));
         }
+        let mut result = result.map(|()| run.expect("a run that is not over"));
+        if let (Some(made), Some(act)) = (pre_check, kept) {
+            made.runs += 1;
+            made.time += t.get_billable_time();
+            if let Some(run) = result.as_ref().ok().copied() {
+                match self.remember_claim_run_of(&t, &act, run) {
+                    Ok(token) => made.tokens.push(token),
+                    Err(e) => result = Err(e),
+                }
+            }
+        }
         if result.is_err() {
             t.set_failed();
         }
         let mut trace = t.take_trace();
-        let result = result.map(|()| run.expect("a run that is not over"));
         if let Err(e) = &result {
             crate::error::fail_trace(&mut trace, e);
         }
         (trace, result)
+    }
+
+    /// THE TOKEN OF A PRE-CHECK'S RUN THAT ACCEPTED, REMEMBERED WITH WHAT
+    /// THE RUN USED (4.5; `claim_memory`). `t`: the context the run was
+    /// made in; `act`: the action that was run. The token is made over
+    /// the action and, of this state, the claim's code and the limits for
+    /// proofs; of a run that made a call, over the limit of open calls it
+    /// was held to and each code it called too
+    /// ([`claim_calling_context`](Self::claim_calling_context)).
+    ///
+    /// WHETHER THE RUN MADE A CALL is asked of the run, and not of how
+    /// many codes it called: code that calls its own hash enters no other
+    /// code and draws the `setup` of none, and its outcome hangs on the
+    /// limit of open calls all the same (3.2).
+    pub(crate) fn remember_claim_run_of(
+        &self,
+        t: &TransactionContext,
+        act: &Action,
+        run: psibase::claim_gas::Run,
+    ) -> Result<Checksum256> {
+        // (the hash is taken out of the action by the library's one
+        // function; the run found its code by it)
+        let (named, _arguments) = psibase::code_named(act).map_err(Error::msg)?;
+        let called = t
+            .verify_made_call
+            .get()
+            .then(|| t.claim_called_codes.take());
+        let context = match &called {
+            Some(called) => {
+                self.claim_calling_context(&named, t.config.borrow().call_depth_limit(), called)?
+            }
+            None => self.claim_run_context(&named, false)?,
+        };
+        // (the chain held the code a moment ago: the run entered it)
+        let token = run_token(true, RunMode::VERIFY, act, context.unwrap_or([0u8; 32]));
+        crate::claim_memory::remember_run(&token, run, called.as_deref());
+        Ok(token)
     }
 
     /// THE PROOFS OF A TRANSACTION THIS CONTEXT IS TO RUN WERE CHECKED AND

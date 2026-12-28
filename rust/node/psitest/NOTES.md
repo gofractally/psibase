@@ -156,7 +156,13 @@ shared by all chains of a process, as in the C++.
   two pairs of the chain's claim gas record, and nothing is drawn for a
   code or a page. A run that ends over that fails with "a run is over the
   budget", whatever else it did. No other mode is counted
-  (`tests/run_action.rs`).
+  (`tests/run_action.rs`). In the run mode `verifyTransaction` no action is
+  run: the action's data is a pushed transaction, and its claims are
+  checked under the budget it states by the function the node's run queue
+  asks for such a row (`run_queue::check_pushed`), with no time limit. It
+  is how a test runs the row `x-run::verify` posts
+  (`TestChain::runQueueItem` of the tester library runs a row's action in
+  the row's mode).
 * **`httpRequest`** runs `x-http::serve` in `rpc` mode on the head with a
   socket of its own; the reply the service sends (then or later) is kept for
   `socketRecv`. A request whose context ends without a reply is answered 500

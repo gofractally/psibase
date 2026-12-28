@@ -15,9 +15,10 @@ namespace LocalService
       //
       // The action SHOULD be idempotent, as it may be run more than once.
       //
-      // Not in the mode `verify`: that is refused here and in postFor ("a
-      // verify run is posted by verify"). A verify run has sender 0 and
-      // names its code by hash, and `verify`, below, alone forms one.
+      // Not in the modes `verify` and `verifyTransaction`: those are
+      // refused here and in postFor ("a verify run is posted by verify").
+      // The code of a claim is run for a transaction, under the budget the
+      // transaction states, and `verify`, below, alone posts that.
       std::uint64_t post(psibase::RunMode      mode,
                          psibase::Action       action,
                          psibase::MicroSeconds maxTime,
@@ -36,16 +37,22 @@ namespace LocalService
                             psibase::Action        action,
                             psibase::MicroSeconds  maxTime,
                             psibase::MethodNumber  callback);
-      // Schedules a verify action for execution and returns the run id. The
-      // callback will be passed the run id and a TransactionTrace and MUST
-      // call finish. The action is the entry of the claim's code, formed by
-      // the library (`psibase::makeVerify`): the claim names its code by
-      // the code's whole hash.
-      std::uint64_t verify(psibase::Checksum256  transactionHash,
-                           psibase::Claim        claim,
-                           std::vector<char>     proof,
-                           psibase::MicroSeconds maxTime,
-                           psibase::MethodNumber callback);
+      // Schedules the check of all the claims of a pushed transaction and
+      // returns the run id: ONE run for the transaction, in the mode
+      // `verifyTransaction`, whose row holds the transaction as it was
+      // pushed. The node checks the claims itself, under the budget the
+      // transaction states (psibase/nativeTables.hpp, RunMode): this
+      // service forms no action for a claim, counts no claim and adds up
+      // no run. `maxTime` is the limit of each claim's run.
+      //
+      // The callback will be passed the run id, a TransactionTrace and a
+      // token, and MUST call finish. A transaction that was refused has
+      // the refusal's words in the trace. The token is the node's (the
+      // tokens of the claims' runs): kept as it is and handed back to the
+      // node where it asks (`preverifyTransaction`).
+      std::uint64_t verify(psio::pssz_view<psibase::SignedTransaction> transaction,
+                           psibase::MicroSeconds                       maxTime,
+                           psibase::MethodNumber                       callback);
       // Cancels a pending execution. Cancellation is asynchronous
       // and may have no effect if the execution has already started.
       // After a call to cancel, any of the following combinations are possible:
@@ -59,7 +66,7 @@ namespace LocalService
    PSIO_REFLECT(XRun,
                 method(post, mode, action, maxTime, callback),
                 method(postFor, account, mode, action, maxTime, callback),
-                method(verify, transactionHash, claim, proof, maxTime, callback),
+                method(verify, transaction, maxTime, callback),
                 method(cancel, id, callback),
                 method(finish, id))
 }  // namespace LocalService
