@@ -257,8 +257,16 @@ pub enum Msg {
     /// A subscription that was held back is due.
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
-    /// query ([`crate::pql`]): that is known now.
-    DoorKnown(HostCall),
+    /// query ([`crate::pql`]): the request for the service's door has its
+    /// answer, with the token it went with ([`Driver::door_answered`]).
+    /// ANSWERED, THE CALL GOES ON WITH IT, ONCE: a node that refused the
+    /// question with no sign has said nothing of the door, so nothing of
+    /// it is kept, and it is the plugin's next call that asks again.
+    Door {
+        call: HostCall,
+        carried: Option<String>,
+        result: Result<crate::pql::Door>,
+    },
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
     /// A pushed transaction has the node's answer: the transaction as it
@@ -1122,12 +1130,16 @@ async fn read_at_least(
 /// own sentence: that begins with the service's name, which is no kind, so
 /// a plugin would take it for a failure of its own module.
 ///
-/// WHERE THE REQUEST ITSELF FAILED and no answer of the node was read
-/// ([`crate::node::the_request_itself_failed`]: the node was not reached,
-/// the connection was lost while the answer came, the answer was a
-/// redirect): a failure OF THE KIND `host`, and after the kind the node
-/// client's sentence, whole, as it was told before with no kind. The host
-/// could not do what was asked of it; the plugin's own module said nothing.
+/// WHERE THE REQUEST ITSELF FAILED and came to no answer of the node that
+/// its client read whole ([`crate::node::the_request_itself_failed`]: the
+/// node was not reached; or, the answer's head already come, the answer
+/// was a redirect, the connection was lost while the body came, the body
+/// does not unpack): a failure OF THE KIND `host`, and after the kind the
+/// node client's sentence, whole, as it was told before with no kind. The
+/// host could not do what was asked of it; the plugin's own module said
+/// nothing. AND SO THE HOST'S OWN REQUEST FOR A SERVICE'S DOOR, made for a
+/// subscription in GraphQL text ([`Driver::door_answered`]): where it
+/// fails as a request, its plugin is told the same.
 ///
 /// Anything else as it is.
 fn told_the_plugin(error: anyhow::Error) -> anyhow::Error {
@@ -1716,9 +1728,10 @@ const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
 
 /// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
-/// started. It fetches as `apps` does, by the token the holder has, and
-/// renews nothing: a file refused for the sign-in is not the driver's road
-/// of a refused file here (`driver/renewal.rs`).
+/// started. It fetches as `apps` does, by the token the holder has and as
+/// whoever the driver said asks ([`Apps::asked_by_nobody`]), and renews
+/// nothing: a file refused for the sign-in is not the driver's road of a
+/// refused file here (`driver/renewal.rs`).
 ///
 /// A FETCH THAT GOT NO ANSWER ABOUT THE FILE IS MARKED "NOT NOW"
 /// ([`crate::node::no_answer_about_the_file`], [`psibase_broker::not_now`]):
@@ -2384,14 +2397,24 @@ impl Driver {
     /// came with. So a token this driver comes to hold (a quiet renewal,
     /// another terminal's taken at a look) is what each of them sends
     /// next; none keeps a copy.
+    ///
+    /// AND WHO ASKS FOR AN APP'S FILE IS SAID HERE, ONCE: a driver with no
+    /// user says that its apps are asked by nobody
+    /// ([`Apps::asked_by_nobody`]). Every road a file is asked for by has
+    /// it from here: this driver's own ([`Driver::fetched`]), the broker's
+    /// loader ([`loads`]) and the look at what runs ([`Apps::changed`]).
     pub fn new(
-        mut apps: Apps,
+        apps: Apps,
         node: Node,
         home: Home,
         user: &str,
         chain: &str,
         key: Option<String>,
     ) -> Driver {
+        let mut apps = match user.is_empty() {
+            true => apps.asked_by_nobody(),
+            false => apps,
+        };
         apps.node.token = node.token.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
@@ -3055,7 +3078,11 @@ impl Driver {
                     self.module_changed(&app, &file);
                 }
             }
-            Msg::DoorKnown(call) => self.host_call(call),
+            Msg::Door {
+                call,
+                carried,
+                result,
+            } => self.door_answered(call, carried, result),
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -3287,8 +3314,15 @@ impl Driver {
         if call.kind == Kind::View {
             return self.screen_call(call);
         }
+        self.plugin_asks(call, None)
+    }
+
+    /// A plugin's call is made, and where it cannot be the plugin is told
+    /// why. `door`: how the call's service takes a query, where the host
+    /// asked the service that for this call ([`Msg::Door`]).
+    fn plugin_asks(&mut self, call: HostCall, door: Option<crate::pql::Door>) {
         let id = call.id;
-        if let Err(error) = self.plugin_call(call) {
+        if let Err(error) = self.plugin_call(call, door) {
             self.broker.host_fail(id, &format!("{error:#}"));
         }
     }
@@ -3428,7 +3462,9 @@ impl Driver {
         self.node.fixed().asked_by_nobody(self.user.is_empty())
     }
 
-    fn plugin_call(&mut self, call: HostCall) -> Result<()> {
+    /// `door`: what a call that waited for its service's door was given
+    /// ([`Msg::Door`]); used for that call, and kept nowhere.
+    fn plugin_call(&mut self, call: HostCall, door: Option<crate::pql::Door>) -> Result<()> {
         let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
         let id = call.id;
         match call.method.as_str() {
@@ -3523,20 +3559,61 @@ impl Driver {
             }
             "subscribe" => {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
-                if a.request.content_type == host::GRAPHQL
-                    && self.node.doors.known(&call.app).is_none()
+                if a.request.content_type != host::HEAD
+                    && self.user.is_empty()
+                    && self.node.token.is_some()
                 {
-                    // How the service takes a query is not known yet: it
-                    // is asked (once a session), and the call made then.
-                    let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
+                    // Nobody is signed in and the node knows this client as
+                    // a guest: such a node tells a guest of blocks and
+                    // nothing more, and CLOSES the socket of one that asks
+                    // a service's query (for every app on it). So the
+                    // query is not sent: it fails here, as not signed in,
+                    // on the schedule of a subscription that came to
+                    // nothing (a plugin that asks again at once does not spin).
+                    // AND NOTHING IS ASKED OF THE NODE FOR IT FIRST: how the
+                    // service takes a query (its door) changes nothing of
+                    // what a guest is told, so the door is not asked. (The
+                    // chain's head is told to everybody, a guest too: below.)
+                    self.sub_failed(&call.app);
+                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
+                    let tx = self.tx.clone();
                     tokio::spawn(async move {
-                        let _ = match node.door(&call.app).await {
-                            Ok(_) => tx.send(Msg::DoorKnown(call)),
-                            Err(error) => tx.send(Msg::Done {
-                                id,
-                                result: Err(error),
-                            }),
-                        };
+                        tokio::time::sleep(wait).await;
+                        let why = failure(
+                            kind::NOT_SIGNED_IN,
+                            "sign in to follow this live: the network tells a guest of blocks only",
+                        );
+                        let _ = tx.send(Msg::Done {
+                            id,
+                            result: Err(anyhow!("{why}")),
+                        });
+                    });
+                    return Ok(());
+                }
+                // How the service takes a query: as this call was given it,
+                // or as the session knows it.
+                let door = door.or_else(|| self.node.doors.known(&call.app));
+                if a.request.content_type == host::GRAPHQL && door.is_none() {
+                    // How the service takes a query is not known yet: it
+                    // is asked (once a session), and the call made then
+                    // WITH WHAT THAT REQUEST CAME TO, whatever it is: the
+                    // door is asked once for a call.
+                    // THAT REQUEST IS THE HOST'S OWN, MADE AS A READ IS
+                    // (with the read's client: the token it went with is
+                    // known when its answer comes) AND ANSWERED BY A
+                    // READ'S RULE ([`Driver::door_answered`]): where it
+                    // fails as a request the plugin is told as a read's
+                    // failed request is ([`told_the_plugin`]), and where
+                    // the node refuses it with its sign the sign-in is
+                    // renewed, once.
+                    let (node, tx, call) = (self.a_reads_client(), self.tx.clone(), call.clone());
+                    tokio::spawn(async move {
+                        let result = node.door(&call.app).await.map(|(door, _)| door);
+                        let _ = tx.send(Msg::Door {
+                            call,
+                            carried: node.token.get(),
+                            result,
+                        });
                     });
                     return Ok(());
                 }
@@ -3571,33 +3648,9 @@ impl Driver {
                     self.asked_while_closed();
                     return Ok(());
                 }
-                if self.user.is_empty() && self.node.token.is_some() {
-                    // Nobody is signed in and the node knows this client as
-                    // a guest: such a node tells a guest of blocks and
-                    // nothing more, and CLOSES the socket of one that asks
-                    // a service's query (for every app on it). So the
-                    // query is not sent: it fails here, as not signed in,
-                    // on the schedule of a subscription that came to
-                    // nothing (a plugin that asks again at once does not spin).
-                    self.sub_failed(&call.app);
-                    let wait = retry_after(self.failed_subs.get(&call.app).map_or(1, |(n, _)| *n));
-                    let tx = self.tx.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let why = failure(
-                            kind::NOT_SIGNED_IN,
-                            "sign in to follow this live: the network tells a guest of blocks only",
-                        );
-                        let _ = tx.send(Msg::Done {
-                            id,
-                            result: Err(anyhow!("{why}")),
-                        });
-                    });
-                    return Ok(());
-                }
                 // GraphQL text for a service that takes pql is compiled
                 // here, as for a read; the answer is read with it when it comes.
-                let (request, compiled) = match self.node.doors.known(&call.app) {
+                let (request, compiled) = match door {
                     Some(crate::pql::Door::Pql(schema))
                         if a.request.content_type == host::GRAPHQL =>
                     {
@@ -6412,20 +6465,18 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
         let api = "http://psibase.localhost:1/";
-        let apps = Apps {
-            engine: crate::wasm::engine().unwrap(),
-            dev: HashMap::new(),
-            node: crate::apps::NodeArgs {
+        let apps = Apps::at(
+            crate::wasm::engine().unwrap(),
+            HashMap::new(),
+            crate::apps::NodeArgs {
                 api: api.to_string(),
                 proxy: None,
                 ca: None,
                 local: false,
                 token: Default::default(),
             },
-            home: home.clone(),
-            nobody: false,
-            running: Default::default(),
-        };
+            home.clone(),
+        );
         let mut driver = Driver::new(
             apps,
             Node::new(api, None, None, false).unwrap(),
@@ -9511,7 +9562,7 @@ pub(crate) mod tests {
         );
         let said = |driver: &mut Driver, call: HostCall| {
             driver
-                .plugin_call(call)
+                .plugin_call(call, None)
                 .map_err(|error| format!("{error:#}"))
         };
         assert_eq!(
@@ -9746,7 +9797,7 @@ pub(crate) mod tests {
             // process has no record of its own to say otherwise.)
             assert_eq!(
                 driver
-                    .plugin_call(an_ask(0, Asker::OwnView))
+                    .plugin_call(an_ask(0, Asker::OwnView), None)
                     .map_err(|error| format!("{error:#}")),
                 Err(NOT_ITS_VIEW.to_string())
             );
@@ -13173,6 +13224,39 @@ pub(crate) mod tests {
         );
     }
 
+    /// THE ANSWER CAME WHOLE AND ITS BODY DOES NOT UNPACK: the node answers
+    /// shop's query 200, says that its body is packed (`Content-Encoding:
+    /// gzip`) and sends bytes that are no gzip stream, every one of them.
+    /// The node's client comes to no answer. By each of the three calls
+    /// the plugin is told a failure OF THE KIND `host`, and after the kind
+    /// the client's own sentence, whole. THE FAULT: that sentence handed
+    /// on alone, which a plugin takes for its own module's failure.
+    #[tokio::test]
+    async fn a_read_whose_answer_does_not_unpack_is_told_as_the_hosts_failure() {
+        const READ: &str = "POST /graphql HTTP/1.1";
+        let (mut driver, plugin, _home, _, _) =
+            a_driver_on("read-not-gzip", |line, _| match line {
+                READ => (
+                    "200 OK",
+                    "Content-Encoding: gzip\r\n".to_string(),
+                    b"no gzip stream".to_vec(),
+                ),
+                // (Shop publishes no schema: its queries are posted as text.)
+                _ => ("404 Not Found", String::new(), Vec::new()),
+            })
+            .await;
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        let sentence = as_the_client_says(&driver).await;
+        let told = format!("host: {sentence}");
+        assert_eq!(
+            (by_query, by_read, by_read_at),
+            (told.clone(), told.clone(), told)
+        );
+    }
+
     /// AN ANSWER OF THE NODE IS NO FAILURE OF THE REQUEST, WHATEVER ITS
     /// STATUS: shop's own 403 and the node's own 503 are told `refused`,
     /// with the status and the answer's words, as they were. THE FAULT:
@@ -13222,6 +13306,30 @@ pub(crate) mod tests {
         let told = a_read_fails_as(&mut driver, &plugin, 1, "account_of", &(spelling,)).await;
         let sentence = match driver.node.read_text_as_is(names::ACCOUNTS, &asked).await {
             Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (told, sentence.starts_with(NO_CONNECTION)),
+            (format!("host: {sentence}"), true)
+        );
+    }
+
+    /// AND SO A SUBSCRIPTION ASKED BEFORE THE SERVICE'S DOOR IS KNOWN: the
+    /// host first asks shop how it takes a query, by a request of its own,
+    /// and nothing listens where the node is. The plugin is told a failure
+    /// OF THE KIND `host`, and after the kind the node client's own
+    /// sentence, whole: a request of the host's failed, and the node said
+    /// nothing of the query. THE FAULT: that sentence handed on alone, as
+    /// the failures of this request were.
+    #[tokio::test]
+    async fn a_subscription_whose_door_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://shop.psibase.localhost:1/pql-schema)";
+        let (mut driver, plugin, _home) = a_driver("door-not-reached", false);
+        let told = a_read_fails_as(&mut driver, &plugin, 1, "subscribe", &(a_query(),)).await;
+        let sentence = match driver.node.door("shop").await {
+            Ok(_) => "the door was answered".to_string(),
             Err(error) => format!("{error:#}"),
         };
         assert_eq!(
