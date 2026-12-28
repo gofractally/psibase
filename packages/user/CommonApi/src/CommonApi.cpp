@@ -602,8 +602,14 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
       // sign-in page posts (token, maxAge, visitorOnly); nothing if the form
       // is not one. Used by the two steps that end a sign-in, both of which
       // take it from the sign-in page only.
+      //
+      // `visitorCookie`: whether the network-wide cookie is among them. A
+      // step that was asked to leave one that stands as it is says no
+      // (/common/accept-session, `ifNoVisitor`). The form is judged the
+      // same either way.
       std::optional<std::vector<HttpHeader>> sessionCookies(const HttpRequest& request,
-                                                            std::string_view   body)
+                                                            std::string_view   body,
+                                                            bool               visitorCookie = true)
       {
          auto token  = formField(body, "token");
          auto maxAge = formField(body, "maxAge").value_or("0");
@@ -623,10 +629,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
          // never see it and nothing treats it as the user speaking.
          std::string root{to<XHttp>().rootHost(request.host)};
          root = root.substr(0, root.find(':'));
-         std::vector<HttpHeader> cookies{
-             {"Set-Cookie", "__Secure-VISITOR=" + *token + "; Domain=" + root +
-                                "; Path=/; SameSite=Lax; Secure; HttpOnly; Max-Age=" +
-                                std::to_string(age)}};
+         std::vector<HttpHeader> cookies;
+         if (visitorCookie)
+            cookies.push_back(
+                {"Set-Cookie",
+                 "__Secure-VISITOR=" + *token + "; Domain=" + root +
+                     "; Path=/; SameSite=Lax; Secure; HttpOnly; Max-Age=" + std::to_string(age)});
          // "visitorOnly": this host already holds an account's session,
          // set by the supervisor when it signed the account in. Only the
          // billing identity is refreshed; the session is left alone.
@@ -645,6 +653,32 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             return false;
          auto maxAge = formField(body, "maxAge").value_or("0");
          return std::ranges::any_of(maxAge, [](char c) { return c != '0'; });
+      }
+
+      // WHETHER THIS BROWSER HAS A VISITOR'S COOKIE THAT STANDS
+      // (gofractally/psibase#3532), as the chain's HTTP service says it;
+      // nothing where this copy of the code was not told. No service is
+      // shown that cookie. The chain's HTTP service reads it, removes
+      // whatever the request carried under the header's name, and says one
+      // of two values on the route that asks (HttpServer.cpp, serve;
+      // http_detail::visitorStandsHeader): the reading its own gate goes
+      // by, so nothing is judged here.
+      //
+      // THE HEADER IS THAT SERVICE'S WORD ONLY ON A CALL IT MADE. The
+      // node's own copy of this code (x-common) is called by x-http, which
+      // hands a request on as it came: a header of this name is then
+      // whatever the client wrote. So who called is looked at first, here
+      // and nowhere else in this service.
+      std::optional<bool> visitorStands(const HttpRequest& request)
+      {
+         if (getSender() != HttpServer::service)
+            return std::nullopt;
+         auto told = request.getHeader(SystemService::http_detail::visitorStandsHeader);
+         if (told && *told == "1")
+            return true;
+         if (told && *told == "0")
+            return false;
+         return std::nullopt;
       }
 
       // NO SESSION AT A HOST OF THE NODE'S OWN SERVICES
@@ -1070,6 +1104,12 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
             auto cookies = sessionCookies(request, body);
             if (!cookies || !isLocalPath(e.path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
+            // This step does not take `ifNoVisitor` (gofractally/psibase#3532;
+            // /common/accept-session does). A field this step does not know
+            // is passed over, and a form that asked here would have had a
+            // standing cookie replaced without a word: it is refused.
+            if (formField(body, "ifNoVisitor"))
+               return plain(HttpStatus::badRequest, "Bad sign-in request");
             if (setsSession(body))
             {
                if (auto refusal = sessionRefusal(request))
@@ -1300,8 +1340,31 @@ main:has(#status:empty) .mark, main:has(#ways:not([hidden])) .mark { display: no
                return plain(HttpStatus::unsupportedMediaType, "Expected a form post");
 
             std::string_view body{request.body.data(), request.body.size()};
+            // `ifNoVisitor=1` (gofractally/psibase#3532): the visitor's
+            // cookie is set only if this browser has none that stands. The
+            // sign-in page posts this form to its own host before the person
+            // has finished signing in, with a short max age, and a cookie
+            // the browser already holds is not to be made shorter by it.
+            // Where one stands the answer is the same page with the same
+            // headers, and no cookie.
+            //
+            // The field is `1` or it is not there, and it comes with
+            // `visitorOnly=1` only: a form that sets a session is not one
+            // that may leave a cookie out. Whether a cookie stands is not
+            // read here (visitorStands); a copy of this code that was not
+            // told refuses the form, and never sets the cookie all the same.
+            bool leaveVisitor = false;
+            if (auto ifNoVisitor = formField(body, "ifNoVisitor"))
+            {
+               if (*ifNoVisitor != "1" || formField(body, "visitorOnly").value_or("") != "1")
+                  return plain(HttpStatus::badRequest, "Bad sign-in request");
+               auto stands = visitorStands(request);
+               if (!stands.has_value())
+                  return plain(HttpStatus::badRequest, "Bad sign-in request");
+               leaveVisitor = *stands;
+            }
             auto path    = formField(body, "path").value_or("/");
-            auto cookies = sessionCookies(request, body);
+            auto cookies = sessionCookies(request, body, !leaveVisitor);
             // The destination stays on this host.
             if (!cookies || !isLocalPath(path))
                return plain(HttpStatus::badRequest, "Bad sign-in request");
