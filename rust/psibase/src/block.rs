@@ -1453,6 +1453,75 @@ mod listed_tests {
         };
         assert!(!record.claims_are_listed());
     }
+
+    /// THE CLAIMS RULE IS ANSWERED FOR A LONG RECORD WITHIN SECONDS. A node
+    /// asks the rule of a record a peer sent before it has checked any
+    /// signature (the `newConsensus` of a light header), and no rule of
+    /// the node bounds how many producers a record has: the size of a
+    /// peer's message does. So a record of 100,000 producers, each with
+    /// two claims that name code of their own, every one of the 200,000
+    /// listed, is answered in far less than the bound here.
+    ///
+    /// THE FAULT IT CATCHES: each hash looked for by a walk over the
+    /// hashes named before it, and then by a walk over the list. That is
+    /// 4 * 10^10 comparisons of 32 bytes for one question, minutes of a
+    /// node's time for a message nobody signed. (The questions are asked
+    /// on a thread of their own, so that the test ends at its bound
+    /// where the answer does not come.)
+    #[test]
+    fn the_claims_rule_is_answered_for_a_long_record_within_seconds() {
+        const PRODUCERS: u32 = 100_000;
+        const BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+        // (the number in the last bytes: two hashes differ only there)
+        let hash = |n: u32| -> Checksum256 {
+            let mut hash = [0x5a; 32];
+            hash[28..].copy_from_slice(&n.to_be_bytes());
+            hash
+        };
+        let producers: Vec<Producer> = (0..PRODUCERS)
+            .map(|i| Producer {
+                name: AccountNumber::from(u64::from(i) + 1),
+                auth: claim(hash(2 * i)),
+                finality: Some(claim(hash(2 * i + 1))),
+            })
+            .collect();
+        // The list holds the code of each claim, in the other order.
+        let services: Vec<BlockHeaderAuthAccount> = (0..2 * PRODUCERS)
+            .rev()
+            .map(|n| BlockHeaderAuthAccount {
+                codeNum: AccountNumber::from(u64::from(n) + 1),
+                codeHash: hash(n),
+                vmType: 0,
+                vmVersion: 0,
+            })
+            .collect();
+        let mut record = Consensus {
+            data: ConsensusData::BftConsensus(BftConsensus { producers }),
+            services,
+            ..Consensus::default()
+        };
+        let unlisted = hash(2 * PRODUCERS);
+
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let all_listed = record.claims_are_listed();
+            // one more claim, the record's last, of code the list lacks
+            record.aggregateFinality = Some(unlisted);
+            let one_unlisted = record.claims_are_listed();
+            let _ = answer.send((all_listed, one_unlisted, record.claimed_code()));
+        });
+        let (all_listed, one_unlisted, named) = answered.recv_timeout(BOUND).unwrap_or_else(|_| {
+            panic!("no answer in {BOUND:?} for a record of {PRODUCERS} producers")
+        });
+        assert!(all_listed);
+        assert!(!one_unlisted);
+        // each hash once, in the order of the record
+        assert_eq!(named.len(), 2 * PRODUCERS as usize + 1);
+        assert_eq!(
+            (named[0], named[1], named[named.len() - 1]),
+            (hash(0), hash(1), unlisted)
+        );
+    }
 }
 
 #[cfg(test)]
