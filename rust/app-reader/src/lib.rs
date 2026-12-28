@@ -81,7 +81,12 @@
 //! (then no folder is carried, the usual `site/` neither). No build
 //! runs a command of the pages' own: the keys `build`
 //! and `output`, which named one and where it left the pages, are
-//! refused by name. Besides: `single-page`, and `[pages.policy]`, the
+//! refused by name. `[pages.scripts]` has a line for each script the
+//! site has besides the entry's own: the name it has in the site, a
+//! file name that ends in `.js` or `.mjs` with no folder, and the file
+//! it is bundled from (`"approve.js" = "ui/src/approve.ts"`). The
+//! entry's own script is `app.js` in every build, so no other script
+//! takes that name. Besides: `single-page`, and `[pages.policy]`, the
 //! lines in which the site's policy is not [`DEFAULT_POLICY`]. A line
 //! there is one part of the policy: its name is of letters, digits and
 //! hyphens, and its text holds no `;`, no line break and no zero byte.
@@ -320,10 +325,27 @@ pub struct Pages {
     /// project. The toolkit bundles it. None: the pages are the files of
     /// `source` and no more.
     pub entry: Option<String>,
+    /// The scripts the site has besides the entry's own, in the order
+    /// written. The toolkit bundles each.
+    pub scripts: Vec<Script>,
     pub single_page: bool,
     /// The site's content policy, on one line.
     pub policy: String,
 }
+
+/// A script the site has besides the entry's own: a line of
+/// `[pages.scripts]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    /// The name it has in the site: `site/<name>`.
+    pub name: String,
+    /// The file it is bundled from, by its path in the project.
+    pub file: String,
+}
+
+/// The name every build gives the script that is bundled from the
+/// pages' entry: `site/app.js`. No line of `[pages.scripts]` takes it.
+pub const ENTRY_SCRIPT: &str = "app.js";
 
 impl Pages {
     /// The page a bundle is put into, by its path in the project:
@@ -951,6 +973,7 @@ impl Reader<'_> {
             );
         };
         let (mut source, mut entry) = (None, None);
+        let mut scripts = Vec::new();
         let mut single_page = false;
         let mut policy: Vec<(String, String)> = DEFAULT_POLICY
             .iter()
@@ -991,7 +1014,32 @@ impl Reader<'_> {
                         }
                     }
                 }
-                other => return fault(line, format!("[pages] has no key `{other}`. Its keys are: entry, source, single-page, and the table [pages.policy]")),
+                "scripts" => {
+                    let Some(table) = value.as_table_like() else {
+                        return fault(line, "[pages.scripts] is a table: under it a line for each script, the name it has in the site and the file it is bundled from (\"approve.js\" = \"ui/src/approve.ts\")");
+                    };
+                    for (name, value) in table.iter() {
+                        let line = self.line_of(table, name).or(line);
+                        let stem = name.strip_suffix(".js").or_else(|| name.strip_suffix(".mjs"));
+                        let a_name = stem.is_some_and(|stem| !stem.is_empty() && !stem.starts_with('.'))
+                            && !name.contains(['/', '\\', '\0']);
+                        if !a_name {
+                            return fault(line, format!("[pages.scripts] `{name}` is not a script's name: a file name of the site that ends in .js or .mjs, with no folder (\"approve.js\")"));
+                        }
+                        if name == ENTRY_SCRIPT {
+                            return fault(line, format!("[pages.scripts] {name} is the name the build gives the entry's own script. Choose another"));
+                        }
+                        let file = self.place(value, line, &format!("[pages.scripts] {name}"))?;
+                        if !self.files.is_file(&file) {
+                            return fault(line, format!("[pages.scripts] {name} names `{file}`, which is not a file of the app"));
+                        }
+                        scripts.push(Script {
+                            name: name.to_string(),
+                            file,
+                        });
+                    }
+                }
+                other => return fault(line, format!("[pages] has no key `{other}`. Its keys are: entry, source, single-page, and the tables [pages.policy] and [pages.scripts]")),
             }
         }
         let entry = match entry {
@@ -1021,6 +1069,7 @@ impl Reader<'_> {
         Ok(Pages {
             source,
             entry,
+            scripts,
             single_page,
             policy: policy
                 .iter()

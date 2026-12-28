@@ -73,6 +73,15 @@ pub fn plan(app: &App) -> String {
             );
             say("", format!("the bundle's shell: {shell}"));
         }
+        for script in &pages.scripts {
+            say(
+                "",
+                format!(
+                    "script site/{}, bundled from {} by the toolkit",
+                    script.name, script.file
+                ),
+            );
+        }
         let mode = if pages.single_page {
             "yes (site/_spa)"
         } else {
@@ -143,6 +152,17 @@ pub fn plan(app: &App) -> String {
             "a code file's schema names another account than the one the file is the code of"
                 .to_string(),
         );
+    }
+    if let Some(pages) = app.pages.as_ref().filter(|pages| !pages.scripts.is_empty()) {
+        let names: Vec<String> = pages
+            .scripts
+            .iter()
+            .map(|script| format!("site/{}", script.name))
+            .collect();
+        refused.push(format!(
+            "the pages hold a file of the name a script becomes ({})",
+            names.join(", ")
+        ));
     }
     if !refused.is_empty() {
         say(

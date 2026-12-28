@@ -135,7 +135,11 @@ fn a_script_is_bundled_from_a_file_of_the_app() {
         refused(&with("\"approve.js\" = \"../other/approve.ts\"\n")),
         "app.toml line 5: [pages.scripts] approve.js is a place inside the app's own folder, written from that folder; `../other/approve.ts` is not"
     );
-    for written in ["5", "\"\"", "[\"ui/src/approve.ts\"]"] {
+    assert_eq!(
+        refused(&with("\"approve.js\" = \"\"\n")),
+        "app.toml line 5: [pages.scripts] approve.js is a place inside the app's own folder, written from that folder; `` is not"
+    );
+    for written in ["5", "[\"ui/src/approve.ts\"]"] {
         assert_eq!(
             refused(&with(&format!("\"approve.js\" = {written}\n"))),
             "app.toml line 5: [pages.scripts] approve.js is a place in quotes: \"src\""

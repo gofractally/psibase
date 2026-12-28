@@ -27,9 +27,10 @@
 //! The pages are a folder of the project taken as it is (`[pages]
 //! source`), and the site's settings are written beside them from the
 //! description: `_csp`, and `_spa` in single-page mode. Pages that are
-//! bundled from a file (`[pages] entry`) are the toolkit's to bundle:
-//! no bundler runs here, and a folder is not made of an app that has
-//! them.
+//! bundled from a file (`[pages] entry`) are the toolkit's to bundle,
+//! and so is a script the site has besides (`[pages.scripts]`): no
+//! bundler runs here, and a folder is not made of an app that has
+//! either.
 //! The project's `profile.json`, `terms-of-service.md` and `appstore/`
 //! are copied as they are, and `psibase.json` is written from the
 //! description ([`crate::manifest`]).
@@ -72,6 +73,14 @@ pub fn folder(project: &Path, app: &App, built: &Path) -> Result<Vec<(String, Ve
             "the pages are bundled from {entry} ([pages] entry), and the toolkit is what bundles \
              pages: this command runs no bundler, and lays out only pages that are a folder \
              taken as it is ([pages] source). Nothing was written"
+        ));
+    }
+
+    if let Some(script) = app.pages.as_ref().and_then(|pages| pages.scripts.first()) {
+        return Err(format!(
+            "the site has the script {}, bundled from {} ([pages.scripts]), and the toolkit is \
+             what bundles: this command runs no bundler. Nothing was written",
+            script.name, script.file
         ));
     }
 
