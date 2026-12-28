@@ -523,7 +523,6 @@ LISTED = together(
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
-        packages/user/Relay/verify/src/lib.rs
         programs/psinode/tests/cross_engine.py
         programs/psinode/tests/psibase.py
         programs/psinode/tests/psinode.py
@@ -588,7 +587,6 @@ LISTED = together(
         packages/system/Transact/plugin/query-auth/src/lib.rs
         packages/system/Transact/plugin/query-auth/wit/impl.wit
         packages/system/Transact/plugin/transact/wit/world.wit
-        packages/user/Relay/carrier/src/main.rs
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/node/psizam/tests/claim_code.rs

@@ -11203,7 +11203,14 @@ The relay:
 33. STRUCK (a named checker that signed nothing: no claim names checkers).
 34. (R) `a_checker_that_answers_false_fails_the_proof`: a sending chain whose producers'
     checker is a test code that returns `00` without an abort. Fails first on the tree
-    before place 4: "did not abort" is taken.
+    before place 4: "did not abort" is taken. THE CALL WAS BUILT AHEAD OF THIS TEST, in
+    the commit "Relay: a producer's checker is called by its hash" of step Hc: `verify-rly`
+    asks through the library's `verify_code_asks` in one function (`ask_each`,
+    `packages/user/Relay/verify/src/lib.rs`) and refuses an answer that is not `true`
+    with `the claim's code did not accept the proof`. No test of the tree could reach
+    it there (the relay's tests run on a build's packages, and are red until 5f), so
+    the refusal has no test yet and this one cannot fail first by itself: 5f writes
+    it, and sees it red once with the answer thrown away in `ask_each`.
 35. (R) `the_relays_checker_replaced_since_the_claim_was_formed`: the code of `verify-rly`
     on B is replaced after the claim is formed: the action is refused and nothing is
     accepted (place 2).
