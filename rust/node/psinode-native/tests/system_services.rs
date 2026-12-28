@@ -5973,14 +5973,15 @@ fn alice_asks() -> Action {
 // run limit is armed; it is recorded, so it is refused a second time.
 // From the next transaction on `vserver` is told as a billing service is.
 // KNOWN BY ITS FORM: the same action beside another one, the same action
-// from another sender, and another action of `transact` from `transact`
-// are ordinary transactions, with every call.
+// from another sender, an action of that name on another service, and
+// another action of `transact` from `transact` are ordinary transactions,
+// with every call.
 // FAULTS this fails from: a call made to the service that is named, or one
 // of a transaction's calls to the service being named, in the one
 // transaction; no start of the service it names; the run limit or the
 // record left out with the calls; a transaction that only holds the action
-// among others, or sends it as another account, let through without the
-// calls.
+// among others, sends it as another account, or sends an action of that
+// name to another service as `transact`, let through without the calls.
 #[test]
 fn the_transaction_that_names_the_billing_service_makes_no_billing_call() {
     let more = vec![("vserver", 0, answers(None)), ("biller", 0, answers(None))];
@@ -6089,6 +6090,18 @@ fn the_transaction_that_names_the_billing_service_makes_no_billing_call() {
         methods(&["prestartTx", "setBillableAcc", "useNetSys"]),
         "another sender"
     );
+    // NOT OF THE FORM: an action of that name on ANOTHER SERVICE, sent as
+    // `transact` (`vserver` here takes whatever it is sent). The form
+    // names the service as well as the sender and the method.
+    let elsewhere = vec![action(
+        "transact",
+        "vserver",
+        "setBillingService",
+        billing_of(None),
+    )];
+    let (trace, result) = bc.push_transaction(signed(tapos_of(&chain, 5), elsewhere), true, true);
+    assert_eq!(result.map_err(|e| e.what()), Ok(()));
+    assert_eq!(calls_of(&trace, "biller").len(), 5, "another service");
     // NOT OF THE FORM: another action of `transact`, from `transact`.
     let other = vec![action(
         "transact",
@@ -6196,7 +6209,16 @@ fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
     let start = bc.call_start_block().map_err(|e| e.what());
     assert_eq!(start.err(), None, "{call}: the next block starts");
     let (trace, result) = names_billing(&chain, &bc, None);
+    // (THIS LINE fails without the mend where the fault is in a call made
+    // before a transaction's first action has returned: `prestartTx`,
+    // `setBillableAcc`, `useNetSys`. It does NOT for `useCpuSys` and
+    // `finishTx`: those two are made after the action, of the service
+    // named then, and a transaction that takes the service away has
+    // named none by then. It never met them, before the mend either.)
     assert_eq!(result, Ok(()), "{call}: the one transaction");
+    // (THIS LINE fails without the mend whatever the call: the service is
+    // called nowhere in the one transaction. For `useCpuSys` and
+    // `finishTx` it is the one line that holds the mend.)
     assert_eq!(calls_of(&trace, "biller"), Vec::new(), "{call}");
     chain.finish(bc);
     assert_eq!(billing_row(&chain), None, "{call}");
@@ -6210,10 +6232,20 @@ fn a_billing_service_faulty_in(call: &str, stops_a_transaction: bool) {
 // on, the one transaction takes it away, and transactions are taken again.
 // (`notifyBlock` was the call at a block's start: nobody makes it any
 // more, so a service that would fail in it stops nothing.)
-// FAULTS each fails from: the one transaction met by the call that fails,
-// so that the faulty service could never be taken away; for `finishTx` and
-// `notifyBlock`, the call made at a block's start, where its failure gives
-// the block up.
+// FAULTS each fails from, and by which line of `a_billing_service_faulty_in`:
+//
+// * `prestartTx`, `setBillableAcc`, `useNetSys`: the one transaction met
+//   by the call that fails, so that the faulty service could never be
+//   taken away (the line "the one transaction");
+// * `useCpuSys`, `finishTx`: a call made to the service in the one
+//   transaction (the line after it, which reads the trace). THAT IT IS
+//   TAKEN AWAY IS NO PROOF OF THE MEND FOR THESE TWO: a transaction that
+//   names none never made those two calls of the service it took away;
+// * `finishTx`, `notifyBlock`: the call made at a block's start, where its
+//   failure gives the block up (the two lines "a block starts").
+//
+// A service that fails in EVERY call, taken away on a chain with a boot's
+// ownership by enough producers: the test after these.
 #[test]
 fn a_billing_service_faulty_in_prestart_tx_is_taken_away() {
     a_billing_service_faulty_in("prestartTx", true);
@@ -6242,6 +6274,276 @@ fn a_billing_service_faulty_in_finish_tx_is_taken_away() {
 #[test]
 fn a_billing_service_faulty_in_notify_block_stops_nothing() {
     a_billing_service_faulty_in("notifyBlock", false);
+}
+
+/// A BILLING SERVICE THAT IS FAULTY IN EVERY CALL BUT ITS START: called
+/// `startBilling` it returns nothing, so that it can be named; called
+/// anything else, it ends in an abort with [`FAULTY`].
+fn faulty_but_for_its_start() -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "abortMessage" (func $abort (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{FAULTY}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64) (param i32 i32)
+    (if (i64.ne (local.get $method) (i64.const {start}))
+      (then (call $abort (i32.const 0) (i32.const {size}))))))"#,
+        start = MethodNumber::from("startBilling").value as i64,
+        size = FAULTY.len(),
+    ))
+    .unwrap()
+}
+
+// THE WAY OUT ON A BOOTED CHAIN: ONE TRANSACTION, SIGNED BY ENOUGH
+// PRODUCERS (gofractally/psibase#3478). The tests above put the account
+// `transact` on an auth service that asks nothing. A booted chain does
+// not: there `transact` is owned by `root`, and `root` by the producers'
+// strong account (`producers+3`), for which the producers' service
+// answers when enough producers authorize, each through its own account
+// (`psibase::boot`, whose test
+// `transact_answers_to_root_and_root_to_the_producers_strong_threshold`
+// holds that a boot sends exactly these owners). This chain is given that
+// ownership by the same actions, with the stored modules of `auth-delg`,
+// `producers`, `auth-sig` and `verify-k1`: three producers, each an
+// account of `auth-sig` on a key of its own, so the strong threshold is
+// two.
+//
+// * "UNTIL PRODUCERS SET IT": the one transaction signed by two producers
+//   names the billing service; signed by one, it is refused.
+// * The service named FAILS IN EVERY CALL but its start. From then on no
+//   ordinary transaction is taken: not a user's, and NOT A PRODUCER'S OWN,
+//   which is what making and approving a proposal are. The action signed
+//   by two producers but beside another action is no transaction of the
+//   form: it is billed, and stopped too.
+// * ONE CLAIM SHORT, the one transaction is refused and the service
+//   stays: one producer's claim, and one producer's with the claim of a
+//   key that is no producer's.
+// * WITH THE CLAIMS OF TWO PRODUCERS IT IS TAKEN, the service is gone,
+//   and transactions are taken again.
+//
+// WHAT THIS DOES NOT HOLD: a proposal itself (the stored modules have no
+// service of proposals; what is held is that a producer's own ordinary
+// transaction is stopped). And `root` holds code on this chain, as on
+// every chain of this file; its authority is its owner's all the same.
+// FAULTS this fails from: the one transaction billed like any other (it
+// meets the call that fails, and the chain has no way out. It meets it
+// already where it NAMES this service: the calls a transaction makes
+// after its action go to the service just named, so the test stops
+// there, at "two producers name a billing service"); its authority not
+// asked, or met by fewer producers than the strong threshold; a key that
+// is no producer's counted.
+#[test]
+fn enough_producers_take_a_faulty_billing_service_away_by_one_transaction() {
+    const PRODUCERS: [&str; 3] = ["producera", "producerb", "producerc"];
+    const STRONG: &str = "producers+3";
+    let keys = [k1_key(91), k1_key(92), k1_key(93)];
+    let stranger = k1_key(94);
+    let more = vec![("biller", 0, faulty_but_for_its_start())];
+    let mut chain = Chain::with_services("billing-way-out", transact_wasm(), true, more, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let mut actions = vec![
+            action("accounts", "accounts", "init", Vec::new()),
+            action(
+                "accounts",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account("alice"),
+                    account("auth-any"),
+                    NewAccountMode::RequireNew,
+                )),
+            ),
+        ];
+        // (each producer's account, on a key of its own)
+        for (name, key) in PRODUCERS.iter().zip(&keys) {
+            actions.push(action(
+                "accounts",
+                "auth-sig",
+                "newAccount",
+                psio::to_pssz(&(account(name), key.spec(), key.spec(), None::<AccountNumber>)),
+            ));
+        }
+        actions.extend([
+            // (the producers' strong account, as the producers' package
+            // makes it when it is installed)
+            action(
+                "producers",
+                "accounts",
+                "newAccount",
+                psio::to_pssz(&(
+                    account(STRONG),
+                    account("producers"),
+                    NewAccountMode::MatchExisting,
+                )),
+            ),
+            // (the two owners a boot sets)
+            action(
+                "root",
+                "auth-delg",
+                "setOwner",
+                psio::to_pssz(&(account(STRONG),)),
+            ),
+            action(
+                "transact",
+                "auth-delg",
+                "setOwner",
+                psio::to_pssz(&(account("root"),)),
+            ),
+            action(
+                "producers",
+                "producers",
+                "setProducers",
+                psio::to_pssz(&(PRODUCERS.map(producer).to_vec(),)),
+            ),
+            action("transact", "transact", "finishBoot", Vec::new()),
+        ]);
+        push(bc, boot, actions).unwrap();
+    });
+
+    // THE CHAIN IS AS A BOOT LEAVES IT: who answers for `transact`
+    let auth_of = |chain: &mut Chain, name: &str| {
+        chain
+            .call_started(
+                "alice",
+                "accounts",
+                "getAuthOf",
+                psio::to_pssz(&(account(name),)),
+            )
+            .map(|answer| psio::from_pssz::<AccountNumber>(&answer).unwrap())
+    };
+    let owner_of = |chain: &mut Chain, name: &str| {
+        chain
+            .call_started(
+                "alice",
+                "auth-delg",
+                "getDlgsSys",
+                psio::to_pssz(&(account(name),)),
+            )
+            .map(|answer| psio::from_pssz::<Vec<AccountNumber>>(&answer).unwrap())
+    };
+    assert_eq!(auth_of(&mut chain, "transact"), Ok(account("auth-delg")));
+    assert_eq!(owner_of(&mut chain, "transact"), Ok(vec![account("root")]));
+    assert_eq!(auth_of(&mut chain, "root"), Ok(account("auth-delg")));
+    assert_eq!(owner_of(&mut chain, "root"), Ok(vec![account(STRONG)]));
+    assert_eq!(auth_of(&mut chain, STRONG), Ok(account("producers")));
+    for name in PRODUCERS {
+        assert_eq!(auth_of(&mut chain, name), Ok(account("auth-sig")));
+    }
+    // The three are in office, and the strong threshold is two of them
+    assert_eq!(
+        chain.call_started("alice", "producers", "getProducers", Vec::new()),
+        Ok(psio::to_pssz(&PRODUCERS.map(account).to_vec()))
+    );
+    assert_eq!(
+        chain.call_started(
+            "alice",
+            "producers",
+            "getThreshold",
+            psio::to_pssz(&(account(STRONG),))
+        ),
+        Ok(psio::to_pssz(&2u32))
+    );
+
+    // One transaction in a block of its own, with a claim and a good
+    // signature of each of these keys: applied, or the refusal
+    let k1 = genesis_id(VERIFY_K1_WASM);
+    let mut nonce = 0u32;
+    let mut run = |chain: &mut Chain, acts: Vec<Action>, signers: &[&Key]| {
+        let mut now = seconds(status(chain).head.unwrap().header.time);
+        let claimed: Vec<(psibase::CodeId, Signs)> =
+            signers.iter().map(|key| (k1, Signs::K1(key))).collect();
+        let (proofs, answers) = run_all_claims(chain, &mut now, &mut nonce, acts, &claimed);
+        assert_eq!(proofs, Ok(()), "every signature is good");
+        answers.map(|_| ())
+    };
+    let names = |service: Option<&str>| {
+        action(
+            "transact",
+            "transact",
+            "setBillingService",
+            billing_of(service),
+        )
+    };
+    let producer_asks = || {
+        action(
+            PRODUCERS[0],
+            "accounts",
+            "getAuthOf",
+            psio::to_pssz(&(account(PRODUCERS[0]),)),
+        )
+    };
+    let not_authorized: Result<(), String> =
+        Err("Authorization for transact -> transact::setbillingservice failed".to_string());
+    let faulty: Result<(), String> = Err(FAULTY.to_string());
+
+    // "UNTIL PRODUCERS SET IT": one producer names none, two name it
+    assert_eq!(billing_row(&chain), None);
+    assert_eq!(
+        run(&mut chain, vec![names(Some("biller"))], &[&keys[0]]),
+        not_authorized,
+        "one producer names a billing service"
+    );
+    assert_eq!(billing_row(&chain), None);
+    assert_eq!(run(&mut chain, vec![alice_asks()], &[]), Ok(()));
+    assert_eq!(
+        run(
+            &mut chain,
+            vec![names(Some("biller"))],
+            &[&keys[0], &keys[1]]
+        ),
+        Ok(()),
+        "two producers name a billing service"
+    );
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+
+    // NO ORDINARY TRANSACTION IS TAKEN: a user's, a producer's own, and
+    // the action signed by enough producers but beside another one
+    assert_eq!(run(&mut chain, vec![alice_asks()], &[]), faulty);
+    assert_eq!(
+        run(&mut chain, vec![producer_asks()], &[&keys[0]]),
+        faulty,
+        "a producer's own transaction"
+    );
+    assert_eq!(
+        run(
+            &mut chain,
+            vec![names(None), alice_asks()],
+            &[&keys[0], &keys[1]]
+        ),
+        faulty,
+        "not of the form"
+    );
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+
+    // ONE CLAIM SHORT OF THE THRESHOLD: refused, and the service stays
+    assert_eq!(
+        run(&mut chain, vec![names(None)], &[&keys[2]]),
+        not_authorized,
+        "one producer"
+    );
+    assert_eq!(
+        run(&mut chain, vec![names(None)], &[&keys[2], &stranger]),
+        not_authorized,
+        "one producer and a key that is no producer's"
+    );
+    assert_eq!(billing_service(&mut chain), Some(account("biller")));
+
+    // THE CLAIMS OF ENOUGH PRODUCERS: taken, and the service is gone
+    assert_eq!(
+        run(&mut chain, vec![names(None)], &[&keys[1], &keys[2]]),
+        Ok(()),
+        "two producers take the billing service away"
+    );
+    assert_eq!(billing_row(&chain), None);
+    assert_eq!(billing_service(&mut chain), None);
+    // TRANSACTIONS ARE TAKEN AGAIN
+    assert_eq!(run(&mut chain, vec![alice_asks()], &[]), Ok(()));
+    assert_eq!(run(&mut chain, vec![producer_asks()], &[&keys[0]]), Ok(()));
 }
 
 // THE BYTES OF A BLOCK'S START (gofractally/psibase#3478). A block's
