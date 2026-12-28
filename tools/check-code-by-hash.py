@@ -506,9 +506,6 @@ LISTED = together(
         packages/system/AuthSig/record/tests/common/mod.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/system/MultiAuth/client-plugin/src/lib.rs
-        packages/system/MultiAuth/client-plugin/tests/checkers.rs
-        packages/system/MultiAuth/client-plugin/tests/new_keys.rs
-        packages/system/MultiAuth/client-plugin/tests/reads.rs
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
         packages/user/Relay/live/two-chains.sh
