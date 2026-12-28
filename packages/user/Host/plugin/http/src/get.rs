@@ -66,10 +66,10 @@ pub fn not_answered(status: u32, body: Option<&BodyTypes>) -> String {
 /// AN ANSWER THAT IS NOT 2xx IS NO ANSWER TO WHAT WAS ASKED, whatever its
 /// body is. A node refuses in JSON too (`{"error": ...}` under a 404), and
 /// in bytes, and a refusal that parses is read on as if it were the thing:
-/// the root domain a person signs in with, a manifest, a list of 16-byte
-/// entries, the `data` of a query. It is a failure, in words, with the
-/// status and what the node said ([`not_answered`]): the same words
-/// whichever call asked.
+/// the root domain a person signs in with, a manifest, a list of entries
+/// of one fixed width, the `data` of a query. It is a failure, in words,
+/// with the status and what the node said ([`not_answered`]): the same
+/// words whichever call asked.
 pub fn answered(status: u32, body: Option<BodyTypes>) -> Result<Option<BodyTypes>, String> {
     if !(200..300).contains(&status) {
         return Err(not_answered(status, body.as_ref()));
@@ -130,8 +130,9 @@ impl Get {
 
     /// WHAT `get-bytes` HANDS BACK: the bytes of an answer of status 2xx
     /// ([`answered`]). Bytes that came under a 404 are the node's refusal
-    /// and not the thing asked for: a reader of 16-byte entries would read
-    /// any such body whose size is a multiple of 16 as a list.
+    /// and not the thing asked for: a reader of entries of one fixed width
+    /// would read any such body whose size is a multiple of that width as
+    /// a list.
     pub fn bytes_of(status: u32, body: Option<BodyTypes>) -> Result<Vec<u8>, String> {
         Self::bytes(answered(status, body)?).map_err(str::to_string)
     }
@@ -233,11 +234,12 @@ mod tests {
 
     /// THE FAULT: the bytes of an answer that is not 2xx handed back as
     /// what was asked for (`get-bytes` did not look at the status: the
-    /// supervisor passes a 404 on with its body). 32 bytes under a 404
-    /// would be read by the reader of the node's list of checkers as two
-    /// entries. An answer that is not 2xx is a failure in words, with the
-    /// status and the node's own words where it sent any; a 2xx is taken
-    /// as before.
+    /// supervisor passes a 404 on with its body). Bytes under a 404 are
+    /// not what was asked for, and a reader of fixed-width entries (the
+    /// reader of the node's list of checkers is one) reads any body of a
+    /// fitting size as a list. An answer that is not 2xx is a failure in
+    /// words, with the status and the node's own words where it sent any;
+    /// a 2xx is taken as before.
     #[test]
     fn bytes_are_handed_back_only_from_an_answer_of_status_2xx() {
         let entries = vec![0xab; 32];
