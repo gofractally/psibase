@@ -8,13 +8,14 @@
 //
 // so that Back, Forward and a reload work as for an app. An address only SHOWS: nothing is changed by opening one,
 // and a section nobody knows is the first one.
+import { directAt } from "./direct-installs";
 import { type RolePath, settingsSlot } from "./roles-core";
 import { type Desk, deskOf, settingsKeyOf } from "./desk";
 
 /** The sections, in the order they are listed: the address's word, the name a person reads, one line. */
 export const SECTIONS = [
     { id: "general", name: "General", about: "Appearance, installing, where apps open" },
-    { id: "apps", name: "Apps", about: "What each app may do, and whom it may contact" },
+    { id: "apps", name: "Apps", about: "Add or share apps and manage permissions" },
     { id: "keys", name: "Published keys", about: "The keys others seal messages to you with" },
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]["id"];
@@ -26,6 +27,7 @@ const isSection = (word: string): word is SectionId => SECTIONS.some((s) => s.id
  */
 export const settingsAt = (pathname: string, hash: string): { word: string } | undefined => {
     if (pathname !== "/") return undefined;
+    if (directAt(hash)) return { word: "apps" };
     const m = /^#settings(?:\/([^/?#]*))?\/?$/.exec(hash);
     return m ? { word: m[1] ?? "" } : undefined;
 };

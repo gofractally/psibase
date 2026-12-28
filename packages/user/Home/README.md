@@ -7,12 +7,33 @@ frame under its one bar. With no app in front it shows its own landing page
 through its welcome (decisions 21 and 22). gofractally/psibase#2444. What an app's page must do
 to run here is in `../Supervisor/DOCK-APPS.md`.
 
+## Add or share an app by account
+
+In **Settings → Apps**, enter an app account and choose **Review**. You
+can also choose an app already on Home to copy its link, open it or remove
+it. A link such as `https://home.example.test/#settings/apps/install/devstore`
+shows the account and network for review. It contains no app path, identity
+or grant. Opening this link never starts the app.
+
+On **Add**, Home checks the account on the network and updates the same
+grid as the landing page. An account can host an app without an App Store
+listing. The existence check says nothing about its owner or contents.
+Only add an account you trust. **Open** starts it, and Home handles requests
+for permissions separately. Manage the grid as yourself, with a connection
+and the current list available.
+
+Home keeps one list in the account settings (`HomeSettings.apps`,
+`ui/src/grid.ts`), including apps added by account. It uses the existing
+device copy and, when enabled, the settings file sealed by Vault. Before
+the first add or removal, the network's starting grid applies.
+
 ## What it is
 
 | Part | Where |
 |---|---|
 | The page: the one bar, its two panels, the stage, the approval panel, the notes | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
 | Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
+| Review links, account validation and the Add, Copy link, Open and Remove controls | `ui/src/direct-installs.ts`, `ui/src/direct-apps.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
 | The network's panel as drawn: the open apps with their closes, Home, "Get more apps" | `ui/src/net-panel.ts` |
 | The stage under an open panel of the bar: it takes no key and is not read aloud until the panel is put away | `ui/src/panel-stage.ts` |
@@ -864,7 +885,11 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
-36. **Which apps are in a dock is the app store's answer, and the landing
+36. **Historical App Store model, superseded by the account grid above.**
+    This records the original decision. For the current behaviour see
+    [Add or share an app by account](#add-or-share-an-app-by-account).
+
+    **Which apps are in a dock is the app store's answer, and the landing
     page is the store's front** (2026-12-11; the owner: "the app store is
     what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
     apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
@@ -2068,9 +2093,14 @@ refused the browser nothing.
 
 ## Run the tests
 
+After a production build of Home, run
+`node --experimental-strip-types e2e/check-shell.mts` from `ui` with Node 22.
+It checks each immutable asset and the service worker revisions against the
+final files in `dist`.
+
 The walk's asking app stands at an account of its own, `shop7walk`, which
 the walk makes: it stores the app's folder in that account's files, lists
-it in the App Store as the account (the dock shows only listed apps), and
+it in the App Store as the account, and
 pre-adds it while it runs. Any chain with the App Store will do.
 
 ```sh

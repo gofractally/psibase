@@ -512,3 +512,12 @@ body[data-width="narrow"] #carried .press { min-height: 44px; }
 #settings .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 0 0 4px -6px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
 #settings .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 body[data-width="narrow"] #settings .st-main { padding: 8px 16px 40px; }
+
+#settings .direct-app { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#settings .direct-app > div { flex: 1 1 10rem; }
+#settings .direct-app > .direct-review { flex-basis: 100%; }
+@media (max-width: 560px) { #settings .direct-app > div { flex-basis: 100%; } }
+#settings .direct-app p { color: var(--dim); margin: 4px 0; }
+#settings .direct-app input, #settings .direct-app select { min-width: 0; flex: 1 1 9rem; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; }
+#settings .direct-app button { padding-inline: 12px; }
+#settings .direct-note { overflow-wrap: anywhere; }

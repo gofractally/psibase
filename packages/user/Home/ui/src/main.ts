@@ -109,7 +109,8 @@ import { pwa } from "./pwa";
 import { type DockApp, type StoreCard, STORE_APP, calledBy, categoryLabel, namedOf, searchOf, storePage } from "./store";
 // (The apps on the account's home screen: one of its own settings. What the dock makes of that list.)
 import { type FileReading, CANT_APPS, added, arranged, fileSeen, frontAfter, gridList, gridOf, knownAtOnce, mayChange, removed, startCopy, watchedFile } from "./grid";
-import { type May, ADD_IDS, addLands, addRowShown, mayAdd, mountAddField, whyNot } from "./add-field";
+import { directApps } from "./direct-apps";
+import { type AddDoings, type May, ADD_IDS, addLands, addRowShown, mayAdd, mountAddField, whyNot } from "./add-field";
 
 /**
  * What each of the network's own apps is called: the one list every client of this tree reads (clpsi reads the
@@ -1247,6 +1248,7 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         const lines = signedSwitches.now();
         const named = (app: string) => ({ name: backgroundApp(app).name, mark: mark(app, appOf(app)?.name ?? app) });
         const rows = [
+            ...direct.rows(el),
             ...reachRows(),
             ...mediaRows(),
             ...askRows(),
@@ -1335,6 +1337,7 @@ const draw = () => {
     document.body.dataset.device = who && apart !== undefined ? "apart" : "";
     pwa.seen({ who, active, network: networkLabel() });
     // SETTINGS (settings.ts): up while the dock's own address says so, for somebody signed in with no app in front.
+    if (settingsWanted()?.word !== "apps" || rolePath.length) direct.clear();
     if (settingsWanted() && !settingsPage.up) {
         settingsPage.put(settingsUi.mount);
         // (Its published keys: asked when Settings is opened, never at the dock's start.)
@@ -2031,64 +2034,81 @@ const leaveStore = () => {
  * DO IS BELOW: ask where an account stands, add a name to the list, ask for the account's apps again. It opens no
  * page and makes no frame: the app is opened by the person, from the home screen.
  */
+const addDoings: AddDoings = {
+    // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
+    isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
+    // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
+    // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
+    // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
+    // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
+    // PLACE. What is answered is kept where `show` keeps it (`standings`), and WHAT WAITS FOR THAT ACCOUNT'S
+    // STANDING IS DECIDED THEN (`settle`, as wherever a standing is kept), by what is known at that moment, which
+    // is before anything is added: a block on an app outside the list, or the bar's offer about it, goes where
+    // the chain says that there is no such account, or one the producers do not speak for, and not at some later
+    // event. Nothing is asked of the account's own host.
+    standing: (account) => {
+        const as = who;
+        return standingFlights
+            .ask(account, async () => {
+                try {
+                    return { answer: await roles.standingOf(account) };
+                } catch {
+                    return undefined;
+                }
+            })
+            .then((said) => {
+                if (who !== as || !said) return undefined;
+                standings.set(account, said.answer);
+                settle();
+                return said.answer.there ? "exists" : "none";
+            });
+    },
+    has: (account) => list.has(account),
+    full: () => list.names().length >= MAX_APPS,
+    may: () => mayNow(),
+    add: (account) => {
+        // THE FIELD'S ADD FRAMES NOTHING AND GOES ON TO NOTHING. What the dock kept of where the person was going,
+        // and a request that waits to show this very account, are let go BEFORE the write: the list's own word
+        // (`listSaid`, `known`) then finds nothing to go on to.
+        carried = undefined;
+        if (pending?.app === account) pending = undefined;
+        accountAsking.take(account);
+        storeAsking.take(account);
+        // (THE TAB'S ADDRESS NAMES THE VERY ACCOUNT ADDED, the dock's line about it showing: the address becomes
+        // the landing page's, in place, and the line goes. The landing page shows the home screen with the new
+        // icon; address and view agree. add-field.ts `addLands`.)
+        if (addLands(parse(location.pathname), account)) history.replaceState(null, "", "/");
+        if (stray?.app === account) stray = undefined;
+        addApp(account);
+        drawDesktop();
+        draw();
+    },
+    // ("Try again", where the account's apps could not be loaded: its file is read again, and the starting grid asked for again.)
+    again: () => {
+        syncSettings();
+        askStart();
+    },
+};
 const addRow = mountAddField(
     { form: $<HTMLFormElement>(ADD_IDS.form), field: $<HTMLInputElement>(ADD_IDS.field), go: $<HTMLButtonElement>(ADD_IDS.go), said: $(ADD_IDS.said), again: $<HTMLButtonElement>(ADD_IDS.again) },
-    {
-        // (A name the list can hold, and that the chain's rule lets an account have: nothing is asked about another.)
-        isAccount: (text) => isApp(text) && mayBeAccount(text, accountNumber),
-        // WHERE THE ACCOUNT STANDS, the dock's own question of the chain through its own host (roles-hooks.ts
-        // `standingOf`). ONE ASKING FOR A PRESS: where the chain cannot be asked the line says so, and the person's
-        // next press is the "again"; no clock is set for it. A press joins an asking about the same account that is
-        // still in the air (`standingFlights`: the same question, still open); A KEPT ANSWER IS NEVER USED IN ITS
-        // PLACE. What is answered is kept where `show` keeps it (`standings`), and WHAT WAITS FOR THAT ACCOUNT'S
-        // STANDING IS DECIDED THEN (`settle`, as wherever a standing is kept), by what is known at that moment, which
-        // is before anything is added: a block on an app outside the list, or the bar's offer about it, goes where
-        // the chain says that there is no such account, or one the producers do not speak for, and not at some later
-        // event. Nothing is asked of the account's own host.
-        standing: (account) => {
-            const as = who;
-            return standingFlights
-                .ask(account, async () => {
-                    try {
-                        return { answer: await roles.standingOf(account) };
-                    } catch {
-                        return undefined;
-                    }
-                })
-                .then((said) => {
-                    if (who !== as || !said) return undefined;
-                    standings.set(account, said.answer);
-                    settle();
-                    return said.answer.there ? "exists" : "none";
-                });
-        },
-        has: (account) => list.has(account),
-        full: () => list.names().length >= MAX_APPS,
-        may: () => mayNow(),
-        add: (account) => {
-            // THE FIELD'S ADD FRAMES NOTHING AND GOES ON TO NOTHING. What the dock kept of where the person was going,
-            // and a request that waits to show this very account, are let go BEFORE the write: the list's own word
-            // (`listSaid`, `known`) then finds nothing to go on to.
-            carried = undefined;
-            if (pending?.app === account) pending = undefined;
-            accountAsking.take(account);
-            storeAsking.take(account);
-            // (THE TAB'S ADDRESS NAMES THE VERY ACCOUNT ADDED, the dock's line about it showing: the address becomes
-            // the landing page's, in place, and the line goes. The landing page shows the home screen with the new
-            // icon; address and view agree. add-field.ts `addLands`.)
-            if (addLands(parse(location.pathname), account)) history.replaceState(null, "", "/");
-            if (stray?.app === account) stray = undefined;
-            addApp(account);
-            drawDesktop();
-            draw();
-        },
-        // ("Try again", where the account's apps could not be loaded: its file is read again, and the starting grid asked for again.)
-        again: () => {
-            syncSettings();
-            askStart();
-        },
-    },
+    addDoings,
 );
+const direct = directApps({
+    add: addDoings,
+    names: () => listRead() ? list.names() : [],
+    current: () => !rolePath.length && settingsWanted()?.word === "apps",
+    draw: () => settingsUi.draw(),
+    open: app => {
+        endWelcome();
+        tryAgain(app);
+        show(app, undefined, true, undefined, "pressed");
+    },
+    remove: removeApp,
+    navigate: address => {
+        history.pushState(null, "", address);
+        draw();
+    },
+});
 /** The row is shown where the landing page shows the home screen (add-field.ts `addRowShown`), as this device now knows things. */
 // (`cantInPlace` as `drawLauncher` reads it for the home screen's own row: nothing of the list is looked at while nobody is signed in.)
 const drawAddRow = () => {
@@ -2882,6 +2902,7 @@ const takeSettings = () => {
     if (questionStep(hostWanted, { account: true }) === "go") dropHost();
     // ("Add an app": what was typed, asked or said there was for the account before. add-field.ts `clear`.)
     addRow.clear();
+    direct.clear();
     settings = undefined;
     if (!who) {
         // (Nobody: no settings, and no list of apps.)
