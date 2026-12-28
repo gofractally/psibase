@@ -291,7 +291,10 @@ TEST_CASE("auth-sig: no numbered name of its own is made")
    CHECK(!bob.to<Accounts>().exists(ofAlice).returnVal());
    CHECK(!keysOf(ofAlice));
 
-   // (and a name that is no numbered name is made as before)
-   REQUIRE(asked(alice, "keyholdtwo"_a).succeeded());
-   CHECK(keysOf("keyholdtwo"_a).has_value());
+   // (and a name that is no numbered name is made as before: one that is
+   // its own number, as `newAccount` takes it)
+   constexpr auto made = "holderone"_a;
+   static_assert(!made.isHashed());
+   REQUIRE(asked(alice, made).succeeded());
+   CHECK(keysOf(made).has_value());
 }

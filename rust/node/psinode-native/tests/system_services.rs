@@ -11660,9 +11660,12 @@ fn auth_sig_makes_no_numbered_name_of_its_own() {
         no_keys_of(&mut chain, "alice+1");
     }
 
-    // (and a name that is no numbered name is made as before)
-    assert_eq!(asked(&mut chain, "alice", "keyholdtwo"), Ok(Vec::new()));
-    assert_eq!(made_on(&mut chain, "keyholdtwo"), Some(account("auth-sig")));
+    // (and a name that is no numbered name is made as before: one that
+    // is its own number, as `newAccount` takes it)
+    const NEW: &str = "holderone";
+    assert!(!account(NEW).is_hashed());
+    assert_eq!(asked(&mut chain, "alice", NEW), Ok(Vec::new()));
+    assert_eq!(made_on(&mut chain, NEW), Some(account("auth-sig")));
 }
 
 // auth-delg. FAULT (before this change): any account had `auth-delg` make
