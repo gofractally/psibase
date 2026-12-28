@@ -271,6 +271,17 @@ add_test(
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
 
+# The tests of tools/build-time/set-members.py (one line for every file in
+# every package of a folder, so that the packages of two builds are compared
+# with `diff`: the judge of a change to the build that must not change what
+# is shipped), on made-up packages in a temporary folder the test removes:
+# no build is needed.
+add_test(
+    NAME set-members-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/test/test_set_members.py
+)
+set_tests_properties(set-members-unit PROPERTIES TIMEOUT 300)
+
 # The build step that prepares a page's queries (web-apps.cmake,
 # psibase_page_queries), on its example (tools/page-queries-example).
 # t-page-queries-example-test: the example page's `tsc` (the generated types
