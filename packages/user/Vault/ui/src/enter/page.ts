@@ -314,6 +314,18 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         }
     }
     v?.fill(0);
+    // AN ACCOUNT SIGNED IN FROM A KEY FILE IS ENTERED WITHOUT A PASSKEY BEING JUDGED: nothing of a passkey is judged,
+    // adopted or kept for it on this page, whatever the address carries beside the word. (So this stands before what
+    // a passkey unlocked is read from where it is held.)
+    // An account that is signed in from a KEY FILE has no passkey and
+    // no vault (Supervisor's sign-in page says so: `keyfile`). There is
+    // nothing of it to place: its key was handed to the vault's frame
+    // where the file was read, and is kept there. (Where that frame
+    // shares this page's storage, the mark this page has just left is
+    // all that was wanted. Where it does not, the key is under the
+    // sign-in page only and an app's pages have none: such an account
+    // cannot sign under an app there. That is not built.)
+    if (!record && query.get("keyfile") === "1") return { v: undefined, whole: false };
     // Not here, or not whole: from what the account's passkey unlocked.
     const handle = query.get("pk");
     // WHAT THE OPENING BELOW HOLDS ITSELF TO, READ BEFORE WHAT THE PASSKEY UNLOCKED IS READ FROM WHERE IT IS HELD
@@ -329,15 +341,6 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         kept = undefined;
     }
     if (!kept) {
-        // An account that is signed in from a KEY FILE has no passkey and
-        // no vault (Supervisor's sign-in page says so: `keyfile`). There is
-        // nothing of it to place: its key was handed to the vault's frame
-        // where the file was read, and is kept there. (Where that frame
-        // shares this page's storage, the mark this page has just left is
-        // all that was wanted. Where it does not, the key is under the
-        // sign-in page only and an app's pages have none: such an account
-        // cannot sign under an app there. That is not built.)
-        if (!record && query.get("keyfile") === "1") return { v: undefined, whole: false };
         if (query.get("tried") === "1")
             return stop("Your passkey is needed", `This browser's vault has no key for ${account} yet. Its passkey puts it there.`, {
                 label: "Use your passkey",
