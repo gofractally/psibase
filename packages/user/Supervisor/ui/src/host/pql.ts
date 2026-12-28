@@ -40,6 +40,7 @@ import { cidFromText, cidText } from "../../../../CommonApi/common/packages/comm
 import { PQL } from "./door";
 import { viewDirectory } from "./view-accounts";
 import { failure } from "./events";
+import { failedAsRequest } from "./failure";
 import type { Stamped } from "./host";
 
 export const GRAPHQL = "application/graphql";
@@ -382,6 +383,9 @@ export const createPql = (deps: PqlDeps) => {
             try {
                 answer = await made.read(reply.body, reply.block);
             } catch (error) {
+                // (The answer is read with a lookup of names. Where that lookup's request failed as a request, the
+                // failure says nothing of the service's answer: it is handed on as it is.)
+                if (failedAsRequest(error)) throw error;
                 throw unread(app, error);
             }
             if (answer) return { ...reply, body: answer };

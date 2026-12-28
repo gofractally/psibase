@@ -65,7 +65,7 @@ vi.mock("./utils", async () => ({
 }));
 
 // (Nothing is asked for ahead: the plugins are played.)
-vi.mock("./plugin/prefetch", async (original) => ({ ...(await original<typeof import("./plugin/prefetch")>()), warm: () => undefined }));
+vi.mock("./plugin/prefetch", async (original) => ({ ...(await original<typeof import("./plugin/prefetch")>()), fetchLastUsed: () => undefined }));
 
 /** The vault's frame beside this one: what it answers to `ks/held`, and each thing asked of it. */
 const vault: { holds: unknown; asked: unknown[] } = { holds: undefined, asked: [] };
