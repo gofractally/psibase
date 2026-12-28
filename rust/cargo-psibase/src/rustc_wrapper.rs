@@ -1694,9 +1694,12 @@ mod tests {
             [home_prefix.clone(), workspace_prefix.clone()]
         );
         assert_eq!(
-            prefixes(&outside, "psibase", Some("/b/t/out")),
+            // (One folder deep: the order is by depth, so it comes first
+            // wherever the machine's temporary folder lies,
+            // gofractally/psibase#3547.)
+            prefixes(&outside, "psibase", Some("/o")),
             [
-                "/b/t/out=/out/psibase-1.0.0".to_string(),
+                "/o=/out/psibase-1.0.0".to_string(),
                 home_prefix,
                 workspace_prefix,
                 format!("{}=psibase-1.0.0", outside.display()),
