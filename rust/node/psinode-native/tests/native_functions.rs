@@ -2759,9 +2759,12 @@ fn storage_usage_is_as_the_vectors_say() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The method of [`CALLED_SERVICES_PROBE`] by which it runs its script
-/// and then asks.
+/// The methods of [`CALLED_SERVICES_PROBE`] other than 0, by which it
+/// does nothing: it runs its script; it runs its script and then asks;
+/// it runs its script and returns what its last call returned.
+const PROBE_RUNS: u64 = 1;
 const PROBE_ASKS: u64 = 2;
+const PROBE_HANDS_ON: u64 = 3;
 
 /// THE PROBE OF `getCalledServices`: a service that makes the calls a
 /// script names and then asks the node which services its execution has
@@ -2769,10 +2772,12 @@ const PROBE_ASKS: u64 = 2;
 ///
 /// Called by method 0 it does nothing. By any other it runs the script
 /// its arguments hold, call by call ([`probe_call`]), each as itself and
-/// with a destination of 16 bytes; by 1 no more. By [`PROBE_ASKS`] it
-/// then asks three times, once by each form of the destination rule, and
-/// returns its memory from 1024 to the end of what its `psibase_alloc`
-/// has given room for (which starts at 4096 and gives each byte once):
+/// with a destination of 32,768 bytes at 65536; by [`PROBE_RUNS`] no
+/// more. By [`PROBE_HANDS_ON`] it then returns what the last of those
+/// calls returned. By [`PROBE_ASKS`] it then asks three times, once by
+/// each form of the destination rule, and returns its memory from 1024
+/// to the end of what its `psibase_alloc` has given room for (which
+/// starts at 4096 and gives each byte once):
 ///
 /// - at 1024, 1032 and 1040, the three results;
 /// - asked with room for 1,024 bytes, at 1072;
@@ -2796,25 +2801,29 @@ const CALLED_SERVICES_PROBE: &str = r#"
   (func (export "called")
     (param $sender i64) (param $self i64) (param $method i64)
     (param $at i32) (param $len i32)
-    (local $end i32) (local $size i32)
+    (local $end i32) (local $size i32) (local $last i64)
     (if (i64.eqz (local.get $method)) (then (return)))
     (local.set $end (i32.add (local.get $at) (local.get $len)))
     (block $ran
       (loop $next
         (br_if $ran (i32.ge_u (local.get $at) (local.get $end)))
         (local.set $size (i32.load (i32.add (local.get $at) (i32.const 24))))
-        (drop (call $call
+        (local.set $last (call $call
           (local.get $self)
           (i64.load (local.get $at))
           (i64.load (i32.add (local.get $at) (i32.const 8)))
           (i32.add (local.get $at) (i32.const 28))
           (local.get $size)
           (i64.load (i32.add (local.get $at) (i32.const 16)))
-          (i32.const 16) (i32.const 16)))
+          (i32.const 65536) (i32.const 32768)))
         (local.set $at
           (i32.add (local.get $at) (i32.add (local.get $size) (i32.const 28))))
         (br $next)))
     (if (i64.eq (local.get $method) (i64.const 1)) (then (return)))
+    (if (i64.eq (local.get $method) (i64.const 3))
+      (then
+        (call $setRetval (i32.const 65536) (i32.wrap_i64 (local.get $last)))
+        (return)))
     (i64.store (i32.const 1024) (call $told (i32.const 1072) (i32.const 1024)))
     (i64.store (i32.const 1032) (call $told (i32.const 1048) (i32.const 8)))
     (i64.store (i32.const 1040) (call $told (i32.const 0) (i32.const 0)))
@@ -2984,6 +2993,143 @@ fn a_privileged_service_is_told_the_names_its_execution_has_called() {
     assert_eq!(
         act_in(&chain, DbMode::index(1), probe_asks(probe, Vec::new())),
         Err("an index service cannot call getCalledServices".to_string())
+    );
+}
+
+const CALLED_SERVICES: &str =
+    include_str!("../../../../doc/consensus/vectors/called-services.json");
+
+/// `getCalledServices` by the cases of
+/// doc/consensus/vectors/called-services.json: each is one execution on a
+/// chain that holds the file's accounts, and the one service that asks in
+/// it is told the file's bytes, or is refused in the file's words. So
+/// are code named by its hash and an index service, in the two texts of
+/// the file.
+#[test]
+fn called_services_are_as_the_vectors_say() {
+    fn number(value: &serde_json::Value) -> u64 {
+        u64::from_str_radix(value.as_str().unwrap(), 16).unwrap()
+    }
+    // The calls a service makes, as the probe's script. A service that is
+    // to make calls in its turn is handed them as its own script.
+    fn script(calls: &serde_json::Value, idle: &psibase::Checksum256) -> Vec<u8> {
+        let mut made = Vec::new();
+        for call in calls.as_array().unwrap() {
+            let flags = call["flags"].as_u64().unwrap();
+            if call.get("code").is_some() {
+                assert_eq!(call["code"], "idle");
+                assert_eq!(flags, RUN_MODE_VERIFY);
+                made.extend(probe_call(0, 0, flags, idle));
+                continue;
+            }
+            let inner = call
+                .get("calls")
+                .map_or(Vec::new(), |calls| script(calls, idle));
+            let method = if call.get("asks").is_some() {
+                PROBE_ASKS
+            } else if inner.is_empty() {
+                0
+            } else {
+                PROBE_RUNS
+            };
+            made.extend(probe_call(number(&call["service"]), method, flags, &inner));
+        }
+        made
+    }
+    let vectors: serde_json::Value = serde_json::from_str(CALLED_SERVICES).unwrap();
+    let mut chain = Chain::new("called-services-vectors");
+    // (the conformance service stores the codes)
+    chain.set_privileged(true);
+    let probe_code = store_code(&mut chain, &called_services_probe(), 0);
+    let idle_code = store_code(&mut chain, &wat::parse_str(IDLE_WAT).unwrap(), 0);
+    let idle = hash_of(&idle_code);
+    put_services_limit(
+        &mut chain,
+        vectors["maxServicesPerTransaction"].as_u64().unwrap() as u32,
+    );
+    for account in vectors["accounts"].as_array().unwrap() {
+        let code = match account["code"].as_str().unwrap() {
+            "probe" => &probe_code,
+            "idle" => &idle_code,
+            other => panic!("{other}"),
+        };
+        let flags = account["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| match flag.as_str().unwrap() {
+                "isPrivileged" => CodeRow::IS_PRIVILEGED,
+                "allowSubjectiveMode" => CodeRow::ALLOW_SUBJECTIVE_MODE,
+                "allowCallbackMode" => CodeRow::ALLOW_CALLBACK_MODE,
+                other => panic!("{other}"),
+            })
+            .fold(0, |all, flag| all | flag);
+        let account = AccountNumber::new(number(&account["number"]));
+        give_code_with(&mut chain, &[account], code, flags);
+    }
+    let mut failures = Vec::new();
+    let (mut answered, mut refused) = (0, 0);
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let root = AccountNumber::new(number(&case["root"]));
+        // The service that asks: the root, or the service of the root's
+        // last call, whose answer the root hands on
+        let method = if case["rootAsks"].as_bool().unwrap() {
+            PROBE_ASKS
+        } else {
+            assert_eq!(
+                case["calls"].as_array().unwrap().last().unwrap()["asks"],
+                true,
+                "{name}"
+            );
+            PROBE_HANDS_ON
+        };
+        let action = Action {
+            sender: root,
+            service: root,
+            method: MethodNumber::new(method),
+            rawData: script(&case["calls"], &idle),
+        };
+        let result = act_in(&chain, DbMode::transaction(), action);
+        let expected = match case.get("answer") {
+            Some(answer) => {
+                answered += 1;
+                Ok(unhex(answer.as_str().unwrap()))
+            }
+            None => {
+                refused += 1;
+                Err(case["refused"].as_str().unwrap().to_string())
+            }
+        };
+        let told = result.map(|returned| told_the_probe(&returned));
+        if told != expected {
+            failures.push(format!(
+                "{name}: {told:02x?}, the vectors say {expected:02x?}"
+            ));
+        }
+    }
+    assert_eq!((answered, refused), (12, 2));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // The two texts. Code named by its hash has no flag: the probe's code
+    // as the code of a claim. An index service: the first case's root,
+    // which has the privilege.
+    let texts = &vectors["texts"];
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::verify(),
+            psibase::action_by_hash(&hash_of(&probe_code), MethodNumber::new(PROBE_ASKS), &[]),
+        )
+        .err()
+        .as_deref(),
+        texts["noPrivilege"].as_str()
+    );
+    let privileged = AccountNumber::new(number(&vectors["cases"][0]["root"]));
+    assert_eq!(
+        act_in(&chain, DbMode::index(1), probe_asks(privileged, Vec::new()))
+            .err()
+            .as_deref(),
+        texts["indexService"].as_str()
     );
 }
 
