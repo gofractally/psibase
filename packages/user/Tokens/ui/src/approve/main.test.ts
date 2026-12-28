@@ -4,6 +4,10 @@
 // are stood in for below (an element is its text, `hidden`, `disabled`).
 // The live queries are played at `watchLive` (what ../lib/live.ts does with
 // the plugin's bytes is src/lib/live.test.ts's to hold).
+// THE FRAME THE PAGE IS SHOWN IN IS PLAYED TOO (`frame`): how tall it is,
+// how far the page stands scrolled in it, and so where the question's
+// buttons stand; a press is made at a height in it (`pressAt`) and goes to
+// the button that stands there then, as a person's does.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Live } from "../lib/live";
@@ -81,6 +85,9 @@ class Element {
     href = "";
     dataset: Record<string, string> = {};
     onclick: (() => void) | null = null;
+    /** Where it is drawn in the frame; nowhere (all zeros) unless the play says. */
+    at: () => { left: number; top: number; width: number; height: number } = () => NOWHERE;
+    private heard: Record<string, (() => void)[]> = {};
     private text = "";
     private children: (string | Element)[] = [];
     get textContent(): string {
@@ -96,8 +103,49 @@ class Element {
         this.children = children;
         this.text = "";
     }
-    addEventListener() {}
+    addEventListener(type: string, run: () => void) {
+        (this.heard[type] ??= []).push(run);
+    }
+    getBoundingClientRect() {
+        return this.at();
+    }
+    /** A press on it: a button that is held is given nothing, as in a browser. */
+    press() {
+        if (!this.disabled) for (const run of this.heard.click ?? []) run();
+    }
 }
+const NOWHERE = { left: 0, top: 0, width: 0, height: 0 };
+
+/**
+ * The frame, as it was seen (gofractally/psibase#2945): 508 tall under a
+ * page of 560, the page scrolled by 52, so Approve stood at 292 and
+ * Decline at 350 in it; made 53 taller, the page came back to its top and
+ * both stood 52 lower, Approve where Decline had been.
+ */
+const frame = { height: 508, scrolled: 52, heard: { resize: [] as (() => void)[], scroll: [] as (() => void)[] } };
+/** Where the buttons are in the PAGE (their tops; each is 48 tall). */
+const IN_PAGE = { approve: 344, decline: 402 };
+const TALL = 48;
+/** The middle of Decline as the frame first shows it. */
+const DECLINE_FIRST = IN_PAGE.decline - 52 + TALL / 2;
+/** Which button stands at `y` in the frame now. */
+const standsAt = (y: number): "approve" | "decline" | undefined =>
+    (["approve", "decline"] as const).find((name) => {
+        const { top, height } = $(name).getBoundingClientRect();
+        return height > 0 && y >= top && y < top + height;
+    });
+/** A press at `y` in the frame: it goes to whatever stands there NOW. Says which button that was. */
+const pressAt = (y: number) => {
+    const name = standsAt(y);
+    if (name) $(name).press();
+    return name;
+};
+/** Home makes the sheet as tall as the page said: the page comes back to its top. */
+const madeTaller = (told: boolean) => {
+    frame.height = 561;
+    frame.scrolled = 0;
+    if (told) for (const run of frame.heard.resize) run();
+};
 
 let elements: Record<string, Element> = {};
 const $ = (name: string) => elements[name];
@@ -161,6 +209,12 @@ beforeEach(() => {
     // (As approve.html has them before the script runs.)
     $("decide").hidden = true;
     $("other").hidden = true;
+    // (The question's buttons are drawn only while the question is; "approve-also" is not offered here.)
+    frame.height = 508;
+    frame.scrolled = 52;
+    frame.heard = { resize: [], scroll: [] };
+    for (const name of ["approve", "decline"] as const)
+        $(name).at = () => ($("decide").hidden ? NOWHERE : { left: 20, top: IN_PAGE[name] - frame.scrolled, width: 410, height: TALL });
     vi.stubGlobal("document", {
         documentElement: new Element(),
         getElementById: (name: string) => elements[name],
@@ -169,7 +223,16 @@ beforeEach(() => {
     });
     vi.stubGlobal("window", {
         location: { search: `?request=${ID}&user=alice`, host: "tokens.psibase.test", hostname: "tokens.psibase.test" },
-        addEventListener: () => {},
+        innerWidth: 520,
+        get innerHeight() {
+            return frame.height;
+        },
+        scrollX: 0,
+        get scrollY() {
+            return frame.scrolled;
+        },
+        addEventListener: (type: string, run: () => void) => void (type === "resize" || type === "scroll" ? frame.heard[type].push(run) : undefined),
+        removeEventListener: () => {},
         setTimeout: (work: () => void, ms: number) => setTimeout(work, ms),
         clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
     });
@@ -282,5 +345,108 @@ describe("the approval page reads through live queries", () => {
         one.state = { ...one.state, data: { user: "alice", request: null }, error: "no-request: there is no such request to decide here" };
         one.tell();
         expect($("other-title").textContent).toBe("This request is not known here");
+    });
+});
+
+describe("the question's buttons take a press only when they have stood still (gofractally/psibase#2945)", () => {
+    const held = () => [$("approve").disabled, $("decline").disabled];
+
+    // THE FAULT THIS CATCHES: a button that is live the instant it is
+    // drawn. Planted: `!still` taken out of Decline's rule in `setLive`
+    // (main.ts) and the look at the press taken out of `decide`; seen red
+    // (Decline was live at once and its press was taken), restored.
+    it("neither button is live until the question has stood for the moment; then each is taken", async () => {
+        await load();
+        expect($("decide").hidden).toBe(false);
+        expect(held()).toEqual([true, true]);
+        expect(pressAt(DECLINE_FIRST)).toBe("decline");
+        await vi.advanceTimersByTimeAsync(999);
+        expect(held()).toEqual([true, true]);
+        expect(pressAt(DECLINE_FIRST)).toBe("decline");
+        expect(lib.calls).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(held()).toEqual([false, false]);
+        expect(pressAt(DECLINE_FIRST)).toBe("decline");
+        expect(lib.calls).toEqual(["decide"]);
+        expect($("status").textContent).toBe("Declining");
+    });
+
+    // THE FAULT THIS CATCHES: the one that was seen. A sheet made taller
+    // after the first paint puts Approve where Decline was, and a press on
+    // its way to Decline approves. Planted, one at a time: the window's
+    // `resize` not listened for (standing.ts); `!still` taken out of
+    // Approve's rule in `setLive` together with the look at the press in
+    // `decide` (main.ts); each seen red (Approve was live where Decline
+    // had been the instant the sheet was made taller), restored.
+    it("a sheet made taller after the first paint: a press at Decline's old place does nothing", async () => {
+        await load();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(held()).toEqual([false, false]);
+        expect(standsAt(DECLINE_FIRST)).toBe("decline");
+
+        madeTaller(true);
+        // What stands where Decline was is Approve, and it takes no press; nor does Decline, 52 lower.
+        expect(standsAt(DECLINE_FIRST)).toBe("approve");
+        expect(held()).toEqual([true, true]);
+        expect(pressAt(DECLINE_FIRST)).toBe("approve");
+        expect(pressAt(DECLINE_FIRST + 52)).toBe("decline");
+        await vi.advanceTimersByTimeAsync(999);
+        expect(held()).toEqual([true, true]);
+        expect(pressAt(DECLINE_FIRST)).toBe("approve");
+        expect(lib.calls).toEqual([]);
+        expect($("status").textContent).toBe("");
+
+        // It has stood for the moment: live again, and Decline is taken where it now stands.
+        await vi.advanceTimersByTimeAsync(1);
+        expect(held()).toEqual([false, false]);
+        expect(pressAt(DECLINE_FIRST + 52)).toBe("decline");
+        expect(lib.calls).toEqual(["decide"]);
+        expect($("status").textContent).toBe("Declining");
+    });
+
+    // THE FAULT THIS CATCHES: a move in the same instant as the press,
+    // before any event of it was told: the button still looks live, and
+    // only a look at the press itself sees that it has moved. Planted:
+    // `if (!stood.still()) return setLive();` taken out of `decide`
+    // (main.ts); seen red ("decide" was called: the press meant for
+    // Decline approved), restored.
+    it("a move in the same instant as the press, told by no event yet: the press is not taken", async () => {
+        await load();
+        await vi.advanceTimersByTimeAsync(1000);
+        madeTaller(false);
+        expect(held()).toEqual([false, false]);
+        expect(pressAt(DECLINE_FIRST)).toBe("approve");
+        expect(lib.calls).toEqual([]);
+        expect($("status").textContent).toBe("");
+        // And it is drawn held from that press on, for the moment.
+        expect(held()).toEqual([true, true]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(held()).toEqual([false, false]);
+    });
+
+    // THE FAULT THIS CATCHES: a question drawn before what stands above its
+    // buttons is known, so that they go down when it comes. Planted: the
+    // line in `shown` that waits for the token's answer (`!token.counted`)
+    // made never to wait; seen red (the question was on screen with the
+    // token unanswered), restored.
+    it("the question is not on screen before everything above its buttons is known", async () => {
+        lib.answers = { approveRequest: request() };
+        await load();
+        expect($("decide").hidden).toBe(true);
+        expect($("wait").hidden).toBe(false);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect($("decide").hidden).toBe(true);
+
+        const balance = lib.opened[1];
+        expect(balance.name).toBe("approveToken");
+        balance.state = { data: token("12.0000", 120000n), error: undefined, block: 41, followed: true };
+        balance.tell();
+        expect($("decide").hidden).toBe(false);
+        expect($("left").textContent).toBe("You have 12.0000 psi. After this: 7.0000 psi.");
+        // It came on screen now: it stands for its moment first.
+        expect(held()).toEqual([true, true]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(held()).toEqual([false, false]);
     });
 });
