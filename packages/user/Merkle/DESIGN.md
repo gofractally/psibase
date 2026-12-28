@@ -56,8 +56,9 @@ Checked against phase 1's rules:
    stays in `events`. Reason: `transact` asks the registered event indexer
    (`events`) for the root in every transaction, and the names a transaction
    calls are pinned in `doc/consensus/vectors/service-count.json`
-   (`chain.after: ["events"]`). Registering `merkle` instead would make that
-   `["merkle"]` (counts unchanged). Not done; a decision below.
+   (`chain.after: ["cpu-limit", "events"]`, of which `events` is the one
+   counted). Registering `merkle` instead would put `merkle` in its place
+   (counts unchanged). Not done; a decision below.
 3. **One partition, no combined root** (PB-E-O5 is not approved). The
    header's root is partition 0's tree root as it is.
 4. **The count is not in the root** (PB-E-O30, proposed, not decided). A

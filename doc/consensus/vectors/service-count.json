@@ -6,11 +6,11 @@
    "db",
    "vserver",
    "accounts",
-   "cpu-limit",
    "auth-any",
    "calls"
   ],
   "after": [
+   "cpu-limit",
    "events"
   ],
   "otherModeOnly": [
