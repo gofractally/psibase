@@ -67,10 +67,14 @@ pub fn key(key: u8) -> Vec<u8> {
     vec![key ^ 0xff; 91]
 }
 
+/// The code that checks the keys of these tests, by its hash: what a
+/// claim holds, and what the service says and answers of a key.
+pub const KEY_VERIFIER: [u8; 32] = [0x5e; 32];
+
 pub fn seat(name: &str, with_key: u8) -> Seat {
     Seat {
         account: account(name),
-        keyService: account("verify-sig"),
+        keyVerifier: KEY_VERIFIER.to_vec(),
         keyId: key_id(with_key),
         key: key(with_key),
         card: None,
@@ -81,7 +85,7 @@ pub fn candidate(name: &str, with_key: u8, producer: bool) -> Candidate {
     Candidate {
         account: account(name),
         endpoint: format!("{name}.example:8080"),
-        keyService: account("verify-sig"),
+        keyVerifier: KEY_VERIFIER.to_vec(),
         keyId: key_id(with_key),
         key: key(with_key),
         proven: true,
@@ -157,9 +161,9 @@ pub fn candidate_mut<'a>(state: &'a mut Whole, name: &str) -> &'a mut Candidate 
 
 /// What a page asks, each of one field of the root.
 pub const NETWORK: &str = "{ network { bft needed maxProducers \
-    producers { account keyService keyId key card { operator country } } \
+    producers { account keyVerifier keyId key card { operator country } } \
     pending { sinceBlock bft producers { account keyId card { operator } } } } }";
-pub const CANDIDATES: &str = "{ candidates { candidates { account endpoint keyService keyId key \
+pub const CANDIDATES: &str = "{ candidates { candidates { account endpoint keyVerifier keyId key \
     proven finality producer card { peer operator country site contact software } } next } }";
 pub const DECISIONS: &str = "{ decisions { id kind \
     change { ... on Admit { account } ... on Remove { account } ... on MaxBlockSize { bytes } \
@@ -725,7 +729,7 @@ impl Host {
             .unwrap_or_else(|| panic!("{name} is no candidate of the state"));
         Seat {
             account: name,
-            keyService: candidate.keyService,
+            keyVerifier: candidate.keyVerifier.clone(),
             keyId: candidate.keyId.clone(),
             key: candidate.key.clone(),
             card: candidate.card.clone(),
@@ -877,7 +881,7 @@ impl Host {
         ProducersUi::CandidateSet {
             account: account(name),
             endpoint: psio::pssz::BoundedString(endpoint.to_string()),
-            keyService: account("verify-sig"),
+            keyVerifier: KEY_VERIFIER,
             keyId: [with_key; 32],
             proven: true,
             finality: false,

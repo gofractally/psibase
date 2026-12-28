@@ -21,13 +21,18 @@ use psio::pssz::{BoundedList, BoundedString};
 /// the account it is for, the key's claim, the digest that was signed
 /// and the signature. These are the bytes of the chain's own vector
 /// (doc/consensus/vectors/candidate-key.json), for `alice`.
+///
+/// A CLAIM NAMES ITS CODE BY THE 32 BYTES OF THE CODE'S HASH
+/// (`VERIFIER`: the vector's `claim.verifier`), and the digest is of the
+/// claim whole.
+const VERIFIER: &str = "93A44BBB96C751218E4C00D479E4C14358122A389ACCA16205B1E4D0DC5F9476";
 const KEY: &str = "3036301006072A8648CE3D020106052B8104000A03220002207BBA70BC66309BAA582A6AC120FD52D68026C51F6326F8CCEDCBD2C1B7EB82";
-const DIGEST: &str = "07F2938489AB55A077EFA7EF14C294E26B8F81FBFD127D3608646F218B9459AF";
-const PROOF: &str = "5B67555D7BC57193DC7DD461A98FC8778E7E701AFBB5C11820FFAE719195813914186C19676D20131FE995FF38A306C176E4A30DC0A596DB422E273ED1D634A2";
+const DIGEST: &str = "CC55E875438E620261D0769474A5FBDFE3BBFB4E999D95A0E55045FC375B961A";
+const PROOF: &str = "62555B55BE901BAAF33D389D04B83909A5432CE57ACCDF0119FCF0FBB04E023105A003D00BF9AC9B505A424D57C16DF9C67346DFA55DA055842FF79A560AA1D9";
 
 fn node_text(account: &str, key: &str, digest: &str, proof: &str) -> String {
     format!(
-        "{{\"account\":\"{account}\",\"claim\":{{\"service\":\"verify-k1\",\"rawData\":\"{key}\"}},\
+        "{{\"account\":\"{account}\",\"claim\":{{\"verifier\":\"{VERIFIER}\",\"rawData\":\"{key}\"}},\
          \"digest\":\"{digest}\",\"proof\":\"{proof}\"}}"
     )
 }
@@ -46,7 +51,7 @@ fn bytes_of(hex: &str) -> Vec<u8> {
 /// The claim of the key in the node's text.
 fn a_claim() -> Claim {
     Claim {
-        service: account("verify-k1"),
+        verifier: bytes_of(VERIFIER).try_into().unwrap(),
         rawData: bytes_of(KEY),
     }
 }
@@ -92,7 +97,7 @@ fn calls() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "keep",
-            psio::to_pssz(&(endpoint, "verify-k1".to_string(), bytes_of(KEY), says())),
+            psio::to_pssz(&(endpoint, bytes_of(VERIFIER), bytes_of(KEY), says())),
         ),
         ("leave", psio::to_pssz(&())),
         ("take_key", psio::to_pssz(&())),
@@ -404,7 +409,7 @@ fn an_offer_is_read_from_the_nodes_text() {
         psio::to_pssz(&(ENDPOINT.to_string(), a_claim(), bytes_of(PROOF))),
     );
     let read = KeyRead {
-        key_service: "verify-k1".to_string(),
+        key_verifier: bytes_of(VERIFIER),
         key_id: psibase::sha256(&psio::to_pssz(&a_claim())).to_vec(),
     };
 
@@ -494,20 +499,24 @@ fn a_text_made_for_another_account_is_not_sent() {
 #[test]
 fn what_an_account_says_of_its_node_is_typed_as_words() {
     let mut host = Host::start_as("alice", chain_as("alice"));
-    let keep = |host: &mut Host, key_service: &str, key: Vec<u8>, says: Says| {
+    // (THE CODE OF THE KEY IS HANDED BACK AS IT WAS ANSWERED: the 32
+    // bytes of its hash, which the plugin puts into the claim as they
+    // are. It reads no account for them and asks the chain nothing.)
+    let keep = |host: &mut Host, key_verifier: &[u8], key: Vec<u8>, says: Says| {
         host.view(
             "keep",
-            psio::to_pssz(&(ENDPOINT.to_string(), key_service.to_string(), key, says)),
+            psio::to_pssz(&(ENDPOINT.to_string(), key_verifier.to_vec(), key, says)),
         )
     };
-    keep(&mut host, "verify-k1", bytes_of(KEY), says()).unwrap();
+    let verifier = bytes_of(VERIFIER);
+    keep(&mut host, &verifier, bytes_of(KEY), says()).unwrap();
     // An account with no key, that says nothing: the card that says
-    // nothing (it leaves the account with none).
-    keep(&mut host, "", Vec::new(), Says::default()).unwrap();
-    let no_claim = Claim {
-        service: psibase::AccountNumber::new(0),
-        rawData: Vec::new(),
-    };
+    // nothing (it leaves the account with none). Its registration is
+    // answered with 32 zero bytes for the code and no key; nothing at
+    // all for the code is the same claim.
+    keep(&mut host, &[], Vec::new(), Says::default()).unwrap();
+    keep(&mut host, &[0; 32], Vec::new(), Says::default()).unwrap();
+    let no_claim = Claim::default();
     same(
         &handed(&host),
         &[
@@ -517,6 +526,13 @@ fn what_an_account_says_of_its_node_is_typed_as_words() {
                     psio::to_pssz(&(ENDPOINT.to_string(), a_claim(), Vec::<u8>::new())),
                 ),
                 ("setCard", psio::to_pssz(&(a_card("alice"),))),
+            ],
+            vec![
+                (
+                    "regCandidate",
+                    psio::to_pssz(&(ENDPOINT.to_string(), no_claim.clone(), Vec::<u8>::new())),
+                ),
+                ("setCard", psio::to_pssz(&(Card::default(),))),
             ],
             vec![
                 (
@@ -567,14 +583,22 @@ fn what_an_account_says_of_its_node_is_typed_as_words() {
     ];
     for (says, why) in refused {
         assert_eq!(
-            keep(&mut host, "verify-k1", bytes_of(KEY), says),
+            keep(&mut host, &verifier, bytes_of(KEY), says),
             Err(why.to_string())
         );
     }
-    assert_eq!(
-        keep(&mut host, "Verify", bytes_of(KEY), says()),
-        Err("`Verify` is not an account's name".to_string())
-    );
+    // (Code is named by a hash whole: fewer bytes, or more, name none.
+    // And an account's name is no hash.)
+    for not_a_hash in [
+        &verifier[..31],
+        &[verifier.as_slice(), &[0]].concat(),
+        b"verify-k1",
+    ] {
+        assert_eq!(
+            keep(&mut host, not_a_hash, bytes_of(KEY), says()),
+            Err("the code of a key is named by the 32 bytes of its hash".to_string())
+        );
+    }
     assert_eq!(host.submitted.len(), sent, "nothing more was handed");
 }
 

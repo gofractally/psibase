@@ -174,7 +174,7 @@ fn a_key_taken_is_a_set_that_waits() {
     host.waits(false, &["alice", "bob", "carol"]);
     let taken = producers_core::ProducersUi::KeyTaken {
         account: account("bob"),
-        keyService: account("verify-sig"),
+        keyVerifier: KEY_VERIFIER,
         keyId: [9; 32],
         block: host.block + 1,
     };
