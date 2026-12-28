@@ -9,6 +9,8 @@
 //! folder of their own under the build's scratch folder and removed when
 //! their test ends.
 
+mod script;
+
 use app_build::cpp::{
     self, asks_for_the_base_only, commands, optimiser_is, run, shown, toolchain, Command, Does,
     Kit, Library, Linked, TOOLCHAIN_VARIABLE,
@@ -740,12 +742,12 @@ fn a_word_a_shell_would_read_is_quoted() {
 
 // ---- running a command ---------------------------------------------------------
 
-/// A program made for one test: a script, in the test's own project.
+/// A program made for one test: a script, in the test's own project. (It
+/// is run at once, by a test that is one thread of several: tests/script
+/// says how it is written.)
 fn program(project: &Project, name: &str, text: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let path = project.0.join(name);
-    fs::write(&path, text).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    script::write(&path, text);
     path
 }
 

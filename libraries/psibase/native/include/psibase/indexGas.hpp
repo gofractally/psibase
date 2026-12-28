@@ -60,11 +60,10 @@ namespace psibase
           {"setRetval", charged(hostCall)},
           {"writeConsole", charged(hostCall)},
           {"abortMessage", charged(0)},
-          // Its own database: the standard database of a service, opened
-          // as every service's library opens it (a call to db::open, which
-          // the node answers itself, then importHandles). No other call is
-          // answered.
-          {"call", charged(hostCall)},
+          // Its own database: the two handles it starts with, of its
+          // thread's `events` database (0 its own rows, 1 its family's rows
+          // to read), and what kvOpenAt opens beneath them. No call gives
+          // it a handle, so importHandles answers the empty list.
           {"importHandles", charged(hostCall)},
           {"kvOpenAt", charged(hostCall)},
           {"kvClose", charged(hostCall)},
@@ -84,7 +83,10 @@ namespace psibase
           // Everything else: other services, the clock, chance, this
           // node's own limits and stores, the network, and the events a
           // transaction makes (no database by its number, whatever the
-          // service's flags)
+          // service's flags). `call` is refused whatever it names: an
+          // index service is alone with its database
+          // (doc/consensus/host-api.md, section 3).
+          {"call", {}},
           {"kvOpen", {}},
           {"exportHandles", {}},
           {"kvGetStorageUsage", {}},

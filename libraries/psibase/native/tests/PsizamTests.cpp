@@ -725,6 +725,66 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    }
 }
 
+// The table of failed events is the node's in every `events` database, and
+// the write-only database is one: the `events` database of index thread 0.
+// No index service reaches the table to write: handle 0 is under its own
+// account, and handle 1 only reads. A transaction does: a service that may
+// open databases opens the write-only database by its number and writes
+// it. Its put of a key of the table and its remove of that key are
+// refused in the guard's words, and its put of the first key above the
+// table is taken.
+// The Rust node: a_service_cannot_write_the_table_of_failed_events.
+TEST_CASE("A service cannot write the table of failed events in the write-only database")
+{
+   NativeService               fixture;
+   auto                        mode = psibase::DbMode::transaction();
+   psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction, fixture.trace,
+                                           mode};
+   auto                        action = fixture.action();
+   psibase::ActionTrace        trace;
+   psibase::ActionContext      context{transaction, action, trace};
+   HostOfATest host{{fixture.block.db,
+                     transaction,
+                     mode,
+                     {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
+                     &context}};
+   auto        handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::writeOnly), {},
+                                    static_cast<uint32_t>(psibase::KvMode::write));
+   const auto  refused =
+       Catch::Matchers::ContainsSubstring("the table of failed events is written by the node only");
+   auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
+   {
+      auto row = fixture.block.db.kvGetRaw(psibase::DbId::writeOnly, key);
+      if (!row)
+         return std::nullopt;
+      return std::vector<char>(row->begin(), row->end());
+   };
+   const auto              prefix = psio::to_key(psibase::failedIndexEventPrefix());
+   const std::vector<char> table(prefix.begin(), prefix.end());
+   REQUIRE(table == std::vector<char>(11, '\0'));
+   // A row of the table (block 7, event 0), and the first key above it
+   const auto              rowKey = psio::to_key(psibase::failedIndexEventKey(7, 0));
+   const std::vector<char> inTable(rowKey.begin(), rowKey.end());
+   REQUIRE(std::equal(table.begin(), table.end(), inTable.begin()));
+   auto above   = table;
+   above.back() = 1;
+   const std::vector<char> hello{'h', 'e', 'l', 'l', 'o'};
+
+   // Above the table: the put is taken
+   CHECK_NOTHROW(host.kvPut(handle, above, hello));
+   CHECK(stored(above) == hello);
+   // A key of the table, and the table's prefix alone: the put is refused,
+   // and so is the remove
+   for (const auto& key : {inTable, table})
+   {
+      CHECK_THROWS_WITH(host.kvPut(handle, key, hello), refused);
+      CHECK(!stored(key));
+      CHECK_THROWS_WITH(host.kvRemove(handle, key), refused);
+   }
+   // What was taken is as it was
+   CHECK(stored(above) == hello);
+}
+
 // The same as the cases both nodes run say it: `serviceWrites` of
 // doc/consensus/vectors/delta-attest-rules.json (the Rust node:
 // a_services_writes_to_the_rows_of_attesting_are_as_the_vectors_say in

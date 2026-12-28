@@ -7,6 +7,14 @@ add_test(NAME WatchdogTests COMMAND WatchdogTests)
 
 set_tests_properties(WatchdogTests PROPERTIES PROCESSORS 2)
 
+# The table of database handles of one instance, and the two handles an
+# instance starts with (doc/consensus/host-api.md, "The two handles a
+# service starts with").
+add_executable(BucketSetTests BucketSetTests.cpp)
+target_link_directories(BucketSetTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(BucketSetTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME BucketSetTests COMMAND BucketSetTests)
+
 add_executable(CpuAccountingContract storage/cpu_accounting_contract.cpp)
 target_link_directories(CpuAccountingContract PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(CpuAccountingContract PRIVATE psibase Threads::Threads)
@@ -116,8 +124,7 @@ set_tests_properties(HealthTests PROPERTIES TIMEOUT 60)
 # the Rust node writes from its own code (INDEX-THREADS.md, "Vectors").
 add_executable(IndexBytesTests IndexBytesTests.cpp)
 target_compile_definitions(IndexBytesTests PRIVATE
-    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt"
-    PSIBASE_STANDARD_OPEN_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/standard-open-vectors.txt")
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
 target_link_directories(IndexBytesTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(IndexBytesTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME IndexBytesTests COMMAND IndexBytesTests)
