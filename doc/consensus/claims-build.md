@@ -16,7 +16,7 @@ anew). A text a node refuses with is the same text in both nodes.
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
 | 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
 | 4 | Verify runs metered; the budget enforced and billed | written out ("Step 4", below). Built in Rust: the engine's count and its vectors, the standard checkers measured under it, the record of the pair (native table 32), what a signer states for a check by each measured verifier and the default pair (provisional defaults from measurement on one machine). Written, not built: the rule of the transaction that changes the pair. To come: the check of a transaction's budget, the node's charges, billing; all of it in C++ |
-| | The whole hash: a claim names its code by all 32 bytes, in a transaction's claim and in a block's; an action names code by its hash; native table 31 leaves | decided on 27 December 2026; written out ("The whole hash", below, before step 5), with its tests and the order of its build. Not built |
+| | The whole hash: a claim names its code by all 32 bytes, in a transaction's claim and in a block's; an action names code by its hash; native table 31 leaves | decided on 27 December 2026; written out ("The whole hash", below, before step 5), with its tests and the order of its build. Built in the Rust node: it finds a claim's code by its 32 bytes and keeps no table 31. The library written in C++ has the claim of 32 bytes. Owed: the rest of the set's own order (H.9), and the half of the node program written in C++ (`cpp-follows.md`), which owes nothing for table 31 |
 | 5 | The producers' list by hash; the relay; refusals a signer reads; both nodes in one network | written out ("Step 5", below), read again on the whole hash, with its tests, its open points and its build order. Built: 5a (by id) and 5i. The rest not built |
 
 A step is on the branch when both libraries, both nodes and the services it touches build and
@@ -162,9 +162,12 @@ every check.
 Written out part by part, each before it is built. The first part needs nothing else of the
 step and changes no byte of a transaction.
 
-DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its code by the whole 32-byte
-hash, and 3.1 goes ("The whole hash", before step 5, which says what each part below
-becomes). Until that is built, 3.1 to 3.5 describe the code as it stands.
+DECIDED ON 27 DECEMBER 2026, AND BUILT IN THE RUST NODE: a claim names its code by the
+whole 32-byte hash, and 3.1 is gone ("The whole hash", before step 5, which says what each
+part below becomes). The Rust node finds a claim's code by its 32 bytes and keeps no table
+31; the library written in C++ has the claim of 32 bytes; the node program written in C++
+owes its half (`cpp-follows.md`), and nothing for the table, which it never kept. SO 3.1
+TO 3.5 DESCRIBE THE CODE AS IT STOOD, BY ID, and are kept as the record of that build.
 
 ### 3.1 The binding of code ids: native table 31
 
@@ -8413,10 +8416,15 @@ step, from this text and the vector files:
 
 ## The whole hash: a claim names its code by all 32 bytes
 
-DECIDED BY THE OWNER ON 27 DECEMBER 2026, AND NOT BUILT. This is the text it is built from,
-tests first. It stands before step 5 because step 5 is built on it: no part of step 5 is
+DECIDED BY THE OWNER ON 27 DECEMBER 2026, AND BUILT IN PART. This is the text it is built
+from, tests first. BUILT: the Rust node finds a claim's code by its 32 bytes and keeps no
+table 31 (H.3, H.4), and the Rust library and the library written in C++ have the claim of
+32 bytes and the action by hash (H.2, H.5). OWED: the rest of this set's own order (H.9),
+and the half of the node program written in C++, which a builder of its own builds
+following the Rust node (`cpp-follows.md`); it owes nothing for table 31, which it never
+kept. It stands before step 5 because step 5 is built on it: no part of step 5 is
 built on an 8-byte id, and step 5 was read again against this section (its first lines say
-what that struck). Until this is built, steps 3 and 4 above describe the code as it stands,
+what that struck). Steps 3 and 4 above describe the code as it stood,
 by id; H.6 says what each of their parts becomes. What this section says of the code as it
 stands was read in the tree it stands on; where a statement rests on a search, on the text
 above or on the second reading of step 5, and not on a function's body read for this

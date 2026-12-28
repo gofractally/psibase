@@ -5,15 +5,20 @@ set), #3274 (the block id). This text is the bytes. Section 9 says which of it i
 which may still move; `NEXT.md` at the top of the branch says how much of it a node already
 runs.
 
-DECIDED ON 27 DECEMBER 2026, AND NOT BUILT: a claim names its checker by the WHOLE 32-byte
-hash of its code, where this text says 8 bytes, and the binding of an id (check 7a of
-section 5; native table 31) leaves. It is written out, with its bytes, its tests and the
-order of its build, in `claims-build.md`, "The whole hash". THE VECTOR FILES MOVED FIRST:
+DECIDED ON 27 DECEMBER 2026, AND BUILT IN THE RUST NODE: a claim names its checker by the
+WHOLE 32-byte hash of its code, and the binding of an id (check 7a of section 5; native
+table 31) is gone. The Rust node finds a claim's code by its 32 bytes and keeps no such
+table. The library written in C++ has the claim of 32 bytes. The node program written in
+C++ owes its half (`cpp-follows.md`), and owes nothing for the table, which it never kept.
+It is written out, with its bytes, its tests and the order of its build, in
+`claims-build.md`, "The whole hash". THE VECTOR FILES MOVED FIRST:
 `vectors/signed-transaction.json`, `vectors/checkers.json` and `vectors/code-hash.json` are
 of the whole hash, and with them what this text says a `Claim` is (its line in the table of
 section 1, its two members and its packed form in section 2, its form in JSON) and the
-worked example of section 3, which is that file's first case. Every other byte below is
-still of the claim by id, which is what a node runs until the rest is built.
+worked example of section 3, which is that file's first case. WHERE A LINE BELOW STILL
+SAYS "id" OR 8 BYTES OF THE CODE A CLAIM NAMES, IT IS OF THE CLAIM AS IT WAS, which the
+Rust node runs no more, and is owed its rewriting (`claims-build.md`, H.10): read the
+whole hash there.
 
 Bytes below are lower-case hex. Numbers are packed least significant byte first unless a line
 says otherwise. "PSSZ" is the packed form every record of the chain uses.
@@ -138,23 +143,23 @@ codeHash = SHA-256( code )      the hash of the COMPRESSED bytes: how code is kn
 codeId   = the first 8 bytes of codeHash, in order
 ```
 
-A claim's `verifier` is a `codeId`. The node runs that code, whichever account holds it: no
-account is named, and an account changing its code changes nothing for a claim.
+A claim's `verifier` is the `codeHash`, all 32 bytes of it. The node runs that code,
+whichever account holds it: no account is named, and an account changing its code changes
+nothing for a claim.
 
-**An id is bound for good.** (Built in the Rust node, not yet in the C++ node: native
-table 31, written out in `claims-build.md`, 3.1. The Rust node's check of a transaction's
-claim reads it: 3.2 there.) The node keeps, in a table only it writes, the whole hash each id was
-first seen with. Storing code:
+**No id is bound: native table 31 is gone.** While a claim named its code by the first 8
+bytes of the hash, a node kept, in a table only it wrote (native table 31), the whole hash
+each id was first seen with, so that two codes never answered to one id. A claim names all
+32 bytes now, and there is nothing to bind. The Rust node writes no row under the number
+31, at a first block or where code is stored; it refuses a service's write there, and a row
+there in a state delta, as a row of a table it does not know; and it has neither refusal of
+the binding (`claims-build.md`, H.4). The node program written in C++ never kept the table
+and owes nothing for it (`cpp-follows.md`). What holds without it:
 
-- an id not seen before is bound to the code's hash;
-- an id bound to the same hash is accepted (the same code set again, by anyone);
-- an id bound to another hash is refused, for ever: two different codes never answer to one
-  id, even after the first one's bytes are gone;
-- 8 zero bytes are refused: a claim whose `verifier` is zero names no code (a producer
-  without a key has such a claim, with the empty proof).
-
-Removing the code's bytes does not remove the binding. A claim that names code whose bytes
-are not stored is refused until someone stores the same bytes again.
+- 32 zero bytes name no code (a producer without a key has such a claim, with the empty
+  proof);
+- a claim that names code whose bytes are not stored is refused until someone stores the
+  same bytes again.
 (The file of the id and of its binding has left the tree with native table 31, which no
 node keeps: `claims-build.md`, H.4. What names code is in `vectors/code-hash.json`.)
 
@@ -305,7 +310,7 @@ The first that fails refuses the write, and with it the transaction:
 | 5 | `inflatedSize` is at most the limit | `the code states a size above the limit for a module` |
 | 6 | `code` is one stream that inflates to exactly `inflatedSize` | one of three texts, below |
 | 7 | where `vmType` is 0 (code the chain runs): the inflated module passes the chain's admission rule, as before | the admission rule's own texts |
-| 7a | the code's id (the first 8 bytes of `codeHash`) is not zero and is not bound to other code; an id that is free is bound here (`claims-build.md`, 3.1; the Rust node) | `the code's id is zero, which names no code`, `the code's id is bound to other code` |
+| 7a | NO CHECK. The binding of the code's id stood here; it left with native table 31, and no node asks it (`claims-build.md`, H.4) | none: the two texts of the binding are gone |
 | 8 | the row is counted (below) | |
 
 Checks 2 to 4 are the row's own, in that order, and none of them inflates anything (`rows`
@@ -632,14 +637,14 @@ admission. Verify code reading its transaction is therefore not part of this set
 |---|---|---|
 | the node's checks and the count; the first block; state deltas; headers | built | not yet |
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
-| the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
-| a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
+| the binding of code ids, native table 31: GONE (`claims-build.md`, H.4) | taken out: the node keeps no such table | nothing owed: that node never kept it |
+| a transaction's claim checked by the code it names, by the whole 32-byte hash: the node (`claims-build.md`, H.3; by id it was 3.2). Of the services in the rows below, `auth-sig`, `auth-multi`, `credentials` and the checkers `verify-k1`, `verify-r1`, `verify-bls` and `verify-384` are built by the whole hash; `producers` is not yet (`claims-build.md`, H.9) | built | not yet: the library written in C++ has the claim of 32 bytes, and the node program's half is owed (`cpp-follows.md`) |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
 | the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the id of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run in the node's tests: in a transaction of the account's own one key is one member, as before; a proposal's approvals are counted by seat, each the act of one member account, and no claim is read for them; from a walk of who stands behind whom (`transact::runAs`, the staged-transaction service) at most one seat is counted. The service's own tests need the tester: changed and compiled, not run. What no test shows is said above, under "How a shared account counts keys" | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
 | the same in the relay and its checker `verify-rly` (with step 5) and in the node-local services that check a signature themselves (`claims-build.md`, 3.3) | not yet | not yet |
-| the signers (`claims-build.md`, 3.4) | built in part: the Rust tools, the tester library and the node tests' Python signer form claims by code id (the tester's and the Python signer's use is compiled, or run without a node, only); the plugins, the pages and the terminal client are not in this tree | not yet |
+| the signers (`claims-build.md`, 3.4; by the whole hash, H.9 and H.10) | built in part: the Rust library and the Rust tester library form a claim from the 32 bytes of the code's hash (`key_claim`). Not yet: the node tests' Python signer and the plugins of `auth-sig`, `auth-multi` and `transact`, which still form it from the first 8 bytes and turn with this set (`claims-build.md`, H.9); the pages and the terminal client are their keepers' | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
