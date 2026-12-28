@@ -130,6 +130,22 @@ bytes; `psinode-rs-load-snapshot` writes one line of its own, before the
 three lines of the C++ program, with the rows, the bytes and the time the
 checks took. A row costs its value and 54 bytes.
 
+Tests. The store's rows and its check: the test of the store's format
+(`a_chunks_two_rows_and_the_check_of_its_bytes_are_the_vectors`) and the
+service's own test under the tester (`a_chunks_two_rows_are_at_the_keys…`),
+both on the vectors. The rule: `psinode-native/tests/snapshot_write_only_rows.rs`.
+The writer: the tests of `src/create_snapshot.rs` (`a_file_holds_the_bytes_…`,
+`no_file_is_made_by_a_node_without_the_bytes_…`), on a store made by hand.
+The loader: `tests/light_records.rs` (`a_file_gives_the_bytes_…`,
+`a_file_that_does_not_give_exactly_the_bytes_…`), on a file made by hand, each
+refusal with its words and the database left as it was. On a chain a node
+ran, where a capture is given: `tests/create_snapshot.rs`
+(`the_file_of_a_chain_holds_the_bytes_…`) and `tests/snapshot.rs` (the load
+test, `a_file_whose_write_only_rows_are_not_those_…`). On real nodes:
+`live/image_pages_live.py` (ctest `rust-node-live-image-pages`): a chain
+started from a file answers four addresses with the bytes the chain it was
+cut from answered.
+
 **The C++ programs do not have this rule yet.** `create-snapshot` writes
 no row of 1 and `load-snapshot` refuses any ("Unexpected database id:
 1"). Until they do: a file the Rust program makes of a chain with pages
