@@ -46,8 +46,12 @@ WHAT IS LOOKED FOR, line by line:
     outside the one place of each language that forms that action
     (ONE_PLACE);
   - in the files written in C++ (CPP_KINDS), which nothing of this set
-    compiles: where a claim is declared with its first member `service`,
-    and the record's `aggregateFinality` declared as an account.
+    compiles: where a claim is declared with its first member `service`;
+    where one is formed with that member by its name (a brace that
+    begins `.service = ...` after the type's name `Claim`, or handed to
+    a list named `claims`, on one line or with the brace's opening on
+    the line before); and the record's `aggregateFinality` declared as
+    an account.
 
 The check finds the forms in which this tree writes these things, and is
 no proof that none is left: bytes written spaced, wrapped over lines,
@@ -247,6 +251,20 @@ PATTERNS += [
     (DECLARED_AGGREGATE, CPP_KINDS, re.compile(
         r'optional<\s*(?:psibase::)?AccountNumber\s*>\s+aggregateFinality(?![A-Za-z0-9_])'), ['aggregatefinality']),
 ]
+# Written in C++: a claim FORMED with an account as its first member, by
+# the member's name. After the type's name (`Claim claim{.service = x}`,
+# `Claim{.service = x, ...}`), or a brace with no type before it that is
+# handed to a list named `claims` (`claims.push_back({.service = x})`).
+# An action's brace begins with its sender, or has its own type before
+# it; `ClaimKey`, a key at rest, keeps the member.
+FORMED = 'a claim formed with .service'
+_FORMED = re.compile(
+    r'(?<![A-Za-z0-9_])(?:Claim(?![A-Za-z0-9_])[^;{}]*|claims(?![A-Za-z0-9_])[^;{}]*[(=,{]\s*)'
+    r'(?:\{\s*)+\.service\s*=(?!=)')
+PATTERNS += [(FORMED, CPP_KINDS, _FORMED, ['.service'])]
+# The same with the brace's opening, or all that stands before the brace,
+# on the line before.
+FORMED_ENDED = re.compile(r'^\s*(?:\{\s*)*\.service\s*=(?!=)')
 # The same pair with `rawData` on the line after `service`.
 PAIR_BEGUN = re.compile(_SERVICE + r'[^,{}]*,\s*$')
 PAIR_ENDED = re.compile(r"""^\s*\\*["']?rawData(?![A-Za-z0-9_])""")
@@ -315,6 +333,9 @@ def found_in(path, lines, every_line=False):
                 count(name)
         if kind in UNCOMPILED and at > 0 and PAIR_ENDED.search(line) and PAIR_BEGUN.search(lines[at - 1]):
             count(PAIR)
+        if (kind in CPP_KINDS and at > 0 and FORMED_ENDED.search(line) and not _FORMED.search(line)
+                and _FORMED.search(lines[at - 1].rstrip() + ' ' + line.lstrip())):
+            count(FORMED)
         if A_WIDTH.search(line):
             if OF_CODE.search(line):
                 count(WIDTH)
@@ -663,7 +684,11 @@ LISTED = together(
     listed(CPP, CPP_FOLLOWS, FORMS, '''
         doc/verify-sig/diff/gen_cases.cpp
         doc/verify-sig/gen/gen.cpp
+        libraries/net/test/test_exact_bytes.cpp
         libraries/psibase/native/src/TransactionContext.cpp
+        libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
+        libraries/psibase/native/tests/PsizamTests.cpp
+        libraries/psibase/native/tests/StorageTimeoutTests.cpp
         packages/local/XKeys/test/XKeys-test.cpp
         packages/local/XKeys/test/XKeysCaller.hpp
         packages/psibase_tests/include/services/test/CheckerAsker.hpp
@@ -680,6 +705,7 @@ LISTED = together(
         packages/system/Transact/test/Transact-test.cpp
         packages/user/CommonApi/test/CommonApi-test.cpp
         programs/snapshot/LightValidator.hpp
+        programs/snapshot/create-snapshot.cpp
         programs/snapshot/load-snapshot.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, TEXT, '''
@@ -992,6 +1018,35 @@ def self_test():
         holds('a/b.' + kind, 'std::optional<psibase::AccountNumber>  aggregateFinality = {})', {DECLARED_AGGREGATE: 1},
               'the same, as an argument')
         holds('a/b.' + kind, '      std::optional<Checksum256> aggregateFinality;', {}, 'aggregateFinality declared a hash')
+    # Written in C++: a claim formed with the member `service` by name,
+    # after the type's name or handed to a list named `claims`; on one
+    # line, or with the brace's opening on the line before. Not an
+    # action, not a key at rest, not a comparison, and in no other kind
+    # of file.
+    for kind in sorted(CPP_KINDS):
+        for line in ('   Claim claim{.service = VerifyWithCall::service};',
+                     '       .signer   = Claim{.service = AccountNumber{"verify-sig"},',
+                     '   psibase::Claim         pubkey{.service = psibase::requireVerifierFor(key),',
+                     '   trx.claims.push_back({.service = AccountNumber{"nobody"}});',
+                     '   trx.claims = {{.service = service, .rawData = key}};',
+                     '   std::vector<Claim> all{{.service = a}, {.service = b}};',
+                     '   Claim claim{\n       .service = verifier,',
+                     '   trx.claims.push_back(\n       {.service = verifier, .rawData = key});'):
+            holds('a/b.' + kind, line, {FORMED: 1}, 'a claim formed with .service')
+        for line in ('   Claim claim{*verifyHash, {}};',
+                     '   trx.claims.push_back({.verifier = hash, .rawData = key});',
+                     '   ClaimKey key{.service = verifier, .rawData = bytes};',
+                     '   Action act{.service = claim.verifier,',
+                     '   check(claims.empty(), "no claims"); Action act{.service = service};',
+                     '   call(claims, Action{.service = service});',
+                     '   out.push_back(GenesisService{\n       .service = account,',
+                     '   if (claims.size() && row.service == service)',
+                     '   Claim claim{\n       .verifier = hash,'):
+            holds('a/b.' + kind, line, {}, 'no claim formed with .service')
+    holds('a/b.rs', 'Claim claim{.service = VerifyWithCall::service};', {},
+          'a claim formed with .service, quoted in another kind of file')
+    holds('a/b.md', '`Claim claim{.service = VerifyWithCall::service}`', {},
+          'a claim formed with .service, quoted in a text')
     holds('a/b.rs', '// PSIO_REFLECT(Claim, service, rawData)', {}, 'the declaration quoted in another kind of file')
     holds('a/b.md', '`std::optional<AccountNumber> aggregateFinality`', {}, 'the declaration quoted in a text')
 
