@@ -252,8 +252,8 @@ pub fn is_current_checker(hash: &Checksum256, spki: &[u8]) -> bool {
 /// `call`'s flag value for the run mode `verify`
 /// (doc/consensus/claims-build.md, 3.5): the node runs the code a hash
 /// names as it runs the code a transaction's claim names. [checker_accepts]
-/// is the library's one use of it; [crate::call] and [crate::call_into]
-/// refuse it.
+/// and [checker_accepts_possession] are the library's two uses of it;
+/// [crate::call] and [crate::call_into] refuse it.
 pub(crate) const RUN_MODE_VERIFY: u64 = 3;
 
 /// The node is asked to run the code `hash` names on one proof, through
@@ -271,6 +271,14 @@ fn asks_code(
     proof: &[u8],
 ) -> bool {
     let action = crate::make_verify(signed_hash, &crate::key_claim(hash, key), proof);
+    asks(sender, flags, &action)
+}
+
+/// THE ONE PLACE THAT TAKES A CHECKER'S ANSWER: the node is asked to run
+/// `action`, an action by hash, through `call`, and `true` is answered
+/// only where the code returned exactly the one byte 01. Every question
+/// of this file ends here, so no question reads an answer its own way.
+fn asks(sender: AccountNumber, flags: u64, action: &crate::Action) -> bool {
     // A buffer of this question's own, zeroed. The node states the full
     // size of what the code returned, whatever fits here, and a negative
     // number for an abort, whose bytes it writes here in place of a value.
@@ -348,6 +356,34 @@ pub fn checker_accepts(
         key,
         proof,
     )
+}
+
+/// HAS THE CODE `hash` NAMES ACCEPTED A PROOF OF POSSESSION
+/// (doc/consensus/claims-build.md, 5.5): the proof that whoever registers
+/// `key` for `account` holds it, checked by the action `verifyPop` of the
+/// code, as `verify-bls` has it (the account, the key, the proof). Asked
+/// as [checker_accepts] asks, by hash in the run mode `verify`, with this
+/// service's own account as the sender, and answered as it answers:
+/// `true` only where the code returned exactly the one byte 01, `false`
+/// where it aborted, returned nothing or returned anything else. Where
+/// the node itself refuses the question, this service's run ends.
+///
+/// WHAT A `true` PROVES is what it proves there: that THAT code accepted.
+/// A caller that takes it for a producer's key must have had the hash
+/// from the chain's record first ([`crate::Consensus::listed`]). For a
+/// service.
+pub fn checker_accepts_possession(
+    hash: &Checksum256,
+    account: AccountNumber,
+    key: &[u8],
+    proof: &[u8],
+) -> bool {
+    let action = crate::action_by_hash(
+        hash,
+        crate::MethodNumber::from("verifyPop"),
+        &psio::to_pssz(&(account, key.to_vec(), proof.to_vec())),
+    );
+    asks(crate::get_service(), RUN_MODE_VERIFY, &action)
 }
 
 /// A CALL BY VERIFY CODE (doc/consensus/claims-build.md, H.5, place 2; 3.2,
