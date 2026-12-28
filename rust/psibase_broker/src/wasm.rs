@@ -81,13 +81,13 @@
 //!                                      "error" (json: a string) or "next"; json is the
 //!                                      result by the host interface's schema
 //!   tick(now, paused_ms) -> out        time passed: requests whose time is up fail
-//! out: a u64, (ptr << 32) | len, of JSON text valid until the next call:
+//! out: a u64, (ptr << 32) | len, of a PSSZ Outcome valid until the next call:
 //!   { "error": string|null,            the call itself could not be made (bad arguments, ...)
 //!     "request": number,
 //!     "hostCalls": [{ "id", "from", "app", "origin", "root", "own", "method", "json", "notification",
 //!                     "confirm", "under": string|null, "fuel": number }],
 //!     "outside":   [{ "to", "from", "inReplyTo": number|null, "method", "json", "live": {..}|null,
-//!                     "beside": {..}|null }],
+//!                     "beside": {..}|null, "packed": { "ptr", "len" }|null }],
 //!     "log": [string], "nextDeadline": number (0: none) }
 //! ```
 //!
@@ -118,8 +118,10 @@
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
 //! Envelopes between modules are packed (pssz) and pass through untouched;
-//! everything the host itself reads or writes is JSON, so it needs no
-//! packing code of its own.
+//! `page_call` takes schema-checked PSSZ arguments. Its result and events
+//! after `listen_packed` use `packed` spans. `event_json` projects an event
+//! only when a consumer of the earlier page interface is listening.
+//! The host copies spans before the next call into this module.
 //!
 //! A plugin another plugin addresses must have been added before: loading
 //! is the host's and is not synchronous in a browser. One that was not is
@@ -127,11 +129,11 @@
 
 use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
 use crate::live::{LiveCalls, LiveOut};
-use crate::reflect::{quoted, Reflect};
+use crate::reflect::{quoted, Reflect, MAX_PAGE_BYTES};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psibase_client_plugin::names::AccountNumber;
-use psio::JsonText;
+use psio::PsszPack;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -195,10 +197,11 @@ struct State {
     /// The open calls whose reply carries its byte values beside its JSON
     /// (`call_beside`).
     beside: HashSet<u64>,
+    page_calls: HashSet<u64>,
+    packed_events: HashSet<String>,
 }
 
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct HostCallOut {
     id: u64,
     from: String,
@@ -221,15 +224,13 @@ struct HostCallOut {
     permission: Option<String>,
 }
 
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct JoinedOut {
     service: String,
     how: String,
 }
 
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct OutsideOut {
     to: String,
     from: String,
@@ -240,19 +241,18 @@ struct OutsideOut {
     live: Option<LiveItemOut>,
     /// The byte values of a reply to `call_beside`.
     beside: Option<BesideOut>,
+    packed: Option<BytesAt>,
 }
 
 /// A reply's byte values: what their markers in its JSON begin with, and
 /// where each one's bytes are in this module's memory, until the next call.
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct BesideOut {
     marker: String,
     bytes: Vec<BytesAt>,
 }
 
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct BytesAt {
     ptr: u32,
     len: u32,
@@ -260,8 +260,7 @@ struct BytesAt {
 
 /// One answer of a live query: `ptr`, `len` are its bytes in this module's
 /// memory, until the next call.
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct LiveItemOut {
     block: u32,
     pending: bool,
@@ -270,8 +269,7 @@ struct LiveItemOut {
     len: u32,
 }
 
-#[derive(Default, JsonText)]
-#[psio(rename_all = "camelCase")]
+#[derive(Default, PsszPack)]
 struct Outcome {
     error: Option<String>,
     request: u64,
@@ -297,9 +295,9 @@ unsafe fn text(ptr: *const u8, len: usize) -> String {
 }
 
 fn give(outcome: &Outcome) -> u64 {
-    let json = psio::to_json(outcome).into_bytes();
+    let packed = psio::to_pssz(outcome);
     OUT.with(|out| {
-        *out.borrow_mut() = json;
+        *out.borrow_mut() = packed;
         let out = out.borrow();
         ((out.as_ptr() as u64) << 32) | out.len() as u64
     })
@@ -396,6 +394,7 @@ impl State {
                 json,
                 live,
                 beside: None,
+                packed: None,
             };
         }
         let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
@@ -414,6 +413,41 @@ impl State {
                 } else {
                     self.beside.remove(&id)
                 };
+                if self.page_calls.contains(&id) {
+                    let mut method = message.method;
+                    let mut body = message.body;
+                    let valid = match method.as_str() {
+                        ERROR => {
+                            body.len() <= MAX_PAGE_BYTES && psio::from_pssz::<String>(&body).is_ok()
+                        }
+                        "ok" | NEXT => asked.as_ref().is_some_and(|(app, method)| {
+                            self.plugins
+                                .get(app)
+                                .is_some_and(|p| p.check_page_result(method, &body).is_ok())
+                        }),
+                        _ => false,
+                    };
+                    if !valid {
+                        if method == NEXT {
+                            self.broker.cancel_as(&message.to, id);
+                            self.calls.remove(&id);
+                            self.broker.forget_shown(id);
+                        }
+                        method = ERROR.to_string();
+                        body = psio::to_pssz(&"invalid packed page reply".to_string());
+                    }
+                    if method != NEXT {
+                        self.page_calls.remove(&id);
+                    }
+                    return OutsideOut {
+                        to: message.to,
+                        from: message.from,
+                        in_reply_to: Some(id),
+                        method,
+                        packed: Some(keep_body(body)),
+                        ..OutsideOut::default()
+                    };
+                }
                 if message.method == ERROR {
                     let why = psio::from_pssz::<String>(&message.body)
                         .unwrap_or_else(|_| "failed".to_string());
@@ -481,6 +515,7 @@ impl State {
             json,
             live: None,
             beside,
+            packed: None,
         }
     }
 
@@ -495,6 +530,27 @@ impl State {
                 break;
             }
             for message in said {
+                if message.in_reply_to.is_none() {
+                    let app = psibase_client_plugin::envelope::app_of(&message.to);
+                    if self.packed_events.contains(app) {
+                        if self.plugins.get(app).is_some_and(|p| {
+                            p.check_page_event(&message.method, &message.body).is_ok()
+                        }) {
+                            outcome.outside.push(OutsideOut {
+                                to: message.to,
+                                from: message.from,
+                                method: message.method,
+                                packed: Some(keep_body(message.body)),
+                                ..OutsideOut::default()
+                            });
+                        } else {
+                            self.broker
+                                .log
+                                .push(format!("{app}: dropped invalid page event"));
+                        }
+                        continue;
+                    }
+                }
                 let out = self.outside(message);
                 outcome.outside.push(out);
             }
@@ -561,6 +617,8 @@ pub unsafe extern "C" fn start(
             presenting: HashMap::new(),
             live: LiveCalls::default(),
             beside: HashSet::new(),
+            page_calls: HashSet::new(),
+            packed_events: HashSet::new(),
         })
     });
 }
@@ -770,6 +828,7 @@ pub unsafe extern "C" fn cancel(app: *const u8, app_len: usize, request: u64, no
             state.broker.cancel_as(&view_address(&app), request);
             state.calls.remove(&request);
             state.beside.remove(&request);
+            state.page_calls.remove(&request);
             state.broker.forget_shown(request);
         }
         state.settle(now, Outcome::default())
@@ -909,6 +968,112 @@ fn request(
                 )
             }
         }
+    })
+}
+
+/// A packed request is still a call by the app's own view. The page cannot
+/// set an origin, a target address, an authority, or a host envelope.
+#[no_mangle]
+pub unsafe extern "C" fn page_call(
+    app: *mut u8,
+    app_len: usize,
+    method: *mut u8,
+    method_len: usize,
+    ptr: *mut u8,
+    len: usize,
+    shown: u32,
+    now: u64,
+) -> u64 {
+    let app = String::from_utf8(Vec::from_raw_parts(app, app_len, app_len.max(1)));
+    let method = String::from_utf8(Vec::from_raw_parts(method, method_len, method_len.max(1)));
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    with(|state| {
+        let fail = |msg: String| {
+            give(&Outcome {
+                error: Some(msg),
+                ..Outcome::default()
+            })
+        };
+        let (Ok(app), Ok(method)) = (app, method) else {
+            return fail("invalid page address".into());
+        };
+        if !crate::broker::valid_app(&app) {
+            return fail("invalid page app".into());
+        }
+        let Some(plugin) = state.plugins.get(&app) else {
+            return fail(format!("{app} has no client plugin here"));
+        };
+        if let Err(e) = plugin.check_page_request(&method, &body) {
+            return fail(format!("{e:#}"));
+        }
+        state.broker.set_now(now);
+        let request = state
+            .broker
+            .request_as(&view_address(&app), &app, &method, body);
+        if shown != 0 {
+            state.broker.show_others_for(request);
+        }
+        state.calls.insert(request, (app, method));
+        state.page_calls.insert(request);
+        state.settle(
+            now,
+            Outcome {
+                request,
+                ..Outcome::default()
+            },
+        )
+    })
+}
+
+fn keep_body(body: Vec<u8>) -> BytesAt {
+    let span = BytesAt {
+        ptr: body.as_ptr() as u32,
+        len: body.len() as u32,
+    };
+    ANSWERS.with(|kept| kept.borrow_mut().push(body));
+    span
+}
+
+/// Opt-in so older hosts using listen() keep their existing representation.
+#[no_mangle]
+pub unsafe extern "C" fn listen_packed(app: *mut u8, app_len: usize) {
+    let Ok(app) = String::from_utf8(Vec::from_raw_parts(app, app_len, app_len.max(1))) else {
+        return;
+    };
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.listen(&app);
+            state.packed_events.insert(app);
+        }
+    })
+}
+
+/// Only for a legacy page subscribed to this event. Returns a borrowed
+/// UTF-8 range in OUT, never a host request and never re-enters a plugin.
+#[no_mangle]
+pub unsafe extern "C" fn event_json(
+    app: *mut u8,
+    app_len: usize,
+    method: *mut u8,
+    method_len: usize,
+    ptr: *mut u8,
+    len: usize,
+) -> u64 {
+    let app = String::from_utf8(Vec::from_raw_parts(app, app_len, app_len.max(1)));
+    let method = String::from_utf8(Vec::from_raw_parts(method, method_len, method_len.max(1)));
+    let body = Vec::from_raw_parts(ptr, len, len.max(1));
+    let json = STATE
+        .with(|state| {
+            let state = state.borrow();
+            let plugin = state.as_ref()?.plugins.get(app.as_ref().ok()?)?;
+            (len <= MAX_PAGE_BYTES)
+                .then(|| plugin.event_args_json(method.as_deref().unwrap_or(""), &body))
+        })
+        .unwrap_or_else(|| "null".to_owned());
+    OUT.with(|out| {
+        *out.borrow_mut() = json.into_bytes();
+        let out = out.borrow();
+        ((out.as_ptr() as u64) << 32) | out.len() as u64
     })
 }
 

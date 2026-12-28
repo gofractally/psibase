@@ -6,6 +6,7 @@
 //
 // One instance is one broker: one user on one network. Another account is
 // another instance (rust/psibase_broker/src/wasm.rs has the whole interface).
+import { bool, list, optional, record, u32, u64, utf8 } from "../../../../../../external/psio/js/src/index";
 import type { Beside } from "./beside";
 import type { PluginModule } from "./wasm-module";
 
@@ -69,10 +70,37 @@ export type Outside = {
      * copied out of the broker's memory as they are; `json` holds its marker at its place. Nothing here reads them.
      */
     beside?: Beside | null;
+    packed?: Uint8Array;
 };
-type BesideAt = { marker: string; bytes: { ptr: number; len: number }[] };
-/** An answer of a live query as the broker's outcome names it: where its bytes are in the broker's memory, until the next call. */
-type LiveAt = { block: number; pending: boolean; followed: boolean; ptr: number; len: number };
+// Keep the field order in sync with psibase_broker/src/wasm.rs. The offsets
+// reference Wasm memory only until the next entry into the broker.
+const at = record("BytesAt", { ptr: u32, len: u32 });
+const live = record("LiveItemOut", { block: u32, pending: bool, followed: bool, ptr: u32, len: u32 });
+const beside = record("BesideOut", { marker: utf8, bytes: list(at) });
+const joined = record("JoinedOut", { service: utf8, how: utf8 });
+const hostCall = record("HostCallOut", {
+    id: u64, from: utf8, app: utf8, origin: utf8, root: u64, own: bool, method: utf8, json: utf8,
+    notification: bool, confirm: bool, under: optional(utf8), joined: list(joined),
+    fuel: u32, permission: optional(utf8),
+});
+const outside = record("OutsideOut", {
+    to: utf8,
+    from: utf8,
+    inReplyTo: optional(u64),
+    method: utf8,
+    json: utf8,
+    live: optional(live),
+    beside: optional(beside),
+    packed: optional(at),
+});
+const outcomeWire = record("Outcome", {
+    error: optional(utf8), request: u64, hostCalls: list(hostCall), outside: list(outside), log: list(utf8), nextDeadline: u64,
+});
+
+function safeNumber(value: bigint) {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError("broker number exceeds safe integer range");
+    return Number(value);
+}
 
 export type Outcome = {
     /** The call itself could not be made (bad arguments, ...). */
@@ -91,7 +119,9 @@ type Exports = {
     sent(ptr: number, len: number): void;
     start(user: number, userLen: number, chain: number, chainLen: number): void;
     add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
-    listen(app: number, appLen: number): void;
+    listen_packed(app: number, appLen: number): void;
+    event_json(app: number, appLen: number, method: number, methodLen: number, ptr: number, len: number): bigint;
+    page_call(app: number, appLen: number, method: number, methodLen: number, ptr: number, len: number, shown: number, now: bigint): bigint;
     /** (A broker built before these has neither.) */
     set_fuel_app?(app: number, appLen: number): void;
     fuel_loaded?(added: number, now: bigint): bigint;
@@ -161,6 +191,7 @@ export class Broker {
             },
         });
         const exports = (made.exports = instance.exports as unknown as Exports);
+        if (!exports.page_call || !exports.listen_packed || !exports.event_json) throw new Error("Supervisor requires the matching binary broker");
         const broker = new Broker(exports, members);
         const [u, ul] = broker.put(user);
         const [c, cl] = broker.put(chain);
@@ -179,17 +210,67 @@ export class Broker {
         const ptr = Number(out >> 32n);
         const len = Number(out & 0xffff_ffffn);
         const memory = new Uint8Array(this.exports.memory.buffer);
-        const outcome = JSON.parse(this.decoder.decode(memory.subarray(ptr, ptr + len))) as Outcome;
-        // AN ANSWER OF A LIVE QUERY IS BYTES: copied out here, once, before the broker is called again (they are
-        // its memory until then), and handed on as a `Uint8Array`. They are never text.
-        for (const message of outcome.outside) {
-            const at = message.live as unknown as LiveAt | null | undefined;
-            if (at) message.live = { block: at.block, pending: at.pending, followed: at.followed, answer: memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) };
-            // A REPLY'S BYTE VALUES ARE BYTES, the same way: copied out once, each a `Uint8Array` of its own.
-            const beside = message.beside as unknown as BesideAt | null | undefined;
-            if (beside) message.beside = { marker: beside.marker, bytes: beside.bytes.map((b) => memory.slice(b.ptr >>> 0, (b.ptr >>> 0) + (b.len >>> 0))) };
-        }
-        return outcome;
+        const result = outcomeWire.view(new Uint8Array(memory.buffer, ptr, len));
+        // Payloads that escape this synchronous call must survive re-entry and memory growth.
+        const copy = (span: { get(field: "ptr" | "len"): number }) => {
+            const ptr = span.get("ptr");
+            const len = span.get("len");
+            if (ptr + len > memory.length) throw new RangeError("broker payload outside memory");
+            return memory.slice(ptr, ptr + len);
+        };
+        return {
+            error: result.get("error"),
+            request: safeNumber(result.get("request")),
+            hostCalls: Array.from(result.get("hostCalls"), (call) => {
+                return {
+                    id: safeNumber(call.get("id")), root: safeNumber(call.get("root")),
+                    from: call.get("from"), app: call.get("app"), origin: call.get("origin"),
+                    own: call.get("own"), method: call.get("method"), json: call.get("json"),
+                    notification: call.get("notification"), confirm: call.get("confirm"), under: call.get("under"),
+                    joined: Array.from(call.get("joined"), (j) => ({ service: j.get("service"), how: j.get("how") })),
+                    fuel: call.get("fuel"), permission: call.get("permission"),
+                };
+            }),
+            outside: Array.from(result.get("outside"), (message) => {
+                const reply = message.get("inReplyTo");
+                const live = message.get("live");
+                const beside = message.get("beside");
+                const packed = message.get("packed");
+                return {
+                    to: message.get("to"),
+                    from: message.get("from"),
+                    method: message.get("method"),
+                    json: message.get("json"),
+                    inReplyTo: reply === null ? null : safeNumber(reply),
+                    live: live && {
+                        block: live.get("block"), pending: live.get("pending"),
+                        followed: live.get("followed"), answer: copy(live),
+                    },
+                    ...(packed ? { packed: copy(packed) } : {}),
+                    beside: beside && { marker: beside.get("marker"), bytes: Array.from(beside.get("bytes"), copy) },
+                };
+            }),
+            log: Array.from(result.get("log")),
+            nextDeadline: safeNumber(result.get("nextDeadline")),
+        };
+    }
+
+    /** Ordinary view authority, with schema-checked PSSZ bodies in both directions. */
+    pageCall(app: string, method: string, data: Uint8Array, now: number, shown = false): Outcome {
+        if (!(data instanceof Uint8Array) || data.length > 8 * 1024 * 1024) throw Error("Invalid page frame or exceeds 8 MiB");
+        const [a, al] = this.put(app),
+            [m, ml] = this.put(method),
+            [b, bl] = this.put(data);
+        return this.outcome(this.exports.page_call(a, al, m, ml, b, bl, Number(shown), BigInt(Math.floor(now))));
+    }
+
+    /** Only requested for a legacy listener. Typed event delivery never projects JSON. */
+    eventJson(app: string, name: string, packed: Uint8Array): string {
+        const [a, al] = this.put(app),
+            [m, ml] = this.put(name),
+            [b, bl] = this.put(packed);
+        const span = this.exports.event_json(a, al, m, ml, b, bl);
+        return this.decoder.decode(new Uint8Array(this.exports.memory.buffer, Number(span >> 32n), Number(span & 0xffff_ffffn)));
     }
 
     /** `app`'s client plugin was started as `module`: it is delivered its login. */
@@ -206,7 +287,7 @@ export class Broker {
     /** A view of `app` is attached: its plugin's events come out. */
     listen(app: string) {
         const [a, al] = this.put(app);
-        this.exports.listen(a, al);
+        this.exports.listen_packed(a, al);
     }
 
     /**

@@ -1,3 +1,4 @@
+import { MAX_SEAL, VaultEnvelope } from "./sealed-data";
 // Unlocking, making and locking a vault: the steps shared by the vault's
 // own page and its frame.
 import { scryptAsync } from "@noble/hashes/scrypt";
@@ -464,11 +465,11 @@ export const appSign = (account: string, app: string, v: Uint8Array, items: { di
 // P) never leaves this origin. What is sealed is bound to the network, the
 // account, the app and a name of the app's own (the additional data), so a
 // file is good only where it was made for: another app's, another account's
-// or another name's does not open. The sealed bytes are pjson:
+// or another name's does not open. Binary callers use VaultEnvelope. The string interface has the separate format
 // `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`.
 
 /** The most that is sealed or opened in one call: settings, not files. */
-export const MAX_SEAL = 256 * 1024;
+export { MAX_SEAL } from "./sealed-data";
 const SEAL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const sealAad = (chainHex: string, account: string, app: string, name: string) => utf8ToBytes(`psibase/vault/app-data/v1\n${chainHex}:${account}\n${app}\n${name}`);
 const sealKey = (key: Uint8Array, use: KeyUsage) => crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, [use]);
@@ -478,29 +479,40 @@ const checkSeal = (name: string, bytes: Uint8Array, most: number) => {
 };
 
 /** `plain`, sealed under `key` (the app's settings key: the caller's, and the caller wipes it) for this account, app and name. */
-export const sealBytes = async (key: Uint8Array, account: string, app: string, name: string, plain: Uint8Array): Promise<Uint8Array> => {
+export const sealBytes = async (key: Uint8Array, account: string, app: string, name: string, plain: Uint8Array, binary = false): Promise<Uint8Array> => {
     checkSeal(name, plain, MAX_SEAL);
     const nonce = crypto.getRandomValues(new Uint8Array(12));
     const aad = sealAad(bytesToHex(await chainId()), account, app, name);
     const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad as BufferSource }, await sealKey(key, "encrypt"), plain as BufferSource));
+    if (binary) return VaultEnvelope.encodeChecked({ version: 1, nonce, ciphertext: data });
     return utf8ToBytes(JSON.stringify({ v: 1, alg: "A256GCM", nonce: bytesToHex(nonce), data: bytesToHex(data) }));
 };
 
 /** What `sealBytes` sealed. Throws where it was not sealed under this key for this account, app and name, or was changed. */
-export const openBytes = async (key: Uint8Array, account: string, app: string, name: string, sealed: Uint8Array): Promise<Uint8Array> => {
-    // (Hex and the wrapping: a little over twice the bytes.)
-    checkSeal(name, sealed, 2 * MAX_SEAL + 256);
-    let file: { v?: unknown; alg?: unknown; nonce?: unknown; data?: unknown } | null;
-    try {
-        file = JSON.parse(new TextDecoder().decode(sealed));
-    } catch {
-        file = null;
+export const openBytes = async (key: Uint8Array, account: string, app: string, name: string, sealed: Uint8Array, binary = false): Promise<Uint8Array> => {
+    let nonce: Uint8Array, ciphertext: Uint8Array;
+    if (binary) {
+        checkSeal(name, sealed, MAX_SEAL + 64);
+        const envelope = VaultEnvelope.decode(sealed, { rejectUnknown: true });
+        if (envelope.version !== 1 || envelope.ciphertext.length < 16) throw new Error("Invalid sealed envelope");
+        ({nonce, ciphertext} = envelope);
+    } else {
+        // (Hex and the wrapping: a little over twice the bytes.)
+        checkSeal(name, sealed, 2 * MAX_SEAL + 256);
+        let file: { v?: unknown; alg?: unknown; nonce?: unknown; data?: unknown } | null;
+        try {
+            file = JSON.parse(new TextDecoder().decode(sealed));
+        } catch {
+            file = null;
+        }
+        if (!file || file.v !== 1 || file.alg !== "A256GCM" || typeof file.nonce !== "string" || !/^[0-9a-f]{24}$/.test(file.nonce) || typeof file.data !== "string" || !/^([0-9a-f]{2})+$/.test(file.data))
+            throw new Error("That is not sealed data of this vault's.");
+        nonce = hexToBytes(file.nonce);
+        ciphertext = hexToBytes(file.data);
     }
-    if (!file || file.v !== 1 || file.alg !== "A256GCM" || typeof file.nonce !== "string" || !/^[0-9a-f]{24}$/.test(file.nonce) || typeof file.data !== "string" || !/^([0-9a-f]{2})+$/.test(file.data))
-        throw new Error("That is not sealed data of this vault's.");
     const aad = sealAad(bytesToHex(await chainId()), account, app, name);
     try {
-        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: hexToBytes(file.nonce) as BufferSource, additionalData: aad as BufferSource }, await sealKey(key, "decrypt"), hexToBytes(file.data) as BufferSource));
+        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce as BufferSource, additionalData: aad as BufferSource }, await sealKey(key, "decrypt"), ciphertext as BufferSource));
     } catch {
         throw new Error("That was not sealed for this app and account, or it was changed.");
     }

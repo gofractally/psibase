@@ -1,4 +1,5 @@
 // WHOSE DATA THE VAULT IS ASKED TO SEAL OR OPEN (./seal.ts): the refusals the supervisor makes itself.
+import { CLIENT_PLUGIN_REQUEST, isClientPluginRequest } from "@psibase/common-lib/messaging";
 import { describe, expect, it } from "vitest";
 
 import { SEAL_CAP, SEALED_CAP, sealAnswer, sealWhose } from "./seal";
@@ -89,5 +90,27 @@ describe("the page's answer from the vault's", () => {
     it("no vault to ask", () => {
         expect(sealAnswer("ks/seal", { ok: false, code: "unavailable" })).toMatchObject({ ok: false, code: "unavailable" });
         expect(sealAnswer("ks/seal", { ok: false })).toMatchObject({ ok: false, code: "unavailable" });
+    });
+});
+
+describe("binary Vault requests", () => {
+    it("accepts a binary envelope at the frame before dispatch to Vault", () => {
+        for (const action of ["seal", "unseal"]) {
+            const request = { ...ask(), type: CLIENT_PLUGIN_REQUEST, channel: "dock", id: 1, action };
+            expect(isClientPluginRequest({ ...request, data: Uint8Array.of(0, 255) })).toBe(true);
+            expect(isClientPluginRequest({ ...request, data: [0, 255] })).toBe(false);
+            expect(isClientPluginRequest({ ...request, data: Uint8Array.of(1).buffer })).toBe(false);
+        }
+    });
+
+    it("preserves view bounds and applies origin, role, size and result checks", () => {
+        const data = new Uint8Array([100, 0, 255, 90]).subarray(1, 3);
+        const request = { ...ask(), data };
+        const channel = {app: "forum"};
+        expect(sealWhose("forum", channel, "alice", request)).toMatchObject({ok: true, data: Uint8Array.of(0, 255)});
+        expect(sealWhose("forum", channel, "alice", request, "org").ok).toBe(false);
+        expect(sealWhose("forum", channel, "alice", {...request, data: new Uint8Array(SEAL_CAP + 1)}).ok).toBe(false);
+        expect(sealAnswer("ks/open", {ok: true, value: {data}})).toEqual({ok: true, data});
+        expect(sealAnswer("ks/open", {ok: true, value: {data: [0, 255]}}).ok).toBe(false);
     });
 });

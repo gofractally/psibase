@@ -62,7 +62,7 @@ export type ToHost =
       }
     /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
     /** `page`: the channel is a page of `app` that the person has open (host.ts `Channel.page`), by the frame's word. */
-    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean; page?: boolean }
+    | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean; page?: boolean; packed?: true }
     /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */
     | { t: "view-module"; ch: string; id: number }
     | { t: "views"; ch: string; id: number; apps: string[] }
@@ -75,7 +75,7 @@ export type ToHost =
      * `onlyReads`). A frame is this origin's own code, as the host is: its word for the channel's app is taken the
      * same way. Anything but `true` is no word.
      */
-    | { t: "call"; ch: string; id: number; method: string; args: string; beside?: Beside; reads?: true }
+    | { t: "call"; ch: string; id: number; method: string; args: string | Uint8Array; beside?: Beside; reads?: true }
     /** The page `ch` opens a live query on its app's plugin (`query`: bytes, as the page gave them), and lets go of one (host.ts `live`, `liveStop`). `reads`: as a call's. */
     | { t: "live"; ch: string; id: number; query: Uint8Array; reads?: true }
     | { t: "live-stop"; ch: string; id: number }
@@ -142,9 +142,16 @@ export type FromHost =
     | { t: "renew" }
     | { t: "refused"; reason: string };
 
-/** What of a message to a frame is handed over and not copied: the bytes of a live query's answer, and the byte values of a call's reply. */
+/** Transfer single-recipient results. An event can fan out to many pages
+ * and keeps its buffer until every recipient has received a clone.
+ */
+export const transferOfPayload = (payload: Payload): Transferable[] => {
+    if (payload.kind === "live") return [payload.answer.buffer as ArrayBuffer];
+    if (payload.kind !== "reply" || !payload.ok) return [];
+    return payload.packed ? [payload.packed.buffer as ArrayBuffer] : transferOfBeside(payload.beside);
+};
 export const transferOf = (message: FromHost): Transferable[] =>
-    message.t !== "payload" ? [] : message.payload.kind === "live" ? [message.payload.answer.buffer as ArrayBuffer] : message.payload.kind === "reply" && message.payload.ok ? transferOfBeside(message.payload.beside) : [];
+    message.t === "payload" ? transferOfPayload(message.payload) : [];
 
 /** Either end's port: a MessagePort, or anything that carries these messages. */
 export type Port<In, Out> = {
@@ -659,6 +666,7 @@ export const serveHost = (
                     ...(isShell(message.shell) ? { shell: message.shell } : {}),
                     ...(message.terminal === true ? { terminal: true } : {}),
                     ...(message.page === true ? { page: true } : {}),
+                    ...(message.packed === true && message.page === true ? { packed: true as const } : {}),
                     send: (payload) => port.post({ t: "payload", ch, payload }),
                 };
                 frame.channels.set(ch, channel);
@@ -854,7 +862,7 @@ export const remoteHost = (
             const ch = `${++last}`;
             channels.set(ch, channel);
             names.set(channel, ch);
-            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}), ...(channel.page ? { page: true } : {}) });
+            port.post({ t: "attach", ch, app: channel.app, ...(channel.shell ? { shell: channel.shell } : {}), ...(channel.terminal ? { terminal: true } : {}), ...(channel.page ? { page: true } : {}), ...(channel.packed ? { packed: true } : {}) });
         },
         detach(channel) {
             const ch = names.get(channel);

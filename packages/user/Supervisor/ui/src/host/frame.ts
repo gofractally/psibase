@@ -49,7 +49,6 @@ import {
     type ClientPluginRequest,
     isClientPluginRequest,
 } from "@psibase/common-lib/messaging";
-import { transferOfBeside } from "./beside";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
@@ -75,7 +74,7 @@ import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
 import type { Channel, Payload, SubmitRequest } from "./host";
-import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
+import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost, transferOfPayload } from "./remote";
 import { HOST_IDENTITY_KEY, eraseHostKept } from "./storage-keys";
 import { type DockEraseRequest, dockEraseMessage, dockErasing, isDockEraseRequest } from "./erase-dock";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
@@ -132,7 +131,7 @@ export type Legacy = {
      * THE VAULT'S FRAME, asked to seal or open `app`'s data of `account` (./seal.ts, which decided both): its answer
      * as it came. Asked as Supervisor's own `host`. Optional: where there is none the page is told `unavailable`.
      */
-    seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string): Promise<VaultSaid>;
+    seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string | Uint8Array): Promise<VaultSaid>;
     /** THE VAULT'S FRAME, asked to use `account`'s key in an app for that app's plugin (./app-keys.ts, which decided the app). Optional: where there is none the plugin is told the vault could not be asked. */
     appKeys?: AppKeyDoor;
     /**
@@ -694,7 +693,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 },
                 event.origin,
                 // (A live query's answer is bytes: handed over to the page's window, not copied. A reply's byte values as well.)
-                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : payload.kind === "reply" && payload.ok ? transferOfBeside(payload.beside) : [],
+                transferOfPayload(payload),
             );
         };
         if (request.action === "open") {
@@ -715,7 +714,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 key,
                 // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
                 // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), send: post },
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), ...(isPage && request.packed === true ? { packed: true as const } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,

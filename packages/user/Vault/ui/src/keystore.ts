@@ -390,8 +390,8 @@ export type KeyStoreOp =
      * request that names another app is refused. Neither asks the person
      * anything: a vault that is locked answers `locked`.
      */
-    | { op: "ks/seal"; account: string; app: string; name: string; data: string }
-    | { op: "ks/open"; account: string; app: string; name: string; sealed: string }
+    | { op: "ks/seal"; account: string; app: string; name: string; data: string | Uint8Array }
+    | { op: "ks/open"; account: string; app: string; name: string; sealed: string | Uint8Array }
     /**
      * A NEW ACCOUNT ARRIVES AT `app` from the vault's own page (gofractally/
      * psibase#2390): the page signed the account's sign-in for the app with
@@ -674,8 +674,14 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const app = appOf(request.app);
             const key = await appKey(account, app, direct, epochs);
             try {
-                if (request.op === "ks/seal") return { sealed: bytesToHex(await sealBytes(key, account, app, request.name, hexToBytes(String(request.data)))) };
-                return { data: bytesToHex(await openBytes(key, account, app, request.name, hexToBytes(String(request.sealed)))) };
+                const input = request.op === "ks/seal" ? request.data : request.sealed;
+                const bytes = typeof input === "string" ? hexToBytes(input) : input;
+                if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)) throw new VaultError("invalid-input", "Expected binary data");
+                const result = request.op === "ks/seal"
+                    ? await sealBytes(key, account, app, request.name, bytes, input instanceof Uint8Array)
+                    : await openBytes(key, account, app, request.name, bytes, input instanceof Uint8Array);
+                const output = typeof input === "string" ? bytesToHex(result) : result;
+                return request.op === "ks/seal" ? { sealed: output } : { data: output };
             } catch (e) {
                 throw e instanceof VaultError ? e : new VaultError("invalid-input", e instanceof Error ? e.message : "not sealed data");
             } finally {

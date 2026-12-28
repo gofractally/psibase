@@ -79,7 +79,7 @@ export function deviceSeal(user: string, door: Door): Seal {
         const op = direction === "open" ? "ks/open" : "ks/seal";
         const result = sealAnswer(op, await door(op, user, "home", "device-sync-v1", toHex(data)));
         if (!result.ok) throw Error(result.code);
-        return fromHex(result.data);
+        return result.data instanceof Uint8Array ? result.data : fromHex(result.data);
     };
 }
 const idle = (phase: DeviceStatus["phase"]): DeviceStatus => ({

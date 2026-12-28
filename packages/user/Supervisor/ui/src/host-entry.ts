@@ -85,7 +85,7 @@ const held = async (app: string): Promise<unknown> => {
 };
 
 /** The vault's frame beside this one seals or opens an app's data (host/seal.ts decided whose). Asked as Supervisor's own `host`; it asks the person nothing. */
-const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string) => {
+const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string | Uint8Array) => {
     const { vaultRequest } = await import("./vault-client");
     return vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data });
 };

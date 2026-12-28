@@ -227,6 +227,23 @@ describe("an app's data is sealed and opened in the vault, and no key is handed 
     const seal = async (account: string, app: string, name: string, data: string, as = "host") => ((await answer(as, account, { op: "ks/seal", account, app, name, data: hex(data) } as never)) as { sealed: string }).sealed;
     const unseal = async (account: string, app: string, name: string, sealed: string, as = "host") => text(((await answer(as, account, { op: "ks/open", account, app, name, sealed } as never)) as { data: string }).data);
 
+    it("keeps a byte view binary through the vault, checks the envelope, and binds its scope", async () => {
+        browser().use();
+        await open(passkey(0x2a, "alice"), "alice");
+        const scope = { account: "alice", app: "notes", name: "settings" };
+        const data = new Uint8Array([91, 0, 255, 8, 91]).subarray(1, 4);
+        const { sealed } = await answer("host", "alice", { ...scope, op: "ks/seal", data } as never) as {sealed: Uint8Array};
+        const {VaultEnvelope} = await import("./sealed-data");
+        expect(sealed).toBeInstanceOf(Uint8Array);
+        expect(VaultEnvelope.decode(sealed).ciphertext).toHaveLength(data.length + 16);
+        const read = (blob: Uint8Array, name = scope.name) => answer("host", "alice", { ...scope, name, op: "ks/open", sealed: blob } as never);
+        expect(await read(sealed)).toEqual({data: data.slice()});
+        await expect(read(sealed, "other")).rejects.toThrow();
+        await expect(read(sealed.subarray(1))).rejects.toThrow();
+        const changed = sealed.slice();
+        changed[changed.length - 1] ^= 1;
+        await expect(read(changed)).rejects.toThrow();
+    });
     it("what is sealed opens again, says nothing of itself, and is sealed anew each time", async () => {
         browser().use();
         await open(passkey(0x2a, "alice"), "alice");
