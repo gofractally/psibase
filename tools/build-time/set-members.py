@@ -23,8 +23,17 @@ unpack to the same files give the same lines.
 A member's name may hold spaces: the length and the hash are the last two
 words of a line. A member listed twice in one archive gives two lines.
 
-usage: set-members.py DIR
+With --exactly it is also the judge of a target that is to build a few
+packages and no other (the target wasm-node-tests builds the test package
+WSEcho alone, gofractally/psibase#3523): DIR is to hold exactly the packages
+named, each of them and no other. Then the lines are printed as without it;
+else nothing is printed, and the standard error names what is more and what
+is missing.
 
+usage: set-members.py [--exactly NAME[,NAME...]] DIR
+
+Exit 1, with nothing on the standard output: --exactly, and DIR does not
+hold exactly those packages.
 Exit 2, with nothing on the standard output: DIR holds no `.psi`, a `.psi`
 cannot be read as a zip archive, or a member's name holds a line break. (An
 empty answer would compare equal to another empty answer.)
@@ -59,14 +68,30 @@ def member_line(package, archive, info):
     return f'{package}/{info.filename} {length} {digest.hexdigest()}'
 
 
-def set_members(directory):
-    """The sorted lines of every member of every package directly in `directory`."""
+class NotExactly(Exception):
+    """The folder does not hold exactly the packages named: the message says what differs."""
+
+
+def set_members(directory, exactly=None):
+    """The sorted lines of every member of every package directly in `directory`.
+
+    exactly: the packages the folder is to hold, by name, or None for whatever it holds.
+    """
     try:
         names = sorted(name for name in os.listdir(directory) if name.endswith(ENDING))
     except OSError as error:
         raise Refused(f'{directory}: {error.strerror}')
     if not names:
         raise Refused(f'{directory}: no {ENDING} file here')
+    if exactly is not None:
+        held = {name[:-len(ENDING)] for name in names}
+        more, missing = sorted(held - set(exactly)), sorted(set(exactly) - held)
+        if more or missing:
+            raise NotExactly(
+                f'{directory} holds {len(held)} packages and is to hold exactly '
+                f"{len(set(exactly))} ({' '.join(sorted(set(exactly)))})"
+                + (f"; more: {' '.join(more)}" if more else '')
+                + (f"; missing: {' '.join(missing)}" if missing else ''))
     lines = []
     for name in names:
         package = name[:-len(ENDING)]
@@ -81,11 +106,18 @@ def set_members(directory):
 
 
 def main(arguments):
+    exactly = None
+    if len(arguments) == 3 and arguments[0] == '--exactly':
+        exactly = [name for name in arguments[1].split(',') if name]
+        arguments = arguments[2:] if exactly else []
     if len(arguments) != 1 or arguments[0].startswith('-'):
         sys.stderr.write(__doc__)
         return 2
     try:
-        lines = set_members(arguments[0])
+        lines = set_members(arguments[0], exactly)
+    except NotExactly as differs:
+        sys.stderr.write(f'set-members: {differs}\n')
+        return 1
     except Refused as refused:
         sys.stderr.write(f'set-members: {refused}\n')
         return 2
