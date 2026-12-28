@@ -950,7 +950,7 @@ mod tests {
     fn transact_answers_to_root_and_root_to_the_producers_strong_threshold() {
         let producer: AccountNumber = "prod".parse().unwrap();
         let key = AnyPublicKey {
-            key: Claim {
+            key: crate::ClaimKey {
                 service: crate::KeyType::Secp256r1.verifier(),
                 rawData: vec![1, 2, 3].into(),
             },
