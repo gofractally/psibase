@@ -18,7 +18,7 @@ object-src 'none'`. They differ in two directives only (`postinstall.json`):
 
 | Page | What it is | `frame-ancestors` | `form-action` |
 |---|---|---|---|
-| `/` (`index.html`) | The vault's own page: see, lock, back up or restore one account's vault; show or take in a recovery phrase, or destroy keys, when an app asked | `'none'` | `'none'` |
+| `/` (`index.html`) | The vault's own page: see, lock, back up or restore one account's vault, or open a locked one with its backup file; show or take in a recovery phrase, or destroy keys, when an app asked | `'none'` | `'none'` |
 | `/passkey.html` | Where the account's passkey is used (sign-up, log-in, unlock, replacing a key); the visitor is sent here and back | `'none'` | `'none'` |
 | `/frame.html` | The frame Supervisor talks to: signatures and the key store, by message; it shows nothing | `<root>` and `*.<root>` | `'none'` |
 | `/cli-login.html` | Signs a terminal client in: hands the account's signing key, sealed, to a listener on this computer | `'none'` | `http://127.0.0.1:*` |
@@ -156,8 +156,15 @@ per-browser, as they were; they travel by the backup file.
   the chain names for the account, the chain's record read: what a passkey
   says of itself decides nothing there, and where the record cannot be read
   nothing is wrapped. Where the vault is
-  locked, the old vault cannot be read and is left as it is (it comes back
-  from its backup file, as before). On every OTHER device the new passkey
+  locked, the new passkey opens nothing of it and it is left as it is. Its
+  backup file opens it in that browser (gofractally/psibase#3461): the
+  vault's own page, at "Locked", takes the file and its password ("Open
+  with a backup file…"), and the account's passkey at hand is then given a
+  wrapper of the same V beside the ones that are there, so P stands and so
+  does the vault's own state. The file must be that vault's own: its secret
+  opens the check value the record keeps. A vault whose record keeps none
+  is not offered the file there (the file restores it in another browser).
+  On every OTHER device the new passkey
   makes a new V: app secrets and settings made under the old passkey are
   not reachable there without the bridge above or the backup file. The page
   that replaces a passkey must say so before it is done: "Your apps' keys

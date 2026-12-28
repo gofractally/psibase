@@ -401,6 +401,13 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
         expect([await ending(opened(LATER, { takesHeld: true })), record()]).toEqual(["wrong-passkey", before]);
     });
 
+    it("THE SCREENS OFFER THE FILE EXACTLY WHERE THE FORM TAKES IT (store.ts `hasCheck`): of a record with a check it is said, and the vault's own file is taken; with the check taken out it is not said, and the form refuses; and of no vault at all it is not said", async () => {
+        const file = await lockedWithItsFile();
+        const withCheck = [store.hasCheck(record()), await given(file), await held()];
+        checkTakenOut();
+        expect([withCheck, store.hasCheck(record()), await given(file), store.hasCheck(undefined)]).toEqual([[true, undefined, true], false, NO_CHECK, false]);
+    });
+
     it("WHAT THE FILE'S READER REFUSES IS REFUSED HERE AS WHERE THERE IS NO VAULT, each in its own words: nothing is held, and the record is as it was", async () => {
         const file = await lockedWithItsFile();
         const fields = JSON.parse(file) as Record<string, unknown>;

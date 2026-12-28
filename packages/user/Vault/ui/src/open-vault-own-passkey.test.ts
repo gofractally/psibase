@@ -154,7 +154,11 @@ const keys = async () => ({
 const NO_KEY = { keeps: false, kept: [] };
 const LOCKED_MEANWHILE = "The vault was locked while it was being opened. Use the passkey again.";
 
-const NOT_HERS = { title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true };
+const NOT_HERS = { title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true, file: false };
+/** Whether alice's vault here has what a backup file is checked against, as the pages ask before they offer the file. */
+const checkable = () => store.hasCheck(record());
+/** Whether alice's vault is open here now, as the pages look after the vault's answer. */
+const openNow = async () => (await session.stateOf("alice")) === "unlocked";
 
 describe("THE VAULT'S OWN UNLOCK AT AN OPEN VAULT, the passkey used for the vault's own page (passkey/ops.ts `openOwnWith`)", () => {
     it("A PASSKEY THAT OPENS NO WRAPPER AND DOES NOT MAKE THE KEY THE CHAIN NAMES FOR ALICE: nothing is added, nothing is proved, the record is as it was, and the page says it is not her passkey", async () => {
@@ -162,7 +166,7 @@ describe("THE VAULT'S OWN UNLOCK AT AN OPEN VAULT, the passkey used for the vaul
         const before = copied();
         const outcome = await ownUnlock(STRANGER, chainNaming(OWN));
         expect([outcome, record(), await proved()]).toEqual([{ outcome: "not-its-passkey", read: true }, before, false]);
-        expect(ownUnlockSays(outcome, false, "alice")).toEqual(NOT_HERS);
+        expect(ownUnlockSays(outcome, false, "alice", checkable(), await openNow())).toEqual(NOT_HERS);
     });
 
     it.each(["alice", "bob"])("WHAT THE PASSKEY SAYS OF ITSELF DECIDES NOTHING HERE: one that says %s and does not make the key the chain names is given nothing, and the page says it is not her passkey", async (says) => {
@@ -170,7 +174,7 @@ describe("THE VAULT'S OWN UNLOCK AT AN OPEN VAULT, the passkey used for the vaul
         const before = copied();
         const outcome = await ownUnlock(LATER, chainNaming(OWN), says);
         expect([outcome, record(), await proved()]).toEqual([{ outcome: "not-its-passkey", read: true }, before, false]);
-        expect(ownUnlockSays(outcome, false, "alice")).toEqual(NOT_HERS);
+        expect(ownUnlockSays(outcome, false, "alice", checkable(), await openNow())).toEqual(NOT_HERS);
     });
 
     it("THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE: a passkey that says alice is given nothing, for no key is named that it could make", async () => {
@@ -184,10 +188,11 @@ describe("THE VAULT'S OWN UNLOCK AT AN OPEN VAULT, the passkey used for the vaul
         const before = copied();
         const outcome = await ownUnlock(LATER, UNREAD, says);
         expect([outcome, record(), await proved()]).toEqual([{ outcome: "not-checked" }, before, false]);
-        expect(ownUnlockSays(outcome, false, "alice")).toEqual({
+        expect(ownUnlockSays(outcome, false, "alice", checkable(), await openNow())).toEqual({
             title: "This passkey could not be checked",
             detail: "alice's keys could not be read from the network just now, so the vault was not opened.",
             again: true,
+            file: false,
         });
     });
 
@@ -211,22 +216,24 @@ describe("THE OPENING OF A SIGN-IN AND OF THE PAGE ON THE WAY INTO AN APP TAKES 
         await opened(OWN);
         const before = copied();
         expect([await signedIn(LATER, false), record(), await keys()]).toEqual(["wrong-passkey", before, NO_KEY]);
-        expect(enterNotOpened("alice", false, (await session.stateOf("alice")) === "unlocked")).toEqual({
+        expect(enterNotOpened("alice", false, await openNow(), checkable())).toEqual({
             title: "Could not check the account",
             detail: "Could not ask the network which keys alice has now. Try again.",
             again: true,
+            file: false,
         });
     });
 
-    it("THE CALLER DID NOT READ THE CHAIN, A LOCKED VAULT KEPT HERE, AND THE PASSKEY OPENS NO WRAPPER: NO KEY IS KEPT of a passkey nobody tested. The record is as it was, and the page says what it says of an earlier passkey's vault", async () => {
+    it("THE CALLER DID NOT READ THE CHAIN, A LOCKED VAULT KEPT HERE, AND THE PASSKEY OPENS NO WRAPPER: NO KEY IS KEPT of a passkey nobody tested. The record is as it was, and the page says what it says of an earlier passkey's vault, and offers the vault's backup file, which opens it here", async () => {
         await opened(OWN);
         await store.lock(ID);
         const before = copied();
         expect([await signedIn(LATER, false), record(), await keys()]).toEqual(["wrong-passkey", before, NO_KEY]);
-        expect(enterNotOpened("alice", false, (await session.stateOf("alice")) === "unlocked")).toEqual({
+        expect(enterNotOpened("alice", false, await openNow(), checkable())).toEqual({
             title: "The vault was not opened",
-            detail: "alice's vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.",
+            detail: "alice's vault in this browser was made with an earlier passkey of the account. Its backup file opens it.",
             again: false,
+            file: true,
         });
     });
 

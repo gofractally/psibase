@@ -3,8 +3,9 @@
 // road where the key is asked for, nothing says "passkey". One place for the sentences, so that both kinds read the
 // same but for that one thing; a vault opened with a passkey reads what it read before.
 //
-// AND WHAT THEY SAY OF A VAULT'S BACKUP FILE that is given on the vault's own page: each refusal of a file
-// (`backupFileWords`). One place for those sentences too.
+// AND WHAT THEY SAY OF A VAULT'S BACKUP FILE: where a locked vault that nothing at hand opens is offered its file
+// (gofractally/psibase#3461: only where the file would be taken), the form the file is given on, and each refusal of
+// a file (`backupFileWords`). A page chooses none of these sentences itself.
 
 /** What opens the vault, as a person calls it. */
 export const openedWith = (byKey: boolean) => (byKey ? "secret key" : "passkey");
@@ -12,6 +13,8 @@ export const openedWith = (byKey: boolean) => (byKey ? "secret key" : "passkey")
 /** The vault's own page (page.ts, index.html). */
 export const vaultPageWords = (byKey: boolean) => {
     const it = openedWith(byKey);
+    const restoreNote = `You will then be asked for your account's ${it}, which unlocks the restored vault from now on.`;
+    const openNote = `You will then be asked for your account's ${it}, which opens the vault from now on. Give the file and its password on this page only.`;
     return {
         openedWith: it,
         locked: {
@@ -28,7 +31,23 @@ export const vaultPageWords = (byKey: boolean) => {
         destroyAgain: `Your ${it} was used. Press the button again to destroy these keys: that is never done without your press on this page.`,
         backupNote: `At least 12 characters. The file opens with this password alone, without your ${it}: choose one nobody could guess, and keep the file where others cannot get it.`,
         /** Under the form a vault is brought back with, from its backup file. */
-        restoreNote: `You will then be asked for your account's ${it}, which unlocks the restored vault from now on.`,
+        restoreNote,
+        /** Under the same form where the vault that is kept here, locked, is opened with its backup file. */
+        openNote,
+        /**
+         * THE FORM A BACKUP FILE IS GIVEN ON, its note and its button, by what the file does here. `kept`: a vault of
+         * the account is kept in this browser, and the file opens it (gofractally/psibase#3461); where none is, the file
+         * brings one back.
+         */
+        fileForm: (kept: boolean) => (kept ? { note: openNote, act: "Open the vault" } : { note: restoreNote, act: "Restore the vault" }),
+        /**
+         * THE BUTTON AT "Locked" THAT LEADS TO THAT FORM. `checkable`: the vault's record has what a backup file is
+         * checked against (store.ts `hasCheck`). Where it has not, every file would be refused, and WHAT WOULD BE
+         * REFUSED IS NOT OFFERED: no words, and so no button.
+         */
+        openWithFile: (checkable: boolean) => (checkable ? "Open with a backup file…" : ""),
+        /** In the page's list: where a vault lives, and what is lost with what opens it. */
+        lost: `A vault lives in the browser it was made in. If the ${it} is lost and there is no backup file, the vault cannot be opened, even after the account is recovered. Save a backup file, or write down an app's recovery phrase, before trusting it with anything you cannot afford to lose.`,
     };
 };
 
@@ -56,6 +75,12 @@ export const backupFileWords = {
     notCheckable: "This vault cannot be checked against a backup file here. Nothing was changed. The file can restore it in another browser.",
 };
 
+/** While an account is being made (passkey.html `wait`; passkey/page.ts `waiting`). Said of a passkey. */
+export const signUpWords = {
+    /** What to do once in, and which of the two brings back what if the passkey is lost. */
+    onceIn: "Once you are in, choose a recovery partner and save a backup file of your vault. If the passkey is ever lost, the partner brings back the account, and only the file brings back the vault.",
+};
+
 /** The vault's unlock on the passkey page (passkey/page.ts `openVault`). */
 export const unlockWords = (byKey: boolean) => {
     const it = openedWith(byKey);
@@ -67,11 +92,21 @@ export const unlockWords = (byKey: boolean) => {
         notTheAccounts: `Not this account's ${it}`,
         notTheAccountsDetail: (account: string) => `That ${it} is not ${account}'s.`,
         // (A typed key that opens nothing was most likely another key: it is typed again. A passkey that opens
-        // nothing is the account's later one, and typing does not mend that.)
-        notOpened: (account: string) =>
+        // nothing is the account's later one, and typing does not mend that: the vault's backup file does. `checkable`:
+        // the vault's record has what a file is checked against (store.ts `hasCheck`), so the file opens the vault in
+        // this browser. Where it has not, the sentence names the road that works, and none is offered here.)
+        notOpened: (account: string, checkable: boolean) =>
             byKey
                 ? `That secret key does not open ${account}'s vault in this browser.`
-                : `${account}'s vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file.`,
+                : `${account}'s vault in this browser was made with an earlier passkey of the account. ${checkable ? "Its backup file opens it." : "It can be restored from its backup file in another browser."}`,
+        /** The way on beside that sentence, where the file opens the vault here: to the vault's own page, where the file is given. */
+        openWithFile: "Open it with its backup file",
+        /**
+         * THE VAULT IS OPEN HERE AND TOOK NOTHING OF WHAT WAS USED. It names no cause, for the page cannot tell the two
+         * apart: the vault was opened in another tab since the answer, or the wrapper made for what was used did not
+         * open (session.ts `openWith`).
+         */
+        notAdded: `This ${it} could not be added to the vault. Use the ${it} again.`,
         notSent: (host: string) => `What you were doing on ${host} was not sent, because the vault was locked. Go back and do it again: your ${it} will not be asked for.`,
     };
 };
@@ -100,19 +135,46 @@ export const notMadeWords = (byKey: boolean, recordRead: boolean, account: strin
     byKey && !recordRead ? notCheckedWords(byKey, account) : { title: unlockWords(byKey).notTheAccounts, detail: unlockWords(byKey).notTheAccountsDetail(account) };
 
 /**
+ * THE TITLE WHERE A VAULT WAS NOT OPENED, written here and nowhere else. The screens below take it; so do the passkey
+ * page's screen for a failure it does not know (passkey/page.ts `openVault`) and the screen of the way into an app
+ * where the vault is not open after the answer (enter/page.ts `ownCopy`).
+ */
+export const notOpenedTitle = "The vault was not opened";
+/**
+ * THE TITLE OF A FAILURE THE WAY INTO AN APP DOES NOT KNOW, written here and nowhere else. That page's own screen
+ * takes it (enter/page.ts), and so does the open vault's screen there (`enterNotOpened`).
+ */
+export const didNotWorkTitle = "That did not work";
+
+/**
  * WHAT THE VAULT'S OWN UNLOCK SAYS WHERE IT DID NOT OPEN THE VAULT (passkey/page.ts `openVault`), by what became of
  * it (passkey/ops.ts `OwnOutcome`); nothing where the vault was made, restored or opened. `again`: whether the next
  * try is offered at once. (A typed key that opens nothing may be typed again; a passkey that opens nothing is not
  * mended by another try.)
+ *
+ * `checkable`: the vault's record has what a backup file is checked against (store.ts `hasCheck`). `open`: the vault
+ * is open here at the page's look AFTER the answer (it decides only where the answer is `"wrong-passkey"`). `file`: THE
+ * VAULT'S BACKUP FILE IS OFFERED AS THE WAY ON (`unlockWords().openWithFile`): only where a passkey opened nothing of
+ * the vault, the record has what a file is checked against, and the vault is locked at that look. What would be
+ * refused is not offered, and the vault's own page gives the form to a locked vault only.
+ *
+ * THE VAULT TOOK NOTHING AND IS OPEN AT THE LOOK: nothing is said of an earlier passkey, which is not known of an open
+ * vault, and no file is offered. The page shows it as it shows a failure it does not know, with its own title and the
+ * next try at once (`unlockWords().notAdded`).
  */
 export const ownUnlockSays = (
     opened: { outcome: "created" | "restored" | "unlocked" | "wrong-passkey" | "not-checked" } | { outcome: "not-its-passkey"; read: boolean },
     byKey: boolean,
     account: string,
-): { title: string; detail: string; again: boolean } | undefined => {
-    if (opened.outcome === "wrong-passkey") return { title: "The vault was not opened", detail: unlockWords(byKey).notOpened(account), again: byKey };
-    if (opened.outcome === "not-checked") return { ...notCheckedWords(byKey, account), again: true };
-    if (opened.outcome === "not-its-passkey") return { ...notMadeWords(byKey, opened.read, account), again: true };
+    checkable: boolean,
+    open: boolean,
+): { title: string; detail: string; again: boolean; file: boolean } | undefined => {
+    if (opened.outcome === "wrong-passkey")
+        return open
+            ? { title: notOpenedTitle, detail: unlockWords(byKey).notAdded, again: true, file: false }
+            : { title: notOpenedTitle, detail: unlockWords(byKey).notOpened(account, checkable), again: byKey, file: !byKey && checkable };
+    if (opened.outcome === "not-checked") return { ...notCheckedWords(byKey, account), again: true, file: false };
+    if (opened.outcome === "not-its-passkey") return { ...notMadeWords(byKey, opened.read, account), again: true, file: false };
     return undefined;
 };
 
@@ -125,9 +187,19 @@ export const couldNotCheckAccount = (account: string): { title: string; detail: 
 /**
  * WHAT THE PAGE ON THE WAY INTO AN APP SAYS WHERE THE VAULT TOOK NOTHING OF THE PASSKEY (enter/page.ts; passkey/ops.ts
  * `adopt` answered `"wrong-passkey"`). `chainRead`: the page read the account's record from the chain. `open`: the
- * vault is open here. AN OPEN VAULT, THE CHAIN UNREAD: the vault gives a passkey nothing on its own word, and nothing
- * is known of whose this one is; the account could not be checked, and that may be tried again. Else the vault is
- * locked and the passkey opens none of its wrappers.
+ * vault is open here at the page's look AFTER the answer. `checkable`: as for the vault's own unlock (`ownUnlockSays`).
+ *
+ * A LOCKED VAULT: the passkey opens none of its wrappers, and no other try mends that. The vault's backup file is
+ * offered (`file`) exactly where the record has what a file is checked against.
+ *
+ * NO FILE IS OFFERED OF A VAULT THAT IS OPEN, whatever was read: the vault's own page gives the form to a locked vault
+ * only, and the way on would lead to a page with nothing to press for the file. Nor is anything said there of an
+ * earlier passkey, which is not known of an open vault. THE CHAIN UNREAD: the vault gives a passkey nothing on its own
+ * word, and nothing is known of whose this one is; the account could not be checked, and that may be tried again. THE
+ * CHAIN READ: the page shows it as it shows a failure it does not know, with that screen's title and its retry
+ * (`unlockWords().notAdded`).
  */
-export const enterNotOpened = (account: string, chainRead: boolean, open: boolean): { title: string; detail: string; again: boolean } =>
-    open && !chainRead ? { ...couldNotCheckAccount(account), again: true } : { title: "The vault was not opened", detail: unlockWords(false).notOpened(account), again: false };
+export const enterNotOpened = (account: string, chainRead: boolean, open: boolean, checkable: boolean): { title: string; detail: string; again: boolean; file: boolean } => {
+    if (!open) return { title: notOpenedTitle, detail: unlockWords(false).notOpened(account, checkable), again: false, file: checkable };
+    return chainRead ? { title: didNotWorkTitle, detail: unlockWords(false).notAdded, again: true, file: false } : { ...couldNotCheckAccount(account), again: true, file: false };
+};

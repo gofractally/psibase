@@ -89,11 +89,11 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readRecord } from "../cli-login/chain-record";
 import { accountKeyPublicId, forgetAccountKey, forgetStaleKeys, keepsAccountKey } from "../keystore";
-import { couldNotCheckAccount, enterNotOpened } from "../opened-with-words";
+import { couldNotCheckAccount, didNotWorkTitle, enterNotOpened, notOpenedTitle, unlockWords } from "../opened-with-words";
 import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
-import { type WayOn, wayOn } from "../passkey/way-on";
+import { type WayOn, toVaultPage, wayOn } from "../passkey/way-on";
 import { passkeyVisit } from "./passkey-visit";
 import { whoseIs } from "../passkey/whose";
 import { adopt, sealKeyForSignIn, unlockBegins } from "../passkey/ops";
@@ -364,18 +364,23 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         // which is all the test has where the chain was not read, is not that: passkey/ops.ts `adopt`.)
         const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun, whose?.its === true && whose.by === "key");
         if (adopted.vault === "wrong-passkey") {
-            // (What is said: opened-with-words.ts `enterNotOpened`. An open vault that took nothing, the chain unread:
-            // the account could not be checked.)
+            // (What is said: opened-with-words.ts `enterNotOpened`, by this page's look AFTER the answer. An open vault
+            // that took nothing: the account could not be checked where the chain is unread, and where it is read the
+            // screen is the one this page gives a failure it does not know; no file either way. A locked vault that
+            // the passkey does not open: its backup file is offered where the record has what a file is checked
+            // against (`file`), and the way on is the vault's own page, where the file is given, with this page's way
+            // back.)
             const still = await store.recall(id);
             still?.fill(0);
-            const said = enterNotOpened(account, chain !== undefined, still !== undefined);
-            return await stop(said.title, said.detail, said.again ? tryAgain : undefined);
+            const said = enterNotOpened(account, chain !== undefined, still !== undefined, store.hasCheck(await store.load(id)));
+            const withFile = () => toVaultPage(unlockWords(false).openWithFile, account, back, location.origin);
+            return await stop(said.title, said.detail, said.file ? withFile() : said.again ? tryAgain : undefined);
         }
     } finally {
         kept.wipe();
     }
     const opened = await store.recall(id);
-    if (!opened) return stop("The vault was not opened", `${account}'s vault could not be opened in this browser.`, { label: "Use your passkey", run: toPasskey });
+    if (!opened) return stop(notOpenedTitle, `${account}'s vault could not be opened in this browser.`, { label: "Use your passkey", run: toPasskey });
     return { v: opened, whole: false };
 };
 
@@ -516,5 +521,5 @@ const start = async () => {
 
 void start().catch((e) => {
     console.error(e);
-    void stop("That did not work", e instanceof Error ? e.message : String(e), { label: "Try again", run: () => location.reload() });
+    void stop(didNotWorkTitle, e instanceof Error ? e.message : String(e), { label: "Try again", run: () => location.reload() });
 });

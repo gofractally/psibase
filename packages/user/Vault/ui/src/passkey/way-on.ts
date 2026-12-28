@@ -35,3 +35,21 @@ export const wayOn = (back: URL | undefined, what: string | null, root: string, 
     to.hash = "";
     return { label: "Back to sign in", href: to.href };
 };
+
+/**
+ * THE WAY ON TO THE VAULT'S OWN PAGE FOR `account` (index.html), from a screen that could not open the account's vault
+ * with what was used: the vault's backup file is given there (gofractally/psibase#3461). `label`: what the control
+ * says. `origin`: the vault's, which is this page's.
+ *
+ * `back`: the way back this page accepted, if any. It is carried whole as that page's way back, which the vault's page
+ * checks for itself before it offers it. WHERE IT IS THE VAULT'S OWN PAGE (that page sent the person to the passkey),
+ * the way on is that page for the account with the way back IT was given, and nothing else of its address: a request
+ * of an app's, and what the page was to carry on with, are not part of opening the vault with its file.
+ *
+ * The address opens no panel and carries nothing on (go-mark.ts): the person presses for the file on that page.
+ */
+export const toVaultPage = (label: string, account: string, back: URL | undefined, origin: string): WayOn => {
+    const own = back !== undefined && back.origin === origin && back.pathname === "/";
+    const way = own ? back.searchParams.get("return") : back?.href;
+    return { label, href: `${origin}/?${new URLSearchParams({ account, ...(way ? { return: way } : {}) })}` };
+};

@@ -858,8 +858,9 @@ const readBackup = async (account: string, text: string, password: string): Prom
 export const restoreVault = async (account: string, text: string, password: string) => {
     const id = await idOf(account);
     const record = await store.load(id);
-    // (Before the file is read: nothing a file holds can be checked against such a record.)
-    if (record && !record.check) throw new Error(backupFileWords.notCheckable);
+    // (Before the file is read: nothing a file holds can be checked against such a record. `hasCheck` is also what the
+    // vault's pages ask before they offer the file for a locked vault: what is refused here is not offered there.)
+    if (record && !store.hasCheck(record)) throw new Error(backupFileWords.notCheckable);
     const read = await readBackup(account, text, password);
     try {
         if (!record) {

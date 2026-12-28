@@ -50,7 +50,9 @@
                 <ul class="safe" id="wait-passkey">
                     <li>Your passkey is secured by your password manager or hardware key, so you never have to remember a password. The network is given only your public keys.</li>
                     <li>Your passkey is how you sign in. Keep it in a password manager that syncs, so that losing one device does not lose the account.</li>
-                    <li>Once you are in, save a backup of your vault and choose a recovery partner. Either one gets you back in if the passkey is ever lost.</li>
+                    <!-- (What to do once in. Its words are set by the page's script before this list is shown, and
+                         stand in one place: src/opened-with-words.ts `signUpWords`.) -->
+                    <li id="wait-after"></li>
                 </ul>
                 <blockquote class="said" id="said-box" hidden>
                     <span class="said-by" id="said-by"></span>

@@ -148,6 +148,13 @@ export interface VaultRecord {
 /** The mark of a vault that is opened with its account's secret key: read here and nowhere else. */
 export const opensByKey = (record: Pick<VaultRecord, "byKey"> | undefined): boolean => record?.byKey === true;
 
+/**
+ * WHETHER A BACKUP FILE CAN BE CHECKED AGAINST THIS VAULT HERE: its record keeps a check value (`VaultRecord.check`).
+ * Only then does the vault's page take a file for a vault that is kept (session.ts `restoreVault`), and only then do
+ * the vault's pages offer the file for a locked one (opened-with-words.ts). Of no vault: no.
+ */
+export const hasCheck = (record: Pick<VaultRecord, "check"> | undefined): boolean => Boolean(record?.check);
+
 /** How often a vault was locked (`VaultRecord.locks`); 0 for one that never was, and where there is no vault. */
 export const locksOf = (record: Pick<VaultRecord, "locks"> | undefined): number => record?.locks ?? 0;
 
