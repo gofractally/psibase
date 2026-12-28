@@ -260,6 +260,29 @@ fn pages_bundled_from_an_entry_are_the_toolkits_to_build() {
          taken as it is ([pages] source). Nothing was written"
     );
     assert!(!made.0.join("out").exists());
+
+    // with a folder of pages beside the entry, the same: the bundle is
+    // not this command's to make, and the folder is not laid out without
+    let made = Made::new(
+        "bundled-beside",
+        &[
+            (
+                "project/app.toml",
+                "[pages]\nsource = \"site\"\nentry = \"ui/src/main.ts\"\n",
+            ),
+            ("project/ui/src/main.ts", "export {}\n"),
+            ("project/site/index.html", "<p>the shell</p>"),
+        ],
+    );
+    assert!(
+        made.refused().starts_with(
+            "the pages are bundled from ui/src/main.ts ([pages] entry), and the toolkit is what \
+             bundles pages: "
+        ),
+        "{}",
+        made.refused()
+    );
+    assert!(!made.0.join("out").exists());
 }
 
 /// The site's settings come from the description: a settings file

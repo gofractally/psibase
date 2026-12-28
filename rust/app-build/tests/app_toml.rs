@@ -772,13 +772,24 @@ mod refused_descriptions {
         );
     }
 
-    /// An entry and a folder of pages are alternatives, and an entry is a
+    /// An entry and a folder of pages go together, and an entry is a
     /// file of the project.
     #[test]
     fn an_entry_beside_a_source_and_an_entry_that_is_not_there() {
+        let pages = taken(
+            "entry-and-source",
+            "[pages]\nentry = \"ui/main.ts\"\nsource = \"site\"\n",
+            &[("site/index.html", ""), ("ui/main.ts", "")],
+        )
+        .pages
+        .unwrap();
         assert_eq!(
-            refused("entry-and-source", "[pages]\nentry = \"ui/main.ts\"\nsource = \"site\"\n", &[("site/index.html", ""), ("ui/main.ts", "")]),
-            "app.toml line 3: [pages] has both `entry` and `source`: the pages are bundled from one file (entry) or are a folder of files taken as they are (source). Take one of the two out"
+            (
+                pages.entry.as_deref(),
+                pages.source.as_deref(),
+                pages.shell().as_deref()
+            ),
+            (Some("ui/main.ts"), Some("site"), Some("site/index.html"))
         );
         assert_eq!(
             refused("entry-missing", "[pages]\nentry = \"ui/main.ts\"\n", &[("site/index.html", "")]),

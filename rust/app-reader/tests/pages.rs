@@ -1,8 +1,8 @@
 //! `[pages]`: the pages are bundled from one file (`entry`), which is
-//! the toolkit's work, or are a folder of files taken as they are
-//! (`source`). No build runs a command of the pages' own: the keys
-//! `build` and `output`, which named one and where it left the pages,
-//! are refused.
+//! the toolkit's work, are a folder of files taken as they are
+//! (`source`), or both: the folder's files, and the bundle beside them.
+//! No build runs a command of the pages' own: the keys `build` and
+//! `output`, which named one and where it left the pages, are refused.
 
 use app_reader::{read, App, Pages};
 
@@ -81,19 +81,49 @@ fn pages_are_a_folder_taken_as_it_is() {
     );
 }
 
-/// The two are alternatives: a description with both is refused, at the
-/// line of the one that is written second.
+/// THE TWO GO TOGETHER: the folder's files are carried as they are, and
+/// the bundle is put beside them. The page the bundle is put into, its
+/// shell, is `index.html` of the folder; with no `source` it is the
+/// `index.html` of the app's own folder, and no folder is carried.
 #[test]
-fn an_entry_and_a_source_together_are_refused() {
-    let said = "[pages] has both `entry` and `source`: the pages are bundled from one file (entry) or are a folder of files taken as they are (source). Take one of the two out";
+fn an_entry_beside_a_source() {
+    let app = taken("[pages]\nentry = \"ui/src/main.ts\"\nsource = \"site\"\n");
+    let both = app.pages.as_ref().unwrap();
     assert_eq!(
-        refused("[pages]\nentry = \"ui/src/main.ts\"\nsource = \"site\"\n"),
-        format!("app.toml line 3: {said}")
+        (both.entry.as_deref(), both.source.as_deref()),
+        (Some("ui/src/main.ts"), Some("site"))
     );
+    assert_eq!(both.shell().as_deref(), Some("site/index.html"));
+    let plan = app_reader::plan(&app);
+    assert!(
+        plan.contains(
+            "pages     site/, as it is, becomes site/\n          bundled from ui/src/main.ts by the toolkit; the bundle becomes site/\n          the bundle's shell: site/index.html\n"
+        ),
+        "{plan}"
+    );
+    // (written the other way round it is the same)
+    let other =
+        pages("[pages]\nsource = \"site\"\nsingle-page = true\nentry = \"ui/src/main.ts\"\n");
     assert_eq!(
-        refused("[pages]\nsource = \"site\"\nsingle-page = true\nentry = \"ui/src/main.ts\"\n"),
-        format!("app.toml line 4: {said}")
+        (other.entry, other.source, other.single_page),
+        (both.entry.clone(), both.source.clone(), true)
     );
+
+    // with no source: the app's own index.html, and nothing carried
+    let alone = taken("[pages]\nentry = \"ui/src/main.ts\"\n");
+    assert_eq!(
+        alone.pages.as_ref().unwrap().shell().as_deref(),
+        Some("index.html")
+    );
+    let plan = app_reader::plan(&alone);
+    assert!(
+        plan.contains(
+            "pages     bundled from ui/src/main.ts by the toolkit; the bundle becomes site/\n          the bundle's shell: index.html\n"
+        ),
+        "{plan}"
+    );
+    // pages that are a folder alone have no bundle, and no shell of one
+    assert_eq!(pages_of("source = \"ui\"").shell(), None);
 }
 
 /// THE PAGES' OWN COMMAND LEFT THE FORM. `build` and `output` are each
