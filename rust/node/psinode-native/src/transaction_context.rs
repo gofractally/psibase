@@ -832,6 +832,29 @@ impl TransactionContext {
         Ok(())
     }
 
+    /// WHAT `getCalledServices` TELLS (doc/consensus/service-count.md,
+    /// "What a privileged service is told"): the accounts this execution
+    /// has counted so far in its own run mode, 8 bytes each with the low
+    /// byte first, the lowest number first. One walk of the names in
+    /// their order, made when a service asks: nothing is kept for it, and
+    /// a call between services does nothing more than it did.
+    ///
+    /// Not the names of calls in another run mode (theirs is the
+    /// producer's own count, which a node that applies the block does not
+    /// make), and not code named by its hash: the code a service asked,
+    /// which is counted beside the names, and the codes of a verify
+    /// execution, which has no account at all.
+    pub fn called_services(&self) -> Vec<u8> {
+        let called = self.imp.called_services.borrow();
+        let mut names = Vec::with_capacity(called.len() * 8);
+        for named in called.iter() {
+            if let Named::Account(account) = named {
+                names.extend_from_slice(&account.value.to_le_bytes());
+            }
+        }
+        names
+    }
+
     /// C++ `isStartOfBlock`: the node's own transaction at the start of a
     /// block (`BlockContext::call_start_block`), known by its form, so that
     /// the node that produces a block and every node that applies it know

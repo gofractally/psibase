@@ -524,6 +524,18 @@ namespace psibase
       PSIBASE_NATIVE(getSequence)
       std::uint64_t getSequence();
 
+      /// The accounts this execution has called so far in its own run
+      /// mode, the caller's among them
+      ///
+      /// The answer is 8 bytes for each account, its number with the low
+      /// byte first, the lowest number first, written by the destination
+      /// rule; the call returns its size, at most 512 (64 names). Not
+      /// among them: a service called only in another run mode, and code
+      /// asked by its hash. Privileged services only; refused for code
+      /// named by its hash and for an index service.
+      PSIBASE_NATIVE(getCalledServices)
+      std::int64_t getCalledServices(char* dest, std::int32_t destSize);
+
       /// For node-local services: sets which UI events a WebSocket is sent
       /// (gofractally/psibase#2311). `subscription` is a packed
       /// [UiSubscription]; it replaces the socket's previous one, and with

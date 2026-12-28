@@ -2891,6 +2891,27 @@ impl Host for NativeFunctions {
         Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
     }
 
+    /// The accounts this execution has called so far in its own run mode
+    /// (doc/consensus/service-count.md, "What a privileged service is
+    /// told"): 8 bytes each, the lowest number first, by the destination
+    /// rule. For a privileged service; code named by its hash has no flag
+    /// and so is refused, and an index service is refused before this
+    /// (`index_gas::RULES`).
+    fn get_called_services(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
+        let host = cx.host_mut();
+        check_as(
+            host.is_privileged(),
+            Cause::Refused,
+            "getCalledServices requires privileges",
+        )?;
+        let names = host.tc().called_services();
+        Ok(deliver(cx, &names, names.len(), dest, dest_size)?)
+    }
+
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
         let tc = tc_of(cx);
         no_sections_in_verify(&tc)?;

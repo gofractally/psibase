@@ -75,6 +75,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("kvOpen", Rule::Refused),
     ("exportHandles", Rule::Refused),
     ("kvGetStorageUsage", Rule::Refused),
+    ("getCalledServices", Rule::Refused),
     ("clockTimeGet", Rule::Refused),
     ("getRandom", Rule::Refused),
     ("setMaxCpuTime", Rule::Refused),
