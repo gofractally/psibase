@@ -23,7 +23,7 @@ of it comes from one state of the chain, the head. The bytes are defined in the 
 tree, in `doc/consensus/claims.md` (section 8); to learn what naming a block is for, see
 the [specification document](../specifications/blockchain/tapos.md).
 
-The answer is one packed record of 67 bytes, `SigningHead`, with the content type
+The answer is one packed record, `SigningHead` (67 bytes today; the record may gain members), with the content type
 `application/octet-stream`. It is not JSON. Numbers are little-endian:
 
 | Bytes | Member          | Meaning                                                             |
