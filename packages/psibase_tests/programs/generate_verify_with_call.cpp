@@ -78,7 +78,10 @@ int main(int argc, const char* const* argv)
        chain.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.producer;
    // A producer's key is one it has registered with a proof
    // (gofractally/psibase#2484). This verify service takes the empty proof.
-   Claim claim{.service = VerifyWithCall::service};
+   // The claim names the code the account holds on this chain, by its hash.
+   const auto verifyHash = chain.codeHashOf(VerifyWithCall::service);
+   check(verifyHash.has_value(), "the verify service holds no code on this chain");
+   Claim claim{*verifyHash, {}};
    expect(chain.from(prod)
               .to<Producers>()
               .regCandidate(std::string{}, claim, std::vector<char>{})
