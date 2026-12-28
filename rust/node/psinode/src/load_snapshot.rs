@@ -790,7 +790,13 @@ fn read_rows(
                     database, key, value,
                 ))?;
                 write_only.check += started.elapsed();
-                native(database.kv_put_raw(DbId::WriteOnly, key, value))?;
+                // (into the database the store's format names for
+                // that tier: the one this arm is of)
+                native(database.kv_put_raw(
+                    psinode_native::fork_db::replicated_bytes_db(),
+                    key,
+                    value,
+                ))?;
                 write_only.last = Some(key.to_vec());
                 write_only.rows += 1;
                 write_only.bytes += value.len() as u64;

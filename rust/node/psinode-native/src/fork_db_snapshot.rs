@@ -151,12 +151,24 @@ pub const NOT_A_CHUNK_ROW: &str =
 //
 // What the store's rows are is the store's own format
 // (`psibase::files_format::stored_chunk`): which rows a chunk has, their
-// keys, how the small row is read, and the check of bytes against their
-// hash. Nothing of it is written here a second time.
+// keys, how the small row is read, which database the bytes of a tier are
+// in, and the check of bytes against their hash. Nothing of it is written
+// in the node a second time. (In the tree the small row is declared
+// twice: by the format's reader, which the node uses, and by the
+// service's table of chunks. A test of the service that needs no chain,
+// and the format's vectors, hold the two together.)
 
 /// The account of the file store, as the store's format takes it.
 fn file_store() -> u64 {
     psibase::services::ipfs::SERVICE.value
+}
+
+/// The database the bytes of a chunk of the replicated tier are in: the
+/// one the store's format names for that tier.
+pub fn replicated_bytes_db() -> DbId {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    DbId::from_u32(stored_chunk::data_db(REPLICATED))
+        .expect("the store's format names its databases by the chain's numbers")
 }
 
 fn key_in_hex(key: &[u8]) -> String {
@@ -225,7 +237,7 @@ pub fn named_write_only_rows(
 ) -> Result<()> {
     replicated_chunks(database, &mut |row| {
         let key = psibase::files_format::stored_chunk::data_key(file_store(), &row.hash);
-        let Some(value) = database.kv_get_raw(DbId::WriteOnly, &key)? else {
+        let Some(value) = database.kv_get_raw(replicated_bytes_db(), &key)? else {
             return Err(Error::msg(format!(
                 "the state names chunk {} in the file store's replicated tier and this node does not have its bytes",
                 chunk_id(&row.hash)
@@ -291,7 +303,7 @@ pub fn first_replicated_chunk_without_bytes(database: &Database) -> Result<Optio
     let mut first = None;
     replicated_chunks(database, &mut |row| {
         let key = psibase::files_format::stored_chunk::data_key(file_store(), &row.hash);
-        if database.kv_contains(DbId::WriteOnly, &key)? {
+        if database.kv_contains(replicated_bytes_db(), &key)? {
             return Ok(true);
         }
         first = Some(row.hash);

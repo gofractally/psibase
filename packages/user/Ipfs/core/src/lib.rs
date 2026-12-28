@@ -2146,10 +2146,18 @@ pub mod compress {
 /// OUTSIDE the chain's services: a node that writes an image of a chain (a
 /// snapshot file) and a node that loads one. WHICH two rows a chunk has,
 /// the whole key of each as a database has it, what the small row says,
-/// and the check of bytes against the hash that names them. The service
-/// makes its keys and checks what it is given by these functions, and its
-/// table of chunks is held to the row here by `vectors/chunk-rows.json`
-/// and by the service's test of the rows it writes on a chain.
+/// which database the bytes of a tier are in, and the check of bytes
+/// against the hash that names them. The service makes the key of a
+/// chunk's bytes, picks their database and checks what it is given by
+/// these functions.
+///
+/// THE SMALL ROW IS DECLARED TWICE: here ([`stored_chunk::Row`], which a
+/// node reads it by) and by the service's table of chunks (`tables::Chunk`,
+/// which gives it its schema, and whose key the table makes). What holds
+/// the two together: the service's tests in `service/src/tests/format_row.rs`,
+/// which need no chain (the table's row read here member for member, and
+/// the other way round; the key the table makes against [`stored_chunk::row_key`]),
+/// its test of the rows it writes on a chain, and `vectors/chunk-rows.json`.
 ///
 /// The service's account is given as its number (the value of the
 /// chain's `AccountNumber`): this crate does not depend on the chain's.
@@ -2166,19 +2174,48 @@ pub mod stored_chunk {
     /// How long the whole key of a chunk's bytes is.
     pub const DATA_KEY_BYTES: usize = 42;
 
+    /// The number of the database a transaction reads and writes
+    /// (`service`), as the chain numbers its databases.
+    pub const SERVICE_DB: u32 = 0;
+    /// The number of the database a transaction writes and cannot read
+    /// (`writeOnly`).
+    pub const WRITE_ONLY_DB: u32 = 1;
+
+    /// The database the bytes of a chunk of `tier` are kept in, by its
+    /// number: [`WRITE_ONLY_DB`] for [`super::REPLICATED`], [`SERVICE_DB`]
+    /// for [`super::OBJECTIVE`] (the store takes no other tier). The ONE
+    /// place that says so: the service opens its handle on the database
+    /// this names, and a node reads and writes a replicated chunk's bytes
+    /// in the database this names.
+    pub fn data_db(tier: u8) -> u32 {
+        if tier == super::REPLICATED {
+            WRITE_ONLY_DB
+        } else {
+            SERVICE_DB
+        }
+    }
+
     /// What is said of bytes that are more than a chunk may be.
     pub const TOO_LONG: &str = "a chunk is at most 1048576 bytes";
     /// What is said of bytes whose sha-256 is not the hash that names them.
     pub const WRONG_HASH: &str = "a chunk's bytes do not have the hash given for them";
 
+    /// What is wrong with the LENGTH of `bytes` as a chunk: none, or
+    /// [`TOO_LONG`]. The ONE rule for how long a chunk may be. [`fault`]
+    /// asks it first; `put`, which is given no hash and computes the one
+    /// of its bytes, asks it alone, before it hashes anything.
+    pub fn length_fault(bytes: &[u8]) -> Option<&'static str> {
+        (bytes.len() > CHUNK).then_some(TOO_LONG)
+    }
+
     /// Whether `bytes` are the chunk that `hash` names: none, or what is
     /// wrong with them, in the words the store refuses them with (the
-    /// length first). The ONE check of a chunk's bytes: what `putChunks`
-    /// asks of what it is given, and what a node asks of a row of chunk
-    /// bytes it takes from a file or writes to one.
+    /// length first: [`length_fault`]). The ONE check of a chunk's bytes:
+    /// what `putChunks` asks of what it is given, and what a node asks of
+    /// a row of chunk bytes it takes from a file or writes to one.
     pub fn fault(hash: &Digest, bytes: &[u8]) -> Option<&'static str> {
-        if bytes.len() > CHUNK {
-            return Some(TOO_LONG);
+        if let Some(fault) = length_fault(bytes) {
+            return Some(fault);
         }
         if sha256(bytes) != *hash {
             return Some(WRONG_HASH);
@@ -3305,6 +3342,25 @@ mod tests {
                 case["name"]
             );
         }
+        // The length rule alone, which `fault` asks first: the most a
+        // chunk may be passes, a byte more does not, whatever the hash.
+        assert_eq!(stored_chunk::length_fault(&pattern(CHUNK)), None);
+        assert_eq!(
+            stored_chunk::length_fault(&pattern(CHUNK + 1)),
+            Some(stored_chunk::TOO_LONG)
+        );
+        // Which database the bytes of a tier are in, by its number.
+        assert_eq!(
+            (
+                stored_chunk::data_db(OBJECTIVE),
+                stored_chunk::data_db(REPLICATED)
+            ),
+            (stored_chunk::SERVICE_DB, stored_chunk::WRITE_ONLY_DB)
+        );
+        assert_eq!(
+            (stored_chunk::SERVICE_DB, stored_chunk::WRITE_ONLY_DB),
+            (0, 1)
+        );
         // The two refusals are these words, and the length is the one of `CHUNK`.
         assert_eq!(
             stored_chunk::TOO_LONG,

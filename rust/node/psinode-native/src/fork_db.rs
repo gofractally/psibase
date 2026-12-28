@@ -34,10 +34,11 @@ use std::rc::Rc;
 mod snapshot;
 pub use snapshot::{
     check_named_write_only_row, consensus_state_hash, first_replicated_chunk_without_bytes,
-    is_block_data_of, named_write_only_rows, replicated_chunk_count, verify_state_limits, KeyRange,
-    KeyRanges, LightHeaderState, LightVerify, SnapshotLoader, SnapshotPart, SnapshotSender,
-    HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK, LIMITS_NO_BLOCK_WROTE,
-    MAX_UNVERIFIED_HEADER_BYTES, NOT_A_CHUNK_ROW, NOT_A_NAMED_CHUNK, NOT_BLOCK_DATA,
+    is_block_data_of, named_write_only_rows, replicated_bytes_db, replicated_chunk_count,
+    verify_state_limits, KeyRange, KeyRanges, LightHeaderState, LightVerify, SnapshotLoader,
+    SnapshotPart, SnapshotSender, HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK,
+    LIMITS_NO_BLOCK_WROTE, MAX_UNVERIFIED_HEADER_BYTES, NOT_A_CHUNK_ROW, NOT_A_NAMED_CHUNK,
+    NOT_BLOCK_DATA,
 };
 
 // The node's records for a light client (`LIGHT-RECORDS.md`). A child

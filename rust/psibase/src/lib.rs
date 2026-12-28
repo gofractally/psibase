@@ -24,6 +24,12 @@ pub mod deployments;
 /// workspace that builds this crate keeps its lock file as it is.
 #[path = "../../../packages/user/Ipfs/core/src/lib.rs"]
 pub mod files_format;
+// The two databases the file store's format names by their numbers
+// (it does not depend on this crate) are these two.
+const _: () = assert!(
+    files_format::stored_chunk::SERVICE_DB == DbId::Service as u32
+        && files_format::stored_chunk::WRITE_ONLY_DB == DbId::WriteOnly as u32
+);
 mod flags;
 mod graph_ql;
 mod history_event;

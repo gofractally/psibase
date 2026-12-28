@@ -762,9 +762,28 @@ released chunk's row is removed.
 
 **A chunk's two rows, for whoever is not the service.** A chunk has two
 rows: the small one in `service` (table 1, which says its size, its count
-and its tier) and the row of its bytes above. `core::stored_chunk` is the
-one place that says what they are, and the service, the query service and
-a node all call it; nothing of it is written a second time:
+and its tier) and the row of its bytes above. `core::stored_chunk` says
+what they are, for a node as for the service: the key of a chunk's bytes,
+the database of a tier (`data_db`), the one rule for a chunk's length and
+the check of bytes against a hash are written there once, and the service,
+the query service and a node call them.
+
+THE SMALL ROW IS DECLARED IN TWO PLACES. The service keeps it through its
+table (`tables::Chunk`: the table gives the row its schema and makes its
+key), and a node reads it through the format (`stored_chunk::Row`,
+`row_key`), which a crate outside the chain can depend on. Three things
+hold the two together, and nothing else does: two conversions in the
+service's `store.rs`, which do not compile unless the two have the same
+members by name and type; the service's tests in
+`service/src/tests/format_row.rs`, which boot no chain (a row the table
+packs is read by the format member for member, and the other way round;
+the key the table makes for a hash is `row_key` byte for byte); and the
+vectors below, which the format's test and the service's chain test both
+read. THE ROW'S BYTES ARE PART OF THE IMAGE FORMAT: a node reads every
+row of that table when it writes an image and when it loads one, and takes
+none that is not exactly this row. So a change of the row (a member more,
+another order, another width) is a change of every node's reader, to be
+made in both places at once, and not a change of the service alone:
 
 | | |
 |---|---|

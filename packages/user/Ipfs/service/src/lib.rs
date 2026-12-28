@@ -644,8 +644,10 @@ pub mod service {
     /// instead of checked, and the id is the one the IPFS tools give the
     /// same bytes, and the one the other way of storing them gives.
     ///
-    /// At most one chunk, 1,048,576 bytes: more is refused, and is put as
-    /// its chunks. No bytes at all is a file: the empty file. `tier` is
+    /// At most one chunk, 1,048,576 bytes: more is refused, in the words
+    /// of the format's one length rule ("a chunk is at most 1048576
+    /// bytes"), and is put as its chunks (`putChunks`, `mkNode`,
+    /// `setPath`). No bytes at all is a file: the empty file. `tier` is
     /// `putChunks`'s (0 objective, 1 replicated), and a chunk the store has
     /// is treated as there. Everything about `path` is `setPath`'s: what
     /// was at that path is replaced in this one action, and what nothing
