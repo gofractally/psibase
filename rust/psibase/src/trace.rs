@@ -262,6 +262,14 @@ impl fmt::Display for TraceConsole<'_> {
         for atrace in &self.trace.action_traces {
             write_action_console(atrace, f)?;
         }
+        // The note that stands for a trace that was not sent
+        // ([`TransactionTrace::cut`], RTransact's `reducedTrace`) has no
+        // line end of its own, and is all the console output there is: a
+        // line of its own, so that the next transaction's does not run on
+        // from it.
+        if self.trace.is_cut() {
+            writeln!(f)?;
+        }
         Ok(())
     }
 }
