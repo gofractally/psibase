@@ -123,6 +123,15 @@ namespace psibase
       // execution may call no more. It is counted by what names it
       // (Named): an account, or the hash of code named by its hash.
       void countCall(const Named& service);
+      // The accounts of this execution's own count, as a privileged
+      // service is told them (getCalledServices): 8 bytes each, the low
+      // byte first, the lowest number first. Made when a service asks:
+      // nothing is kept for it. Not the names of calls in another run
+      // mode (theirs is the producer's own count, which a node that
+      // applies the block does not make), and not code named by its
+      // hash, which is counted beside the accounts and has no number.
+      // The twin of the Rust node's called_services.
+      std::vector<char> calledServices() const;
       // Which limit an execution's count is held to
       enum class ServiceCount
       {

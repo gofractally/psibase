@@ -947,6 +947,27 @@ namespace psibase
       called.insert(service);
    }
 
+   std::vector<char> TransactionContext::calledServices() const
+   {
+      // (the set is ordered: the accounts first, by their numbers, then
+      // the hashes; Named)
+      std::vector<char> names;
+      names.reserve(impl->calledServices.size() * 8);
+      for (const auto& named : impl->calledServices)
+      {
+         if (const auto* account = std::get_if<AccountNumber>(&named))
+         {
+            auto number = account->value;
+            for (int i = 0; i < 8; ++i)
+            {
+               names.push_back(static_cast<char>(number & 0xff));
+               number >>= 8;
+            }
+         }
+      }
+      return names;
+   }
+
    void TransactionContext::callDepthExceeded() const
    {
       fail(Cause::stack, "call depth exceeded: at most " +

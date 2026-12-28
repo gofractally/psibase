@@ -2417,7 +2417,8 @@ TEST_CASE("The host functions a service may import are a fixed table")
          "env.commitSubjective()i env.abortSubjective() env.socketOpen(ii)i "
          "env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(iiii)I "
          "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i "
-         "env.indexSetRoot(ii) env.indexGasStated()I env.getSequence()I ");
+         "env.indexSetRoot(ii) env.indexGasStated()I env.getSequence()I "
+         "env.getCalledServices(ii)I ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -2425,7 +2426,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 32);
+   CHECK(all.size() == 33);
    // (writeConsole is one of them: the rule of a debug chain)
    using psibase::AdmissionScope;
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));

@@ -299,6 +299,20 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
     set_tests_properties(IndexRefusalTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
+    # What a privileged service is told by getCalledServices
+    # (doc/consensus/service-count.md), over
+    # doc/consensus/vectors/called-services.json (the Rust node runs the
+    # same file, with the same two modules).
+    add_executable(CalledServicesVectorsTests CalledServicesVectorsTests.cpp)
+    target_compile_definitions(CalledServicesVectorsTests PRIVATE
+        PSIBASE_CALLED_SERVICES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/called-services.json"
+        PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-called-services-probe.wasm"
+        PSIBASE_PSIZAM_IDLE_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-idle-service.wasm")
+    target_link_directories(CalledServicesVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(CalledServicesVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME CalledServicesVectorsTests COMMAND CalledServicesVectorsTests)
+    set_tests_properties(CalledServicesVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
     # Index events (INDEX-THREADS.md, "Vectors"): the index requests of a
     # block as an index thread runs them, what each comes to and the gas it
     # uses, against the vectors the Rust node writes from its own run; and

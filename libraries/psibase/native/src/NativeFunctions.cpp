@@ -2613,6 +2613,17 @@ namespace psibase
       return psio::to_pssz(transactionContext.storageUsage);
    }
 
+   // The accounts this execution has called so far in its own run mode
+   // (doc/consensus/service-count.md, "What a privileged service is told")
+   std::int64_t NativeFunctions::getCalledServices(std::uint32_t dest, std::int32_t destSize)
+   {
+      HOST_ENTERS(getCalledServices);
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "getCalledServices requires privileges");
+      const auto names = transactionContext.calledServices();
+      return deliver(names, names.size(), dest, destSize);
+   }
+
    void NativeFunctions::checkoutSubjective()
    {
       HOST_ENTERS(checkoutSubjective);
