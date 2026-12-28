@@ -14042,6 +14042,184 @@ fn auth_any_makes_an_account_with_its_host_data_in_one_action() {
     assert_eq!(host_row(&chain, "hostedtri"), None);
 }
 
+// THE TWO OTHER SERVICES THAT PASS THE QUESTION ON: `producers`, for the
+// producers' joint account, asks each producer's own auth service; and
+// `auth-multi`, for a shared account, asks the auth service of a member
+// that is an account. Each passes both of the gateway's facts on
+// unchanged, the bit of `flags` and whose sign-in the request carries, as
+// `auth-delg` does. So a producer, or a member, whose account is left to
+// its host is counted at a node's gateway under ITS OWN sign-in and no
+// other: not with none, not under the joint or shared account's own, and
+// not under another account's. In a block it is counted as before.
+// The stored Rust modules are asked directly: no road sets the bit yet.
+
+/// What a service that passes the question on answers for `sender`, whose
+/// authority is that of the account `behind` it (a producer, a member),
+/// against what it is to answer: asked as before; with the bit by a caller
+/// that names no sign-in; with the bit and nobody signed in; with the bit
+/// and the sign-in of `behind`; with the bit and `sender`'s own; with the
+/// bit and that of `other`; and with no bit and the sign-in of `other`.
+/// Each with the bit `flags` had before, and without. `ask` puts a packed
+/// question to the service. `when`: said of a difference.
+fn passed_on_answers(
+    ask: &mut dyn FnMut(Vec<u8>) -> Result<Vec<u8>, String>,
+    sender: &str,
+    claims: &[Claim],
+    behind: &str,
+    other: &str,
+    expected: [bool; 7],
+    when: &str,
+) {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    for flags in [0, FIRST_AUTH_FLAG] {
+        let gateway = flags | GATEWAY_FLAG;
+        let question =
+            |flags, signed_in| auth_question(flags, sender, asked_action(), claims, signed_in);
+        let ways = [
+            ("as before", question(flags, None)),
+            ("the bit, four arguments", question(gateway, None)),
+            ("the bit, nobody signed in", question(gateway, Some(None))),
+            (
+                "the bit, the sign-in of who stands behind",
+                question(gateway, Some(Some(behind))),
+            ),
+            (
+                "the bit, its own sign-in",
+                question(gateway, Some(Some(sender))),
+            ),
+            (
+                "the bit, another's sign-in",
+                question(gateway, Some(Some(other))),
+            ),
+            (
+                "no bit, another's sign-in",
+                question(flags, Some(Some(other))),
+            ),
+        ];
+        for ((way, question), expected) in ways.into_iter().zip(expected) {
+            assert_eq!(
+                ask(question),
+                Ok(psio::to_pssz(&expected)),
+                "{sender} {when}, flags {flags:#x}, asked {way}"
+            );
+        }
+    }
+}
+
+/// Who stands behind is open: yes, however it is asked
+const BEHIND_IS_OPEN: [bool; 7] = [true; 7];
+
+/// Who stands behind is left to its host, in the order of
+/// [`passed_on_answers`]: yes as before; at a gateway, under the sign-in
+/// of who stands behind and no other; and yes where the bit is absent,
+/// whichever sign-in the call names.
+const BEHIND_IS_LEFT_TO_ITS_HOST: [bool; 7] = [true, false, false, true, false, false, true];
+
+// THE PRODUCERS. A chain whose one producer in office is the account
+// `hostprod`; the producers' joint account is asked about. (A chain of the
+// first kind of this file: its services are called directly, and the name
+// 0 makes its blocks.)
+#[test]
+fn producers_pass_the_gateway_facts_on_to_each_producers_service() {
+    let mut chain = Chain::new("gateway-producers");
+    const PRODUCER: &str = "hostprod";
+    const JOINT: &str = "producers+3";
+    let zero = AccountNumber::new(0);
+    accounts_to_seat(&mut chain, &[PRODUCER, "bob"]);
+
+    // `hostprod` is seated: a candidate with no key, and the one producer
+    // in office (the name 0) decides the set alone
+    let candidate = psio::to_pssz(&(String::new(), Claim::default(), Vec::<u8>::new()));
+    let registered = producers_act(&mut chain, 0, account(PRODUCER), "regCandidate", candidate);
+    assert_eq!(registered.answer, Ok(Vec::new()));
+    let set = Change::Set {
+        bft: false,
+        producers: BoundedList(vec![account(PRODUCER)]),
+    };
+    let decided = producers_act(&mut chain, 0, zero, "propose", psio::to_pssz(&(set,)));
+    decided.answer.expect("the one producer decides the set");
+    a_block_more(&mut chain);
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![account(PRODUCER)]);
+
+    let ask = |chain: &mut Chain, expected: [bool; 7], when: &str| {
+        passed_on_answers(
+            &mut |question| pr(chain, "bob", "checkAuthSys", question),
+            JOINT,
+            &[],
+            PRODUCER,
+            "bob",
+            expected,
+            when,
+        )
+    };
+
+    // the producer is open: the producers' account is what it was
+    ask(&mut chain, BEHIND_IS_OPEN, "of an open producer");
+
+    // the producer is left to its host
+    let data = psio::to_pssz(&(vec![1u8, 2, 3],));
+    assert_eq!(
+        chain.call(PRODUCER, "auth-any", "setHost", data),
+        Ok(Vec::new())
+    );
+    ask(
+        &mut chain,
+        BEHIND_IS_LEFT_TO_ITS_HOST,
+        "of a producer with host data",
+    );
+}
+
+// A SHARED ACCOUNT. `team` is under `auth-multi` with one member that may
+// approve, the account `hostmember`, and one approval needed. A member
+// that is an account is met by a key of the transaction where its own auth
+// service says yes for that key's claim: so every question here carries
+// one claim, of a key that is nobody's.
+#[test]
+fn auth_multi_passes_the_gateway_facts_on_to_a_members_service() {
+    let first = k1_key(71);
+    let (mut chain, mut now) = multi_chain("gateway-auth-multi", Vec::new());
+    let mut nonce = 0u32;
+    const TEAM: &str = "team";
+    const MEMBER: &str = "hostmember";
+    plain_account(&mut chain, &mut now, MEMBER);
+    multi_team(
+        &mut chain,
+        &mut now,
+        TEAM,
+        &[key_member(genesis_id(VERIFY_K1_WASM), &first.spki)],
+        1,
+    );
+    members_become(&mut chain, &mut now, &mut nonce, TEAM, &first, &[MEMBER], 1);
+
+    let claim = Claim {
+        service: checker(VERIFY_K1_WASM),
+        rawData: k1_key(72).spki.clone().into(),
+    };
+    let ask = |chain: &mut Chain, expected: [bool; 7], when: &str| {
+        passed_on_answers(
+            &mut |question| chain.call_started(MEMBER, "auth-multi", "checkAuthSys", question),
+            TEAM,
+            std::slice::from_ref(&claim),
+            MEMBER,
+            "bob",
+            expected,
+            when,
+        )
+    };
+
+    // the member is open: the shared account is what it was
+    ask(&mut chain, BEHIND_IS_OPEN, "of an open member");
+
+    // the member is left to its host
+    assert_eq!(set_host(&mut chain, MEMBER, &[1, 2, 3]), Ok(Vec::new()));
+    ask(
+        &mut chain,
+        BEHIND_IS_LEFT_TO_ITS_HOST,
+        "of a member with host data",
+    );
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
