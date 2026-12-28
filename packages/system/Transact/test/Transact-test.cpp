@@ -7922,3 +7922,186 @@ TEST_CASE("Nobody signs in at /login as an account that is left to its host")
    taken(f.alice);
    taken(carol);
 }
+
+// A PUSH OVER HTTP IS A GATEWAY'S, WITH NOBODY SIGNED IN (r-transact, POST
+// /push_transaction). The node looks at a pushed transaction twice before
+// it is in any block: the first sender's auth service is asked (the first
+// look), and the whole of it is run on trial. Both are a node's gateway
+// asking, and no sign-in is taken from the request: `Gateway{}`. So an
+// account that is left to its host (auth-any, with host data) sends no
+// action of a transaction that is pushed over HTTP: as the first sender it
+// is refused at the first look, as a later one in the trial. The road
+// through an app's host (`/proxy/transact/push_transaction`) is the same
+// door. An open account pushes as before. What another node sends (`recv`)
+// and what a block brings are taken as before: neither names a gateway.
+//
+// (A push that is held for a later block is tried by the same two steps
+// when its block has come. The tester has no timers: the case of that is
+// with the cases of the hold, programs/psinode/tests/test_block_stamp.py,
+// `test_held_push_of_a_hosts_account`.)
+namespace
+{
+   // `account` gives itself `data` as its host data
+   Action hostSetBy(AccountNumber account, std::vector<char> data)
+   {
+      return transactor<AuthAny>{account, AuthAny::service}.setHost(std::move(data));
+   }
+
+   // Transact's words for an action it refuses for want of authority
+   std::string noAuthorityWords(const Action& action)
+   {
+      return "Authorization for " + action.sender.str() + " -> " + action.service.str() +
+             "::" + action.method.str() + " failed";
+   }
+
+   // A chain with alice, who is left to her host, bob, who is open, and a
+   // service with a host of its own
+   struct HostsAccount
+   {
+      SignIns                 f;
+      DefaultTestChain&       t     = f.t;
+      AccountNumber           alice = f.alice;
+      AccountNumber           bob   = f.bob;
+      const std::vector<char> hers{1, 2, 3};
+
+      HostsAccount() { REQUIRE(t.from(alice).to<AuthAny>().setHost(hers).succeeded()); }
+
+      // The host data of `account` as the chain has it (asked by bob, in
+      // a block)
+      std::optional<std::vector<char>> hostOf(AccountNumber account)
+      {
+         return t.from(bob).to<AuthAny>().getHost(account).returnVal();
+      }
+      // The reply to a push of `actions`, not signed, at `host`, that
+      // waits for its block
+      HttpReply pushed(AccountNumber host, std::string_view path, std::vector<Action> actions)
+      {
+         t.startBlock();
+         return awaitReply(
+             t, t.asyncPost(host, path,
+                            PsszBody{t.signTransaction(t.makeTransaction(std::move(actions), 5))}));
+      }
+      // Refused before anything is run or kept for it: Transact's words
+      void refusedAtFirstLook(const HttpReply& reply, const Action& action)
+      {
+         INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+         CHECK(static_cast<int>(reply.status) == 500);
+         CHECK(replyText(reply).find(noAuthorityWords(action)) != std::string::npos);
+      }
+      // Applied in a block
+      void applied(HttpReply reply)
+      {
+         INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+         REQUIRE(static_cast<int>(reply.status) == 200);
+         auto answer = unpackReply<PushReply>(std::move(reply));
+         CHECK(answer.outcome == "ok");
+         CHECK(answer.block.has_value());
+      }
+   };
+
+   constexpr std::string_view pushPath        = "/push_transaction?wait_for=block";
+   constexpr std::string_view proxiedPushPath = "/proxy/transact/push_transaction?wait_for=block";
+}  // namespace
+
+// FAULT this keeps out: the first look names no gateway. auth-any answers
+// it as it answers a block, with yes, and whoever names an account that is
+// left to its host as a sender has the node take the transaction.
+// FAULT: the trial names no gateway, so such an account's action is taken
+// behind an open account's.
+// FAULT: every push of an account on auth-any is refused.
+// FAULT: a block is asked about as a gateway's push is, and a block that
+// every other node applies is refused here.
+TEST_CASE("A push over HTTP is let in as no account that is left to its host")
+{
+   HostsAccount c;
+   auto&        t     = c.t;
+   auto         carol = t.addAccount("carol"_a);
+
+   // THE FIRST LOOK: alice is the first sender
+   {
+      const auto action = hostSetBy(c.alice, {9});
+      c.refusedAtFirstLook(c.pushed(Transact::service, pushPath, {action}), action);
+      CHECK(c.hostOf(c.alice) == std::optional{c.hers});
+   }
+
+   // THE TRIAL HOLDS EVERY SENDER: bob, who is open, is the first sender,
+   // and alice's action is behind his. The first look lets it in; the
+   // trial fails at her action, and the transaction is in no block.
+   {
+      const auto action = hostSetBy(c.alice, {8});
+      auto       reply  = c.pushed(Transact::service, pushPath, {existsAskedBy(c.bob), action});
+      INFO(static_cast<int>(reply.status) << " " << replyText(reply));
+      REQUIRE(static_cast<int>(reply.status) == 200);
+      auto answer = unpackReply<PushReply>(std::move(reply));
+      CHECK(answer.outcome == "trial_failed");
+      CHECK(!answer.block);
+      const auto trace = traceOf(std::move(answer));
+      REQUIRE(trace.error.has_value());
+      CHECK(trace.error->find(noAuthorityWords(action)) != std::string::npos);
+      CHECK(c.hostOf(c.alice) == std::optional{c.hers});
+   }
+
+   // AN OPEN ACCOUNT PUSHES AS BEFORE, also the push by which it gives
+   // itself host data. From then on it is left to its host, and its next
+   // push is refused as alice's is.
+   {
+      c.applied(c.pushed(Transact::service, pushPath, {existsAskedBy(c.bob)}));
+      c.applied(c.pushed(Transact::service, pushPath, {hostSetBy(carol, {4})}));
+      CHECK(c.hostOf(carol) == std::optional{std::vector<char>{4}});
+      const auto action = hostSetBy(carol, {});
+      c.refusedAtFirstLook(c.pushed(Transact::service, pushPath, {action}), action);
+      CHECK(c.hostOf(carol) == std::optional{std::vector<char>{4}});
+   }
+
+   // WHAT A BLOCK BRINGS IS APPLIED AS BEFORE: a block names no gateway
+   {
+      t.startBlock();
+      auto inBlock = t.pushTransaction(t.makeTransaction({hostSetBy(c.alice, {5, 6})}));
+      INFO(inBlock.error.value_or(""));
+      CHECK(!inBlock.error);
+      CHECK(c.hostOf(c.alice) == std::optional{std::vector<char>{5, 6}});
+   }
+}
+
+// THROUGH AN APP'S HOST (`POST /proxy/transact/push_transaction`, which
+// the HTTP service lets through with no sign-in and hands to r-transact
+// with nobody named): the same door. alice is refused there as at
+// transact's own host, and bob's push is taken there.
+// FAULT this keeps out: the road through an app's host does not come to
+// the door that names the gateway.
+TEST_CASE("A push through an app's host is let in as no account that is left to its host")
+{
+   HostsAccount c;
+   const auto   action = hostSetBy(c.alice, {7});
+   c.refusedAtFirstLook(c.pushed(c.f.getUser, proxiedPushPath, {action}), action);
+   CHECK(c.hostOf(c.alice) == std::optional{c.hers});
+   c.applied(c.pushed(c.f.getUser, proxiedPushPath, {existsAskedBy(c.bob)}));
+}
+
+// WHAT ANOTHER NODE SENDS IS TAKEN AS BEFORE (`recv`, which the HTTP
+// service calls for a producer's message, and nobody else may call). No
+// gateway is named for it: the gateway of the node it was pushed to has
+// looked at it, and what this node does with it is what it will do with
+// the block that carries it. It passes the first look and the trial and
+// is in a block.
+// FAULT this keeps out: a gateway is named for what another node sends,
+// so a transaction one producer's gateway let in is dropped by every other
+// producer and waits for the first one's turn.
+TEST_CASE("What another node sends is taken with no gateway named")
+{
+   HostsAccount c;
+   auto&        t = c.t;
+   t.startBlock();
+   const auto   trx = t.signTransaction(t.makeTransaction({hostSetBy(c.alice, {3, 3})}, 5));
+   const Action recv{.sender  = HttpServer::service,
+                     .service = RTransact::service,
+                     .method  = MethodNumber{"recv"},
+                     .rawData = psio::to_pssz(std::tuple(trx))};
+   auto         trace = psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, recv);
+   INFO(trace.error.value_or(""));
+   REQUIRE(!trace.error);
+   // (the trial, and the block)
+   t.runAll();
+   t.startBlock();
+   CHECK(c.hostOf(c.alice) == std::optional{std::vector<char>{3, 3}});
+}
