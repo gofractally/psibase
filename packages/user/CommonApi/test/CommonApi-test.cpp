@@ -369,3 +369,353 @@ TEST_CASE("common-api answers the bytes of doc/consensus/vectors/checkers.json")
    // hash is read by itself). A file that lost them tests nothing.
    CHECK(served == 5);
 }
+
+// POST /common/set-host-cookie WITH `keep` (gofractally/psibase#2378).
+//
+// The route sets a cookie of the host a request is sent to (`__Host-` and
+// the body's name), for a page of the supervisor's origin and no other. It
+// writes the request's value whatever the browser holds. A page of the
+// supervisor's keeps a key in such a cookie of its own host: two frames
+// that both find no key each make one and set it, the later request wins,
+// and what the other sealed under its own key opens no more.
+//
+// With `"keep": true` in the body the route goes by the cookie THE REQUEST
+// CARRIED under that name, and its answer says what the browser holds once
+// the answer is taken:
+//
+//   none carried     the request's value is set;
+//                    {"stood":false,"value":<the request's>}
+//   the same value   it is set again, which renews it;
+//                    {"stood":true,"value":<it>}
+//   another value    the request's value is NOT set; the value that stands
+//                    is set again, with the request's max age;
+//                    {"stood":true,"value":<the one that stands>}
+//
+// The answer is `application/json` and is never kept by a cache. A request
+// without the member, or with `"keep": false`, is answered as before.
+//
+// THE ANSWER NAMES A COOKIE'S VALUE, so `keep` is taken only where the
+// page that asks could read that value in its own cookie text: asked by a
+// page of the very host the request is sent to, for a cookie that scripts
+// are shown. Refused with it, 400 and the reason in words: a request sent
+// to another host than the asking page's; the session's cookie and the
+// slots of values in transit, which are kept from scripts; a cookie that
+// is to be HttpOnly; a max age of 0, which removes; a request that carries
+// the cookie more than once with different values; and a carried value
+// that is no cookie value as this route takes one. A refusal sets nothing.
+//
+// The 403 for every origin but the supervisor's comes before all of it.
+//
+// Each case below says what it fails for.
+namespace
+{
+   // The supervisor's host on the test chain, and a page of it
+   const std::string supervisorsHost   = "supervisor.psibase.io";
+   const std::string supervisorsOrigin = "https://supervisor.psibase.io";
+   // The cookie the cases set: `__Host-HOSTDB-KEY`
+   const std::string keyName = "HOSTDB-KEY";
+
+   // The refusals of a request with `keep`, in the route's words
+   const std::string_view ownHostWords = "Only a page of this host itself keeps what stands";
+   const std::string_view hiddenWords =
+       "keep is not for the session's cookie or a value in transit";
+   const std::string_view httpOnlyWords = "keep is not for an HttpOnly cookie";
+   const std::string_view removalWords  = "keep removes nothing: a max age of 0 is refused with it";
+   const std::string_view twiceWords =
+       "The request carries this cookie more than once with different values";
+   const std::string_view noValueWords = "The request carries a value that is no cookie value";
+
+   // The route's body: the four members every request has, then `keep`
+   // with the JSON text given for it (no member where the text is empty)
+   std::string bodyOf(const std::string& name,
+                      const std::string& value,
+                      int                maxAge,
+                      bool               httpOnly,
+                      const std::string& keep)
+   {
+      std::string body = R"({"name":")" + name + R"(","value":")" + value + R"(","maxAge":)" +
+                         std::to_string(maxAge) + R"(,"httpOnly":)" + (httpOnly ? "true" : "false");
+      if (!keep.empty())
+         body += R"(,"keep":)" + keep;
+      return body + "}";
+   }
+   // ... for the key's cookie, with `keep`, for an hour
+   std::string keeping(const std::string& value)
+   {
+      return bodyOf(keyName, value, 3600, false, "true");
+   }
+
+   // A POST of `body` to the route at `host`, as a page of `origin` sends
+   // it (no Origin where that is empty), with `cookies` as the request's
+   // Cookie header (none where that is empty)
+   HttpReply setHostCookie(TestChain&         t,
+                           const std::string& body,
+                           const std::string& cookies = "",
+                           const std::string& origin  = supervisorsOrigin,
+                           const std::string& host    = supervisorsHost)
+   {
+      std::vector<HttpHeader> headers;
+      if (!origin.empty())
+         headers.push_back(HttpHeader{"Origin", origin});
+      if (!cookies.empty())
+         headers.push_back(HttpHeader{"Cookie", cookies});
+      return t.http(HttpRequest{.host        = host,
+                                .method      = "POST",
+                                .target      = "/common/set-host-cookie",
+                                .contentType = "application/json",
+                                .headers     = std::move(headers),
+                                .body        = std::vector<char>(body.begin(), body.end())});
+   }
+
+   std::string textOf(const HttpReply& reply)
+   {
+      return std::string(reply.body.begin(), reply.body.end());
+   }
+
+   // Every Set-Cookie of a reply, in the reply's order
+   std::vector<std::string> cookiesSet(const HttpReply& reply)
+   {
+      std::vector<std::string> result;
+      for (const auto& h : reply.headers)
+         if (h.matches("Set-Cookie"))
+            result.push_back(h.value);
+      return result;
+   }
+
+   // The one Set-Cookie the route writes for a cookie that scripts are
+   // shown: this value under this name, for this many seconds
+   std::vector<std::string> onlySets(const std::string& value,
+                                     int                maxAge,
+                                     const std::string& name = keyName)
+   {
+      return {"__Host-" + name + "=" + value +
+              "; Path=/; SameSite=Strict; Secure; Max-Age=" + std::to_string(maxAge)};
+   }
+
+   // The answer to a request with `keep` that is taken. `valueInJson`: the
+   // value as it is written between the quotes of a JSON string.
+   void checkKept(const HttpReply&                reply,
+                  bool                            stood,
+                  const std::string&              valueInJson,
+                  const std::vector<std::string>& sets)
+   {
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      CHECK(static_cast<int>(reply.status) == 200);
+      CHECK(reply.contentType == "application/json");
+      CHECK(header(reply, "Cache-Control") == "no-store");
+      CHECK(textOf(reply) == std::string{R"({"stood":)"} + (stood ? "true" : "false") +
+                                 R"(,"value":")" + valueInJson + R"("})");
+      CHECK(cookiesSet(reply) == sets);
+   }
+
+   // A refusal of a request with `keep`: 400, the reason in words, never
+   // kept by a cache, and no cookie set
+   void checkRefused(const HttpReply& reply, std::string_view words)
+   {
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(reply.contentType == "text/plain");
+      CHECK(textOf(reply) == words);
+      CHECK(header(reply, "Cache-Control") == "no-store");
+      CHECK(cookiesSet(reply).empty());
+   }
+}  // namespace
+
+// Fails where a request with `keep` is answered as one without it (an
+// empty body of text), where the answer may be kept by a cache, or where
+// the request's value is not set although the request carried none.
+TEST_CASE("set-host-cookie with keep sets the request's value where the request carries none")
+{
+   DefaultTestChain t;
+   checkKept(setHostCookie(t, keeping("fresh")), false, "fresh", onlySets("fresh", 3600));
+
+   // Fails where another cookie of the request is taken for this one: a
+   // longer name is another cookie, and so is one without the prefix.
+   checkKept(setHostCookie(t, keeping("fresh"),
+                           "__Host-HOSTDB-KEY-2=other; __Host-OTHER=fresh; __Host-HOSTDB=other"),
+             false, "fresh", onlySets("fresh", 3600));
+}
+
+// Fails where the cookie the request carried is not read: the answer then
+// says that nothing stood.
+TEST_CASE("set-host-cookie with keep renews the value the request carries where it is the same")
+{
+   DefaultTestChain t;
+   checkKept(setHostCookie(t, keeping("same"), "__Host-HOSTDB-KEY=same"), true, "same",
+             onlySets("same", 3600));
+}
+
+// THE CASE THE MEMBER IS FOR. Fails where the request's value is set over
+// the one that stands (the Set-Cookie then names `fresh`), where the value
+// that stands is not renewed with the request's max age, or where the
+// answer names the request's value.
+TEST_CASE("set-host-cookie with keep leaves another value that stands and answers it")
+{
+   DefaultTestChain t;
+   checkKept(setHostCookie(t, keeping("fresh"),
+                           "__Host-OTHER=fresh; __Host-HOSTDB-KEY=old; __Host-HOSTDB-KEY-2=fresh"),
+             true, "old", onlySets("old", 3600));
+
+   // The max age is the request's
+   checkKept(setHostCookie(t, bodyOf(keyName, "fresh", 60, false, "true"), "__Host-HOSTDB-KEY=old"),
+             true, "old", onlySets("old", 60));
+
+   // A value in quotes is a cookie value with its quotes, and they are part
+   // of what stands. Fails where the answer is written without the JSON
+   // writer: the quotes then end the string.
+   checkKept(setHostCookie(t, keeping("fresh"), R"(__Host-HOSTDB-KEY="q")"), true, R"(\"q\")",
+             onlySets(R"("q")", 3600));
+}
+
+// Fails where `keep` is taken for the session's cookie: the request is then
+// answered as a request to set a session is (404 here, where no account
+// holds the host's name).
+TEST_CASE("set-host-cookie with keep refuses the session's cookie")
+{
+   DefaultTestChain t;
+   checkRefused(setHostCookie(t, bodyOf("SESSION", "fresh", 3600, false, "true")), hiddenWords);
+}
+
+// Fails where `keep` is taken for a slot of a value in transit: such a
+// cookie is HttpOnly, and the answer would show its value to a script.
+TEST_CASE("set-host-cookie with keep refuses a transit slot's cookie")
+{
+   DefaultTestChain t;
+   const auto       reply = setHostCookie(t, bodyOf("TRANSIT-key", "fresh", 3600, false, "true"),
+                                          "__Host-TRANSIT-key=sealed");
+   checkRefused(reply, hiddenWords);
+   CHECK(textOf(reply).find("sealed") == std::string::npos);
+}
+
+// Fails where `keep` is taken with `httpOnly`: the cookie is then set
+// HttpOnly, and its value is in an answer a script reads.
+TEST_CASE("set-host-cookie with keep refuses a cookie that is to be HttpOnly")
+{
+   DefaultTestChain t;
+   checkRefused(setHostCookie(t, bodyOf(keyName, "fresh", 3600, true, "true")), httpOnlyWords);
+}
+
+// Fails where a max age of 0 is taken with `keep`: the value that stands
+// is then set again with a max age of 0, which removes it.
+TEST_CASE("set-host-cookie with keep refuses a max age of 0")
+{
+   DefaultTestChain t;
+   checkRefused(
+       setHostCookie(t, bodyOf(keyName, "fresh", 0, false, "true"), "__Host-HOSTDB-KEY=old"),
+       removalWords);
+   checkRefused(setHostCookie(t, bodyOf(keyName, "", 0, false, "true")), removalWords);
+}
+
+// Fails where one of two different values is taken for the one that
+// stands: which of them the browser holds cannot be told.
+TEST_CASE("set-host-cookie with keep refuses a cookie the request carries twice with two values")
+{
+   DefaultTestChain t;
+   checkRefused(setHostCookie(t, keeping("fresh"), "__Host-HOSTDB-KEY=one; __Host-HOSTDB-KEY=two"),
+                twiceWords);
+   // (the request's own value among them changes nothing)
+   checkRefused(
+       setHostCookie(t, keeping("fresh"), "__Host-HOSTDB-KEY=fresh; __Host-HOSTDB-KEY=two"),
+       twiceWords);
+
+   // Twice with ONE value is that value. Fails where a cookie that is
+   // carried twice is refused whatever its values are.
+   checkKept(setHostCookie(t, keeping("fresh"), "__Host-HOSTDB-KEY=one; __Host-HOSTDB-KEY=one"),
+             true, "one", onlySets("one", 3600));
+}
+
+// Fails where a carried value that this route would not set is set again
+// (a comma is in no cookie value), or is named in the answer.
+TEST_CASE("set-host-cookie with keep refuses a carried value that is no cookie value")
+{
+   DefaultTestChain t;
+   checkRefused(setHostCookie(t, keeping("fresh"), "__Host-HOSTDB-KEY=a,b"), noValueWords);
+}
+
+// An empty value is no value that stands: the request's is set. Fails
+// where the empty value is answered as the one that stands (a page would
+// take it for its key), or where the request is refused.
+TEST_CASE("set-host-cookie with keep takes an empty carried value for none")
+{
+   DefaultTestChain t;
+   checkKept(setHostCookie(t, keeping("fresh"), "__Host-HOSTDB-KEY="), false, "fresh",
+             onlySets("fresh", 3600));
+}
+
+// The answer names a cookie's value, so it is given only to a page of the
+// host the request is sent to. Fails where a page of the supervisor's is
+// answered, with `keep`, the value of a cookie of ANOTHER host: every
+// cookie of that host that scripts are not shown could be asked for so.
+TEST_CASE("set-host-cookie with keep is answered only at the asking page's own host")
+{
+   DefaultTestChain  t;
+   const std::string appsHost = "tokens.psibase.io";
+   const auto        reply =
+       setHostCookie(t, keeping("fresh"), "__Host-HOSTDB-KEY=theirs", supervisorsOrigin, appsHost);
+   checkRefused(reply, ownHostWords);
+   CHECK(textOf(reply).find("theirs") == std::string::npos);
+
+   // WITHOUT `keep` the supervisor's page sets a cookie of another host as
+   // before. Fails where the rule above is put on every request.
+   const auto before = setHostCookie(t, bodyOf(keyName, "fresh", 3600, false, ""),
+                                     "__Host-HOSTDB-KEY=theirs", supervisorsOrigin, appsHost);
+   INFO("the reply: " << static_cast<int>(before.status) << " " << textOf(before));
+   CHECK(static_cast<int>(before.status) == 200);
+   CHECK(textOf(before) == "");
+   CHECK(cookiesSet(before) == onlySets("fresh", 3600));
+}
+
+// WHAT MUST NOT CHANGE. A request without the member sets its value over
+// the one that stands, removes with a max age of 0, and is answered an
+// empty body of text. Fails where the member is not optional in the body
+// (a request without it is then no body the route reads), where a `keep`
+// of false is taken for `keep`, or where a request without it is answered
+// as one with it.
+TEST_CASE("set-host-cookie without keep replaces a value that stands as before")
+{
+   DefaultTestChain t;
+   for (const std::string keep : {"", "false", "null"})
+   {
+      INFO("keep: " << (keep.empty() ? "no member" : keep));
+      const auto reply =
+          setHostCookie(t, bodyOf(keyName, "fresh", 3600, false, keep), "__Host-HOSTDB-KEY=old");
+      INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+      CHECK(static_cast<int>(reply.status) == 200);
+      CHECK(reply.contentType == "text/plain");
+      CHECK(textOf(reply) == "");
+      CHECK(cookiesSet(reply) == onlySets("fresh", 3600));
+   }
+   // The removal, as a page sends it
+   const auto removed =
+       setHostCookie(t, bodyOf(keyName, "", 0, false, ""), "__Host-HOSTDB-KEY=old");
+   INFO("the reply: " << static_cast<int>(removed.status) << " " << textOf(removed));
+   CHECK(static_cast<int>(removed.status) == 200);
+   CHECK(textOf(removed) == "");
+   CHECK(cookiesSet(removed) == onlySets("", 0));
+}
+
+// The 403 comes first. Each body here is one that `keep` refuses with 400,
+// and the last is no JSON at all: fails where `keep`, or anything else of
+// the body, is read before the origin is.
+TEST_CASE("set-host-cookie answers another origin 403 before it reads keep")
+{
+   DefaultTestChain  t;
+   const std::string refused = bodyOf("SESSION", "fresh", 0, true, "true");
+   const std::string noJson  = R"({"keep":)";
+   // A page of another app, a page of another site, a page of the
+   // supervisor's name that is not secure, and a request that names no
+   // origin
+   for (const std::string origin : {"https://tokens.psibase.io", "https://supervisor.example.com",
+                                    "http://supervisor.psibase.io", ""})
+   {
+      for (const auto& body : {refused, keeping("fresh"), noJson})
+      {
+         INFO("origin: " << (origin.empty() ? "none" : origin) << "; body: " << body);
+         const auto reply = setHostCookie(t, body, "__Host-HOSTDB-KEY=old", origin);
+         INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+         CHECK(static_cast<int>(reply.status) == 403);
+         CHECK(textOf(reply) == "Only the supervisor sets a host's cookies");
+         CHECK(cookiesSet(reply).empty());
+      }
+   }
+}
