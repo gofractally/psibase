@@ -376,6 +376,14 @@ mod service {
     /// checked here by the verify service the claim names.
     /// A key has one holder: a key another account has registered is
     /// refused. Replacing or removing a key frees the old one.
+    ///
+    /// Refused while the sender has a seat among the producers, in
+    /// force or decided and waiting: a seat's finality key is the one
+    /// its account was seated with. A seated producer changes its
+    /// finality key only by leaving the set and being admitted again.
+    /// So a chain's only producer never gets one (a set is never
+    /// empty), and a producer of the first block, which has none, gets
+    /// one only that way.
     #[action]
     fn regFinality(finality: Option<Claim>, proof: Vec<u8>) {
         unimplemented!();

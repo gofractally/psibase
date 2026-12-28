@@ -690,6 +690,8 @@ pub mod service {
                 }
                 keys.push(finality.clone());
             }
+            // (Not reachable today: nothing sets a service for aggregate
+            // finality, at the first block or after.)
             if let Some(service) = aggregate_finality {
                 if !prod
                     .finality
@@ -1077,9 +1079,36 @@ pub mod service {
         key_id(claim)
     }
 
+    // REFUSED WHILE THE SENDER HAS A SEAT, in force or waiting. Every set
+    // this service asks for is held, seat by seat, to the finality key
+    // its account has registered (`check_finality`), and a producer in
+    // force keeps the seat it has. A registration that moved under a
+    // seat would leave a seat that no set can keep: one producer, by
+    // sending `None`, which needs no proof, would stop every admission,
+    // every removal of another and every key another takes, until it is
+    // removed itself. So a seated producer changes its finality key by
+    // leaving the set and being admitted again, and by nothing else.
+    //
+    // TWO LIMITS FOLLOW, and are accepted as they are:
+    //  - A chain's only producer never gets a finality key: it cannot
+    //    leave the set, because a set is never empty.
+    //  - A producer of the first block has none (the first block seats
+    //    only what an account has registered, and none has), and gets one
+    //    only by leaving the set and being admitted again.
+    // No block is proved final by these keys today: no action and no
+    // first block sets a service for aggregate finality. If that ever
+    // gets a road, these two limits are what it has to take up first.
     #[action]
     fn regFinality(finality: Option<Claim>, proof: Vec<u8>) {
         let sender = get_sender();
+        check(
+            !current_producers().iter().any(|p| p.name == sender),
+            "Cannot change the finality key: account is an active producer",
+        );
+        check(
+            !next_producers().iter().any(|p| p.name == sender),
+            "Cannot change the finality key: account is scheduled to become a producer",
+        );
         let table = CandidateInfoTable::read_write();
         let keys = FinalityKeyTable::read_write();
         let Some(mut candidate) = table.get_index_pk().get(&sender) else {
@@ -1100,7 +1129,11 @@ pub mod service {
                     holder.account
                 ));
             }
-            // Nor a key that the consensus still names for another account
+            // Nor a key that the consensus still names for another account.
+            // (Not reachable today: a seat's finality key is the one its
+            // account has registered, and a seated account's registration
+            // does not move, so the holder found above is always that
+            // account. It stays as the rule in its own words.)
             for set in [current_producers(), next_producers()] {
                 for prod in set {
                     if prod.name != sender && prod.finality.as_ref() == Some(finality) {
