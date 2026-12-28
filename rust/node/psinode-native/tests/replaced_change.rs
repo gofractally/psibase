@@ -867,8 +867,9 @@ fn a_claim_without_its_service_is_refused_for_what_was_sent() {
         node.refused_put(&bc, &[with_service]),
         (SERVICES_NOT_WRITTEN.to_string(), argument)
     );
+    // (a claim names code by its hash: here code the list does not have)
     let keyed = Producing::ask(&bc, |consensus| {
-        consensus.data = producers(&["a"], Some("verify-x"))
+        consensus.data = producers(&["a"], Some(&stored_hash(&x)))
     });
     assert_eq!(
         node.refused_put(&bc, &[keyed]),

@@ -2996,8 +2996,12 @@ fn producers_its_rows_checks_and_texts() {
     let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("producers", result, text);
     let not_the_service = "sender must match service account";
     let by_decisions = "the producers are changed by their own decisions";
-    // (a claim names code by its hash: the code `auth-any` holds, and for
-    // `nobody` a hash no code of the chain has)
+    // (what a registration is told whose claim names code the chain's
+    // record does not list: the service asks the record, and no account)
+    let not_listed = "a producer's claim names code the consensus does not list";
+    // (a claim names code by its hash: the code `auth-any` holds, which
+    // is no verify service's and so is not listed, and for `nobody` a
+    // hash no code of the chain has)
     let any_code = code_of(&chain, "auth-any").expect("its code").codeHash;
     let key = move |service: &str| Claim {
         verifier: match service {
@@ -3241,7 +3245,7 @@ fn producers_its_rows_checks_and_texts() {
             "regCandidate",
             candidate("a:1", &key("auth-any"), b"proof"),
         ),
-        "Service account auth-any cannot be used for block production",
+        not_listed,
     );
     no(
         pr(
@@ -3250,7 +3254,7 @@ fn producers_its_rows_checks_and_texts() {
             "regCandidate",
             candidate("a:1", &key("nobody"), b"proof"),
         ),
-        "Service account nobody cannot be used for block production",
+        not_listed,
     );
     assert_eq!(
         pr(
@@ -3303,7 +3307,7 @@ fn producers_its_rows_checks_and_texts() {
             "regFinality",
             psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new())),
         ),
-        "Service account auth-any cannot be used for block production",
+        not_listed,
     );
     assert_eq!(
         pr(
@@ -3444,13 +3448,14 @@ struct DecisionEnd {
 /// The data of the service's UI events, by their bits
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProducersSaid {
-    /// bit 0: the account, its node's address, its key's service, the
-    /// hash of its packed key, whether the key is proven, whether it has
-    /// a finality key
+    /// bit 0: the account, its node's address, the hash of the code its
+    /// key's claim names (32 zero bytes with no key), the hash of its
+    /// packed key, whether the key is proven, whether it has a finality
+    /// key
     CandidateSet(
         AccountNumber,
         psio::pssz::BoundedString<256>,
-        AccountNumber,
+        [u8; 32],
         [u8; 32],
         bool,
         bool,
@@ -3465,6 +3470,9 @@ enum ProducersSaid {
     Voted(u32, AccountNumber, u8),
     /// bit 4
     Decided(DecisionEnd),
+    /// bit 5: the account, the hash of the code the claim of the key it
+    /// took names, the hash of that packed key, the block
+    KeyTaken(AccountNumber, [u8; 32], [u8; 32], u32),
     /// Another of the service's events, by its bit: its data is not read
     /// here (packages/system/Producers/service-rs/src/tests.rs reads
     /// them all).
@@ -3572,9 +3580,9 @@ fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, Produce
             let data = &event.data;
             let said = match event.r#type & ((1 << 56) - 1) {
                 1 => {
-                    let (account, endpoint, service, id, proven, finality) =
+                    let (account, endpoint, verifier, id, proven, finality) =
                         psio::from_pssz(data).unwrap();
-                    ProducersSaid::CandidateSet(account, endpoint, service, id, proven, finality)
+                    ProducersSaid::CandidateSet(account, endpoint, verifier, id, proven, finality)
                 }
                 2 => {
                     let (account,) = psio::from_pssz(data).unwrap();
@@ -3616,6 +3624,10 @@ fn producers_said(bc: &BlockContext) -> Vec<(Option<Vec<AccountNumber>>, Produce
                         block,
                         at,
                     })
+                }
+                32 => {
+                    let (account, verifier, id, block) = psio::from_pssz(data).unwrap();
+                    ProducersSaid::KeyTaken(account, verifier, id, block)
                 }
                 other => ProducersSaid::Other(other),
             };
@@ -3719,7 +3731,8 @@ fn producers_decide_a_change_by_the_votes_of_their_accounts() {
             ProducersSaid::CandidateSet(
                 alice,
                 psio::pssz::BoundedString("a:1".into()),
-                zero,
+                // (no key: the claim names no code)
+                [0; 32],
                 no_key,
                 false,
                 false
@@ -4328,21 +4341,28 @@ fn chain_of_finality_keys(name: &str) -> Chain {
         |_| {},
     );
     accounts_to_seat(&mut chain, &["alice", "bob", "carol"]);
-    // (a seat's key names a checker the chain has, or the node
-    // refuses the set at the put of the status row)
+    // (a seat's key names code the chain's record lists, or the node
+    // refuses the set at the put of the status row: the record lists
+    // the code of `says-yes` under the hash `yes_key` names)
     assert!(status(&chain)
         .consensus
         .current
         .services
         .iter()
-        .any(|service| service.codeNum == account("says-yes")));
+        .any(|service| service.codeNum == account("says-yes") && service.codeHash == yes_code()));
     chain
 }
 
-/// A key of the checker `says-yes`
+/// The hash of the code of the checker `says-yes`, as a chain of this
+/// file stores it
+fn yes_code() -> psibase::Checksum256 {
+    psibase::CodeByHashRow::of_module(&answers(Some(1)), 0, 1).codeHash
+}
+
+/// A key of the checker `says-yes`: a claim names the checker's code
 fn yes_key(n: u8) -> Claim {
     Claim {
-        service: account("says-yes"),
+        verifier: yes_code(),
         rawData: vec![n, n, n],
     }
 }
@@ -4453,8 +4473,33 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
     // its seat, and every other seat as it is.
     let did = producers_act(&mut chain, 0, bob, "regCandidate", offers(&yes_key(2)));
     assert_eq!(did.answer, nothing);
+    // (WHAT IS SAID OF A KEY names the code of its claim by the hash
+    // the claim holds, and no account: a function of the claim alone.)
+    let key_id: [u8; 32] = psibase::sha256(&psio::to_pssz(&yes_key(2))).into();
+    assert_eq!(
+        did.said,
+        vec![(
+            None,
+            ProducersSaid::CandidateSet(
+                bob,
+                psio::pssz::BoundedString("x:1".into()),
+                yes_code(),
+                key_id,
+                true,
+                false
+            )
+        )]
+    );
     let did = producers_act(&mut chain, 0, bob, "takeKey", Vec::new());
     assert_eq!(did.answer, nothing, "bob takes its key");
+    assert!(
+        did.said.contains(&(
+            None,
+            ProducersSaid::KeyTaken(bob, yes_code(), key_id, did.block)
+        )),
+        "{:?}",
+        did.said
+    );
     a_block_more(&mut chain);
     assert_eq!(seat_in_force(&chain, bob).unwrap().auth, yes_key(2));
 
