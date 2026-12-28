@@ -1130,12 +1130,16 @@ async fn read_at_least(
 /// own sentence: that begins with the service's name, which is no kind, so
 /// a plugin would take it for a failure of its own module.
 ///
-/// WHERE THE REQUEST ITSELF FAILED and no answer of the node was read
-/// ([`crate::node::the_request_itself_failed`]: the node was not reached,
-/// the connection was lost while the answer came, the answer was a
-/// redirect): a failure OF THE KIND `host`, and after the kind the node
-/// client's sentence, whole, as it was told before with no kind. The host
-/// could not do what was asked of it; the plugin's own module said nothing.
+/// WHERE THE REQUEST ITSELF FAILED and came to no answer of the node that
+/// its client read whole ([`crate::node::the_request_itself_failed`]: the
+/// node was not reached; or, the answer's head already come, the answer
+/// was a redirect, the connection was lost while the body came, the body
+/// does not unpack): a failure OF THE KIND `host`, and after the kind the
+/// node client's sentence, whole, as it was told before with no kind. The
+/// host could not do what was asked of it; the plugin's own module said
+/// nothing. AND SO THE HOST'S OWN REQUEST FOR A SERVICE'S DOOR, made for a
+/// subscription in GraphQL text ([`Driver::door_answered`]): where it
+/// fails as a request, its plugin is told the same.
 ///
 /// Anything else as it is.
 fn told_the_plugin(error: anyhow::Error) -> anyhow::Error {
@@ -13217,6 +13221,39 @@ pub(crate) mod tests {
                 sentence.starts_with(ENDED_EARLY)
             ),
             (told.clone(), told.clone(), told, true)
+        );
+    }
+
+    /// THE ANSWER CAME WHOLE AND ITS BODY DOES NOT UNPACK: the node answers
+    /// shop's query 200, says that its body is packed (`Content-Encoding:
+    /// gzip`) and sends bytes that are no gzip stream, every one of them.
+    /// The node's client comes to no answer. By each of the three calls
+    /// the plugin is told a failure OF THE KIND `host`, and after the kind
+    /// the client's own sentence, whole. THE FAULT: that sentence handed
+    /// on alone, which a plugin takes for its own module's failure.
+    #[tokio::test]
+    async fn a_read_whose_answer_does_not_unpack_is_told_as_the_hosts_failure() {
+        const READ: &str = "POST /graphql HTTP/1.1";
+        let (mut driver, plugin, _home, _, _) =
+            a_driver_on("read-not-gzip", |line, _| match line {
+                READ => (
+                    "200 OK",
+                    "Content-Encoding: gzip\r\n".to_string(),
+                    b"no gzip stream".to_vec(),
+                ),
+                // (Shop publishes no schema: its queries are posted as text.)
+                _ => ("404 Not Found", String::new(), Vec::new()),
+            })
+            .await;
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        let sentence = as_the_client_says(&driver).await;
+        let told = format!("host: {sentence}");
+        assert_eq!(
+            (by_query, by_read, by_read_at),
+            (told.clone(), told.clone(), told)
         );
     }
 

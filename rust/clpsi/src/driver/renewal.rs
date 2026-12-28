@@ -9503,8 +9503,7 @@ mod tests {
     /// nothing is asked on the event socket, and the plugin is told what a
     /// guest's subscription is told: sign in to follow this live. THE
     /// FAULT: the door asked first, a request whose answer changes nothing
-    /// of what a guest is told (and, before that, asked again for as long
-    /// as the gate refused, with the plugin told nothing).
+    /// of what a guest is told.
     #[tokio::test]
     async fn a_guests_subscription_asks_no_door_and_is_told_to_sign_in() {
         let takes = Takes::of(&[A_GUESTS]);

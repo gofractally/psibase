@@ -597,12 +597,19 @@ pub fn no_answer_about_the_file(error: &anyhow::Error) -> bool {
     }
 }
 
-/// WHETHER A REQUEST OF THE NODE'S CLIENT FAILED AS A REQUEST: no answer of
-/// the node was read. The node was not reached; the connection was lost
-/// before or while its answer came; the answer was a redirect, which this
-/// client does not follow ([`no_redirect`]). TOLD BY THE ERROR'S TYPE, the
-/// http client's own, never read out of a sentence. An answer of the node
-/// is not one, whatever its status ([`QueryRefused`], [`FileRefused`]).
+/// WHETHER A REQUEST OF THE NODE'S CLIENT FAILED AS A REQUEST: it came to
+/// no answer of the node that this client read whole. The node was not
+/// reached, or the connection was lost before its answer came. AND THREE
+/// WHERE THE ANSWER'S HEAD HAD COME: the answer was a redirect, which this
+/// client does not follow (the request ends at it, [`no_redirect`]); the
+/// connection was lost while the body came; the body is said to be packed
+/// (gzip) and does not unpack. WHERE THE BODY CANNOT BE READ THE HEAD'S
+/// WORD DOES NOT WIN: a query's status, sign and block are read before
+/// its body ([`Node::send_query`]) and are dropped with it: the request
+/// failed and is told as one. TOLD BY THE ERROR'S TYPE, the http client's
+/// own, never read out of a sentence. An answer of the node that was read
+/// whole is not one, whatever its status ([`QueryRefused`],
+/// [`FileRefused`]).
 pub fn the_request_itself_failed(error: &anyhow::Error) -> bool {
     error.downcast_ref::<reqwest::Error>().is_some()
 }
