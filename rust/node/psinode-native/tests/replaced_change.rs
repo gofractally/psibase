@@ -4088,11 +4088,19 @@ fn loaded_from(
 /// the state of the chain's head from a peer checks a signature of that
 /// state as above, b's refused and c's taken, where the state keeps the
 /// listed code of its producers in office: it does where no change is
-/// pending. Where one is pending the loaded state keeps none for the
-/// producers in office until a block of the node's own ends, and every
-/// signature of it is refused as the node's own lack, in the words
-/// `Missing auth services for state signature`: a's too, which the whole
-/// state, with a's code in it, would take.
+/// pending.
+///
+/// TODAY'S BEHAVIOUR, A KNOWN LIMIT (doc/consensus/claims-build.md, 5.3,
+/// "A known limit"). Where a change is pending, a state taken from a peer
+/// keeps no listed code for the producers in office, and every signature
+/// of its head is refused as the node's own lack, in the words `Missing
+/// auth services for state signature`: a's too, which is valid. It is
+/// checked on no state, and so not on the whole one, which with a's code
+/// in it would take a's. THE LAST CASE HOLDS WHAT THE NODE DOES TODAY AND
+/// IS NO RULE: once the transfer of a snapshot writes that part of the
+/// state, as the loader of a snapshot file does, the three signatures are
+/// answered as on the node that made the block, and the case changes
+/// with that mend.
 #[test]
 fn a_state_signature_is_checked_on_the_list_and_not_on_the_whole_state() {
     use psibase::{ConfigRow, StateChecksum};
@@ -4289,10 +4297,10 @@ fn a_state_signature_is_checked_on_the_list_and_not_on_the_whole_state() {
         [Ok(()), unlisted_call(), Ok(())],
         "of a state the node made, with a change pending"
     );
-    // A node that took that state by a snapshot keeps none of it for the
-    // producers in office, until a block of its own ends: no signature of
-    // that state is checked, a's too, which any state with the code
-    // would take.
+    // TODAY'S BEHAVIOUR, A KNOWN LIMIT: a node that took that state from
+    // a peer keeps none of it for the producers in office. No signature
+    // of that state is checked, a's too, which any state with the code
+    // would take. (What is held here is what the node does, not a rule.)
     let (mut loaded, checksum) = loaded_from("state-signature-list-pending", &node, &signers);
     let checked = loaded.chain.state_signatures;
     let of_the_loaded_state = ["a", "b", "c"].map(|name| {
@@ -4302,7 +4310,7 @@ fn a_state_signature_is_checked_on_the_list_and_not_on_the_whole_state() {
     assert_eq!(
         of_the_loaded_state,
         [missing(), missing(), missing()],
-        "of a state that came by a snapshot, with a change pending"
+        "today's behaviour, a known limit: of a state that came by a snapshot, with a change pending"
     );
     assert_eq!(loaded.chain.state_signatures, checked);
 }

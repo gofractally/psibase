@@ -9195,9 +9195,11 @@ written before what it tests and seen to fail for the reason given.
     would be held to 8, so this case shows that the caller hands an auth state. And a
     state signature for the head of a state that came by a snapshot: taken where the
     state keeps its auth services, and refused as the node's own (`Missing auth services
-    ..`) where it keeps none, never checked on the whole state. (Whether a loaded state
-    keeps them before its first block ends is NOT ESTABLISHED: second reading. The case
-    says.)
+    ..`) where it keeps none, never checked on the whole state. THE THIRD CASE HOLDS
+    TODAY'S BEHAVIOUR, WHICH HAS A KNOWN LIMIT, and is named so in the test: a state
+    taken from a peer keeps them where no change of the producers is pending, and keeps
+    none for the producers in office where one is (5.3, "A known limit"). The case
+    changes with the mend, which is not of this step.
 12. (N) A state delta and a snapshot of a chain with no table 31: taken; the reference
     files made again.
 13. (S) `auth-sig` and `auth-multi`: a key is stored with the 32 bytes; a claim counts for
@@ -10308,9 +10310,9 @@ came through. Two things keep that out, and both are built in Hc:
   the newest consensus of the block the database was opened on, by its body (read here
   after the second reading: the part `AuthCurrent` of that block's light tree). WHERE
   THAT PART IS EMPTY IT GIVES NONE, and the caller refuses in the node's own words
-  (`Missing auth services ..`): closed, and not open. Whether a state that came by a
-  snapshot or by state deltas holds the part before its first block ends is NOT
-  ESTABLISHED (second reading); test 11b has the case, and says.
+  (`Missing auth services ..`): closed, and not open. Which states hold the part was
+  not established at the second reading. Test 11b established it for a state taken from
+  a peer: "A known limit", below.
 
 Test 11b of H.8, in three cases. The same listed checker, which calls code the chain
 holds and the list lacks, is refused in C1's words under a block's signature and under
@@ -10320,6 +10322,35 @@ that the caller hands an auth state: with the chain's own limit of open calls at
 listed checker 14 deep is taken under a block's signature and under a state signature
 (on the whole state it would be held to 8: "What stays different", below). The third is
 a state signature for the head of a loaded state.
+
+A KNOWN LIMIT, WHICH THE THIRD CASE HOLDS AS TODAY'S BEHAVIOUR (found by test 11b, 27
+December 2026; RULED the same day: no mend in this step). The block's state keeps two
+parts of auth services: those of its newest consensus, and, while a change is pending,
+those of the outgoing producers, who are the ones in office. The first is made of the
+state's own rows wherever a state is stored as a block's (`write_revision`, `db.rs`).
+The second is no row of the state. It is written where a block ends on this node
+(`BlockContext::write_revision`, `block_context.rs`), where one state delta is applied
+(`state_deltas.rs`; a set of deltas whose head is inside a change is refused for this
+reason, in words of its own), and by the loader of a snapshot FILE, from the headers
+it checked (`psinode/src/load_snapshot.rs`). THE TRANSFER OF A SNAPSHOT FROM A PEER
+WRITES NONE (`ForkDb::apply_snapshot`, `fork_db_snapshot.rs`). So, for the head of a
+state taken from a peer:
+
+- with NO change of the producers pending, a state signature is checked on the list
+  and on the first part, as on a node that made the block: a listed checker that calls
+  unlisted code is refused in C1's words, one 14 deep is taken;
+- with a change PENDING, the state has no part for the producers in office, and every
+  state signature for that head ends in the node's own words, `Missing auth services
+  for state signature`: a valid one too. It is checked on no state, the whole one
+  least of all. Read, not tested: the node takes a peer's message that ends so for the
+  peer's fault, warns in those words and closes the connection (`Node::recv`,
+  `psinode/src/node.rs`); and the next block the node runs writes the part again, from
+  the auth state it holds in memory, so the limit is of that one head.
+
+The limit refuses and takes nothing that the rule refuses. What it costs is the
+signatures of that head, and the connections they came by. THE LEAST MEND SEEN, NOT
+BUILT: the transfer writes the second part where the state's status row has a change
+pending, from the auth services of the headers it checked, as the file's loader does.
 
 THE COMPILE STEP REFUSES NO SIGNATURE (P3). Whether code may run is judged before it is
 compiled: what admission refuses (4.3, lines 16 to 18a of its table) refuses the
