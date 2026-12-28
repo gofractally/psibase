@@ -4249,24 +4249,19 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
         ),
         "the claim's code did not accept the proof",
     );
-    // (an answer that is no `bool` at all: the caller stops where it reads it)
-    let no_bool = |result: Result<Vec<u8>, String>, action: &str| {
-        let text = result.unwrap_err();
-        assert!(
-            text.contains(&format!(
-                "value returned from {action} was not serialized as expected"
-            )),
-            "{text}"
-        );
-    };
-    no_bool(
+    // (no answer at all is no `true` either. The code is asked by its
+    // hash, and the library takes the one byte 01 and nothing else: an
+    // answer of no bytes is a no, in the same words, where a caller by
+    // account stopped at reading it)
+    refused_by(
+        "producers",
         pr(
             &mut chain,
             "alice",
             "regCandidate",
             candidate(&key("says-nothing")),
         ),
-        "verifySys",
+        "the claim's code did not accept the proof",
     );
     assert_eq!(proven(&mut chain, "alice"), None);
     assert_eq!(
@@ -4301,9 +4296,10 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
         pr(&mut chain, "alice", "regFinality", finality("says-no")),
         "the claim's code did not accept the proof",
     );
-    no_bool(
+    refused_by(
+        "producers",
         pr(&mut chain, "alice", "regFinality", finality("says-nothing")),
-        "verifyPop",
+        "the claim's code did not accept the proof",
     );
     assert_eq!(registered(&mut chain), None);
     assert_eq!(
