@@ -292,16 +292,14 @@ export const unlockBegins = async (account: string): Promise<UnlockBegun> => (aw
 
 /**
  * THE SAME, FOR A PAGE THAT ASKS FOR THE PASSKEY AND THEN OPENS THE VAULT: `record` is the vault's record as it is now
- * (the page names the passkey to ask for by it), and `open` opens the vault with what the passkey unlocked, held to
- * what was read here. `open` asks nobody whose the passkey is: one that opens no wrapper opens nothing, at an open
- * vault as at a locked one. `openOwn`: the same as the vault's own unlock, which alone reads the chain to tell whose
- * the passkey is, and alone takes a secret that is held from the vault's backup file (`openOwnWith`).
+ * (the page names the passkey to ask for by it), and `openOwn` opens the vault with what the passkey unlocked, held to
+ * what was read here: the vault's own unlock, which alone reads the chain to tell whose the passkey is, and alone
+ * takes a secret that is held from the vault's backup file (`openOwnWith`).
  */
 export const beginUnlock = async (account: string) => {
     const { record, begun } = await begins(account);
     return {
         record,
-        open: (kept: Unlocked, fresh: boolean, forNewAccount = false, startAgain = forNewAccount) => openVaultWith(kept, account, fresh, begun, forNewAccount, startAgain),
         openOwn: (kept: Unlocked, fresh: boolean, chainOf: () => Promise<ChainNames | undefined>) => openOwnWith(kept, account, fresh, begun, chainOf),
     };
 };

@@ -290,14 +290,6 @@ describe("NO OTHER OPENING SAYS THE PASSKEY WAS FOUND TO BE THE ACCOUNT'S: at an
         expect([await ending(ops.openVaultWith(kept, "alice", false, begun, true, false).finally(() => kept.wipe())), record()]).toEqual(["wrong-passkey", before]);
     });
 
-    it("AN UNLOCK THAT ASKS NOBODY (passkey/ops.ts `beginUnlock`, `open`), the passkey used for the vault's own page: the passkey opens nothing, nothing is proved, and the record is as it was", async () => {
-        await opened(OWN);
-        const before = copied();
-        const begun = await ops.beginUnlock("alice");
-        const kept = await used(LATER, "alice");
-        expect([await ending(begun.open(kept, true).finally(() => kept.wipe())), record(), await proved()]).toEqual(["wrong-passkey", before, false]);
-    });
-
     it("THE DOOR ITSELF (session.ts `openWith`): with nothing said the key opens nothing and nothing is proved; said to be found, it is given its wrapper", async () => {
         await opened(OWN);
         const before = copied();

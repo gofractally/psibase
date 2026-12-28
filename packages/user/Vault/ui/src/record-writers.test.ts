@@ -689,24 +689,44 @@ describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK
     });
 });
 
-describe("THE UNLOCK BEGINS WHERE THE PERSON IS ASKED FOR THE PASSKEY (passkey/ops.ts `beginUnlock`, which the vault's passkey page calls before it asks): what is read there is what the writes hold themselves to", () => {
-    /** Alice's vault made by her passkey through the page's own road, then locked by a sign-out of hers. */
+describe("THE UNLOCK BEGINS WHERE THE PERSON IS ASKED FOR THE PASSKEY (passkey/ops.ts `unlockBegins`; for the vault's passkey page `beginUnlock`, which it calls before it asks): what is read there is what the writes hold themselves to", () => {
+    /**
+     * AN UNLOCK OF ALICE'S VAULT, BEGUN: what it holds itself to is read here (`unlockBegins`, which is what
+     * `beginUnlock` reads for the vault's passkey page), and `open` is the opening held to it, with what the passkey
+     * unlocked (`openVaultWith`, which asks nobody whose the passkey is).
+     */
+    const unlockBegun = async () => {
+        const begun = await ops.unlockBegins("alice");
+        return { open: (kept: Awaited<ReturnType<typeof used>>, fresh: boolean) => ops.openVaultWith(kept, "alice", fresh, begun) };
+    };
+    /** Alice's vault made by her passkey (an unlock begun, then its opening), then locked by a sign-out of hers. */
     const vaultThenSignedOut = async () => {
-        expect(await (await ops.beginUnlock("alice")).open(await used(OWN), false)).toBe("created");
+        expect(await (await unlockBegun()).open(await used(OWN), false)).toBe("created");
         await keystore.signedOutHere("alice");
         expect(await isOpen()).toBe(false);
     };
 
     it("THE PASSKEY QUESTION IS OPEN AND THE ACCOUNT IS SIGNED OUT IN ANOTHER TAB, then the passkey is answered: the unlock fails with the sentence and the vault stays locked. Asked again, the passkey opens it", async () => {
         await vaultThenSignedOut();
-        const opening = await ops.beginUnlock("alice");
-        expect(opening.record?.id).toBe(ID);
+        // (The record as the page is given it where its unlock begins, by which it names the passkey to ask for.)
+        expect((await ops.beginUnlock("alice")).record?.id).toBe(ID);
+        const opening = await unlockBegun();
         // (While the person looks at the passkey sheet.)
         await keystore.signedOutHere("alice");
         const ended = await ending(opening.open(await used(OWN), true));
         expect({ ended, open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, open: false });
-        expect(await (await ops.beginUnlock("alice")).open(await used(OWN), true)).toBe("unlocked");
+        expect(await (await unlockBegun()).open(await used(OWN), true)).toBe("unlocked");
         expect(await isOpen()).toBe(true);
+    });
+
+    it("THE SAME ON THE PAGE'S OWN ROAD (`beginUnlock` where the passkey is asked for, its `openOwn` once it is answered): signed out in another tab meanwhile, the answer opens nothing and fails with the sentence, the vault stays locked, and the chain is not asked", async () => {
+        await vaultThenSignedOut();
+        const opening = await ops.beginUnlock("alice");
+        // (While the person looks at the passkey sheet.)
+        await keystore.signedOutHere("alice");
+        let asked = 0;
+        const ended = await ending(opening.openOwn(await used(OWN), true, async () => void ++asked));
+        expect({ ended, asked, open: await isOpen() }).toEqual({ ended: LOCKED_MEANWHILE, asked: 0, open: false });
     });
 
     /** A key file's key is brought in for alice at the sign-in page (`pk/keep-brought`): a key of hers is kept here, and she has no vault. */
@@ -721,8 +741,8 @@ describe("THE UNLOCK BEGINS WHERE THE PERSON IS ASKED FOR THE PASSKEY (passkey/o
             const key = randomBytes(32);
             if (meanwhile !== "a key file brought in") await keyFileBroughtIn(key);
             const before = keysKept();
-            const opening = await ops.beginUnlock("alice");
-            expect(opening.record).toBeUndefined();
+            expect((await ops.beginUnlock("alice")).record).toBeUndefined();
+            const opening = await unlockBegun();
             if (meanwhile.startsWith("signed out")) await keystore.signedOutHere("alice");
             if (meanwhile.endsWith("brought in again") || meanwhile === "a key file brought in") await keyFileBroughtIn(key);
             const ended = await ending(opening.open(await used(OWN), true));
