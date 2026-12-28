@@ -69,10 +69,7 @@ std::optional<psibase::HttpReply> XKeysCaller::serveSys(psibase::HttpRequest req
       auto key   = NodeVault::spki(keyName, why);
       if (!key)
          return unavailable(why);
-      // The 8 bytes as a claim holds them: a number, the first the lowest
-      std::uint64_t named = 0;
-      for (std::size_t i = 0; i < asked.checker.size(); ++i)
-         named |= std::uint64_t{asked.checker[i]} << (8 * i);
+      // (the claim names the 32 bytes it was given, whatever they are)
       auto digest = XKeys::askDigest(asked.action);
       auto proof  = NodeVault::sign(
           keyName, std::span<const char>{reinterpret_cast<const char*>(digest.data()), digest.size()},
@@ -81,7 +78,7 @@ std::optional<psibase::HttpReply> XKeysCaller::serveSys(psibase::HttpRequest req
          return unavailable(why);
       return HttpReply{.contentType = "application/octet-stream",
                        .body = to<XKeys>().askAs(std::move(asked.action),
-                                                 Claim{AccountNumber{named}, std::move(*key)},
+                                                 Claim{asked.checker, std::move(*key)},
                                                  std::move(*proof))};
    }
    return {};

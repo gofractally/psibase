@@ -686,8 +686,6 @@ LISTED = together(
         libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
         libraries/psibase/native/tests/PsizamTests.cpp
         libraries/psibase/native/tests/StorageTimeoutTests.cpp
-        packages/local/XKeys/test/XKeys-test.cpp
-        packages/local/XKeys/test/XKeysCaller.hpp
         packages/psibase_tests/include/services/test/CheckerAsker.hpp
         packages/psibase_tests/src/CheckerAsker.cpp
         packages/psibase_tests/src/CredResThief.cpp
