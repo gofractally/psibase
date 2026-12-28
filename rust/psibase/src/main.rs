@@ -2477,15 +2477,8 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             Some(other) => println!("  store  {}", other.said(account)),
         }
     }
-    if let Some(validator) = code
-        .iter()
-        .find(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
-    {
-        println!(
-            "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
-            validator.name,
-            code_account(account, psibase::app_folder::VALIDATOR_SUB)
-        );
+    if let Some(note) = psibase::app_deploy::validator_note(account, &code) {
+        println!("  note   {note}");
     }
     if !folder.terms {
         println!("  note   the folder has no {}: an app is to carry its terms of service there (not required yet)", psibase::files_format::APP_TERMS);
