@@ -2466,9 +2466,9 @@ its two parts and under that pair (`key_check_need_parts`, `CheckNeed::under`,
 `key_check_need` and so stated the pages at the default price whatever the pair, which was
 wrong in two directions. Under a `setup` LARGER than the default it was under what the
 check is charged, and a node refuses such a transaction: under the default limit, first at
-a `setup` of 19,140,682 for a K1 key, 35,068,364 for an R1 key and 156,240,304 for a P-384
-key (the pattern's rounding lets some later values through; from 19,153,790, 35,094,580
-and 156,345,168 on, every one is over). Under a `setup` SMALLER than the default it was
+a `setup` of 19,115,342 for a K1 key, 35,036,470 for an R1 key and 156,208,362 for a P-384
+key (the pattern's rounding lets some later values through; from 19,128,450, 35,062,686
+and 156,313,226 on, every one is over). Under a `setup` SMALLER than the default it was
 over what the check needs: nothing was refused, and the sender stated room that no check
 uses (at a `setup` of 300,000 a K1 key's need is 17,825,000, not 18,000,000). (The setups
 are of the figures measured under the weights, 4.1; with the figures of before them, and
@@ -4022,12 +4022,20 @@ on the modules as they were stored then (`verify-384` with 17 pages), and every 
 modules as the tree stores them now, each linked with the stack its manifest names and so
 declaring ONE page, the test measured on 26 December on an x86-64 Linux host, twice, in
 two separate builds of two trees with the engine compiled from each, and on the arm64 Mac
-from one of the trees: an accepted check counts 13,043,687 (K1), 27,611,120 (R1),
+from one of the trees: an accepted check counted 13,043,687 (K1), 27,611,120 (R1),
 866,949,969 and 866,945,014 (BLS `verifySys` and `verifyPop`) and 127,942,902 (P-384), a
-module's `start` 6,603, and the most the node drew for one check is 13,464,847,
-27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. Those
-four are what the library records and what "The numbers", 1, is made from. On the
-x86-64 host a unit of a checker took 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
+module's `start` 6,603, and the most the node drew for one check was 13,464,847,
+27,984,226, 867,199,969 and 128,192,902, the same to the unit in the three runs. THE
+FOUR MODULES ARE BUILT AGAIN SINCE, with the claim that names its code by the whole hash
+(H.2), and measured again, on the arm64 Mac only so far: an accepted check counts
+13,050,785 (K1), 27,618,218 (R1), 866,957,006 and 866,944,949 (BLS `verifySys` and
+`verifyPop`) and 127,950,060 (P-384), a module's `start` 6,603 (K1, R1, BLS) and 6,169
+(P-384), and the most the node draws for one check is 13,471,945, 27,991,324,
+867,207,006 and 128,200,060. Those four are what the library records and what "The
+numbers", 1, is made from; the needs made from them by the rule are the same as before.
+The x86-64 host's run of the same test on these modules is owed: it fails there where a
+figure differs by one unit. On the x86-64 host a unit of a checker took, with the
+modules of before, 0.017 ns (K1, R1), 0.010 ns (BLS) and 0.058 ns
 (P-384), the node's own code not optimized; the checks themselves took what they take
 below, within a twentieth, and an instance 36 to 42 µs to make, start and end. The Mac's
 times under the weights are of a loaded machine and are owed.
@@ -4216,10 +4224,10 @@ before: 4.9). Each can change as is said with it.
 
    | Verifier | The most the node drew for one check: the count with its call, and the pages | A signer states |
    |---|---|---|
-   | `verify-k1` | 13,464,847 | 18,000,000 |
-   | `verify-r1` | 27,984,226 | 36,500,000 |
-   | `verify-bls` (`verifySys`, one key) | 867,199,969 | 1,127,500,000 |
-   | `verify-384` | 128,192,902 | 167,000,000 |
+   | `verify-k1` | 13,471,945 | 18,000,000 |
+   | `verify-r1` | 27,991,324 | 36,500,000 |
+   | `verify-bls` (`verifySys`, one key) | 867,207,006 | 1,127,500,000 |
+   | `verify-384` | 128,200,060 | 167,000,000 |
 
    **ONE RULE MAKES ALL FOUR. DECIDED.** A need is THE MOST THE NODE DREW FROM THE RUN OF
    ONE CHECK by that checker as measured, over accepted and refused inputs: the count with
@@ -4238,8 +4246,15 @@ before: 4.9). Each can change as is said with it.
    node's measurement holds each figure to what the node draws for the stored module, to
    the unit. A verifier that is not measured gets its number by the same rule when it is.
 
-   THE FOUR FIGURES ARE MEASURED UNDER THE WEIGHTS ON TWO HOSTS AND ARE THE SAME ON BOTH,
-   TO THE UNIT: an arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine
+   THE FIGURES OF THE TABLE ARE OF THE FOUR MODULES AS THEY ARE BUILT AGAIN with the
+   claim that names its code by the whole hash (H.2), MEASURED ON THE arm64 MAC ONLY SO
+   FAR: the run of the same test on the x86_64 host is owed, and the test fails there
+   where a figure differs by one unit. Each figure is about 7,100 over the one of the
+   modules before (13,464,847, 27,984,226, 867,199,969 and 128,192,902), and every need
+   is the one it was. What follows is of those figures of before.
+
+   THE FOUR FIGURES WERE MEASURED UNDER THE WEIGHTS ON TWO HOSTS AND WERE THE SAME ON
+   BOTH, TO THE UNIT: an arm64 Mac, whose own pages are 16 KiB, and an x86_64 Linux machine
    with 4 KiB pages, there twice, in two separate builds of two trees, each run with the
    engine compiled from its own tree. The same test (`what_the_stored_checkers_use`),
    which fails where a figure differs by one unit, printed 13,464,847 (K1), 27,984,226
@@ -8128,6 +8143,10 @@ step, from this text and the vector files:
   | `verify-bls` | 371,345,113 | 866,949,969 | 2.33 |
   | `verify-384` | 100,873,863 | 127,942,902 | 1.27 |
 
+  (Both columns are of the modules as they were stored when the weights changed. Built
+  again with the claim that names its code by the whole hash, H.2, the same four count
+  13,221,945, 27,741,324, 866,957,006 and 127,950,060 under these weights: 4.1.)
+
   The Rust library's four figures, from which what a signer states is made (4.1, "The
   numbers"), WERE older than both columns: they were measured while every operator
   counted 1, on the modules as they were stored then (5,301,522, 9,738,520, 299,790,819
@@ -8136,8 +8155,9 @@ step, from this text and the vector files:
   from them, by
   the 30% of the rule. These did not. A TRANSACTION SIGNED WITH A FIGURE THAT THE CHECK
   PASSES IS REFUSED (`a run is over the budget`), on every node that counts. THE
-  FIGURES HAVE FOLLOWED: the library records the right column with the one page of each
-  (the node draws 13,464,847, 27,984,226, 867,199,969 and 128,192,902), and its signers
+  FIGURES HAVE FOLLOWED: the library recorded the right column with the one page of each
+  (the node drew 13,464,847, 27,984,226, 867,199,969 and 128,192,902; of the modules
+  built again, 13,471,945, 27,991,324, 867,207,006 and 128,200,060), and its signers
   state 18,000,000, 36,500,000, 1,127,500,000 and 167,000,000 (4.1, "The numbers", 1).
   The two tests of the Rust node program that were red until then pass:
   `named_block::a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
@@ -10387,7 +10407,7 @@ number, the same in both node programs, which no chain's record changes:
     the ceiling of a listed run = 68,719,476,736 units (2^36)
 
 That is 16 times what one transaction can state under the default pair, and about 79
-times the count of the largest standard check (`verify-bls`, 866,949,969). It is counted
+times the count of the largest standard check (`verify-bls`, 866,957,006). It is counted
 by 4.1's table and by nothing else: no `setup` is drawn for the code or for a code it
 calls, and no page has a price. A run over it refuses the signature, at the same unit on
 every node, with `a producer's check is over the ceiling of a listed run`. THE NUMBER IS A
