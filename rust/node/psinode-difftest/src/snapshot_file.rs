@@ -7,8 +7,10 @@
 //!
 //! Integers are in the byte order of the host that wrote the file, which is
 //! little-endian on every supported host. Rows come in this order: all of
-//! `service`, all of `native`, block log rows, block proof rows, block data
-//! rows (`nativeSubjective`), and last the footer, whose rows have
+//! `service`, the rows of `writeOnly` that `service` names (the bytes of
+//! the file store's replicated chunks; the Rust programs write them), all
+//! of `native`, block log rows, block proof rows, block data rows
+//! (`nativeSubjective`), and last the footer, whose rows have
 //! `db = 0xffffffff`: the `StateChecksum` under key `(u16 0, u8 0)` and one
 //! `StateSignature` per signer under `(u16 1, u8 0, account)`. The file may
 //! be gzip-compressed.
@@ -134,10 +136,17 @@ impl SnapshotFile {
     }
 
     /// Makes the file a small one for the repository: no `service` rows, and
-    /// no row whose value is larger than `max_row`.
+    /// no row whose value is larger than `max_row`. And no row of
+    /// `writeOnly`, whatever its length: each is the bytes of a chunk that a
+    /// `service` row of the file names, and a file that holds the bytes
+    /// without the row that names them is refused at that row by every
+    /// loader, before anything else of it is looked at.
     pub fn reduce(&mut self, max_row: usize) {
-        self.rows
-            .retain(|r| r.db != DbId::Service as u32 && r.value.len() <= max_row);
+        self.rows.retain(|r| {
+            r.db != DbId::Service as u32
+                && r.db != DbId::WriteOnly as u32
+                && r.value.len() <= max_row
+        });
     }
 
     /// The rows of one database, in file order (which is key order).

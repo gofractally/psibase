@@ -5,9 +5,11 @@
 //!   gives the same bytes.
 //! * `info FILE`: rows and bytes per database, the block range, the footer.
 //! * `reduce IN OUT [--max-row BYTES]`: writes a small file for the
-//!   repository: no `service` rows, and no row whose value is larger than
-//!   `--max-row` (default 65536). What is left is still a snapshot file, but
-//!   its state checksum no longer describes it; name it `*.reduced.snapshot.gz`.
+//!   repository: no `service` rows, no row of `writeOnly` (the bytes of the
+//!   chunks those rows name go with them), and no row whose value is larger
+//!   than `--max-row` (default 65536). What is left is still a snapshot file,
+//!   but its state checksum no longer describes it; name it
+//!   `*.reduced.snapshot.gz`.
 
 use anyhow::{bail, Result};
 use psibase::snapshot::SNAPSHOT_FOOTER_ID;

@@ -190,7 +190,9 @@ branch whose block header has `trxHash` and `previousDelta`,
 and sends, they are not a comparison with another node. The C++ node cannot
 make them until it has the header. Before that the capture was of the C++
 psinode 0.29.0 (2026-12-02), and the tables and numbers below describe
-that one where they name sizes and counts. `--reduce` drops every `service` row and every row or
+that one where they name sizes and counts. `--reduce` drops every `service` row, with it every
+row of `writeOnly` (the bytes of a chunk such a row names: a file with the bytes and not the
+row is refused by every loader), and every row or
 message larger than 64 KiB. A dropped peer message leaves a record of its
 size, SHA-256 and type byte, so sequence checks still see it. Reduced files
 are named `*.reduced.*`; the tests skip only the state-root check on them
