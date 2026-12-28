@@ -375,7 +375,9 @@ mod service {
     /// is a registered candidate; `proof` is the key's proof of possession,
     /// checked here by the verify service the claim names.
     /// A key has one holder: a key another account has registered is
-    /// refused. Replacing or removing a key frees the old one.
+    /// refused. Replacing or removing a key frees the old one, and ends
+    /// an open decision to admit the sender as void, with the votes it
+    /// had (as a changed block key does, `regCandidate`).
     ///
     /// Refused while the sender has a seat among the producers, in
     /// force or decided and waiting: a seat's finality key is the one

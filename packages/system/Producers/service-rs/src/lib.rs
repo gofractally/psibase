@@ -1166,6 +1166,11 @@ pub mod service {
         candidate.finality = finality;
         table.put(&candidate).unwrap();
         say_candidate(&candidate);
+        // WHAT IS VOTED IS WHAT IS SEATED, for this key as for the key
+        // that signs blocks (`regCandidate`): the yes given so far was
+        // given to the seat with the finality key it had then, and a
+        // candidate that changed it voids its own open admission.
+        void_admission(sender);
     }
 
     #[action]
