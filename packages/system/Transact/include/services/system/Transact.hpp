@@ -6,6 +6,7 @@
 #include <psibase/Service.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/nativeTables.hpp>
+#include <services/system/BillingInterface.hpp>
 
 namespace SystemService
 {
@@ -61,10 +62,14 @@ namespace SystemService
       ///
       /// A node's own gateway asks.
       ///
-      /// With this flag a caller says that the question is asked for a
-      /// transaction that came to this node over HTTP and is in no block
-      /// yet. Transact never sets it for a transaction in a block, nor
-      /// for one received from another node.
+      /// With this flag a caller says that the question is asked at a
+      /// door of this node, and not for a block. Three callers set it:
+      /// Transact, for a transaction that came to this node over HTTP
+      /// and is in no block yet (`checkFirstAuth` and `execTrx`, where a
+      /// gateway is named); `r-transact`, for a request to sign in
+      /// (`POST /login`); and `x-keys`, where a service of the node asks
+      /// as an account (`askAs`). Transact never sets it for a
+      /// transaction in a block, nor for one received from another node.
       ///
       /// The flag is the caller's word and no more. ANYBODY may send
       /// `checkAuthSys` to an auth service as an action, with this flag
@@ -234,12 +239,12 @@ namespace SystemService
 
    // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names the
    // account of the service this one tells of every transaction (not of a
-   // block's start: gofractally/psibase#3478), and which alone may mark a
-   // span of writes as the system's. NO ROW IS NO BILLING: no call is
-   // made, nothing is stored
-   // for it. The name of no billing service is written in this service's
-   // code: only `setBillingService` writes the row, and only this account
-   // sends it.
+   // block's start: gofractally/psibase#3478), and which alone may set
+   // the limits of a transaction it was started with
+   // (`setTransactionLimits`). NO ROW IS NO BILLING: no call is made,
+   // nothing is stored for it. The name of no billing service is written
+   // in this service's code: only `setBillingService` writes the row, and
+   // only this account sends it.
    struct BillingService
    {
       psibase::AccountNumber service;
@@ -420,7 +425,8 @@ namespace SystemService
    // THE DEFAULT RUN LIMIT (gofractally/psibase#3471). The one row holds
    // the time, in nanoseconds, that this service gives the run of a
    // transaction whose authority it checks, until the billing service sets
-   // another for it. NO ROW IS THE STARTING VALUE of the code
+   // another for it (its answer to `startTransaction`, or
+   // `setTransactionLimits`). NO ROW IS THE STARTING VALUE of the code
    // (`Transact::defaultRunLimitNs`). Only `setRunLimit` writes the row,
    // and only this account sends it.
    struct RunLimit
@@ -435,17 +441,24 @@ namespace SystemService
    // start is a transaction of the node's own, and no billing service is
    // called in it. What it stored in the objective databases, added and
    // removed as the node counted them, is kept in this one row until the
-   // next transaction that is settled, which hands it on with its own
-   // settlement (`finishTx`, in the system's bytes) and takes the row away.
-   // So a billing service's measure of what the chain holds does not
-   // drift, and nothing is called for it.
+   // next transaction that is ended with the billing service, which hands
+   // it on with its own end (`endTransaction`, in the system's bytes) and
+   // takes the row away. So a billing service's measure of what the chain
+   // holds does not drift, and nothing is called for it.
+   //
+   // THE SAME ROW KEEPS WHAT A TRANSACTION STORED AFTER THE LAST READING
+   // ITS BILLING SERVICE WAS TOLD: the root of the event tree is saved
+   // after everything of the billing service has run, and what that save
+   // stores (in a transaction that emitted an event of the proven kind)
+   // is told with the next end.
    //
    // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY WHERE
-   // A START STORED SOMETHING NET. A chain that names no billing service
-   // writes none; a start that stored nothing net writes nothing; where
-   // the row is there, a start's bytes join what it holds; and it goes
-   // when another service is named or none is (`setBillingService`). Its
-   // own bytes are in what it holds, from when it is made.
+   // SOMETHING WAS STORED NET. A chain that names no billing service
+   // writes none; a start, or the tail of a transaction, that stored
+   // nothing net writes nothing; where the row is there, the bytes join
+   // what it holds; and it goes when another service is named or none is
+   // (`setBillingService`). Its own bytes are in what it holds, from when
+   // it is made.
    struct StartBytes
    {
       std::uint64_t added   = 0;
@@ -660,12 +673,12 @@ namespace SystemService
       /// Names the service that bills, or none (gofractally/psibase#3467).
       ///
       /// While one is named, this service tells it of every transaction
-      /// (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
-      /// `finishTx`, `sysStored`: the interface `VirtualServer` declares,
-      /// sent to the account named here), and takes `systemWrite` from it
-      /// alone. While none is named it makes none of these calls and
-      /// stores nothing for them: a chain that never sends this has no
-      /// billing.
+      /// (`startTransaction`, `endTransaction`, and `settlementStored`
+      /// where the end stored something net: the interface of
+      /// `BillingInterface.hpp`, sent to the account named here), and
+      /// takes `setTransactionLimits` from it alone. While none is named
+      /// it makes none of these calls and stores nothing for them: a
+      /// chain that never sends this has no billing.
       ///
       /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
       /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT
@@ -675,7 +688,7 @@ namespace SystemService
       /// and the transaction that takes it away is not stopped by it.
       /// (One that DOES NOT RETURN from a call is not held by this: the
       /// run in which the queue asks it has no time limit in either node
-      /// program, and `setCpuLimit` has no upper bound.
+      /// program, and a limit a billing service sets has no upper bound.
       /// gofractally/psibase#3507.) That transaction is a transaction in
       /// everything else: its authority is checked, the default run limit
       /// is armed for it, it is recorded as applied, and the service it
@@ -692,18 +705,20 @@ namespace SystemService
       ///
       /// THE FIRST CALL. A service that is named is called here, once, in
       /// this action, after the row is written: `startBilling`, the start
-      /// action of the billing interface. What a billing service is called
-      /// with, and what it must hold its start to, is listed in one place:
-      /// the head of `rust/psibase/src/services/virtual_server.rs`. If the
-      /// start action aborts the set fails with it. In a transaction
-      /// that is settled (one that holds this action beside others), what
-      /// the transaction stored up to the return of the start action is
-      /// not told at its settlement, and what it stores after is. THE ONE
-      /// TRANSACTION above has no settlement. The record of its
-      /// application is written before its action runs, so a service
-      /// that counts what the chain holds in its start has counted it;
-      /// what the transaction stores after the start has returned (its
-      /// tail, after the action) is told to nobody.
+      /// action of the billing interface, with the block it is started in.
+      /// What a billing service is called with, and what it must hold its
+      /// start to, is listed in one place: `BillingInterface.hpp` (in
+      /// Rust, `psibase::services::billing`). If the start action aborts
+      /// the set fails with it. In a transaction that is ended with the
+      /// service (one that holds this action beside others), what the
+      /// transaction stored up to the return of the start action is not
+      /// told at its end, and what it stores after is; its `cpuNs` is 0,
+      /// for the service was not started in it. THE ONE TRANSACTION above
+      /// has no end. The record of its application is written before its
+      /// action runs, so a service that counts what the chain holds in
+      /// its start has counted it; what the transaction stores after the
+      /// start has returned (its tail, after the action) is told to
+      /// nobody.
       ///
       /// None calls nobody. A set from one service to another calls the new
       /// one only. A set that names the service that is set already changes
@@ -726,9 +741,10 @@ namespace SystemService
       /// checks, before that check, with or without a billing service: not
       /// for the transactions of a chain's first block, nor for the node's
       /// own transaction at the start of a block. A billing service that
-      /// is named (`setBillingService`) may set another limit for the
-      /// transaction it is asked about (`CpuLimit::setCpuLimit`), longer
-      /// or shorter; the limit set last holds.
+      /// is named (`setBillingService`) may set another limit for a
+      /// transaction it is started with (its answer to `startTransaction`,
+      /// and `setTransactionLimits`), longer or shorter; the limit set
+      /// last holds.
       ///
       /// It is 200,000,000 (200 ms) until this is sent. The sender must be
       /// `transact` itself. A limit under 50,000,000 (50 ms) is refused:
@@ -741,15 +757,26 @@ namespace SystemService
       /// The default run limit, in nanoseconds
       std::uint64_t getRunLimit();
 
-      /// Marks what is stored from here on as the system's own, not the
-      /// transaction's payer's (`enable`), until it is called again with
-      /// `false` or the transaction's last action returns
-      /// (gofractally/psibase#2437). The billing service brackets with it
-      /// the taking of a fuel escrow and the credit row that makes: what
-      /// is stored between the two calls is accounted on the capacity
-      /// curve and charged to nobody. Callable only by the service that
-      /// bills (`setBillingService`); by nobody where none is set.
-      void systemWrite(bool enable);
+      /// THE ONE CALL BACK OF A BILLING SERVICE: sets the limits of the
+      /// transaction being run, in the place of those the service answered
+      /// `startTransaction` with (`BillingInterface.hpp`). An absent
+      /// `runNs` is the default run limit again. The limit acts only where
+      /// a block is being produced (issue gofractally/psibase#2217 is what
+      /// it serves: a limit raised in the middle of a transaction, after a
+      /// purchase).
+      ///
+      /// REFUSED with `Wrong sender` for every sender but the service this
+      /// transaction was started with: not the service the row names where
+      /// the transaction was not started with it (a boot's transaction,
+      /// the one transaction that names the billing service, a service
+      /// named by an action of this transaction), and nobody where none is
+      /// named. REFUSED with `no transaction was started` outside the
+      /// stretch between the return of `startTransaction` and the call of
+      /// `endTransaction`: from inside either of those two calls.
+      ///
+      /// No value is refused. THE ANSWER IS THE LIMITS IN FORCE after the
+      /// call, `runNs` always named.
+      TransactionLimits setTransactionLimits(TransactionLimits limits);
 
       /// Indicates whether the caller has outstanding work
       ///
@@ -820,7 +847,7 @@ namespace SystemService
                 method(getBillingService),
                 method(setRunLimit, nanoseconds),
                 method(getRunLimit),
-                method(systemWrite, enable),
+                method(setTransactionLimits, limits),
                 method(setWork, work),
                 method(getTransaction),
                 method(isTransaction),

@@ -98,9 +98,14 @@ All of a transaction's subjective data is needed to compute the state. An
 item is the value a subjective call returned to the transaction when the
 producer ran it (`TransactionContext::callSubjective`). Today a signed
 transaction has none where the chain names no billing service. Where one
-is named it has what is asked of `cpu-limit` for it: the empty result of
-each `setCpuLimit` the billing service makes, and the 8 bytes of CPU time
-the transaction is then billed for (`getCpuTime`, which `transact` asks).
+is named it has ONE item: the 8 bytes of CPU time the transaction is then
+billed for (`cpu-limit::getCpuTime`, which `transact` asks, and only where
+the service the transaction is ended with is the one it was started
+with). A limit the billing service sets leaves no item: it is its answer
+to `startTransaction`, or a call of `transact::setTransactionLimits`, and
+neither is a subjective call. (While the billing service of the package
+set asked `cpu-limit::setCpuLimit` for it, each such call left an empty
+item before the 8 bytes.)
 (The default run limit that `transact` arms for every transaction is no
 such call: gofractally/psibase#3471. The one transaction that names the
 billing service, of exactly one action `transact::setBillingService` sent

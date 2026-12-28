@@ -8,9 +8,9 @@
 //! trace: a payer learns its cost from an event.
 
 use super::helpers::{
-    account_row, account_row_bytes, assert_error, billing_events, block_cpu_cost, buy_fuel,
-    called_in, credit_of, enable_billing, escrow_balance, initial_setup, own_balance, records,
-    refused_at, reserve_row, send, system_writes, token_calls, Tokens, FEES,
+    account_row, account_row_bytes, assert_error, at_settlement, billing_events, block_cpu_cost,
+    buy_fuel, called_in, credit_of, enable_billing, escrow_balance, initial_setup, own_balance,
+    records, refused_at, reserve_row, send, system_writes, token_calls, Tokens, FEES,
 };
 use super::query::{get_billed_history, get_user_resources};
 use crate::tables::tables::{CapacityPricingTable, CreditTable, DiskAccountTable, FeesOwedTable};
@@ -115,7 +115,8 @@ fn settlements(trace: &TransactionTrace) -> usize {
     fn walk(atrace: &ActionTrace) -> usize {
         let action = &atrace.action;
         let own = (action.service == Wrapper::SERVICE
-            && action.method == psibase::MethodNumber::from("finishTx")) as usize;
+            && action.method == psibase::MethodNumber::from("endTransaction"))
+            as usize;
         own + atrace
             .inner_traces
             .iter()
@@ -262,7 +263,7 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(
     let first = send(&chain, token, alice, bob, 1);
     first.get()?;
     // (She had no fuel at all: refilled before the transaction ran.)
-    assert_eq!(called_in(&first.trace, "setbillableacc", "transfer"), 1);
+    assert_eq!(called_in(&first.trace, "startTransaction", "transfer"), 1);
     let waiting = 50 * (block + cost) + 3;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, waiting).get()?;
 
@@ -309,16 +310,12 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(
         if credit < block {
             // It afforded less CPU than a block holds: before the
             // transaction ran.
-            assert_eq!(called_in(&sent.trace, "setbillableacc", "transfer"), 1);
+            assert_eq!(called_in(&sent.trace, "startTransaction", "transfer"), 1);
             at_start = true;
         } else {
-            // It afforded that, and did not cover the transaction: where
-            // its size is charged, or when it is settled.
-            assert_eq!(
-                called_in(&sent.trace, "usenetsys", "transfer")
-                    + called_in(&sent.trace, "finishtx", "transfer"),
-                1
-            );
+            // It afforded that, and did not cover the transaction: when
+            // it is settled (its size is charged there too).
+            assert_eq!(called_in(&sent.trace, "endTransaction", "transfer"), 1);
             assert!(
                 credit < 2 * cost,
                 "refilled with a fuel of {credit} for a cost of {cost}"
@@ -406,7 +403,7 @@ fn a_transaction_that_outruns_the_fuel_is_refilled_at_settlement(
     let charged = super::helpers::store(&chain, alice, 1, bytes.max(256));
     assert!(charged.error.is_none(), "{:?}", charged.error_text());
     assert_eq!(token_calls(&charged), vec!["transfer".to_string()]);
-    assert_eq!(called_in(&charged, "finishtx", "transfer"), 1);
+    assert_eq!(called_in(&charged, "endTransaction", "transfer"), 1);
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
     let left = credit_of(&chain, alice, None);
     assert!(left < 3 * credit && left > 0);
@@ -414,15 +411,19 @@ fn a_transaction_that_outruns_the_fuel_is_refilled_at_settlement(
     Ok(())
 }
 
-// AN ACCOUNT WITH NOTHING is refused before its transaction runs, and
-// leaves nothing behind: no credit row.
+// AN ACCOUNT WITH NOTHING is refused when its transaction is settled,
+// and leaves nothing behind: no credit row. (Its size is charged at the
+// end, with its time and its disk: the transaction has run by then,
+// under the limit of an account with no fuel, and all of it is undone.
+// While the size was charged in a call of its own, it was refused there,
+// before its first action.)
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let (alice, bob) = (account!("alice"), account!("bob"));
     enable_billing(&chain, token)?;
     let refused = send(&chain, token, alice, bob, 1);
-    assert_eq!(refused_at(&refused.trace), "usenetsys");
+    assert_eq!(refused_at(&refused.trace), at_settlement());
     assert_error(refused, "alice has insufficient resource balance");
     assert!(account_row(&chain, alice).is_none());
 
@@ -442,7 +443,7 @@ fn a_transaction_nothing_can_pay_for_is_refused(chain: Chain) -> Result<(), psib
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, floor).get()?;
     cannot_be_paid_with(&chain, floor + 1);
     let big = super::helpers::store(&chain, alice, 1, BIG_WRITE);
-    assert_eq!(refused_at(&big), "finishtx");
+    assert_eq!(refused_at(&big), at_settlement());
     assert!(
         big.error_text()
             .unwrap()
@@ -1048,7 +1049,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     assert!(charged.error.is_none(), "{:?}", charged.error_text());
     // Taken inside settlement, in one transfer...
     assert_eq!(token_calls(&charged), vec!["transfer".to_string()]);
-    assert_eq!(called_in(&charged, "finishtx", "transfer"), 1);
+    assert_eq!(called_in(&charged, "endTransaction", "transfer"), 1);
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
     let left = credit_of(&chain, bob, None);
     assert!(left < 3 * credit && left > 0);
@@ -1087,7 +1088,7 @@ fn a_merkle_event_is_not_billed_after_settlement(chain: Chain) -> Result<(), psi
     let sent = Wrapper::push_from(&chain, dave).conf_buffer(None);
     sent.get()?;
     assert_eq!(token_calls(&sent.trace), vec!["transfer".to_string()]);
-    assert_eq!(called_in(&sent.trace, "setbillableacc", "transfer"), 1);
+    assert_eq!(called_in(&sent.trace, "startTransaction", "transfer"), 1);
     let grown = after(&sent.trace);
     assert!(
         (0..=4096).contains(&grown),

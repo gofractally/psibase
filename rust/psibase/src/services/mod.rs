@@ -7,6 +7,7 @@ pub mod auth_delegate;
 pub mod auth_dyn;
 pub mod auth_none;
 pub mod auth_sig;
+pub mod billing;
 pub mod brotli_svc;
 pub mod common_api;
 pub mod cpu_limit;

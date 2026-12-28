@@ -191,38 +191,63 @@ at zero.
 
 Where its row names a billing service, `transact` tells it at a
 transaction's end what each root action stored and, apart, what the system
-stored on its own account (`finishTx`). **What a billing service stores in
-any call of the interface is the system's own** (gofractally/psibase#3478):
-no account is charged for it.
+stored on its own account (`endTransaction`: the members `storedByAction`
+and `systemStored` of its record). **What a billing service stores in a
+call of the interface is the system's own** (gofractally/psibase#3478): no
+account is charged for it.
 
-Three calls of the interface are made before a transaction's first root
-action has returned: `prestartTx`, `setBillableAcc` and `useNetSys`.
-`transact` reads the counters before and after each of the three, takes
-what moved between the two readings out of what the first root action is
-told to have stored, and adds it to the system's bytes of the settlement.
-The other calls come after the last root action has returned, where
-everything is the system's.
+One call of the interface is made before a transaction's first root action
+has returned: `startTransaction`. `transact` reads the counters before and
+after it, takes what moved between the two readings out of what the first
+root action is told to have stored, and adds it to the system's bytes of
+the end. The other calls come after the last root action has returned,
+where everything is the system's:
 
-(`prestartTx` had no such readings before: what a billing service stored
-in it was told as the first root action's, and charged to its payer. A
-billing service that brings its figures up to the block being built does
-so in the first call a block makes of it, which is `prestartTx`.)
+- the reading `endTransaction` is told is taken before it is called;
+- a second reading is taken when it has returned. Where `objectiveAdded`
+  and `objectiveRemoved` moved by different amounts between the two, the
+  difference of the two readings is told in a third call,
+  `settlementStored`; where they moved by the same amount that call is not
+  made;
+- what is stored after that second reading is kept for the next end (the
+  next section).
+
+(A billing service that brings its figures up to the block being built
+does so in the first call a block makes of it, which is
+`startTransaction`.)
+
+WHAT A BILLING SERVICE STORES WHILE A TRANSACTION'S ACTIONS RUN, called by
+an action or by the check of an authority, IS IN THAT ROOT ACTION'S
+FIGURE. `transact` takes no mark of a write as the system's from anybody:
+the action `systemWrite`, by which the billing service bracketed such
+writes, is gone. A billing service that wants such bytes charged to nobody
+measures them itself and takes them off the figure it is told (the package
+set's does: below).
 
 The readings are two native calls and nothing else: no service is called
 for them, and no row is written. Both forms of `transact` read at the same
 points.
 
-## A block's start
+## A block's start, and what is stored after the last reading
 
 The node's own transaction at the start of a block (its form is given in
 `service-count.md`, "The start of a block") is counted like any other, and
-no billing service is called in it (gofractally/psibase#3478). So that a
-billing service's measure of what the chain holds does not drift,
-`transact` keeps what that transaction stored and hands it on:
+no billing service is called in it (gofractally/psibase#3478). And a
+transaction stores after the last reading its billing service is told:
+`transact` saves the root of the event tree LAST, after `endTransaction`
+and `settlementStored` have returned, so that an event of the proven kind
+a billing service emits while it settles is under the root, and so that no
+code of a billing service runs after the save. So that a billing service's
+measure of what the chain holds does not drift, `transact` keeps what was
+stored where nobody was told and hands it on:
 
-- at the transaction's very end it reads the counters. Where its row names
-  a billing service, and `objectiveAdded` and `objectiveRemoved` moved by
-  different amounts since the transaction began, it adds the two
+- at the very end of the node's own transaction at a block's start, and
+  of every transaction that was ended with a billing service, it reads the
+  counters. Where its row names a billing service, and `objectiveAdded`
+  and `objectiveRemoved` moved by different amounts since the reading it
+  compares with (for a block's start, the one the transaction began at;
+  for a transaction that was ended, the one taken when `endTransaction`
+  returned), it adds the two
   differences to the one row of its table 8 (`StartBytesTable`: a record of
   two u64, `added` and `removed`; a row that is not there counts as 0 and
   0). Where they moved by the same amount, or no billing service is named,
@@ -230,17 +255,30 @@ billing service's measure of what the chain holds does not drift,
 - where that write made the row, it reads the counters once more and adds
   what the write itself moved to the row, in a second write (which is of a
   row that is there and keeps its size, and so moves nothing);
-- the next transaction it settles with a billing service (every
+- the next transaction it ends with a billing service (every
   transaction but a block's start and the one transaction that names the
   billing service) removes the row before it reads the counters for its
-  settlement, and adds what the row held to the system's bytes it tells
+  end, and adds what the row held to the system's bytes it tells
   the billing service. The removal is in that reading, so it meets the
-  row's own bytes: what is told is what the starts stored;
+  row's own bytes: what is told is what was stored;
 - an action that names another billing service, or none, removes the row
   before anything else. Nobody is told what it held.
 
 The write-only counters are not kept: what a block's start adds to the
 write-only database is told to nobody.
+
+WHAT THE ROW CAN HOLD BETWEEN TWO TRANSACTIONS, AND WHAT BOUNDS IT. Two
+sums of 64 bits, added to without a check (they wrap like the counters
+they are differences of). Between two ended transactions it holds what
+the starts of the blocks between them stored, and what the one before
+stored after its last reading: the save of the event tree's root (a write
+of the node's status row, and what the event indexer stores in
+`saveMerkle`) and what the billing service itself stored in
+`settlementStored`. Each of those is one transaction's work, held to that
+transaction's limits like any other; the number of blocks that may pass
+with no transaction ended is not bounded, so neither is the sum. On a
+chain of the package set an ordinary transaction stores nothing net after
+its last reading and writes no row for it.
 
 This is state, written by both forms of `transact` at the same points with
 the same bytes.
@@ -261,14 +299,14 @@ is given whole.
   `block` (u32), and `time_us` (i64, NEW: the row is 8 bytes longer), the
   time of that block in microseconds since 1970. `startBilling` sets them to
   the block it runs in.
-- WHERE. At the top of each of the six calls `transact` makes in a
-  transaction (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
-  `finishTx`, `sysStored`), and before any other write of one of the rows
+- WHERE. At the top of each of the three calls `transact` makes in a
+  transaction (`startTransaction`, `endTransaction`, `settlementStored`),
+  and before any other write of one of the rows
   named above: the status row is read, and where its block `B` is later than
   the marker's block `M`, the figures are rolled and stored, with the marker
-  at `B` and `B`'s time. For a billed transaction that is in `prestartTx`,
-  and what is stored there is the system's own (the section before this
-  one).
+  at `B` and `B`'s time. For a billed transaction that is in
+  `startTransaction`, and what is stored there is the system's own (the
+  section before this one).
 - THE BLOCKS PASSED are `n = B - M`, numbered `j = 1 .. n`. With `T` the
   microseconds from `time_us` to `B`'s time (0 where that is not later),
   `each = T / n` and `rest = T % n` in whole numbers, block `j` is taken to
@@ -343,8 +381,32 @@ is given whole.
   whose bucket that sample is not in is emitted as closed.
 - A READ STORES NOTHING and is answered with the figures rolled in memory to
   the block it runs in, by the same arithmetic: a query, a quote, the index
-  (`get_disk_index`), a price. `can_push_tx` answers by the stored row of
-  bandwidth, with a use of 0 where the marker is of an earlier block.
+  (`get_disk_index`), a price. `canPushTransaction` answers by the stored
+  row of bandwidth, with a use of 0 where the marker is of a block before
+  the one the question names (the queue hands the block it is filling).
+- ITS OWN WRITES INSIDE AN ACTION ARE NOBODY'S CHARGE, as they were while
+  `transact` took `systemWrite`: a row of fuel made when an escrow is
+  taken in `refresh_res` or `bill_to_sub`, the escrow's row that transfer
+  frees, the rows a payment of commission makes, an account row made for
+  an inviter. The service reads the node's counters before and after each
+  such write (`kvGetStorageUsage`), and once as the last thing of
+  `startTransaction`. At the end it works out the counters at the return
+  of each root action (that reading, and what `endTransaction` says each
+  root action stored, added up in order), takes each measured write off
+  the figure of the first root action whose return is not before the
+  write's end, each of the four counts down to nothing at the most, and
+  adds what it took to the system's bytes. A write measured after the
+  last root action returned is taken off nothing: it is the system's by
+  `transact`'s own count. Nothing is measured inside `startTransaction`
+  or after `endTransaction` has begun, where everything is the system's
+  already.
+- THE SIZE OF A TRANSACTION IS CHARGED AT ITS END, with its time
+  (`endTransaction`; the size is told at the start and kept for it). It
+  was charged in a call of its own before the first action. A payer whose
+  fuel does not pay for its bytes is now run, under the limit its fuel
+  affords, and refused when it is settled. The charge is to the payer's
+  own fuel, as it was, whatever reserve an action of the transaction
+  names.
 
 WHAT CHANGES IN STATE against a call at every block's start. The rows named
 are written by the first billed transaction of a block and not by the

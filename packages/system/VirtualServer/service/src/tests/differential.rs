@@ -22,12 +22,18 @@
 //! A TEST. It passes by doing nothing wherever `VSERVER_BASELINE_WASM` is
 //! not set, and no run sets it: the baseline, e3640381f, is the service
 //! from before `startBilling` (gofractally/psibase#3467) and from before
-//! `useCpuSys` took a third argument, so it cannot run under the
-//! `transact` of this tree, which calls both. A test that cannot fail
-//! shows nothing. The baseline is not moved by the change that stopped
-//! the report of a block's start (gofractally/psibase#3478), which is
-//! meant to move figures; the run below is as it was written, for
-//! whoever arms the guard again with a service that can run.
+//! the two calls of the billing interface (`startTransaction`,
+//! `endTransaction`), so it cannot run under the `transact` of this
+//! tree, which calls nothing else. A test that cannot fail shows
+//! nothing. The baseline is not moved by the change that stopped the
+//! report of a block's start (gofractally/psibase#3478), which is meant
+//! to move figures; the run below is as it was written, for whoever arms
+//! the guard again with a service that can run, BUT FOR ITS CHARGES BY
+//! HAND: four steps sent `useNetSys` and `useCpuSys` as `transact`, for
+//! an account with no fuel. Those actions are gone, and the two calls
+//! that replace them cannot be sent by hand beside `transact`'s own (a
+//! second settlement in one transaction is refused). The account's own
+//! transactions, refused when they are settled, are the steps now.
 //!
 //! The baseline is replaced deliberately. When the service is MEANT to
 //! behave differently (a new field, a changed price), this test fails;
@@ -192,7 +198,6 @@ fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
 }
 
 const CPU_LIMIT: AccountNumber = account!("cpu-limit");
-const TRANSACT: AccountNumber = psibase::services::transact::SERVICE;
 
 /// Puts `code` in place of the code `account` runs, in the chain's native
 /// tables directly: no transaction, so nothing is billed for it and the two
@@ -328,7 +333,6 @@ const REFUSED: &str = "has insufficient resource balance";
 fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
     let own = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE);
-    let as_transact = || chain.propose::<Wrapper>(PRODUCER_ACCOUNT, TRANSACT);
     let mut traces = Vec::new();
     let mut did = |name: &'static str, trace: TransactionTrace, error: Option<&str>| {
         match (error, trace.error_text()) {
@@ -578,39 +582,24 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
         chain.start_block();
     }
 
-    // An account without fuel, charged for bandwidth and for CPU: refused.
-    did(
-        "no fuel: bandwidth",
-        as_transact().useNetSys(carol, 100).trace,
-        Some(REFUSED),
-    );
-    did(
-        "no fuel: CPU",
-        as_transact().useCpuSys(carol, 1, 0).trace,
-        Some(REFUSED),
-    );
-    // (Storage is charged at settlement from what the transaction really
-    // stored, gofractally/psibase#2437: there is no notice of a write to
-    // send by hand. `tests/storage.rs` has the refusal at settlement.)
+    // An account without fuel: its transaction is refused when it is
+    // settled, where its size, its time and its disk are charged.
+    // (Nothing is charged by hand: the two calls of the billing
+    // interface cannot be sent beside `transact`'s own.)
     did(
         "no fuel: her own transaction",
         Wrapper::push_from(chain, carol).conf_buffer(None).trace,
         Some(REFUSED),
     );
-    // ... and a little fuel, which the first charge leaves too little of
+    // ... and a little fuel, which is too little
     did(
         "carol's fuel",
         buy_fuel(chain, token, PRODUCER_ACCOUNT, carol, 1).trace,
         None,
     );
     did(
-        "too little fuel: CPU",
-        as_transact().useCpuSys(carol, 1, 0).trace,
-        None,
-    );
-    did(
-        "too little fuel: CPU again",
-        as_transact().useCpuSys(carol, 1, 0).trace,
+        "too little fuel: her own transaction",
+        Wrapper::push_from(chain, carol).conf_buffer(None).trace,
         Some(REFUSED),
     );
 
@@ -715,11 +704,15 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
         let trace = &new_traces.iter().find(|(n, _)| *n == name).unwrap().1;
         refused_in(trace).unwrap_or_default()
     };
-    // (The charge for bandwidth is asked for where it is made; the one
-    // for CPU when the transaction is settled, gofractally/psibase#2445.)
-    assert_eq!(refused("no fuel: bandwidth"), "usenetsys");
-    assert_eq!(refused("no fuel: CPU"), "finishtx");
-    assert_eq!(refused("too little fuel: CPU again"), "finishtx");
+    // (Every charge is asked for when the transaction is settled.)
+    assert_eq!(
+        refused("no fuel: her own transaction"),
+        super::helpers::at_settlement()
+    );
+    assert_eq!(
+        refused("too little fuel: her own transaction"),
+        super::helpers::at_settlement()
+    );
 
     // Every event, block by block.
     let (new_events, old_events) = (new.take_events(), old.take_events());

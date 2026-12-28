@@ -78,7 +78,7 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    context of its own under the node's proof watchdog (`ForkDb.hpp`, `proofBC.verifyProof`;
    `BlockContext::verifyProof`), while `transact` bills the packed transaction's bytes,
    which hold the claims and not the proofs, and the transaction's own time
-   (`Transact.cpp`, `useNetSys` / `useCpuSys`). For the same reason the fuel app is asked
+   (`Transact.cpp`: `netBytes` of `startTransaction`, `cpuNs` of `endTransaction`). For the same reason the fuel app is asked
    nothing about evidence: a quote for a charge the chain does not make would mislead.
 4. **Opaque.** The claim and the proof are the plugin's bytes. No host interprets them and
    they have no part in which keys sign: claims = the signer's key claim, then the

@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::{
     method, nested_calls,
-    services::{db, transact, virtual_server},
+    services::{db, transact},
     AccountNumber, Action, ActionDecoder, SchemaMap, ServiceSchema,
 };
 use anyhow::anyhow;
@@ -381,13 +381,18 @@ fn format_transaction_trace(
     Ok(())
 }
 
-/// What a transaction stored, as `transact` told the resource service
-/// when it settled the transaction (`virtual_server::finishTx`,
+/// What a transaction stored, as `transact` told the billing service at
+/// the transaction's end (`endTransaction` of `services::billing`,
 /// gofractally/psibase#2437): the part of the transaction's own actions,
 /// which its payer is charged or refunded the net of, and the part of the
 /// system's bookkeeping, which nobody is charged. `actions` has what each
 /// root action stored, in order (each is settled for its own net,
 /// gofractally/psibase#2445); `user` is their sum.
+///
+/// These are `transact`'s figures. No span inside an action is the
+/// system's: what a billing service itself stores while a user's action
+/// runs is in that action's figure here, whatever the billing service
+/// then charges for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageSettled {
     pub user: crate::StorageUsage,
@@ -395,17 +400,16 @@ pub struct StorageSettled {
     pub system: crate::StorageUsage,
 }
 
+// (The end is sent by `transact` to the account its row names, whatever
+// account that is: a billing service is known by the call, not by a name.)
 fn storage_settled_in(atrace: &ActionTrace) -> Option<StorageSettled> {
     use crate as psibase;
+    use crate::services::billing::interface::billing_action_structs::endTransaction;
     let action = &atrace.action;
-    if action.service == virtual_server::SERVICE
-        && action.sender == transact::SERVICE
-        && action.method == method!("finishTx")
-    {
-        let args =
-            psio::from_pssz::<virtual_server::action_structs::finishTx>(&action.rawData).ok()?;
+    if action.sender == transact::SERVICE && action.method == method!("endTransaction") {
+        let args = psio::from_pssz::<endTransaction>(&action.rawData).ok()?;
         let mut user = crate::StorageUsage::default();
-        for part in &args.storage {
+        for part in &args.usage.storedByAction {
             user.objectiveAdded += part.objectiveAdded;
             user.objectiveRemoved += part.objectiveRemoved;
             user.writeOnlyAdded += part.writeOnlyAdded;
@@ -413,8 +417,8 @@ fn storage_settled_in(atrace: &ActionTrace) -> Option<StorageSettled> {
         }
         return Some(StorageSettled {
             user,
-            actions: args.storage,
-            system: args.system,
+            actions: args.usage.storedByAction,
+            system: args.usage.systemStored,
         });
     }
     atrace
@@ -427,8 +431,8 @@ fn storage_settled_in(atrace: &ActionTrace) -> Option<StorageSettled> {
 }
 
 impl TransactionTrace {
-    /// What the transaction stored, if it was settled: read from the one
-    /// settlement call in its trace. Nothing in a trace says which write
+    /// What the transaction stored, if it was ended with a billing
+    /// service: read from the one `endTransaction` in its trace. Nothing in a trace says which write
     /// stored what: the node counts, and no service is called for a write.
     pub fn storage_settled(&self) -> Option<StorageSettled> {
         self.action_traces.iter().find_map(storage_settled_in)

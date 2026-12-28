@@ -101,10 +101,14 @@ pub mod auth_interface {
 
     /// A node's own gateway asks.
     ///
-    /// With this flag a caller says that the question is asked for a
-    /// transaction that came to this node over HTTP and is in no block
-    /// yet. Transact never sets it for a transaction in a block, nor
-    /// for one received from another node.
+    /// With this flag a caller says that the question is asked at a
+    /// door of this node, and not for a block. Three callers set it:
+    /// Transact, for a transaction that came to this node over HTTP
+    /// and is in no block yet (`checkFirstAuth` and `execTrx`, where a
+    /// gateway is named); `r-transact`, for a request to sign in
+    /// (`POST /login`); and `x-keys`, where a service of the node asks
+    /// as an account (`askAs`). Transact never sets it for a
+    /// transaction in a block, nor for one received from another node.
     ///
     /// The flag is the caller's word and no more. ANYBODY may send
     /// `checkAuthSys` to an auth service as an action, with this flag
@@ -436,10 +440,10 @@ mod service {
     /// Names the service that bills, or none (gofractally/psibase#3467).
     ///
     /// While one is named, this service tells it of every transaction
-    /// (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
-    /// `finishTx`, `sysStored`: the interface of
-    /// `services::virtual_server`, sent to the account named here), and
-    /// takes `systemWrite` from it alone. While none is named it makes
+    /// (`startTransaction`, `endTransaction`, and `settlementStored`
+    /// where the end stored something net: the interface of
+    /// `services::billing`, sent to the account named here), and takes
+    /// `setTransactionLimits` from it alone. While none is named it makes
     /// none of these calls and stores nothing for them: a chain that
     /// never sends this has no billing.
     ///
@@ -450,8 +454,9 @@ mod service {
     /// ITS CALLS OR HAS NO CODE stops no block, and the transaction that
     /// takes it away is not stopped by it. (One that DOES NOT RETURN
     /// from a call is not held by this: the run in which the queue asks
-    /// it has no time limit in either node program, and `setCpuLimit`
-    /// has no upper bound. gofractally/psibase#3507.) That transaction
+    /// it has no time limit in either node program, and a limit a
+    /// billing service sets has no upper bound.
+    /// gofractally/psibase#3507.) That transaction
     /// is a transaction in everything else: its authority is checked,
     /// the default run limit is armed for it, it is recorded as applied,
     /// and the service it names is started.
@@ -467,14 +472,16 @@ mod service {
     ///
     /// THE FIRST CALL. A service that is named is called here, once, in
     /// this action, after the row is written: `startBilling`, the start
-    /// action of the billing interface. What a billing service is called
-    /// with, and what it must hold its start to, is listed in one place:
-    /// the head of `services::virtual_server`. If the start action aborts
-    /// the set fails with it. In a transaction that is settled (one that
-    /// holds this action beside others), what the transaction stored up
-    /// to the return of the start action is not told at its settlement,
-    /// and what it stores after is. THE ONE TRANSACTION above has no
-    /// settlement. The record of its application is written before its
+    /// action of the billing interface, with the block it is started in.
+    /// What a billing service is called with, and what it must hold its
+    /// start to, is listed in one place: `services::billing`. If the
+    /// start action aborts the set fails with it. In a transaction that
+    /// is ended with the service (one that holds this action beside
+    /// others), what the transaction stored up to the return of the start
+    /// action is not told at its end, and what it stores after is; its
+    /// `cpuNs` is 0, for the service was not started in it. THE ONE
+    /// TRANSACTION above has no end. The record of its application is
+    /// written before its
     /// action runs, so a service that counts what the chain holds in its
     /// start has counted it; what the transaction stores after the start
     /// has returned (its tail, after the action) is told to nobody.
@@ -506,9 +513,10 @@ mod service {
     /// checks, before that check, with or without a billing service: not
     /// for the transactions of a chain's first block, nor for the node's
     /// own transaction at the start of a block. A billing service that is
-    /// named (`setBillingService`) may set another limit for the
-    /// transaction it is asked about (`cpu-limit::setCpuLimit`), longer or
-    /// shorter; the limit set last holds.
+    /// named (`setBillingService`) may set another limit for a
+    /// transaction it is started with (its answer to `startTransaction`,
+    /// and `setTransactionLimits`), longer or shorter; the limit set last
+    /// holds.
     ///
     /// It is 200,000,000 (200 ms) until this is sent. The sender must be
     /// `transact` itself. A limit under 50,000,000 (50 ms) is refused:
@@ -527,14 +535,29 @@ mod service {
         unimplemented!()
     }
 
-    /// Marks what is stored from here on as the system's own, not the
-    /// transaction's payer's (`enable`), until it is called again with
-    /// `false` or the transaction's last action returns
-    /// (gofractally/psibase#2437): accounted on the capacity curve and
-    /// charged to nobody. Callable only by the service that bills
-    /// (`setBillingService`); by nobody where none is set.
+    /// THE ONE CALL BACK OF A BILLING SERVICE: sets the limits of the
+    /// transaction being run, in the place of those the service answered
+    /// `startTransaction` with (`services::billing`). An absent `runNs`
+    /// is the default run limit again. The limit acts only where a block
+    /// is being produced (issue gofractally/psibase#2217 is what it
+    /// serves: a limit raised in the middle of a transaction, after a
+    /// purchase).
+    ///
+    /// REFUSED with `Wrong sender` for every sender but the service this
+    /// transaction was started with: not the service the row names where
+    /// the transaction was not started with it (a boot's transaction, the
+    /// one transaction that names the billing service, a service named
+    /// by an action of this transaction), and nobody where none is
+    /// named. REFUSED with `no transaction was started` outside the
+    /// stretch between the return of `startTransaction` and the call of
+    /// `endTransaction`: from inside either of those two calls.
+    ///
+    /// No value is refused. THE ANSWER IS THE LIMITS IN FORCE after the
+    /// call, `runNs` always named.
     #[action]
-    fn systemWrite(enable: bool) {
+    fn setTransactionLimits(
+        limits: crate::services::billing::TransactionLimits,
+    ) -> crate::services::billing::TransactionLimits {
         unimplemented!()
     }
 

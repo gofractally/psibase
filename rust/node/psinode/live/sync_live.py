@@ -1346,7 +1346,7 @@ class Live(cc.Capture):
 
         masked = {}
         sizes = []
-        # Of every `finishtx` masked, how many expired record rows its
+        # Of every `endtransaction` masked, how many expired record rows its
         # transaction removed (0, 1 or 2), in the order the traces are read.
         removed_rows = []
         # Of the answer being read: what its Tokens actions returned as a
@@ -1365,11 +1365,13 @@ class Live(cc.Capture):
                itself, with its tapos (expiration, reference block);
             2. what `transact::currentblock` returns: the block header;
             3. `verifysys`: its data has the transaction's id;
-            4. `cpu-limit::getcputime` and the `usecpu...` call that
-               follows: the CPU time the node measured (subjective data).
-               In `useCpuSys(user, amount_ns, proof_gas)` it is the
-               second argument; the account and the stated proof gas
-               are compared;
+            4. `cpu-limit::getcputime` and the billing service's
+               `endtransaction` that follows: the CPU time the node
+               measured (subjective data). In `endTransaction(usage)`
+               it is the record's first member, `cpuNs`; everything
+               else of the record is compared but for 6. (The account
+               and the stated proof gas are in `startTransaction`'s
+               record, which is compared whole);
             5. `transact::kvNotify` for the status row (native database,
                a key of 3 bytes): the size of the row. From the block N
                that changes the producers until N is irreversible (N, N+1,
@@ -1379,8 +1381,8 @@ class Live(cc.Capture):
                those blocks is timing (report: `status_row_sizes`); the
                rows themselves are objective state, which the C++
                followers of the Rust producer hold byte for byte.
-            6. `vserver::finishtx(storage, system)`: the SECOND figure of
-               its `system` argument, `objectiveRemoved`, and only when
+            6. `vserver::endtransaction(usage)`: the SECOND figure of
+               the record's `systemStored`, `objectiveRemoved`, and only when
                it is 0, 1 or 2 times the cost of a record row. A
                transaction that is not sequenced is recorded in a row
                of its own in Transact (key + value 35 bytes,
@@ -1459,25 +1461,29 @@ class Live(cc.Capture):
                 seqs.append(node['rawRetval'])
                 node['rawRetval'] = seq_masked(node['rawRetval'])
                 masked['tokens seq time'] = masked.get('tokens seq time', 0) + 1
-            # useCpuSys(user, amount_ns, proof_gas), packed: the size of
-            # the fixed part (1 byte), the account (8), the CPU time (8),
-            # the stated proof gas (8). Only the time is the node's. Data
-            # of another length is not masked, so a change of the action
-            # shows here as a difference.
-            if method.startswith('usecpu') and isinstance(action.get('rawData'), str) and len(action['rawData']) == 50:
-                raw = action['rawData']
-                action['rawData'] = raw[:18] + '<cpu time>' + raw[34:]
-                masked['usecpu time'] = masked.get('usecpu time', 0) + 1
-            if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:
+            # endTransaction(usage), packed
+            # (doc/consensus/vectors/billing-interface.json): the size of
+            # the arguments' fixed part (4 bytes) and where the record
+            # begins (4); then the record: the size of its fixed part
+            # (4), the CPU time (8), what the system stored (four counts
+            # of 8: objectiveAdded, objectiveRemoved, and the two of the
+            # write-only database), where its two lists begin (4 each),
+            # and the lists. 60 bytes with both lists empty. Only the
+            # time is the node's. Shorter data is not masked, so a
+            # change of the action shows here as a difference.
+            if (service, method) == ('vserver', 'endtransaction') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 120:
                 raw = action['rawData']
                 try:
-                    removed = int.from_bytes(bytes.fromhex(raw[32:48]), 'little')
+                    removed = int.from_bytes(bytes.fromhex(raw[56:72]), 'little')
                 except ValueError:
                     removed = None
+                rows = raw[56:72]
                 if removed in EXPIRED_RECORD_ROWS_REMOVED:
                     removed_rows.append(removed // RECORD_ROW_COST)
-                    action['rawData'] = raw[:32] + '<expired record rows removed>' + raw[48:]
-                    masked['finishtx expired rows removed'] = masked.get('finishtx expired rows removed', 0) + 1
+                    rows = '<expired record rows removed>'
+                    masked['endtransaction expired rows removed'] = masked.get('endtransaction expired rows removed', 0) + 1
+                action['rawData'] = raw[:24] + '<cpu time>' + raw[40:56] + rows + raw[72:]
+                masked['endtransaction time'] = masked.get('endtransaction time', 0) + 1
             if method == 'kvnotify' and isinstance(action.get('rawData'), str) and action['rawData'][18:34] == '0200000003000000':
                 sizes.append(int.from_bytes(bytes.fromhex(action['rawData'][-8:]), 'little'))
                 action['rawData'] = action['rawData'][:-16] + '<size of the status row>'

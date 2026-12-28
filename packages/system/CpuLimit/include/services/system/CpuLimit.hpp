@@ -7,26 +7,26 @@
 
 namespace SystemService
 {
-   // This service limits CPU consumption during a transaction.
+   // The clock of a transaction's run.
+   //
+   // IT SETS NO LIMIT. The limit of a transaction's run is `transact`'s:
+   // it arms the default with the host call, takes another from the
+   // answer of the billing service to `startTransaction`, and from that
+   // service's call back (`Transact::setTransactionLimits`) while the
+   // transaction's actions run. The action `setCpuLimit` this service
+   // had, a second way to the same setting which the billing service
+   // could take at any time, is gone (gofractally/psibase#3478).
    class CpuLimit : public psibase::Service
    {
      public:
-      static constexpr auto service      = psibase::AccountNumber("cpu-limit");
-      // Called in subjective mode (CallFlags::runModeRpc) by transact (the
-      // clock) and by the billing service (the limit): the clock is not
-      // objective.
+      static constexpr auto service = psibase::AccountNumber("cpu-limit");
+      // Called in subjective mode (CallFlags::runModeRpc) by transact:
+      // the clock is not objective.
       static constexpr auto serviceFlags =
           psibase::CodeRow::isPrivileged | psibase::CodeRow::allowSubjectiveMode;
 
       std::chrono::nanoseconds getCpuTime();
-      // A limit for the run of the transaction, in nanoseconds, or none
-      // (nothing is done). Taken from the service that bills (the one
-      // `Transact::setBillingService` named), which so sets another limit
-      // than the default run limit `transact` armed for the transaction,
-      // and from nobody else (gofractally/psibase#3471). The limit acts
-      // only where a block is being produced.
-      void setCpuLimit(std::optional<uint64_t> limit_ns);
    };
-   PSIO_REFLECT(CpuLimit, method(getCpuTime), method(setCpuLimit, limit_ns))
+   PSIO_REFLECT(CpuLimit, method(getCpuTime))
    PSIBASE_REFLECT_TABLES(CpuLimit)
 }  // namespace SystemService
