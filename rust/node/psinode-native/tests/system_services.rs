@@ -4531,6 +4531,124 @@ fn a_producer_changes_its_finality_key_only_by_leaving_the_set() {
     );
 }
 
+// WHAT IS VOTED IS WHAT IS SEATED, for the finality key as for the key
+// that signs blocks. An admission is of one candidate, and its seat is
+// that candidate's registration as it is when the last yes is counted:
+// the yes given before was given to the finality key it had then. So a
+// candidate that registers another finality key, or none in place of
+// one, ends its own open admission as void, with the votes it had (as a
+// changed block key does, and as leaving does). Registering the key it
+// has ends nothing. Proposed again, it is admitted with what it has.
+#[test]
+fn a_changed_finality_key_ends_the_open_admission() {
+    let mut chain = chain_of_finality_keys("producers-finality-admit");
+    let no = |did: ProducersDid, text: &str| refused_by("producers", did.answer, text);
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let zero = AccountNumber::new(0);
+    let (alice, bob) = (account("alice"), account("bob"));
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let yes = |id: u32| psio::to_pssz(&(id, VOTE_YES));
+    let registers = |chain: &mut Chain, who: AccountNumber, key: Option<Claim>| {
+        producers_act(chain, 0, who, "regFinality", finality_of(key))
+    };
+    // How the admission `id` of bob ended in the block of `did`: void,
+    // with the proposer's yes, and said to anybody, once.
+    let ended_void = |chain: &Chain, did: &ProducersDid, id: u32| {
+        let ended = DecisionEnd {
+            id,
+            change: Change::Admit(bob),
+            outcome: 5,
+            yes: 1,
+            no: 0,
+            block: did.block,
+            at: did.at,
+        };
+        assert_eq!(open_decision(chain, id), None);
+        assert_eq!(decision_end(chain, id), Some(ended.clone()));
+        let decided: Vec<_> = did
+            .said
+            .iter()
+            .filter(|(_, said)| matches!(said, ProducersSaid::Decided(_)))
+            .cloned()
+            .collect();
+        assert_eq!(decided, vec![(None, ProducersSaid::Decided(ended))]);
+    };
+
+    // Two producers, so that one yes leaves a decision open.
+    let did = producers_act(
+        &mut chain,
+        0,
+        alice,
+        "regCandidate",
+        offers(&Claim::default()),
+    );
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+
+    // bob offers itself with a finality key, and its admission is open
+    // with the proposer's yes.
+    let did = producers_act(
+        &mut chain,
+        0,
+        bob,
+        "regCandidate",
+        offers(&Claim::default()),
+    );
+    assert_eq!(did.answer, nothing);
+    assert_eq!(registers(&mut chain, bob, Some(yes_key(1))).answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    assert_eq!(open_decision(&chain, 2).unwrap().yes, vec![zero]);
+
+    // THE KEY IT HAS, AGAIN: nothing ends, and nothing is said.
+    let did = registers(&mut chain, bob, Some(yes_key(1)));
+    assert_eq!(did.answer, nothing);
+    assert_eq!(did.said, vec![]);
+    assert_eq!(open_decision(&chain, 2).unwrap().yes, vec![zero]);
+
+    // ANOTHER KEY: the admission ends void, and the yes that would have
+    // carried it finds nothing to count.
+    let did = registers(&mut chain, bob, Some(yes_key(2)));
+    assert_eq!(did.answer, nothing);
+    ended_void(&chain, &did, 2);
+    no(
+        producers_act(&mut chain, 0, alice, "vote", yes(2)),
+        NO_SUCH_DECISION,
+    );
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    assert_eq!(finality_registered(&mut chain, bob), Some(yes_key(2)));
+
+    // NONE IN PLACE OF ONE, likewise.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&3u32)));
+    let did = registers(&mut chain, bob, None);
+    assert_eq!(did.answer, nothing);
+    ended_void(&chain, &did, 3);
+    assert_eq!(finality_registered(&mut chain, bob), None);
+
+    // AND ONE IN PLACE OF NONE. Proposed again after it, bob is admitted
+    // with the key it has.
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&4u32)));
+    let did = registers(&mut chain, bob, Some(yes_key(3)));
+    assert_eq!(did.answer, nothing);
+    ended_void(&chain, &did, 4);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&5u32)));
+    let did = producers_act(&mut chain, 0, alice, "vote", yes(5));
+    assert_eq!(did.answer, nothing);
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice, bob]);
+    assert_eq!(
+        seat_in_force(&chain, bob).unwrap().finality,
+        Some(yes_key(3))
+    );
+}
+
 // THE SAME RULE AT A CHAIN'S FIRST BLOCK, the one place a set is taken
 // as it is given (`setProducers`): a seat's finality key is the one its
 // account registered in that block, and no other. (After the first
