@@ -517,7 +517,6 @@ LISTED = together(
         doc/consensus/claims-build.md
         doc/consensus/claims.md
         doc/consensus/cpp-follows.md
-        doc/consensus/tail-calls.md
     '''),
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-options/capture/config_check.py  service, then rawData=1
