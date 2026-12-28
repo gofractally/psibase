@@ -14,10 +14,9 @@ source = "src/RAuthDelegate.cpp"
 # The client plugin: the crate in client-plugin/.
 [plugin]
 
+# The pages are bundled from one file, by the toolkit.
 [pages]
-source = "ui"
-build = "yarn build"
-output = "dist"
+entry = "ui/src/main.ts"
 
 # The two lines in which this site's policy is not the one every app's pages
 # get (site-settings/_csp says the same, whole).

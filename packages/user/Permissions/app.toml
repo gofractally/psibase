@@ -2,10 +2,9 @@
 # The tree's own build does not read this file yet.
 account = "perms"
 
+# The pages are bundled from one file, by the toolkit.
 [pages]
-source = "ui"
-build = "yarn build"
-output = "dist"
+entry = "ui/src/main.tsx"
 
 # The four lines in which this site's policy is not the one every app's pages
 # get: with them it is the policy a site with no policy of its own is served

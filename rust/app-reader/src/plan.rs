@@ -1,6 +1,6 @@
 //! What a description comes to, in words: every part, what it is written
 //! in, where its source is and which file of the folder it becomes; the
-//! libraries; the pages' own build; what is carried as it is; and the
+//! libraries; where the pages come from; what is carried as it is; and the
 //! `psibase.json` the build writes.
 
 use crate::{manifest, App, Language, Origin, Role};
@@ -61,18 +61,13 @@ pub fn plan(app: &App) -> String {
     }
 
     if let Some(pages) = &app.pages {
-        match (&pages.build, &pages.output) {
-            (Some(build), Some(_)) => {
-                say(
-                    "pages",
-                    format!("{}/, built there by: {build}", pages.source),
-                );
-                say("", format!("its output {}/ becomes site/", pages.built()));
-            }
-            _ => say(
+        if let Some(entry) = &pages.entry {
+            say(
                 "pages",
-                format!("{}/, as it is, becomes site/", pages.source),
-            ),
+                format!("bundled from {entry} by the toolkit; the bundle becomes site/"),
+            );
+        } else if let Some(source) = &pages.source {
+            say("pages", format!("{source}/, as it is, becomes site/"));
         }
         let mode = if pages.single_page {
             "yes (site/_spa)"

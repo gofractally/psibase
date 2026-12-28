@@ -9,9 +9,9 @@ account = "todo"
 [plugin]
 [cli]
 
+# The pages are bundled from one file, by the toolkit.
 [pages]
-build = "npm run --silent build"
-output = "dist"
+entry = "site/src/todo.ts"
 
 # The services the app needs on the chain, and why. The build adds the three
 # every app needs (http, ipfs, setcode); only the others are written here.

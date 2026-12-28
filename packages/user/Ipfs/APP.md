@@ -554,6 +554,10 @@ Two programs of this tree make an app folder, by rules of their own:
   describes the file's form). The reader looks into no folder: it is
   given the file's bytes and the names of the project's files, so the
   toolkit, which builds in a browser, runs the same reader.
+  The pages it lays out are a folder of the project taken as it is
+  (`[pages] source`); pages bundled from a file (`[pages] entry`) are
+  the toolkit's to bundle, and this build, which runs no bundler,
+  refuses to make a folder of an app that has them.
   The build writes `psibase.json` itself, in one fixed layout (the bytes are
   part of the folder's id), and each schema in a fixed layout; it
   compresses the plugin and the terminal view with the file store's own

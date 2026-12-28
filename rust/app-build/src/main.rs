@@ -58,10 +58,12 @@ const USAGE: &str = "usage: app-build plan [<project>]
   layout  make <folder>, the folder to deploy, from the modules in <built>
           (a file for each part the app has: service.wasm and
           service.schema.json, query.wasm and its schema, plugin.wasm,
-          cli.wasm), the pages where their own build left them, and the
-          project's profile.json, terms-of-service.md and appstore/.
-          psibase.json is written from the description. <folder> must not
-          exist yet. Nothing is compiled.";
+          cli.wasm), the pages that are a folder taken as it is ([pages]
+          source), and the project's profile.json, terms-of-service.md
+          and appstore/. psibase.json is written from the description.
+          <folder> must not exist yet. Nothing is compiled, and no
+          bundler runs: pages bundled from a file ([pages] entry) are the
+          toolkit's to build, and an app that has them is refused here.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

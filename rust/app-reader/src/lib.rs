@@ -14,8 +14,7 @@
 //! [cli]
 //!
 //! [pages]
-//! build = "npm run --silent build"
-//! output = "dist"
+//! entry = "site/src/todo.ts"
 //!
 //! [dependencies]
 //! transact = "runs the actions"
@@ -53,9 +52,18 @@
 //! `[lib.<name>]`: `git`, `commit`, `sha256`, and only where it departs
 //! from the usual layout `include`, `include-as`, `sources`, `defines`.
 //!
-//! `[pages]`: `source`, the pages' own `build` command and its `output`
-//! folder (both or neither), `single-page`, and `[pages.policy]`, the
-//! lines in which the site's policy is not [`DEFAULT_POLICY`].
+//! `[pages]`: the pages are BUNDLED from one file or are a folder TAKEN
+//! AS IT IS, one or the other. `entry` is the file they are bundled
+//! from, by its path from the project's folder (`entry =
+//! "site/src/todo.ts"`); the bundling is the toolkit's work, and nothing
+//! is copied beside the bundle. `source` is a folder whose files are the
+//! pages as they are; where neither key is written it is the usual
+//! `site/`. No build runs a command of the pages' own: the keys `build`
+//! and `output`, which named one and where it left the pages, are
+//! refused by name. Besides: `single-page`, and `[pages.policy]`, the
+//! lines in which the site's policy is not [`DEFAULT_POLICY`]. A line
+//! there is one part of the policy: its name is of letters, digits and
+//! hyphens, and its text holds no `;`, no line break and no zero byte.
 //!
 //! `[dependencies]`: the services the app needs on the chain, `account =
 //! "why"`. The ones every app needs are written by the build
@@ -269,28 +277,21 @@ pub enum Origin {
     },
 }
 
-/// The app's pages.
+/// The app's pages: bundled from one file, or a folder taken as it is.
+/// A description that is read says one of `entry` and `source`, never
+/// both and never neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pages {
-    pub source: String,
-    /// The pages' own build command, run in `source`. None: the folder
-    /// is plain files, taken as they are.
-    pub build: Option<String>,
-    /// Where that command leaves the pages, within `source`.
-    pub output: Option<String>,
+    /// The folder whose files are the pages as they are. None: the pages
+    /// are bundled from `entry`.
+    pub source: Option<String>,
+    /// The file the pages are bundled from, by its path in the project.
+    /// The toolkit bundles them. None: the pages are the files of
+    /// `source`.
+    pub entry: Option<String>,
     pub single_page: bool,
     /// The site's content policy, on one line.
     pub policy: String,
-}
-
-impl Pages {
-    /// The folder of the project whose files are the site.
-    pub fn built(&self) -> String {
-        match &self.output {
-            Some(output) => format!("{}/{output}", self.source),
-            None => self.source.clone(),
-        }
-    }
 }
 
 /// A service the app needs on the chain.
@@ -428,6 +429,10 @@ struct Reader<'a> {
     /// A part's `uses`: the part, the line, the names.
     used: Vec<(Role, Option<usize>, Vec<String>)>,
 }
+
+/// What is written in place of the pages' own command, as a fault says
+/// it of each of the two keys that left.
+const PAGES_INSTEAD: &str = "Write the file the pages are bundled from (entry = \"ui/src/main.ts\"), which the toolkit bundles, or name a folder of pages that are taken as they are (source = \"...\")";
 
 /// The tables and keys of a description, as a fault names them.
 const SAYS: &str = "account, name, [service], [query], [index.N], [validate], [nodelocal], \
@@ -881,7 +886,7 @@ impl Reader<'_> {
                 "`pages` is a table: write [pages] on a line of its own, and its keys under it",
             );
         };
-        let (mut source, mut build, mut output) = (None, None, None);
+        let (mut source, mut entry) = (None, None);
         let mut single_page = false;
         let mut policy: Vec<(String, String)> = DEFAULT_POLICY
             .iter()
@@ -891,8 +896,9 @@ impl Reader<'_> {
             let line = self.line_of(table, key).or(line);
             match key {
                 "source" => source = Some((self.place(value, line, "[pages] source")?, line)),
-                "build" => build = Some((string(value, line, "[pages] build")?, line)),
-                "output" => output = Some((self.place(value, line, "[pages] output")?, line)),
+                "entry" => entry = Some((self.place(value, line, "[pages] entry")?, line)),
+                "build" => return fault(line, format!("[pages] has the key `build`, which is no longer one: no build runs a command of the pages' own. {PAGES_INSTEAD}")),
+                "output" => return fault(line, format!("[pages] has the key `output`, which is no longer one: there is no command of the pages' own whose output it would be. {PAGES_INSTEAD}")),
                 "single-page" => match value.as_bool() {
                     Some(yes) => single_page = yes,
                     None => return fault(line, "[pages] single-page is true or false, without quotes"),
@@ -904,8 +910,16 @@ impl Reader<'_> {
                     for (part, value) in parts.iter() {
                         let line = self.line_of(parts, part).or(line);
                         let text = string(value, line, &format!("[pages.policy] {part}"))?;
-                        if text.contains([';', '\n']) {
+                        let a_name = !part.is_empty()
+                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+                        if !a_name {
+                            return fault(line, format!("[pages.policy] `{part}` is not the name of a part of a policy: letters, digits and hyphens (connect-src)"));
+                        }
+                        if text.contains([';', '\n', '\r']) {
                             return fault(line, format!("[pages.policy] {part} holds a `;` or a line break: one line here is one part of the policy"));
+                        }
+                        if text.contains('\0') {
+                            return fault(line, format!("[pages.policy] {part} holds a zero byte: a part of the policy is text"));
                         }
                         match policy.iter_mut().find(|(name, _)| name == part) {
                             Some((_, value)) => *value = text,
@@ -913,32 +927,40 @@ impl Reader<'_> {
                         }
                     }
                 }
-                other => return fault(line, format!("[pages] has no key `{other}`. Its keys are: source, build, output, single-page, and the table [pages.policy]")),
+                other => return fault(line, format!("[pages] has no key `{other}`. Its keys are: entry, source, single-page, and the table [pages.policy]")),
             }
         }
-        match (&build, &output) {
-            (Some((_, line)), None) => return fault(*line, "[pages] has `build` and no `output`: say where the command leaves the pages (output = \"dist\"). Pages that need no build have neither"),
-            (None, Some((_, line))) => return fault(*line, "[pages] has `output` and no `build`: say the command that makes it (build = \"npm run build\"). Pages that need no build have neither"),
-            _ => {}
+        if let (Some((_, entry)), Some((_, source))) = (&entry, &source) {
+            // (the line of the one that is written second)
+            return fault((*entry).max(*source), "[pages] has both `entry` and `source`: the pages are bundled from one file (entry) or are a folder of files taken as they are (source). Take one of the two out");
         }
+        let entry = match entry {
+            Some((file, line)) => {
+                if !self.files.is_file(&file) {
+                    return fault(line, format!("[pages] entry names `{file}`, which is not a file of the app: it is the file the pages are bundled from, by its path from the app's folder (entry = \"ui/src/main.ts\")"));
+                }
+                Some(file)
+            }
+            None => None,
+        };
         let source = match source {
             Some((source, line)) => {
                 if !self.files.is_dir(&source) {
                     return fault(line, format!("[pages] names `{source}`, which is not a folder of the app. The usual place is `site/`"));
                 }
-                source
+                Some(source)
             }
+            None if entry.is_some() => None,
             None => {
                 if !self.files.is_dir("site") {
                     return fault(line, "[pages] has no `source`, and its usual place `site/` does not exist. Make the folder, name another with source = \"...\", or take [pages] out");
                 }
-                "site".to_string()
+                Some("site".to_string())
             }
         };
         Ok(Pages {
             source,
-            build: build.map(|(command, _)| command),
-            output: output.map(|(folder, _)| folder),
+            entry,
             single_page,
             policy: policy
                 .iter()
