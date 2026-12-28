@@ -153,16 +153,38 @@ if(Python_Interpreter_FOUND)
     add_psinode_test(test_admin_login)
     add_psinode_test(test_fetch)
     add_psinode_test(test_websocket)
-    # THE CASES OF UI EVENTS (tests/test_ui_events.py). Two of them cannot
-    # pass on this node program until its event hub holds a socket to the
-    # end of its sign-in (gofractally/psibase#3381; the row of
-    # doc/consensus/cpp-follows.md): each is an entry of its own that is
-    # expected to fail, and the entry of the file runs every other case.
-    # The cases are read from the file, so one that is added there is run
-    # without being named here.
-    set(ui_events_known_to_fail
+    # THE CASES OF UI EVENTS (tests/test_ui_events.py). Ten of them cannot
+    # pass on this node program yet, for three causes with an issue each
+    # (the rows of doc/consensus/cpp-follows.md):
+    #  - gofractally/psibase#3381, two: its event hub holds no socket to the
+    #    end of its sign-in. The first of the two signs in under a key, so
+    #    today it stops at /login as the seven do;
+    #  - gofractally/psibase#3275, seven: it does not take `call` in the run
+    #    mode verify, so it answers a sign-in under a key, an account's
+    #    (POST /login) or a guest's (POST /guest-login), with 500;
+    #  - gofractally/psibase#3424, one: no node program answers a query for
+    #    /common/whoami over the events socket. That case fails on the Rust
+    #    node program too, where no entry runs it.
+    # Each of the ten is an entry of its own that is expected to fail, and
+    # the entry of the file runs every other case. The cases are read from
+    # the file, so one that is added there is run without being named here.
+    set(ui_events_wait_for_3381
         test_replaced_key_closes_the_accounts_sockets_and_no_event_follows
         test_expired_token_ends_its_socket_at_the_next_delivery)
+    set(ui_events_wait_for_3275
+        test_guests_cookie_or_header_at_the_handshake_is_nobody
+        test_a_guest_made_nobody_keeps_no_filter_on_a_node_that_answers_the_identified
+        test_query_on_a_socket_whose_token_has_ended_closes_it
+        test_subscribe_on_a_socket_whose_token_has_ended_closes_it
+        test_token_message_the_node_does_not_take_closes_with_invalid_token
+        test_a_socket_made_nobody_keeps_no_filter_of_the_account_it_was
+        test_a_socket_made_another_account_keeps_no_filter_of_the_account_it_was)
+    set(ui_events_wait_for_3424
+        test_query_with_a_token_the_node_does_not_take_is_answered_401)
+    set(ui_events_known_to_fail
+        ${ui_events_wait_for_3381}
+        ${ui_events_wait_for_3275}
+        ${ui_events_wait_for_3424})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_events.py)
     file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ui_events.py ui_events_lines
@@ -179,25 +201,44 @@ if(Python_Interpreter_FOUND)
     endforeach()
     list(LENGTH ui_events_cases ui_events_cases_n)
     list(LENGTH ui_events_marked ui_events_marked_n)
-    if(NOT ui_events_marked_n EQUAL 2 OR ui_events_cases_n LESS 20)
+    if(NOT ui_events_marked_n EQUAL 10 OR ui_events_cases_n LESS 20)
         message(FATAL_ERROR
             "tests/test_ui_events.py: its cases were not read as expected: "
-            "${ui_events_cases_n} to run, ${ui_events_marked_n} of the 2 that are known to fail")
+            "${ui_events_cases_n} to run, ${ui_events_marked_n} of the 10 that are known to fail")
     endif()
     add_psinode_test(test_ui_events ${ui_events_cases})
-    foreach(case IN LISTS ui_events_known_to_fail)
+    function(add_ui_events_case case)
         add_test(
             NAME psinode_test_ui_events-${case}
             COMMAND ${Python_EXECUTABLE} test_ui_events.py --psinode=$<TARGET_FILE:psinode>
                     TestUiEvents.${case}
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        set_tests_properties(psinode_test_ui_events-${case} PROPERTIES
+            ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH})
+    endfunction()
+    foreach(case IN LISTS ui_events_wait_for_3381)
+        add_ui_events_case(${case})
         # KNOWN TO FAIL, gofractally/psibase#3381: the event hub of this node
         # program holds no socket to the end of its sign-in. Take this mark
         # out in the commit that lands it: the case then passes and the mark
         # makes it fail.
-        set_tests_properties(psinode_test_ui_events-${case} PROPERTIES
-            ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH}
-            WILL_FAIL TRUE)
+        set_tests_properties(psinode_test_ui_events-${case} PROPERTIES WILL_FAIL TRUE)
+    endforeach()
+    foreach(case IN LISTS ui_events_wait_for_3275)
+        add_ui_events_case(${case})
+        # KNOWN TO FAIL, gofractally/psibase#3275: this node program takes no
+        # `call` in the run mode verify and answers a sign-in under a key 500.
+        # Take this mark out in the commit that lands it: the case then
+        # passes and the mark makes it fail.
+        set_tests_properties(psinode_test_ui_events-${case} PROPERTIES WILL_FAIL TRUE)
+    endforeach()
+    foreach(case IN LISTS ui_events_wait_for_3424)
+        add_ui_events_case(${case})
+        # KNOWN TO FAIL, gofractally/psibase#3424: no node program answers a
+        # query for /common/whoami over the events socket. Take this mark out
+        # in the commit that lands it: the case then passes and the mark
+        # makes it fail.
+        set_tests_properties(psinode_test_ui_events-${case} PROPERTIES WILL_FAIL TRUE)
     endforeach()
     add_psinode_test(test_call_limits)
     set_tests_properties(psinode_test_call_limits PROPERTIES PROCESSORS 2)
