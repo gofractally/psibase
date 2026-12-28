@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+use crate::script;
 use app_build::kit;
 use app_build::library::{plan, version_of, Plan};
 use std::fs;
@@ -141,10 +142,7 @@ impl Set {
             ("clang", COMPILER),
             ("llvm-ar", ARCHIVER),
         ] {
-            use std::os::unix::fs::PermissionsExt;
-            let path = format!("toolchain/bin/{program}");
-            set.write(&path, text);
-            fs::set_permissions(set.at(&path), fs::Permissions::from_mode(0o755)).unwrap();
+            set.program(&format!("toolchain/bin/{program}"), text);
         }
         set
     }
@@ -157,6 +155,15 @@ impl Set {
         let path = self.at(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// A program of the set: a script that a test runs (tests/script says
+    /// how it is written).
+    pub fn program(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.at(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        script::write(&path, text);
+        path
     }
 
     pub fn read(&self, path: &str) -> String {
@@ -267,12 +274,8 @@ impl Set {
 
     /// An optimiser that says `says` of its version: the program.
     pub fn optimiser(&self, says: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         self.write("binaryen/bin/says", says);
-        self.write("binaryen/bin/wasm-opt", OPTIMISER);
-        let program = self.at("binaryen/bin/wasm-opt");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        program
+        self.program("binaryen/bin/wasm-opt", OPTIMISER)
     }
 
     /// A project of one C++ service of one source, `text`: its folder.
