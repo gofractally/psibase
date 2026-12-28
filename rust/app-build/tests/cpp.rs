@@ -1229,10 +1229,13 @@ fn auth_any_asks_for_the_base_only() {
 }
 
 /// A part that asks for the interface of a service outside the base is
-/// refused in words, before any compiler is run. Two real ones:
-/// http-server's service asks for Sites' itself; Transact's asks for
-/// VirtualServer's, which is of the base and asks for Tokens', which is
-/// not.
+/// refused in words, before any compiler is run. http-server's service
+/// asks for Sites' itself. And a part that asks for VirtualServer's:
+/// that one is of the base and asks for Tokens', which is not, so the
+/// refusal names the line in psibase's own header. (Transact's service
+/// was the real part that asked so, until it took the billing interface
+/// in its place. It asks for the base only now, and the last lines here
+/// hold it to that.)
 #[test]
 fn a_part_that_asks_for_a_service_outside_the_base() {
     let psibase = tree();
@@ -1257,11 +1260,19 @@ fn a_part_that_asks_for_a_service_outside_the_base() {
         )
     );
 
-    let project = in_cpp(
-        "transact",
-        "account = \"transact\"\nname = \"transact-cpp\"\n\
-         [service]\nsource = \"src/Transact.cpp\"\n",
-        "packages/system/Transact",
+    let project = Project::new(
+        "asks-through",
+        &[
+            (
+                "app.toml",
+                "account = \"through\"\nname = \"through-cpp\"\n\
+                 [service]\nsource = \"src/part.cpp\"\n",
+            ),
+            (
+                "src/part.cpp",
+                "#include <services/system/VirtualServer.hpp>\n",
+            ),
+        ],
     );
     let through = "packages/system/VirtualServer/service/cpp/include/services/system/\
                    VirtualServer.hpp";
@@ -1273,5 +1284,19 @@ fn a_part_that_asks_for_a_service_outside_the_base() {
             &format!("psibase's {through}"),
             line_of(through, "#include <services/user/Tokens.hpp>")
         )
+    );
+
+    // Transact's own service, as it is in the tree, asks for the base
+    // only: the billing interface is a header of its own, and it names
+    // no billing service.
+    let project = in_cpp(
+        "transact",
+        "account = \"transact\"\nname = \"transact-cpp\"\n\
+         [service]\nsource = \"src/Transact.cpp\"\n",
+        "packages/system/Transact",
+    );
+    assert_eq!(
+        asks_for_the_base_only(&project.0, &project.read(), &kit, &psibase),
+        Ok(())
     );
 }
