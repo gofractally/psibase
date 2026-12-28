@@ -8646,20 +8646,18 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
     // credential is not the active one. (No code has that hash, so the
     // node refuses the proof; what is shown beside it is the service's
     // own answer.) It fails where the hashes are compared by their first
-    // bytes.
+    // bytes. The answer is held to its value at this test's end, in one
+    // assertion with `checkAuthSys`, so that one run shows both.
     let k1 = genesis_hash(VERIFY_K1_WASM);
     let not_held: Result<(), String> =
         Err("the claim names code this chain does not hold".to_string());
-    assert_eq!(
-        run_naming(
-            &mut chain,
-            &mut now,
-            &mut nonce,
-            look_alike(&k1),
-            active(),
-            &[&key]
-        ),
-        (not_held, answer(None))
+    let active_by_look_alike = run_naming(
+        &mut chain,
+        &mut now,
+        &mut nonce,
+        look_alike(&k1),
+        active(),
+        &[&key],
     );
     // THE FAULT: the same key, claimed with code that accepts everything.
     // The node takes the proof (that code said yes); the credential is
@@ -8764,10 +8762,20 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             )),
         )
     };
-    assert_eq!(asked(k1), Ok(psio::to_pssz(&true)));
+    // BOTH DOORS IN ONE ASSERTION: `get_active` under the look-alike
+    // (asked above), then `checkAuthSys` under the checker's hash and
+    // under the look-alike. Where the hashes are compared by their first
+    // bytes, the first answer names the credential and the third is
+    // `true`.
+    let by_checker = asked(k1);
+    let by_look_alike = asked(look_alike(&k1));
     assert_eq!(
-        asked(look_alike(&k1)),
-        Err("Claim must name a verifier allowed for its key".to_string())
+        (active_by_look_alike, by_checker, by_look_alike),
+        (
+            (not_held, answer(None)),
+            Ok(psio::to_pssz(&true)),
+            Err("Claim must name a verifier allowed for its key".to_string())
+        )
     );
 }
 
@@ -15151,17 +15159,21 @@ fn auth_multi_counts_a_key_a_definer_answers_twice_once() {
         by(&mut chain, &mut now, &[by_d3, by_d1]),
     ));
     // (Of the two members of this key the one under its checker's whole
-    // hash is the one that counts and stays. It fails where the hashes
-    // are compared by their first bytes: the look-alike, which stands
-    // first, is then the one that stays, and the key's claim is no
-    // member's.)
+    // hash is the one that counts and stays. While the definer answers,
+    // this entry holds whichever of the two stays: the claim is met by
+    // the member it equals. Which one stays is shown at the next step.)
     seen.push((
         "the key answered under a hash that begins like its checker's, by its checker's",
         by(&mut chain, &mut now, &[by_d4, by_d1]),
     ));
 
     // GIVEN BACK TO THE RECORD, which never holds one key twice: each key
-    // stays once, under the id it counted by
+    // stays once, under the id it counted by. Here a comparison of the
+    // hashes by their first bytes fails: the look-alike, which stands
+    // first, is then the member that stays for its key, and the record
+    // refuses a new key under a hash no code has. So this entry is
+    // refused, and the entry after it reads the record that was not
+    // written.
     let back = by_itself(
         &mut chain,
         &mut now,
