@@ -98,6 +98,16 @@ Rust node's own crate tests (`ctest -R rust-node-crates`) run no test program an
 all of that: their entry `build-wasm-node-tests` builds the target `wasm-node-tests`, which is the
 one test package and the one test service that they read by name.
 
+Those crate tests also run every module that is in the build directory, whichever those are (the
+engine tests of `psizam`). Run alone, `ctest -R rust-node-crates` gives them the modules of the
+default build and the two of `wasm-node-tests`; in a run of every entry it comes after
+`build-wasm-tests`, and they run the test services and the test programs too. ctest's log says
+which it was: the entry `rust-node-capture-modules`, which runs before it in the same call, prints
+`<count> modules` for the same directory. Four more entries name only a few test packages each
+and still have all of `wasm-tests` built: `rust-node-ui-events`, `rust-node-block-stamp`,
+`rust-node-vault-ask` and `rust-node-send-files`. They are candidates for a small target of their
+own.
+
 On a machine that is handed its test packages instead of building them (no `cargo component`, no
 `yarn`), `wasm-tests` cannot be built whole: `build-wasm-tests` fails, and ctest reports every
 entry that requires it as not run. With the delivered test packages in place,
