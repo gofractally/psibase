@@ -31,6 +31,13 @@ stack-size = 32768
 # 64x64->128 multiply is one wide-arithmetic instruction). No module, no
 # assembly and no Valgrind check is switched on there, and none has a define
 # here.
+#
+# BUILT WITH THESE OPTIONS THE MODULE IS REFUSED AS A CLAIM'S CODE
+# (gofractally/psibase#3527): the library's two default callbacks call
+# fprintf, the C library's printing is linked with them, and that holds
+# floats, which a claim's code may not. The library can be told to take its
+# callbacks from the service (USE_EXTERNAL_DEFAULT_CALLBACKS); today's build
+# does not tell it so, and neither does this description.
 [lib.secp256k1]
 git = "https://github.com/bitcoin-core/secp256k1"
 commit = "0cdc758a56360bf58a851fe91085a327ec97685a"
