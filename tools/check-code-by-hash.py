@@ -511,7 +511,6 @@ LISTED = together(
         rust/node/psinode-difftest/capture/capture_chain.py
         rust/node/psinode-http/live/http_diff.py
         rust/node/psinode-native/tests/data/index-block-vectors.txt
-        rust/node/psinode-native/tests/index_threads.rs
         rust/node/psinode-native/tests/native_functions.rs
         rust/node/psinode-native/tests/nested_reuse/mod.rs
         rust/node/psinode-native/tests/state_deltas.rs
@@ -545,10 +544,7 @@ LISTED = together(
         packages/local/XAdmin/ui/wasm/wit/world.wit
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
-        rust/node/psizam/tests/claim_code.rs
-        rust/node/psizam/tests/sections_the_engine_reads.rs
         rust/psibase-load/src/bin/psibase-bank.rs
-        rust/psibase/tests/wif.rs
         rust/psibase_client_plugin/src/host.rs
         tools/schema-docs/page/tokens.client.schema.graphql
     '''),

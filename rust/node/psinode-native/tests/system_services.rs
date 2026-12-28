@@ -9258,7 +9258,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     assert_ne!(first, second);
     let (by_first, by_second) = (first, second);
 
-    // Both keys were stored with the id of the code their checker's
+    // Both keys were stored with the hash of the code their checker's
     // account holds
     let r = record(&mut chain, &mut now, &mut nonce);
     assert_eq!((r.owner.verifier, r.active.verifier), (first, first));
@@ -9290,7 +9290,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         (not_held.clone(), unauthorized("getAuthOf", "accounts"))
     );
 
-    // A key of another type is stored with the id of the code its own
+    // A key of another type is stored with the hash of the code its own
     // type's checker holds; then the checker named for a key.
     let r1_point = {
         let mut point = vec![0x02];
@@ -9484,8 +9484,8 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
         ),
         (Ok(()), unauthorized("getAuthOf", "accounts"))
     );
-    // A key stored again takes the id of the code the account holds now;
-    // the key not stored again keeps its own
+    // A key stored again takes the hash of the code the account holds
+    // now; the key not stored again keeps its own
     assert_eq!(
         run_naming(
             &mut chain,
@@ -9576,7 +9576,7 @@ fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
     // A PAIR IS SETTLED WHEN ITS ACTION RUNS, NOT WHEN IT TAKES EFFECT. A
     // change of the owner key is asked while the checker's account holds
     // one code and confirmed after the account was given another: the new
-    // keys have the id of the code held at the asking.
+    // keys have the hash of the code held at the asking.
     // (A change of a checker's code is a change of consensus, and setcode
     // refuses the next one until that one is final: `Cannot update verify
     // services while a consensus update is pending`. Seen here first, then
@@ -13533,8 +13533,8 @@ fn give_k1_other_code(chain: &mut Chain, now: &mut i64) -> psibase::Checksum256 
     hash
 }
 
-// A NEW KEY IS STORED BY THE ID OF THE CODE ITS TYPE'S CHECKER HOLDS NOW,
-// AND `auth-multi` THEN HOLDS THAT CODE at `setcode`, as `auth-sig` does:
+// A NEW KEY IS STORED BY THE HASH OF THE CODE ITS TYPE'S CHECKER HOLDS
+// NOW, AND `auth-multi` THEN HOLDS THAT CODE at `setcode`, as `auth-sig` does:
 // the hold is what keeps the key usable when the checker's account is
 // given other code. FAULT (before this change): `setRecord` looked at the
 // length of a key's bytes and at nothing else, and nothing held the code
@@ -13584,7 +13584,7 @@ fn auth_multi_stores_a_new_key_by_the_id_of_its_checkers_code_and_holds_that_cod
     );
 
     // UNDER THE SERVICE, BY ITS CONTROL RULE: a key of another type comes
-    // in with the id of the code its own type's checker holds, and that
+    // in with the hash of the code its own type's checker holds, and that
     // code is held too. A second key of the first type: the code is held
     // already, and is held once.
     let second = vec![
@@ -13855,8 +13855,9 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
     assert_eq!(members_of(&chain, TEAM), Some((kept, None)));
 
     // THE KEY MOVES to the code its checker's account holds now when the
-    // record names it with that id (other 8 bytes: a new key by the rule).
-    // From then the id it had is not in the record, and it cannot go back.
+    // record names it with that hash (other 32 bytes: a new key by the
+    // rule). From then the hash it had is not in the record, and it cannot
+    // go back.
     let moved = vec![key_member(second, &a.spki), key_member(second, &b.spki)];
     assert_eq!(
         run_naming(
@@ -13907,7 +13908,7 @@ fn auth_multi_keeps_a_stored_key_when_its_checkers_account_is_given_other_code()
 }
 
 // A CLAIM COUNTS FOR A MEMBER'S KEY WHERE IT IS THAT MEMBER'S STORED
-// CLAIM: the same 8 bytes and the same key. Any stored code can check a
+// CLAIM: the same 32 bytes and the same key. Any stored code can check a
 // claim, so the key a claim carries says nothing by itself. (The service
 // compared whole claims before this change too: this did not fail against
 // the module as it was. It fails where a claim is counted by its key
@@ -14045,7 +14046,7 @@ fn auth_multi_counts_a_claim_for_a_members_key_only_under_the_id_stored_with_it(
 // key under code which accepts everything had made an account anybody
 // could send as who knew that key's public bytes.
 #[test]
-fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
+fn auth_multi_counts_a_definers_key_only_under_the_hash_of_a_current_checker() {
     let (a, d1, d2) = (k1_key(53), k1_key(54), k1_key(55));
     let d3 = Key {
         spki: p256_spki(56),
@@ -14116,7 +14117,8 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
         (Ok(()), no.clone())
     );
 
-    // The definer's key under the id of the code its type's checker holds
+    // The definer's key under the hash of the code its type's checker
+    // holds
     assert_eq!(
         run_naming(
             &mut chain,
@@ -14196,9 +14198,9 @@ fn auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker() {
     );
 
     // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. The definer's key, under
-    // the id of the code that account held, counts no more (the code is
+    // the hash of the code that account held, counts no more (the code is
     // still stored, held for the key the record had, so the node takes
-    // the proof); and a claim under the id of the code held now is not
+    // the proof); and a claim under the hash of the code held now is not
     // what the definer answers.
     let second = give_k1_other_code(&mut chain, &mut now);
     assert!(code_by_hash(&chain, &genesis_hash(VERIFY_K1_WASM)).is_some());
@@ -14425,8 +14427,8 @@ fn auth_multi_refuses_one_key_as_two_members_whatever_code_each_names() {
         ),
     ));
     // THE KEY THE RECORD HAS, A SECOND TIME: its checker's account is
-    // given other code, and the key is named under the id it is stored
-    // with (kept) and under the id of the code held now (a new key that
+    // given other code, and the key is named under the hash it is stored
+    // with (kept) and under the hash of the code held now (a new key that
     // names a current checker).
     let second_hash = give_k1_other_code(&mut chain, &mut now);
     let again = vec![key_member(first, &a.spki), key_member(second_hash, &a.spki)];

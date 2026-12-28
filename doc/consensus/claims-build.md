@@ -1729,7 +1729,7 @@ definer whose code acts while it is asked (24), and a service that sends on to
     passes the node's check and approves nothing, for an ordinary action and for a
     change of the record; another key under the stored id, and no claim, approve
     nothing. Two of two keys: one claim is not enough, both are.
-12. `auth_multi_counts_a_definers_key_only_under_the_id_of_a_current_checker`. A definer
+12. `auth_multi_counts_a_definers_key_only_under_the_hash_of_a_current_checker`. A definer
     answers four keys. The one under the code `verify-k1` holds approves. The one under
     code that accepts everything, and a P-256 key under the code of the unflagged
     `verify-br1`, pass the node's check and approve nothing. A K1 key under the code of

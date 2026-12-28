@@ -2605,7 +2605,7 @@ fn modes_and_local_checks() {
     // NEITHER KIND OF VERIFY CODE HAS THE TWO HANDLES A SERVICE STARTS
     // WITH (gofractally/psibase#3406, rule 6). Each call that names a
     // handle finds none under number 0 and none under number 1: the code
-    // a claim names by its id, and a listed verify service.
+    // a claim names by its hash, and a listed verify service.
     let naming = |handle: u32| -> Vec<(&str, Vec<u8>)> {
         let key = || Bytes(b"k".to_vec());
         let none = || Bytes(vec![]);
@@ -12615,7 +12615,7 @@ fn a_module_left_to_another_thread_is_the_nodes_own_failure() {
 /// and goes on; `traps` traps.
 ///
 /// FOR A CLAIM CHECKED INSIDE SUCH A CALL (`call` with the value 3 of its
-/// flags, which names code by its id and has it run as a claim's checker
+/// flags, which names code by its hash and has it run as a claim's checker
 /// is: doc/consensus/claims-build.md, 3.5) the chain holds code to ask,
 /// each under an account that nothing calls. The code of `accepts` returns
 /// the byte 01 and that of `refuses` 00. That of `trapsin` traps. That of
