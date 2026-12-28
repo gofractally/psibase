@@ -107,5 +107,6 @@ pub fn library(name: &str, handle: &str, include: &str, sources: Option<&[&str]>
             defines: vec!["A=1".to_string(), "B".to_string()],
         },
         used_by: vec![Role::Service],
+        used_by_modules: Vec::new(),
     }
 }

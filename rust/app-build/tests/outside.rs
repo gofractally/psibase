@@ -286,6 +286,7 @@ fn an_archive_that_is_not_there_is_never_fetched() {
             folder: "libraries/own".to_string(),
         },
         used_by: vec![Role::Service],
+        used_by_modules: Vec::new(),
     };
     assert_eq!(
         archive(&own, Some(&archives)).unwrap_err(),

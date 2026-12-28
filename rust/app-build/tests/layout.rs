@@ -309,6 +309,27 @@ fn a_script_of_the_site_is_the_toolkits_to_bundle() {
     assert!(!made.0.join("out").exists());
 }
 
+/// A WASM FOR THE PAGE IS NOT THIS COMMAND'S TO MAKE YET: an app that
+/// has a module is refused by the table's name, and the folder is not
+/// made without it.
+#[test]
+fn a_module_for_the_page_is_not_made_here() {
+    let made = Made::new(
+        "module",
+        &[
+            ("project/app.toml", "[pages]\n[module.gate]\n"),
+            ("project/modules/gate/gate.cpp", "// gate\n"),
+            ("project/site/index.html", "<p>a page</p>"),
+        ],
+    );
+    assert_eq!(
+        made.refused(),
+        "[module.gate] is a wasm for the page, and this command makes none yet: the toolkit \
+         builds a module, and carries one that is named by its handle. Nothing was written"
+    );
+    assert!(!made.0.join("out").exists());
+}
+
 /// The site's settings come from the description: a settings file
 /// among the pages is refused, not written over.
 #[test]
