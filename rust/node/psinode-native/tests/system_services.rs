@@ -4276,8 +4276,8 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
     assert_eq!(proven(&mut chain, "alice"), Some(true));
 
     // THE PROOF THAT A FINALITY KEY IS HELD, the same way (`verifyPop`).
-    // FAULT (found by the second reading, second round): `regFinality`
-    // went on wherever the checker returned, whatever it answered.
+    // THE FAULT THIS HOLDS: `regFinality` went on wherever the checker
+    // returned, whatever it answered.
     let finality = |service: &str| psio::to_pssz(&(Some(key(service)), b"proof".to_vec()));
     let registered = |chain: &mut Chain| {
         let row = pr(
@@ -4310,14 +4310,13 @@ fn producers_take_a_proof_only_from_a_checker_that_answers_true() {
 }
 
 // A SEAT'S FINALITY KEY IS ITS ACCOUNT'S REGISTRATION, AND STAYS SO
-// (gofractally/psibase#2484, the second reading of the service, A1).
-// Every set the service asks for is held to that, seat by seat. FAULT
-// (found by that reading): `regFinality` was open to a seated producer,
-// and `None` needs no proof. One producer that sent it had a seat that
-// was no longer its registration, and from then on every set that kept
-// it was refused: no admission, no removal of another, no key taken by
-// another. One account stopped every change of the set but its own
-// removal.
+// (gofractally/psibase#2484). Every set the service asks for is held to
+// that, seat by seat. THE FAULT THIS HOLDS: `regFinality` was open to a
+// seated producer, and `None` needs no proof. One producer that sent it
+// had a seat that was no longer its registration, and from then on every
+// set that kept it was refused: no admission, no removal of another, no
+// key taken by another. One account stopped every change of the set but
+// its own removal.
 //
 // So `regFinality` is refused while the sender has a seat, in force or
 // waiting. A seated producer changes its finality key by leaving the set

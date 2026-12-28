@@ -9382,7 +9382,7 @@ of code where no name does. It is about 14,200, and can be off by a third either
 | the words that say "id" of code where no name does: comments, the names of tests, texts | not counted | 400 | by a search (H.10): about 370 lines of four phrases and about 230 of three wider ones beside a word for code, in about 240 files, 115 of which the 17 names do not find. A line each, and a part of them in other keepers' files |
 | THIS SET'S | 9,800 | 12,900 | the check of H.10 is Hb's and is not in this figure |
 | the browser's hosts and pages: their keeper's, listed in H.10 and edited in no step of this set | 700 | 1,000 | `inclusion-proof.ts`, `consent.ts`, `transaction.ts` and their tests; `world.wit` of `Host`; `record.graphql`; the words above in its files. ITS KEEPER READS THIS FIGURE AS TOO SMALL (H.10: 35 files more by its own search, the pages that show a key's checker among them) and gives none in its place |
-| `rust/clpsi`: its keeper's, compiled with the tool, changed by its keeper's commit in Hc's landing | not counted | 300 | its `Claim` was formed with `service` and read by it, and its `code_id` gave 8 bytes; by its keeper's commit the claim is formed with `verifier` and the code is named by `code_hash`, 32 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
+| `rust/clpsi`: compiled with the tool, changed by a commit of its own in Hc's landing, which this set does not write | not counted | 300 | its `Claim` was formed with `service` and read by it, and its `code_id` gave 8 bytes; by that commit the claim is formed with `verifier` and the code is named by `code_hash`, 32 bytes; its texts and its tests (H.10). A search's figure: its keeper counts it, and reads it as too small (H.10) |
 | TOGETHER | 10,500 | 14,200 | |
 
 Beside the lines: 18 stored modules are made again (`tools/check-stored-modules.py
@@ -9401,7 +9401,8 @@ first 8 bytes of a code's hash; `test_psibase_types.py` reads `checkers.json` so
 member `codeId` the file no longer has, and opens a vector file that has left. They turn
 with the signers of this set's order, after the services.
 
-THE OTHER BUILDER'S: EVERY FILE OF THE NODE PROGRAM WRITTEN IN C++. That is
+NOT IN THIS SET, AND OWED TO THE BUILD OF THE NODE PROGRAM WRITTEN IN C++
+(`cpp-follows.md`): EVERY FILE OF THAT PROGRAM. That is
 `libraries/psibase/native`, `libraries/net`, `libraries/psibase_http`, the C++ sources of
 `programs/psinode`, `programs/psitest`, the snapshot programs (`programs/snapshot`), and
 one header of the shared library, with the tests of each. The header is
@@ -9437,8 +9438,9 @@ changed or does not compile. So Hc holds, of each:
   `x-run`; `libraries/psibase/tester`; the test services and the tests of
   `packages/psibase_tests` and of the packages): their modules run on this node, and they
   move whole. (Which of them a chain booted by the node's tests carries was not read.)
-- THE NODE PROGRAM WRITTEN IN C++: ITS OWN BUILDER'S, ALL OF IT. WHAT IS COUNTED HERE IS
-  INFORMATION FOR THAT BUILDER. Two of its files hold RULES that read a claim's first
+- THE NODE PROGRAM WRITTEN IN C++: ALL OF IT WAITS FOR THAT PROGRAM'S OWN BUILD
+  (`cpp-follows.md`). WHAT IS COUNTED HERE IS INFORMATION FOR IT. Two of its files hold
+  RULES that read a claim's first
   member as an account, and the first is in the shared library's folder:
     - `libraries/psibase/common/include/psibase/headerValidation.hpp`. `claimedServices`
       gathers the ACCOUNTS a record's claims name, `checkClaims` holds each to an
@@ -9474,7 +9476,7 @@ changed or does not compile. So Hc holds, of each:
   of `main.cpp` read the `service` of a KEY, which names the key's type and stays (H.2).
   The member is 32 bytes, compared and copied as bytes.
   THE LINE OF `BlockContext.cpp` WAS ONE NO COMPILER FORCED, and this text said the file
-  had none (second reading of the build). It asks the library for the action that checks
+  had none. It asks the library for the action that checks
   proof `i` of a transaction and runs it (`execNonTrxAction`). The library's function
   kept its name and its arguments while the action it makes changed: `service` was the
   claim's account, and is 0 with the hash before the arguments. The line compiled as it
@@ -9546,9 +9548,9 @@ changed or does not compile. So Hc holds, of each:
   mode `verify`, as a transaction's pre-check. The rule of P0 is written by hand three
   times, and the entry is formed by hand three times (`LightValidator.hpp`, twice;
   `load-snapshot.cpp`). A key is named by the type its claim's ACCOUNT stands for, and
-  producers are ordered by that account (`load-snapshot.cpp`). THEY ARE THE OTHER
-  BUILDER'S, with the node program written in C++ (above), and this set edits neither.
-  What the library forces there, for that builder: the three entries through
+  producers are ordered by that account (`load-snapshot.cpp`). THEY WAIT FOR THE
+  BUILD OF THE NODE PROGRAM WRITTEN IN C++ (above), and this set edits neither.
+  What the library forces there: the three entries through
   `makeVerify`; the member read as 32
   bytes; a key's type taken from the key's own bytes; the order by the member's bytes.
   So changed and no further, they would go on checking through the tester's call, which
@@ -9728,14 +9730,14 @@ looked at).
 
 `rust/clpsi` IS ANOTHER KEEPER'S, AND IT IS COMPILED WITH THE TOOL. It is a member of the
 Rust workspace (`rust/Cargo.toml`) and is built by the same command as `psibase`
-(`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). Before its keeper's
-commit it forms a `psibase::Claim` with the member `service`, an account made from 8
+(`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). Before the commit that
+turns it, it forms a `psibase::Claim` with the member `service`, an account made from 8
 bytes, and reads that member back (`src/checker.rs`; read), and its `code_id` gives 8
 bytes. So it does not compile once the member is widened, and "no edit of it is planned
-here", as this text had it, could not stand. IT CHANGES IN Hc, BY ITS KEEPER'S COMMIT,
+here", as this text had it, could not stand. IT CHANGES IN Hc, BY A COMMIT OF ITS OWN,
 WHICH RIDES IN Hc'S LANDING (RULED). In that commit the two have the names of the width:
 the claim's member is `verifier`, and what gave 8 bytes as `code_id` gives the 32 bytes
-of the hash as `code_hash` (its keeper's names; not read here, that commit being on its
+of the hash as `code_hash` (that commit's names; not read here, the commit being on its
 own line until the landing). The browser side keeps it, and nobody of this set edits it. Its keeper
 is told before Hc's first commit, with this list and the library's new names (H.7); and
 Hc does not land without that commit, which the check holds (below). By a search three
