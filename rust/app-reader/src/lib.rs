@@ -64,13 +64,16 @@
 //! `git`, `commit` and `sha256`, which named a commit and the hash of
 //! its archive, are refused by name.
 //!
-//! `[pages]`: the pages are BUNDLED from one file or are a folder TAKEN
-//! AS IT IS, one or the other. `entry` is the file they are bundled
-//! from, by its path from the project's folder (`entry =
-//! "site/src/todo.ts"`); the bundling is the toolkit's work, and nothing
-//! is copied beside the bundle. `source` is a folder whose files are the
-//! pages as they are; where neither key is written it is the usual
-//! `site/`. No build runs a command of the pages' own: the keys `build`
+//! `[pages]`: the pages are a folder TAKEN AS IT IS, are BUNDLED from
+//! one file, or both. `source` is a folder whose files are carried as
+//! they are; where neither key is written it is the usual `site/`.
+//! `entry` is the file the pages' script is bundled from, by its path
+//! from the project's folder (`entry = "site/src/todo.ts"`); the
+//! bundling is the toolkit's work. The bundle is put into a page, its
+//! SHELL: `index.html` of `source` where the two are written together,
+//! and `index.html` of the app's own folder where `entry` stands alone
+//! (then no folder is carried, the usual `site/` neither). No build
+//! runs a command of the pages' own: the keys `build`
 //! and `output`, which named one and where it left the pages, are
 //! refused by name. Besides: `single-page`, and `[pages.policy]`, the
 //! lines in which the site's policy is not [`DEFAULT_POLICY`]. A line
@@ -291,21 +294,31 @@ pub enum Origin {
     },
 }
 
-/// The app's pages: bundled from one file, or a folder taken as it is.
-/// A description that is read says one of `entry` and `source`, never
-/// both and never neither.
+/// The app's pages: a folder taken as it is, a bundle made from one
+/// file, or both. A description that is read says at least one of
+/// `source` and `entry`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pages {
-    /// The folder whose files are the pages as they are. None: the pages
-    /// are bundled from `entry`.
+    /// The folder whose files are carried as they are. None: nothing is
+    /// carried, and the pages are the bundle made from `entry`.
     pub source: Option<String>,
-    /// The file the pages are bundled from, by its path in the project.
-    /// The toolkit bundles them. None: the pages are the files of
-    /// `source`.
+    /// The file the pages' script is bundled from, by its path in the
+    /// project. The toolkit bundles it. None: the pages are the files of
+    /// `source` and no more.
     pub entry: Option<String>,
     pub single_page: bool,
     /// The site's content policy, on one line.
     pub policy: String,
+}
+
+impl Pages {
+    /// The page a bundle is put into, by its path in the project:
+    /// `index.html` of `source`, or of the app's own folder where there
+    /// is no `source`. None: the pages have no `entry`, so no bundle.
+    pub fn shell(&self) -> Option<String> {
+        self.entry.as_ref()?;
+        Some(within(self.source.as_deref().unwrap_or("."), "index.html"))
+    }
 }
 
 /// A service the app needs on the chain.
@@ -945,10 +958,6 @@ impl Reader<'_> {
                 }
                 other => return fault(line, format!("[pages] has no key `{other}`. Its keys are: entry, source, single-page, and the table [pages.policy]")),
             }
-        }
-        if let (Some((_, entry)), Some((_, source))) = (&entry, &source) {
-            // (the line of the one that is written second)
-            return fault((*entry).max(*source), "[pages] has both `entry` and `source`: the pages are bundled from one file (entry) or are a folder of files taken as they are (source). Take one of the two out");
         }
         let entry = match entry {
             Some((file, line)) => {

@@ -61,13 +61,17 @@ pub fn plan(app: &App) -> String {
     }
 
     if let Some(pages) = &app.pages {
-        if let Some(entry) = &pages.entry {
+        let mut name = "pages";
+        if let Some(source) = &pages.source {
+            say(name, format!("{source}/, as it is, becomes site/"));
+            name = "";
+        }
+        if let (Some(entry), Some(shell)) = (&pages.entry, pages.shell()) {
             say(
-                "pages",
+                name,
                 format!("bundled from {entry} by the toolkit; the bundle becomes site/"),
             );
-        } else if let Some(source) = &pages.source {
-            say("pages", format!("{source}/, as it is, becomes site/"));
+            say("", format!("the bundle's shell: {shell}"));
         }
         let mode = if pages.single_page {
             "yes (site/_spa)"
