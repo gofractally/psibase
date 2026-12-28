@@ -2038,6 +2038,11 @@ mod tests {
         /// without it: a service's own word, or what a node says on
         /// another status of a token it passed over.
         Says(&'static str, bool, &'static [u8]),
+        /// This status, with the node's sign (true) or without it, AND A
+        /// BODY THAT CANNOT BE READ: the answer says that its body is
+        /// packed (gzip), and its bytes are no gzip stream. The answer's
+        /// head came whole.
+        Unreadable(&'static str, bool),
         /// Answered 307, to a host outside the network
         /// ([`ELSEWHERE_LINE`]), which answers whatever reaches it 401 and
         /// writes the sign's words itself.
@@ -2080,6 +2085,17 @@ mod tests {
             false => String::new(),
         };
         (status, head, body.to_vec())
+    }
+
+    /// What the node of a test answers where the test said the status and
+    /// a body that cannot be read ([`Then::Unreadable`]): with its sign or
+    /// without it, said to be gzip, and bytes that are no gzip stream.
+    fn says_what_does_not_unpack(
+        status: &'static str,
+        sign: bool,
+    ) -> (&'static str, String, Vec<u8>) {
+        let (status, head, body) = says(status, sign, b"no gzip stream");
+        (status, format!("{head}Content-Encoding: gzip\r\n"), body)
     }
 
     /// How a read followed to the host outside the network its 307 names
@@ -2289,6 +2305,7 @@ mod tests {
                     Some(Then::Answered) => a_reads_answer(true, request),
                     Some(Then::Refused) => a_reads_answer(false, request),
                     Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    Some(Then::Unreadable(status, sign)) => says_what_does_not_unpack(status, sign),
                     Some(Then::Elsewhere) => sent_elsewhere(request),
                     None => a_reads_answer(takes.the_token_of(request), request),
                 }
@@ -2304,6 +2321,7 @@ mod tests {
                     Some(Then::Answered) => a_view_files_answer(true, request),
                     Some(Then::Refused) => a_view_files_answer(false, request),
                     Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    Some(Then::Unreadable(status, sign)) => says_what_does_not_unpack(status, sign),
                     Some(Then::Elsewhere) => sent_elsewhere(request),
                     None => a_view_files_answer(takes.the_token_of(request), request),
                 }
@@ -5222,6 +5240,18 @@ mod tests {
         what_it_was_told(plugin, number)
     }
 
+    /// THE DRIVER RUNS UNTIL THE NODE GOT `things` MESSAGES on its event
+    /// sockets in all (what a client sends is with the node a moment after
+    /// the client was told to send it): all the node got by then, in the
+    /// order it came.
+    async fn the_node_got(driver: &mut Driver, node: &Sockets, things: usize) -> Vec<(usize, Got)> {
+        let end = Instant::now() + Duration::from_secs(60);
+        while node.got().len() < things && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        node.got()
+    }
+
     /// THE DRIVER RUNS UNTIL A SIGN-IN OF ITS RENEWAL IS UNDER WAY: begun,
     /// on its thread, and its answer not yet with the driver. Whether one
     /// came to be. NOTHING RUNS BETWEEN THE REFUSAL THAT BEGAN IT AND THIS
@@ -5495,8 +5525,12 @@ mod tests {
     /// ONLY A 401 IS THE SIGN-IN'S. A query the node answers 403, and one
     /// it answers 500, are told as refused, with the status and the
     /// answer's words, as before: nothing is signed, nothing is asked
-    /// again and nobody is led anywhere. THE FAULT: every answer that is
-    /// no success taken for the sign-in's, and signed in for.
+    /// again and nobody is led anywhere. AND THE NODE IS TOLD TO LET GO OF
+    /// EACH, right after its query: a node keeps the subscription of a
+    /// query it made, whatever it answered, so the client ends it there by
+    /// a message of its own. THE FAULT: every answer that is no success
+    /// taken for the sign-in's, and signed in for; a subscription that was
+    /// refused left at the node, which keeps it.
     #[tokio::test]
     async fn a_query_refused_403_or_500_is_told_as_refused_and_makes_no_sign_in() {
         let takes = Takes::of(&[OLD]);
@@ -5508,13 +5542,15 @@ mod tests {
         let bank = banks_plugin(&mut driver);
         subscribes(&mut driver, &bank, "bank", 1);
         let banks = told(&mut driver, &bank, 1, 1, &played, &node, (0, 2)).await;
+        // (The hello, and for each app its query and its let-go.)
+        let got = the_node_got(&mut driver, &node, 5).await;
         assert_eq!(
             (
                 shops,
                 banks,
                 count(&played.lines, LOGIN_LINE),
                 led_to(&driver),
-                node.queries()
+                got
             ),
             (
                 vec![Err(
@@ -5525,7 +5561,13 @@ mod tests {
                 )],
                 0,
                 (false, false, false),
-                vec![asked(1, OLD), asked(2, OLD)]
+                vec![
+                    (0, Got::hello(OLD)),
+                    (0, Got::query(1, OLD)),
+                    (0, Got::let_go("shop")),
+                    (0, Got::query(2, OLD)),
+                    (0, Got::let_go("bank"))
+                ]
             )
         );
     }
@@ -8830,6 +8872,66 @@ mod tests {
                 (false, false, false)
             )
         );
+    }
+
+    /// A REFUSAL'S HEAD WHOSE BODY CANNOT BE READ IS THE REQUEST'S FAILURE,
+    /// AND NOTHING IS SIGNED. The node answers shop's read with a
+    /// refusal's head: a 401 WITH ITS SIGN that the token was passed over,
+    /// and (another session) a 500. Each time it says that the body is
+    /// packed (`Content-Encoding: gzip`) and sends bytes that are no gzip
+    /// stream. The head's word does not win: the plugin is told a failure
+    /// OF THE KIND `host`, and after the kind the node client's own
+    /// sentence, whole; not that the sign-in is no longer taken, and not a
+    /// refusal with the status. Alice's key is open and the node would
+    /// give a sign-in: nothing is signed, the read went out once, the
+    /// token held is the one it was, and nobody is led anywhere. THE
+    /// FAULT: the head read alone: a sign-in made for an answer that could
+    /// not be read, and the read sent again; a refusal told in words no
+    /// answer gave.
+    #[tokio::test]
+    async fn a_refusals_head_whose_body_cannot_be_read_is_the_requests_failure() {
+        let (mut found, mut wanted) = (Vec::new(), Vec::new());
+        for (name, status, sign) in [
+            ("401-sign", "401 Unauthorized", true),
+            ("500", "500 Internal Server Error", false),
+        ] {
+            let takes = Takes::of(&[OLD, GIVEN]);
+            let (mut driver, plugin, _home, played) = a_session_at_its_node(
+                &format!("head-unread-{name}"),
+                false,
+                SignIn::Gives,
+                &takes,
+                true,
+            )
+            .await;
+            // (Two reads so: the plugin's, and the one below that has the
+            // node client's sentence for such an answer.)
+            takes.the_next_reads_go(&[Then::Unreadable(status, sign); 2]);
+            reads(&mut driver, &plugin, 1, "query");
+            let told = answered_within(&mut driver, &plugin, 1, &played.lines, (1, 2)).await;
+            let then = (
+                count(&played.lines, LOGIN_LINE),
+                count(&played.lines, READ_LINE),
+                driver.node.token.get(),
+                led_to(&driver),
+            );
+            let query = a_query();
+            let sentence = match driver
+                .node
+                .read("shop", &query.content_type, query.body)
+                .await
+            {
+                Ok(_) => "the node answered".to_string(),
+                Err(error) => format!("{error:#}"),
+            };
+            found.push((name, told, then));
+            wanted.push((
+                name,
+                Err(format!("host: {sentence}")),
+                (0, 1, Some(OLD.to_string()), (false, false, false)),
+            ));
+        }
+        assert_eq!(found, wanted);
     }
 
     /// AN APP'S FILE ITS SITE REFUSES OF ITS OWN IS THE SITE'S ANSWER, AND
