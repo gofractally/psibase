@@ -91,28 +91,29 @@ mod tests {
     }
 
     /// THE FAULT: a checker of another length made to fit (cut to its
-    /// first 8 bytes, or filled up with zeros) and packed: a claim would
-    /// leave that names code nobody handed in.
+    /// first 32 bytes, filled up with zeros, or the 8 bytes a claim named
+    /// before taken as they are) and packed: a claim would leave that
+    /// names code nobody handed in.
     #[test]
-    fn a_checker_that_is_not_8_bytes_is_refused_and_no_claim_is_made() {
+    fn a_checker_that_is_not_32_bytes_is_refused_and_no_claim_is_made() {
         assert_eq!(
-            [0, 7, 9, 32].map(|length| of(handed(&vec![0xc5; length], &[1, 2, 3]))),
-            [0, 7, 9, 32].map(|length| Err(format!(
-                "the claim's checker is not the 8 bytes of its code's id (its length is {length})"
+            [0, 8, 31, 33].map(|length| of(handed(&vec![0xc5; length], &[1, 2, 3]))),
+            [0, 8, 31, 33].map(|length| Err(format!(
+                "the claim's checker is not the 32 bytes of its code's hash (its length is {length})"
             )))
         );
     }
 
-    /// THE FAULT: the 8 bytes packed in another order (read as a number
-    /// most significant byte first), or changed on the way: the claim
-    /// would name other code, and the node would refuse the transaction.
+    /// THE FAULT: the 32 bytes packed in another order, cut, or changed on
+    /// the way: the claim would name other code, and the node would refuse
+    /// the transaction.
     ///
     /// Held to `signed-transaction.json`, the transaction "two actions,
-    /// two claims": its claims are made here from the ids of
-    /// `code-id.json` as that file writes them, and the whole transaction
-    /// must be the vector's bytes.
+    /// two claims": its claims are made here from the hashes of
+    /// `code-hash.json` as that file writes them, and the whole
+    /// transaction must be the vector's bytes.
     #[test]
-    fn the_8_bytes_leave_as_the_claims_first_member_as_the_vectors_write_it() {
+    fn the_32_bytes_leave_as_the_claims_first_member_as_the_vectors_write_it() {
         let written = case(
             &vectors("signed-transaction.json"),
             "transactions",
@@ -120,18 +121,18 @@ mod tests {
         );
         let bytes = unhex(&written["transaction"]);
         let theirs = psio::from_pssz::<psibase::Transaction>(&bytes).unwrap();
-        let ids = vectors("code-id.json");
-        // (The ids are the other file's; the key and the second claim's
+        let hashes = vectors("code-hash.json");
+        // (The hashes are the other file's; the key and the second claim's
         // data are the vector's own.)
         let claims = [
             "the empty module",
-            "not a module at all (the id is of the bytes, whatever they are)",
+            "not a module at all (the hash is of the bytes, whatever they are)",
         ]
         .iter()
         .zip(&theirs.claims)
         .map(|(code, their)| {
             of(handed(
-                &unhex(&case(&ids, "ids", code)["codeId"]),
+                &unhex(&case(&hashes, "codes", code)["codeHash"]),
                 &their.rawData,
             ))
             .unwrap()
@@ -148,24 +149,25 @@ mod tests {
     fn a_claims_key_bytes_are_untouched() {
         let key: Vec<u8> = (0..=255).collect();
         assert_eq!(
-            [&key[..], &[]].map(|key| of(handed(&[0xc5; 8], key)).map(|claim| claim.rawData)),
+            [&key[..], &[]].map(|key| of(handed(&[0xc5; 32], key)).map(|claim| claim.rawData)),
             [Ok(key.clone()), Ok(vec![])]
         );
     }
 
-    /// THE FAULT: the checker's bytes read as text where they are text (as
-    /// the member was before gofractally/psibase#3275: an account's name):
-    /// 8 bytes that spell a name would then leave as that ACCOUNT's
-    /// number, not as they were handed in.
+    /// THE FAULT: the checker's bytes read as text where they begin like
+    /// text (as the member was before gofractally/psibase#3275: an
+    /// account's name): 32 bytes whose first 8 spell a name would then
+    /// leave as that ACCOUNT's number, and not as they were handed in.
     ///
-    /// (A packed claim is 12 as a u32, the 8 bytes, 12 as a u32, and the
+    /// (A packed claim is 36 as a u32, the 32 bytes, 36 as a u32, and the
     /// data: `claim` in the vectors' generator.)
     #[test]
-    fn eight_bytes_that_spell_a_name_are_an_id_and_not_that_account() {
-        let spelled = b"auth-sig";
+    fn thirty_two_bytes_that_begin_like_a_name_leave_as_they_came() {
+        let mut spelled = [0x5a; 32];
+        spelled[..8].copy_from_slice(b"auth-sig");
         assert_eq!(
-            of(handed(spelled, &[])).map(|claim| psio::to_pssz(&claim)),
-            Ok([&[12, 0, 0, 0][..], spelled, &[12, 0, 0, 0]].concat())
+            of(handed(&spelled, &[])).map(|claim| psio::to_pssz(&claim)),
+            Ok([&[36, 0, 0, 0][..], &spelled, &[36, 0, 0, 0]].concat())
         );
     }
 }

@@ -98,33 +98,34 @@ mod tests {
     /// would sign it, and the node refuses it), or a claim made where the
     /// plugin gave none.
     ///
-    /// (A packed claim is 12 as a u32, the 8 bytes, 12 as a u32, and the
+    /// (A packed claim is 36 as a u32, the 32 bytes, 36 as a u32, and the
     /// data: `claim` in the vectors' generator.)
     #[test]
     fn the_sign_ins_claims_are_the_auth_plugins_one_as_handed_in_or_none() {
-        let (id, key) = ([0xc5, 1, 2, 3, 4, 5, 6, 7], [9, 8, 7]);
+        let hash: [u8; 32] = core::array::from_fn(|at| 0xc5 ^ at as u8);
+        let key = [9, 8, 7];
         assert_eq!(
-            [None, Some(handed(&id, &key))].map(|given| claims(given).map(|claims| claims
+            [None, Some(handed(&hash, &key))].map(|given| claims(given).map(|claims| claims
                 .iter()
                 .map(|claim| psio::to_pssz(claim))
                 .collect::<Vec<_>>())),
             [
                 Ok(vec![]),
                 Ok(vec![
-                    [&[12, 0, 0, 0][..], &id, &[12, 0, 0, 0], &key].concat()
+                    [&[36, 0, 0, 0][..], &hash, &[36, 0, 0, 0], &key].concat()
                 ])
             ]
         );
     }
 
     /// THE FAULT: the refusal passed over, and the sign-in made without
-    /// the claim whose checker is not an id: signed by nothing, where the
-    /// person should be told why no sign-in was made.
+    /// the claim whose checker is no whole hash: signed by nothing, where
+    /// the person should be told why no sign-in was made.
     #[test]
-    fn a_claim_whose_checker_is_not_an_id_ends_the_sign_in() {
+    fn a_claim_whose_checker_is_no_whole_hash_ends_the_sign_in() {
         assert_eq!(
-            [7, 9].map(|length| claims(Some(handed(&vec![0xc5; length], &[9, 8, 7])))),
-            [7, 9].map(|length| Err(packed_claim::not_an_id(length)))
+            [8, 33].map(|length| claims(Some(handed(&vec![0xc5; length], &[9, 8, 7])))),
+            [8, 33].map(|length| Err(packed_claim::not_a_hash(length)))
         );
     }
 

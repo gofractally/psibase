@@ -304,7 +304,7 @@ mod tests {
     /// A claim as it is kept for the open transaction: packed when it was
     /// added. `tag` is its data, to tell it from the others.
     fn kept(tag: u8) -> psibase::Claim {
-        packed_claim::of(handed(&[0xc5; 8], &[tag])).unwrap()
+        packed_claim::of(handed(&[0xc5; 32], &[tag])).unwrap()
     }
 
     /// The vectors' transaction with two claims.
@@ -328,28 +328,28 @@ mod tests {
             })
         };
         assert_eq!(
-            [tags_with(Some(handed(&[0xc5; 8], &[1]))), tags_with(None)],
+            [tags_with(Some(handed(&[0xc5; 32], &[1]))), tags_with(None)],
             [Ok(vec![1, 2, 3, 4, 5]), Ok(vec![2, 3, 4, 5])]
         );
     }
 
     /// THE FAULT: an evidence's claim made again on its way into the
-    /// transaction (its id read as an account's number and tidied as one),
-    /// or left out: the claim would name other code than the id it was
-    /// handed in with.
+    /// transaction (its hash cut to the 8 bytes a claim named before, or
+    /// read as a number and tidied as one), or left out: the claim would
+    /// name other code than the hash it was handed in with.
     ///
     /// Held to `signed-transaction.json`, "two actions, two claims": the
     /// first claim as the user's auth plugin hands it in, the second as an
     /// evidence's was kept; the whole transaction must be the vector's
     /// bytes.
     #[test]
-    fn an_evidences_claim_leaves_with_the_id_it_was_kept_with() {
+    fn an_evidences_claim_leaves_with_the_hash_it_was_kept_with() {
         let (theirs, bytes) = theirs();
         let [key, evidence] = &theirs.claims[..] else {
             panic!("the vector has two claims")
         };
         let claims = transaction_claims(
-            Some(handed(&key.service.value.to_le_bytes(), &key.rawData)),
+            Some(handed(&key.verifier, &key.rawData)),
             &[],
             &[(evidence.clone(), vec![1, 2, 3])],
         )
@@ -365,20 +365,20 @@ mod tests {
     /// transaction made with the other claims alone: nothing of the user's
     /// would sign it.
     #[test]
-    fn a_users_claim_whose_checker_is_not_an_id_gives_no_claims_at_all() {
+    fn a_users_claim_whose_checker_is_no_whole_hash_gives_no_claims_at_all() {
         assert_eq!(
-            [7, 9].map(|length| transaction_claims(
+            [8, 33].map(|length| transaction_claims(
                 Some(handed(&vec![0xc5; length], &[1])),
                 &[kept(2)],
                 &[(kept(3), vec![])]
             )),
-            [7, 9].map(|length| Err(packed_claim::not_an_id(length)))
+            [8, 33].map(|length| Err(packed_claim::not_a_hash(length)))
         );
     }
 
-    /// THE FAULT: a claim's id written to the log as an account's name (as
-    /// it was before gofractally/psibase#3275, when the member was one):
-    /// 8 bytes of a hash printed as a name that nobody has.
+    /// THE FAULT: a claim's checker written to the log as an account's name
+    /// (as it was before gofractally/psibase#3275, when the member was
+    /// one): bytes of a hash printed as a name that nobody has.
     #[test]
     fn the_log_of_a_transaction_says_how_many_claims_it_has_and_names_none() {
         assert_eq!(
