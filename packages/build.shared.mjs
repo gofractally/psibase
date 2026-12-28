@@ -6,6 +6,12 @@ import path from 'path';
 // installed: never a source of the build.
 const NOT_SOURCE = new Set(['target', '.tmp', 'dist', '.vite-cache', '.svelte-kit', 'node_modules']);
 
+// A file a build writes into a directory that holds sources, known by the
+// end of its name, and never a source either: what `tsc -b` keeps of a
+// check, beside a tsconfig.json that names no other place for it (the
+// shared page library's, in the folder every page is built from).
+const NOT_SOURCE_FILE = /\.tsbuildinfo$/;
+
 // The settings rustup and cargo take from a folder for every build that is
 // started in it or below it: which compiler builds, and for which target
 // and with which flags.
@@ -168,7 +174,7 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
       if (fs.statSync(filePath).isDirectory()) {
         if (NOT_SOURCE.has(item) || outputs.has(filePath)) continue;
         calculateFileHashes(filePath, into);
-      } else {
+      } else if (!NOT_SOURCE_FILE.test(item)) {
         hashFile(filePath, into);
       }
     }
