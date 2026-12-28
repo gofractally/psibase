@@ -507,8 +507,8 @@ pub mod service {
     use producers_core::{
         change_bytes, fingerprint, max_producers_bounds, ui_event_bounds, AccountRelease, Card,
         Change, ProducersUi, Release, APPLIED, BLOCK_SIZE, CALL_DEPTH, EXPIRED, MAX_ENDPOINT,
-        MAX_LABEL, MAX_RESULTS, MAX_UPGRADES, NO, NONE, OWN_KEY_INTERVAL, REFUSED, SERVICES, VOID,
-        WITHDRAWN, YES,
+        MAX_LABEL, MAX_NAMED, MAX_OPEN, MAX_RESULTS, MAX_UPGRADES, NO, NONE, OWN_KEY_INTERVAL,
+        REFUSED, SERVICES, VOID, WITHDRAWN, YES,
     };
     use psibase::files_format::Cid;
     use psibase::services::accounts::{self, NewAccountMode};
@@ -518,15 +518,11 @@ pub mod service {
     use psibase::*;
     use psio::pssz::BoundedString;
 
-    /// The most decisions open at a time.
-    const MAX_OPEN: usize = 32;
     /// A decision is open this many seconds.
     const LIFETIME: u32 = 604_800;
     /// The most decisions and named releases past their time that one
     /// action retires, together.
     const MAX_RETIRED_PER_ACTION: usize = 2;
-    /// The most releases named at a time.
-    const MAX_NAMED: usize = 8;
     const NOT_A_PRODUCER: &str = "only a producer in force opens or votes on a decision";
     const NO_SUCH_DECISION: &str = "no such decision";
     const NOT_IN_FORCE: &str = "only a producer in force takes a key of its own";
@@ -1732,10 +1728,9 @@ pub mod service {
             return id;
         }
 
-        check(
-            table.get_index_pk().iter().take(MAX_OPEN).count() < MAX_OPEN,
-            "32 decisions are open",
-        );
+        if table.get_index_pk().iter().take(MAX_OPEN).count() >= MAX_OPEN {
+            abort_message(&format!("{MAX_OPEN} decisions are open"));
+        }
         let ids = NextIdTable::read_write();
         let id = ids.get_index_pk().get(&()).map_or(1, |next| next.id);
         let Some(next) = id.checked_add(1) else {

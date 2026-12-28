@@ -52,8 +52,8 @@ mod service {
         UpgradeMade,
     };
     use producers_core::{
-        max_producers_bounds, ui_event_bounds, Change, BLOCK_SIZE, CALL_DEPTH, OWN_KEY_INTERVAL,
-        SERVICES,
+        max_producers_bounds, ui_event_bounds, Change, BLOCK_SIZE, CALL_DEPTH, MAX_NAMED, MAX_OPEN,
+        MAX_PAGE, MAX_RESULTS, OWN_KEY_INTERVAL, SERVICES,
     };
     use producers_service::tables::{
         CandidateInfo, CandidateInfoTable, CardTable, DecisionTable, FrozenTable, OwnKeyTable,
@@ -66,11 +66,6 @@ mod service {
     const PRODUCERS: AccountNumber = producers_service::SERVICE;
     const SIGN_IN: &str = "not authorized: sign in to read the producers";
     const FOR_PRODUCERS: &str = "not authorized: for the producers";
-    /// The most candidates one page answers.
-    const MAX_PAGE: u32 = 100;
-    /// The most open decisions, and the most results, the service keeps.
-    const MAX_ROWS: usize = 32;
-
     fn status() -> StatusRow {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
         kv_get::<StatusRow, _>(&native, &status_key())
@@ -233,7 +228,7 @@ mod service {
             self.asker()?;
             let first = first.unwrap_or(MAX_PAGE);
             if first > MAX_PAGE {
-                return Err("at most 100 candidates in one query".into());
+                return Err(format!("at most {MAX_PAGE} candidates in one query"));
             }
             let (producers, _) = in_force();
             let index = CandidateInfoTable::with_service(PRODUCERS).get_index_pk();
@@ -295,7 +290,7 @@ mod service {
             Ok(DecisionTable::with_service(PRODUCERS)
                 .get_index_pk()
                 .iter()
-                .take(MAX_ROWS)
+                .take(MAX_OPEN)
                 .map(|row| decision_view(row, &producers, bft))
                 .collect())
         }
@@ -309,7 +304,7 @@ mod service {
                 .get_index_pk()
                 .iter()
                 .rev()
-                .take(MAX_ROWS)
+                .take(MAX_RESULTS)
                 .map(|row| Ended {
                     id: row.id,
                     kind: row.change.kind().into(),
@@ -347,7 +342,7 @@ mod service {
             Ok(ReleaseTable::with_service(PRODUCERS)
                 .get_index_pk()
                 .iter()
-                .take(MAX_ROWS)
+                .take(MAX_NAMED)
                 .map(release_view)
                 .collect())
         }

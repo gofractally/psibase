@@ -30,9 +30,11 @@ use crate::views::{Candidate, CandidatePage, Decision, Ended, Me, Network, Relea
 use psio::graphql::prepared::{self, Answer};
 use psio::graphql::FieldError;
 
-/// The most candidates one page of the service answers: what the plugin
-/// asks for, and holds where they are all of them.
-pub const PAGE: u32 = 100;
+/// The most candidates one page of the service answers
+/// (`producers_core::MAX_PAGE`, the one place it is written): what the
+/// plugin is answered where it names no number, and holds where they
+/// are all of them.
+pub const PAGE: u32 = producers_core::MAX_PAGE;
 
 psio_pql_macros::pql_query! {
     pub mod whole,
@@ -45,7 +47,7 @@ psio_pql_macros::pql_query! {
             pending { sinceBlock bft \
                 producers { account keyService keyId key \
                     card { peer operator country site contact software } } } } \
-        candidates(first: 100) { \
+        candidates { \
             candidates { account endpoint keyService keyId key proven finality producer \
                 card { peer operator country site contact software } } \
             next } \

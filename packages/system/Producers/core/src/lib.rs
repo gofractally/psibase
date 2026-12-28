@@ -94,6 +94,13 @@ pub const VOID: u8 = 5;
 /// ended, by their numbers. One more ends, and the lowest number goes.
 /// A reader that keeps the results by the service's events keeps as many.
 pub const MAX_RESULTS: usize = 32;
+/// The most decisions open at a time.
+pub const MAX_OPEN: usize = 32;
+/// The most releases named at a time.
+pub const MAX_NAMED: usize = 8;
+/// The most candidates one page of the query service answers, and how
+/// many it answers where a query names no number.
+pub const MAX_PAGE: u32 = 100;
 
 /// How many upgrades the service keeps the way back from: the last this
 /// many that were made (a going back is one), by their numbers. One more
