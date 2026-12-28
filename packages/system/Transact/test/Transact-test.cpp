@@ -3260,12 +3260,18 @@ TEST_CASE("Test push_transaction")
          // the write is forbidden to a claim's code, not because of
          // other errors.
          auto strx = claimed(flags);
-         auto act  = makeVerify(strx, t.hashToSign(strx), 0);
-         // An action names the ACCOUNT, where the claim names the code,
-         // and needs a valid sender. The sender is irrelevant for this
-         // particular test, so just pick alice.
-         act.service = verifyFlags;
-         act.sender  = alice;
+         // The claim's entry names the code by its hash, which stands
+         // before the arguments. An action of a transaction names the
+         // ACCOUNT and needs a valid sender: it carries the same method
+         // and the arguments without the hash. The sender is irrelevant
+         // for this particular test, so just pick alice.
+         const auto entry = makeVerifyByHash(strx, t.hashToSign(strx), 0);
+         const auto named = codeNamed(entry);
+         REQUIRE(named);
+         Action act{.sender  = alice,
+                    .service = verifyFlags,
+                    .method  = entry.method,
+                    .rawData = {named.arguments.begin(), named.arguments.end()}};
          CHECK(Result<void>{t.pushTransaction(t.makeTransaction({act}))}.succeeded());
       }
       // The code opens the database ITSELF (the node's `kvOpen`,

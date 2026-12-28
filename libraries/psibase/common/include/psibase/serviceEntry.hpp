@@ -104,7 +104,21 @@ namespace psibase
    Action makeVerify(const Checksum256&    transactionHash,
                      const Claim&          claim,
                      std::span<const char> proof);
-   Action makeVerify(const SignedTransaction& trx,
-                     const Checksum256&       transactionHash,
-                     std::size_t              idx);
+
+   // `makeVerify` for proof `idx` of a transaction: the action that enters
+   // the code the transaction's claim `idx` names BY ITS HASH. The twin of
+   // Rust's `make_verify_for`.
+   //
+   // IT HAS A NAME OF ITS OWN SINCE THE ACTION IT MAKES CHANGED. This
+   // function was an overload of `makeVerify` with these same arguments,
+   // and the action it made entered an ACCOUNT, the one the claim named:
+   // `service` was that account. The action it makes now has `service` 0
+   // and the hash before its arguments, and is run by entering the code
+   // the hash names (`verifyRunNames`), never an account. A caller written
+   // for the action of before would compile unchanged against the old
+   // name and enter account 0; under this name it does not compile until
+   // it is moved.
+   Action makeVerifyByHash(const SignedTransaction& trx,
+                           const Checksum256&       transactionHash,
+                           std::size_t              idx);
 }  // namespace psibase

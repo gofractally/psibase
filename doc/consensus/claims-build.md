@@ -9426,14 +9426,27 @@ changed or does not compile. So Hc holds, of each:
   Both go on CHECKING. They are code its other users still run, and such a rule is not
   answered with a refusal. THE LINES ITS COMPILER FORCES were counted again, each one
   read (the "20 lines in 9 files" this text had was a search's, and wrong of four
-  files): about 35 lines in 8 files, beside the shared header's 25. They are
+  files): about 36 lines in 9 files, beside the shared header's 25, and one line of a
+  test. They are
   `NativeFunctions.cpp`, the rule above; `OpenSSLProver.cpp`, 5 (a claim formed with a
   service, and answered for by it); `Prover.cpp`, `VerifyProver.cpp` and `proveKey.cpp`,
   one each (the test for no code); `TestVault.cpp`, one (a claim formed);
-  `TransactionContext.cpp`, one (the entry); and `programs/psinode/main.cpp`, ONE, where
-  a claim's member is compared with a key's. `ForkDb.hpp`, `bft.hpp` and
-  `BlockContext.cpp` have none of their own: they call the shared rule. Ten more lines
+  `TransactionContext.cpp`, one (the entry); `BlockContext.cpp`, one (:1501, the entry of
+  a TRANSACTION's claim, below); and `programs/psinode/main.cpp`, ONE, where
+  a claim's member is compared with a key's. `ForkDb.hpp` and `bft.hpp` have none of
+  their own: they call the shared rule. Ten more lines
   of `main.cpp` read the `service` of a KEY, which names the key's type and stays (H.2).
+  THE LINE OF `BlockContext.cpp` WAS ONE NO COMPILER FORCED, and this text said the file
+  had none (second reading of the build). It asks the library for the action that checks
+  proof `i` of a transaction and runs it (`execNonTrxAction`). The library's function
+  kept its name and its arguments while the action it makes changed: `service` was the
+  claim's account, and is 0 with the hash before the arguments. The line compiled as it
+  stood and entered account 0. So the function has a name of its own now,
+  `makeVerifyByHash` (`libraries/psibase/common/include/psibase/serviceEntry.hpp`), and
+  the line does not compile until it is moved to enter the code the hash names. The
+  same call is in a test of that program,
+  `libraries/psibase/native/tests/PsizamTests.cpp` (:1462, the action a token is made
+  over), which stops compiling with it. Both are left so on purpose.
   The member is 32 bytes, compared and copied as bytes. THE PROGRAM REFUSES IN WORDS
   ONLY WHERE A WHOLE FEATURE IS THE OTHER HALF'S: the entry by hash, the lookup of H.3,
   a block's claim run from the list. There it says `the node program written in C++
