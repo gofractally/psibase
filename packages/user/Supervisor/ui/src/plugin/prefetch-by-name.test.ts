@@ -1,9 +1,9 @@
 // THE LISTS OF PLUGINS EACH APP NEEDED LAST TIME ARE ONE RECORD, READ BY THE APP'S NAME, and the record comes from
 // the storage's text (one key of `localStorage`). EVERY NAME IS A NAME LIKE ANY OTHER THERE, also one that every
 // object has a member of (`constructor`, `toString`, `hasOwnProperty`, `__proto__`): an app of that name with no
-// list kept has an empty one, a list kept for it is read back, and another app's list stays as it is. A key
-// `__proto__` in the storage's text is an entry like any other: read back under its name, and nothing of it is
-// another app's.
+// list kept has an empty one, a list kept for it is read back, what its page needs next is added after it, and
+// another app's list stays as it is. A key `__proto__` in the storage's text is an entry like any other: read back
+// under its name, and nothing of it is another app's.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What the one question for the current versions of the wanted files was asked: the files of the list that was read. */
@@ -82,6 +82,23 @@ describe("the lists of plugins an app needed last time, read by the app's name",
         expect(await startOf(app)).toEqual(bobs);
         // FAULT CAUGHT: another app is given this app's list.
         expect(await startOf("alice")).toEqual(alices);
+    });
+
+    it.each(NAMES)("an app named %s with a list kept: a plugin its page needs is added after it, and both are asked for at its next start; another app's list stays", async (app) => {
+        window.localStorage.setItem(KEY, JSON.stringify({ alice: ["alice:plugin"], [app]: ["bob:plugin"] }));
+        const next = await page();
+        next.fetchLastUsed(app, async () => null);
+        next.notePlugin(ALICE);
+        // (The timer's writing comes before any answer about the kept plugin's file: nothing leaves the list as not had.)
+        vi.advanceTimersByTime(200);
+        // FAULT CAUGHT: the list kept before is not read at the writing, and what the page needs replaces it; or
+        // what the page needs is put before it; or the other app's list is lost with the writing.
+        expect(kept()).toEqual([
+            ["alice", ["alice:plugin"]],
+            [app, ["bob:plugin", "alice:plugin"]],
+        ]);
+        // FAULT CAUGHT: only one of the list is asked for at the app's next start.
+        expect(await startOf(app)).toEqual({ files: [[...bobs.files[0], ...alices.files[0]]], maps: ["bob", "alice"] });
     });
 
     it("a key `__proto__` in the storage's text is an entry like any other: read back under its name, and nothing of it is another app's", async () => {
