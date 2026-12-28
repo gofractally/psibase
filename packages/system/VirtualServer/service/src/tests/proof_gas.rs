@@ -260,8 +260,8 @@ fn a_time_over_the_largest_the_service_bills_fails_the_transaction(
 // the first one's amount would be refused for that and never reach the
 // sum: so this test was first written, and so it could not have turned
 // green.
-// WHAT THIS DOES NOT SHOW: that a block's start begins a new sum
-// (`RateLimitPricing::new_block`; read, not run here).
+// WHAT THIS DOES NOT SHOW: that a later block begins a new sum
+// (`roll::Rate::step`; read, not run here).
 // FAULT THIS CATCHES: the sum added with a plain `+=`, which the
 // packages' release build does not check: the third charge would go
 // through with no error.

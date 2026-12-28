@@ -205,7 +205,10 @@ def counters(node):
 def idle_sweep(node, method, results, lost_log, load=0):
     gaps = list(range(args.lo, args.hi + 1, args.step))
     loading = [True]
-    gql = json.dumps({'query': 'query { producers { name } }'}).encode()
+    # (a question of the producers, asked as nobody: `http` compiles the
+    # text and the service refuses the field; it is load, and its answer
+    # is not read)
+    gql = json.dumps({'query': '{ network { producers { account } } }'}).encode()
 
     def background():
         # what a test does beside the request that meets the timer: other
@@ -278,7 +281,10 @@ def idle_sweep(node, method, results, lost_log, load=0):
 
 def busy(node, seconds, stats, lost_log):
     stop = time.monotonic() + seconds
-    gql = json.dumps({'query': 'query { producers { name } }'}).encode()
+    # (a question of the producers, asked as nobody: `http` compiles the
+    # text and the service refuses the field; it is load, and its answer
+    # is not read)
+    gql = json.dumps({'query': '{ network { producers { account } } }'}).encode()
 
     def worker(kind):
         s = None

@@ -40,7 +40,7 @@ struct Case {
 #[allow(non_snake_case)]
 struct Listed {
     account: String,
-    codeId: String,
+    codeHash: String,
 }
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -138,15 +138,18 @@ fn what_the_host_hands_over_is_read_as_the_vector_says() {
                     .iter()
                     .map(|entry| Checker {
                         account: entry.account.parse().unwrap(),
-                        code_id: unhex(&entry.codeId).try_into().unwrap(),
+                        code_hash: unhex(&entry.codeHash).try_into().unwrap(),
                     })
                     .collect();
                 assert_eq!(read.as_ref().ok(), Some(&said), "{}", case.name);
-                // And the name a key is shown under comes from that list: each id's first holder.
+                // And the name a key is shown under comes from that list: each hash's first holder.
                 for entry in &said {
-                    let first = said.iter().find(|e| e.code_id == entry.code_id).unwrap();
+                    let first = said
+                        .iter()
+                        .find(|e| e.code_hash == entry.code_hash)
+                        .unwrap();
                     assert_eq!(
-                        checker_account(read.as_ref().unwrap(), &entry.code_id),
+                        checker_account(read.as_ref().unwrap(), &entry.code_hash),
                         Some(first.account),
                         "{}",
                         case.name
@@ -189,14 +192,14 @@ fn a_refused_list_is_said_in_the_readers_words_with_the_accounts_name() {
         said("one byte short").as_deref(),
         Some(
             "the node's list of this chain's checkers cannot be read: \
-             its 47 bytes are no whole number of 16-byte entries"
+             its 119 bytes are no whole number of 40-byte entries"
         )
     );
     assert_eq!(
-        said("an id of 8 zero bytes").as_deref(),
+        said("a hash of 32 zero bytes").as_deref(),
         Some(
             "the node's list of this chain's checkers cannot be read: \
-             the id it gives `verify-r1` is 8 zero bytes, which name no code"
+             the hash it gives `verify-r1` is 32 zero bytes, which name no code"
         )
     );
     assert_eq!(

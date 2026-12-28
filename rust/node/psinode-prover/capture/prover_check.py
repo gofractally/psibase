@@ -60,7 +60,7 @@ sys.path.insert(0, os.path.join(REPO, 'external', 'psio', 'python', 'src'))
 
 import psinode      # noqa: E402
 import psio         # noqa: E402
-from psibase import Action, Claim, Transaction, SignedTransaction  # noqa: E402
+from psibase import Action, Transaction, SignedTransaction  # noqa: E402
 
 ORDERS = {
     'verify-k1': 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141,
@@ -413,10 +413,13 @@ class Check:
     def signed(self, node, sender, signer, mutate=None, claim=None):
         '''A transaction of `sender` (setAuthServ to what it already uses) signed by the Rust prover.
 
-        signer: (service, keyfile). mutate(signature, packed) changes the proof. claim overrides the claim.'''
+        signer: (service, keyfile): the account of the key's checker, and the key.
+        mutate(signature, packed) changes the proof. claim overrides the claim.
+        The claim names the code that account holds on the node's chain now, by
+        the hash of that code (psinode.key_claim).'''
         service, keyfile = signer
         rawData = bytes.fromhex(self.rust('public', keyfile))
-        the_claim = claim or Claim(service, rawData)
+        the_claim = claim or psinode.key_claim(node.checkers(), rawData, service)
         trx = Transaction(self.tapos(node), actions=[Action(sender, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})],
                           claims=[the_claim])
         packed = node.pack_transaction(trx)
@@ -482,7 +485,7 @@ class Check:
 
         # ---- the node's keys --------------------------------------------
         print('keys through the node', flush=True)
-        producer_keys = []   # (label, claim)
+        producer_keys = []   # (label, key: as the node answers it, named by its type)
 
         # Keys the node generates; it writes them to its config file.
         #
@@ -500,18 +503,18 @@ class Check:
             ok, claims = self.new_key(a, {'service': service})
             if not self.record('node generates a key for %s' % service, ok, error=None if ok else claims):
                 continue
-            claim = claims[0]
-            self.keys.append({'service': claim['service'], 'rawData': claim['rawData'].lower(), 'origin': 'node generated'})
-            producer_keys.append(('node-generated ' + service, claim))
+            key = claims[0]
+            self.keys.append({'service': key['service'], 'rawData': key['rawData'].lower(), 'origin': 'node generated'})
+            producer_keys.append(('node-generated ' + service, key))
             lines_after = self.config_keys(a)
             if service in vault_kinds and lines_after == lines_before:
                 self.info('node-generated %s key is the key of the node\'s vault: it has no config line, so the two '
                           'config line checks and the compressed-point check are not made for it' % service,
-                          claim=claim, public_key_bytes=len(bytes.fromhex(claim['rawData'])))
+                          claim=key, public_key_bytes=len(bytes.fromhex(key['rawData'])))
                 self.same('node-generated %s key (the vault\'s): the claim names the service asked for' % service,
-                          claim['service'], service)
+                          key['service'], service)
                 self.record('node-generated %s key (the vault\'s) is listed by GET /native/admin/keys' % service,
-                            claim in self.admin_keys(a))
+                            key in self.admin_keys(a))
                 ok2, again = self.new_key(a, {'service': service})
                 self.record('node-generated %s key (the vault\'s): asked again, the same key and still no config line'
                             % service, ok2 and again == claims and self.config_keys(a) == lines_before,
@@ -522,16 +525,16 @@ class Check:
                                before=len(lines_before), after=len(lines_after)):
                 continue
             line = lines_after[-1]
-            self.vectors.append({'line': line, 'claim': claim, 'origin': 'node generated'})
+            self.vectors.append({'line': line, 'claim': key, 'origin': 'node generated'})
             self.same('node-generated %s key: Rust reads the config line, same claim' % service,
-                      json.dumps(claim, separators=(',', ':')), self.rust('key-option', line))
+                      json.dumps(key, separators=(',', ':')), self.rust('key-option', line))
             # Rust writes the same private key bytes back
             keyfile = os.path.join(d, 'node-%s.der' % service)
             with open(keyfile, 'wb') as f:
                 f.write(bytes.fromhex(json.loads(line)['rawData']))
             self.same('node-generated %s key: Rust writes the same config line' % service,
                       line, self.rust('claim-key', service, keyfile))
-            self.record('node-generated %s key is compressed' % service, len(bytes.fromhex(claim['rawData'])) in (56, 59))
+            self.record('node-generated %s key is compressed' % service, len(bytes.fromhex(key['rawData'])) in (56, 59))
 
         # Keys Rust wrote; the node loads them.
         n = 0
@@ -577,11 +580,11 @@ class Check:
         print('the node signs blocks', flush=True)
         a.push_action('transact', 'transact', 'setSnapTime', {'seconds': 1})
         used = []
-        for label, claim in producer_keys:
+        for label, key in producer_keys:
             last = None
             for _ in range(15):
                 try:
-                    a.set_producers([{'name': 'a', 'auth': claim}], algorithm='cft')
+                    a.set_producers([{'name': 'a', 'auth': key}], algorithm='cft')
                     last = None
                     break
                 except psinode.TransactionError as e:
@@ -591,7 +594,10 @@ class Check:
             if not self.record('producer key: ' + label, last is None, error=str(last)[:300] if last else None):
                 continue
             self.wait_blocks(a, self.args.blocks_per_key)
-            used.append({'label': label, 'claim': claim, 'head': self.head(a)['blockNum']})
+            # What is recorded is the producer's CLAIM: it names the code that
+            # checks the key by the hash the chain's node gives for it now
+            used.append({'label': label, 'claim': psinode.producer_claim(a.checkers(), key),
+                         'head': self.head(a)['blockNum']})
 
         # ---- Rust signs -------------------------------------------------
         print('Rust signs transactions', flush=True)
@@ -876,7 +882,7 @@ class Check:
                     continue
                 for bad in (False, True):
                     trx = Transaction(self.tapos(chain), actions=[Action(name, 'accounts', 'setAuthServ', {'authService': 'auth-sig'})],
-                                      claims=[Claim(service, spki)])
+                                      claims=[psinode.key_claim(chain.checkers(), spki, service)])
                     packed = chain.pack_transaction(trx)
                     sig = bytes.fromhex(self.rust('pkcs11', module, 'sign', uri, h.softhsm_pin, c['rawData'], packed.hex(), env=hsm_env))
                     if bad:

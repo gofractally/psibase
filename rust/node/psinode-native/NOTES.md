@@ -31,7 +31,7 @@ open. `writeOnly` differs, and has to: see "What differs".
 
 | Where | What | Ports |
 |---|---|---|
-| `src/native_functions.rs` | `NativeFunctions` (what a wasm store holds) and `psizam::engine::Host` for it: the 37 host functions, the constrained-write checks, `kvNotify`, `getDelta` | `NativeFunctions.{hpp,cpp}` |
+| `src/native_functions.rs` | `NativeFunctions` (what a wasm store holds) and `psizam::engine::Host` for it: the 42 host functions, the constrained-write checks, `kvNotify`, `getDelta` | `NativeFunctions.{hpp,cpp}` |
 | `src/bucket_set.rs` | `Bucket`, `BucketSet`, `KvMode`, `KvResource*`, call flags | `BucketSet.{hpp,cpp}`, part of common `db.hpp` |
 | `src/execution_context.rs` | `ExecutionContext`: `getCode`, the compiled module, lazy instantiation, `run`, the entry points, `onTransferControl`, the sudo rule | `ExecutionContext.hpp`, `ExecutionContextWasmtime.cpp:515-906` |
 | `src/action_context.rs` | `ActionContext` | `ActionContext.hpp` |
@@ -331,6 +331,7 @@ is tested (see "Results", 4).
 | `eventsRegion`, `eventsWait` | 1244-1256 | `indexerOf`'s checks, then "Events are indexed on the indexer's thread only" outside the indexer's context. In it: the region and the wait of `event_indexer.rs` ("Events" below). |
 | `socketSubscribe` | 1274-1294 | The checks, then "Malformed arguments to socketSubscribe" for bytes that are not a `UiSubscription`; `-ENOSYS` on a node that keeps no events or serves no sockets, `-EBADF` for a number that is no socket, `-ENOTSUP` for a socket that cannot be sent events; otherwise the socket's sink and the subscription go to the hub (`ui_events.rs`) and the result is 0. |
 | `kvGetStorageUsage` | | gofractally/psibase#2437: the four storage counters of the execution, privileged services only. It replaced `kvGetTransactionUsage`. |
+| `getCalledServices` | | gofractally/psibase#3275: the accounts the execution has counted in its own run mode (`TransactionContext::called_services`: one walk of the service count's names, nothing kept for it), privileged services only. Not in the C++ node yet (`doc/consensus/cpp-follows.md`). |
 
 `kvNotify` is gone (gofractally/psibase#2437): a write calls no service. The node counts what the write adds or removes (`TransactionContext::storage_usage`) and the transaction service reads the counts.
 

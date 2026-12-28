@@ -96,7 +96,7 @@ fn valid_vectors() {
         // The command line: the key a signer's claim carries, and the
         // public key that -k stores, name the point in the form the string
         // asks for. It is a key verify-k1 takes; which CODE checks it on a
-        // chain is not the key's to say (tests/claim_ids.rs).
+        // chain is not the key's to say (tests/claim_hashes.rs).
         let expected = spki(if compressed {
             &compressed_key
         } else {

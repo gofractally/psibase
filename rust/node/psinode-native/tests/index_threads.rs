@@ -1273,7 +1273,7 @@ fn genesis(load: Load) -> SignedTransaction {
             CodeRow::IS_VERIFY,
             hashing_checker(true),
         ));
-        // (code that a transaction's claim names by its id: held by an
+        // (code that a transaction's claim names by its hash: held by an
         // account, which needs no flag for it)
         data.services
             .push(service("idxshav", 0, hashing_checker(false)));

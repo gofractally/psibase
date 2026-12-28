@@ -149,7 +149,10 @@ fn pat() -> (Host, [Vec<u8>; 3]) {
             answer(&frank, own_answer("frank")),
         ],
     );
-    host.checker_list = checker_list(&[("verify-r1", "98a79e4eef215b72")]);
+    host.checker_list = checker_list(&[(
+        "verify-r1",
+        "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211",
+    )]);
     (host, [accounts, waiting, frank])
 }
 

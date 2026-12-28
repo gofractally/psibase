@@ -12,12 +12,13 @@
 // is pushed are written here, with the shared library's packer. The node
 // packs an action's own arguments (the auth service's `pack_action`) and
 // nothing else: a claim's verifier is never handed to it as text.
-// (These modules of the shared library, from their source: with the one of the refusals' words they read, they
-// import nothing else, and the sign-in pages take nothing more with them. The method's number is this package's
-// ../method-number.ts, which brings the name codec of psio and nothing else of it.)
+// (These two modules of the shared library, from their source: they import nothing. The header and the head come
+// from the library's entry `./tapos`, which reads the head with the format library's reader and so brings that
+// library to the sign-in pages; beside it, the one module of the refusals' words. The method's number is this
+// package's ../method-number.ts, which brings the name codec of psio and nothing else of it.)
 import { accountNumber } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { packSignedTransaction, packTransaction, whatAKeySigns } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "@psibase/common-lib/tapos";
 import { noteResponse, noteSending } from "../host/signed-log";
 import { actionMethod } from "../method-number";
 import { storedChecker } from "../stored-checker";

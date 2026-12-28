@@ -16,7 +16,8 @@
 //   cli/
 //     cli.wasm.br              the terminal view, fetched as /cli/cli.wasm
 //   site/                      the pages
-//     index.html  style.css  todo.js
+//     index.html  style.css    the project's site/, as it is
+//     app.js                   the page's script, made from ui/src/todo.ts
 //     _csp                     the site's content policy, on one line
 //
 // A code file is named for the project (todo), then its kind. The names are
@@ -63,8 +64,16 @@ const compressed = (from, to) =>
 compressed("target/wasm32-wasip1/release/todo_client_plugin.wasm", join(folder, "client", "client-plugin.wasm.br"));
 compressed("target/wasm32-unknown-unknown/release/todo_cli.wasm", join(folder, "cli", "cli.wasm.br"));
 
-// The pages.
-cpSync("site/dist", join(folder, "site"), { recursive: true });
+// The pages: the project's site/ as it is, and beside it the page's script.
+// The script is named app.js in every app's folder, whatever file it was
+// made from. The page (site/index.html, the shell) names the script by the
+// file it is made from, once; in the folder that line names ./app.js.
+cpSync("site", join(folder, "site"), { recursive: true });
+copyFileSync("ui/dist/todo.js", join(folder, "site", "app.js"));
+const made_from = '<script type="module" src="/ui/src/todo.ts"></script>';
+const shell = readFileSync("site/index.html", "utf8");
+if (shell.split(made_from).length !== 2) throw new Error(`site/index.html is to name the page's script once, as ${made_from}`);
+writeFileSync(join(folder, "site", "index.html"), shell.replace(made_from, '<script type="module" src="./app.js"></script>'));
 
 // The site's settings are FILES of the pages folder. psibase.json repeats
 // the content policy so that the folder says what it is; the file `_csp`

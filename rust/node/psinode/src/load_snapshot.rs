@@ -16,6 +16,18 @@
 //! 1. the header (magic, version) and the order and kind of the databases;
 //! 2. the `KvMerkle` roots of the `service` and `native` rows read against
 //!    the `StateChecksum` of the footer ("Snapshot checksum failed");
+//!    and the rows of the write-only database (1), which are under no
+//!    root, against the `service` rows: each is the bytes of a chunk the
+//!    state names in the file store's replicated tier, of the length the
+//!    state gives and with the hash that names them, the keys ascend, and
+//!    every such chunk came ([`NOT_A_NAMED_CHUNK`], "the snapshot's bytes
+//!    for chunk ... are not that chunk's", "the snapshot leaves out the
+//!    bytes of ..."; `psinode-native/src/fork_db_snapshot.rs` has the
+//!    rule, and the store's own format has what a chunk's rows are). A
+//!    file of a state that names such chunks and does not hold their
+//!    bytes is refused: a chain started from it could not serve its
+//!    pages (gofractally/psibase#3522). This is not of the C++ program
+//!    yet, which refuses a file with any row of 1;
 //! 3. the chain: an existing database must be of the same chain; a new one
 //!    needs the block log to start at the chain id's block;
 //! 4. the state against its own head (`verifyState`): the head's id is the
@@ -98,6 +110,12 @@ pub struct Loaded {
     pub log_start: BlockNum,
     /// Rows written per database number (the footer is not written).
     pub rows: BTreeMap<u32, u64>,
+    /// Of the rows of the write-only database (1), the bytes of the file
+    /// store's replicated chunks: the bytes of their values, and how long
+    /// it took to hold them to the state (a lookup of each chunk's row,
+    /// one sha-256 over its bytes, and the count at the end).
+    pub write_only_bytes: u64,
+    pub write_only_check: std::time::Duration,
 }
 
 fn to_hex_upper(bytes: &[u8]) -> String {
@@ -105,6 +123,17 @@ fn to_hex_upper(bytes: &[u8]) -> String {
 }
 
 impl Loaded {
+    /// What the load took of the write-only database: a line of this
+    /// program's own (the C++ program takes no such row).
+    pub fn write_only_line(&self) -> String {
+        format!(
+            "Of the write-only database: the bytes of {} replicated chunks of the file store, {} bytes, held to the state in {} ms",
+            self.rows.get(&(DbId::WriteOnly as u32)).copied().unwrap_or(0),
+            self.write_only_bytes,
+            self.write_only_check.as_millis()
+        )
+    }
+
     /// The C++ program's last lines.
     pub fn summary(&self) -> String {
         format!(
@@ -582,7 +611,40 @@ fn read_footer_row(footer: &mut SnapshotFooter, key: &[u8], value: &[u8]) -> Res
     Ok(())
 }
 
-pub use psinode_native::fork_db::{is_block_data_of, HEADER_DOES_NOT_LINK, NOT_BLOCK_DATA};
+pub use psinode_native::fork_db::{
+    is_block_data_of, HEADER_DOES_NOT_LINK, NOT_A_NAMED_CHUNK, NOT_BLOCK_DATA,
+};
+
+/// What a load took of the file's rows of the write-only database.
+#[derive(Default)]
+struct WriteOnlyTaken {
+    rows: u64,
+    bytes: u64,
+    /// The key of the last one: the keys ascend, so no key comes twice.
+    last: Option<Vec<u8>>,
+    check: std::time::Duration,
+}
+
+/// The rows of the write-only database a file gave are all of those its
+/// state names: every chunk the state has in the file store's replicated
+/// tier has its bytes in the database now. (Each row taken is the bytes
+/// of such a chunk, and none came twice: so this is the same as "as many
+/// rows as the state names chunks".) The database held no row of 1 before
+/// the file's (`load_snapshot` empties it first).
+fn verify_write_only_rows(database: &Database, taken: &mut WriteOnlyTaken) -> Result<()> {
+    let started = std::time::Instant::now();
+    let first = native(psinode_native::fork_db::first_replicated_chunk_without_bytes(database))?;
+    if let Some(first) = first {
+        let named = native(psinode_native::fork_db::replicated_chunk_count(database))?;
+        return refuse(format!(
+            "the snapshot leaves out the bytes of {} of the chunks its state names; the first is {}",
+            named.saturating_sub(taken.rows),
+            psibase::files_format::Cid::raw(first)
+        ));
+    }
+    taken.check += started.elapsed();
+    Ok(())
+}
 
 /// The blocks the file gives are a chain wherever they are neighbours:
 /// each builds on the block before it if the log has that block (one the
@@ -629,6 +691,7 @@ fn verify_links(database: &Database, blocks: &[BlockNum], status: &StatusRow) ->
 }
 
 /// C++ `read`: every row of the file, into the database.
+#[allow(clippy::too_many_arguments)]
 fn read_rows(
     database: &Database,
     subjective: &mut Subjective,
@@ -637,8 +700,11 @@ fn read_rows(
     hash: &mut StateChecksum,
     blocks: &mut Vec<BlockNum>,
     rows: &mut BTreeMap<u32, u64>,
+    write_only: &mut WriteOnlyTaken,
 ) -> Result<()> {
     const SERVICE: u32 = DbId::Service as u32;
+    // Rust only so far: the bytes of the file store's replicated chunks
+    const WRITE_ONLY: u32 = DbId::WriteOnly as u32;
     const NATIVE: u32 = DbId::Native as u32;
     const BLOCK_LOG: u32 = DbId::BlockLog as u32;
     const BLOCK_PROOF: u32 = DbId::BlockProof as u32;
@@ -659,8 +725,8 @@ fn read_rows(
     let mut log_ids: std::collections::BTreeSet<Checksum256> = std::collections::BTreeSet::new();
     while let Some(db) = stream.try_u32() {
         match db {
-            SERVICE | NATIVE | BLOCK_LOG | BLOCK_PROOF | NATIVE_SUBJECTIVE | SNAPSHOT_FOOTER_ID => {
-            }
+            SERVICE | WRITE_ONLY | NATIVE | BLOCK_LOG | BLOCK_PROOF | NATIVE_SUBJECTIVE
+            | SNAPSHOT_FOOTER_ID => {}
             db if EVENTS.contains(&db) => {}
             _ => return refuse(format!("Unexpected database id: {db}")),
         }
@@ -713,6 +779,34 @@ fn read_rows(
                     native(database.kv_put_raw(DbId::BlockProof, key, value))?;
                     *rows.entry(db).or_default() += 1;
                 }
+            }
+            WRITE_ONLY => {
+                // The bytes of a chunk that the file's own state names in
+                // the file store's replicated tier, and nothing else
+                // (`check_named_write_only_row`): the rows of `service`
+                // are in the database by now, since the databases
+                // ascend. These rows are under no root; what holds them
+                // true is the row of `service` that names each by its
+                // hash, which is under the checksum verified below.
+                let started = std::time::Instant::now();
+                if write_only.last.as_deref().is_some_and(|last| key <= last) {
+                    return refuse("Keys must be inserted in increasing order");
+                }
+                native(psinode_native::fork_db::check_named_write_only_row(
+                    database, key, value,
+                ))?;
+                write_only.check += started.elapsed();
+                // (into the database the store's format names for
+                // that tier: the one this arm is of)
+                native(database.kv_put_raw(
+                    psinode_native::fork_db::replicated_bytes_db(),
+                    key,
+                    value,
+                ))?;
+                write_only.last = Some(key.to_vec());
+                write_only.rows += 1;
+                write_only.bytes += value.len() as u64;
+                *rows.entry(db).or_default() += 1;
             }
             NATIVE_SUBJECTIVE => {
                 // The data of one of the file's blocks and nothing
@@ -1138,6 +1232,7 @@ pub fn load_snapshot(
         writer: writer.clone(),
         pending: BTreeMap::new(),
     };
+    let mut write_only = WriteOnlyTaken::default();
     read_rows(
         &database,
         &mut subjective,
@@ -1146,7 +1241,9 @@ pub fn load_snapshot(
         &mut hash,
         &mut blocks,
         &mut rows,
+        &mut write_only,
     )?;
+    verify_write_only_rows(&database, &mut write_only)?;
     match &footer.hash {
         Some(footer_hash) => {
             if !footer_hash.is_canonical() {
@@ -1249,6 +1346,8 @@ pub fn load_snapshot(
         head,
         log_start: log_truncate_row.start,
         rows,
+        write_only_bytes: write_only.bytes,
+        write_only_check: write_only.check,
     })
 }
 

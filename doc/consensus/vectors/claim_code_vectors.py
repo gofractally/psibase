@@ -3,7 +3,7 @@
 as numbers written from that text, and the maker of the vector file beside it:
 
     claim-code.json   modules by their bytes, and what a node says of each where it admits
-                      code to run it by its id: accept, or refuse with the words; and of a
+                      code to run it by its hash: accept, or refuse with the words; and of a
                       refusal that is admission's, for every code, that it is
 
     claim_code_vectors.py OUTPUT_DIRECTORY
@@ -29,7 +29,7 @@ FILE = "claim-code.json"
 I32, I64, F32, F64, V128 = 0x7F, 0x7E, 0x7D, 0x7C, 0x7B
 FUNCREF, EXTERNREF = 0x70, 0x6F
 
-# The value types that code named by its id holds nowhere a value type is written.
+# The value types that code named by its hash holds nowhere a value type is written.
 REFUSED_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
 # The two integer types, in which the rule finds nothing wherever they are written.
 INTEGER_TYPES = {I32: "i32", I64: "i64"}
@@ -643,7 +643,7 @@ WHAT = (
     "What the code a claim names may hold (doc/consensus/claims.md, section 7): no float, no "
     "vector and no atomic operator. Written by claim_code_vectors.py beside this file: do not "
     "edit. cases: a module, as its bytes in lower-case hex, and what a node says of it where it "
-    "admits code to run it by its id: accept, or refuse with the text. A case with no member "
+    "admits code to run it by its hash: accept, or refuse with the text. A case with no member "
     "refused_by is a module that admission admits as code under the default limits, asked "
     "without the rules for a service and under code version 0, so its refusal is this rule's. "
     "Its text says the first thing found in the order a module is read (its types, its globals, "

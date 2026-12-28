@@ -3,7 +3,7 @@
 # The files beside this one hold what the reference tool of the C++ admission
 # printed. The lines named here do not: each is what the Rust admission says
 # where a rule was built in it first, and is to be confirmed by the C++
-# reference tool once that program has the rule. Two rules:
+# reference tool once that program has the rule. Three rules:
 #
 # 1. The ceiling of max_table_elements came down from 1,048,576 to 65,536
 #    (gofractally/psibase#3399): the first 6 lines, set by hand to what the
@@ -18,8 +18,13 @@
 #    nothing else moved a line. ceilings.txt 161, mutations.txt 237, probes.txt 1, spec.txt 13,
 #    structured.txt 147. To confirm them, with the rule in the C++ admission:
 #    every live test of tests/admission_differential.rs.
+# 3. The host function getCalledServices (gofractally/psibase#3275;
+#    doc/consensus/service-count.md, "What a privileged service is told"):
+#    the last line named here, one line of host-functions.txt, written from
+#    the Rust table. To confirm it, with the function in the C++ node's
+#    table: live_tables of tests/admission_differential.rs.
 #
-# With both confirmed, delete this file.
+# With all three confirmed, delete this file.
 #
 # One line each: the recorded file, a tab, and the line as that file holds it.
 # A test fails if a line named here is not in its file, so that this list
@@ -589,3 +594,4 @@ structured.txt	structured/07808__control-flow__select-t-externref.wasm	MR:c10d05
 structured.txt	structured/07809__control-flow__select-t-mismatch.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 structured.txt	structured/07821__control-flow__ref-is-null-extern.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
 structured.txt	structured/07929__body__locals-funcref-externref.wasm	MR:c10d057473057d8b	CR:c10d057473057d8b
+host-functions.txt	consensus env getCalledServices (7f7f)->(7e)

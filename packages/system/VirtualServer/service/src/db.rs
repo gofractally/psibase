@@ -72,6 +72,21 @@ pub fn current_block() -> u32 {
     status().current.blockNum
 }
 
+/// The block this run is in (see `status` for which that is) and its
+/// time in microseconds since 1970: one read. What the figures of a
+/// block are kept with, and brought up to (`figures.rs`).
+///
+/// (A block's time is whole seconds, so the figure is a multiple of
+/// 1,000,000 today. Microseconds are the unit the time passed is spread
+/// over the blocks passed in, `roll::Span`.)
+pub fn block_and_time_us() -> (u32, i64) {
+    let status = status();
+    (
+        status.current.blockNum,
+        psibase::micros_of(status.current.time).ticks(),
+    )
+}
+
 /// The time of the block this run is in (see `status` for which that
 /// is), for the price adjusters (`adjuster.rs`): one read of the node's
 /// status row, and no call.

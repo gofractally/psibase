@@ -942,7 +942,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     let chain = &net.chain;
     let held = &net.account_key;
     let own = Key::account(81);
-    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    let own_key = psibase::AnyPublicKey { key: own.at_rest() };
     net.push_signed(
         vec![
             psibase::set_key_action(PRODUCER, &own_key),

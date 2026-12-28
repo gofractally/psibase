@@ -100,12 +100,6 @@ interface virtual-server {
     graphql: func(query: string) -> result<string, error>;
 }
 
-interface producers {
-    use host:types/types.{error};
-
-    graphql: func(query: string) -> result<string, error>;
-}
-
 interface setcode {
     use host:types/types.{error};
 
@@ -146,7 +140,6 @@ world imports {
     import network;
     import tokens;
     import virtual-server;
-    import producers;
     import setcode;
     import sites;
     import registry;

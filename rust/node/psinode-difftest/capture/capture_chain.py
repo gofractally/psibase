@@ -22,7 +22,10 @@ Scenarios:
   single   One producer `a` with a signing key, a non-producing node that
            syncs from it through a relay, and a tap that receives the chain
            from genesis. Workload: accounts, a signed transaction, a package
-           install, token actions, a producer key rotation (joint consensus).
+           install, token actions, and a change of the consensus after
+           signed blocks: the producer decides its own set again (joint
+           consensus; its key stays, a seated producer changes its key at
+           most once a day).
   cluster  Four producers in a line, every link through a relay: CFT with
            three producers, a change to BFT with four, a leader stop and
            view change, a change back to CFT; then a node loaded from a
@@ -324,15 +327,32 @@ class Capture:
             raise Exception('create-snapshot failed for %s' % node.dir)
         return True
 
-    def statedump(self, node, path):
+    def snapshot_refused(self, node, path, said):
+        """A node the Rust program makes no snapshot file of: runs the program on its directory and
+        keeps what it wrote on standard error, whole, in the file `said`. Fails if a file was made."""
+        r = subprocess.run([self.psinode + '-create-snapshot', node.dir, path], timeout=300,
+                           stderr=subprocess.PIPE)
+        if r.returncode == 0 or os.path.exists(path):
+            raise Exception('create-snapshot made a file of %s (status %d): the tests hold that it makes none'
+                            % (node.dir, r.returncode))
+        with open(said, 'wb') as f:
+            f.write(r.stderr)
+        return True
+
+    # What the tool dumps when it is given no database: native, the previous auth services, the
+    # node's own rows.
+    DUMP_DBS = '2,5,65'
+    # The same and the node's `service` rows, block log and block proofs: of a node whose rows the
+    # tests can read from no snapshot file (it makes none).
+    DUMP_DBS_WHOLE = '0,2,3,4,5,65'
+
+    def statedump(self, node, path, dbs=DUMP_DBS):
         """The native databases of a stopped node: a Rust node writes the
-        file itself; a C++ node's are read by a wasm tool under the build's
-        tester (--tester)."""
+        file itself, of the databases `dbs`; a C++ node's are read by a wasm
+        tool under the build's tester (--tester), which dumps its own set
+        whatever `dbs` is."""
         if self.rust:
-            # The Rust node writes the same file itself, of the databases
-            # the tool dumps when it is given none (native, the previous
-            # auth services, the node's own rows).
-            subprocess.run([self.psinode, node.dir, '--dump-state', path, '--dump-dbs', '2,5,65'],
+            subprocess.run([self.psinode, node.dir, '--dump-state', path, '--dump-dbs', dbs],
                            check=True, timeout=120, stdout=subprocess.DEVNULL)
             return
         tool = self.args.state_dump
@@ -430,29 +450,44 @@ class Capture:
 
         self.workload(a)
 
-        # Producer key rotation: a new consensus in a header, joint consensus
-        # until it is irreversible.
-        key2 = self.new_key(a)
-
-        def rotate():
-            # The first consensus change has to be irreversible before the
-            # producers service takes another.
-            last = None
-            for _ in range(10):
-                try:
-                    return a.set_producers([{'name': 'a', 'auth': key2}], algorithm='cft')
-                except psinode.TransactionError as e:
-                    last = e
-                    time.sleep(2)
-            raise last
         if not self.args.no_conformance:
             self.failures(a, key1)
             self.conformance(a)
         if self.args.loop_service:
             self.loop_service(a)
 
-        self.step('producer a changes its key', rotate)
-        self.step('blocks after the key change', lambda: self.wait_blocks(a, 4))
+        # ONE KEY FOR THE ONE PRODUCER, AND STILL A CHANGE OF THE CONSENSUS
+        # AFTER SIGNED BLOCKS. A seated producer changes its key at most
+        # once a day (`takeKey`), and this run's producer took its one key
+        # above: the change from that key to a second, which this run made
+        # here, is not in it. What it makes instead is the producer's own
+        # decision: it proposes the set in force again (its own name, the
+        # same algorithm), and one producer's proposal decides. A decided
+        # set takes over like any other, so the chain still holds what the
+        # tests of the node read here: blocks signed with the producer's
+        # key, then a header that announces a consensus, joint consensus
+        # until that block is irreversible, and a header that ends the
+        # change, signed with the key (a decided set of the same names
+        # changes no key). psinode's tests/catch_up.rs (a refused signed
+        # block before a change) and tests/snapshot.rs (a wrong signature
+        # in the block log of a snapshot) need exactly that.
+        def decides_its_own_set_again():
+            # (the service takes one change of the consensus at a time)
+            a.producers_change_ended()
+            network = a.producers_network()
+            same = {'Set': {'bft': network['bft'],
+                            'producers': [seat['account'] for seat in network['producers']]}}
+            trace = a.push_action('a', 'producers', 'propose', {'change': same})
+            # The one yes decides in that transaction: the set is pending
+            # from its block until that block is irreversible.
+            for _ in range(40):
+                if a.producers_network()['pending'] is not None:
+                    return trace
+                time.sleep(0.25)
+            raise Exception('the decided set is not pending: no change of the consensus was started')
+        self.step('producer a decides its own set again', decides_its_own_set_again, required=True)
+        self.step('the decided set takes over', lambda: a.producers_change_ended(), required=True)
+        self.step('blocks after the change of the consensus', lambda: self.wait_blocks(a, 4), required=True)
         self.workload(a, suffix='b')
         self.follow(a, self.args.follow_seconds)
 
@@ -533,17 +568,19 @@ class Capture:
             'root', 'accounts', 'newAccount',
             {'name': 'alicecapa', 'authService': 'auth-any', 'mode': 2}), fails=True)
         # A proof that is not a signature of the transaction, for a claim
-        # that names a real key.
-        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[bytes([0x11]) * 64],
+        # that names a real key. The claim names the code that checks the
+        # key by the hash this chain's node gives for it now.
+        claim = psinode.producer_claim(a.checkers(), producer_key)
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[claim], proofs=[bytes([0x11]) * 64],
                         name='fails: bad signature', fails=True)
         # The same for an action that would succeed: only the proof is wrong.
         def badly_signed():
             trx = psibase.Transaction(a.get_tapos(), [psibase.Action(
-                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [producer_key])
+                'alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 7, 'badly signed'))], [claim])
             return a.push_transaction(psibase.SignedTransaction(a.pack_transaction(trx), [bytes([0x22]) * 64]))
         self.step('fails: bad signature on a good action', badly_signed, fails=True)
         # A claim without a proof.
-        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[producer_key], proofs=[],
+        self.raw_action(a, 'alice', SERVICE, 'nosuchmethod', claims=[claim], proofs=[],
                         name='fails: claim without proof', fails=True)
         # Code over a limit of the chain's wasm configuration (max_pages is
         # 512): refused when the row is written.
@@ -815,10 +852,25 @@ class Capture:
             self.stop(child)
         self.step('create-snapshot --blocks %s' % front.hostname,
                   lambda: self.snapshot(front, os.path.join(out, front.hostname + '.snapshot')))
-        self.step('create-snapshot g', lambda: self.snapshot(g, os.path.join(out, 'g.light.snapshot'), blocks=False))
+        if self.rust:
+            # g got its state from a peer, and a transfer carries no row of the write-only database
+            # yet: g has the small rows of the file store's replicated chunks and not their bytes, so
+            # the Rust program makes no file of it and names the first chunk it lacks
+            # (gofractally/psibase#3522). What it says is kept, and g's `service` rows, block log and
+            # block proofs, which the tests read from g's file while there was one, go into its dump.
+            # tests/snapshot.rs holds both (`a_node_that_joined_by_a_peers_snapshot_makes_no_file_...`,
+            # `the_recorded_transfer_replays_into_the_receiver`). On the day a transfer carries the
+            # bytes this step fails (a file was made) and that test with it: g's file comes back.
+            self.step('create-snapshot g is refused',
+                      lambda: self.snapshot_refused(g, os.path.join(out, 'g.light.snapshot'),
+                                                    os.path.join(out, 'g.create-snapshot.refused.txt')))
+        else:
+            self.step('create-snapshot g',
+                      lambda: self.snapshot(g, os.path.join(out, 'g.light.snapshot'), blocks=False))
         for n in (front, e, g):
             self.step('state-dump %s' % n.hostname,
-                      lambda n=n: self.statedump(n, os.path.join(out, 'node-%s.statedump' % n.hostname)))
+                      lambda n=n: self.statedump(n, os.path.join(out, 'node-%s.statedump' % n.hostname),
+                                                 self.DUMP_DBS_WHOLE if n is g else self.DUMP_DBS))
         self.save_logs(scenario, cluster)
         self.write_meta(scenario, {'heads': heads})
 
@@ -846,7 +898,8 @@ class Capture:
                     target = os.path.join(dest, rel, name + '.gz')
                     subprocess.run([self.tool('p2p-dump'), 'reduce', src, target,
                                     '--max', str(self.args.reduce_max)], check=True)
-                elif name in ('meta.json', 'block-ids.txt', 'messages-logged.txt'):
+                elif name in ('meta.json', 'block-ids.txt', 'messages-logged.txt',
+                              'g.create-snapshot.refused.txt'):
                     shutil.copyfile(src, os.path.join(dest, rel, name))
 
 

@@ -84,10 +84,13 @@ mod real_projects {
                 ("server/todo-query.wasm".to_string(), "+1".to_string())
             ]
         );
+        // The pages are a folder taken as it is, and beside it a script
+        // bundled from one file, which is the toolkit's work.
         let pages = app.pages.as_ref().unwrap();
-        assert_eq!(pages.source, "site");
-        assert_eq!(pages.build.as_deref(), Some("npm run --silent build"));
-        assert_eq!(pages.built(), "site/dist");
+        assert_eq!(
+            (pages.source.as_deref(), pages.entry.as_deref()),
+            (Some("site"), Some("ui/src/todo.ts"))
+        );
         assert_eq!(
             app.carried,
             ["profile.json", "terms-of-service.md", "appstore"]
@@ -104,6 +107,42 @@ mod real_projects {
         );
     }
 
+    /// THE EXAMPLE OF THE FORM HAS ITS PAGES IN TWO PLACES. `site/` holds
+    /// what is carried as it is, the shell among it; `ui/` holds what the
+    /// script is bundled from, and none of that lies in the folder that
+    /// is carried. The shell is where a build looks for it (`index.html`
+    /// of `source`), and the one script it names is the entry, by its
+    /// path from the app's folder: a build that bundles writes the
+    /// bundle's name in that place.
+    #[test]
+    fn todo_has_its_shell_where_a_build_looks_for_it() {
+        let app = real("examples/todo");
+        let pages = app.pages.as_ref().unwrap();
+        let entry = pages.entry.as_deref().unwrap();
+        let shell = pages.shell().unwrap();
+        assert_eq!(shell, "site/index.html");
+        let html = text_of(&format!("examples/todo/{shell}"));
+        let scripts: Vec<&str> = html
+            .split("<script")
+            .skip(1)
+            .filter_map(|tag| tag.split("src=\"").nth(1)?.split('"').next())
+            .collect();
+        assert_eq!(scripts, [format!("/{entry}")]);
+        for (file, there) in [
+            ("site/index.html", true),
+            ("site/style.css", true),
+            ("ui/src/todo.ts", true),
+            ("site/src/todo.ts", false),
+            ("site/package.json", false),
+        ] {
+            assert_eq!(
+                tree().join("examples/todo").join(file).is_file(),
+                there,
+                "examples/todo/{file}"
+            );
+        }
+    }
+
     #[test]
     fn the_plan_says_each_part_its_source_and_its_file() {
         let plan = app_build::plan(&real("examples/todo"));
@@ -114,8 +153,7 @@ mod real_projects {
             "          becomes server/todo-query.wasm (the code of todo+1), with server/todo-query.schema.json beside it\n",
             "          becomes client/client-plugin.wasm.br (compressed)\n",
             "          becomes cli/cli.wasm.br (compressed)\n",
-            "pages     site/, built there by: npm run --silent build\n",
-            "          its output site/dist/ becomes site/\n",
+            "pages     site/, as it is, becomes site/\n          bundled from ui/src/todo.ts by the toolkit; the bundle becomes site/\n          the bundle's shell: site/index.html\n",
             "needs     accounts: the accounts that own lists\n",
         ] {
             assert!(plan.contains(line), "the plan has no line {line:?}:\n{plan}");
@@ -169,9 +207,11 @@ mod real_projects {
         }
     }
 
-    /// The outside library's table says what today's build pins: the
-    /// commit, the hash of its archive and the defines are held to the
-    /// lines of the top `CMakeLists.txt` that fetch and build it.
+    /// The outside library's table names the archive today's build
+    /// fetches, and its defines are that build's: both are held to the
+    /// lines of the top `CMakeLists.txt` that fetch and build it. The
+    /// archive is of one chunk, so its handle is the hash that build
+    /// pins, written as the file store writes a handle.
     #[test]
     fn verify_br1_pins_bearssl_as_todays_build_does() {
         let app = real("packages/system/VerifyBr1");
@@ -186,9 +226,8 @@ mod real_projects {
             ("bearssl", &vec![Role::Service])
         );
         let Origin::Outside {
-            git,
-            commit,
-            sha256,
+            handle,
+            locations,
             include,
             include_as,
             sources,
@@ -198,9 +237,21 @@ mod real_projects {
             panic!("bearssl is an outside library");
         };
         let today = text_of("CMakeLists.txt");
+        let commit = "7bea48e5e850ab4cafbe68d3765cdaba13a86d6f";
+        let sha256 = "8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd";
         assert!(today.contains(&format!("set(WASM_BEARSSL_COMMIT {commit})")));
         assert!(today.contains(&format!("set(WASM_BEARSSL_SHA256 {sha256})")));
-        assert!(today.contains(&format!("{git}/archive/${{WASM_BEARSSL_COMMIT}}.tar.gz")));
+        assert!(today.contains(
+            "https://github.com/gofractally/BearSSL/archive/${WASM_BEARSSL_COMMIT}.tar.gz"
+        ));
+        assert_eq!(
+            *locations,
+            [format!(
+                "https://github.com/gofractally/BearSSL/archive/{commit}.tar.gz"
+            )]
+        );
+        let digest = ipfs_core::digest_of_hex(sha256).unwrap();
+        assert_eq!(*handle, ipfs_core::Cid::raw(digest).to_string());
         let flags: Vec<String> = defines.iter().map(|d| format!("-D{d}")).collect();
         assert!(
             today.contains(&flags.join(" ")),
@@ -221,13 +272,128 @@ mod real_projects {
         );
     }
 
+    /// verify-k1 is described in C++: its folder's `src/`, with
+    /// libsecp256k1 as an outside library. The library's table is held
+    /// to the lines of the top `CMakeLists.txt` that fetch and build it
+    /// today: the same library at the same release, and for each option
+    /// that build gives the library's own build, the defines that build
+    /// makes of it. The table names the archive that build fetches, the
+    /// archive of the tag, at the same address; the archive is of more
+    /// than one chunk, so its handle is not the hash that build pins,
+    /// and stands here as it was taken from those bytes. The folder
+    /// holds the service in Rust besides, and the description does not
+    /// name that crate.
     #[test]
-    fn verify_k1_is_the_crate_todays_package_holds() {
+    fn verify_k1_in_cpp_pins_libsecp256k1_as_todays_build_does() {
         let app = real("packages/system/VerifyK1");
         assert_eq!(app.units.len(), 1);
-        assert_eq!(app.units[0].source, "service-rs");
-        assert_eq!(app.units[0].language, rust("verify-k1-service"));
-        assert!(app.libraries.is_empty());
+        let service = &app.units[0];
+        assert_eq!(
+            (service.role, service.source.as_str()),
+            (Role::Service, "src")
+        );
+        assert_eq!(service.language, cpp(&["src/VerifyK1.cpp"]));
+        assert_eq!(service.own_headers.as_deref(), Some("include"));
+        assert_eq!(service.uses, ["secp256k1"]);
+        assert_eq!(app.libraries.len(), 1);
+        let library = &app.libraries[0];
+        assert_eq!(
+            (library.name.as_str(), &library.used_by),
+            ("secp256k1", &vec![Role::Service])
+        );
+        let Origin::Outside {
+            handle,
+            locations,
+            include,
+            include_as,
+            sources,
+            defines,
+        } = &library.origin
+        else {
+            panic!("secp256k1 is an outside library");
+        };
+        let today = text_of("CMakeLists.txt");
+        assert_eq!(
+            *locations,
+            ["https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz"]
+        );
+        assert!(today.contains(&format!("        {}\n", locations[0])));
+        assert_eq!(
+            handle,
+            "bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q"
+        );
+        let mut made: Vec<&str> = Vec::new();
+        for (option, makes) in [
+            (
+                "-DSECP256K1_ECMULT_WINDOW_SIZE=8",
+                &["ECMULT_WINDOW_SIZE=8"][..],
+            ),
+            (
+                "-DSECP256K1_ECMULT_GEN_KB=2",
+                &["COMB_BLOCKS=2", "COMB_TEETH=5"],
+            ),
+            (
+                "-DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128",
+                &["USE_FORCE_WIDEMUL_INT128=1"],
+            ),
+            // The library takes its two default callbacks from the
+            // module that links it: its own call fprintf, and a module
+            // that links them holds floats, which a claim's code may
+            // not.
+            (
+                "-DSECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS=ON",
+                &["USE_EXTERNAL_DEFAULT_CALLBACKS=1"],
+            ),
+        ] {
+            assert!(
+                today.contains(&format!("            {option}\n")),
+                "today's build gives the library's own build {option}"
+            );
+            made.extend(makes);
+        }
+        assert_eq!(*defines, made);
+        // What has no define here is switched off there: no module, no
+        // assembly, no Valgrind check.
+        for off in [
+            "ENABLE_MODULE_ECDH",
+            "ENABLE_MODULE_RECOVERY",
+            "ENABLE_MODULE_EXTRAKEYS",
+            "ENABLE_MODULE_SCHNORRSIG",
+            "ENABLE_MODULE_MUSIG",
+            "ENABLE_MODULE_ELLSWIFT",
+            "ASM",
+            "VALGRIND",
+        ] {
+            assert!(
+                today.contains(&format!("            -DSECP256K1_{off}=OFF\n")),
+                "today's build switches {off} off"
+            );
+        }
+        // The three files the library's own build compiles into it.
+        assert_eq!(
+            sources.as_deref(),
+            Some(
+                &[
+                    "src/secp256k1.c".to_string(),
+                    "src/precomputed_ecmult.c".to_string(),
+                    "src/precomputed_ecmult_gen.c".to_string()
+                ][..]
+            )
+        );
+        // Its header is in include/ and the service asks for it by its
+        // name there.
+        assert_eq!((include.as_str(), include_as.as_deref()), ("include", None));
+        assert!(
+            text_of("packages/system/VerifyK1/src/VerifyK1.cpp").contains("#include <secp256k1.h>")
+        );
+        // The stack is the one today's link line gives it.
+        assert_eq!(service.stack_size, Some(32768));
+        assert!(
+            text_of("packages/system/VerifyK1/CMakeLists.txt").contains("-Wl,-z,stack-size=32768")
+        );
+        // The same service in Rust, which the packages carry today.
+        assert!(text_of("packages/system/VerifyK1/service-rs/Cargo.toml")
+            .contains("name = \"verify-k1-service\""));
     }
 
     /// Pages and no code. The four policy lines make the site's policy
@@ -240,10 +406,9 @@ mod real_projects {
         assert!(app.code().is_empty());
         let pages = app.pages.as_ref().unwrap();
         assert_eq!(
-            (pages.source.as_str(), pages.built().as_str()),
-            ("ui", "ui/dist")
+            (pages.entry.as_deref(), pages.source.as_deref()),
+            (Some("ui/src/main.tsx"), None)
         );
-        assert_eq!(pages.build.as_deref(), Some("yarn build"));
         assert_eq!(needs(&app), [("ipfs", true)]);
         assert_eq!(
             app.dependencies[0].reason,
@@ -303,7 +468,7 @@ mod real_projects {
             ]
         );
         let pages = app.pages.as_ref().unwrap();
-        assert_eq!(pages.built(), "ui/dist");
+        assert_eq!(pages.entry.as_deref(), Some("ui/src/main.ts"));
         assert_eq!(
             pages.policy,
             text_of("packages/system/AuthDelegate/site-settings/_csp").trim()
@@ -312,6 +477,87 @@ mod real_projects {
             needs(&app),
             [("http", true), ("ipfs", true), ("setcode", true)]
         );
+    }
+
+    /// The descriptions that name an entry and have NO SHELL where a build
+    /// looks for it, each with the page it has in its place. They write no
+    /// `source`, so the shell is `index.html` of the app's own folder, and
+    /// no such file is there: their pages are built by the tree's own page
+    /// build, which needs its page at `ui/index.html`, naming the script
+    /// as that build serves it. The reader takes them, and a build that
+    /// bundles has no page to put the bundle into. A name leaves this list
+    /// when its pages are laid out as the example's are, and the test
+    /// below says so: it fails for a name that is here with its shell in
+    /// place.
+    const NO_SHELL_YET: [(&str, &str); 2] = [
+        ("packages/system/AuthDelegate", "ui/index.html"),
+        ("packages/user/Permissions", "ui/index.html"),
+    ];
+
+    /// EVERY DESCRIPTION OF THE TREE, where the tree keeps its apps: each
+    /// folder of `examples/`, `packages/system/` and `packages/user/`
+    /// that holds an `app.toml`. Each is read. One that names an entry
+    /// has its shell where a build looks for it, or is on the list above
+    /// by name; none is passed over without being named there.
+    #[test]
+    fn every_description_with_an_entry_has_its_shell_or_is_named() {
+        let mut found = Vec::new();
+        for place in ["examples", "packages/system", "packages/user"] {
+            let folders =
+                fs::read_dir(tree().join(place)).unwrap_or_else(|e| panic!("{place}: {e}"));
+            for folder in folders.flatten() {
+                if folder.path().join("app.toml").is_file() {
+                    let name = folder.file_name().to_string_lossy().into_owned();
+                    found.push(format!("{place}/{name}"));
+                }
+            }
+        }
+        found.sort();
+        assert!(
+            found.iter().any(|project| project == "examples/todo"),
+            "the example is not among the descriptions found: {found:?}"
+        );
+
+        let mut without_shell = Vec::new();
+        for project in &found {
+            let app = real(project);
+            let Some(pages) = &app.pages else { continue };
+            let (Some(entry), Some(shell)) = (pages.entry.as_deref(), pages.shell()) else {
+                continue;
+            };
+            let there = tree().join(project).join(&shell).is_file();
+            let named = NO_SHELL_YET.iter().find(|(name, _)| name == project);
+            match (there, named) {
+                (true, None) => {}
+                (true, Some(_)) => panic!(
+                    "{project} has its shell now ({shell}): take it off the list of those that \
+                     have none"
+                ),
+                (false, None) => panic!(
+                    "{project} names the entry {entry}, and the page a build puts the bundle \
+                     into ({shell}) is not a file: lay its pages out as examples/todo's are, or \
+                     name it in the list of those that have no shell, with the page it has"
+                ),
+                (false, Some((_, has))) => {
+                    assert_eq!(pages.source, None, "{project}");
+                    assert_eq!(shell, "index.html", "{project}");
+                    assert!(tree().join(project).join(has).is_file(), "{project}/{has}");
+                    // What the reader says of it: a plan, with the shell
+                    // a build is to find.
+                    let plan = app_build::plan(&app);
+                    let lines = format!(
+                        "pages     bundled from {entry} by the toolkit; the bundle becomes site/\n          \
+                         the bundle's shell: index.html\n"
+                    );
+                    assert!(plan.contains(&lines), "{project}: {plan}");
+                    without_shell.push(project.as_str());
+                }
+            }
+        }
+        // A name of the list that the walk did not come to, or that names
+        // no entry any more, is not left standing in it.
+        let named: Vec<&str> = NO_SHELL_YET.iter().map(|(name, _)| *name).collect();
+        assert_eq!(without_shell, named);
     }
 }
 
@@ -382,7 +628,7 @@ mod refused_descriptions {
     fn a_table_that_is_not_known() {
         assert_eq!(
             refused("unknown-table", "account = \"x\"\n[service]\n[sevice]\n", &[CRATE]),
-            "app.toml line 3: `sevice` is not something an app.toml says. What it can say: account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [lib.NAME], [dependencies]"
+            "app.toml line 3: `sevice` is not something an app.toml says. What it can say: account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [module.NAME], [lib.NAME], [dependencies]"
         );
     }
 
@@ -398,16 +644,18 @@ mod refused_descriptions {
     fn a_key_of_the_pages_that_is_not_known() {
         assert_eq!(
             refused("unknown-pages-key", "[pages]\nbundler = \"vite\"\n", &[("site/index.html", "")]),
-            "app.toml line 2: [pages] has no key `bundler`. Its keys are: source, build, output, single-page, and the table [pages.policy]"
+            "app.toml line 2: [pages] has no key `bundler`. Its keys are: entry, source, single-page, and the tables [pages.policy] and [pages.scripts]"
         );
     }
 
     #[test]
     fn a_key_of_a_library_that_is_not_known() {
-        let description = "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\ngit = \"https://example.org/z\"\nlink = \"-lz\"\n";
+        let description = format!(
+            "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{HANDLE}link = \"-lz\"\n"
+        );
         assert_eq!(
-            refused("unknown-lib-key", description, &[CPP]),
-            "app.toml line 6: [lib.z] has no key `link`. A library's keys are: git, commit, sha256, and where it departs from the usual layout include, include-as, sources, defines"
+            refused("unknown-lib-key", &description, &[CPP]),
+            "app.toml line 6: [lib.z] has no key `link`. A library's keys are: handle, locations, and where it departs from the usual layout include, include-as, sources, defines"
         );
     }
 
@@ -445,11 +693,15 @@ mod refused_descriptions {
     fn a_library_with_no_folder_and_no_table() {
         assert_eq!(
             refused("no-library", "account = \"x\"\n[service]\nuses = [\"tally\"]\n", &[CPP]),
-            "app.toml line 3: [service] uses `tally`, and there is no folder `libraries/tally/` and no table [lib.tally]. A library of your own goes in that folder; an outside one gets the table, with git, commit and sha256"
+            "app.toml line 3: [service] uses `tally`, and there is no folder `libraries/tally/` and no table [lib.tally]. A library of your own goes in that folder; an outside one gets the table, with the handle of its archive"
         );
     }
 
-    const PIN: &str = "git = \"https://example.org/z\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\nsha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+    /// The line that names an outside library's archive, and a table's
+    /// two lines: the handle, and where the bytes are to be had.
+    const HANDLE: &str =
+        "handle = \"bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu\"\n";
+    const PIN: &str = "handle = \"bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu\"\nlocations = [\"https://example.org/z/archive/0123.tar.gz\"]\n";
 
     #[test]
     fn a_library_that_is_a_folder_and_a_table() {
@@ -461,42 +713,49 @@ mod refused_descriptions {
     }
 
     #[test]
-    fn a_library_table_without_where_which_commit_or_which_hash() {
-        for missing in ["git", "commit", "sha256"] {
-            let pin: String = PIN
-                .lines()
-                .filter(|l| !l.starts_with(missing))
-                .map(|l| format!("{l}\n"))
-                .collect();
-            let description = format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{pin}");
-            assert_eq!(
-                refused(&format!("no-{missing}"), &description, &[CPP]),
-                format!("app.toml line 4: [lib.z] has no `{missing}`. An outside library says where it is (git), the exact commit, and the hash of that commit's archive (sha256)")
-            );
-        }
+    fn a_library_table_without_its_handle() {
+        let locations = PIN.lines().nth(1).unwrap();
+        let description =
+            format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{locations}\n");
+        assert_eq!(
+            refused("no-handle", &description, &[CPP]),
+            "app.toml line 4: [lib.z] has no `handle`. An outside library is named by the handle of its archive in the file store (handle = \"bafy...\"); where the archive's bytes are to be had is said beside it (locations)"
+        );
     }
 
+    /// A handle is one the file store gives, whole; and the keys that
+    /// named a repository's commit and the hash of its archive, which
+    /// left the form, are each refused by name.
     #[test]
-    fn a_commit_that_is_a_branch_and_a_hash_that_is_short() {
-        let branch = PIN.replace("0123456789abcdef0123456789abcdef01234567\"", "main\"");
+    fn a_handle_that_is_not_one_and_the_keys_that_named_a_commit() {
+        let branch = PIN.replace(
+            "bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu",
+            "main",
+        );
         assert_eq!(
             refused("branch", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{branch}"), &[CPP]),
-            "app.toml line 6: [lib.z] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `main` is not one"
+            "app.toml line 5: [lib.z] handle is a handle of the file store, as `psibase files id` prints one: 59 characters that begin with bafkrei or bafybei; `main` is not one"
         );
-        // the right length, and not all 0-9 and a-f
+        // the right length, and not in small letters
         let capitals = PIN.replace(
-            "0123456789abcdef0123456789abcdef01234567\"",
-            "0123456789ABCDEF0123456789ABCDEF01234567\"",
+            "bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu",
+            "BAFKREIEPAL7YKO4II55HMDPZZFR2H7XKR6QFOMUPKDV5XFFHXZUINODCZU",
         );
         assert_eq!(
             refused("capitals", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{capitals}"), &[CPP]),
-            "app.toml line 6: [lib.z] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `0123456789ABCDEF0123456789ABCDEF01234567` is not one"
+            "app.toml line 5: [lib.z] handle is a handle of the file store, as `psibase files id` prints one: 59 characters that begin with bafkrei or bafybei; `BAFKREIEPAL7YKO4II55HMDPZZFR2H7XKR6QFOMUPKDV5XFFHXZUINODCZU` is not one"
         );
-        let short = PIN.replace("sha256 = \"0123456789abcdef", "sha256 = \"");
-        assert_eq!(
-            refused("short-hash", &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{short}"), &[CPP]),
-            "app.toml line 7: [lib.z] sha256 is 64 characters of 0-9 and a-f; `0123456789abcdef0123456789abcdef0123456789abcdef` is not"
-        );
+        let instead = "Write the handle of the library's archive, as `psibase files id` prints it (handle = \"bafy...\"), and where the archive's bytes are to be had (locations = [\"https://...\"])";
+        for (key, value, why) in [
+            ("git", "https://example.org/z", "a library is named by the handle of its archive, and where the bytes are kept is a location"),
+            ("commit", "0123456789abcdef0123456789abcdef01234567", "the handle names the archive's bytes, whichever commit they are of"),
+            ("sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "the handle holds the archive to its bytes, as the hash did"),
+        ] {
+            assert_eq!(
+                refused(&format!("left-{key}"), &format!("account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\n{PIN}{key} = \"{value}\"\n"), &[CPP]),
+                format!("app.toml line 7: [lib.z] has the key `{key}`, which is no longer one: {why}. {instead}")
+            );
+        }
     }
 
     #[test]
@@ -612,15 +871,48 @@ mod refused_descriptions {
         }
     }
 
+    /// The pages' own command and its output left the form: each key is
+    /// refused by name, and told what is written in its place.
     #[test]
-    fn a_pages_build_without_its_output_and_the_other_way() {
+    fn the_pages_own_command_and_its_output_are_refused() {
+        let instead = "Write the file the pages are bundled from (entry = \"ui/src/main.ts\"), which the toolkit bundles, or name a folder of pages that are taken as they are (source = \"...\")";
         assert_eq!(
             refused("build-alone", "[pages]\nbuild = \"npm run build\"\n", &[("site/index.html", "")]),
-            "app.toml line 2: [pages] has `build` and no `output`: say where the command leaves the pages (output = \"dist\"). Pages that need no build have neither"
+            format!("app.toml line 2: [pages] has the key `build`, which is no longer one: no build runs a command of the pages' own. {instead}")
         );
         assert_eq!(
             refused("output-alone", "[pages]\noutput = \"dist\"\n", &[("site/index.html", "")]),
-            "app.toml line 2: [pages] has `output` and no `build`: say the command that makes it (build = \"npm run build\"). Pages that need no build have neither"
+            format!("app.toml line 2: [pages] has the key `output`, which is no longer one: there is no command of the pages' own whose output it would be. {instead}")
+        );
+        // (the two as they were written together: the first is told)
+        assert_eq!(
+            refused("build-and-output", "[pages]\nsource = \"site\"\nbuild = \"npm run build\"\noutput = \"dist\"\n", &[("site/index.html", "")]),
+            format!("app.toml line 3: [pages] has the key `build`, which is no longer one: no build runs a command of the pages' own. {instead}")
+        );
+    }
+
+    /// An entry and a folder of pages go together, and an entry is a
+    /// file of the project.
+    #[test]
+    fn an_entry_beside_a_source_and_an_entry_that_is_not_there() {
+        let pages = taken(
+            "entry-and-source",
+            "[pages]\nentry = \"ui/main.ts\"\nsource = \"site\"\n",
+            &[("site/index.html", ""), ("ui/main.ts", "")],
+        )
+        .pages
+        .unwrap();
+        assert_eq!(
+            (
+                pages.entry.as_deref(),
+                pages.source.as_deref(),
+                pages.shell().as_deref()
+            ),
+            (Some("ui/main.ts"), Some("site"), Some("site/index.html"))
+        );
+        assert_eq!(
+            refused("entry-missing", "[pages]\nentry = \"ui/main.ts\"\n", &[("site/index.html", "")]),
+            "app.toml line 2: [pages] entry names `ui/main.ts`, which is not a file of the app: it is the file the pages are bundled from, by its path from the app's folder (entry = \"ui/src/main.ts\")"
         );
     }
 
@@ -660,11 +952,23 @@ mod refused_descriptions {
         );
     }
 
+    /// (Not refused any more: the app's own sentence for a dependency
+    /// the build writes stands in place of the build's.)
     #[test]
     fn a_dependency_the_build_writes_itself() {
+        let app = taken("written-twice", "account = \"x\"\n[service]\n[dependencies]\ntokens = \"it moves tokens\"\nsetcode = \"sets the code\"\n", &[CRATE]);
+        let needs: Vec<(&str, &str, bool)> = app
+            .dependencies
+            .iter()
+            .map(|d| (d.account.as_str(), d.reason.as_str(), d.by_build))
+            .collect();
         assert_eq!(
-            refused("written-twice", "account = \"x\"\n[service]\n[dependencies]\ntokens = \"it moves tokens\"\nsetcode = \"sets the code\"\n", &[CRATE]),
-            "app.toml line 5: [dependencies] names `setcode`, which the build writes itself for this app. Take the line out"
+            needs,
+            [
+                ("ipfs", "keeps the app's folder", true),
+                ("setcode", "sets the code", false),
+                ("tokens", "it moves tokens", false)
+            ]
         );
     }
 
@@ -753,10 +1057,10 @@ mod refused_descriptions {
                 "app.toml line 3: [service] source is a place in quotes: \"src\"",
             ),
             (
-                "build-number",
-                "[pages]\nbuild = 5\noutput = \"dist\"\n",
+                "entry-number",
+                "[pages]\nentry = 5\n",
                 [("site/index.html", "")],
-                "app.toml line 2: [pages] build is a text in quotes",
+                "app.toml line 2: [pages] entry is a place in quotes: \"src\"",
             ),
             (
                 "stack-none",
@@ -885,19 +1189,18 @@ mod taken_descriptions {
         assert_eq!(app.libraries[0].used_by, [Role::Service, Role::Query]);
     }
 
-    /// An outside library that is laid out as usual says only its pin:
-    /// its headers are in `include/`, its sources everything under `src/`.
+    /// An outside library that is laid out as usual says only its
+    /// handle: its headers are in `include/`, its sources everything
+    /// under `src/`, and no location is named for its archive.
     #[test]
-    fn an_outside_library_laid_out_as_usual_says_only_its_pin() {
-        let description = "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\ngit = \"https://example.org/z\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\nsha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+    fn an_outside_library_laid_out_as_usual_says_only_its_handle() {
+        let description = "account = \"x\"\n[service]\nuses = [\"z\"]\n[lib.z]\nhandle = \"bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q\"\n";
         let app = taken("usual-library", description, &[CPP]);
         assert_eq!(
             app.libraries[0].origin,
             Origin::Outside {
-                git: "https://example.org/z".to_string(),
-                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
-                sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .to_string(),
+                handle: "bafybeig7fq4fdftliv5tukd6yucn3r4efz357bg5uwasvv5nuehhb4ag2q".to_string(),
+                locations: Vec::new(),
                 include: "include".to_string(),
                 include_as: None,
                 sources: None,
@@ -1020,8 +1323,8 @@ mod taken_descriptions {
         // Plain files: the folder itself is the site, and an app of pages
         // alone needs no account.
         assert_eq!(
-            (pages.build.as_deref(), pages.built().as_str()),
-            (None, "site")
+            (pages.entry.as_deref(), pages.source.as_deref()),
+            (None, Some("site"))
         );
         assert_eq!(app.account, None);
         assert!(app_build::manifest(&app)

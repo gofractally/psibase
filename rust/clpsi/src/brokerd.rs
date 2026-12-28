@@ -42,6 +42,7 @@
 //! Nobody is told `busy` any more. (An older broker process says it; a
 //! terminal that hears it runs in its own process, as before.)
 
+use crate::driver::renewal::KeyTrial;
 use crate::driver::{Driver, Unattended};
 use crate::screen::{Cell, Grid};
 use crate::tui::{App, Outcome};
@@ -89,6 +90,12 @@ pub mod kind {
     /// and its key is locked: the terminal is asked for what it keeps for
     /// THAT key (the body: the key's name). It answers with `lend`.
     pub const WANT: &str = "want";
+    /// A locked vault took a key in under the new passphrase this terminal
+    /// lent in its hello (the body: the key's name and nothing else; no
+    /// passphrase travels). The terminal keeps that passphrase for that
+    /// key. It answers nothing and nothing waits for it: a terminal that
+    /// does not know the kind passes over it, as over any it does not know.
+    pub const KEEP: &str = "keep";
 }
 
 /// How a terminal's time at the broker process ended (`Ended.outcome`).
@@ -175,8 +182,11 @@ pub struct Hello {
     /// this process asks for it by name (`want`, answered by `lend`).
     /// `fresh`: a new one, for a key that arrives from the browser during
     /// this connection; the terminal keeps it when it is told that a key
-    /// was put under it ([`Ended::kept`]). `fresh_in_file`: it would rest
-    /// in a file (the sign-in screen says so).
+    /// was put under it: with the end of the session where the node took
+    /// the sign-in ([`Ended::kept`]), and at once where a locked vault
+    /// took the key in and no session ends for it (`keep`).
+    /// `fresh_in_file`: it would rest in a file (the sign-in screen says
+    /// so).
     pub stored: Option<Loan>,
     pub fresh: Option<String>,
     pub fresh_in_file: Option<bool>,
@@ -817,9 +827,10 @@ async fn serve_on(
                 }
                 connections += 1;
                 let number = connections;
-                let mut app = terminal_of(&mut driver, number, &hello, &network);
+                let (mut app, ended) = terminal_of(&mut driver, number, &hello, &network);
                 match app.first(&mut driver, hello.app.as_deref()) {
                     Ok(()) => {
+                        app.list_ended(ended);
                         crate::dev_log(&format!(
                             "the broker process: terminal {number} attached ({} now)",
                             seats.len() + 1
@@ -943,6 +954,14 @@ async fn serve_on(
             // key (its answer goes to its own sign-in screen: `lend`).
             if let Some(name) = current.app.wants_key(&mut driver) {
                 let _ = current.out.send(packed(kind::WANT, &name));
+            }
+            // A locked vault took a key in under the new passphrase THIS
+            // terminal lent, and the key stays there: the terminal is told
+            // now, in the turn of the take-in, and keeps that passphrase
+            // for the key. (No session ends for such a key, so the word
+            // at a session's end, `Ended.kept`, would never come.)
+            if let Some(name) = current.app.keeps_key() {
+                let _ = current.out.send(packed(kind::KEEP, &name));
             }
             if current.app.over(&driver) {
                 let mut seat = seats.remove(&number).unwrap();
@@ -1104,7 +1123,15 @@ fn tell_session_written(socket: &Path) -> bool {
 /// that terminal's in the driver; its word on a browser (`headless`) is
 /// its session's, and goes from there to its sign-in screen. Nothing of a
 /// terminal is a variable of this process, which all its terminals share.
-fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -> App {
+///
+/// With the session, the sentence its home screen's list ended with, where
+/// it ended before its last candidate ([`App::list_ended`]).
+fn terminal_of(
+    driver: &mut Driver,
+    number: u64,
+    hello: &Hello,
+    network: &str,
+) -> (App, Option<String>) {
     driver.attach(
         number,
         hello.yes.then_some(Unattended { approve: true }),
@@ -1112,14 +1139,12 @@ fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -
         hello.lent(),
         hello.at_least,
     );
-    let available: Vec<String> = match &hello.app {
-        Some(_) => Vec::new(),
-        None => driver
-            .apps
-            .candidates()
-            .into_iter()
-            .filter(|app| driver.apps.has_view(app))
-            .collect(),
+    let (available, ended, trial) = match &hello.app {
+        Some(_) => (Vec::new(), None, KeyTrial::Due),
+        None => {
+            let candidates = driver.apps.candidates();
+            driver.with_a_view(candidates)
+        }
     };
     driver.terminal(number).cwd = hello.cwd.as_ref().map(std::path::PathBuf::from);
     let mut app = App::new(
@@ -1127,11 +1152,12 @@ fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -
         number,
         hello.app.is_some(),
         available,
+        trial,
         network,
         (hello.cols, hello.rows),
     );
     app.headless = Some(hello.headless);
-    app
+    (app, ended)
 }
 
 /// `clpsi broker stop`. True if a process was there to be told.
@@ -1183,10 +1209,18 @@ pub struct Remote {
     /// the broker process wants one ([`Remote::lends`]). None: this
     /// terminal lends nothing (a passphrase was given beforehand).
     lender: Option<Lender>,
+    /// Keeps, for the key named, the new passphrase this terminal lent in
+    /// its hello: called when the broker process says that a key was put
+    /// under it and stays ([`Remote::keeps`]). None: this terminal lent
+    /// none.
+    keeper: Option<Keeper>,
 }
 
 /// What a terminal keeps for a key, by the key's name.
 pub type Lender = Box<dyn Fn(&str) -> Vec<String> + Send>;
+
+/// Keeps the new passphrase a terminal lent, for the key of that name.
+pub type Keeper = Box<dyn Fn(&str) -> Result<()> + Send>;
 
 /// What came of trying to attach.
 pub enum Attach {
@@ -1315,6 +1349,7 @@ pub async fn attach(
                     lost: None,
                     private,
                     lender: None,
+                    keeper: None,
                 }));
             }
             kind::ENDED => {
@@ -1388,6 +1423,15 @@ impl Remote {
     /// and only over a channel that is the user's alone.
     pub fn lends(&mut self, lender: Lender) {
         self.lender = Some(lender);
+    }
+
+    /// This terminal keeps the new passphrase it lent when the broker
+    /// process says that a locked vault took a key in under it (`keep`):
+    /// `keeper` writes the terminal's own store, for the key named. Only
+    /// over a channel that is the user's alone (over any other, no
+    /// passphrase was lent).
+    pub fn keeps(&mut self, keeper: Keeper) {
+        self.keeper = Some(keeper);
     }
 
     pub fn key(&mut self, key: Key) {
@@ -1489,6 +1533,23 @@ impl Remote {
                             };
                             crate::dev_log(&format!("the broker process asked for what is kept for the key `{name}`: {}", if passphrases.is_empty() { "nothing is lent" } else { "lent" }));
                             self.send(packed(kind::LEND, &Loan { name, passphrases }));
+                        }
+                    }
+                    // The broker process says that a locked vault took a key
+                    // in under the new passphrase this terminal lent: it is
+                    // kept for that key NOW, in place of what was kept for
+                    // it (the key's file is under this one). Only where this
+                    // terminal lent one and the channel is the user's alone.
+                    // A store that could not be written is said when the
+                    // session is over: never silent.
+                    kind::KEEP => {
+                        if let Ok(name) = psio::from_pssz::<String>(&record.body) {
+                            if let (Some(keeper), true) = (&self.keeper, self.private) {
+                                match keeper(&name) {
+                                    Ok(()) => crate::dev_log(&format!("the broker process put the key `{name}` under the passphrase this terminal lent: it is kept now")),
+                                    Err(error) => crate::signin::set_unkept(&name, format!("{error:#}")),
+                                }
+                            }
                         }
                     }
                     kind::ENDED => {
@@ -1876,6 +1937,13 @@ mod tests {
             let keep = self.keep.clone();
             Box::new(move |name| keep.kept(name))
         }
+
+        /// The terminal's keeper of the new passphrase `lent` in its
+        /// hello: its own store, written for the key named.
+        fn keeper(&self, lent: &str) -> Keeper {
+            let (keep, lent) = (self.keep.clone(), lent.to_string());
+            Box::new(move |name| keep.keep(name, &lent).map(|_| ()))
+        }
     }
 
     impl Drop for Three {
@@ -1943,11 +2011,30 @@ mod tests {
         lender: Option<Lender>,
         wanted: &str,
     ) -> (Vec<u8>, Vec<u8>) {
+        told_and_asked_on_the_socket(dir, hello, lender, None, wanted)
+    }
+
+    /// The same, and BEFORE it asks, the stand-in tells the terminal to
+    /// keep the passphrase it lent for a key (`told`: the terminal's
+    /// keeper, and the key's name). A terminal takes its records in the
+    /// order they came: when its answer to the asking is there, it has
+    /// taken the telling.
+    fn told_and_asked_on_the_socket(
+        dir: &Path,
+        hello: Hello,
+        lender: Option<Lender>,
+        told: Option<(Keeper, &str)>,
+        wanted: &str,
+    ) -> (Vec<u8>, Vec<u8>) {
         use std::io::{Read, Write};
         std::fs::create_dir_all(dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(socket_path(dir)).unwrap();
         std::fs::set_permissions(socket_path(dir), std::fs::Permissions::from_mode(0o600)).unwrap();
         let wanted = wanted.to_string();
+        let (keeper, keep) = match told {
+            Some((keeper, name)) => (Some(keeper), Some(name.to_string())),
+            None => (None, None),
+        };
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut read = || {
@@ -1961,6 +2048,9 @@ mod tests {
             stream
                 .write_all(&packed(kind::FRAME, &frame_of(&Grid::new(2, 1), 0)))
                 .unwrap();
+            if let Some(keep) = &keep {
+                stream.write_all(&packed(kind::KEEP, keep)).unwrap();
+            }
             stream.write_all(&packed(kind::WANT, &wanted)).unwrap();
             let mut read = || {
                 let mut len = [0u8; 4];
@@ -1982,6 +2072,9 @@ mod tests {
             };
             if let Some(lender) = lender {
                 remote.lends(lender);
+            }
+            if let Some(keeper) = keeper {
+                remote.keeps(keeper);
             }
             let end = Instant::now() + Duration::from_secs(10);
             while !server.is_finished() && Instant::now() < end {
@@ -2073,6 +2166,80 @@ mod tests {
         }
     }
 
+    /// A TERMINAL TOLD THAT A LOCKED VAULT TOOK A KEY IN UNDER THE NEW
+    /// PASSPHRASE IT LENT (`keep`, with the key's name) keeps that
+    /// passphrase for that key, IN PLACE OF what it kept for it. Only
+    /// over the user's own channel: over one others can reach no
+    /// passphrase was lent, and the telling changes nothing. And a store
+    /// that could not be written is remembered, to be said when the
+    /// session is over.
+    ///
+    /// FAULTS CAUGHT: the telling passed over (the key's file is under
+    /// the lent passphrase and the terminal keeps the one from before, or
+    /// none); the store written on a telling that came over a channel
+    /// others can reach; a store's refusal dropped in silence.
+    #[test]
+    fn a_terminal_told_to_keep_the_passphrase_it_lent_keeps_it_for_that_key_and_only_over_the_users_own_channel(
+    ) {
+        let three = Three::new("k");
+        let kept = |name: &str| three.keep.kept(name);
+        // The session is bob's. alice's key, which this terminal keeps a
+        // passphrase for, was taken in again by the locked vault, under
+        // the new passphrase of this terminal's hello: the broker process
+        // says so. (Then it asks for carol's: when that is answered, the
+        // telling was taken.)
+        let hello = three.hello(Some("bob"));
+        let new = hello.fresh.clone().expect("a new passphrase is lent");
+        told_and_asked_on_the_socket(
+            &three.dir,
+            hello,
+            Some(three.lender()),
+            Some((three.keeper(&new), "alice")),
+            "carol",
+        );
+        assert_eq!(
+            kept("alice"),
+            [new.clone()],
+            "told that alice's key is under the passphrase it lent, the terminal does not keep that one for her key"
+        );
+        // A store that cannot be written (the key named is no key's name):
+        // remembered with the name and the store's words, for the end of
+        // the session.
+        let hello = three.hello(Some("bob"));
+        let new = hello.fresh.clone().unwrap();
+        told_and_asked_on_the_socket(
+            &three.dir,
+            hello,
+            Some(three.lender()),
+            Some((three.keeper(&new), "no key/of this home")),
+            "carol",
+        );
+        let unkept: Vec<_> = crate::signin::take_unkept()
+            .into_iter()
+            .filter(|(name, _)| name == "no key/of this home")
+            .collect();
+        assert!(
+            unkept.len() == 1 && !unkept[0].1.is_empty(),
+            "a passphrase that could not be kept is not remembered to be said ({} remembered)",
+            unkept.len()
+        );
+        // A channel others can reach: no passphrase was lent over it, and
+        // a telling on it writes nothing.
+        three.mode(0o750);
+        told_and_asked_on_the_socket(
+            &three.dir,
+            three.hello(Some("bob")),
+            Some(three.lender()),
+            Some((three.keeper("never-lent"), "carol")),
+            "alice",
+        );
+        assert_eq!(
+            kept("carol"),
+            ["kept-for-carols-key"],
+            "a telling over a channel others can reach changed what the terminal keeps"
+        );
+    }
+
     /// The hello of a terminal that asks for the app `shop` by name.
     fn hello_for_shop() -> Hello {
         Hello {
@@ -2098,8 +2265,8 @@ mod tests {
             fresh_in_file: Some(false),
             ..hello_for_shop()
         };
-        let mut quiet = terminal_of(&mut driver, 1, &hello(true), "net");
-        let mut opens = terminal_of(&mut driver, 2, &hello(false), "net");
+        let (mut quiet, _) = terminal_of(&mut driver, 1, &hello(true), "net");
+        let (mut opens, _) = terminal_of(&mut driver, 2, &hello(false), "net");
         let key = |code: &str| Key {
             code: code.to_string(),
             ..Key::default()
@@ -2713,8 +2880,8 @@ mod tests {
             fresh_in_file: Some(false),
             ..hello_for_shop()
         };
-        let leaving = terminal_of(&mut driver, 1, &lending, "net");
-        let staying = terminal_of(
+        let (leaving, _) = terminal_of(&mut driver, 1, &lending, "net");
+        let (staying, _) = terminal_of(
             &mut driver,
             2,
             &Hello {
@@ -2755,7 +2922,7 @@ mod tests {
             Some("the-other-terminals")
         );
         // And the next one that comes has only what IT gives: nothing.
-        let later = terminal_of(&mut driver, 3, &hello_for_shop(), "net");
+        let (later, _) = terminal_of(&mut driver, 3, &hello_for_shop(), "net");
         assert!(
             driver.term(3).passphrase.is_none() && matches!(driver.term(3).kept, Kept::Nothing)
         );

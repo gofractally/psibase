@@ -181,7 +181,11 @@ GRAPHQL = {
     SERVICE: ['{ token(tokenId: 1) { id precision } }',
               '{ address(tokenId: 1, trustee: "alice", beneficiary: "alice", kind: 0, tag: "0") { amount } }',
               '{ nosuchfield }', '{ token(tokenId: 1) { id '],
-    'producers': ['query { producers { name } nextProducers { name } }'],
+    # (asked as nobody, as every case here is: the producers' queries
+    # answer an account that is signed in, so what the two nodes are
+    # compared on is the refusal, through `http`'s own /graphql for a
+    # service that publishes a pql schema)
+    'producers': ['{ network { producers { account } pending { producers { account } } } }'],
     'explorer': ['{ blocks(last: 3) { edges { node { header { blockNum previous producer } } } } }',
                  '{ __schema { queryType { name } } }'],
     'auth-sig': ['{ account(name: "alice") { account } }'],
@@ -543,10 +547,15 @@ def transactions(capture, b):
     def own(account):
         return {'trustee': account, 'beneficiary': account, 'kind': 0, 'tag': '0'}
 
-    key = {'service': 'verify-k1', 'rawData': '00' * 33}
+    # A claim for 33 zero bytes, which are no key. It names the code that
+    # checks a secp256k1 key by the hash this chain's node gives for it now.
+    code_hash = b.checkers().get(psibase.AccountNumber.parse('verify-k1'))
+    if code_hash is None:
+        raise Exception("this chain's node lists no code for `verify-k1`: no claim can name it")
+    claim = {'verifier': code_hash.hex(), 'rawData': '00' * 33}
     nosuch = psibase.Action('alice', SERVICE, 'nosuchmethod', rawData=b'')
     cases.append(('claim without proof (RTransact: proofs and claims must have same size)',
-                  packed(trx([nosuch], [key]), [])))
+                  packed(trx([nosuch], [claim]), [])))
     cases.append(('proof without claim', packed(trx([nosuch]), [b'\x11' * 64])))
     cases.append(('action on a missing service', packed(trx([psibase.Action('alice', 'missingsvc', 'frob', rawData=b'')]))))
     cases.append(('missing method', packed(trx([nosuch]))))
@@ -556,7 +565,7 @@ def transactions(capture, b):
                                               'amount': {'value': 1000000000000}, 'memo': 'too much',
                                               'data': '', 'flags': 0, 'terms': 0})]))))
     cases.append(('unknown sender', packed(trx([psibase.Action('nobodyhere', SERVICE, 'transfer', rawData=b'')]))))
-    cases.append(('bad signature', packed(trx([nosuch], [key]), [b'\x11' * 64])))
+    cases.append(('bad signature', packed(trx([nosuch], [claim]), [b'\x11' * 64])))
     cases.append(('no actions', packed(trx([]))))
     expired = psibase.Transaction(b.get_tapos(), [nosuch], [])
     return cases, expired

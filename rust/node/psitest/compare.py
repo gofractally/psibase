@@ -125,27 +125,27 @@ FILES_REPLY = ("waits on the C++ files reply (paused): the C++ HttpSocket takes 
                "a file of the store (\"Invalid flags for HttpSocket: 2\"), as psinode_test_file_store")
 # WHAT THE LINES OF `CALL_VERIFY` DO NOT COVER. The node program written in
 # C++ does not have the rule that a transaction's claim names its checker's
-# CODE by its id either (doc/consensus/claims-build.md, 3.2): it reads the 8
-# bytes as an account. Every signer of a transaction forms a claim by id, so
-# EVERY case that pushes a transaction signed by a key is expected to pass
-# under the Rust tester and not under the C++ tester, in every module (by
-# reading: no comparison has been run since the rule). Those cases are NOT
-# listed here: until that program has the rule of 3.2, a comparison run of
-# key-signed cases would show only that lack (each reported DIFFERENT, cpp
-# fail, rs pass, and the run ending with status 1). The lines of
-# `CALL_VERIFY` are the cases about the DOORS: a C++ service that has a
-# checker's code asked (sign-in, guest sign-in, x-signup's list write,
-# x-keys' askAs), and the library's function itself.
+# CODE by its hash either (doc/consensus/claims-build.md, H.2): it reads the
+# claim's first member as an account. Every signer of a transaction forms a
+# claim by hash, so EVERY case that pushes a transaction signed by a key is
+# expected to pass under the Rust tester and not under the C++ tester, in
+# every module (by reading: no comparison has been run since the rule).
+# Those cases are NOT listed here: until that program has the rule of H.2,
+# a comparison run of key-signed cases would show only that lack (each
+# reported DIFFERENT, cpp fail, rs pass, and the run ending with status 1).
+# The lines of `CALL_VERIFY` are the cases about the DOORS: a C++ service
+# that has a checker's code asked (sign-in, guest sign-in, x-signup's list
+# write, x-keys' askAs), and the library's function itself.
 CALL_VERIFY = ("waits on the node program written in C++ (gofractally/psibase#3275): it does not have the "
                "run mode verify of `call` yet (\"Invalid call flags: 3\"), by which a C++ service has a "
-               "claim's code asked by its id (psibase::checkerAccepts; doc/consensus/claims-build.md, 3.5)")
+               "claim's code asked by its hash (psibase::checkerAccepts; doc/consensus/claims-build.md, 3.5)")
 RUST_ONLY = {
-    ("psibase-tests.wasm", "checkerAccepts: the SDK asks the code of an id and takes only true"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: the SDK asks the code a hash names and takes only true"): CALL_VERIFY,
     ("psibase-tests.wasm", "checkerAccepts: the claim the SDK forms names the code that is asked"): CALL_VERIFY,
-    ("psibase-tests.wasm", "checkerAccepts: a checker's code is asked by its id about a signature"): CALL_VERIFY,
-    ("Transact-test.wasm", "A sign-in by key: the claim names the checker's code by its id, and the key's signature signs in"): CALL_VERIFY,
-    ("Transact-test.wasm", "No sign-in without the key: an account whose number is the id of the checker's code answers for no claim"): CALL_VERIFY,
-    ("Transact-test.wasm", "A sign-in's claims are the account's by its auth service, then accepted by the code each names by id"): CALL_VERIFY,
+    ("psibase-tests.wasm", "checkerAccepts: a checker's code is asked by its hash about a signature"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in by key: the claim names the checker's code by its hash, and the key's signature signs in"): CALL_VERIFY,
+    ("Transact-test.wasm", "No sign-in without the key: an account whose number the checker's hash begins with answers for no claim"): CALL_VERIFY,
+    ("Transact-test.wasm", "A sign-in's claims are the account's by its auth service, then accepted by the code each names by hash"): CALL_VERIFY,
     ("Transact-test.wasm", "A guest sign-in is taken only where the code its key's checker holds accepts the signature"): CALL_VERIFY,
     ("XSignup-test.wasm", "x-signup: a list is written only where the code the key's checker holds accepts the signature"): CALL_VERIFY,
     ("XKeys-test.wasm", "x-keys asks the code the key's checker holds now, and goes on only where it answers true"): CALL_VERIFY,
@@ -170,6 +170,7 @@ RUST_ONLY = {
     ("XSignup-test.wasm", "x-signup: a destination's fragment is cut off and the rest is carried"): CALL_VERIFY,
     ("XSignup-test.wasm", "x-signup: the operator is told what the inviting account holds and how many invites that funds"): CALL_VERIFY,
     ("XKeys-test.wasm", "x-keys asks as an account only for a service that proves it holds the account's key"): CALL_VERIFY,
+    ("XKeys-test.wasm", "x-keys does not ask as an account that is left to its host"): CALL_VERIFY,
     ("Transact-test.wasm", "Test login"): CALL_VERIFY,
     ("Transact-test.wasm", "A guest sign-in is refused where the key's checker account holds code without the verify flag"): CALL_VERIFY,
     # (the same, by reading: the cases of gofractally/psibase#2817 whose account or guest signs in by key)

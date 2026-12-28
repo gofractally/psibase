@@ -11,6 +11,9 @@
 //! APP_BUILD_BOOST      the folder of an unpacked Boost 1.81 that holds `boost`
 //! APP_BUILD_WASM_OPT   Binaryen's wasm-opt (133 or newer), the program itself
 //! APP_BUILD_JOBS       how many compilers may run at one time (unsaid: 1)
+//! APP_BUILD_ARCHIVES   for verify-k1 alone: the folder that holds the archive
+//!                      of libsecp256k1 its description names, as the file
+//!                      `secp256k1-<handle>.tar.gz` (src/outside.rs)
 //! ```
 //!
 //! The psibase source tree is the tree this crate is in, with PSIO in
@@ -29,6 +32,7 @@
 use app_build::cpp::{self, asks_for_the_base_only, commands, run, Does, Kit, Library};
 use app_build::cpp_build::{self, Given, Made, Places};
 use app_build::{kit, library, read, Role};
+use psizam::admission::{admit_for_a_claim, Scope, VmOptions};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -198,6 +202,7 @@ fn auth_any_in_cpp_is_really_compiled() {
             made_by: "nothing: there is none".into(),
         },
         optimiser: None,
+        outside: Vec::new(),
     };
     let all = commands(&project, &app, &built, &with).unwrap();
     assert_eq!(all.len(), 2);
@@ -291,6 +296,7 @@ fn auth_any_in_cpp_is_linked_with_the_library_this_build_compiled() {
         },
         // (stopped after the link: the whole build is the next test)
         optimiser: None,
+        outside: Vec::new(),
     };
     let all = commands(&project, &app, &built, &with).unwrap();
     for command in &all {
@@ -420,4 +426,59 @@ fn auth_any_in_cpp_is_built_whole() {
     assert_eq!(said.len(), 3, "{said:#?}");
     assert!(said[0].ends_with(": 0 of 49 sources compiled now, the others kept"));
     println!("{}", made[0]);
+}
+
+/// VERIFY-K1 IN C++, BUILT FROM ITS OWN FOLDER, IS CODE A CLAIM MAY NAME:
+/// the node's own rule for such code admits the module, so it holds no
+/// float (no f32 or f64 as a type anywhere, and no operator of floats),
+/// no vector and no atomic operator, and asks a node for nothing a chain's
+/// service may not ask for. And it asks for exactly two functions:
+/// `setRetval` for its answer and `abortMessage` for a refusal.
+///
+/// What this holds out: libsecp256k1's own default callbacks print with
+/// `fprintf`, and a module that links them links the C library's printing,
+/// which holds `f64`: the node then refuses the module before a check
+/// runs, in the words `the type f64: a claim's code may hold none`. The
+/// description tells the library to take its callbacks from the service
+/// (`USE_EXTERNAL_DEFAULT_CALLBACKS=1`), and the service gives them
+/// (`psibase/secp256k1Callbacks.hpp`).
+#[test]
+#[ignore = "runs the real compiler and wasm-opt: name them and APP_BUILD_ARCHIVES (see the top), pass --ignored"]
+fn verify_k1_in_cpp_is_code_a_claim_may_name() {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|held| held.into_inner());
+    let scratch = Scratch::new("verify-k1");
+    let project = tree().join("packages/system/VerifyK1");
+    let app = read(&project).unwrap_or_else(|fault| panic!("{fault}"));
+    let built = scratch.0.join("built");
+    let given = Given {
+        psibase: Some(tree().into()),
+        cache: Some(scratch.0.join("cache").into()),
+        ..Given::default()
+    };
+    let places =
+        cpp_build::places(&given, &cpp_build::environment).unwrap_or_else(|said| panic!("{said}"));
+    let made = cpp_build::build(&project, &app, &built, &places, jobs(), &mut |_| ())
+        .unwrap_or_else(|said| panic!("{said}"));
+    let module = built.join("service.wasm");
+    assert_eq!(
+        made,
+        [Made {
+            role: Role::Service,
+            module: module.clone(),
+            optimised: true
+        }]
+    );
+    let bytes = fs::read(&module).unwrap();
+
+    // the node's rule for a claim's code, as a chain applies it to a
+    // service (psizam's admission, which the node runs before it compiles)
+    if let Err(refusal) = admit_for_a_claim(&bytes, &VmOptions::default(), 0, Scope::Chain) {
+        panic!("verify-k1 in C++ is not code a claim may name: {refusal}");
+    }
+    let (asks, gives) = asks_and_gives(&bytes);
+    assert_eq!(asks, ["env.abortMessage", "env.setRetval"]);
+    assert_eq!(gives, ["called", "memory", "psibase_alloc", "start"]);
+    println!("{}  {} bytes", made[0], bytes.len());
 }

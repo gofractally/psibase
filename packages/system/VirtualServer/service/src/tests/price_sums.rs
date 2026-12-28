@@ -35,7 +35,7 @@
 //! (`Curve`, `network_surge`, `account_surge`) from the rows as they are
 //! read in the block the call is made in.
 
-use super::disk::{ask, buy, curve, disk_of, pricing, set_params, setup, ALICE};
+use super::disk::{ask, block_being_built, buy, curve, disk_of, pricing, set_params, setup, ALICE};
 use super::helpers::push_actions;
 use crate::tables::capacity_limit_pricing::Curve;
 use crate::tables::disk::{account_surge, network_surge};
@@ -159,7 +159,9 @@ fn the_fees_of_one_transaction_that_pass_64_bits_fail_it_and_nothing_is_kept(
     chain.start_block();
     let p = pricing(&chain);
     let row = disk_of(&chain, ALICE);
-    let average = row.taken_at(p.surge.block, p.surge.acct_window_blocks);
+    // (Her average in the block being built, where the transaction runs:
+    // the row's own block is the last that had a billed transaction.)
+    let average = row.taken_at(block_being_built(&chain), p.surge.acct_window_blocks);
 
     // Two reservations of `bytes` each, the second at the curve and the
     // average the first leaves.

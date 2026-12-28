@@ -38,7 +38,7 @@ class TestVault(unittest.TestCase):
     @testutil.psinode_test
     def test_the_vaults_key_signs_blocks_while_the_vault_is_unlocked(self, cluster):
         '''A node's block-signing key is in its vault (rust/node/psinode/VAULT.md):
-        the node holds its claim and signs with it while the vault is
+        the node holds the key and signs with it while the vault is
         unlocked; started locked, it holds no key, produces nothing and
         answers only x-admin's host; unlocked again it is the same key and it
         produces. The vault is unlocked here the way a development node
@@ -48,35 +48,37 @@ class TestVault(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
 
-        def claims():
+        def held_keys():
             with a.get('/native/admin/keys', service='x-admin') as reply:
                 reply.raise_for_status()
                 return reply.json()
 
-        held = claims()
+        held = held_keys()
         self.assertEqual(len(held), 1, held)
-        claim = held[0]
-        self.assertEqual(claim['service'], psinode.verifier_for_key_type('secp256r1'))
+        # (a key as the node answers it: the word of its type, and its
+        # bytes. It names no code; set_producers forms the claim)
+        key = held[0]
+        self.assertEqual(key['service'], psinode.verifier_for_key_type('secp256r1'))
         # The key is nowhere in the node's config file
         with open(a.dir + '/config') as f:
             self.assertNotIn('key', [line.split('=')[0].strip() for line in f])
 
         # A key the node is asked to make (the admin page's set-up) is
         # that key: no other is made, and none goes to the config file
-        with a.post('/native/admin/keys', service='x-admin', json={'service': claim['service']}) as reply:
+        with a.post('/native/admin/keys', service='x-admin', json={'service': key['service']}) as reply:
             reply.raise_for_status()
-            self.assertEqual(reply.json(), [claim])
-        self.assertEqual(claims(), [claim])
+            self.assertEqual(reply.json(), [key])
+        self.assertEqual(held_keys(), [key])
         with open(a.dir + '/config') as f:
             self.assertNotIn('key', [line.split('=')[0].strip() for line in f])
 
         # The producer signs with it from here on: the node proves the key
         # to register it, and its blocks are accepted with it
-        a.set_producers([{'name': name, 'auth': claim}])
+        a.set_producers([{'name': name, 'auth': key}])
         a.wait(predicates.new_block())
         a.wait(predicates.new_block())
         with a.get('/native/admin/keys', service='x-admin') as reply:
-            self.assertEqual(reply.json(), [claim])
+            self.assertEqual(reply.json(), [key])
         signed = a.get_block_header()['blockNum']
 
         cpp = cpp_node_has_not(a, 'a locked vault')
@@ -166,7 +168,7 @@ class TestVault(unittest.TestCase):
 
         # Unlocked again: the same key, and the chain goes on
         a.start()
-        self.assertEqual(claims(), [claim])
+        self.assertEqual(held_keys(), [key])
         # (nothing was produced while it was locked; the C++ node was not)
         if not cpp:
             self.assertLessEqual(a.get_block_header()['blockNum'], signed + 3)

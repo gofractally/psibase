@@ -1,6 +1,7 @@
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -8,6 +9,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
@@ -248,6 +250,11 @@ int verifyHeaders(psibase::TestChain&                chain,
 // Blocks that are not neighbours cannot be held to one another: a header
 // names only the block before it (gofractally/psibase#2502). The twin of
 // verify_links in rust/node/psinode/src/load_snapshot.rs.
+//
+// What is said of a header without the root of the deployment tree, of a
+// block the file gives and of the state's head alike
+constexpr std::string_view noDeploymentRoot = "the header has no deploymentRoot";
+
 int verifyLinks(psibase::ChainHandle         chain,
                 const std::vector<BlockNum>& blocks,
                 const psibase::StatusRow&    status)
@@ -263,6 +270,13 @@ int verifyLinks(psibase::ChainHandle         chain,
          return 1;
       }
       psibase::BlockInfo info{block->header};
+      // Every header has the root of the deployment tree
+      // (doc/consensus/deployment-directory.md, section 2)
+      if (!info.header.deploymentRoot)
+      {
+         std::cerr << noDeploymentRoot << std::endl;
+         return 1;
+      }
       if (num > 0)
       {
          if (auto before = getBlock(chain, num - 1))
@@ -630,6 +644,51 @@ std::vector<psibase::BlockHeaderAuthAccount> getAuthServices(std::uint32_t chain
    return result;
 }
 
+// The deployment tree of the state against the state's head
+// (doc/consensus/deployment-directory.md): the head's header has the root,
+// and the root row of the tree (native table 33, key 00 21 00) names it. A
+// state with no root row has the tree of no leaf, whose root is the hash
+// of the one byte 42. Only the root row is read: the rows under it came
+// with the state the file's signers signed. The twin of
+// check_deployment_head in rust/node/psinode-native/src/fork_db.rs, in
+// its plain words: a file is somebody else's, so this is a refusal of the
+// file and never the failure of a store.
+void verifyDeploymentHead(std::uint32_t chain, const psibase::BlockInfo& head)
+{
+   psibase::check(!!head.header.deploymentRoot, noDeploymentRoot);
+   const auto&         expected   = *head.header.deploymentRoot;
+   static const char   noLeaf[]   = {0x42};
+   const auto          noLeafRoot = psibase::sha256(noLeaf, sizeof(noLeaf));
+   static const char   key[]      = {0, static_cast<char>(psibase::deploymentTable), 0};
+   bool                named      = false;
+   const std::uint32_t size       = raw::kvGet(chain, DbId::native, key, sizeof(key));
+   if (size == 0xffffffffu)
+   {
+      named = expected == noLeafRoot;
+   }
+   else
+   {
+      // The root's link: the bits every account under it starts with (8
+      // bytes, the high byte first), how many of them there are, and the
+      // hash of what is under it
+      std::vector<char> row(size);
+      raw::getResult(row.data(), row.size(), 0);
+      psibase::check(row.size() == 41, "invalid deployment link length");
+      std::uint64_t prefix = 0;
+      for (std::size_t i = 0; i < 8; ++i)
+         prefix = (prefix << 8) | static_cast<unsigned char>(row[i]);
+      const auto          len  = static_cast<std::uint8_t>(row[8]);
+      const std::uint64_t kept = len == 0    ? 0
+                                 : len >= 64 ? prefix
+                                             : prefix & (~std::uint64_t{0} << (64 - len));
+      psibase::check(len <= 64 && prefix == kept, "invalid deployment prefix");
+      // (bytes against bytes: a row's are `char`, a hash's are not)
+      named = expected != noLeafRoot &&
+              std::memcmp(expected.data(), row.data() + 9, expected.size()) == 0;
+   }
+   psibase::check(named, "deployment directory disagrees with head commitment");
+}
+
 int verifyState(std::uint32_t chain, const psibase::StatusRow& status)
 {
    psibase::check(!!status.head, "Head block missing");
@@ -637,6 +696,7 @@ int verifyState(std::uint32_t chain, const psibase::StatusRow& status)
                   "Head block id does not match header");
    psibase::check(sha256(status.consensus) == status.head->header.consensusState,
                   "Consensus state does not match block header");
+   verifyDeploymentHead(chain, *status.head);
 
    auto authServices = getAuthServices(chain);
    if (status.consensus.next)

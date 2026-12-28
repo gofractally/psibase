@@ -1,13 +1,32 @@
 // Runs a page's build command unless nothing it is built from has changed.
 //
-//   node if-build-needed.mjs [--own-sources] [<source>:<output> ...] '<build command>'
+//   node if-build-needed.mjs [--own-sources] [--rust-dep-info <file>] [<source>:<output> ...] '<build command>'
 //
 // Run in the page's directory. The page's directory is always a source and
 // its `dist` an output; so are, unless --own-sources is given (a page that
 // uses none of them), the libraries and settings every yarn page shares.
+// A folder named as an output (`dist`, and the <output> of a pair) is what
+// the build writes: it is not read as a source, though the page's
+// directory holds it. Nor is a file that a tool of the build generates
+// at every build, in a folder of sources: a crate's src/bindings.rs
+// (build.shared.mjs, GENERATED_FILE). What it is generated from is read.
 // PSIO's TypeScript (external/psio/js/src) is a source of every page that
 // names that path in one of its sources, and of every yarn page that
 // depends on the workspace `psio`.
+//
+// A page whose build compiles a Rust crate names, with --rust-dep-info, the
+// dep-info file cargo writes beside the crate's output (<name>.d, in the
+// crate's target folder where <name>.wasm is): the list of every file the
+// crate was compiled from, those of the crates it links by path included.
+// Those files are sources of the page too, wherever in the tree they are,
+// and so is each Cargo.toml above one of them (build.shared.mjs says which
+// exactly, and why none is listed here by name). So is what rustup and
+// cargo read, in the folders above the page, for a build started in it:
+// rust-toolchain.toml, rust-toolchain and .cargo/config.toml. Without the
+// option the page would keep the module it built from a library as it was
+// before the library changed (gofractally/psibase#3404). The dep-info file
+// is written by the build: while it is not there the page is built, and a
+// build that ends without it is an error, which names it.
 //
 // The decision is by content (build.shared.mjs), so it holds for every
 // build directory of one source tree and across a checkout that only
@@ -26,8 +45,21 @@ const rootDir = path.resolve(scriptDir, '..');
 const projectDir = process.cwd();
 
 const args = process.argv.slice(2);
-const ownSourcesOnly = args[0] === '--own-sources';
-if (ownSourcesOnly) args.shift();
+let ownSourcesOnly = false;
+let rustDepInfo;
+while (args[0]?.startsWith('--')) {
+    const option = args.shift();
+    if (option === '--own-sources') {
+        ownSourcesOnly = true;
+    } else if (option === '--rust-dep-info' && args.length > 1) {
+        rustDepInfo = path.resolve(projectDir, args.shift());
+    } else {
+        // (--rust-dep-info with no file after it, or no build command after that, is here too.)
+        console.error(`if-build-needed.mjs: ${option} is not an option, or what it needs is not given. The form is:`);
+        console.error("  node if-build-needed.mjs [--own-sources] [--rust-dep-info <file>] [<source>:<output> ...] '<build command>'");
+        process.exit(1);
+    }
+}
 
 const buildCmd = args[args.length - 1];
 
@@ -121,7 +153,12 @@ if (!ownSourcesOnly) {
 // is built once more than it needed when the pin moves.)
 const implied = psioListed ? [] : [{ mark: 'external/psio/js', source: psioSources }];
 
-const { skip, inputs, record, forget } = checkBuild(projectDir, buildDirs, implied);
+const { skip, inputs, record, forget } = checkBuild(
+    projectDir,
+    buildDirs,
+    implied,
+    rustDepInfo && { depInfo: rustDepInfo, rootDir },
+);
 
 if (!skip) {
     // The record of the last build goes before this one starts: if this one
@@ -146,5 +183,6 @@ if (depfile) {
         process.exit(1);
     }
     const escape = (file) => file.replace(/([ #\\])/g, '\\$1').replace(/\$/g, '$$$$');
-    fs.writeFileSync(depfile, `${escape(target)}: \\\n${inputs.map((file) => ` ${escape(file)}`).join(' \\\n')}\n`);
+    // (Asked for now, after the build: a build that compiles Rust writes the list of what it compiled from.)
+    fs.writeFileSync(depfile, `${escape(target)}: \\\n${inputs().map((file) => ` ${escape(file)}`).join(' \\\n')}\n`);
 }

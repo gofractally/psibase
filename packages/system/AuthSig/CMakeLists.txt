@@ -1,5 +1,7 @@
 function(add suffix)
-    add_system_service("${suffix}" AuthSig src/AuthSig.cpp)
+    # The service that runs is the Rust one (service-rs). Its C++ build,
+    # src/AuthSig.cpp, is out of the build: it reads a claim's first member
+    # as an account, and a claim names its code by the code's hash.
     add_system_service("${suffix}" RAuthSig src/RAuthSig.cpp)
     
     # The public key type. It does not use Botan.
@@ -14,7 +16,6 @@ function(add suffix)
     target_link_libraries(PrivateKeyInfo${suffix} PUBLIC -lbotan-3 services_system${suffix} psibase${suffix} exception-stub${suffix})
     target_include_directories(PrivateKeyInfo${suffix} PUBLIC ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3 include)
 
-    target_link_libraries(AuthSig${suffix} PUBLIC Spki${suffix})
     target_link_libraries(RAuthSig${suffix} PUBLIC Spki${suffix})
 
     install(TARGETS Spki${suffix} PrivateKeyInfo${suffix} ARCHIVE COMPONENT libpsibase)

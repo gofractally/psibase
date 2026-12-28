@@ -51,9 +51,9 @@ namespace psibase
                           psio::to_pssz(std::tie(transactionHash, claim, proof)));
    }
 
-   Action makeVerify(const SignedTransaction& trx,
-                     const Checksum256&       transactionHash,
-                     std::size_t              i)
+   Action makeVerifyByHash(const SignedTransaction& trx,
+                           const Checksum256&       transactionHash,
+                           std::size_t              i)
    {
       auto claims = trx.transaction->claims();
       assert(trx.proofs.size() == claims.size());

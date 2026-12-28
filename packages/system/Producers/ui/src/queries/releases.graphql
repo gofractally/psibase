@@ -1,0 +1,9 @@
+# The releases that are named (8 at most), each whole: what a decision to
+# upgrade is for.
+query {
+  releases {
+    id folder label node
+    accounts { account folder code { sub name hash } }
+    by named until
+  }
+}

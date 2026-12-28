@@ -1,8 +1,8 @@
 // The auth-sig query service (`auth-sig+1`) answers pql in front of its
 // GraphQL text (`psibase::servePql` with the root `serveGraphQL` has), and
-// every key it hands out carries `checker`: the id of the code that checks
-// the key's signatures, 8 bytes (gofractally/psibase#3275;
-// doc/consensus/claims-build.md, 3.3 and 3.4). The member that was there,
+// every key it hands out carries `checker`: the hash of the code that
+// checks the key's signatures, 32 bytes (gofractally/psibase#3275;
+// doc/consensus/claims-build.md, 3.3 and H.2). The member that was there,
 // `verifier` (an account's name), is gone.
 //
 // THE ROWS ARE WRITTEN HERE AS THE RUST BUILD OF `auth-sig` STORES THEM
@@ -74,11 +74,11 @@ using AuthService = AuthSig::AuthSig;
 
 namespace stored
 {
-   // A key as the Rust build stores it: the 8 bytes of its checker's id,
-   // the key, the sequence value.
+   // A key as the Rust build stores it: the 32 bytes of the hash of what
+   // checks its signatures, the key, the sequence value.
    struct AuthKey
    {
-      CodeId               verifier = {};
+      Checksum256          verifier = {};
       SubjectPublicKeyInfo key;
       std::uint64_t        seq = 0;
    };
@@ -86,7 +86,7 @@ namespace stored
 
    struct PriorOwnerKey
    {
-      CodeId               verifier = {};
+      Checksum256          verifier = {};
       SubjectPublicKeyInfo key;
       std::uint64_t        seq = 0;
       TimePointSec         expires;
@@ -155,8 +155,8 @@ namespace
 
    // ---- the vector file -------------------------------------------------
 
-   // A key in plain members: `checker` is the id (16 hex digits), `key` the
-   // DER SubjectPublicKeyInfo (hex).
+   // A key in plain members: `checker` is the hash (64 hex digits), `key`
+   // the DER SubjectPublicKeyInfo (hex).
    struct FileKey
    {
       std::string   checker;
@@ -485,14 +485,15 @@ namespace
       return contains(in, std::span<const char>{what.data(), what.size()});
    }
 
-   CodeId idOf(std::string_view text)
+   // The hash a `checker` of the file stands for: all 32 bytes of it
+   Checksum256 hashOfText(std::string_view text)
    {
       auto bytes = unhex(text);
-      REQUIRE(bytes.size() == 8);
-      CodeId id;
-      for (std::size_t i = 0; i < 8; ++i)
-         id[i] = static_cast<std::uint8_t>(bytes[i]);
-      return id;
+      REQUIRE(bytes.size() == 32);
+      Checksum256 hash{};
+      for (std::size_t i = 0; i < hash.size(); ++i)
+         hash[i] = static_cast<std::uint8_t>(bytes[i]);
+      return hash;
    }
 
    SubjectPublicKeyInfo keyOf(std::string_view text)
@@ -503,7 +504,7 @@ namespace
 
    stored::AuthKey rowOf(const FileKey& key)
    {
-      return {idOf(key.checker), keyOf(key.key), key.seq};
+      return {hashOfText(key.checker), keyOf(key.key), key.seq};
    }
    std::optional<stored::AuthKey> rowOf(const std::optional<FileKey>& key)
    {
@@ -537,8 +538,9 @@ namespace
              .requested     = r.pending->requested,
          };
       for (const auto& prior : r.priorOwners)
-         row.priorOwners.push_back(stored::PriorOwnerKey{idOf(prior.checker), keyOf(prior.key),
-                                                         prior.seq, prior.expires, prior.paused});
+         row.priorOwners.push_back(stored::PriorOwnerKey{hashOfText(prior.checker),
+                                                         keyOf(prior.key), prior.seq,
+                                                         prior.expires, prior.paused});
       return row;
    }
 
@@ -820,18 +822,37 @@ namespace
       return SubjectPublicKeyInfo{std::move(der)};
    }
 
-   // alice: an owner key and an active key with two different ids, and a
-   // replaced owner key with a third.
-   const CodeId ownerId  = {0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21};
-   const CodeId activeId = {0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72};
-   const CodeId priorId  = {0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba};
-   // An id whose hex is decimal digits only: as text it would read as an
-   // account's name.
-   const CodeId digitsId = {0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56};
+   // alice: an owner key and an active key under two different hashes, and
+   // a replaced owner key under a third. They are the three hashes of
+   // `codes` in doc/consensus/vectors/code-hash.json, whole (the three
+   // that checkers.json gives its default checkers).
+   const Checksum256 ownerHash = {
+       0x93, 0xa4, 0x4b, 0xbb, 0x96, 0xc7, 0x51, 0x21,
+       0x8e, 0x4c, 0x00, 0xd4, 0x79, 0xe4, 0xc1, 0x43,
+       0x58, 0x12, 0x2a, 0x38, 0x9a, 0xcc, 0xa1, 0x62,
+       0x05, 0xb1, 0xe4, 0xd0, 0xdc, 0x5f, 0x94, 0x76};
+   const Checksum256 activeHash = {
+       0x98, 0xa7, 0x9e, 0x4e, 0xef, 0x21, 0x5b, 0x72,
+       0x9d, 0x0f, 0x55, 0x43, 0xa5, 0xac, 0x04, 0x39,
+       0x47, 0x66, 0xdd, 0x44, 0xf1, 0xea, 0xd4, 0x1a,
+       0xc1, 0x72, 0x84, 0x02, 0x18, 0xec, 0x82, 0x11};
+   const Checksum256 priorHash = {
+       0x19, 0x1c, 0x49, 0xb6, 0x48, 0x64, 0xb6, 0xba,
+       0xe3, 0x7c, 0x2a, 0x7f, 0xbb, 0x02, 0x51, 0x43,
+       0x1b, 0x9f, 0x43, 0x0d, 0x6b, 0x72, 0x96, 0x97,
+       0xef, 0x69, 0x0b, 0x03, 0x68, 0x98, 0xe7, 0xad};
+   // A made-up hash whose hex is decimal digits only: 12 34 56 78 90 12 34
+   // 56, four times over. Cut short and written as text, it would read as
+   // an account's name.
+   const Checksum256 digitsHash = {
+       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56,
+       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56,
+       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56,
+       0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56};
 
-   std::span<const char> bytesOf(const CodeId& id)
+   std::span<const char> bytesOf(const Checksum256& hash)
    {
-      return {reinterpret_cast<const char*>(id.data()), id.size()};
+      return {reinterpret_cast<const char*>(hash.data()), hash.size()};
    }
 
    // A key's DER bytes
@@ -851,22 +872,22 @@ namespace
    {
       stored::AuthRecord row{
           .account       = AccountNumber{"alice"},
-          .owner         = {ownerId, someKey(0x11, 0x12), 1},
-          .active        = {activeId, someKey(0x21, 0x22), 2},
+          .owner         = {ownerHash, someKey(0x11, 0x12), 1},
+          .active        = {activeHash, someKey(0x21, 0x22), 2},
           .partner       = partner,
           .pauseSeconds  = 86400,
           .freezeSeconds = 604800,
       };
       row.priorOwners.push_back(stored::PriorOwnerKey{
-          priorId, someKey(0x31, 0x32), 3,
+          priorHash, someKey(0x31, 0x32), 3,
           TimePointSec{Seconds{4102444800}},  // 2100-01-01: its window has not ended
           false});
       return row;
    }
 
    // What `shown` (a key of an answer read as JSON) says is what `key` of
-   // the file says: the id stored with the key and its sequence value; and
-   // the id and the key are in `answer` as their bytes.
+   // the file says: the hash stored with the key and its sequence value;
+   // and the hash and the key are in `answer` as their bytes.
    void sameKeyAs(const psio::json_value& shown, const FileKey& key, std::span<const char> answer)
    {
       CHECK(psio::to_ijson(at(shown, {"checker"})) == "\"" + upper(key.checker) + "\"");
@@ -993,12 +1014,12 @@ TEST_CASE("auth-sig publishes every GraphQL field in its pql schema, with checke
       }
 }
 
-// Fails when `checker` is not the 8 bytes stored with the key (another
-// key's, the account's default checker's, an id worked out from a name),
-// when it is in the packed answer as text (hex, or an account's name) and
-// not as its 8 bytes, or when a record the Rust build of auth-sig stored is
-// not read member for member.
-TEST_CASE("auth-sig hands out the id stored with each key, as 8 bytes")
+// Fails when `checker` is not the 32 bytes stored with the key (another
+// key's, the account's default checker's, a hash cut short, one worked out
+// from a name), when it is in the packed answer as text (hex, or an
+// account's name) and not as its 32 bytes, or when a record the Rust build
+// of auth-sig stored is not read member for member.
+TEST_CASE("auth-sig hands out the hash stored with each key, as 32 bytes")
 {
    Fixture f;
    f.store(aliceRow(f.bob));
@@ -1014,14 +1035,14 @@ TEST_CASE("auth-sig hands out the id stored with each key, as 8 bytes")
    // 0: data and field errors (1: refused, 2: compiled for other fields).
    REQUIRE(answer[0] == 0);
 
-   // The bytes themselves, each id once
-   for (const auto* id : {&ownerId, &activeId, &priorId})
+   // The bytes themselves, all 32 of each hash
+   for (const auto* hash : {&ownerHash, &activeHash, &priorHash})
    {
-      INFO(hex(bytesOf(*id)));
-      CHECK(contains(answer, bytesOf(*id)));
+      INFO(hex(bytesOf(*hash)));
+      CHECK(contains(answer, bytesOf(*hash)));
       // ... and not as text
-      CHECK(!containsText(answer, hex(bytesOf(*id))));
-      CHECK(!containsText(answer, hex(bytesOf(*id), true)));
+      CHECK(!containsText(answer, hex(bytesOf(*hash))));
+      CHECK(!containsText(answer, hex(bytesOf(*hash), true)));
    }
    CHECK(!containsText(answer, "verify-"));
    // The keys, as their DER bytes
@@ -1032,21 +1053,22 @@ TEST_CASE("auth-sig hands out the id stored with each key, as 8 bytes")
    auto response = f.read(schema, compiled, answer);
    CHECK(!hasErrors(response));
    CHECK(psio::to_ijson(at(response, {"data", "account", "owner", "checker"})) ==
-         "\"" + hex(bytesOf(ownerId), true) + "\"");
+         "\"" + hex(bytesOf(ownerHash), true) + "\"");
    CHECK(psio::to_ijson(at(response, {"data", "account", "active", "checker"})) ==
-         "\"" + hex(bytesOf(activeId), true) + "\"");
+         "\"" + hex(bytesOf(activeHash), true) + "\"");
    CHECK(psio::to_ijson(at(response, {"data", "account", "owner", "seq"})) == "1");
    CHECK(psio::to_ijson(at(response, {"data", "account", "active", "seq"})) == "2");
    CHECK(psio::to_ijson(at(response, {"data", "account", "partner"})) == "\"bob\"");
    auto priors = at(response, {"data", "account", "priorOwners"}).as_array();
    REQUIRE(priors != nullptr);
    REQUIRE(priors->size() == 1);
-   CHECK(psio::to_ijson(at((*priors)[0], {"checker"})) == "\"" + hex(bytesOf(priorId), true) + "\"");
+   CHECK(psio::to_ijson(at((*priors)[0], {"checker"})) ==
+         "\"" + hex(bytesOf(priorHash), true) + "\"");
 }
 
 // Fails when a reader that still asks `verifier` is answered at any door:
-// with an id under the old name, with an account, or with anything that is
-// not a refusal of the field.
+// with a hash under the old name, with an account, or with anything that
+// is not a refusal of the field.
 TEST_CASE("auth-sig refuses a query that asks verifier")
 {
    Fixture f;
@@ -1085,8 +1107,8 @@ TEST_CASE("auth-sig refuses a query that asks verifier")
          CHECK(data->is_null());
       for (const auto& reply : {own, node})
       {
-         CHECK(!containsText(reply.body, hex(bytesOf(ownerId))));
-         CHECK(!containsText(reply.body, hex(bytesOf(ownerId), true)));
+         CHECK(!containsText(reply.body, hex(bytesOf(ownerHash))));
+         CHECK(!containsText(reply.body, hex(bytesOf(ownerHash), true)));
          CHECK(!containsText(reply.body, "verify-"));
       }
    }
@@ -1096,15 +1118,18 @@ TEST_CASE("auth-sig refuses a query that asks verifier")
 // the node compiles the text, asks `/pql` and writes the JSON). The readers
 // of the record do not use this form; it must still not be one a reader
 // could number as an account. Fails when `checker` comes out there as text
-// that reads as an account's name: the id of this case is 12 34 56 78 90 12
-// 34 56, whose hex is decimal digits only.
+// that reads as an account's name: the hash of this case is made up, 12 34
+// 56 78 90 12 34 56 four times over, whose hex is decimal digits only. All
+// 64 digits are too long for a name; the hash cut to the width a name has,
+// and written as hex, is one (the control below).
 TEST_CASE("auth-sig's checker is never text that reads as an account's name over /graphql")
 {
    Fixture f;
    auto    row      = aliceRow(f.bob);
-   row.owner.verifier = digitsId;
+   row.owner.verifier = digitsHash;
    f.store(row);
    REQUIRE(readsAsAccountName("1234567890123456"));
+   REQUIRE(!readsAsAccountName(hex(bytesOf(digitsHash))));
 
    auto reply = f.nodeText("query { account(name: \"alice\") { owner { checker } } }");
    INFO(text(reply));
@@ -1279,8 +1304,8 @@ TEST_CASE("auth-sig's /graphql over HTTP answers a text as the service's own tex
    row.stateUntil = TimePointSec{Seconds{4102444800}};  // 2100-01-01: the pause has not ended
    row.pending    = stored::PendingChange{
           .kind      = ChangeKind::ownerKeys,
-          .owner     = stored::AuthKey{priorId, someKey(0x41, 0x42), 4},
-          .active    = stored::AuthKey{priorId, someKey(0x43, 0x44), 5},
+          .owner     = stored::AuthKey{priorHash, someKey(0x41, 0x42), 4},
+          .active    = stored::AuthKey{priorHash, someKey(0x43, 0x44), 5},
           .requested = TimePointSec{Seconds{4102358400}},
    };
    f.store(row);
@@ -1632,7 +1657,7 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
    REQUIRE(bytes.has_value());
    auto file = psio::from_ijson<File>(*bytes);
    // no record; owner and active; prior owner keys; a pending change; a key
-   // stored with another id than its type's default checker holds
+   // stored with another hash than its type's default checker holds
    REQUIRE(file.cases.size() == 5);
 
    Fixture f;
@@ -1724,7 +1749,8 @@ TEST_CASE("auth-sig answers the cases of record-pql.json byte for byte")
       REQUIRE(narrowAnswer[0] == 0);
 
       // What the narrow selection can show of the plain members: each key
-      // that is stored, with the id stored with it, and both as their bytes.
+      // that is stored, with the hash stored with it, and both as their
+      // bytes.
       auto narrowResponse = f.read(schema, narrowCompiled, narrowAnswer);
       CHECK(!hasErrors(narrowResponse));
       const auto& narrowAccount = at(narrowResponse, {"data", "account"});

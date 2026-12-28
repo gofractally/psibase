@@ -1,20 +1,31 @@
 //! The bars of the network's resources (gofractally/psibase#2445):
 //! THE OPEN BAR of each resolution is
-//! objective state (one row for all of them), brought up to date once a
-//! block where the figures change; A BAR THAT HAS CLOSED is a history
+//! objective state (one row for all of them), brought up to date by the
+//! first call `transact` makes of this service in a block
+//! (`figures::bring_up`); A BAR THAT HAS CLOSED is a history
 //! event of its resolution (`candle2h`, `candle8h`, `candle1d`,
 //! `candle4d`) and nothing of it stays in objective state. A read takes
 //! the open bar and the newest closed ones, at most 100, by their place
 //! in the history: no scan, no grouping.
 //!
-//! No bar is made up for a time in which no block was produced.
+//! A BAR TAKES THE FIGURES OF THE BLOCKS IN WHICH A TRANSACTION WAS
+//! BILLED, one sample a block. No bar is made up for a time in which
+//! none was: nobody tells this service of a block's start
+//! (gofractally/psibase#3478), and the figures of a stretch of blocks
+//! without one are brought up at its end, as one sample.
+//!
+//! A BAR IS NOT SHOWN OPEN AFTER ITS TIME HAS ENDED. The stored open bar
+//! closes in the history at the next write; a read between its end and
+//! that write shows it closed, as that write will store it, and beside
+//! it the bar that is open at the read's block (`figures::bars_now`).
 
 use crate::tables::tables::CurrentCandleTable;
 use psibase::services::virtual_server::{Candle, CANDLE_INTERVALS, CANDLE_MOST};
 use psibase::{ServiceWrapper, Table};
 use serde_json::Value;
 
-/// The figures of one block's start.
+/// The figures of one block's start: the block the figures were brought
+/// up to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sample {
     pub time_sec: u32,
@@ -92,8 +103,9 @@ pub fn advance(
     (candle, closed)
 }
 
-/// Once a block: one read and one write of the row of open bars, and an
-/// event for each bar whose bucket has closed.
+/// Once a block at most, where the figures are brought up to it
+/// (`figures::bring_up`): one read and one write of the row of open bars,
+/// and an event for each bar whose bucket has closed.
 pub fn record(sample: &Sample) {
     let table = crate::db::write::<CurrentCandleTable, _>();
     let mut row = table.get_index_pk().get(&()).unwrap_or_default();
@@ -117,24 +129,22 @@ pub fn record(sample: &Sample) {
 }
 
 /// THE BARS START AGAIN HERE: the open ones are dropped, and the next
-/// block opens new ones. For a change that moves the whole scale of the
-/// price at a stroke (`DiskSurge::restart_index`): the price before
-/// billing is set up is of a budget without bound, and would be the open
-/// and the high of the first bar of every resolution.
+/// block a transaction is billed in opens new ones. For a change that
+/// moves the whole scale of the price at a stroke
+/// (`DiskSurge::restart_index`): the price before billing is set up is
+/// of a budget without bound, and would be the open and the high of the
+/// first bar of every resolution.
+///
+/// (The figures are stored at the block this run is in first: a sample
+/// of this block taken after the bars were dropped would open them
+/// again at the price before.)
 pub fn restart() {
+    crate::figures::bring_up();
     let table = crate::db::write::<CurrentCandleTable, _>();
     if let Some(mut row) = table.get_index_pk().get(&()) {
         row.candles.clear();
         table.put(&row).unwrap();
     }
-}
-
-/// The bar of `interval` that is open.
-pub fn current(interval: u32) -> Option<Candle> {
-    crate::db::read::<CurrentCandleTable, _>()
-        .get_index_pk()
-        .get(&())
-        .and_then(|row| row.candles.into_iter().find(|c| c.interval == interval))
 }
 
 fn numeric(v: &Value) -> Result<u64, String> {

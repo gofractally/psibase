@@ -1,0 +1,17 @@
+# The open decisions with their votes as they count now. For a producer in
+# force: the page opens it for nobody else.
+query {
+  decisions {
+    id kind
+    change {
+      ... on Admit { account } ... on Remove { account }
+      ... on Set { bft producers } ... on MaxProducers { most }
+      ... on SnapshotInterval { seconds } ... on Upgrade { release }
+      ... on GoBack { result } ... on MaxBlockSize { bytes }
+      ... on MaxCallDepth { depth } ... on MaxServices { services }
+      ... on MaxUiEvents { events } ... on Freeze { account }
+      ... on Unfreeze { account }
+    }
+    proposer proposed expires yes no needed
+  }
+}

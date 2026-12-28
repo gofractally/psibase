@@ -18,6 +18,7 @@
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { encodeRequest, newRequestKey } from "../enter/transport";
 import { FILE_HEADS, HOST_CHECKERS, fromHex, packCheckers } from "./new-form.testkit";
 
@@ -27,36 +28,8 @@ const INVITE = `https://invite.${NETWORK}`;
 const APP = "notes";
 
 type Rows = Map<string, unknown>;
-/** The browser's database over `rows`, as far as the store uses it. */
-const database = (rows: Rows) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    return {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
+/** The browser's database over `rows`, as far as the store uses it: the stand-in the vault's tests share (../browser.testkit.ts). */
+const database = (rows: Rows) => fakeIndexedDBOver(rows);
 
 /** What the page wrote into the element of an id. */
 let elements: Map<string, { textContent: string; hidden: boolean; replaceChildren: () => void }>;
@@ -65,10 +38,10 @@ const text = (id: string) => elements.get(id)?.textContent ?? "";
 let posted: [{ ask: string; n: number }, string][];
 /**
  * EVERYTHING ANOTHER PARTY SAW OF THE PAGE, IN TURN: what it sent the opener (`opener <what>`), what it asked of its
- * own host (`<method> <path>`), and where it sent the visitor (`go <address>`).
+ * own host (`<method> <path>`), that it asked for a passkey (`passkey asked`), that it closed its window (`closed`),
+ * and where it sent the visitor (`go <address>`).
  */
 let seen: string[];
-let cookies: Map<string, string>;
 
 /** What an invitation's page answers: the sign-up may go on; the account is created; and, were it asked, a claim of two actions and that it sent what it was handed. */
 const ANSWERS: Record<string, object> = {
@@ -87,7 +60,6 @@ beforeEach(async () => {
     elements = new Map();
     posted = [];
     seen = [];
-    cookies = new Map();
     (globalThis as { indexedDB?: unknown }).indexedDB = database(new Map());
     let hears: ((event: unknown) => void) | undefined;
     const opener = {
@@ -111,7 +83,7 @@ beforeEach(async () => {
         response: {},
         getClientExtensionResults: () => ({ prf: { enabled: true, results: { first: new Uint8Array(32).fill(0x2a) } } }),
     };
-    vi.stubGlobal("navigator", { credentials: { create: async () => passkey } });
+    vi.stubGlobal("navigator", { credentials: { create: async () => (seen.push("passkey asked"), passkey) } });
     vi.stubGlobal("location", {
         protocol: "https:",
         host: `vault.${NETWORK}`,
@@ -120,17 +92,14 @@ beforeEach(async () => {
         search: `?${new URLSearchParams({ do: "invite", account: "alice", app: APP, path: "/", return: `${INVITE}/i/abc1234` })}`,
         replace: (address: string) => void seen.push(`go ${address}`),
     });
-    vi.stubGlobal("document", {
-        title: "",
-        getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(written: string) {
-            const [name, value] = written.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    vi.stubGlobal(
+        "document",
+        // (Its cookies are the jar the vault's tests share, ../browser.testkit.ts: no stand-in of this file's own.)
+        Object.assign(fakeJar().document(), {
+            title: "",
+            getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
+        }),
+    );
     // THE NODE, as this page's own host: the chain's id and the network's name, the signing head (the first of
     // doc/consensus/vectors/signed-transaction.json), the list of the code that checks a key, and the slots (the
     // request the vault's frame under the app's page left for the app; whatever is put is kept).
@@ -201,5 +170,26 @@ describe("a sign-up in the window an invitation's page opened, ONCE THAT PAGE SA
             "opener done",
             `go https://${APP}.${NETWORK}/common/enter?path=%2F&arrived=1`,
         ]);
+    });
+});
+
+// THE READER OF THE CHAIN'S HEAD IS A FILE OF ITS OWN (signing.ts `headReader`: the shared library's entry `./tapos`),
+// asked for when this sign-up starts, at the early check. Here the file does not come: asking for it fails, as a
+// browser's asking does where the file is not answered. Everything else answers as above: the invitation's page says
+// the sign-up may go on, and the host's list can check the key.
+describe("a sign-up in the window an invitation's page opened, WHERE THE READER OF THE CHAIN'S HEAD DID NOT COME", () => {
+    const ENTRY = "@psibase/common-lib/tapos";
+    afterEach(() => vi.doUnmock(ENTRY));
+
+    it("NO PASSKEY IS ASKED FOR: the round ends at the early check. The invitation's page is told `no-answer`, once, and this window is closed", { timeout: 30_000 }, async () => {
+        vi.doMock(ENTRY, () => {
+            throw new TypeError("Failed to fetch dynamically imported module");
+        });
+        vi.resetModules();
+        await import("./page");
+        // (Until the round has gone one way or the other: the opener is told it failed, or a passkey is asked for.)
+        await vi.waitFor(() => expect(seen.filter((s) => s === "opener failed" || s === "passkey asked")).not.toEqual([]), { timeout: 20_000, interval: 5 });
+        expect(seen.filter((s) => s.startsWith("opener ") || s === "passkey asked" || s === "closed")).toEqual(["opener standing", "opener failed", "closed"]);
+        expect(posted.at(-1)).toEqual([{ code: "no-answer", invite: 1, n: 0, ask: "failed" }, INVITE]);
     });
 });

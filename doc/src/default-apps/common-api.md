@@ -11,6 +11,7 @@ The common-api service endpoints start with the `/common/*` path across all doma
 | `GET`  | `/common/thisservice`            | Returns a JSON string containing the service associated with the domain. On the root domain it is an error (`Invalid host`) |
 | `GET`  | `/common/rootdomain`             | Returns a JSON string containing the root domain, e.g. `"psibase.localhost"`                                           |
 | `GET`  | `/common/account-exists?name=N`  | Returns the JSON `true` or `false`: [whether an account holds the name](#account-exists)                              |
+| `POST` | `/common/set-host-cookie`        | [Sets a cookie of the host](#set-a-hosts-cookie), for a page of the supervisor's                                       |
 | `POST` | `/common/pack/Transaction`       | [Packs a transaction](#pack-transaction)                                                                               |
 | `POST` | `/common/pack/SignedTransaction` | [Packs a signed transaction](#pack-signed-transaction)                                                                 |
 | `GET`  | `/common/<other>`                | [Common files](#common-files)                                                                                          |
@@ -23,7 +24,7 @@ of it comes from one state of the chain, the head. The bytes are defined in the 
 tree, in `doc/consensus/claims.md` (section 8); to learn what naming a block is for, see
 the [specification document](../specifications/blockchain/tapos.md).
 
-The answer is one packed record of 67 bytes, `SigningHead`, with the content type
+The answer is one packed record, `SigningHead` (67 bytes today; the record may gain members), with the content type
 `application/octet-stream`. It is not JSON. Numbers are little-endian:
 
 | Bytes | Member          | Meaning                                                             |
@@ -45,10 +46,10 @@ no signature on a fork without that block.
 The answer carries `Cache-Control: no-store`: a head read from a cache names a block that may
 be gone. While the chain has no head block the endpoint answers `404` with a plain text.
 
-A reader checks the answer before it signs for it: the 67 bytes are the record, and with
-`headNum` the index names the block `refBlockNum`. `SigningHead::of_packed` of the Rust
-library and `readSigningHead` of the common library do this (its `fetchHead` asks and reads);
-a program does not parse the bytes on its own.
+A reader checks the answer before it signs for it: the bytes are one packed `SigningHead`, and
+with `headNum` the index names the block `refBlockNum`. `SigningHead::of_packed` of the Rust
+library and `readSigningHead` of the page library's `/common/tapos.js` do this (its `fetchHead`
+asks and reads); a program does not parse the bytes on its own.
 
 Every transaction names a block. Its header has four members, 13 bytes packed:
 
@@ -142,6 +143,90 @@ arrives at, by that host's own name.
 
 And a node with no chain has no accounts: it gives anything but `200` to the question.
 
+### Set a host's cookie
+
+`POST /common/set-host-cookie` sets a cookie of the host the request is sent to. Only a page of
+the supervisor's origin may ask: any other origin, and a request that names none, is answered
+`403` ("Only the supervisor sets a host's cookies") before the body is read. The body is JSON
+(`Content-Type: application/json`):
+
+| Member     | Type    | Meaning                                                                    |
+|------------|---------|----------------------------------------------------------------------------|
+| `name`     | string  | The cookie's name without its prefix: the cookie set is `__Host-<name>`    |
+| `value`    | string  | The value to set                                                           |
+| `maxAge`   | number  | How long the cookie lasts, in seconds. `0` removes it                      |
+| `httpOnly` | boolean | Whether the cookie is kept from scripts (`HttpOnly`)                       |
+| `keep`     | boolean | May be left out. `true`: [keep a value that stands](#keep-a-value-that-stands) |
+
+The first four members are in every request: a body without one of them is not read. A name
+or a value that cannot be a cookie's, or a max age below 0, is answered `400`.
+
+The cookie is set with `Path=/`, `SameSite=Strict` and `Secure`. Without `keep` the answer is
+`200` with an empty body, and the request's value is set whatever the browser holds. The cookie
+`SESSION` with a max age above 0 is set only to a session of this network (`403`, "Not a
+session of this network", for a value that is none) and only at a host that takes a session
+([above](#account-exists)).
+
+#### Keep a value that stands
+
+Two pages that both find no cookie each set one, and the later request wins. A page that seals
+what it stores under a key kept in such a cookie is then left with records that no key opens.
+With `"keep": true` the route goes by the cookie the request itself carried under the name,
+which is the browser's own word of what it holds:
+
+| The request carried | What is set                                                    | `stood` | `value`               |
+|---------------------|----------------------------------------------------------------|---------|-----------------------|
+| no such cookie      | The request's value                                            | `false` | The request's value   |
+| the same value      | That value again, which renews it                              | `true`  | That value            |
+| another value       | The value that stands, with the request's max age. The request's value is **not** set | `true` | The value that stands |
+
+The answer is `200`, `application/json`, with `Cache-Control: no-store`:
+
+```json
+{"stood":true,"value":"the value the browser holds once it has taken this answer"}
+```
+
+So a page that makes a key and sets it with `keep` takes the answer's `value` for its key,
+whatever it made. No request with `keep` replaces a value that stands. An empty value is no
+value that stands: the request's value is set over it. Two requests that both left the browser
+before any cookie was set are still answered `false` each, and the later wins: that much
+remains, and only at a browser's first cookie.
+
+The answer names a cookie's value, and the value that stands is set again as a cookie that
+scripts are shown. So `keep` is only for a cookie that pages read, asked for by a page that
+reads it. It is taken for a name on this list, written exactly so, and for no other:
+
+| `name`       | The cookie                                                                                         |
+|--------------|----------------------------------------------------------------------------------------------------|
+| `HOSTDB-KEY` | The supervisor's client key, in a browser where a cookie set by a server is the storage that lasts |
+
+The list is of names, and of the names that are taken, for a reason. A request does not say
+whether a cookie it carries was set `HttpOnly`, and the body's own `httpOnly` is the asking
+script's word for what is to be set, not the cookie's. A list of the names that are refused
+would be open to every name it does not know: a cookie that scripts are not shown, added later
+or never listed, would be told to a script in the answer and set again without `HttpOnly`. A
+name is added to the list when a cookie is made for scripts to read.
+
+A request with `keep` is refused with `400`, the reason in the body as text and nothing set:
+
+| Refused                                                                  | The body                                                             |
+|--------------------------------------------------------------------------|----------------------------------------------------------------------|
+| Sent to another host than the asking page's own                          | Only a page of this host itself keeps what stands                    |
+| A name that is not on the list above                                     | keep is only for a cookie that pages are meant to read               |
+| `httpOnly` is `true`                                                     | keep is not for an HttpOnly cookie                                   |
+| `maxAge` is `0`                                                          | keep removes nothing: a max age of 0 is refused with it              |
+| The request carries the cookie more than once, with different values     | The request carries this cookie more than once with different values |
+| The request carries a value that this route would not set                | The request carries a value that is no cookie value                  |
+
+The supervisor's page may set a cookie of any host, and is shown none of them. That is why
+`keep` is answered only at the page's own host: a cookie that a host's pages read is for those
+pages, and at another host the supervisor's page is none of them. None of these refusals is a
+`403`, which a browser's sign-in code reads as "the token is no session".
+
+A node from before this member does not know it and reads the body as one without it: it sets
+the request's value and answers an empty body. A page that sends `keep` tells the two apart by
+the answer's body.
+
 ### Pack transaction
 
 `POST /common/pack/Transaction` and `POST /common/pack/SignedTransaction` use [PSSZ](https://github.com/gofractally/psio/blob/main/docs/pssz-spec.md) to convert unsigned and signed transactions to binary. They accept JSON as input and return the binary data.
@@ -184,15 +269,19 @@ And a node with no chain has no accounts: it gives anything but `200` to the que
 `Claim` has these fields. See [Signing (js)](#signing-js) to fill claims and proofs.
 ```json
 {
-  "service": "...",     // The service which verifies the proof meets
-                        // the claim, e.g. "verify-k1"
+  "verifier": "...",    // The code which verifies the proof meets the
+                        // claim, named by the hash of that code as the
+                        // chain stores it: 32 bytes, a hex string of
+                        // 64 digits. Never an account's name.
   "rawData": "..."      // Hex string containing the claim data.
-                        // e.g. `verify-k1` expects a public key
-                        // (the DER bytes of a SubjectPublicKeyInfo).
+                        // e.g. the code of `verify-k1` expects a public
+                        // key (the DER bytes of a SubjectPublicKeyInfo).
 }
 ```
 
-Each verifier service handles one kind of key: `verify-k1` verifies secp256k1 signatures, and `verify-r1` (the default) and `verify-br1` verify secp256r1 (P-256) signatures. A claim for an account's key must name the verifier stored with that key in `auth-sig` (`account(name) { active { key verifier } owner { key verifier } }` in its GraphQL API), which is the default for the kind of key unless another was given when the key was stored. The `verifierFor` function of the common library gives the default; `allowedVerifiers` lists every verifier a key may use.
+A claim names code, not the account that holds it. Each of the chain's checker accounts handles one kind of key: `verify-k1` checks secp256k1 signatures, and `verify-r1` (the default) and `verify-br1` check secp256r1 (P-256) signatures. Which code each of them holds now is answered by every host at `GET /common/checkers`, as bytes: 40 bytes an entry, the account's number (64 bits) and the hash of its code (32 bytes), with nothing before, between or after. `fetchCheckers` and `checkerOf` of the common library read it. A signer reads it for one signing and keeps nothing of it: the code an account holds may be replaced at any block. An account with no entry means this chain cannot check that kind of key, and nothing is signed with one.
+
+Which checker account a key goes with: `auth-sig` stores one beside each key of an account (`account(name) { active { key verifier } owner { key verifier } }` in its GraphQL API), the default for the kind of key unless another was given when the key was stored. The `verifierFor` function of the common library gives the default; `allowedVerifiers` lists every checker account a key may use.
 
 `Proof` is a hex string containing data which proves the claim. e.g. `verify-k1` expects a signature (64 bytes, `r || s`, low-S). See [Signing (js)](#signing-js) to fill claims and proofs.
 

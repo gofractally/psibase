@@ -2,10 +2,13 @@
 # The tree's own build does not read this file yet.
 account = "perms"
 
+# The pages' script is bundled from one file, by the toolkit. There is no
+# `source`: the pages are laid out for the tree's own page build, with
+# the page at ui/index.html, so a build that bundles finds no shell (it
+# looks for index.html here) and refuses them until they are laid out as
+# the pages of examples/todo are.
 [pages]
-source = "ui"
-build = "yarn build"
-output = "dist"
+entry = "ui/src/main.tsx"
 
 # The four lines in which this site's policy is not the one every app's pages
 # get: with them it is the policy a site with no policy of its own is served

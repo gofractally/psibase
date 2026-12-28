@@ -468,14 +468,14 @@ what = f"{ACCOUNT}'s record: no key member is left"
 if unreadable:
     bad(what, unreadable, "no member that is a key")
 else:
-    # (A key's checker is the id of the code that checks it: 8 bytes, a list of 8 numbers in the answer, null for
-    # an account. It is shown in hex: an id is no account's name.)
+    # (A key's checker is the hash of the code that checks it: 32 bytes, a list of 32 numbers in the answer, null
+    # for an account. It is shown in hex: a hash is no account's name.)
     keys = [m for m in members if m["account"] is None or m["key"] is not None or m["checker"] is not None]
     if not keys:
         ok(what)
     else:
         def code(checker):
-            """A checker's 8 bytes as a person reads them: 16 hex digits in fours."""
+            """A checker's 32 bytes as a person reads them: 64 hex digits in fours."""
             if not isinstance(checker, list):
                 return "no checker"
             digits = "".join(f"{byte:02x}" for byte in checker)

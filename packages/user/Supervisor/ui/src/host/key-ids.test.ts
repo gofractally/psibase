@@ -41,21 +41,19 @@ const ZERO_FIRST_TOO = named(hashed.entry.cases, ZERO_AT_ITS_BEGINNING).codeHash
  * (read, not copied), by the account of the case. erin: an owner key stored with a checker of decimal digits only;
  * carol: owner keys that were replaced; dave: a change that waits; nobody: no record.
  */
-const RECORDS = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string }[] }).cases;
+type Beside = { checker: string };
+type Stated = { owner: Beside; active: Beside; priorOwners: Beside[]; pending: { owner: Beside | null } | null };
+const RECORDS = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string; record: Stated | null }[] }).cases;
 const answerOf = (account: string) => bytesOf(RECORDS.find((c) => c.account === account)!.answer);
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+/** The record the file states for a case, in plain members, beside the answer. */
+const statedOf = (account: string) => RECORDS.find((c) => c.account === account)!.record!;
 /**
- * HELD, NOT RED. The records of record-pql.json still answer, beside each key, a checker of the width before the
- * whole hash, and the seam (../stored-checker.ts) takes 32 bytes and nothing shorter: that a record's checker
- * reaches the set through the seam cannot be shown from that file. Each such test is SKIPPED UNDER ITS OWN NAME,
- * with this reason in its name, and with what turns it back: THE FILE MADE AGAIN BY ITS MAKER, the service's own
- * test (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp), which writes it from the running service; nobody
- * writes it by hand. The test is turned back in the commit that follows the file's. What the file's records hold
- * beside their keys, written out below, follows the file then too.
+ * WHAT THE FILE'S RECORDS HOLD BESIDE THEIR KEYS, each taken from the record the file states (read, not copied), as
+ * its bytes: the hash beside erin's signing key; the one her owner key was stored with (of decimal digits only); the
+ * one carol's first replaced owner key was stored with; the one beside the owner key of dave's change that waits.
  */
-const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back when its maker, AuthSig's test AuthSig-pql-test.cpp, has written the file again from the running service";
-const held = (name: string, body: () => Promise<void>) => it.skip(`${name} [${HELD}]`, body);
-const [P256, K1, OTHER, DIGITS] = ["98a79e4eef215b72", "93a44bbb96c75121", "191c49b64864b6ba", "1234567890123456"].map(bytesOf);
+const [P256, DIGITS, K1, OTHER] = [statedOf("erin").active.checker, statedOf("erin").owner.checker, statedOf("carol").priorOwners[0]!.checker, statedOf("dave").pending!.owner!.checker].map(bytesOf);
 
 describe("the hashes a key's claim may carry: one function for the list and the sender's record (`keyClaimHashes`)", () => {
     it("EACH LISTED HASH IS THE VECTOR'S, WHOLE: all 64 digits of the file's `codeHash`, for every list the file accepts; a hash two accounts hold is there once, and a hash whose first eight bytes are zero as any other", () => {
@@ -83,18 +81,18 @@ describe("read for a check: the node's list, and the sender's record of the auth
         },
     });
     const none = async (): Promise<Checker[]> => [];
-    held("asks the list, then the record of THE SENDER and nobody else, and answers both readings' hashes", async () => {
+    it("asks the list, then the record of THE SENDER and nobody else, and answers both readings' hashes", async () => {
         const node = asked(answerOf("erin"));
         const hashes = await readKeyHashes("erin", node.ask, async () => LISTED);
         expect(hashes).toEqual(keyClaimHashes(LISTED, [DIGITS, P256]));
         expect(hashes).toContain(hashText(DIGITS));
         expect(node.log).toEqual([["auth-sig", hexOf(recordRequest("erin"))]]);
     });
-    held("EVERY KEY OF THE RECORD COUNTS: an owner key that was replaced, with a hash the list holds no more", async () => {
+    it("EVERY KEY OF THE RECORD COUNTS: an owner key that was replaced, with a hash the list holds no more", async () => {
         // (carol's two replaced owner keys were stored each with its own checker; the list here holds neither.)
         expect(await readKeyHashes("carol", asked(answerOf("carol")).ask, none)).toEqual([P256, K1].map(hashText));
     });
-    held("and the two keys of a change that waits", async () => {
+    it("and the two keys of a change that waits", async () => {
         expect(await readKeyHashes("dave", asked(answerOf("dave")).ask, none)).toEqual([P256, OTHER].map(hashText));
     });
     it("an account the auth service holds no record of has no stored key: the list's hashes alone", async () => {
@@ -120,7 +118,7 @@ describe("read for a check: the node's list, and the sender's record of the auth
         };
         await expect(readKeyHashes("erin", asked(answerOf("erin")).ask, failed)).rejects.toThrow(new RegExp(`^${NO_CHECKERS_HERE}$`));
     });
-    held("READ EACH TIME: an answer that changed is the one given, of the list and of the record", async () => {
+    it("READ EACH TIME: an answer that changed is the one given, of the list and of the record", async () => {
         let listed = LISTED;
         let answer = answerOf("erin");
         const read = () => readKeyHashes("erin", async () => answer, async () => listed);

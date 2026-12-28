@@ -582,10 +582,10 @@ fn percentile(sorted: &[Duration], p: f64) -> f64 {
 // ---- setup -----------------------------------------------------------------
 
 // `accounts`: the accounts `keys` are keys of. Each key's claim names the
-// id of the code that checks it, read from the node with the head, every
-// time (doc/consensus/claims-build.md, 3.4): the id stored with the key
-// in one of those accounts' records, else the id the key type's checker
-// account holds now.
+// hash of the code that checks it, read from the node with the head, every
+// time (doc/consensus/claims-build.md, 3.4): the hash stored with the key
+// in one of those accounts' records, else the hash of the code the key
+// type's checker account holds now.
 async fn push_actions(
     client: &reqwest::Client,
     push_url: &url::Url,

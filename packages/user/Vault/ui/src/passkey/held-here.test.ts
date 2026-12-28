@@ -14,43 +14,17 @@
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import { accountNumber } from "../derive";
+import { openVault } from "../vault.testkit";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./account-keys";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const INVITE = "https://invite.net.example";
 
 type Rows = Map<string, unknown>;
-/** The browser's database over `rows`, as far as the store uses it. */
-const database = (rows: Rows) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    return {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
+/** The browser's database over `rows`, as far as the store uses it: the stand-in the vault's tests share (../browser.testkit.ts). */
+const database = (rows: Rows) => fakeIndexedDBOver(rows);
 
 /** What the page wrote into the element of an id. */
 let elements: Map<string, { textContent: string; hidden: boolean; replaceChildren: () => void }>;
@@ -59,13 +33,11 @@ const text = (id: string) => elements.get(id)?.textContent ?? "";
 let posted: [unknown, string][];
 /** How often this window was told to close. */
 let closed: number;
-let cookies: Map<string, string>;
 
 beforeEach(() => {
     elements = new Map();
     posted = [];
     closed = 0;
-    cookies = new Map();
     (globalThis as { indexedDB?: unknown }).indexedDB = database(new Map());
     let hears: ((event: unknown) => void) | undefined;
     // THE INVITATION'S PAGE, as far as this window meets it: what it is told it keeps, and what it is asked it answers,
@@ -92,17 +64,14 @@ beforeEach(() => {
         origin: "https://vault.net.example",
         search: `?${new URLSearchParams({ do: "invite", account: "alice", app: "profiles", path: "/", return: `${INVITE}/i/abc1234` })}`,
     });
-    vi.stubGlobal("document", {
-        title: "",
-        getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(written: string) {
-            const [name, value] = written.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    vi.stubGlobal(
+        "document",
+        // (Its cookies are the jar the vault's tests share, ../browser.testkit.ts: no stand-in of this file's own.)
+        Object.assign(fakeJar().document(), {
+            title: "",
+            getElementById: (id: string) => elements.get(id) ?? elements.set(id, { textContent: "", hidden: false, replaceChildren: () => undefined }).get(id),
+        }),
+    );
     vi.stubGlobal("fetch", async (url: string) => (url === "/common/chainid" ? new Response(JSON.stringify(bytesToHex(CHAIN))) : new Response("", { status: 404 })));
 });
 afterEach(() => {
@@ -110,12 +79,19 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-/** In this browser's own storage of the vault: `alice`'s vault, as her passkey opened it; `forNew`: as a sign-up that made no account left it. */
+/**
+ * In this browser's own storage of the vault: `alice`'s vault, as her passkey, found to be hers, opened it; `forNew`: as
+ * a sign-up that made no account left it.
+ */
 const vaultHere = async (forNew: boolean) => {
-    const session = await import("../session");
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(0x2a));
     const n = accountNumber("alice");
-    await session.openWith("alice", vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(0x2a), false, forNew, false, vaultSecretOf(CHAIN, root, n));
+    await openVault(await import("../session"), await import("../store"), "alice", vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(0x2a), {
+        forNewAccount: forNew,
+        startAgain: false,
+        derived: vaultSecretOf(CHAIN, root, n),
+        foundOwn: !forNew,
+    });
 };
 /** And `alice`'s signing key, kept at her present epoch, with no vault of hers beside it. */
 const keyHere = async () => {

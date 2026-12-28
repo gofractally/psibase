@@ -15,6 +15,14 @@ export const failure = (kind: string, text: string) => `${kind}: ${text}`;
 export const SIGN_IN_REFUSED = failure("not-signed-in", "the network no longer takes this sign-in");
 
 /**
+ * WHAT IS SAID WHERE THE NODE DOES NOT SEND THE HOST OF THIS PAGE LIVE UPDATES: it closed the event socket for what
+ * the page that opened it may ask (events.ts, ../socket-closes.ts), which no sign-in changes and which is not tried
+ * again. The host's own failure (`host: ...`), in the one sentence: what was subscribed ends with it, once, and the
+ * state told is "not live" with it. The close's number and the node's words are in none of it.
+ */
+export const NO_LIVE_UPDATES = failure("host", "the network does not send this page live updates: what is shown is not live, and signing in again does not change that");
+
+/**
  * WHAT A PLUGIN IS ANSWERED WHERE IT IS ONLY ASKED SOMETHING and does what only a press of the person, or a page of
  * its own, has done (../../../DOCK-APPS.md, section 14): a transaction, a use of the person's key, a request to an
  * outside host, a page or a question put before the person. The host's own failure (`host: ...`), in the one
@@ -41,6 +49,14 @@ export const markSent = <T>(error: T): T => {
     }
     return error;
 };
+
+/**
+ * A REQUEST TO THE NODE THAT FAILED AS A REQUEST (the node was not reached; a 200's body broke off while it came):
+ * its failure carries `requestFailed: true` beside its text, from where that is known (deps.ts `send`) to those that
+ * put words of their own over a failed read of an ANSWER (pql.ts `graphql`; host.ts `next`). Such a failure says
+ * nothing about an answer, and they hand it on as it is. THE TEXT OF A FAILURE DOES NOT SAY IT: only the mark does.
+ */
+export const failedAsRequest = (error: unknown): boolean => typeof error === "object" && error !== null && (error as { requestFailed?: unknown }).requestFailed === true;
 
 /**
  * THE VAULT WOULD NOT SIGN FOR THE ACCOUNT ON THIS DEVICE (gofractally/psibase#2905): its failure carries `keyNeeded`

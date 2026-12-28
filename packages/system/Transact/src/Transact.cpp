@@ -49,6 +49,29 @@ namespace SystemService
          return billingServiceCache;
       }
 
+      // THE TRANSACTION BEING RUN CALLS NO BILLING SERVICE
+      // (gofractally/psibase#3478). Two transactions are so, each known
+      // by its form alone:
+      //
+      // * the node's own transaction at a block's start (`isStartBlock`):
+      //   a call that fails there gives the block up;
+      // * the one transaction that names the billing service
+      //   (`isSetBillingService`): a billing service that aborts in a call
+      //   every transaction makes could otherwise never be taken away.
+      //
+      // Set when a transaction begins and cleared when it has ended.
+      bool unbilled = false;
+
+      // The billing service to call for the transaction being run: the
+      // one that is set, and none for a transaction that calls no billing
+      // service.
+      std::optional<AccountNumber> billing()
+      {
+         if (unbilled)
+            return std::nullopt;
+         return billingService();
+      }
+
       // THE DEFAULT RUN LIMIT (gofractally/psibase#3471): the time the run
       // of a transaction is given, with or without a billing service. The
       // row's, or the starting value where there is none. One row read.
@@ -84,11 +107,14 @@ namespace SystemService
       //            before anything of it has run) to the return of its
       //            last action (`closeStorageWindow`);
       //   system   the spans inside the window in which the system works
-      //            on its own account (`SystemStorage`): telling the
-      //            resource service who pays, which may take the payer's
-      //            fuel escrow and make its credit row, the charge for
-      //            bandwidth, and what the resource service brackets
-      //            itself (`systemWrite`), again the taking of an escrow.
+      //            on its own account (`SystemStorage`): every call made
+      //            to the billing service there (telling it that a
+      //            transaction starts, where it may bring its figures up
+      //            to the block being built; telling it who pays, which
+      //            may take the payer's fuel escrow and make its credit
+      //            row; the charge for bandwidth), and what the billing
+      //            service brackets itself (`systemWrite`), again the
+      //            taking of an escrow.
       //
       // The user's is the window less the system's: every write of the
       // transaction's actions and of the checks of their authority, which
@@ -135,13 +161,15 @@ namespace SystemService
       // What each root action of the running transaction stored, in order
       std::vector<StorageUsage> storedByAction;
 
-      void openStorageWindow()
+      // (returns the reading it opened at)
+      StorageUsage openStorageWindow()
       {
          storageWindow       = {};
          storageWindow.open  = true;
          storageWindow.start = getStorageUsage();
          storageWindow.actionStart = storageWindow.start;
          storedByAction.clear();
+         return storageWindow.start;
       }
 
       // A root action has returned: what it stored (with the check of its
@@ -211,6 +239,69 @@ namespace SystemService
          result.windowEnd = now;
          storageWindow = {};
          return result;
+      }
+
+      // THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478; see
+      // `StartBytesTable`). No billing service is called in the node's own
+      // transaction at a block's start, so what that transaction stored is
+      // kept in a row and handed on with the settlement of the next
+      // transaction that is settled.
+
+      // KEEPS what the node's own transaction stored, at its very end:
+      // `opened` is the reading the transaction began at. Only where a
+      // billing service is named, and only where something was stored
+      // net.
+      //
+      // THE ROW'S OWN BYTES ARE IN WHAT IT HOLDS. Where this makes the
+      // row, the row is counted like any other, and that is read and
+      // written into it (the second write is of a row that is there and
+      // keeps its size, so nothing follows it). The settlement that takes
+      // the row away counts its removal, so the two meet and the service
+      // is told what the starts stored, to the byte.
+      void keepStartBytes(const StorageUsage& opened)
+      {
+         if (!billingService())
+            return;
+         auto stored = since(getStorageUsage(), opened);
+         if (stored.objectiveAdded == stored.objectiveRemoved)
+            return;
+         auto table = Transact::Tables(Transact::service).open<StartBytesTable>();
+         auto row   = table.get({}).value_or(StartBytes{});
+         row.added += stored.objectiveAdded;
+         row.removed += stored.objectiveRemoved;
+         auto before = getStorageUsage();
+         table.put(row);
+         auto own = since(getStorageUsage(), before);
+         if (own.objectiveAdded != own.objectiveRemoved)
+         {
+            row.added += own.objectiveAdded;
+            row.removed += own.objectiveRemoved;
+            table.put(row);
+         }
+      }
+
+      // HANDS ON what the row holds, and takes the row away: for the
+      // settlement of the transaction being run, before the reading that
+      // settlement is given (the removal of the row is in that reading).
+      // Nothing where no row is.
+      StorageUsage takeStartBytes()
+      {
+         auto         table = Transact::Tables(Transact::service).open<StartBytesTable>();
+         StorageUsage held{};
+         if (auto row = table.get({}))
+         {
+            held.objectiveAdded   = row->added;
+            held.objectiveRemoved = row->removed;
+            table.erase({});
+         }
+         return held;
+      }
+
+      // What `setBillingService` does with the row where the service that
+      // bills changes: nobody is told of it.
+      void dropStartBytes()
+      {
+         Transact::Tables(Transact::service).open<StartBytesTable>().erase({});
       }
    }  // namespace
 
@@ -322,11 +413,12 @@ namespace SystemService
          snap.put({stat.head->header.time, psibase::Seconds{0}});
       }
 
-      if (auto billing = billingService())
-      {
-         auto _ = recurse();
-         to<VirtualServer>(*billing).notifyBlock(stat.current.blockNum);
-      }
+      // NO BILLING SERVICE IS CALLED HERE (gofractally/psibase#3478): a
+      // call that fails here gives the block up, and a billing service is
+      // a network's own code. A billing service that wants a block's
+      // number or time reads them when it is next called; what this
+      // transaction stored is kept for it (`keepStartBytes`, at the end
+      // of the transaction).
    }
 
    void Transact::setMaxBlockSize(uint32_t bytes)
@@ -1135,14 +1227,21 @@ namespace SystemService
          table.put(row);
       }
 
+      // `gateway`: what a node's gateway told of the transaction, where
+      // the caller of `checkFirstAuth` or `execTrx` named one. The auth
+      // service is then asked with the bit that says so and with the
+      // gateway's sign-in, which may be nobody's. With none it is asked
+      // as before: no bit, and no sign-in named.
+      //
       // `authService`: the sender's, if the caller has it already (the
       // sender of the first action of a sequenced transaction: the call
       // that checks its sequence returns it).
-      void checkAuth(psio::pssz_view<Action>      act,
+      void checkAuth(psio::pssz_view<Action>       act,
                      const std::vector<Claim>&     claims,
                      bool                          first,
                      bool                          readOnly,
-                     std::optional<AccountNumber> knownAuthService = {})
+                     const std::optional<Gateway>& gateway,
+                     std::optional<AccountNumber>  knownAuthService = {})
       {
          auto authService =
              knownAuthService ? *knownAuthService : to<Accounts>().getAuthOf(act.sender());
@@ -1156,7 +1255,7 @@ namespace SystemService
          {
             flags |= AuthInterface::firstAuthFlag;
 
-            if (auto billing = billingService())
+            if (auto service = billing())
             {
                // (Told the payer, the billing service may set another run
                // limit for the transaction, in the place of the default
@@ -1166,14 +1265,17 @@ namespace SystemService
                // here and its credit row made. The check of authority
                // below is not: it runs code the account chose.
                SystemStorage sys;
-               to<VirtualServer>(*billing).setBillableAcc(act.sender());
+               to<VirtualServer>(*service).setBillableAcc(act.sender());
             }
          }
          if (readOnly)
             flags |= AuthInterface::readOnlyFlag;
+         if (gateway)
+            flags |= AuthInterface::gatewayFlag;
          // This can execute user defined code, so we must set the timer first
          if (!auth.checkAuthSys(flags, act.sender(), ServiceMethod{act.service(), act.method()},
-                                claims))
+                                claims,
+                                gateway ? gateway->signedIn : std::optional<AccountNumber>{}))
          {
             abortMessage(std::format("Authorization for {} -> {}::{} failed",
                                      act.sender().unpack().str(), act.service().unpack().str(),
@@ -1199,7 +1301,13 @@ namespace SystemService
       }  // namespace
 
    }  // namespace
-   bool Transact::checkFirstAuth(Checksum256 id, psio::pssz_view<psibase::Transaction> trx)
+   // `gateway`: what a node's gateway tells of the transaction, or none.
+   // ANYBODY MAY ASK, with any gateway: this is a question. It stores
+   // nothing and its answer lets nothing through, so the sender is not
+   // looked at.
+   bool Transact::checkFirstAuth(Checksum256                           id,
+                                 psio::pssz_view<psibase::Transaction> trx,
+                                 std::optional<Gateway>                gateway)
    {
       check(trx.actions().size() > 0, "transaction has no actions");
       auto _           = recurse();
@@ -1208,7 +1316,7 @@ namespace SystemService
       // lookup whoever asks can make: `Account::txSequence`.)
       bool enforceAuth = checkTapos(id, trx.tapos(), true, false);
       if (enforceAuth)
-         checkAuth(trx.actions().front(), trx.claims().unpack(), true, true);
+         checkAuth(trx.actions().front(), trx.claims().unpack(), true, true, gateway);
       return enforceAuth;
    }
 
@@ -1233,6 +1341,11 @@ namespace SystemService
          named = service;
       if (named == billingService())
          return;
+
+      // What blocks' starts stored and the service that billed was not
+      // told yet goes with it: the service that comes counts what the
+      // chain holds at its own start, and none is told nothing.
+      dropStartBytes();
 
       auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
       if (named)
@@ -1297,8 +1410,8 @@ namespace SystemService
    void Transact::systemWrite(bool enable)
    {
       // Only the service that bills, and nobody where none is set
-      auto billing = billingService();
-      check(billing && *billing == getSender(), "Wrong sender");
+      auto named = billingService();
+      check(named && *named == getSender(), "Wrong sender");
       if (enable)
          beginSystemStorage();
       else
@@ -1435,9 +1548,12 @@ namespace SystemService
       return claim_gas::gas(claim_gas::inForce(claimGasRecord(), named).limit, tapos.claimBudget);
    }
 
+   // `gateway`: what a node's gateway told of the transaction (see
+   // `checkAuth`); none for a transaction of a block.
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
-       bool                                                          speculative)
+       bool                                                          speculative,
+       const std::optional<Gateway>&                                 gateway)
    {
       ActionResults results;
       std::size_t   actionIndex = 0;
@@ -1454,7 +1570,7 @@ namespace SystemService
       // FIRST READING of what the execution has stored
       // (gofractally/psibase#2437): before anything of this transaction
       // has run or written. See StorageWindow.
-      openStorageWindow();
+      const auto opened = openStorageWindow();
       auto trx = psio::pssz_view<Transaction>(t);
       auto id  = sha256(t.data(), t.size());
 
@@ -1469,7 +1585,10 @@ namespace SystemService
       auto tables = Transact::Tables(Transact::service, KvMode::readWrite);
 
       const bool startBlockTrx = isStartBlock(trx);
-      bool       enforceAuth   = checkTapos(id, tapos, speculative, startBlockTrx);
+      // (from here to the end of the transaction `billing()` answers none
+      // for these two)
+      unbilled         = startBlockTrx || isSetBillingService(trx);
+      bool enforceAuth = checkTapos(id, tapos, speculative, startBlockTrx);
 
       // NO TRANSACTION IS APPLIED TWICE (gofractally/psibase#2512), and
       // that is settled HERE, check and write, before anything of the
@@ -1518,8 +1637,15 @@ namespace SystemService
          // this, for the transaction it is told the payer of; the limit
          // set last holds.
          psibase::raw::setMaxCpuTime(runLimit());
-         if (auto billing = billingService())
-            to<VirtualServer>(*billing).prestartTx(trxSender.value());
+         if (auto service = billing())
+         {
+            // The system's own, like every call of the interface made
+            // inside the window: what a billing service stores in one is
+            // no account's. (It may bring its figures up to the block
+            // being built here, in the first call a block makes of it.)
+            SystemStorage sys;
+            to<VirtualServer>(*service).prestartTx(trxSender.value());
+         }
       }
 
       for (auto act : trx.actions())
@@ -1527,7 +1653,7 @@ namespace SystemService
          if (enforceAuth)
          {
             auto first = psio::bytes(act).data() == psio::bytes(trx.actions()[0]).data();
-            checkAuth(act, claims, first, false,
+            checkAuth(act, claims, first, false, gateway,
                       first ? firstAuthService : std::optional<AccountNumber>{});
 
             if (first)
@@ -1535,13 +1661,13 @@ namespace SystemService
                // Anything that could be billed should be done after first auth, because first
                //   auth may set a billable subaccount on the billing service.
 
-               if (auto billing = billingService())
+               if (auto service = billing())
                {
                   uint64_t      netUsage = t.size();
                   AccountNumber sender   = act.sender();
                   // The system's own (an escrow may be taken here too)
                   SystemStorage sys;
-                  to<VirtualServer>(*billing).useNetSys(sender, netUsage);
+                  to<VirtualServer>(*service).useNetSys(sender, netUsage);
                }
             }
          }
@@ -1595,19 +1721,25 @@ namespace SystemService
       check(!trx.actions().empty(), "transaction must have at least one action");
       // (read here and not before: an action of the transaction may have
       // set the service, or another, or none)
-      if (auto billing = billingService())
+      if (auto service = billing())
       {
+         // What blocks' starts stored since a transaction was last settled
+         // (`StartBytesTable`): handed on here, with the system's bytes.
+         // The row is taken away before the reading, which so holds its
+         // removal.
+         const auto ofStarts = takeStartBytes();
          // What the system stored after the window, up to here: on the
          // capacity curve, and nobody's charge. What settlement itself
          // writes comes after this reading: see the end of this function.
          stored.windowEnd = getStorageUsage();
          add(stored.system, since(stored.windowEnd, closedAt));
+         add(stored.system, ofStarts);
          if (enforceAuth)
          {
             // (worked out first: reading it is part of the time billed)
             const std::uint64_t      proofGas = statedProofGas(tapos, claims);
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
-            to<VirtualServer>(*billing).useCpuSys(trx.actions()[0].sender(), cpuUsage.count(),
+            to<VirtualServer>(*service).useCpuSys(trx.actions()[0].sender(), cpuUsage.count(),
                                                   proofGas);
          }
          // ONE settlement of the transaction, storage included: each root
@@ -1616,7 +1748,7 @@ namespace SystemService
          // gofractally/psibase#2445). A transaction of the boot has no
          // payer: the resource service counts what it stored as bytes
          // nobody paid for.
-         to<VirtualServer>(*billing).finishTx(storedByAction, stored.system);
+         to<VirtualServer>(*service).finishTx(storedByAction, stored.system);
       }
 
       if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
@@ -1635,29 +1767,38 @@ namespace SystemService
       // charge; told to the resource service so that the capacity curve
       // holds every byte there is, and only when there is a net (settlement
       // rewrites rows that exist, which is none).
-      if (auto billing = billingService())
+      if (auto service = billing())
       {
          auto tail = since(getStorageUsage(), stored.windowEnd);
          if (tail.objectiveAdded != tail.objectiveRemoved)
-            to<VirtualServer>(*billing).sysStored(tail);
+            to<VirtualServer>(*service).sysStored(tail);
       }
+
+      // The node's own transaction at a block's start told no billing
+      // service anything: what it stored is kept for the next settlement.
+      if (startBlockTrx)
+         keepStartBytes(opened);
 
       trxData = std::span<const char>{};
       trxSender.reset();
+      unbilled = false;
 
       if (!remainingWork.empty())
          abortMessage(std::format("Work not completed: {}", remainingWork[0].str()));
       return results;
    }
 
+   // `gateway`: as for `checkFirstAuth`. Every sender of the transaction
+   // is asked about with it, not the first alone.
    void Transact::execTrx(psio::pssz_view<psio::shared_pssz<psibase::Transaction>> transaction,
-                          bool                                                          speculative)
+                          bool                                                          speculative,
+                          std::optional<Gateway>                                        gateway)
    {
       check(trxData.data() == nullptr, "Cannot reenter execTrx");
       auto sender = getSender();
       check(sender == AccountNumber{} || sender == RTransact::service, "Wrong sender");
       auto _ = recurse();
-      processTransactionImpl(transaction, speculative);
+      processTransactionImpl(transaction, speculative, gateway);
    }
 
 #ifndef PSIBASE_GENERATE_SCHEMA
@@ -1690,8 +1831,10 @@ namespace SystemService
             "invalid arguments of processTransaction");
       auto args                   = psio::pssz_view<ProcessTransactionArgs>(packedArgs);
       psibase::internal::receiver = Transact::service;
-      // The result of this call is the result of the transaction
-      auto results = processTransactionImpl(args.transaction(), false);
+      // The result of this call is the result of the transaction.
+      // NO GATEWAY: a block's transaction is asked about as it always
+      // was, on every node the same.
+      auto results = processTransactionImpl(args.transaction(), false, std::nullopt);
       // Only here, where a block's transactions are applied: execTrx is a
       // trial run, which is in no block and may not emit.
       announceApplied();

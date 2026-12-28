@@ -17,33 +17,126 @@
 //!    made once, from inside `transact::setBillingService(account)`, in
 //!    the same action, after the row that names the service is written.
 //!    See "The start action" below.
-//! 2. `notifyBlock(block_num: BlockNum)`. At the start of every block:
-//!    the number of the block that starts.
-//! 3. `prestartTx(actor: AccountNumber)`. Before anything of a
+//! 2. `prestartTx(actor: AccountNumber)`. Before anything of a
 //!    transaction runs: the sender of its first action.
-//! 4. `setBillableAcc(account: AccountNumber)`. Before the authority of
+//! 3. `setBillableAcc(account: AccountNumber)`. Before the authority of
 //!    the first action is checked: its sender, who pays.
-//! 5. `useNetSys(user: AccountNumber, amount_bytes: u64)`. After that
+//! 4. `useNetSys(user: AccountNumber, amount_bytes: u64)`. After that
 //!    check: the payer, and the size of the packed transaction.
-//! 6. `useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64)`.
+//! 5. `useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64)`.
 //!    After the last action: the payer, the time the transaction's run
 //!    took (`cpu-limit::getCpuTime`), and the gas the transaction states
 //!    for the checks of its claims (0 with no claim).
-//! 7. `finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`. THE
+//! 6. `finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`. THE
 //!    SETTLEMENT, once at the end of a transaction: what each root action
 //!    stored, in order, and what the system stored on its own account.
-//!    In the transaction that names the service, `storage` has an entry
-//!    for the root action that named it and for each one after it.
-//! 8. `sysStored(storage: StorageUsage)`. After the settlement: what the
+//!    In a transaction of several actions that names the service,
+//!    `storage` has an entry for the root action that named it and for
+//!    each one after it. `system` holds, too, what blocks' starts stored
+//!    since a transaction was last settled (see below).
+//! 7. `sysStored(storage: StorageUsage)`. After the settlement: what the
 //!    system stored since, told only where it is not zero net.
-//! 9. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
+//! 8. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
 //!    which is the sender) before it offers a transaction to a block:
-//!    whether the block has room for another.
+//!    whether the block has room for another. NOT ASKED for the one
+//!    transaction that names the billing service (the next section).
 //!
-//! 3 to 6 are made for a transaction whose authority is checked: not for
-//! the transactions of a chain's first block, nor for the node's own
-//! transaction at the start of a block. 7 and 8 are made for every
-//! transaction applied while the service is named, those too.
+//! 2 to 5 are made for a transaction whose authority is checked: not for
+//! the transactions of a chain's first block. 6 and 7 are made for every
+//! transaction applied while the service is named, those too. None of 2
+//! to 7 is made in the two transactions of the next section.
+//!
+//! WHAT A BILLING SERVICE STORES IN ANY CALL OF THE INTERFACE IS THE
+//! SYSTEM'S OWN: no account is charged for it. 2, 3 and 4 are made before
+//! a transaction's first action has returned: `transact` takes what the
+//! service stored in them out of what that action is told to have stored,
+//! and tells it in `system` of 6. What it stores in 5 and 6 is told in 7.
+//! What it stores in 7, and in 1, is told to nobody: a service knows its
+//! own rows. (So a service may bring its figures up to the block being
+//! built in the first call a block makes of it, which is 2, and its rows
+//! are nobody's charge.)
+//!
+//! WHAT THAT COSTS IN `vserver`. In 2, the first call of every billed
+//! transaction: two reads, of the node's status row and of its disk
+//! pricing row; no write and no call when its figures are of the block.
+//! (It keeps no mark of having looked: each of its calls, and each read
+//! and write of those figures, reads the two rows again, so what it
+//! stores does not depend on what a node does with a service's memory
+//! between two runs.)
+//! The first billed transaction after a block's start pays the roll and
+//! its writes, told as the system's. The roll is bounded whatever the
+//! number of blocks passed and whatever the time: at most 10,028 single
+//! steps and two closed steps for each of its three figures (the use of
+//! bandwidth, of CPU, and the rate of taking disk), and in them at most
+//! 210,031 rounds of a falling value's loop for each of the three
+//! figures. ITS TIME IS PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED.
+//! The rounds are held by what may be set: a halving time is at most
+//! 3,818 seconds for the prices of bandwidth and CPU and 4,545 for the
+//! disk surge (`net_rates`, `cpu_rates`, `set_disk_params`), where it
+//! was 1,386,294; a fall from the largest value to the lowest is then
+//! at most 200,000 rounds (96,283 and 158,241 at the defaults).
+//!
+//! # Two transactions call no billing service
+//!
+//! A call that aborts fails the transaction it is made in, and a billing
+//! service is a network's own code. So that one that ABORTS IN ITS CALLS,
+//! OR HAS NO CODE, can stop neither every block nor its own removal
+//! (gofractally/psibase#3478), two transactions make none of the calls 2
+//! to 7. Each is known by its form alone. (A service that DOES NOT RETURN
+//! from a call is not held by this: the run in which the queue asks it
+//! (8) has no time limit in either node program, and `setCpuLimit` has no
+//! upper bound. gofractally/psibase#3507.)
+//!
+//! - THE NODE'S OWN TRANSACTION AT A BLOCK'S START. A billing service is
+//!   not told that a block starts: `notifyBlock(block_num)` was that
+//!   call, and is no call of the interface. A service reads the block's
+//!   number and time itself (the node's status row, no call), at the
+//!   first call it gets in a block, and does there what it does once a
+//!   block, for the blocks that passed without a call too. WHAT THAT
+//!   TRANSACTION STORED IS NOT LOST: `transact` keeps it, added and
+//!   removed, in a row of its own, and hands it on in `system` of the
+//!   next `finishTx`. (Most starts store nothing net. One stores where
+//!   it is a chain's first, where it schedules a snapshot, and where the
+//!   event indexer stores at its own start.) What it added to the
+//!   write-only database is told to nobody.
+//! - THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE: exactly one
+//!   action, `transact::setBillingService`, sent by the account
+//!   `transact`. The service that is named is not called in it, and the
+//!   clock (`cpu-limit::getCpuTime`) is not read; the service it names
+//!   gets its start (1) and no other call. So a service that aborts in
+//!   its calls, or has no code, can be taken away, and another named.
+//!   The record of that transaction's application is written before its
+//!   action runs, so a service that counts what the chain holds in its
+//!   start has counted it; what the transaction stores after the start
+//!   has returned (its tail, after the action) is told to nobody: it has
+//!   no settlement. The same action from another sender, an action of
+//!   that name on another service, or the action beside another one, is
+//!   an ordinary transaction with all its calls.
+//!   THE WAY OUT ON A BOOTED CHAIN IS THIS ONE TRANSACTION, SIGNED BY
+//!   ENOUGH PRODUCERS: there `transact` answers to `root`, and `root` to
+//!   the producers' strong threshold, so it carries the claims of that
+//!   many producers' own accounts. A PROPOSAL IS NOT A WAY OUT: a
+//!   proposal's own transactions are billed, and are stopped by the
+//!   service they mean to remove.
+//!   THE QUEUE SERVICE OFFERS IT TO A BLOCK FIRST AND ASKS NOBODY: once
+//!   it has passed the checks of a push (its signatures and its trial
+//!   run among them) it waits in a table of the queue's own, which the
+//!   queue reads before it asks `can_push_tx` (8). A service that
+//!   aborts in that call, or never says yes, holds back every other
+//!   transaction and not this one. A NODE'S QUEUE OFFERS IT ONCE: where
+//!   the block it was offered to is given up, the queue does not offer
+//!   it again, and whoever sent it is not told: the same transaction
+//!   pushed again queues nothing while the first waits, and is answered
+//!   as a push that was taken is. Whoever sent it sends ANOTHER. ONE
+//!   EXCEPTION: after the verify services change, the queue queues
+//!   anew every transaction that waited before (`requeue`), this one
+//!   with a new entry, and offers it again unless the chain has it.
+//!   (And what the node program took from the queue and could not fit
+//!   into its block is the node program's to keep: it offers that
+//!   first to the next block it produces.) The order in which a node
+//!   offers what it holds is the node's own and no rule of a block;
+//!   `nextBillingSet` in the queue's source says the limits, and what
+//!   a pusher is told at each level it waits for.
 //!
 //! # The start action
 //!
@@ -55,7 +148,7 @@
 //! calls nobody but the new one. NONE IS THE NULL ACCOUNT, in what is set
 //! and in what `getBillingService` answers: a chain starts with none and
 //! needs no billing service, and while none is named `transact` makes no
-//! call of this list, at a block's start or in a transaction.
+//! call of this list.
 //!
 //! A billing service holds its start action to this:
 //!
@@ -470,7 +563,9 @@ mod service {
     ///
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
-    /// * `halving_time_sec` - Time it takes to halve the price when idle
+    /// * `halving_time_sec` - Time it takes to halve the price when idle:
+    ///   at most 3,818 seconds (the head of this file, "WHAT THAT COSTS
+    ///   IN `vserver`")
     #[action]
     fn net_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         unimplemented!()
@@ -523,7 +618,9 @@ mod service {
     ///
     /// # Arguments
     /// * `doubling_time_sec` - Time it takes to double the price when congested
-    /// * `halving_time_sec` - Time it takes to halve the price when idle
+    /// * `halving_time_sec` - Time it takes to halve the price when idle:
+    ///   at most 3,818 seconds (the head of this file, "WHAT THAT COSTS
+    ///   IN `vserver`")
     #[action]
     fn cpu_rates(doubling_time_sec: u32, halving_time_sec: u32) {
         unimplemented!()
@@ -628,7 +725,8 @@ mod service {
 
     /// The disk price index: the spot price of disk averaged over a
     /// trailing window, with the running sum it is taken from. For any
-    /// service.
+    /// service. Of the block the call runs in, whether or not a
+    /// transaction has been billed in it.
     #[action]
     fn get_disk_index() -> DiskIndex {
         unimplemented!()
@@ -719,13 +817,10 @@ mod service {
         unimplemented!()
     }
 
-    #[action]
-    fn notifyBlock(block_num: BlockNum) {
-        unimplemented!()
-    }
-
     /// A notification called before the start of a transaction that specifies the primary
     /// actor responsible for the transaction. Used for any pre-tx initialization.
+    /// (The service brings its figures of a block up to the block being
+    /// built here: nobody reports a block's start to it.)
     #[action]
     fn prestartTx(actor: AccountNumber) {
         unimplemented!()
@@ -823,9 +918,12 @@ mod service {
     ) {
     }
 
-    /// The state of the network's resources, every 10 blocks. Disk
-    /// figures are billed bytes; prices are in the billing token's
-    /// smallest unit per MB (1,000,000 bytes).
+    /// The state of the network's resources at the start of a block
+    /// whose number is a multiple of 10. Disk figures are billed bytes;
+    /// prices are in the billing token's smallest unit per MB (1,000,000
+    /// bytes). Of every such block while a transaction is billed in
+    /// every block; where blocks pass without one, of the newest such
+    /// block passed alone.
     ///
     /// * `cpu_price`, `net_price`: the price of one billable unit of CPU
     ///   time and of network, in the billing token's smallest unit;
@@ -1060,7 +1158,7 @@ pub struct DiskParams {
     /// The target rate: the bytes a block the network means to let be
     /// taken from the market, net of what is given back.
     pub surge_target_rate: u64,
-    /// The blocks the network's rate is averaged over.
+    /// The blocks the network's rate is averaged over: 1 to 255.
     pub surge_blocks_avg: u32,
     /// The network surge falls while the average rate is under this, in
     /// parts per million of the target rate.
@@ -1072,7 +1170,7 @@ pub struct DiskParams {
     /// over the threshold, in seconds.
     pub surge_doubling_sec: u32,
     /// The time in which the surge multiplier halves while the rate is
-    /// under the idle threshold, in seconds.
+    /// under the idle threshold, in seconds: at most 4,545.
     pub surge_halving_sec: u32,
     /// The window of an account's own average: what it took decays by
     /// `1 - 1/window` a block.
@@ -1336,7 +1434,8 @@ fn a_billing_event_is_these_bytes() {
 }
 
 /// THE NETWORK'S RESOURCES NOW: the data of the UI event this service
-/// emits to everybody once a block, at the block's start
+/// emits to everybody once in a block a transaction is billed in, with
+/// the figures of the block's start
 /// (gofractally/psibase#2445). It is stored nowhere and nothing on chain
 /// depends on it: a page that is open follows the figures from it without
 /// asking again. Disk figures are billed bytes; prices of disk are the
@@ -1516,8 +1615,8 @@ pub const CANDLE_INTERVALS: [u32; 4] = [7_200, 28_800, 86_400, 345_600];
 pub const CANDLE_MOST: u32 = 100;
 
 /// One bar of the network's resources (gofractally/psibase#2445): prices
-/// at the bucket's open, high, low and close, taken once a block, and how
-/// disk was allocated at its close. Prices of disk are the billing token's
+/// at the bucket's open, high, low and close, taken once in a block a
+/// transaction is billed in, and how disk was allocated at its close. Prices of disk are the billing token's
 /// smallest unit per MB; `cpu_*` and `net_*` are the price of one billable
 /// unit. The bar that is open is a row of the service; a bar that has
 /// closed is a history event (`candle2h`, `candle8h`, `candle1d`,

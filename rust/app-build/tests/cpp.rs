@@ -15,6 +15,7 @@ use app_build::cpp::{
     self, asks_for_the_base_only, commands, optimiser_is, run, shown, toolchain, Command, Does,
     Kit, Library, Linked, TOOLCHAIN_VARIABLE,
 };
+use app_build::outside::Taken;
 use app_build::{kit, read, App, Language, Role};
 use std::ffi::OsStr;
 use std::fs;
@@ -171,6 +172,8 @@ fn kit() -> Kit {
         },
         // (the choice to stop after the link; `optimised` names one)
         optimiser: None,
+        // (no outside library taken; `with_outside` has one)
+        outside: Vec::new(),
     }
 }
 
@@ -676,16 +679,286 @@ fn a_source_outside_the_parts_place() {
     }
 }
 
-/// A part that names libraries: they are not built yet, so the part is
-/// refused, not built without them. verify-br1 is the real one.
+/// The outside library `z` as the build takes it from its archive
+/// (tests/outside.rs): its tree unpacked below the folder of what is
+/// built, its header folder, two sources and two defines.
+fn taken() -> Taken {
+    Taken {
+        name: "z".to_string(),
+        folder: "/built/outside/z-0123".into(),
+        include: "/built/outside/z-0123/inc".into(),
+        sources: vec!["src/a.c".to_string(), "src/sub/b.cpp".to_string()],
+        defines: vec!["A=1".to_string(), "B".to_string()],
+    }
+}
+
+fn with_outside() -> Kit {
+    Kit {
+        outside: vec![taken()],
+        ..kit()
+    }
+}
+
+const USES_Z: &str = "\
+account = \"x\"
+[service]
+source = \"src\"
+uses = [\"z\"]
+stack-size = 32768
+
+[lib.z]
+handle = \"bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu\"
+locations = [\"https://example.invalid/them/z/archive/0123.tar.gz\"]
+include = \"inc\"
+defines = [\"A=1\", \"B\"]
+";
+
+/// THE COMMANDS OF A PART THAT USES AN OUTSIDE LIBRARY, every word of
+/// them. First the library: a compile of each of its sources, a `.c`
+/// file by `clang` and with no language standard, each told the
+/// library's defines and given the library's header folder and nothing
+/// of psibase's, by the same instruction and compile words as any
+/// source; then one `llvm-ar` that puts the objects into `libz.a` beside
+/// the part's objects. Then the part's own source, given the library's
+/// header folder after the project's own headers and before psibase's;
+/// and the link, with the library by its path after the part's objects
+/// and before what every service is linked with.
 #[test]
-fn a_part_that_uses_a_library_is_not_built_yet() {
+fn a_part_with_an_outside_library_compiles_it_and_links_it() {
+    let project = Project::new(
+        "uses-outside",
+        &[
+            ("app.toml", USES_Z),
+            ("src/x.cpp", ""),
+            ("include/x.hpp", ""),
+        ],
+    );
+    let app = project.read();
+    let all = commands(&project.0, &app, Path::new("/built"), &with_outside()).unwrap();
+
+    const TOLD: &str = "--target=wasm32-wasip1 --sysroot=/toolchain/share/wasi-sysroot
+        -DA=1 -DB -I/built/outside/z-0123/inc";
+    const AS_ANY_SOURCE: &str = "-msign-ext -mnontrapping-fptoint -mbulk-memory
+        -mwide-arithmetic -fno-exceptions -DCOMPILING_WASM -mthread-model single -O3";
+    let c = words(
+        &format!(
+            "{TOLD} {AS_ANY_SOURCE} -o /built/objects/service/lib/z/src/a.c.o
+             -c /built/outside/z-0123/src/a.c"
+        ),
+        &project.0,
+    );
+    let cpp = words(
+        &format!(
+            "{TOLD} -std=c++23 {AS_ANY_SOURCE} -o /built/objects/service/lib/z/src/sub/b.cpp.o
+             -c /built/outside/z-0123/src/sub/b.cpp"
+        ),
+        &project.0,
+    );
+    let archive = words(
+        "rcs /built/objects/service/libz.a /built/objects/service/lib/z/src/a.c.o
+         /built/objects/service/lib/z/src/sub/b.cpp.o",
+        &project.0,
+    );
+    let compile = words(
+        &format!(
+            "{COMPILE_BEGINS} -I<project>/include -I/built/outside/z-0123/inc {LIBRARY_HEADERS}
+             {COMPILE_ENDS} -o /built/objects/service/src/x.cpp.o -c <project>/src/x.cpp"
+        ),
+        &project.0,
+    );
+    let link = words(
+        &format!(
+            "{LINK_BEGINS} -Wl,-z,stack-size=32768 {LINK_GOES_ON}
+             -Wl,-Map=/built/objects/service/link.map
+             /built/objects/service/src/x.cpp.o
+             -o /built/service.not-optimised.wasm /built/objects/service/libz.a {LINKED_WITH}"
+        ),
+        &project.0,
+    );
+    let command = |does: Does, program: &str, args: &[String], makes: &str| Command {
+        role: Role::Service,
+        does,
+        program: program.into(),
+        args: args.to_vec(),
+        makes: makes.into(),
+    };
+    let of_z = |source: &str| Does::CompileOutside {
+        library: "z".to_string(),
+        source: source.to_string(),
+    };
+    assert_eq!(
+        all,
+        [
+            command(
+                of_z("src/a.c"),
+                "/toolchain/bin/clang",
+                &c,
+                "/built/objects/service/lib/z/src/a.c.o"
+            ),
+            command(
+                of_z("src/sub/b.cpp"),
+                COMPILER,
+                &cpp,
+                "/built/objects/service/lib/z/src/sub/b.cpp.o"
+            ),
+            command(
+                Does::Archive {
+                    library: "z".to_string()
+                },
+                "/toolchain/bin/llvm-ar",
+                &archive,
+                "/built/objects/service/libz.a"
+            ),
+            command(
+                Does::Compile {
+                    source: "src/x.cpp".to_string()
+                },
+                COMPILER,
+                &compile,
+                "/built/objects/service/src/x.cpp.o"
+            ),
+            command(
+                Does::Link,
+                COMPILER,
+                &link,
+                "/built/service.not-optimised.wasm"
+            ),
+        ]
+    );
+    assert_eq!(
+        shown(&all),
+        format!(
+            "[service] z: src/a.c: /toolchain/bin/clang {}\n\
+             [service] z: src/sub/b.cpp: {COMPILER} {}\n\
+             [service] z: archive: /toolchain/bin/llvm-ar {}\n\
+             [service] src/x.cpp: {COMPILER} {}\n\
+             [service] link: {COMPILER} {}\n",
+            c.join(" "),
+            cpp.join(" "),
+            archive.join(" "),
+            compile.join(" "),
+            link.join(" ")
+        )
+    );
+
+    // Planned without the library taken: refused, not built without it.
+    assert_eq!(
+        commands(&project.0, &app, Path::new("/built"), &kit()).unwrap_err(),
+        "[service] uses z, and no library of that name was taken from its archive: a part's \
+         commands are planned with every outside library it uses"
+    );
+}
+
+/// verify-k1 in C++, as its folder describes it: libsecp256k1's three
+/// sources, each compiled by `clang` and told the four defines; its
+/// library; the service's one source, given the library's header folder;
+/// and the link, with the stack the description says.
+#[test]
+fn verify_k1_in_cpp_compiles_libsecp256k1_and_links_it() {
+    let project = tree().join("packages/system/VerifyK1");
+    let app = read(&project).unwrap();
+    let with = Kit {
+        outside: vec![Taken {
+            name: "secp256k1".to_string(),
+            folder: "/built/outside/secp256k1".into(),
+            include: "/built/outside/secp256k1/include".into(),
+            sources: vec![
+                "src/secp256k1.c".to_string(),
+                "src/precomputed_ecmult.c".to_string(),
+                "src/precomputed_ecmult_gen.c".to_string(),
+            ],
+            defines: vec![
+                "ECMULT_WINDOW_SIZE=8".to_string(),
+                "COMB_BLOCKS=2".to_string(),
+                "COMB_TEETH=5".to_string(),
+                "USE_FORCE_WIDEMUL_INT128=1".to_string(),
+            ],
+        }],
+        ..kit()
+    };
+    let all = commands(&project, &app, Path::new("/built"), &with).unwrap();
+    let labels: Vec<String> = all.iter().map(Command::label).collect();
+    assert_eq!(
+        labels,
+        [
+            "[service] secp256k1: src/secp256k1.c",
+            "[service] secp256k1: src/precomputed_ecmult.c",
+            "[service] secp256k1: src/precomputed_ecmult_gen.c",
+            "[service] secp256k1: archive",
+            "[service] src/VerifyK1.cpp",
+            "[service] link",
+        ]
+    );
+    for of_the_library in &all[..3] {
+        assert_eq!(of_the_library.program, Path::new("/toolchain/bin/clang"));
+        assert_eq!(
+            of_the_library.args[2..7],
+            [
+                "-DECMULT_WINDOW_SIZE=8",
+                "-DCOMB_BLOCKS=2",
+                "-DCOMB_TEETH=5",
+                "-DUSE_FORCE_WIDEMUL_INT128=1",
+                "-I/built/outside/secp256k1/include"
+            ]
+        );
+        // (nothing of psibase's: not its headers and not what it is told)
+        assert!(of_the_library
+            .args
+            .iter()
+            .all(|word| !word.contains("psibase") && !word.contains("PSIO")));
+    }
+    let own = &all[4].args;
+    let at = |word: &str| own.iter().position(|w| w == word).unwrap();
+    assert!(
+        at(&format!("-I{}", project.join("include").display()))
+            < at("-I/built/outside/secp256k1/include")
+    );
+    assert!(at("-I/built/outside/secp256k1/include") < at("-I/psibase/include"));
+    let link = &all[5].args;
+    assert!(link.contains(&"-Wl,-z,stack-size=32768".to_string()));
+    let at = |word: &str| link.iter().position(|w| w == word).unwrap();
+    assert!(at("-o") < at("/built/objects/service/libsecp256k1.a"));
+    assert!(
+        at("/built/objects/service/libsecp256k1.a") < at("/psibase/lib/libpsibase-service-base.a")
+    );
+}
+
+/// NOT BUILT YET, and refused in words, not built without it: an outside
+/// library whose headers are asked for under another name (verify-br1's
+/// BearSSL is the real one), and a library that is a folder of the
+/// project. Refused by the description alone, whatever was taken.
+#[test]
+fn a_library_that_is_not_built_yet() {
     let project = tree().join("packages/system/VerifyBr1");
     let app = read(&project).unwrap();
+    for with in [kit(), with_outside()] {
+        assert_eq!(
+            commands(&project, &app, Path::new("/built"), &with).unwrap_err(),
+            "[service] uses bearssl, whose headers are asked for as <bearssl/...> (include-as): \
+             an outside library is built so far only where its headers are asked for as they \
+             lie in its header folder, and the part is not built without it"
+        );
+    }
     assert_eq!(
-        commands(&project, &app, Path::new("/built"), &kit()).unwrap_err(),
-        "[service] uses bearssl: the libraries a C++ part names are not built yet, and the \
-         part is not built without them"
+        cpp::built_so_far(&app),
+        commands(&project, &app, Path::new("/built"), &kit()).map(|_| ())
+    );
+
+    let project = Project::new(
+        "uses-own-library",
+        &[
+            (
+                "app.toml",
+                "account = \"x\"\n[service]\nsource = \"src\"\nuses = [\"own\"]\n",
+            ),
+            ("src/x.cpp", ""),
+            ("libraries/own/own.cpp", ""),
+        ],
+    );
+    assert_eq!(
+        commands(&project.0, &project.read(), Path::new("/built"), &kit()).unwrap_err(),
+        "[service] uses own, a library of the project (libraries/own/): of the libraries a C++ \
+         part names only an outside one is built so far, and the part is not built without it"
     );
 }
 

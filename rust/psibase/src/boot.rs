@@ -73,6 +73,40 @@ pub fn held_by_node_actions(producer: AccountNumber, key: &AnyPublicKey) -> Vec<
     ]
 }
 
+/// The host's own account: what a host's node sends for the host itself (a
+/// new account for a person, say) it sends as this account. It is on
+/// auth-any with host data that holds no password
+/// ([`HOST_DATA_WITH_NO_PASSWORD`]): no sign-in is its own, so a node's
+/// gateway takes nothing as it, and it sends only where no gateway asks.
+/// (Seven characters: no account made later can have the name.)
+pub const HOST_ACCOUNT: AccountNumber = account!("hosting");
+
+/// The host data of [`HOST_ACCOUNT`]: that of a password account with no password
+/// (`psibase_signin::HostData`, version 1: a header of two bytes, the width its cap
+/// of 2,048 bytes gives, then the version). So the account has host data, and
+/// nothing opens it. WRITTEN HERE AS BYTES, not made by that crate. A feature can
+/// keep the crate's stretch (scrypt) out of a service's build, but this file is part
+/// of every service's WASM build, and that crate in the library changes the bytes of
+/// every stored module, and so every key checker's hash. A test below holds the
+/// bytes to that crate's vectors. When every module is made again for another
+/// reason, the two records of host data move to a crate of their own that both take.
+pub const HOST_DATA_WITH_NO_PASSWORD: [u8; 3] = [1, 0, 1];
+
+/// What a boot sends to make [`HOST_ACCOUNT`], as ONE GROUP, so that the
+/// account is open in no transaction: it is made by accounts itself, as
+/// [`FOUNDER_KEY_ACCOUNT`] is (a name this short is nobody else's to make,
+/// auth-any's `newAccount` included), and then sets its own host data.
+pub fn host_account_actions() -> Vec<Action> {
+    vec![
+        accounts::Wrapper::pack().newAccount(
+            HOST_ACCOUNT,
+            auth_any::SERVICE,
+            accounts::NewAccountMode::RequireNew,
+        ),
+        auth_any::Wrapper::pack_from(HOST_ACCOUNT).setHost(HOST_DATA_WITH_NO_PASSWORD.to_vec()),
+    ]
+}
+
 fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
     producers::Wrapper::pack().setProducers(vec![Producer {
         name: name,
@@ -379,6 +413,32 @@ pub fn get_initial_actions<
             .setOwner(producers::PRODUCER_ACCOUNT_STRONG),
     )?;
 
+    // THE HOST'S ACCOUNT, where the set holds auth-any: its two actions
+    // as one group. A set without auth-any (a boot with a key need not
+    // hold it) has no host accounts and gets none.
+    if service_packages
+        .iter()
+        .any(|s| s.has_service(auth_any::SERVICE))
+    {
+        // (The account is made as a new one: a producer or a package's
+        // account of that name would stop the boot part-way.)
+        if initial_producer == HOST_ACCOUNT {
+            return Err(anyhow::anyhow!(
+                "{HOST_ACCOUNT} is the host's own account: the producer needs another name"
+            ));
+        }
+        for s in &service_packages[..] {
+            if s.get_accounts().contains(&HOST_ACCOUNT) {
+                return Err(anyhow::anyhow!(
+                    "the package {} reserves the name {HOST_ACCOUNT}, \
+                     which is the host's own account",
+                    s.name()
+                ));
+            }
+        }
+        builder.push(host_account_actions())?;
+    }
+
     // The accounts the packages list are the producers' (root's), but not
     // the producer's own account, whichever package lists its name (a
     // package of reserved names does), nor the account that holds its key:
@@ -567,6 +627,28 @@ pub fn create_boot_transactions_with<R: Read + Seek>(
         return Err(anyhow::anyhow!(
             "{} is a node service, not a chain package: it is installed on a node (psibase install --local) and cannot be part of a chain's boot",
             local.name()
+        ));
+    }
+    // A SET WITHOUT A SERVICE THE CHAIN NEEDS FROM ITS FIRST BLOCK, refused
+    // here as well, before there is a first block. `essential_services`
+    // says which those are: for a caller that boots a chain
+    // (`EssentialServices::with_key`), transact, the service that is sent
+    // the chain's first producers (`genesis_block_actions`), the one that
+    // sets the code of the packages after the first block, and the verify
+    // service of a key that signs blocks. A set that lacked one was made
+    // into transactions all the same and failed at the node, when its
+    // first block was pushed ("unknown service account: producers").
+    let missing = essential_services.missing_from(
+        service_packages
+            .iter()
+            .flat_map(|package| package.get_services().iter()),
+    );
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|service| service.to_string()).collect();
+        return Err(anyhow::anyhow!(
+            "this set of packages cannot boot a chain: no package in it has {} {}, which a chain needs from its first block",
+            if names.len() == 1 { "the service" } else { "the services" },
+            names.join(", ")
         ));
     }
     let schemas = get_schemas(&mut service_packages[..]);
@@ -929,8 +1011,7 @@ mod tests {
     ///   it stands for THE PRODUCERS' STRONG THRESHOLD, and the producers'
     ///   service answers for it when enough producers authorize, each by
     ///   its own account: more than two thirds of them where the chain
-    ///   runs BFT, more than half where it runs CFT. (`producers+2` is the
-    ///   weak one, a third rounded up or one producer: not this.)
+    ///   runs BFT, more than half where it runs CFT.
     /// * no action of the boot gives either of the two another owner or
     ///   another auth service.
     ///
@@ -1057,6 +1138,83 @@ mod tests {
         );
     }
 
+    /// A SET WITHOUT A SERVICE A CHAIN NEEDS FROM ITS FIRST BLOCK IS REFUSED
+    /// BEFORE THERE IS A FIRST BLOCK, and each such service is named: one
+    /// of the three every boot requires (`EssentialServices::with_key`),
+    /// or the verify service of the key that signs blocks. A caller that
+    /// requires none (`EssentialServices::empty`) is asked for none.
+    ///
+    /// The fault: such a set was made into transactions all the same. A
+    /// boot's first block sends the chain's first producers to
+    /// `producers` whatever the set holds, so a set without that service
+    /// failed at the node, when its first block was pushed ("unknown
+    /// service account: producers").
+    #[test]
+    fn a_set_without_a_required_service_is_refused_before_the_first_block() {
+        let module: Vec<u8> = (0..2_000usize).map(|i| (i ^ (i >> 5)) as u8).collect();
+        let boot =
+            |essential: &EssentialServices, block_key: &Option<AnyPublicKey>, services: &[&str]| {
+                let mut packages: Vec<_> = services
+                    .iter()
+                    .enumerate()
+                    .map(|(n, service)| {
+                        package_of_services(&format!("Package{n}"), &[(*service, &module[..])])
+                    })
+                    .collect();
+                create_boot_transactions(
+                    block_key,
+                    &None,
+                    "prod".parse().unwrap(),
+                    false,
+                    TimePointSec::default(),
+                    &mut packages,
+                    essential,
+                    0,
+                )
+                .map(|_| ())
+                .map_err(|refusal| refusal.to_string())
+            };
+        let refusal = |which: &str| -> Result<(), String> {
+            Err(format!(
+                "this set of packages cannot boot a chain: no package in it has {which}, which a chain needs from its first block"
+            ))
+        };
+
+        let required = EssentialServices::with_key(&None);
+        let whole = ["transact", "producers", "setcode", "app"];
+        assert_eq!(boot(&required, &None, &whole), Ok(()));
+        // Without the service that is sent the chain's first producers:
+        assert_eq!(
+            boot(&required, &None, &["transact", "setcode", "app"]),
+            refusal("the service producers")
+        );
+        // Each one that is missing is named.
+        assert_eq!(
+            boot(&required, &None, &["producers", "app"]),
+            refusal("the services transact, setcode")
+        );
+
+        // With a key that signs blocks, its verify service is required too.
+        let verifier = crate::KeyType::Secp256r1.verifier();
+        let key = Some(AnyPublicKey {
+            key: crate::ClaimKey {
+                service: verifier,
+                rawData: vec![1, 2, 3, 4].into(),
+            },
+        });
+        let with_key = EssentialServices::with_key(&key);
+        assert_eq!(
+            boot(&with_key, &key, &whole),
+            refusal(&format!("the service {verifier}"))
+        );
+        let verifier_name = verifier.to_string();
+        let with_verifier = ["transact", "producers", "setcode", verifier_name.as_str()];
+        assert_eq!(boot(&with_key, &key, &with_verifier), Ok(()));
+
+        // A caller that requires nothing is asked for nothing.
+        assert_eq!(boot(&EssentialServices::empty(), &None, &["app"]), Ok(()));
+    }
+
     /// A boot with a key leaves the producer on auth-sig, and it is with
     /// auth-sig that its account is made: nothing in such a boot names
     /// auth-any, so a set of packages without AuthAny can be booted.
@@ -1100,6 +1258,168 @@ mod tests {
         assert!(names(&key, auth_sig::SERVICE));
         assert!(!names(&key, auth_any::SERVICE));
         assert!(names(&None, auth_any::SERVICE));
+    }
+
+    /// THE HOST'S ACCOUNT. Where the booted set holds auth-any, the boot
+    /// makes [`HOST_ACCOUNT`] on auth-any and has it set host data with no
+    /// password: two actions next to each other in one transaction, the
+    /// account first. So the account is open at no time, and nothing opens
+    /// it afterwards. A set without auth-any (a boot with a key) names
+    /// neither the account nor auth-any.
+    /// (The fault: the account made and its host data not set. That is an
+    /// open account, which anybody is at any node's gateway.)
+    #[test]
+    fn a_boot_makes_the_hosts_account_where_the_set_holds_auth_any() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        // (bytes that stand for auth-any's module)
+        let module: Vec<u8> = (0..4_000usize)
+            .map(|i| ((i * 7) ^ (i >> 5)) as u8)
+            .collect();
+        // Each transaction of the boot after its first block, as its actions
+        let transactions = |key: &Option<AnyPublicKey>, auth_any: bool| -> Vec<Vec<Action>> {
+            let mut packages = vec![package("Accounts", "network"), checker_package()];
+            if auth_any {
+                packages.push(package_of_services("AuthAny", &[("auth-any", &module[..])]));
+            }
+            let (_, groups) = create_boot_transactions(
+                key,
+                key,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions)
+                .map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .collect()
+        };
+        let same = |a: &Action, b: &Action| {
+            (a.sender, a.service, a.method) == (b.sender, b.service, b.method)
+                && a.rawData == b.rawData
+        };
+        // (sent as the account, or its number among the arguments)
+        let number = HOST_ACCOUNT.value.to_le_bytes();
+        let names_the_host = |a: &Action| {
+            a.sender == HOST_ACCOUNT || a.rawData.windows(8).any(|part| part == number)
+        };
+
+        // THE HOST DATA is that of a password account with no password, as
+        // the vectors of the sign-in rules have it (their maker builds the
+        // bytes by the format's rule, with no Rust type): bytes, so the
+        // account has host data, and no record in them. The action the
+        // boot is held to below is built from the vectors' bytes.
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../psibase_signin/vectors/sign-in.json"))
+                .unwrap();
+        let text = vectors["host_data_with_no_password"].as_str().unwrap();
+        let host_data: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect();
+        assert!(!host_data.is_empty());
+        assert_eq!(HOST_DATA_WITH_NO_PASSWORD.to_vec(), host_data);
+
+        // The two actions as they are to be
+        let made = accounts::Wrapper::pack().newAccount(
+            HOST_ACCOUNT,
+            auth_any::SERVICE,
+            accounts::NewAccountMode::RequireNew,
+        );
+        assert_eq!(made.sender, accounts::SERVICE);
+        let left = auth_any::Wrapper::pack_from(HOST_ACCOUNT).setHost(host_data);
+
+        let key = Some(AnyPublicKey {
+            key: crate::ClaimKey {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        });
+        for key in [&None, &key] {
+            let boot = transactions(key, true);
+            // one transaction names the account, with these two actions
+            // and no other that names it
+            let naming: Vec<&Vec<Action>> = boot
+                .iter()
+                .filter(|actions| actions.iter().any(names_the_host))
+                .collect();
+            assert_eq!(naming.len(), 1, "transactions that name the account");
+            let named: Vec<&Action> = naming[0].iter().filter(|a| names_the_host(a)).collect();
+            assert_eq!(named.len(), 2, "actions that name the account");
+            assert!(same(named[0], &made), "the account is made on auth-any");
+            assert!(same(named[1], &left), "it sets its host data");
+            // ... with nothing between them
+            let at = naming[0].iter().position(|a| same(a, &made)).unwrap();
+            assert!(same(&naming[0][at + 1], &left));
+        }
+
+        // A set without auth-any, booted with a key: no host's account,
+        // and nothing of auth-any
+        let boot = transactions(&key, false);
+        assert!(!boot.iter().flatten().any(names_the_host));
+        assert!(!boot
+            .iter()
+            .flatten()
+            .any(|a| a.sender == auth_any::SERVICE || a.service == auth_any::SERVICE));
+    }
+
+    /// THE HOST'S NAME IS NOBODY ELSE'S IN SUCH A BOOT. The boot makes
+    /// [`HOST_ACCOUNT`] as a new account, so a producer of that name, or
+    /// a package that lists the name among its accounts, would stop the
+    /// boot part-way and leave a chain that cannot be finished. Each is
+    /// refused before anything is sent. A set without auth-any makes no
+    /// host's account, and there the name is like any other.
+    #[test]
+    fn a_boot_refuses_the_hosts_name_to_a_producer_and_to_a_package() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let module: Vec<u8> = (0..4_000usize)
+            .map(|i| ((i * 7) ^ (i >> 5)) as u8)
+            .collect();
+        let boot = |producer: AccountNumber, auth_any: bool, listed: &[&str]| {
+            let mut packages = vec![package("Accounts", "network")];
+            if auth_any {
+                packages.push(package_of_services("AuthAny", &[("auth-any", &module[..])]));
+            }
+            if !listed.is_empty() {
+                packages.push(package_of_accounts("Names", listed));
+            }
+            create_boot_transactions(
+                &None,
+                &None,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .map(|_| ())
+            .map_err(|refused| refused.to_string())
+        };
+        assert_eq!(
+            boot(HOST_ACCOUNT, true, &[]),
+            Err("hosting is the host's own account: the producer needs another name".to_string())
+        );
+        assert_eq!(
+            boot(producer, true, &["hostings", "hosting"]),
+            Err(
+                "the package Names reserves the name hosting, which is the host's own account"
+                    .to_string()
+            )
+        );
+        // (a name that only begins like it is no matter)
+        assert_eq!(boot(producer, true, &["hostings"]), Ok(()));
+        // without auth-any in the set
+        assert_eq!(boot(HOST_ACCOUNT, false, &[]), Ok(()));
+        assert_eq!(boot(producer, false, &["hosting"]), Ok(()));
     }
 
     /// THE OPENING is the boot's last before it is finished: after every
@@ -1545,7 +1865,8 @@ mod tests {
                 rawData: vec![9, 10, 11, 12, 13, 14, 15, 16].into(),
             },
         });
-        let boot = |packages: &mut [PackagedService<Cursor<Vec<u8>>>]| {
+        let boot = |essential: &EssentialServices,
+                    packages: &mut [PackagedService<Cursor<Vec<u8>>>]| {
             create_boot_transactions(
                 &block_key,
                 &None,
@@ -1553,13 +1874,27 @@ mod tests {
                 false,
                 TimePointSec::default(),
                 packages,
-                &EssentialServices::with_key(&block_key),
+                essential,
                 0,
             )
         };
 
-        let mut packages = [package("Accounts", "network"), checker_package()];
-        let (first, _) = boot(&mut packages).unwrap();
+        // A boot as a chain is started: the three services every chain
+        // needs from its first block, and the checker of the key.
+        let required = EssentialServices::with_key(&block_key);
+        let mut packages = [
+            package("Accounts", "network"),
+            package_of_services(
+                "Core",
+                &[
+                    ("transact", &b"transact"[..]),
+                    ("producers", &b"producers"[..]),
+                    ("setcode", &b"setcode"[..]),
+                ],
+            ),
+            checker_package(),
+        ];
+        let (first, _) = boot(&required, &mut packages).unwrap();
         // What the first block stores for the checker's account.
         let genesis = psio::from_pssz::<Transaction>(first[0].transaction.bytes()).unwrap();
         let data = psio::from_pssz::<GenesisActionData>(&genesis.actions[0].rawData).unwrap();
@@ -1596,9 +1931,14 @@ mod tests {
             "the first producer's claim is not of the hash the first block stores"
         );
 
-        // No package of the boot holds the checker's code.
+        // No package of the boot holds the checker's code. A caller that
+        // requires the checker is refused before this, by the list of what
+        // it requires (the test of the required services, above); one that
+        // requires nothing is refused here, where the claim is formed.
         let mut packages = [package("Accounts", "network")];
-        let refused = boot(&mut packages).err().map(|e| e.to_string());
+        let refused = boot(&EssentialServices::empty(), &mut packages)
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(
             refused,
             Some(no_checker_in_the_boot(checker_account).to_string())

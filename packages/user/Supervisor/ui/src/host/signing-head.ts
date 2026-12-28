@@ -18,11 +18,10 @@
 import { sha256 } from "@noble/hashes/sha256";
 
 import { transactionBytes } from "@psibase/common-lib";
+import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import type { KeyStoreSignature } from "./consent";
 import { transactionOfSigned } from "./transaction";
-
-type SigningHead = transactionBytes.SigningHead;
 
 /** Where every node answers its head. */
 export const HEAD_PATH = "/common/tapos/head";
@@ -48,7 +47,7 @@ export const headOf = (answer: HeadAnswer): HeadRead => {
     if (answer.status !== 200) return { is: "failed", why: `the node answered ${answer.status}` };
     const packed = (answer.body ?? new Uint8Array(0)).slice();
     try {
-        return { is: "head", packed, head: transactionBytes.readSigningHead(packed) };
+        return { is: "head", packed, head: readSigningHead(packed) };
     } catch (e) {
         return { is: "unsound", why: wordsOf(e) };
     }

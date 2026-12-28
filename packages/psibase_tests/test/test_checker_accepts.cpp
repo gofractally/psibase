@@ -44,14 +44,15 @@ using SystemService::AuthSig::PrivateKeyInfo;
 
 namespace
 {
-   // The id of the code `account` holds, which is what a claim names to
-   // have that code check it. The account is a verifier of the chain.
-   CodeId idOf(TestChain& t, AccountNumber account)
+   // The hash of the code `account` holds, all 32 bytes, which is what a
+   // claim names to have that code check it. The account is a verifier of
+   // the chain.
+   Checksum256 hashOf(TestChain& t, AccountNumber account)
    {
       auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(account));
       REQUIRE(row.has_value());
       REQUIRE((row->flags & CodeRow::isVerify) != 0);
-      return codeId(row->codeHash);
+      return row->codeHash;
    }
 
    std::vector<char> proofFor(CheckerStub::Answer answer)
@@ -66,27 +67,6 @@ namespace
       Checksum256 hash;
       hash.fill(byte);
       return hash;
-   }
-
-   // The number a claim holds for an id: its 8 bytes, the first the lowest
-   AccountNumber numberOf(const CodeId& id)
-   {
-      std::uint64_t number = 0;
-      for (std::size_t i = 0; i < id.size(); ++i)
-         number |= std::uint64_t{id[i]} << (8 * i);
-      return AccountNumber{number};
-   }
-
-   // The trace of `verifySys` of `service`, wherever it is in the trace
-   const ActionTrace* verifyTrace(const ActionTrace& action, AccountNumber service)
-   {
-      if (action.action.service == service && action.action.method == MethodNumber{"verifySys"})
-         return &action;
-      for (const auto& inner : action.innerTraces)
-         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
-            if (auto* found = verifyTrace(*below, service))
-               return found;
-      return nullptr;
    }
 
    // The DER SubjectPublicKeyInfo that names `point` as a point of the
@@ -108,14 +88,14 @@ namespace
    }
 }  // namespace
 
-TEST_CASE("checkerAccepts: the SDK asks the code of an id and takes only true")
+TEST_CASE("checkerAccepts: the SDK asks the code a hash names and takes only true")
 {
    DefaultTestChain t;
    t.addService(CheckerAsker::service, "CheckerAsker.wasm");
    t.addService(CheckerStub::service, "CheckerStub.wasm", CheckerStub::flags);
    const auto alice = t.addAccount("alice"_a);
    auto       asker = [&] { return t.from(alice).to<CheckerAsker>(); };
-   const auto stub  = idOf(t, CheckerStub::service);
+   const auto stub  = hashOf(t, CheckerStub::service);
    const auto hash  = filled(0x5a);
 
    // `true` for the one byte 01 that a code returned ...
@@ -182,12 +162,19 @@ TEST_CASE("checkerAccepts: the SDK asks the code of an id and takes only true")
             TwoAnswers{true, false});
    }
 
-   // WHAT THE NODE REFUSES IS NO `false`: the service's run ends. (An id
-   // the chain has bound to nothing.)
+   // WHAT THE NODE REFUSES IS NO `false`: the service's run ends. (A hash
+   // of no code the chain holds; and one that only BEGINS as the stand-in's
+   // does and then differs: nothing is named by the start of a hash.)
    CHECK(asker()
-             .accepts(CodeId{7, 7, 7, 7, 7, 7, 7, 7}, hash, aKey,
-                      proofFor(CheckerStub::answersTrue))
+             .accepts(filled(7), hash, aKey, proofFor(CheckerStub::answersTrue))
              .failed("the claim names code this chain does not hold"));
+   {
+      auto alike = stub;
+      alike[31] ^= 1;
+      CHECK(asker()
+                .accepts(alike, hash, aKey, proofFor(CheckerStub::answersTrue))
+                .failed("the claim names code this chain does not hold"));
+   }
 
    // NO OTHER WAY OF THE SDK ASKS IN THIS RUN MODE: its ordinary call,
    // which every typed call of an action goes through, and the call into
@@ -199,63 +186,69 @@ TEST_CASE("checkerAccepts: the SDK asks the code of an id and takes only true")
    CHECK(asker().byCallInto(stub).failed("the run mode verify is asked through checker_accepts"));
 }
 
-// THE CLAIM THE SDK FORMS NAMES THE CODE THAT IS ASKED: its `service` is
-// the id, as a number (service/src/callInto.cpp, `checkerAccepts`). No real
-// checker reads that member, and the stand-in's other answers go by the
-// proof alone: so this case asks code that accepts only a claim which names
-// it (CheckerStub, `answersWhereNamed`: the claim's `service` is the number
-// the code was entered as). The twin of the Rust test's "the claim the
-// library forms names the code that is asked".
+// THE CLAIM THE SDK FORMS NAMES THE CODE THAT IS ASKED: its `verifier` is
+// the hash the question is asked by (service/src/callInto.cpp,
+// `checkerAccepts`). No real checker reads that member, and the stand-in's
+// other answers go by the proof alone: so this case asks code that accepts
+// only a claim which names it (CheckerStub, `answersWhereNamed`: it calls
+// the code the claim names, and its own instance alone sets its mark). The
+// twin of the Rust test's "the claim the library forms names the code that
+// is asked".
 //
-// First the stand-in's rule itself, from outside the SDK: called by ACCOUNT
-// it is entered as that account, answers the one byte 01 for a claim that
-// names the account, and returns no value for a claim that names anything
-// else, the id of its own code among them. So where it is asked by id, its
-// `true` says that the claim named the id it was entered as. The faults
-// the last question fails on: a claim formed with the asking service, with
-// zero, or with any number that is not the id's, each of which the SDK is
-// answered `false` for.
+// First the stand-in's rule itself, from outside the SDK's function
+// (CheckerAsker, `acceptsNaming`: the code that is asked and the code the
+// claim names are given apart). Asked by its hash with a claim that names
+// its hash, it answers the one byte 01. Asked by its hash with a claim that
+// names other code the chain holds, it returns no value. So where the SDK
+// asks it, its `true` says that the claim named the code that was asked.
+// The faults the last question fails on: a claim formed with any hash that
+// is not the asked code's, each of which the SDK is answered `false` for.
 TEST_CASE("checkerAccepts: the claim the SDK forms names the code that is asked")
 {
    DefaultTestChain t;
    t.addService(CheckerAsker::service, "CheckerAsker.wasm");
    t.addService(CheckerStub::service, "CheckerStub.wasm", CheckerStub::flags);
+   // The same module under a second account, compressed otherwise or not,
+   // is the same code or other code; a real checker is other code for
+   // certain.
    const auto alice = t.addAccount("alice"_a);
-   const auto stub  = idOf(t, CheckerStub::service);
+   const auto stub  = hashOf(t, CheckerStub::service);
+   const auto other = hashOf(t, VerifyK1::service);
    const auto hash  = filled(0x5a);
    const auto named = proofFor(CheckerStub::answersWhereNamed);
-   REQUIRE(numberOf(stub) != CheckerStub::service);
+   REQUIRE(stub != other);
 
-   // What the stand-in returned, called by account with a claim whose
-   // `service` is `claimNames`
-   auto byAccount = [&](AccountNumber claimNames)
+   // What the stand-in answered, asked by its hash with a claim that names
+   // `claimNames`
+   auto naming = [&](const Checksum256& claimNames)
    {
-      transactor<CheckerStub> checker{alice, CheckerStub::service};
-      auto trace = t.pushTransaction(
-          t.makeTransaction({checker.verifySys(hash, Claim{claimNames, aKey}, named)}));
-      INFO(trace.error.value_or(""));
-      REQUIRE(!trace.error);
-      const ActionTrace* found = nullptr;
-      for (const auto& action : trace.actionTraces)
-         if (!found)
-            found = verifyTrace(action, CheckerStub::service);
-      REQUIRE(found != nullptr);
-      t.startBlock();
-      return std::vector<char>(found->rawRetval.begin(), found->rawRetval.end());
+      return t.from(alice).to<CheckerAsker>().acceptsNaming(stub, claimNames, hash, aKey, named);
    };
-   CHECK(byAccount(CheckerStub::service) == std::vector<char>{1});
-   CHECK(byAccount(numberOf(stub)).empty());
-   CHECK(byAccount(AccountNumber{}).empty());
-   CHECK(byAccount(CheckerAsker::service).empty());
+   {
+      auto itself = naming(stub);
+      REQUIRE(itself.succeeded());
+      CHECK(itself.returnVal() == true);
+   }
+   // Other code of the chain: it is entered with the method `mark`, which
+   // is no method of a real checker, and aborts. The stand-in is told of
+   // the abort and aborts in its turn, as code that is told must (one that
+   // went on would end the whole transaction, and did, before the stand-in
+   // looked at what its call returned). The service that asked is told of
+   // an abort and may go on: the question is answered `false`.
+   {
+      auto another = naming(other);
+      REQUIRE(another.succeeded());
+      CHECK(another.returnVal() == false);
+   }
 
-   // Asked through the SDK, by its id
+   // Asked through the SDK, by its hash
    auto answer = t.from(alice).to<CheckerAsker>().accepts(stub, hash, aKey, named);
    REQUIRE(answer.succeeded());
    CHECK(answer.returnVal() == true);
 }
 
 // REAL CHECKERS AND REAL SIGNATURES. The stored code of each checker, asked
-// by its id: the hash, the key and the proof reach it at `verifySys` as the
+// by its hash: the hash, the key and the proof reach it at `verifySys` as the
 // node hands them to the code of a transaction's claim. It accepts the
 // key's signature of the hash, and not that signature for another hash, a
 // changed signature, or the key named as one of another curve (each of
@@ -267,7 +260,7 @@ TEST_CASE("checkerAccepts: the claim the SDK forms names the code that is asked"
 // checker that accepts by returning and answers nothing is `false` here
 // for its own signature; arguments packed otherwise than the node packs
 // them are refused by every one of them.
-TEST_CASE("checkerAccepts: a checker's code is asked by its id about a signature")
+TEST_CASE("checkerAccepts: a checker's code is asked by its hash about a signature")
 {
    DefaultTestChain t;
    t.addService(CheckerAsker::service, "CheckerAsker.wasm");
@@ -297,7 +290,7 @@ TEST_CASE("checkerAccepts: a checker's code is asked by its id about a signature
          Subject{VerifyBr1::service, &r1}})
    {
       INFO(checker.str());
-      const auto              id   = idOf(t, checker);
+      const auto              code = hashOf(t, checker);
       const auto              spki = getSubjectPublicKeyInfo(*priv).data;
       const std::vector<char> key(spki.begin(), spki.end());
       const auto              hash = filled(0x5a);
@@ -305,7 +298,7 @@ TEST_CASE("checkerAccepts: a checker's code is asked by its id about a signature
       const std::vector<char> proof(sig.begin(), sig.end());
       auto accepts = [&](const Checksum256& signedHash, const std::vector<char>& given)
       {
-         auto got = asker().accepts(id, signedHash, key, given);
+         auto got = asker().accepts(code, signedHash, key, given);
          REQUIRE(got.succeeded());
          return got.returnVal();
       };
@@ -324,7 +317,7 @@ TEST_CASE("checkerAccepts: a checker's code is asked by its id about a signature
          const auto otherCurve =
              spkiOf(*type == KeyType::secp256k1 ? KeyType::secp256r1 : KeyType::secp256k1, point);
          REQUIRE(otherCurve != key);
-         auto got = asker().accepts(id, hash, otherCurve, proof);
+         auto got = asker().accepts(code, hash, otherCurve, proof);
          REQUIRE(got.succeeded());
          CHECK(got.returnVal() == false);
       }

@@ -1999,10 +1999,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "producers-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psio",
+]
+
+[[package]]
 name = "producers-service"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "p256",
+ "producers-core",
  "psibase",
  "psibase_macros",
  "psibase_service",

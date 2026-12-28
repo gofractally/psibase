@@ -15,20 +15,27 @@
 //! after each refusal running with the time limit it had before.
 //!
 //! WHAT IT DOES NOT SHOW: that no setting of the network's variables
-//! stops a chain. Two are known and not mended: a stored replay factor of
-//! 0 that no setter wrote, and 0 for the most producers there may be
-//! (`setMaxProds` of the producers' service, which the bandwidth is
-//! divided by). Each fails the transaction that derives the capacities,
-//! by a division by zero and in no words of the service; by reading,
-//! neither stops a block. The service's other settings (its prices, the
-//! disk's parameters) are not this file's.
+//! stops a chain. One is known and not mended: a stored replay factor of
+//! 0 that no setter wrote. It fails the transaction that derives the
+//! capacities, by a division by zero and in no words of the service; by
+//! reading, it does not stop a block. The service's other settings (its
+//! prices, the disk's parameters) are not this file's.
+//!
+//! (A second was known: 0 for the most producers there may be, which the
+//! bandwidth is divided by. It cannot be stored any more. The most
+//! producers is written by the producers' own decision alone, `propose`
+//! of `MaxProducers` (gofractally/psibase#2484), and the producers'
+//! service refuses a maximum below the number of producers in force,
+//! which is never none: "the maximum is below the number of producers in
+//! force". With no decision it is that service's default, which is not
+//! 0.)
 //!
 //! WHY. A block's capacities are derived from the variables
-//! (`NetworkSpecs::update`), and every block's start divides the use of the
-//! block before by them (`RateLimitPricing::new_block`). The packages'
-//! release build does not check arithmetic: a difference below zero wraps
-//! to a huge capacity, and a capacity of 0 is a division by zero in the
-//! start of every block from then on, which no transaction could mend.
+//! (`NetworkSpecs::update`), and the first call of the service in every
+//! block divides the use of the block before by them (`roll::Rate::step`).
+//! The packages' release build does not check arithmetic: a difference
+//! below zero wraps to a huge capacity, and a capacity of 0 is a division
+//! by zero in every billed transaction from then on, which none could mend.
 //! And with billing on no transaction's time limit is more than the
 //! block's CPU capacity: under a capacity less than a transaction takes,
 //! none runs on a node that makes blocks.

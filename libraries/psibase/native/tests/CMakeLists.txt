@@ -164,6 +164,18 @@ target_link_libraries(RecentBlocksTests PRIVATE psibase Catch2::Catch2WithMain T
 add_test(NAME RecentBlocksTests COMMAND RecentBlocksTests)
 set_tests_properties(RecentBlocksTests PROPERTIES TIMEOUT 120)
 
+# The deployment tree (doc/consensus/deployment-directory.md): the leaf and
+# the tree over doc/consensus/vectors/deployment-tree.json (the Rust node
+# and library run the same file), a row of the tree in a state delta, and
+# the end of a block as a node makes it.
+add_executable(DeploymentTreeTests DeploymentTreeTests.cpp)
+target_compile_definitions(DeploymentTreeTests PRIVATE
+    PSIBASE_DEPLOYMENT_TREE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/deployment-tree.json")
+target_link_directories(DeploymentTreeTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(DeploymentTreeTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME DeploymentTreeTests COMMAND DeploymentTreeTests)
+set_tests_properties(DeploymentTreeTests PROPERTIES TIMEOUT 300)
+
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE
     PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"

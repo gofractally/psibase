@@ -32,8 +32,12 @@ namespace LocalService
       /// `proof` is that key's signature of `askDigest(action)`; the claim
       /// must authorize `action.sender` for the action, exactly as it
       /// would in a transaction: whoever may sign a transaction as the
-      /// account may ask as it. Nothing is sent to the chain; a call made
-      /// while answering a request changes no chain state.
+      /// account may ask as it. The account's auth service is asked as a
+      /// node's gateway asks it, with nobody signed in: an account that is
+      /// left to its host (auth-any, with host data) is asked as by nobody
+      /// here, whatever key the caller holds. Nothing is sent to the
+      /// chain; a call made while answering a request changes no chain
+      /// state.
       std::vector<char> askAs(psibase::Action action, psibase::Claim claim, std::vector<char> proof);
    };
    PSIO_REFLECT(XKeys, method(askAs, action, claim, proof))

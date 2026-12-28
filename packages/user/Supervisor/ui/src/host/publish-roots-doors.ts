@@ -1,8 +1,8 @@
 // The browser's side of ./publish-roots.ts, for the `/host.html` frame: the vault's frame, the node, this origin's
 // storage. Loaded only for the dock's `key-rows` request (host-entry.ts).
 import { siblingUrl } from "@psibase/common-lib/rpc";
+import { fetchHead } from "@psibase/common-lib/tapos";
 
-import { fetchHead } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { AUTH_SERVICE, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest } from "../auth-record";
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";

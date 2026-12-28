@@ -51,9 +51,11 @@ if [ "${1:-}" = test ]; then
     exit 0
 fi
 
-# 2. THE SITE. TypeScript to JavaScript, and the two plain files beside it.
-[ -d site/node_modules ] || (cd site && npm install --no-audit --no-fund)
-(cd site && npm run --silent build)
+# 2. THE PAGE'S SCRIPT. TypeScript to JavaScript: ui/src/todo.ts becomes
+#    ui/dist/todo.js. (The page and its style are plain files in site/,
+#    carried as they are; step 5 puts the script beside them.)
+[ -d ui/node_modules ] || (cd ui && npm install --no-audit --no-fund)
+(cd ui && npm run --silent build)
 
 # 3. THE CLIENT PLUGIN AND THE TERMINAL VIEW. Two wasm files; step 5 puts
 #    them in the folder's client/ and cli/. (The plugin links the psibase

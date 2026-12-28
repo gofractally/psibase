@@ -206,13 +206,40 @@ must sign in, any other request with an ended token is refused as one with no to
 **On the socket of `x-events`** there is no response header. A socket is somebody by a `token`
 message and by nothing else: nothing of the request that opens it is read for who it is, neither
 a cookie nor an `Authorization` header, so a socket that reads as an account keeps that
-account's token. The holder is told in one of two ways, with the same word, `invalid_token`:
+account's token. The holder is told in one of three ways, with the same word, `invalid_token`:
 
+- A socket is held to ONE token: the one of its last `token` message that the node took. When
+  that token ends while the socket is open, the node closes the socket, `4401` and
+  `invalid_token`, without waiting for the socket to ask anything
+  (https://github.com/gofractally/psibase/issues/3381):
+  - the token is given up (`POST /logout`, from anywhere): every socket held to it is closed
+    then, whether it is subscribed to anything or not;
+  - the account's number moves (its keys are replaced, it is paused or frozen, its auth
+    service is set): a socket that is subscribed to something and was bound under the number
+    as it was before is closed when the block that moves the number becomes the head. Of that
+    block it is sent nothing more from the transaction that moves the number on, whatever it
+    says meanwhile; what the block's earlier transactions said went out as they were applied.
+    The accounts service says the move in an event of its own (`AuthSeqMoved`), and the node
+    holds its sockets to that event; nothing is looked up for it;
+  - the token expires: the bound is kept with the socket, and a socket past it is closed when
+    the node next has something to send it, and is not sent it. Nothing closes it on a timer.
+
+  A close speaks of the token the socket is held to at that moment. A client that renews its
+  token on the living connection (a new token of the same account) is held to the renewed one
+  from then on; a token the node refuses leaves the socket's own in place.
+
+  One close is NOT `4401`. Where the chain goes on from another branch, the node closes each
+  socket whose token was looked at in a block of the branch that was left, with an ordinary
+  close: the code `1012` and the reason `branch switched`. What that look found is not true of
+  the chain any more, and nothing says that the token has ended: the client connects again, and
+  its token is looked at against the chain as it now is.
 - The token a socket keeps is looked at again each time the socket sends a message that brings
-  no token of its own and asks a subscription or a query. One that is no longer a session closes
-  the socket with a close code of its own, `4401`, and the reason `invalid_token`; nothing of
-  the message is applied, and the query is not answered as nobody first. The client signs in
-  again and opens a new socket. A message that only unsubscribes is applied without a look.
+  no token of its own and asks a subscription or a query, unless the message is refused for what
+  its page may ask (below): that refusal comes first, and looks at no token. A token that is no
+  longer a session closes the socket with a close code of its own, `4401`, and the reason
+  `invalid_token`; nothing of the message is applied, and the query is not answered as nobody
+  first. The client signs in again and opens a new socket. A message that only unsubscribes is
+  applied without a look.
 - A message that brings a `token` whose value is no session is refused whole. Nothing of it is
   applied: the socket keeps whom it was signed in as and what it was subscribed to, and no
   subscription is made. Where the message asks a query, the query is answered in the ordinary
@@ -222,6 +249,28 @@ account's token. The holder is told in one of two ways, with the same word, `inv
 The second is for a page whose apps share one socket: each app's own token comes with that
 app's query, and one app's ended token is not to close the feed of the others. That app signs
 in again and asks again on the same socket.
+
+**What a page may ask on that socket** is no matter of the token, and is decided before any
+token is looked at (https://github.com/gofractally/psibase/issues/3424). What a message asks of
+a service, by a query or by a subscribe, is asked by the page that opened the socket, which the
+node knows by the `Origin` of the opening request. It is held to the rule that page's own
+request to the service's host is held to: a page of one app's host may not ask another app's
+service. A message that names such a service is refused whole, and nothing of it is applied:
+
+- where it carries a query, the query is answered in the ordinary answer frame, under its own
+  number, with status `403` and the words of that rule as the body, and the socket stays open;
+- where it carries none, the socket is closed with a close code of its own, `4403`, and those
+  words as the reason.
+
+Signing in again changes nothing, and `4403` is not to be tried again: a client that takes it
+for a lost connection and comes back with the same subscriptions is closed again. The words
+name `/proxy/<service>/` on the page's own host. That is the road for a page's requests; no
+events come that way. An app's own page that opens a socket hears its own service and no other
+app's, and the chain's block events are among what it does not hear. What an app is shown of
+other services' events is decided by the supervisor, whose pages own the signed-in socket.
+Refused nothing are the supervisor's pages and those of the node's own services, a service's
+own page where it asks its own service, every page where it asks the supervisor's service, and
+a client that names no page.
 
 **Who is shown a token.** No app's service: the HTTP server service takes the authentication
 headers and cookies off a request before any service is asked (`stripAuthenticationHeaders`)
@@ -282,24 +331,35 @@ other account's:
   answers with that account's own keys: when its keys change, the shared account's number does
   not move, and a sign-in of the shared account made under the member's old keys goes on. (A
   member that is a key is part of the shared account's record: replacing it moves the number.)
-- The producers' two accounts (`prods-weak`, `prods-strong`) are entered by enough of the
-  producers, each with its own account's keys. A change of the producers, or of a producer's
-  keys, does not move the number of either account.
-- What an open socket of `x-events` subscribed to before, while the socket keeps it. A
-  subscription reads as the account it was made under, and the token it was made under is not
-  looked at again for its sake: what was subscribed then goes on being delivered after the
-  token has ended (https://github.com/gofractally/psibase/issues/3381). The socket is closed
-  where it next asks a subscription or a query WITHOUT a token of its own, as said above. The
-  earlier subscriptions stay, with no look, where the socket afterwards only listens; brings
-  its tokens only WITH a query, a subscription or an unsubscribe (a query or a subscription
-  then reads as its own token's account, and what the socket had stays the old account's);
-  sends each query with a token of its own that has ended (answered `401`, the socket stays
-  open); or only unsubscribes from other services. None of these makes anything new in the old
-  account's name. They END where the socket is sent a token ALONE, a message with nothing else
-  in it (no query, no subscription and no unsubscribe), that makes it somebody else: the empty
-  token (signed out) or another account's. That message drops everything the socket was
-  subscribed to. A token that comes with an unsubscribe removes what the message names and
-  nothing more, and a token that comes alone and is of the same account drops nothing.
+- The producers' joint account (`producers+3`) is entered by enough of the producers, each
+  with its own account's keys. A change of the producers, or of a producer's keys, does not
+  move the account's number.
+- What an open socket of `x-events` subscribed to under ANOTHER TOKEN OF THE SAME ACCOUNT
+  than the one it is held to. A socket is held to one token, its last, and is closed when that
+  one ends (above). Where the socket has since been given another token of the account (the
+  socket of a page of many apps: each app's query comes with the person's token for that app),
+  the token an earlier subscription was made under is not looked at again for its sake: what
+  was subscribed then goes on being delivered after THAT token was given up or has expired,
+  for as long as the socket's own token is a session. The socket is the same account's still,
+  by a sign-in that has not ended, and a move of the account's number ends all of it.
+
+  A subscription does NOT outlive the socket being its account. A message after which the
+  socket is another account, a guest, or nobody (the empty token) drops every subscription made
+  as the account it was, whatever else the message carries: a query, a subscription, an
+  unsubscribe that names nothing. What a socket asked as nobody has two forms. A token sent
+  WITH a query, a subscription or an unsubscribe that makes the socket an account leaves what
+  the socket asked as nobody, which reads what is public. A token sent ALONE, a message with
+  nothing else in it, that makes the socket somebody else drops everything the socket was
+  subscribed to, what it asked as nobody too.
+- A socket that is subscribed to nothing when its account's number moves, or when its token
+  expires. It is sent nothing, and is closed where it next asks a subscription or a query.
+- A move of the number that the part of the node that delivers events did not see: in a block
+  it dropped under load, or in the blocks of a branch the node ran earlier and goes back to.
+  Every socket is told to read again and none is closed for it. A socket whose token ended
+  that way is closed where it next asks a subscription or a query.
+- On a node of the C++ program, until its part follows (`doc/consensus/cpp-follows.md`): a
+  socket whose account's number moved, or whose token expired, while it only listens. A token
+  that is given up closes its sockets there as well.
 - An open connection between two nodes (`x-peers`): the token is looked at once, when the
   connection is made.
 
@@ -308,12 +368,73 @@ other account's:
 A chain needs no billing service, and starts with none. Transact names no billing service in
 its code: it calls the account its row names (`setBillingService`, sent by the account
 `transact` alone, which on a booted chain answers to the producers), and calls nobody where no
-row is: not at a block's start, not in a transaction, and nothing is asked of `cpu-limit`. The
+row is: not in a transaction, and nothing is asked of `cpu-limit`. The
 null account says none, in what is set and in what `getBillingService` answers: set, it takes
 the row away. What a billing service is called with, each call's arguments, and the start
 action every billing service answers are listed in one place, the head of
 `rust/psibase/src/services/virtual_server.rs`: a billing service is written against that list,
 with no change to Transact.
+
+What a billing service stores in any call of the interface is the system's own: no account is
+charged for it. Three of the calls are made before a transaction's first action has returned
+(`prestartTx`, `setBillableAcc`, `useNetSys`); what the service stores in them is taken out
+of what that action is told to have stored and told with the system's bytes of the
+settlement.
+
+### A billing service cannot stop the chain
+
+A billing service is a network's own code, and a call that fails takes with it the
+transaction it is made in. Two transactions therefore call no billing service at all
+(https://github.com/gofractally/psibase/issues/3478), each known by its form alone:
+
+- **The node's own transaction at a block's start.** If it fails there is no block, so
+  nothing of a network's code is called in it. A billing service is not told that a block
+  starts. It reads the block's number and time itself the next time it is called (in
+  `prestartTx` at the earliest) and does then what it does once a block, for the blocks that
+  passed without a call too.
+- **The one transaction that names the billing service**: exactly one action,
+  `transact::setBillingService`, sent by the account `transact`. None of a transaction's
+  calls is made in it, to the service that is named or to the one it names, and the clock of
+  `cpu-limit` is not read. So a service that aborts in one of its calls, or has no code, can
+  be taken away, or another named in its place. In everything else it is a transaction like
+  any other: its authority is checked, the default run limit is armed for it, it is recorded
+  as applied, and the service it names is started (`startBilling`). The same action beside
+  another one, from another sender, or an action of that name on another service, is an
+  ordinary transaction.
+
+**What this does not cover.** A billing service that does not return from a call. The run
+in which the queue asks it whether a block has room has no time limit, and the limit of a
+transaction's run is the billing service's to raise without bound:
+https://github.com/gofractally/psibase/issues/3507.
+
+**The way out on a booted chain** is that one transaction, signed by enough producers. On a
+booted chain the account `transact` answers to `root`, and `root` to the producers' strong
+threshold (more than two thirds of the producers where the chain runs BFT, more than half
+where it runs CFT). So the transaction carries the claims of that many producers' own
+accounts, and is taken where the billing service aborts in its calls or has no code (one
+that does not return from a call is what this does not cover, above:
+https://github.com/gofractally/psibase/issues/3507). A proposal is not a way out: the
+transactions that make and approve a proposal are ordinary ones, they are billed, and the
+service they mean to remove stops them.
+
+What a billing service is no longer told, and how it learns it:
+
+| No longer told | How it learns it |
+|---|---|
+| That a block starts, and its number (`notifyBlock`, which is no call of the interface any more) | It reads the block's number and time when it is next called. |
+| What the node's own transaction at a block's start stored (it was settled like a transaction, with `finishTx` and `sysStored`) | Transact keeps it and hands it on in the system's bytes of the next settlement: see below. Nothing is lost. |
+| What that transaction added to the write-only database (the history event of the block's start) | Not told to anybody. No charge rested on it. |
+| What the one transaction that names the billing service stored | Not told: that transaction has no settlement. The record of its application is written before its action runs, so the service that comes, which counts what the chain holds in its own start, has counted it. What the transaction stores after the start has returned (its tail, after the action) is told to nobody. |
+
+**The bytes of a block's start.** While a billing service is named, Transact reads the node's
+counters at the end of the node's own transaction at a block's start. Where that transaction
+stored something net (most do not), it adds what was added and what was removed to one row of
+its own (`StartBytesTable`, its table 8). The next transaction that is settled hands the row's
+contents on with its own settlement, in `finishTx`'s `system`, and takes the row away. The
+row's own bytes are in what it holds from when it is made, and its removal is in the
+settlement that takes it, so the billing service is told what the starts stored to the byte.
+A chain that names no billing service writes no such row, and the row goes, told to nobody,
+when another service is named or none is.
 
 ## The run limit of a transaction
 

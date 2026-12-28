@@ -7,14 +7,17 @@ source = "src"
 uses = ["bearssl"]
 stack-size = 32768
 
-# BearSSL's P-256, at one commit of the project's own copy. sha256 is of the
-# archive of that commit (<git>/archive/<commit>.tar.gz). Its headers are in
-# inc/ and are asked for as <bearssl/...>; its sources are every .c file
-# under src/.
+# BearSSL's P-256, at one commit of the project's own copy: the archive of
+# that commit, which the root CMakeLists.txt fetches too. `handle` is the
+# handle the file store gives that archive (`psibase files id <archive>`);
+# the archive is of one chunk, so it is the hash that build pins
+# (WASM_BEARSSL_SHA256), written as a handle. Its headers are in inc/ and are
+# asked for as <bearssl/...>; its sources are every .c file under src/.
 [lib.bearssl]
-git = "https://github.com/gofractally/BearSSL"
-commit = "7bea48e5e850ab4cafbe68d3765cdaba13a86d6f"
-sha256 = "8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd"
+handle = "bafkreiepal7yko4ii55hmdpzzfr2h7xkr6qfomupkdv5xffhxzuinodczu"
+locations = [
+    "https://github.com/gofractally/BearSSL/archive/7bea48e5e850ab4cafbe68d3765cdaba13a86d6f.tar.gz",
+]
 include = "inc"
 include-as = "bearssl"
 defines = [

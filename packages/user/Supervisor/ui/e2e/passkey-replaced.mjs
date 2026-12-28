@@ -15,18 +15,74 @@
 //     NOT WALKED HERE.
 // Either way the account signs with its new key.
 //
-// (The page's words name the backup file. Opening a locked vault from its
-// backup file is not built in the browser the vault is in,
-// gofractally/psibase#3461: the walk checks the words and restores nothing.)
+// THE LOCKED VAULT IS OPENED WITH ITS BACKUP FILE in the browser it is in
+// (gofractally/psibase#3461): the page that says "earlier passkey" offers
+// the file, the vault's own page takes the file and its password, and the
+// new passkey is then given a wrapper of the same vault. THE STEPS OF THAT
+// ROAD ARE WRITTEN BY READING AND HAVE NOT BEEN RUN: their labels say so.
+// They are the first road's: a backup file saved before the passkey is
+// lost, the opening after the recovery, and the new passkey alone after a
+// lock. The second road checks the words and opens nothing.
+//
+// That it is THE SAME VAULT is read here from what the browser keeps of it:
+// its check value, written once for a vault and never replaced, is the one
+// it had when the file was saved, and it is kept for one passkey more. No
+// page of this walk shows a key an app has under the vault; that an app's
+// key is the same after the file is held by the vault's own tests.
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node passkey-replaced.mjs <port>
 //
 // (with signin-lib.mjs beside it).
+import fs from "node:fs";
+
 import { S, SIGN_IN, T, accounts, app, check, done, newAccount, notice, passkeys, prompts, readableName, record, root, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
 
 const VAULT = `${S}://vault.${root}`;
 const APP = `${S}://${app}.${root}/`;
 const state = async (p, name) => String((await record(p, name))?.state ?? "").toLowerCase();
+/** The password of the backup file this walk saves. */
+const PASSWORD = "correct horse battery";
+
+/** A backup file of `name`'s vault is saved on the vault's own page, after the passkey. The file's text. */
+const saveBackup = async (p, name) => {
+    const { page } = p;
+    await page.goto(`${VAULT}/?account=${name}`);
+    await page.waitForSelector("#show-backup:not([hidden])", { timeout: T });
+    await page.click("#show-backup");
+    // (The passkey is used on the vault's passkey page; the form is up once the page is come back to.)
+    await page.waitForSelector("#backup:not([hidden])", { timeout: T });
+    await page.fill("#backup-pass", PASSWORD);
+    await page.fill("#backup-pass2", PASSWORD);
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: T }), page.click('#backup button[type="submit"]')]);
+    return fs.readFileSync(await download.path(), "utf8");
+};
+/**
+ * What this browser keeps of `name`'s vault, read on the vault's own page: how many passkeys it is wrapped for, and
+ * its check value, which is written once for a vault and never replaced (it is compared here and never printed).
+ * Nothing where no vault of the account is kept.
+ */
+const vaultKept = async (p, name) => {
+    await p.page.goto(`${VAULT}/?account=${name}`);
+    await p.page.waitForSelector("#state:not([hidden])", { timeout: T });
+    return p.page.evaluate(async (account) => {
+        const db = await new Promise((ok, no) => {
+            const r = indexedDB.open("psibase-vault");
+            r.onsuccess = () => ok(r.result);
+            r.onerror = () => no(r.error);
+        });
+        try {
+            const rows = await new Promise((ok, no) => {
+                const q = db.transaction("vaults").objectStore("vaults").getAll();
+                q.onsuccess = () => ok(q.result);
+                q.onerror = () => no(q.error);
+            });
+            const vault = rows.find((x) => new RegExp(`^[0-9a-f]{64}:${account}$`).test(String(x.id)));
+            return vault && { wrappers: vault.wrappers.length, check: vault.check ? Array.from(vault.check.tag).join(",") : "" };
+        } finally {
+            db.close();
+        }
+    }, name);
+};
 
 /** Freezes `name` from the manage step, with its passkey. */
 const freeze = async (p, name) => {
@@ -87,6 +143,18 @@ const A = readableName("pr1");
 accounts({ A });
 const a = await newAccount("A", A);
 
+/** The backup file of A's vault, and what the browser kept of that vault when the file was saved. */
+let backupA = "";
+let keptBefore;
+await step(a, `WRITTEN BY READING, NOT RUN: a backup file of ${A}'s vault is saved under a password while the passkey the vault was made with is still on the device`, async () => {
+    backupA = await saveBackup(a, A);
+    const file = JSON.parse(backupA);
+    check(file.kind === "psibase-vault-backup" && file.account === A, "what was saved is not a backup file of this account's vault");
+    keptBefore = await vaultKept(a, A);
+    check(keptBefore?.wrappers === 1 && keptBefore.check !== "", `the vault is kept for ${keptBefore?.wrappers} passkeys${keptBefore?.check ? "" : ", with no check value"}`);
+    return `${backupA.length} bytes`;
+});
+
 await step(a, `${A} is frozen, its passkey is lost (the browser is signed out, which locks its vault), and it is recovered with a new passkey: new keys, and the account signs with its new key`, async () => {
     await freeze(a, A);
     await losePasskey(a);
@@ -112,6 +180,53 @@ await step(a, `${A}'s vault was made with the passkey that is gone, and the sign
     return `"${said}"`;
 });
 
+await step(a, `WRITTEN BY READING, NOT RUN: the page that says "earlier passkey" offers the vault's backup file; the vault's own page takes the file and its password, refusing a wrong password in words; the new passkey is used, and the person is back in the app with the same vault open, now kept for the new passkey too`, async (page) => {
+    await page.goto(`${VAULT}/passkey.html?${new URLSearchParams({ do: "vault", account: A, return: APP })}`);
+    await page.waitForFunction(() => document.getElementById("title")?.textContent === "The vault was not opened", null, { timeout: T });
+    await page.waitForSelector("#act:not([hidden])", { timeout: T });
+    const offer = (await page.locator("#act").innerText()).trim();
+    check(offer === "Open it with its backup file", `the page's button reads "${offer}"`);
+    await page.click("#act");
+    // The vault's own page for the account, with the way back the passkey page was given. Nothing is open on it:
+    // the person presses for the file there.
+    await page.waitForURL((u) => u.origin === VAULT && u.pathname === "/" && u.searchParams.get("account") === A && u.searchParams.get("return") === APP, { timeout: T });
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Locked", null, { timeout: T });
+    await page.waitForSelector("#show-open:not([hidden])", { timeout: T });
+    check(!(await visible(page, "#restore")), "the form for the file is up before anything was pressed");
+    const button = (await page.locator("#show-open").innerText()).trim();
+    check(button === "Open with a backup file…", `the vault's page offers "${button}"`);
+    await page.click("#show-open");
+    await page.waitForSelector("#restore:not([hidden])", { timeout: T });
+    const act = (await page.locator("#restore-act").innerText()).trim();
+    const note = (await page.locator("#restore-note").innerText()).trim();
+    check(act === "Open the vault", `the form's button reads "${act}"`);
+    check(note.includes("which opens the vault from now on") && note.includes("on this page only"), `the form's note reads "${note}"`);
+    await page.setInputFiles("#restore-file", { name: `${A}-vault-backup.json`, mimeType: "application/json", buffer: Buffer.from(backupA, "utf8") });
+    await page.fill("#restore-pass", "not the password");
+    await page.click("#restore-act");
+    await page.waitForSelector("#notice:not([hidden])", { timeout: T });
+    const refused = (await page.locator("#notice").innerText()).trim();
+    check(refused === "The password does not open that backup.", `a wrong password was answered "${refused}"`);
+    await page.fill("#restore-pass", PASSWORD);
+    await page.click("#restore-act");
+    // The new passkey is used on the vault's passkey page, which goes on to where the person was headed.
+    await page.waitForURL((u) => u.href.startsWith(APP), { timeout: T });
+    const kept = await vaultKept(a, A);
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Unlocked", null, { timeout: T });
+    check(kept?.wrappers === 2, `the vault is kept for ${kept?.wrappers} passkeys, not for the lost one and the new one`);
+    check(kept.check !== "" && kept.check === keptBefore.check, "the vault that is open is not the one the file was saved from");
+    return `kept for ${kept.wrappers} passkeys`;
+});
+
+await step(a, `WRITTEN BY READING, NOT RUN: locked again, ${A}'s vault is opened by the new passkey alone, with no file`, async (page) => {
+    await lockVault(a, A);
+    await page.waitForSelector("#act:not([hidden])", { timeout: T });
+    await page.click("#act");
+    await page.waitForFunction(() => document.getElementById("state-text")?.textContent === "Unlocked", null, { timeout: T });
+    const kept = await vaultKept(a, A);
+    check(kept?.wrappers === 2 && kept.check === keptBefore.check, `the vault is kept for ${kept?.wrappers} passkeys${kept?.check === keptBefore.check ? "" : ", and it is another vault"}`);
+});
+
 // ------------------------ the vault locked by its holder before the sign-out
 
 const B = readableName("pq1");
@@ -129,7 +244,7 @@ await step(b, `${B} is recovered with a new passkey while its vault is locked: t
     return `owner key number ${r.owner.seq}`;
 });
 
-await step(b, `${B}'s vault was made with the passkey that is gone: it is not opened and not replaced, and its page says it comes back from its backup file`, async (page) => {
+await step(b, `${B}'s vault was made with the passkey that is gone: it is not opened and not replaced, and its page says it was made with an earlier passkey and names its backup file (the file is not given here)`, async (page) => {
     b.log.length = 0;
     await page.goto(`${VAULT}/passkey.html?${new URLSearchParams({ do: "vault", account: B, return: APP })}`);
     await page.waitForFunction(() => document.getElementById("title")?.textContent === "The vault was not opened", null, { timeout: T });

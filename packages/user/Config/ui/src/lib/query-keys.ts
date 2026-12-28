@@ -6,7 +6,6 @@ type QueryKeyGenerator<Prefix extends string = string> = (
 const QueryKey = {
     availablePackages: () => ["availablePackages"] as const,
     brandingFiles: () => ["brandingFiles"] as const,
-    candidates: () => ["candidates"] as const,
     installedPackages: () => ["installedPackages"] as const,
     snapshotSeconds: () => ["snapshotSeconds"] as const,
     sources: () => ["sources"] as const,

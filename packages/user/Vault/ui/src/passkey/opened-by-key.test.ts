@@ -14,6 +14,8 @@ vi.mock("../store", () => ({ seesOwnPage: async () => true }));
 
 const CHAIN = "07".repeat(32);
 const HANDLE = "ab".repeat(24);
+/** The secret of the hold it is kept under (../enter/epoch.ts): its cookie's id, and its 32 bytes. */
+const HOLD = { id: "AAAAAAAAAAA", value: new Uint8Array(32).fill(9) };
 const secret = (fill: number) => new Uint8Array(64).fill(fill);
 /** A passkey's own id, as an authenticator gives one. */
 const RAW_ID = new Uint8Array(32).fill(0x5c);
@@ -30,8 +32,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 /** What the sign-in page is told of `prf`, by way of what the vault keeps of it. */
 const told = async (prf: PrfResult, facts: { passwordUsed?: boolean } = {}) => {
-    const held = await sealHeld(await passkey.unlockWith(prf), facts, HANDLE, Date.now() + 60_000);
-    return ops.describe(HANDLE, (await openHeld(held, HANDLE))!);
+    const held = await sealHeld(await passkey.unlockWith(prf), facts, HANDLE, Date.now() + 60_000, HOLD);
+    return ops.describe(HANDLE, (await openHeld(held, HANDLE, HOLD.value))!);
 };
 
 group("which kind of id the vault says it is (`describe`)", () => {

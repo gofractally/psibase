@@ -70,20 +70,17 @@ fn depth_of(
 
 /// The service a table is opened through, where the open is not of the
 /// service's own rows (those are opened from the handles a service starts
-/// with, which is no call: see `a_write_costs_no_call_depth`). A call of
-/// it is a plain call, made without a run-mode flag, and its name IS
+/// with, which is no call: see `a_write_costs_no_call_depth`). A service
+/// that asks it for a handle calls it without a run-mode flag, and it is
 /// counted towards `maxServicesPerTransaction` like any service called.
-///
-/// THE NAME THAT IS NOT COUNTED IS `cpu-limit`: the chain's own services
-/// ask it in another run mode (RPC) and nowhere else, and the names called
-/// in another run mode have a count of their own
-/// (doc/consensus/service-count.md, "Calls in another run mode").
-/// `measured` below finds the names counted as the names of a trace less
-/// one, and the one it takes out is this name, where `cpu-limit` is the
-/// one that is not counted. Both are in every trace it looks at (this one
-/// it holds to be there; the clock of a billed transaction is read from
-/// `cpu-limit`), so the number it finds is the same.
 const DB: AccountNumber = account!("db");
+
+/// The service asked for the time a run took (by `transact`) and for a run
+/// limit (by this service). Both are asked IN ANOTHER RUN MODE (RPC), and
+/// the names called in another run mode are not counted towards
+/// `maxServicesPerTransaction`: they have a count of their own
+/// (doc/consensus/service-count.md, "Calls in another run mode").
+const CPU_LIMIT: AccountNumber = account!("cpu-limit");
 
 /// The distinct services in a trace, by name: those the transaction
 /// opened, and those calls in another run mode opened. A trace does not
@@ -202,24 +199,29 @@ fn the_producers_set_the_call_limits_with_billing_on(
                 .or(depth_of(trace, transact::SERVICE, method!("setMaxServicesPerTransaction")))
         );
             println!(
-                "GOVERNANCE {what}: the names {:?}; the actions of {DB} called {:?}",
+                "GOVERNANCE {what}: the names {:?}; the actions of {CPU_LIMIT} called {:?}",
                 names
                     .iter()
                     .map(|name| name.to_string())
                     .collect::<Vec<_>>(),
-                actions_of(trace, DB)
+                actions_of(trace, CPU_LIMIT)
             );
-            // `db`, BY NAME: the trace shows it, and every call of it is
-            // the opening of a table. (It is counted. It is the name taken
-            // out below in the place of `cpu-limit`, the one name of the
-            // trace that is not counted: see `DB`.)
+            // THE ONE NAME THAT IS NOT COUNTED, BY NAME: the trace shows it,
+            // and every call of it is one of the two that are made in
+            // another run mode.
+            assert!(
+                names.contains(&CPU_LIMIT),
+                "{what}: {CPU_LIMIT} is not in the trace"
+            );
+            let asked = BTreeSet::from(["getCpuTime".to_string(), "setCpuLimit".to_string()]);
+            assert!(
+                actions_of(trace, CPU_LIMIT).is_subset(&asked),
+                "{what}: {CPU_LIMIT} is called for more than the time and the limit of a run"
+            );
+            // (and `db`, through which a table is opened, is in every one
+            // of them, and counted)
             assert!(names.contains(&DB), "{what}: {DB} is not in the trace");
-            assert_eq!(
-                actions_of(trace, DB),
-                BTreeSet::from(["open".to_string()]),
-                "{what}: {DB} is called for more than a table's opening"
-            );
-            let counted = names.iter().filter(|name| **name != DB).count();
+            let counted = names.iter().filter(|name| **name != CPU_LIMIT).count();
             (k, counted)
         };
 
@@ -255,10 +257,10 @@ fn the_producers_set_the_call_limits_with_billing_on(
     // a row was three calls deep.)
     assert_eq!((k_plain, k_delegated, k_wide), (3, 3, 3));
     // 10 NAMES ARE COUNTED: the 11 names the widest of the three traces
-    // shows, less the one that is only called in another run mode, which
-    // is `cpu-limit` (`measured` takes `db` out in its place and holds
-    // that `db` is there and what it is called for: see `DB`). This is
-    // the transaction's service count of
+    // shows, less `cpu-limit`, which is only called in another run mode
+    // (see `CPU_LIMIT`; `measured` holds that it is there and what it is
+    // called for). `db` is one of the 10. This is the transaction's
+    // service count of
     // doc/consensus/service-count.md, "The floor, and objective
     // callbacks", and of the comment at the floor in `nativeTables.hpp`:
     // both say 10, and 6 to spare under the floor of 16.

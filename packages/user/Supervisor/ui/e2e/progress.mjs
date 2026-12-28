@@ -1,8 +1,7 @@
 // The strip a page shows while it waits for the supervisor (common-lib
 // progress-strip.ts, from the supervisor's reports: Supervisor progress.ts).
-// In Chromium with a virtual passkey, against a running node with the home
-// page (`www`) and the wallet (`tokens`) installed, and the development
-// sign-up provider.
+// In Chromium with a virtual passkey, against a running node with the
+// wallet (`tokens`) installed, and the development sign-up provider.
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node progress.mjs <port>
 //
@@ -13,18 +12,19 @@
 //   - it is dark on a dark page and light on a light one;
 //   - on a fast load it never appears;
 //   - an idle page is sent no report and holds no strip;
-//   - a page can listen to the same reports itself, and one that turned the
-//     strip off (the sign-in page) shows none.
+//   - a page can listen to the same reports itself.
+//
+// OPEN (issue 3518): the wallet's page is host-only, and a host-only page
+// draws no strip; steps 2 to 4 wait for one.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-// Screenshots go to SHOTS (default /tmp/progress-shots).
+// Screenshots go to PROGRESS_SHOTS (default /tmp/progress-shots).
 import fs from "node:fs";
 
 import { S, SIGN_IN, accounts, check, done, person, readableName, root, signUp, step, wallet, welcome } from "./signin-lib.mjs";
 
 const shots = process.env.PROGRESS_SHOTS ?? "/tmp/progress-shots";
 fs.mkdirSync(shots, { recursive: true });
-const HOME = `${S}://www.${root}/`;
 const WALLET = `${S}://${wallet}.${root}/`;
 const A = readableName("pg1");
 accounts({ A });
@@ -116,9 +116,9 @@ await step(p, `${A} signs up at the wallet`, async (page) => {
     await page.goto(`${SIGN_IN}?app=${wallet}&path=%2F`);
     await welcome(page);
     await signUp(p, A, { host: `${wallet}.${root}` });
-    await walletUp(page);
-    const seen = await saw(page);
-    return `the sign-in page showed no strip; the wallet's first load: strip shown ${seen.shown} time(s)`;
+    await walletUp(p.page);
+    const seen = await saw(p.page);
+    return `the wallet's first load: strip shown ${seen.shown} time(s)`;
 });
 
 let lightTop;
@@ -190,36 +190,6 @@ await step(p, "a page can listen itself: a call is reported from `waiting` to `i
     check(heard.some((h) => h.step === "asking" && h.service === "accounts"), `it was not told which service was asked: ${JSON.stringify(heard)}`);
     check((await saw(page)).shown === shownBefore && (await stripNow(page)) === null, "the strip came back for a later call");
     return steps.join(" → ");
-});
-
-await step(p, "the home page, slowly, for the first time: the strip while the feed is fetched", async (page) => {
-    await emptyCache();
-    await slow(250);
-    await page.goto(HOME, { waitUntil: "commit" });
-    // A new app for this account: the sign-in page asks which account it
-    // may see, and the home page is there when its feed has a block.
-    let chose = false;
-    let shot = false;
-    for (const end = Date.now() + 90000; ; ) {
-        check(Date.now() < end, "the home page's feed did not arrive");
-        const text = await page.locator("body").innerText().catch(() => "");
-        const home = new URL(page.url()).host === `www.${root}`;
-        if (home && !shot && (await stripNow(page))?.on) {
-            shot = true;
-            await page.waitForTimeout(250);
-            await page.screenshot({ path: `${shots}/home-loading.png` }).catch(() => {});
-        }
-        if (home && /block [\d,]+/i.test(text)) break;
-        if (!chose && (await page.locator(`text=Continue as ${A}`).first().isVisible().catch(() => false))) {
-            chose = true;
-            await page.click(`text=Continue as ${A}`).catch(() => {});
-        }
-        await page.waitForTimeout(50);
-    }
-    await page.waitForFunction(() => !document.querySelector("psibase-progress"), null, { timeout: 60000 });
-    await slow(0);
-    const after = await saw(page);
-    return `strip shown ${after.shown} time(s) on the load, saying: ${[...new Set(after.texts.map((t) => t.replace("Loading…", "").replace(/\d+/, "N").trim()))].join(" → ")}`;
 });
 
 await done(`account: ${A}; screenshots in ${shots}`);

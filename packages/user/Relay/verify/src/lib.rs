@@ -7,24 +7,49 @@
 //! hashes to the transaction's claim, then checks the proof against it.
 //!
 //! The node runs `verifySys` for every claim of a transaction that names
-//! this service, before the transaction runs, with the claim and the claim
-//! proof beside it. A proof is right or wrong against its claim, anywhere
-//! and at any time: this service reads no state (the node allows a verify
-//! service no database at all). `relay` then needs only the claim.
+//! this code by its hash, before the transaction runs, with the claim and
+//! the claim proof beside it. A proof is right or wrong against its claim,
+//! anywhere and at any time: this service reads no state (the node allows
+//! verify code no database at all). `relay` then needs only the claim.
+//! The code is told no name: the node enters it only for a claim that
+//! names its hash, so it compares nothing of its own with the claim
+//! (doc/consensus/claims-build.md, 5.6, place 3).
 //!
-//! A signature of the sending chain is checked by calling the local verify
-//! service its key names (`verify-k1` for a secp256k1 key).
+//! A signature of the sending chain is checked by the code that chain's
+//! own record names for the producer's key, by its hash: the call names
+//! the 32 bytes, and what runs here is code of that hash or nothing
+//! (place 4). Only that code's `true` is taken.
 #![allow(non_snake_case)]
 
 #[psibase::service(name = "verify-rly")]
 #[allow(non_snake_case)]
 pub mod service {
-    use psibase::services::verify_k1;
     use psibase::*;
     use relay_core::{
         check_block, check_block_events, check_checkpoint, check_descent, check_events, ClaimProof,
-        RelayClaim, RelayProof, VERIFY_RELAY,
+        RelayClaim, RelayProof, SignatureCheck,
     };
+
+    /// What a producer's checker is refused with where it did not answer
+    /// `true`: it returned something else, or nothing.
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+
+    /// EVERY SIGNATURE OF THE SENDING CHAIN'S PRODUCERS IS ASKED OF THE
+    /// CODE ITS CLAIM NAMES, AND ONLY `true` IS TAKEN. The one place of
+    /// this code that calls a checker: none of its three kinds of proof
+    /// asks in a way of its own, and no answer is thrown away.
+    fn ask_each(checks: Vec<SignatureCheck>) {
+        for check in checks {
+            if !verify_code_asks(
+                &check.claim.verifier,
+                &check.hash,
+                &check.claim.rawData,
+                &check.signature,
+            ) {
+                abort_message(NOT_ACCEPTED);
+            }
+        }
+    }
 
     /// Fails unless `proof` proves `claim`. `transactionHash` is not
     /// used: what a relay claim says does not depend on the transaction
@@ -32,9 +57,6 @@ pub mod service {
     #[action]
     fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
         let _ = transactionHash;
-        if claim.service != VERIFY_RELAY {
-            abort_message("the claim is not one of relay's");
-        }
         let Ok(ClaimProof {
             claim: relay_claim,
             proof,
@@ -49,26 +71,10 @@ pub mod service {
         }
         match (relay_claim, proof) {
             (RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)) => {
-                let checks =
-                    check_checkpoint(&claim, &proof).unwrap_or_else(|why| abort_message(why));
-                // Each fails the transaction if the signature is not the key's.
-                for check in checks {
-                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(
-                        check.hash,
-                        check.claim,
-                        check.signature,
-                    );
-                }
+                ask_each(check_checkpoint(&claim, &proof).unwrap_or_else(|why| abort_message(why)));
             }
             (RelayClaim::Block(claim), RelayProof::Block(proof)) => {
-                let checks = check_block(&claim, &proof).unwrap_or_else(|why| abort_message(why));
-                for check in checks {
-                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(
-                        check.hash,
-                        check.claim,
-                        check.signature,
-                    );
-                }
+                ask_each(check_block(&claim, &proof).unwrap_or_else(|why| abort_message(why)));
             }
             (RelayClaim::BlockEvents(claim), RelayProof::Events(proof)) => {
                 check_block_events(&claim, &proof).unwrap_or_else(|why| abort_message(why));
@@ -77,14 +83,7 @@ pub mod service {
                 check_events(&claim, &proof).unwrap_or_else(|why| abort_message(why));
             }
             (RelayClaim::Descent(claim), RelayProof::Descent(proof)) => {
-                let checks = check_descent(&claim, &proof).unwrap_or_else(|why| abort_message(why));
-                for check in checks {
-                    verify_k1::Wrapper::call_to(check.claim.service).verifySys(
-                        check.hash,
-                        check.claim,
-                        check.signature,
-                    );
-                }
+                ask_each(check_descent(&claim, &proof).unwrap_or_else(|why| abort_message(why)));
             }
             _ => abort_message("the claim proof is not of the claim's kind"),
         }

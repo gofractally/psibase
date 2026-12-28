@@ -86,7 +86,7 @@ name `psinode-options`, not `psinode`, in its `Cargo.toml`.
 | `src/shortest_path_routing.rs` | the whole class: neighbour, route, source and selected tables, feasibility, retraction, seqno requests and their cache, `RequestRoutes`, envelopes (to this node; forwarded, with `validate_message`), deferred delivery, the broadcast forms, `incrementSeqno` and its timer | `shortest_path_routing.hpp` |
 | `src/producer.rs` | block production: `start_leader` and the block timer, the transaction loop, `push_boot`, `set_producer_id`, `for_each_key`, signing a message, the producer broadcast forms, the producer socket and `WasmProducerMessage`, the native endpoints `push_boot` and `keys`, the node's deadlines. "Production" | `blocknet.hpp:256-280`, `:603-702`, `:739-999`, `:1388-1399`; `message_serializer.hpp`; `shortest_path_routing.hpp:232-262`; `main.cpp:1949-1959`, `:2101-2254` |
 | `src/blocknet.rs` | connection states *start* and *ready*: the hello exchange, receiving blocks, sending blocks, `update_last_received`, `switch_fork`, `reset_producers`, `on_fork_switch`, `do_gc`, `peer_has_block`, state checksum messages | `blocknet.hpp:382-533`, `:1007-1191` |
-| `src/create_snapshot.rs`, `src/bin/psinode-rs-create-snapshot.rs`, `tests/create_snapshot.rs` | a snapshot file from a database, byte for byte the C++ program's; `-s` (a private key in a file) is refused. `SNAPSHOT-AND-BLOCKLOG.md` | `programs/snapshot/create-snapshot.cpp` |
+| `src/create_snapshot.rs`, `src/bin/psinode-rs-create-snapshot.rs`, `tests/create_snapshot.rs` | a snapshot file from a database: the C++ program's file byte for byte, but for the rows of database 1 (the bytes of the file store's replicated chunks), which the C++ program does not write yet; `-s` (a private key in a file) is refused. `SNAPSHOT-AND-BLOCKLOG.md` | `programs/snapshot/create-snapshot.cpp` |
 | `src/truncate_block_log.rs`, `src/bin/psinode-rs-truncate-block-log.rs` | removes old blocks from the block log of a stopped node, leaving what a start from a snapshot leaves | none (the C++ truncates only by starting from a snapshot) |
 | `src/storage_full.rs`, `tests/storage_full.rs` | the node stops when its store is full | `main.cpp` `storage_full_stop`, `onStorageFull` |
 | `src/verify_store.rs`, `src/bin/psinode-rs-verify-store.rs` | the engine's full verification of a stopped node's store, then every row read once | none in psibase (`psitri-tool --verify`) |
@@ -238,6 +238,7 @@ is selected, and `rust-node-fixtures-clean` afterwards.
 | `rust-node-fixtures-clean` | removes `<build>/rust-node-fixtures`: every directory a step made, by name, then the directory. A run leaves no generated input behind. |
 | `rust-node-crates` | `cargo test --workspace` of the node workspace (`rust/node`): every node crate. (Until 2026-12-03 there were two entries, `rust-node-crates` and `rust-node-vm-crates`, one per workspace.) |
 | `rust-node-psizam-no-dependencies` | `cargo test -p psizam --test no_dependencies`: psizam without features has no dependency, and no file of `src/admission` names a crate but the standard library's |
+| `rust-node-cpp-verify-k1` | the ignored test `the_verify_k1_that_is_named_is_admitted_and_answers` of `psinode-native` (`--test claim_gas_checkers`), with `CLAIM_GAS_VERIFY_K1` naming the build's own `VerifyK1.wasm` (the C++ verify-k1 of the wasm project): the node admits it as a claim's code, an accepted check answers 01, every refusal is the stored Rust build's. Nothing is pinned for it. The default build does not make that file where it packs the Rust form of verify-k1 (`cmake/ServiceForms.cmake`): the entry then requires the fixture `wasm-tests`, whose target makes it. It fails where the file is not there. |
 | `rust-node-admission-live`, `rust-node-vm-live` | the ignored `live_*` tests of `psizam` against the reference tools (`--test admission_differential`; `--features engine --test engine_differential`) |
 | `rust-node-psitest-compare` | `psitest/compare.py`; reports in `<build>/rust-node-psitest-compare` |
 | `rust-node-live-<phase>` | `live/sync_live.py`, phases `single`, `produce`, `produce-cft`, `produce-bft`, `snapshot`, `run-pool`, `call-limits`, `service-count`, `snapshot-make`, `storage-full`, one at a time; databases in a `/tmp` directory removed at the end; reports in `<build>/rust-node-live/<phase>`, removed when the phase passes (about 260 MB of state dumps for `single`), kept when it fails |
@@ -2222,8 +2223,10 @@ In `snapshot-cluster` the chain went CFT `[a,b,c]`, BFT `[a,b,c,d]`, CFT
 data row with the `BlockConfirm`, three signatures) is loaded by both
 programs with the same lines and the same 1,052 rows.
 
-Offline (`cpp_snapshot_files_load_into_an_empty_database`,
-`corrupted_snapshot_files_...`): the capture's five snapshot files; four
+Offline (`snapshot_files_with_their_replicated_chunks_load_into_an_empty_database`,
+`corrupted_snapshot_files_...`; the first was named
+`cpp_snapshot_files_load_into_an_empty_database` when these numbers were
+taken, and read `g`'s files too): the capture's five snapshot files; four
 load with the file's rows as the state (951 + 306 and 854 + 124 rows), the
 fork database starts at the file's head, and for the file the capture's
 C++ node `e` was loaded from, the node-local rows (snapshot row, three
@@ -3154,8 +3157,8 @@ snapshot loaded on top of old state) are in `../psinode-native/NOTES.md`,
     the walk over the changes either way and write the same rows with
     `--blocks` as without. The capture's `cluster/c.snapshot` has the row
     and loads (`tests/snapshot.rs`,
-    `cpp_snapshot_files_load_into_an_empty_database`); a file without
-    the row is still refused with those words.
+    `snapshot_files_with_their_replicated_chunks_load_into_an_empty_database`);
+    a file without the row is still refused with those words.
 12. **A node that got its state over p2p makes a different snapshot file
     than the node it got it from.** `LightHeaderState::push` stores a block
     proof only for a header with a signature (`ForkDb.hpp:606-610`); a node
@@ -3165,7 +3168,17 @@ snapshot loaded on top of old state) are in `../psinode-native/NOTES.md`,
     two of them in the capture (`c.light.snapshot` 35,060,255 bytes,
     `g.light.snapshot` 35,060,223) and in every live run. Everything else
     is equal, and both files load. Reproduced: a Rust node loaded over p2p
-    gives the file a C++ node loaded over p2p gives.
+    gives the file a C++ node loaded over p2p gives. SINCE
+    gofractally/psibase#3522 THE RUST PROGRAM MAKES NO FILE OF SUCH A NODE
+    on a chain whose state names chunks in the file store's replicated
+    tier (every chain with pages): a snapshot from a peer carries none of
+    their bytes, a snapshot file must hold them all, and the writer
+    refuses and names the first chunk the node lacks. A capture made of
+    the Rust node keeps that refusal (`cluster/g.create-snapshot.refused.txt`)
+    in place of `g`'s two files, and
+    `a_node_that_joined_by_a_peers_snapshot_makes_no_file_and_names_the_chunk_it_lacks`
+    (`tests/snapshot.rs`) holds it; the two sizes above are of a capture
+    from before that.
 13. **Of the light headers only the one that ends a consensus change is
     authenticated, and under CFT only by its block signature.** The others
     (the header that announces the change, the one it commits at) are
@@ -4846,7 +4859,7 @@ how it is tested.
 
 | Program / module | What |
 |---|---|
-| `psinode-rs-create-snapshot [-b] [-z] DATABASE FILE` (`src/create_snapshot.rs`) | the port of `psibase create-snapshot`. Same bytes from the same directory. `-s KEY-FILE` is refused (a private key in a file) |
+| `psinode-rs-create-snapshot [-b] [-z] DATABASE FILE` (`src/create_snapshot.rs`) | the port of `psibase create-snapshot`. The same bytes from the same directory, but for the rows of database 1, which the C++ program does not write yet (`SNAPSHOT-AND-BLOCKLOG.md`, "Rows of 1"). `-s KEY-FILE` is refused (a private key in a file) |
 | `psinode-rs-truncate-block-log [--start N] [--dry-run] DATABASE` (`src/truncate_block_log.rs`) | **not in the C++**: removes the blocks below `N` from a stopped node's log, leaving what a start from a snapshot leaves. Refuses above the newest snapshot the node can send |
 | `src/storage_full.rs`, `run.rs`, `node.rs` | the storage-full stop: the C++ node's two critical lines, status 1; from the refusal on the node takes no more peer messages |
 | `psinode-rs-verify-store DATABASE` (`src/verify_store.rs`, `psinode-storage` `verify_store`) | the engine's `FullVerify`, then every row of every stored state read once |
@@ -4859,9 +4872,9 @@ how it is tested.
 |---|---|
 | `src/create_snapshot.rs` (6 unit tests) | the bytes of a row and of the gzip header; the blocks a snapshot needs for each shape of consensus change (`consensus_change_steps`, a pure function of the `ConsensusChangeRow`s); the two C++ thresholds and where they differ |
 | `src/truncate_block_log.rs` (3), `src/storage_full.rs` (2) | what is kept; the C++ lines, digit for digit; a refusal on another thread ends the loop's wait |
-| `tests/create_snapshot.rs` (7 tests; needs the kept capture, the corpus and the C++ build) | the Rust program's file against the capture's `a.snapshot`, `a.light.snapshot`, `b.snapshot` and against the C++ program run again on the same copy, with and without `--blocks`, for both nodes of the capture: **byte-identical**; the Rust-made file loaded by the Rust loader and by the C++ `load-snapshot`, and made again by both from what each loaded: the same file; capture files loaded and made again; truncation: the log before and after, `create-snapshot` before and after by both programs, the C++ `create-snapshot --blocks` and `load-snapshot` on the truncated directory, `ForkDb` on it, the store verified; no signed snapshot: no file, nothing truncated, in both programs; the command lines; `--gzip` and standard output |
+| `tests/create_snapshot.rs` (7 tests; needs the kept capture, the corpus and the C++ build) | the Rust program's file against the capture's `a.snapshot`, `a.light.snapshot`, `b.snapshot` and against the C++ program run again on the same copy, with and without `--blocks`, for both nodes of the capture: **byte-identical** (against a file of the C++ program: without the Rust file's rows of database 1, which are held to the file's own state instead); the Rust-made file loaded by the Rust loader and by the C++ `load-snapshot`, and made again by both from what each loaded: the same file; capture files loaded and made again; truncation: the log before and after, `create-snapshot` before and after by both programs, the C++ `create-snapshot --blocks` and `load-snapshot` on the truncated directory, `ForkDb` on it, the store verified; no signed snapshot: no file, nothing truncated, in both programs; the command lines; `--gzip` and standard output |
 | `tests/storage_full.rs` (1 test, a store of its own bounded at 256 MiB) | the write that has no room is refused, the node is told the engine's numbers, the store closes cleanly and verifies, holds every block stored before, stops again with the same limit, goes on with the limit raised |
-| `live/sync_live.py` `create_snapshot` (every phase that makes a snapshot file: `single`, `produce`, `snapshot`, `snapshot-cluster`, `peers`, `produce-peers`, ...) | each time the C++ program makes a file, the Rust program makes one from the same directory: one check, byte for byte |
+| `live/sync_live.py` `create_snapshot` (every phase that makes a snapshot file: `single`, `produce`, `snapshot`, `snapshot-cluster`, `peers`, `produce-peers`, ...) | each time the C++ program makes a file, the Rust program makes one from the same directory, and the two are compared whole. Not changed and not run since the Rust program writes the rows of database 1 (gofractally/psibase#3522): on a chain with pages the two files differ by those rows, so the check fails there until the C++ program writes them too |
 | `live/sync_live.py --phase snapshot-make` | three directories (C++ producer, C++ follower, Rust follower), with and without `--blocks`; `--gzip`; the Rust-made file loaded by both load programs (same words, same rows); truncation of a Rust node's and of a C++ node's directory, read back by the C++ `psitest` and by `psinode-rs`; both truncated nodes restarted, an empty C++ node and an empty Rust node behind each are sent a snapshot; a Rust node on the database loaded from the Rust-made file becomes the producer and produces; every node's state at the end against the C++ node's |
 | `live/sync_live.py --phase storage-full` | a Rust and a C++ follower with `database-max-size` 192 MiB on a chain that needs about 254 MiB: the Rust node exits with status 1 and exactly the two critical lines, its store verifies and holds the chain up to a block of the producer's, it stops again with the same limit, catches up without it, state byte-identical at the end; what the C++ node says last is recorded (a consensus failure: see the contract) |
 

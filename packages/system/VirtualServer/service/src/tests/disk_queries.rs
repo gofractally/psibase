@@ -2,7 +2,8 @@
 //! `INTERFACE.md`, against what the rows and the transactions say.
 
 use super::disk::{
-    buy, curve, disk_of, pool, pricing, put, remove, row, run, sell, setup, surge, ALICE, BOB,
+    buy, curve, disk_of, pool, pricing, put, remove, row, run, sell, setup, surge, transacts,
+    ALICE, BOB,
 };
 use super::helpers::billing_events;
 use crate::Wrapper;
@@ -144,9 +145,25 @@ fn the_state_an_account_a_quote_and_the_history(chain: Chain) -> Result<(), psib
         (0, 0)
     );
     assert_eq!(num(&state["indexWindowBlocks"]), 86_400);
-    assert_eq!(num(&state["cumulative"]), s.cumulative);
+    // THE STATE IS OF THE BLOCK THE QUERY IS ANSWERED IN, the one after
+    // the last block made (gofractally/psibase#3478): the figures of the
+    // row, which is of the last block made (bob's transaction was in it),
+    // brought up by one block. The sum has taken the spot price in once
+    // more, and nothing has been taken from the market in that block.
+    assert_eq!(num(&state["block"]), s.block as u64 + 1);
+    assert_eq!(
+        num(&state["cumulative"]),
+        s.cumulative.wrapping_add(p.spot())
+    );
+    let taken = &state["takenThisBlock"];
+    assert_eq!(
+        taken
+            .as_i64()
+            .or_else(|| taken.as_str().and_then(|text| text.parse().ok())),
+        Some(0),
+        "{state}"
+    );
     assert_eq!(num(&state["targetRate"]), 32_768);
-    assert_eq!(num(&state["block"]), s.block as u64);
     assert!(num(&state["indexUnits"]) > 0);
     println!("diskState {state}");
 
@@ -374,9 +391,13 @@ fn bars(chain: &Chain, args: &str) -> Value {
 }
 
 // THE BARS: the open bar of each
-// resolution is a row, brought up to date once a block; a bar that has
-// closed is a history event. A read is the open bar and the newest closed
-// ones, at most 100.
+// resolution is a row, brought up to date in every block that has a
+// billed transaction, by the first of them (gofractally/psibase#3478: no
+// block's start is reported to the service); a bar that has closed is a
+// history event. A read is the open bar and the newest closed ones, at
+// most 100. A BLOCK WITH NO BILLED TRANSACTION LEAVES NO FIGURE IN A BAR,
+// and a bucket of time with no such block has no bar: so somebody
+// transacts in every hour here.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
     setup(&chain);
@@ -395,12 +416,14 @@ fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
         assert_eq!(page["pageInfo"]["hasNextPage"], false);
     }
     // 40 hours, a few blocks in each, and alice reserves more every third
-    // hour, so that the price rises.
+    // hour, so that the price rises; in the other hours bob transacts.
     for hour in 0..40u64 {
         chain.start_block_after(MicroSeconds::from_ticks(HOUR));
         chain.finish_block();
         if hour % 3 == 0 {
             run(&chain, vec![buy(ALICE, 8_000 * (hour + 1))]);
+        } else {
+            transacts(&chain, BOB);
         }
         for _ in 0..3 {
             chain.start_block();
@@ -588,8 +611,87 @@ fn the_bars(chain: Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
+// A BAR WHOSE TIME HAS ENDED IS SHOWN CLOSED, BEFORE ANYTHING HAS WRITTEN
+// IT SO (gofractally/psibase#3478). A bar closes, in the rows, when the
+// first billed transaction after its time brings the figures up: it is
+// then a history event. Between the bar's end and that transaction a
+// page is told the same: the bar closed, under the cursor `closing`,
+// after the bar that is open now, with the figures the transaction then
+// stores.
+#[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
+fn a_bar_whose_time_has_ended_is_shown_closed_before_it_is_written(
+    chain: Chain,
+) -> Result<(), psibase::Error> {
+    setup(&chain);
+    // A billed transaction: its block's figures are in the open bars.
+    run(&chain, vec![buy(ALICE, 8_000)]);
+    let page = bars(&chain, "interval: 7200");
+    let edges = page["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1, "{page}");
+    assert_eq!(
+        (edges[0]["cursor"].as_str(), &edges[0]["node"]["complete"]),
+        (Some("open"), &Value::Bool(false))
+    );
+    let bucket = num(&edges[0]["node"]["time"]);
+
+    // Three hours with no transaction: the bar's two hours have ended, and
+    // nothing has been written since.
+    chain.start_block_after(MicroSeconds::from_ticks(3 * HOUR));
+    chain.finish_block();
+    let page = bars(&chain, "interval: 7200");
+    let edges = page["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2, "{page}");
+    assert_eq!(page["pageInfo"]["hasNextPage"], false);
+    // The bar that is open now, of a later bucket...
+    assert_eq!(
+        (edges[0]["cursor"].as_str(), &edges[0]["node"]["complete"]),
+        (Some("open"), &Value::Bool(false))
+    );
+    assert!(num(&edges[0]["node"]["time"]) > bucket, "{page}");
+    // ...and the one that was open, closed.
+    let closing = edges[1]["node"].clone();
+    assert_eq!(
+        (edges[1]["cursor"].as_str(), &closing["complete"]),
+        (Some("closing"), &Value::Bool(true)),
+        "a bar is not shown open after its time has ended"
+    );
+    assert_eq!(num(&closing["time"]), bucket);
+    // The pages around it: after the open bar comes this one, and after
+    // this one the history, which has no bar yet.
+    let after_open = bars(&chain, r#"interval: 7200, first: 5, after: "open""#);
+    assert_eq!(after_open["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(after_open["edges"][0]["cursor"], "closing");
+    assert_eq!(after_open["edges"][0]["node"], closing);
+    let after_closing = bars(&chain, r#"interval: 7200, first: 5, after: "closing""#);
+    assert!(
+        after_closing["edges"].as_array().unwrap().is_empty(),
+        "{after_closing}"
+    );
+    let only_open = bars(&chain, "interval: 7200, first: 1");
+    assert_eq!(only_open["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(only_open["pageInfo"]["hasNextPage"], true);
+
+    // The next billed transaction writes it: the same bar, with the same
+    // figures, in the history.
+    transacts(&chain, BOB);
+    let page = bars(&chain, "interval: 7200");
+    let edges = page["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2, "{page}");
+    assert_eq!(edges[0]["cursor"], "open");
+    assert!(
+        edges[1]["cursor"].as_str().unwrap().parse::<u64>().is_ok(),
+        "{page}"
+    );
+    assert_eq!(
+        edges[1]["node"], closing,
+        "the figures a page was told are the figures stored"
+    );
+    Ok(())
+}
+
 // WHAT A PAGE OF BARS COSTS TO READ: 100 bars of each resolution, with
-// more than that in the history (400 days, a block every two hours).
+// more than that in the history (400 days, a block every two hours, a
+// billed transaction in each: a block without one leaves no bar).
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn what_a_page_of_bars_costs_to_read(chain: Chain) -> Result<(), psibase::Error> {
     setup(&chain);
@@ -600,6 +702,9 @@ fn what_a_page_of_bars_costs_to_read(chain: Chain) -> Result<(), psibase::Error>
     };
     for _ in 0..days * 12 {
         chain.start_block_after(MicroSeconds::from_ticks(2 * HOUR));
+        let trace =
+            super::helpers::push_actions(&chain, vec![Wrapper::pack_from(BOB).conf_buffer(None)]);
+        assert!(trace.error.is_none(), "{:?}", trace.error_text());
         chain.finish_block();
     }
     chain.start_block();

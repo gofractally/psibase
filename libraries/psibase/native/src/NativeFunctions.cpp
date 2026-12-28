@@ -14,6 +14,7 @@
 #include <psibase/UsageMeter.hpp>
 #include <psibase/WebSocket.hpp>
 #include <psibase/claims.hpp>
+#include <psibase/deploymentTree.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
 #include <psibase/indexRequests.hpp>
@@ -1158,6 +1159,30 @@ namespace psibase
       }
    }  // namespace
 
+   namespace
+   {
+      // A row of the deployment tree (native table 33) that a state delta
+      // carries, or its removal (no value): held to its form by its key
+      // and its bytes alone (doc/consensus/deployment-directory.md, 7.2;
+      // deployment::validate, whose text this throws). The tree's rows
+      // are the node's own in a block (a service neither puts nor removes
+      // one: serviceWrittenNativeTable), and travel in a delta with the
+      // code rows and the rows of code entries they are made from. A row
+      // is removed where a leaf goes or a fork is taken out.
+      void verifyDeploymentRow(std::span<const char>                key,
+                               std::optional<std::span<const char>> value)
+      {
+         try
+         {
+            deployment::validate(key, value);
+         }
+         catch (const deployment::Refusal& e)
+         {
+            fail(Cause::argument, e.what());
+         }
+      }
+   }  // namespace
+
    // A row of `native` that reaches the store without a block that writes
    // it (NativeFunctions.hpp). The tables are those of
    // verifyWriteConstrained and the three the node alone writes; each is
@@ -1210,17 +1235,25 @@ namespace psibase
          verifyRecentBlockRow(key, value);
       else if (table == codeEntryTable)
          verifyCodeEntriesRow(key, value);
+      else if (table == deploymentTable)
+         verifyDeploymentRow(key, value);
       else
          fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
    // (A row of the record of recent blocks is never removed: its table is
-   // not among these.)
+   // not among these. A row of the deployment tree is, where a leaf goes
+   // or a fork is taken out: it is held to its key.)
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;
       check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
       table = nativeTableOf(key);
+      if (table == deploymentTable)
+      {
+         verifyDeploymentRow(key, std::nullopt);
+         return;
+      }
       check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
                 table == deltaAttestTable,
             Cause::argument, "Unrecognized key in nativeConstrained");

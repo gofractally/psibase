@@ -771,9 +771,10 @@ impl Consensus {
     /// own list ([`Consensus::listed`]), or names no code.
     ///
     /// The rule is here and nowhere else: a node asks it of a header's
-    /// record and of a record a service writes, and a service asks it of
-    /// the set it is about to ask for. A node does not ask it of a first
-    /// block's record yet: that is step 5d of the same text.
+    /// record and of a record a service writes, at the service's put of
+    /// the status row. No service asks it: where a service asks for a
+    /// set, the node decides. A node does not ask it of a first block's
+    /// record yet: that is step 5d of the same text.
     ///
     /// The list is read once, into a set of the hashes it holds code
     /// under, and each claimed hash is asked of the set: the list is not

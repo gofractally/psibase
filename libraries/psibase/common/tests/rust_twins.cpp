@@ -503,7 +503,8 @@ namespace
       // Core records that hold byte sequences.
       const Action action{AccountNumber{"alice"}, AccountNumber{"tokens"}, MethodNumber{"credit"},
                           bytes};
-      const Claim  claim{AccountNumber{"verify-k1"}, bytes};
+      // (a claim names its code by the 32 bytes of the code's hash)
+      const Claim  claim{digest, bytes};
       // (a sample of the form: the bytes are no stream, and nothing here inflates them)
       const GenesisService genesisService{AccountNumber{"transact"}, 3, 1, 1, 9, bytes};
       const Producer       producer{AccountNumber{"prod1"}, claim};
@@ -514,10 +515,12 @@ namespace
                                 GenesisActionData{"boot", {genesisService}, true},
                                 GenesisActionData{"", {}, false}});
       f.add<Claim>("Claim", {Claim{}, claim});
-      // A producer whose finality key is another than its block key, and a
+      // A producer with a finality key beside its block key, and a
       // consensus that proves finality by one aggregated signature
-      // (gofractally/psibase#2399)
-      const Claim    finalityClaim{AccountNumber{"verify-bls"}, bytes};
+      // (gofractally/psibase#2399). In these lines the finality claim has
+      // the same hash and the same bytes as the block key's: what is
+      // shown is the member's place.
+      const Claim    finalityClaim{digest, bytes};
       const Producer finalityProducer{AccountNumber{"prod2"}, claim, finalityClaim};
       f.add<Producer>("Producer", {Producer{}, producer, finalityProducer});
       f.add<CftConsensus>("CftConsensus", {CftConsensus{}, CftConsensus{{producer, Producer{}}}});
@@ -530,7 +533,7 @@ namespace
            Consensus{BftConsensus{{finalityProducer}},
                      {BlockHeaderAuthAccount{AccountNumber{"verify-bls"}, digest, 1, 1}},
                      {},
-                     AccountNumber{"verify-bls"}}});
+                     digest}});
       f.add<BlockHeaderAuthAccount>(
           "BlockHeaderAuthAccount",
           {BlockHeaderAuthAccount{}, BlockHeaderAuthAccount{AccountNumber{"verify-k1"}, digest, 1, 1}});
@@ -667,8 +670,14 @@ namespace
       CALL(SetCode, "setcode", verifySeq);
       CALL(SetCode, "setcode", defaultVmVersion);
       CALL(SetCode, "setcode", setDefaultVmVersion, 1);
+      // (checkAuthSys twice: a caller that names no sign-in packs the call
+      // as it was before the argument, and one that names it packs it last)
       CALL(AuthDelegate, "auth-delg", checkAuthSys, 3, alice,
-          ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}});
+          ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}},
+          std::optional<AccountNumber>{});
+      CALL(AuthDelegate, "auth-delg", checkAuthSys, 3, alice,
+          ServiceMethod{AccountNumber{"tokens"}, MethodNumber{"credit"}}, std::vector{claim, Claim{}},
+          std::optional<AccountNumber>{bob});
       CALL(AuthDelegate, "auth-delg", canAuthUserSys, alice);
       CALL(AuthDelegate, "auth-delg", getDlgsSys, alice);
       CALL(AuthDelegate, "auth-delg", isAuthSys, alice, std::vector{alice, bob},
@@ -690,6 +699,7 @@ namespace
       using LocalService::XPeers;
       using LocalService::XProxy;
       using SystemService::Accounts;
+      using SystemService::AuthAny;
       using SystemService::HttpServer;
       using SystemService::Producers;
       using SystemService::Sites;
@@ -708,8 +718,26 @@ namespace
                                           {AccountNumber{"tokens"}},
                                           {PackageExport{"tokens", AccountNumber{"tokens"}}}};
       CALL(Transact, "transact", startBoot, std::vector<Checksum256>{digest, Checksum256{}});
+      // (checkFirstAuth and execTrx three times each, for the transaction
+      // `genesis` and its id: a caller that names no gateway packs the call
+      // as it was before the argument; a gateway that names nobody is not
+      // no gateway; and a gateway with bob's sign-in)
+      using SystemService::Gateway;
+      const psio::shared_pssz<Transaction> genesisPacked{genesis};
+      const Checksum256 genesisId = psibase::sha256(genesisPacked.data(), genesisPacked.size());
+      const std::optional<Gateway> told[] = {std::nullopt, Gateway{}, Gateway{bob}};
+      for (const auto& gateway : told)
+         CALL(Transact, "transact", checkFirstAuth, genesisId, genesis, gateway);
+      for (const auto& gateway : told)
+         CALL(Transact, "transact", execTrx, genesisPacked, true, gateway);
       CALL(Accounts, "accounts", newAccount, alice, AccountNumber{"auth-sig"},
            NewAccountMode::requireNew);
+      CALL(Accounts, "accounts", signOut);
+      // (auth-any: an account made with its host data, by its number and by
+      // its spelling, and host data set by an account that is there)
+      CALL(AuthAny, "auth-any", newAccount, AccountNumber{"hostedone"}, bytes);
+      CALL(AuthAny, "auth-any", newNamed, std::string{"abcdefghijklmnopqrstuvwx"}, bytes);
+      CALL(AuthAny, "auth-any", setHost, bytes);
       CALL(AuthSigService, "auth-sig", newAccount, alice,
            SystemService::AuthSig::KeySpec{spki, 7, AccountNumber{"verify-r1"}},
            SystemService::AuthSig::KeySpec::of(spki),

@@ -12,14 +12,18 @@
 //!    `psibase.json` read and held to the folder, the plan of its upload).
 //! 2. [upload]: the transactions that store it, given what the chain has
 //!    already ([crate::SitePlan::handles] asked of `r-ipfs`).
-//! 3. [AppFolder::of_files] (or one read from the chain, for a folder
-//!    that is in the account's files already), then [deploy]: THE ONE
+//! 3. [AppFolder::of_files] (or [AppFolder::of_stored], for a folder
+//!    that is in the account's files already: the same checks and the
+//!    same hash of each code file), then [deploy]: THE ONE
 //!    TRANSACTION that makes the folder the account's code and site,
 //!    publishes it (the account's code entry of its pages, and the file
 //!    store's follow: [crate::publish_actions]) and keeps its place in
 //!    the app store.
 
-use crate::app_folder::{deploy_actions, AppManifest, CodeState, APP_MANIFEST, NODE_LOCAL_FILE};
+use crate::app_folder::{
+    code_account, deploy_actions, AppManifest, CodeState, APP_MANIFEST, NODE_LOCAL_FILE,
+    VALIDATOR_SUB,
+};
 use crate::app_profile::{AppProfile, APP_PROFILE};
 use crate::files_format::{self, Cid, Digest};
 use crate::services::{appstore, ipfs};
@@ -42,27 +46,41 @@ pub struct LocalApp {
     pub plan: SitePlan,
 }
 
+/// THE CHECKS OF AN APP FOLDER, for a folder of a directory and for one
+/// that is in an account's files already: what the `psibase.json` among
+/// `files` says (path within the folder with the leading `/`, and the
+/// bytes as they are stored), read by the one reader
+/// ([AppManifest::parse]) and held to the folder and to `account`, which
+/// deploys it ([AppManifest::check_folder]). None: the folder has no
+/// `psibase.json`, and is no app folder.
+pub fn checked_manifest(
+    account: AccountNumber,
+    files: &[(String, Vec<u8>)],
+) -> Result<Option<AppManifest>, anyhow::Error> {
+    let Some(bytes) = file_of(files, APP_MANIFEST) else {
+        return Ok(None);
+    };
+    let manifest = AppManifest::parse(
+        std::str::from_utf8(bytes).map_err(|_| anyhow::anyhow!("{APP_MANIFEST} is not text"))?,
+    )?;
+    manifest.check_folder(account, files)?;
+    Ok(Some(manifest))
+}
+
 /// The folder's files (`files`: path within the folder with the leading
 /// `/`, as `/site/index.html`, and bytes), read as `account` would store
 /// them: its `psibase.json`, if it has one, is held to the folder and to
-/// the account, and the code files it names are stored where a
-/// transaction can read them. `objective`: more files to store there
-/// (paths with the leading `/`).
+/// the account ([checked_manifest]), and the code files it names are
+/// stored where a transaction can read them. `objective`: more files to
+/// store there (paths with the leading `/`).
 pub fn read_folder(
     account: AccountNumber,
     files: Vec<(String, Vec<u8>)>,
     objective: &[String],
 ) -> Result<LocalApp, anyhow::Error> {
-    let manifest = match file_of(&files, APP_MANIFEST) {
-        Some(bytes) => Some(AppManifest::parse(
-            std::str::from_utf8(bytes)
-                .map_err(|_| anyhow::anyhow!("{APP_MANIFEST} is not text"))?,
-        )?),
-        None => None,
-    };
+    let manifest = checked_manifest(account, &files)?;
     let mut objective: Vec<String> = objective.to_vec();
     if let Some(manifest) = &manifest {
-        manifest.check_folder(account, &files)?;
         objective.extend(
             manifest
                 .code_files()
@@ -213,7 +231,8 @@ pub struct AppFolder {
     /// The folder's content id, as text.
     pub id: String,
     pub manifest: AppManifest,
-    /// (sub, path in the folder, the sha-256 of the file's bytes)
+    /// (sub, path in the folder, the hash the chain sets the file's code
+    /// under: [deployed_code_hash], which is not the hash of the file)
     pub code: Vec<(u8, String, Digest)>,
     /// The folder carries `server/nodelocal.wasm`.
     pub node_local: bool,
@@ -252,6 +271,33 @@ impl AppFolder {
             terms: file_of(files, files_format::APP_TERMS).is_some(),
             profile: file_of(files, APP_PROFILE).map(|bytes| profile_of(bytes)),
         })
+    }
+
+    /// From a folder that is in `account`'s files already, at `path` and
+    /// with the content id `id`, for a deploy of what is stored (a
+    /// roll-back). `files`: every file of that folder as the store holds
+    /// it, in the form [read_folder] takes a directory's (a file stored
+    /// compressed under its name with `.br`, as its stored bytes).
+    ///
+    /// THE STORED FOLDER GOES THE ROAD OF A DIRECTORY: the same checks
+    /// ([checked_manifest]) and then [AppFolder::of_files], so each code
+    /// file's hash is formed by the one function that forms it
+    /// ([deployed_code_hash]). It has no check and no hash of its own.
+    /// What it does not pass through is the plan of an upload
+    /// ([read_folder]): the folder is stored already, and nothing of it is
+    /// sent.
+    pub fn of_stored(
+        account: AccountNumber,
+        path: &str,
+        id: &str,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<AppFolder, anyhow::Error> {
+        let Some(manifest) = checked_manifest(account, files)? else {
+            return Err(anyhow::anyhow!(
+                "the folder {path} of {account}'s files has no {APP_MANIFEST}: it is not an app folder"
+            ));
+        };
+        AppFolder::of_files(path, id, manifest, files)
     }
 }
 
@@ -437,6 +483,28 @@ impl StoreOutcome {
             ),
         }
     }
+}
+
+/// What a deploy says of the folder's validator, once the transaction is
+/// in. The validator is the code file that `psibase.json` gives `"+255"`
+/// ([VALIDATOR_SUB]); `code` is the folder's code files, as [deploy] is
+/// given them. None: the folder has no validator, and nothing is said.
+///
+/// A claim names the code that checks it by the hash of that code, and
+/// any stored code may be named: no flag, and nothing more for a deploy
+/// to do (doc/consensus/claims.md, section 5 and "Uploading verify
+/// code"). So the note says the hash, which is what a claim's `verifier`
+/// holds: the one the chain keeps the file's code under
+/// ([deployed_code_hash]), as a code's hash is written everywhere, its
+/// 32 bytes as 64 hex digits in lower case.
+pub fn validator_note(account: AccountNumber, code: &[CodeState]) -> Option<String> {
+    let validator = code.iter().find(|file| file.sub == VALIDATOR_SUB)?;
+    Some(format!(
+        "{} is now the code of {}. A claim names it by the hash of its code (the claim's verifier): {}",
+        validator.name,
+        code_account(account, VALIDATOR_SUB),
+        files_format::hex(&validator.hash)
+    ))
 }
 
 #[cfg(test)]
@@ -757,6 +825,292 @@ mod tests {
                 .to_string(),
             format!("{file} is not the content id of a folder: nothing can be deployed from it")
         );
+    }
+
+    /// The files of an app folder of `rdnotes` that holds a service and
+    /// its query service, as either road of a deploy is given them.
+    fn two_code_files() -> Vec<(String, Vec<u8>)> {
+        let file = |path: &str, bytes: &[u8]| (path.to_string(), bytes.to_vec());
+        vec![
+            file(
+                "/psibase.json",
+                br#"{"account":"rdnotes","code":{"server/rdnotes.wasm":"","server/rdnotes-query.wasm":"+1"}}"#,
+            ),
+            file("/server/rdnotes.wasm", b"\0asm-one"),
+            file("/server/rdnotes.schema.json", b"{}"),
+            file("/server/rdnotes-query.wasm", b"\0asm-two"),
+            file("/server/rdnotes-query.schema.json", b"{}"),
+            file("/site/index.html", b"<p>hello</p>"),
+        ]
+    }
+
+    /// What `me` consents to in the deploy of `folder`: the account and
+    /// the hash of each `setcode.authCode` of its one transaction, in
+    /// order. `running`: the hash of the code each sub-account runs now
+    /// (one that is not named runs none).
+    fn consents(
+        me: AccountNumber,
+        folder: &AppFolder,
+        running: &[(u8, Digest)],
+    ) -> Vec<(AccountNumber, Digest)> {
+        let code: Vec<CodeState> = folder
+            .code
+            .iter()
+            .cloned()
+            .map(|(sub, name, hash)| CodeState {
+                sub,
+                name,
+                hash,
+                runs: running
+                    .iter()
+                    .find(|(of, _)| *of == sub)
+                    .map(|(_, hash)| *hash),
+            })
+            .collect();
+        deploy(me, folder, &code, None, None)
+            .unwrap()
+            .actions
+            .iter()
+            .filter(|action| {
+                (action.service, action.method)
+                    == (setcode::SERVICE, MethodNumber::from("authCode"))
+            })
+            .map(|action| {
+                let (account, hash, _, _) =
+                    psio::from_pssz::<(AccountNumber, Digest, u8, u8)>(&action.rawData).unwrap();
+                (account, hash)
+            })
+            .collect()
+    }
+
+    /// A DEPLOY OF A STORED FOLDER CONSENTS TO THE HASH THE CHAIN SETS ITS
+    /// CODE UNDER (gofractally/psibase#3525). `ipfs.deploy` hands `setCode`
+    /// each code file as one Brotli stream that holds the module not
+    /// compressed, and `setCode` wants the account's consent to the hash
+    /// of that stream. A folder read from the account's files is
+    /// consented to with that hash, which is the one a folder read from a
+    /// directory is consented to with; and a code file whose account runs
+    /// it already gets no consent at all.
+    // FAULT: the road of a stored folder hashes the file's own bytes. Its
+    // `authCode` then names a hash `setCode` never forms, so the deploy is
+    // refused wherever the code changed, and every code file looks
+    // changed, since no account's code has that hash.
+    #[test]
+    fn a_deploy_of_a_stored_folder_consents_to_the_hash_the_chain_sets_its_code_under() {
+        let files = two_code_files();
+        let me = account!("rdnotes");
+        let app = read_folder(me, files.clone(), &[]).unwrap();
+        let id = app.plan.id.to_string();
+        let stored = AppFolder::of_stored(me, "/notes-1", &id, &files).unwrap();
+
+        // The stream of each module, written out: 3 bytes that say 8
+        // bytes follow not compressed, the module, the end.
+        let stream = |module: &[u8; 8]| [&[0x70, 0x00, 0x10][..], module, &[0x03]].concat();
+        let set_under = [
+            (me, files_format::sha256(&stream(b"\0asm-one"))),
+            (
+                account!("rdnotes+1"),
+                files_format::sha256(&stream(b"\0asm-two")),
+            ),
+        ];
+        assert_eq!(consents(me, &stored, &[]), set_under);
+        // (which is not the hash of the file as the folder holds it)
+        assert_ne!(set_under[0].1, files_format::sha256(b"\0asm-one"));
+
+        // The road from a directory consents to the same.
+        let local = AppFolder::of_files("/notes-1", &id, app.manifest.unwrap(), &files).unwrap();
+        assert_eq!(consents(me, &local, &[]), set_under);
+        assert_eq!(stored.code, local.code);
+
+        // The accounts run that code already (the hashes the chain
+        // recorded when it set it): nothing is consented to. And with
+        // the service's code another: its consent alone.
+        let runs_all = [(0, set_under[0].1), (1, set_under[1].1)];
+        assert_eq!(consents(me, &stored, &runs_all), []);
+        let runs_other = [(0, [9u8; 32]), (1, set_under[1].1)];
+        assert_eq!(consents(me, &stored, &runs_other), [set_under[0]]);
+    }
+
+    /// A STORED FOLDER IS REFUSED FOR WHAT A FOLDER OF A DIRECTORY IS
+    /// REFUSED FOR, IN THE SAME WORDS (gofractally/psibase#3525): its
+    /// `psibase.json` is read by the one reader, and it is held to the
+    /// folder and to the account by the one check.
+    // FAULT: the road of a stored folder has checks of its own, and fewer:
+    // it deploys a folder whose code file is no module, one that carries a
+    // `.wasm` under `server/` that `psibase.json` does not name, one whose
+    // site settings are not what `psibase.json` says, or one whose
+    // `psibase.json` has a member that is none.
+    #[test]
+    fn a_stored_folder_is_refused_for_what_a_folder_of_a_directory_is_refused_for() {
+        let me = account!("rdnotes");
+        let good = two_code_files();
+        let with = |name: &str, bytes: &[u8]| {
+            let mut files = good.clone();
+            files.retain(|(path, _)| path != name);
+            files.push((name.to_string(), bytes.to_vec()));
+            files
+        };
+        let without = |name: &str| {
+            let mut files = good.clone();
+            files.retain(|(path, _)| path != name);
+            files
+        };
+        // The folder as it is: both roads take it.
+        read_folder(me, good.clone(), &[]).unwrap();
+        AppFolder::of_stored(me, "/notes-1", "an id", &good).unwrap();
+
+        let cases = [
+            (
+                with("/server/rdnotes.wasm", b"\x1b\x00brotli"),
+                "the code file server/rdnotes.wasm is not a WebAssembly module as compiled",
+            ),
+            (
+                with("/server/other.wasm", b"\0asm"),
+                "the folder holds the code file server/other.wasm, and psibase.json does not name it",
+            ),
+            (
+                with("/server/rdnotes-index1.wasm.br", b"x"),
+                "server/rdnotes-index1.wasm.br is compressed code, which cannot be deployed yet",
+            ),
+            (
+                without("/server/rdnotes-query.wasm"),
+                "psibase.json names the code file server/rdnotes-query.wasm, and the folder has none",
+            ),
+            (
+                without("/server/rdnotes-query.schema.json"),
+                "the code file server/rdnotes-query.wasm has no schema beside it",
+            ),
+            (
+                with("/site/_spa", b""),
+                "psibase.json says single-page is false, and the folder has a file site/_spa",
+            ),
+            (
+                with("/site/_csp", b"default-src 'none';"),
+                "psibase.json's content-policy is not the text of the folder's file site/_csp",
+            ),
+            (
+                with("/psibase.json", br#"{"account":"rdnotes","name":"Notes"}"#),
+                "psibase.json: unknown field `name`",
+            ),
+            (
+                with("/psibase.json", b"\xff"),
+                "psibase.json is not text",
+            ),
+        ];
+        for (files, words) in cases {
+            let directory = read_folder(me, files.clone(), &[]).unwrap_err().to_string();
+            assert!(directory.starts_with(words), "{words}: {directory}");
+            let stored = match AppFolder::of_stored(me, "/notes-1", "an id", &files) {
+                Err(refused) => refused.to_string(),
+                Ok(_) => panic!("the stored folder was taken, and a directory is refused: {words}"),
+            };
+            assert_eq!(stored, directory);
+        }
+
+        // Built for another account: the same words too.
+        let other = account!("somebody");
+        assert_eq!(
+            AppFolder::of_stored(other, "/notes-1", "an id", &good)
+                .unwrap_err()
+                .to_string(),
+            read_folder(other, good.clone(), &[])
+                .unwrap_err()
+                .to_string()
+        );
+
+        // A folder with no `psibase.json` can be stored, and is no app
+        // folder: nothing is deployed from it.
+        let plain = without("/psibase.json");
+        assert!(read_folder(me, plain.clone(), &[])
+            .unwrap()
+            .manifest
+            .is_none());
+        assert_eq!(
+            AppFolder::of_stored(me, "/notes-1", "an id", &plain)
+                .unwrap_err()
+                .to_string(),
+            "the folder /notes-1 of rdnotes's files has no psibase.json: it is not an app folder"
+        );
+    }
+
+    /// WHAT A DEPLOY SAYS OF A VALIDATOR (gofractally/psibase#3538): that
+    /// the file is now the code of the account's sub-account 255, and the
+    /// hash of that code, which is what a claim names it by: the claim's
+    /// `verifier` (doc/consensus/claims.md, sections 2 and 5). The hash is
+    /// the one the chain keeps the code under, and is written as a code's
+    /// hash is written everywhere: its 32 bytes as 64 hex digits, in lower
+    /// case. A folder with no validator gets no such note.
+    // FAULT: the note says the code "is not a validator yet", and that a
+    // claim is checked only by a service that has the verify flag: the
+    // rule from before a claim named its code by the hash.
+    #[test]
+    fn a_deploy_says_the_hash_a_claim_names_the_validator_by() {
+        let file = |path: &str, bytes: &[u8]| (path.to_string(), bytes.to_vec());
+        let files = vec![
+            file(
+                "/psibase.json",
+                br#"{"account":"rdnotes","code":{"server/rdnotes.wasm":"","server/rdnotes-validate.wasm":"+255"}}"#,
+            ),
+            file("/server/rdnotes.wasm", b"\0asm-one"),
+            file("/server/rdnotes.schema.json", b"{}"),
+            file("/server/rdnotes-validate.wasm", b"\0asm-val"),
+            file("/server/rdnotes-validate.schema.json", b"{}"),
+            file("/site/index.html", b"<p>hello</p>"),
+        ];
+        let me = account!("rdnotes");
+        let app = read_folder(me, files.clone(), &[]).unwrap();
+        let id = app.plan.id.to_string();
+        let folder = AppFolder::of_files("/notes-1", &id, app.manifest.unwrap(), &files).unwrap();
+        // What the chain says of each code file before the deploy: none
+        // of the accounts runs code (`set`: false), or each runs the
+        // folder's already.
+        let code = |folder: &AppFolder, set: bool| -> Vec<CodeState> {
+            folder
+                .code
+                .iter()
+                .cloned()
+                .map(|(sub, name, hash)| CodeState {
+                    sub,
+                    name,
+                    hash,
+                    runs: set.then_some(hash),
+                })
+                .collect()
+        };
+
+        // The hash of the validator's code as `setCode` is given it: the
+        // stream of the module, written out (3 bytes that say 8 bytes
+        // follow not compressed, the module, the end). Not the hash of
+        // the file, and not the hash of the service's code.
+        const HASH: &str = "ad2cc93c5d6e89daa56b335771c0d8f57f77b4164e4eb87f6ec8b7f2481f06ef";
+        let stream = [&[0x70, 0x00, 0x10][..], b"\0asm-val", &[0x03]].concat();
+        assert_eq!(
+            files_format::unhex(HASH),
+            Some(files_format::sha256(&stream).to_vec())
+        );
+
+        let said = format!(
+            "server/rdnotes-validate.wasm is now the code of rdnotes+255. A claim names it by the hash of its code (the claim's verifier): {HASH}"
+        );
+        assert_eq!(
+            validator_note(me, &code(&folder, false)).as_deref(),
+            Some(said.as_str())
+        );
+        // The same where the deploy found that code there and set
+        // nothing: it is the code of `+255` either way.
+        assert_eq!(
+            validator_note(me, &code(&folder, true)).as_deref(),
+            Some(said.as_str())
+        );
+
+        // A folder with no validator: no note.
+        let files = two_code_files();
+        let app = read_folder(me, files.clone(), &[]).unwrap();
+        let id = app.plan.id.to_string();
+        let folder = AppFolder::of_files("/notes-1", &id, app.manifest.unwrap(), &files).unwrap();
+        assert_eq!(folder.code.len(), 2);
+        assert_eq!(validator_note(me, &code(&folder, false)), None);
+        assert_eq!(validator_note(me, &[]), None);
     }
 
     #[test]

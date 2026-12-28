@@ -125,8 +125,9 @@ pub fn billed(closed: &Closed) {
 /// again on its block floor.
 pub const EMIT_BLOCK_SUMMARY: bool = false;
 
-/// THE NETWORK'S RESOURCES NOW, to everybody, once a block: a UI event,
-/// stored nowhere. Nothing on chain depends on its having been emitted.
+/// THE NETWORK'S RESOURCES NOW, to everybody, once in a block a
+/// transaction is billed in (`figures::bring_up`): a UI event, stored
+/// nowhere. Nothing on chain depends on its having been emitted.
 pub fn summary(summary: &psibase::services::virtual_server::Summary) {
     let packed = psibase::pack_history_event(
         None,

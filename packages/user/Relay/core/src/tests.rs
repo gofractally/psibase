@@ -303,7 +303,7 @@ fn a_claimed_leaf_is_only_a_hash_under_the_root() {
 #[test]
 fn the_bytes_of_a_commit() {
     let signer = psibase::Claim {
-        service: account!("verify-k1"),
+        verifier: [0xc5; 32],
         rawData: vec![0xaa, 0xbb].into(),
     };
     let message = CommitMessage {
@@ -331,6 +331,21 @@ fn thresholds() {
 
 fn unhex_json(value: &serde_json::Value) -> Vec<u8> {
     unhex(value.as_str().unwrap()).unwrap()
+}
+
+/// The claim of a signer as a capture tells it: the code that checks it
+/// by its whole hash, 64 hex digits under `verifier`, and the key.
+fn captured_claim(signer: &serde_json::Value) -> psibase::Claim {
+    let verifier = signer["verifier"]
+        .as_str()
+        .expect("the capture names its signer's code by the whole hash");
+    psibase::Claim {
+        verifier: unhex(verifier)
+            .unwrap()
+            .try_into()
+            .expect("a code's hash is 32 bytes"),
+        rawData: unhex_json(&signer["rawData"]).into(),
+    }
 }
 
 /// A packed header with ONE MORE PLACE at its end, which holds nothing:
@@ -396,6 +411,12 @@ fn a_header_that_is_not_exactly_its_packing_is_refused() {
 /// service to check is a signature that verifies under the producer's
 /// key.
 #[test]
+// Waits for the capture to be taken again by a Rust node whose packages name code by its
+// whole hash: the captured header announces a change of consensus whose claims are of the
+// form before that, and the case names each signer's code by an account
+// (gofractally/psibase#3275).
+// Take this mark out in the commit that lands the capture: a pass is red.
+#[should_panic(expected = "the captured header is one this crate reads")]
 fn a_captured_confirm_is_checked_as_the_node_made_it() {
     use k256::ecdsa::signature::hazmat::PrehashVerifier;
     let file = concat!(
@@ -410,7 +431,8 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         .iter()
         .find(|case| case["name"] == "bft-proof")
         .unwrap();
-    let header = read_header(&unhex_json(&case["header"])).unwrap();
+    let header = read_header(&unhex_json(&case["header"]))
+        .expect("the captured header is one this crate reads");
     assert_eq!(header.id.to_vec(), unhex_json(&case["blockId"]));
     let confirm: BlockConfirm = psio::from_pssz(&unhex_json(&case["auxConsensusData"])).unwrap();
     assert_eq!(
@@ -441,11 +463,7 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         .iter()
         .zip(case["commits"].as_array().unwrap())
     {
-        let signer = psibase::Claim {
-            service: AccountNumber::from_exact(told["signer"]["service"].as_str().unwrap())
-                .unwrap(),
-            rawData: unhex_json(&told["signer"]["rawData"]).into(),
-        };
+        let signer = captured_claim(&told["signer"]);
         assert_eq!(
             commit.producer.to_string(),
             told["producer"].as_str().unwrap()
@@ -478,11 +496,7 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
     // a set of that size).
     let mut next = Vec::new();
     for (commit, told) in incoming.iter().zip(case["nextCommits"].as_array().unwrap()) {
-        let signer = psibase::Claim {
-            service: AccountNumber::from_exact(told["signer"]["service"].as_str().unwrap())
-                .unwrap(),
-            rawData: unhex_json(&told["signer"]["rawData"]).into(),
-        };
+        let signer = captured_claim(&told["signer"]);
         assert_eq!(
             commit.producer.to_string(),
             told["producer"].as_str().unwrap()
@@ -494,14 +508,16 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
             finality: None,
         });
     }
+    // Each set's record lists the code its producers' claims name: one
+    // code, the checker of the network's secp256k1 keys.
     let of = |producers: Vec<psibase::Producer>| psibase::Consensus {
-        data: psibase::ConsensusData::BftConsensus(psibase::BftConsensus { producers }),
         services: vec![psibase::BlockHeaderAuthAccount {
             codeNum: account!("verify-k1"),
-            codeHash: [1; 32],
+            codeHash: producers[0].auth.verifier,
             vmType: 0,
             vmVersion: 0,
         }],
+        data: psibase::ConsensusData::BftConsensus(psibase::BftConsensus { producers }),
         ..Default::default()
     };
     let consensus = psibase::JointConsensus {
@@ -545,7 +561,7 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         &|c| c.nextCommits = Some(vec![c.commits[2].clone()])
     ));
     assert!(refused(&|c| c.aggregate = Some(Default::default())));
-    // A PRODUCER WHOSE KEY NAMES NO SERVICE: the node accepts any bytes as
+    // A PRODUCER WHOSE CLAIM NAMES NO CODE: the node accepts any bytes as
     // its signature. Such a consensus proves nothing and is refused.
     let mut keyless = consensus.clone();
     if let psibase::ConsensusData::BftConsensus(bft) = &mut keyless.current.data {
@@ -561,7 +577,7 @@ fn a_captured_confirm_is_checked_as_the_node_made_it() {
         producers: cft.current.data.producers().clone(),
     });
     assert!(check_confirm(&cft, &header, &confirm).is_err());
-    // A key whose verify service the consensus does not name.
+    // A claim whose code the consensus does not list.
     let mut unnamed = consensus.clone();
     unnamed.current.services.clear();
     assert!(check_confirm(&unnamed, &header, &confirm).is_err());
@@ -580,6 +596,11 @@ mod line {
         PendingConsensus, Producer,
     };
 
+    /// The hash of the code this chain's producers' claims name, and its
+    /// records list under the account `verify-k1`. Made up: no code is run
+    /// here.
+    const K1: Checksum256 = [0x11; 32];
+
     fn key(seed: u8) -> k256::ecdsa::SigningKey {
         k256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap()
     }
@@ -591,7 +612,7 @@ mod line {
         ];
         spki.extend_from_slice(key(seed).verifying_key().to_encoded_point(true).as_bytes());
         Claim {
-            service: account!("verify-k1"),
+            verifier: K1,
             rawData: spki.into(),
         }
     }
@@ -638,7 +659,7 @@ mod line {
             data,
             services: vec![psibase::BlockHeaderAuthAccount {
                 codeNum: account!("verify-k1"),
-                codeHash: [0x11; 32],
+                codeHash: K1,
                 vmType: 0,
                 vmVersion: 0,
             }],
@@ -890,7 +911,7 @@ mod line {
                     anyOneProducer: false,
                     verifiers: vec![Verifier {
                         service: account!("verify-k1"),
-                        codeHash: [0x11; 32],
+                        codeHash: K1,
                     }],
                 },
                 DescentProof {
@@ -1488,11 +1509,176 @@ mod line {
             confirm: both
         })));
     }
+
+    /// A PRODUCER'S CHECKER IS FOUND BY THE HASH ITS CLAIM NAMES, IN ITS
+    /// OWN RECORD'S LIST (doc/consensus/claims-build.md, 5.6, place 4;
+    /// test 26 of 5.10). Each signature is handed on with the producer's
+    /// claim, whose 32 bytes name the code that checks it. The record's
+    /// list is asked for that hash, all of it, and for no account. A
+    /// claim whose hash the list lacks fails the proof.
+    #[test]
+    fn a_producers_checker_is_found_by_hash_in_its_own_record() {
+        const LACKS: &str = "a producer's key names a verify service the consensus does not";
+        let chain = Chain::new();
+        let header = read_header(&chain.bytes(7)).unwrap();
+        let other: Checksum256 = [0x22; 32];
+        let entry = |account: &str, hash: Checksum256| psibase::BlockHeaderAuthAccount {
+            codeNum: AccountNumber::from_exact(account).unwrap(),
+            codeHash: hash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        let with_list = |of: &Consensus, services: Vec<psibase::BlockHeaderAuthAccount>| {
+            let mut record = of.clone();
+            record.services = services;
+            record
+        };
+        // The set a, b, c, d, with the claims of c and d under the other
+        // code, and the list given.
+        let set = |services: Vec<psibase::BlockHeaderAuthAccount>| {
+            let mut set = with_list(&chain.four, services);
+            if let ConsensusData::BftConsensus(bft) = &mut set.data {
+                for producer in &mut bft.producers {
+                    if producer.name == account!("c") || producer.name == account!("d") {
+                        producer.auth.verifier = other;
+                    }
+                }
+            }
+            set
+        };
+        // What a confirm of block 7 by a, b and c under a set asks for.
+        let asked = |set: &Consensus| {
+            let confirm = BlockConfirm {
+                blockNum: 7,
+                commits: chain.commits(7, set, &["a", "b", "c"]),
+                nextCommits: None,
+                aggregate: None,
+                nextAggregate: None,
+            };
+            check_confirm(
+                &JointConsensus {
+                    current: set.clone(),
+                    next: None,
+                },
+                &header,
+                &confirm,
+            )
+        };
+        let key_of = |seed: u8| claim(seed).rawData.to_vec();
+
+        // TWO CODES IN ONE RECORD: each signature goes to the code its
+        // producer's claim names, and verifies over the bytes that hold
+        // that claim.
+        let both = set(vec![entry("verify-k1", K1), entry("other-k1", other)]);
+        let checks = asked(&both).unwrap();
+        let mut named: Vec<(Vec<u8>, Checksum256)> = checks
+            .iter()
+            .map(|check| (check.claim.rawData.to_vec(), check.claim.verifier))
+            .collect();
+        named.sort();
+        let mut expected = vec![(key_of(2), K1), (key_of(3), K1), (key_of(4), other)];
+        expected.sort();
+        assert_eq!(named, expected);
+        assert!(all_verify(&checks));
+
+        // THE LIST LACKS THE HASH A CLAIM NAMES: it has no entry for it;
+        // it has the account with other code; it has a hash that only
+        // begins like it; it has the hash as code of another kind.
+        let mut alike = other;
+        alike[8..].fill(0);
+        let mut another_kind = entry("other-k1", other);
+        another_kind.vmType = 1;
+        for lacking in [
+            vec![entry("verify-k1", K1)],
+            vec![entry("verify-k1", K1), entry("other-k1", [0x33; 32])],
+            vec![entry("verify-k1", K1), entry("other-k1", alike)],
+            vec![entry("verify-k1", K1), another_kind],
+            // (here the code of a and b is the one the list lacks)
+            vec![entry("verify-k1", other)],
+            Vec::new(),
+        ] {
+            let set = set(lacking);
+            assert_eq!(asked(&set), Err(LACKS));
+            assert_eq!(key_services(&set), Err(LACKS));
+        }
+
+        // THE ACCOUNT OF AN ENTRY IS NOT ASKED: the two codes under other
+        // accounts are found all the same.
+        let renamed = set(vec![entry("x", other), entry("y", K1)]);
+        assert_eq!(asked(&renamed).map(|checks| checks.len()), Ok(3));
+
+        // `key_services` gives the entry of each code the claims name: its
+        // account and the hash, in order of account.
+        let in_order = |mut pairs: Vec<(AccountNumber, Checksum256)>| {
+            pairs.sort_by_key(|(name, _)| name.value);
+            pairs
+        };
+        assert_eq!(
+            key_services(&both),
+            Ok(in_order(vec![
+                (account!("verify-k1"), K1),
+                (account!("other-k1"), other)
+            ]))
+        );
+        assert_eq!(
+            key_services(&renamed),
+            Ok(in_order(vec![(account!("x"), other), (account!("y"), K1)]))
+        );
+
+        // A CHANGE OUT OF A CRASH-TOLERANT SET is proven by one block
+        // signature, and its checker is found the same way: in the list
+        // of the set that signs, by the hash its producer's claim names.
+        let out_of = |first: &Consensus, four: &Consensus| {
+            let mut started = chain.headers[&5].clone();
+            started.newConsensus = Some(four.clone());
+            started.consensusState = state(&JointConsensus {
+                current: first.clone(),
+                next: Some(PendingConsensus {
+                    consensus: four.clone(),
+                    blockNum: 5,
+                }),
+            });
+            let bytes = psio::to_pssz(&started);
+            let change = ProducerChange {
+                started: bytes.clone(),
+                committed: Vec::new(),
+                ended: bytes,
+                confirm: None,
+                signature: Some(sign(1, &block_signing_hash(&psibase::block_id(&started)))),
+                finality: None,
+            };
+            let mut checks = Vec::new();
+            check_change(first, &change, &mut checks).map(|_| checks)
+        };
+        let checks = out_of(&chain.first, &chain.four).unwrap();
+        assert_eq!(
+            checks.iter().map(|check| &check.claim).collect::<Vec<_>>(),
+            vec![&claim(1)]
+        );
+        assert!(all_verify(&checks));
+        let mut alike = K1;
+        alike[8..].fill(0);
+        for lacking in [vec![entry("verify-k1", alike)], Vec::new()] {
+            assert_eq!(
+                out_of(&with_list(&chain.first, lacking), &chain.four),
+                Err(LACKS)
+            );
+        }
+        let moved = vec![entry("x", K1)];
+        assert_eq!(
+            out_of(
+                &with_list(&chain.first, moved.clone()),
+                &with_list(&chain.four, moved)
+            )
+            .map(|checks| checks.len()),
+            Ok(1)
+        );
+    }
 }
 
 /// A CLAIM'S DIGEST is over the variant's bytes, which begin with the
 /// kind: never over the bare claim. And a transaction carries a claim
-/// only as a claim for `verify-rly` with exactly those 32 bytes.
+/// only as a claim with exactly those 32 bytes as its data.
 #[test]
 fn a_claim_is_the_digest_of_its_variant() {
     let checkpoint = CheckpointClaim {
@@ -1531,29 +1717,34 @@ fn a_claim_is_the_digest_of_its_variant() {
         psibase::sha256(&psio::to_pssz(&checkpoint)),
         "not the hash of the bare claim"
     );
-    let carried = claim.to_claim();
-    assert_eq!((carried.service, carried.rawData.len()), (VERIFY_RELAY, 32));
+    // (Which code a carried claim names: the test after this one.)
+    let held: Checksum256 = [0x5a; 32];
+    let carried = claim.to_claim(&held);
+    assert_eq!(carried.rawData[..], claim.digest()[..]);
 
-    assert!(claim.is_among(&[claims[1].to_claim(), carried.clone()]));
-    assert!(!claim.is_among(&[]));
-    assert!(!claim.is_among(&[claims[1].to_claim(), claims[2].to_claim()]));
-    // The same bytes under another verify service.
-    let under_another = psibase::Claim {
-        service: psibase::account!("verify-k1"),
-        rawData: carried.rawData.clone(),
-    };
-    assert!(!claim.is_among(&[under_another]));
+    assert!(claim.is_among(&[claims[1].to_claim(&held), carried.clone()], &held));
+    assert!(!claim.is_among(&[], &held));
+    assert!(!claim.is_among(
+        &[claims[1].to_claim(&held), claims[2].to_claim(&held)],
+        &held
+    ));
     // The claim's own bytes, or the digest with a byte more.
-    assert!(!claim.is_among(&[psibase::Claim {
-        service: VERIFY_RELAY,
-        rawData: psio::to_pssz(claim).into()
-    }]));
+    assert!(!claim.is_among(
+        &[psibase::Claim {
+            verifier: held,
+            rawData: psio::to_pssz(claim).into()
+        }],
+        &held
+    ));
     let mut longer = carried.rawData.to_vec();
     longer.push(0);
-    assert!(!claim.is_among(&[psibase::Claim {
-        service: VERIFY_RELAY,
-        rawData: longer.into()
-    }]));
+    assert!(!claim.is_among(
+        &[psibase::Claim {
+            verifier: held,
+            rawData: longer.into()
+        }],
+        &held
+    ));
     // What goes beside the transaction holds the claim and reads back.
     let proof = RelayProof::Events(EventsProof::default());
     let packed = ClaimProof::pack(&claims[1], &proof);
@@ -1562,6 +1753,53 @@ fn a_claim_is_the_digest_of_its_variant() {
         (read.claim.digest(), read.proof),
         (claims[1].digest(), proof)
     );
+}
+
+/// A RELAY CLAIM NAMES THE CODE IT IS GIVEN (doc/consensus/claims-build.md,
+/// 5.6, places 1 and 2; test 25 of 5.10). Whoever forms the transaction
+/// hands `to_claim` the hash of the code the account `verify-rly` holds on
+/// the receiving chain, and the chain service asks `is_among` under the
+/// hash that account holds when it asks. All 32 bytes count, and no
+/// account is in the claim.
+#[test]
+fn a_relay_claim_names_the_code_it_is_given() {
+    let claim = RelayClaim::Events(EventsClaim {
+        chain: [1; 32],
+        checkpoint: 128,
+        rangeRoot: [3; 32],
+        leaves: vec![[4; 32]],
+    });
+    let held: Checksum256 = [0x5a; 32];
+    let carried = claim.to_claim(&held);
+    assert_eq!(
+        carried,
+        psibase::Claim {
+            verifier: held,
+            rawData: claim.digest().to_vec().into()
+        }
+    );
+    assert!(claim.is_among(&[carried.clone()], &held));
+
+    // THE ACCOUNT'S CODE WAS REPLACED SINCE THE CLAIM WAS FORMED: the
+    // service asks under the hash held now, and the claim is not among.
+    let replaced: Checksum256 = [0x5b; 32];
+    assert!(!claim.is_among(&[carried.clone()], &replaced));
+    // The same digest under other code than the code asked under, alone
+    // and beside the claim that is among.
+    let under_another = claim.to_claim(&replaced);
+    assert!(!claim.is_among(&[under_another.clone()], &held));
+    assert!(claim.is_among(&[under_another, carried.clone()], &held));
+
+    // A HASH THAT ONLY BEGINS LIKE THE ONE HELD, in the claim or in the
+    // question; and one that differs from it in its last byte alone.
+    let mut alike = held;
+    alike[8..].fill(0);
+    assert!(!claim.is_among(&[claim.to_claim(&alike)], &held));
+    assert!(!claim.is_among(&[carried.clone()], &alike));
+    let mut at_the_end = held;
+    at_the_end[31] ^= 1;
+    assert!(!claim.is_among(&[claim.to_claim(&at_the_end)], &held));
+    assert!(!claim.is_among(&[carried], &at_the_end));
 }
 
 /// WHICH CHANNEL A PROOF IS MADE FOR: the one named, before the one the

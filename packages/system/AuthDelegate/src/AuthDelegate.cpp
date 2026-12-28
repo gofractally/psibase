@@ -18,15 +18,19 @@ namespace SystemService
       constexpr auto sharedAccounts = psibase::AccountNumber("auth-multi");
    }  // namespace
 
-   bool AuthDelegate::checkAuthSys(std::uint32_t      flags,
-                                   AccountNumber      sender,
-                                   ServiceMethod      action,
-                                   std::vector<Claim> claims)
+   bool AuthDelegate::checkAuthSys(std::uint32_t                flags,
+                                   AccountNumber                sender,
+                                   ServiceMethod                action,
+                                   std::vector<Claim>           claims,
+                                   std::optional<AccountNumber> signedIn)
    {
       auto owner = checkOwner(sender);
 
       auto _ = recurse();
-      return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims));
+      // The owner's service decides, with what a node's gateway added to
+      // the question as it came: `flags` whole and the sign-in.
+      return authServiceOf(owner).checkAuthSys(flags, owner, std::move(action), std::move(claims),
+                                               signedIn);
    }
 
    void AuthDelegate::canAuthUserSys(psibase::AccountNumber user)
@@ -142,6 +146,15 @@ namespace SystemService
                               : to<Accounts>().newAccount(name, AuthDelegate::service, mode);
       if (created)
       {
+         // A numbered name is its base's to make: Accounts asks that the
+         // sender be the base (or that the base approved the name before),
+         // and the sender it saw just now is this service. So a numbered
+         // name of this service's own was made for whoever asked. It is
+         // nobody's to make here: the account is undone with everything
+         // else. (This service cannot see an approval, so an approved one
+         // is refused too.)
+         if (name.subaccount() && name.base() == AuthDelegate::service)
+            abortMessage("Subaccounts can only be created by the primary account");
          // No ring of owners (an account may have named `name` its owner
          // before it existed).
          for (auto next = std::optional{owner}; next;)
@@ -188,9 +201,12 @@ namespace SystemService
             abortMessage(std::format("{} is owned by the shared account {}; acting for it through "
                                      "a shared account is not built yet",
                                      account.str(), owner.str()));
-         // What checkAuthSys asks for a transaction sent as the account.
+         // What checkAuthSys asks for a transaction sent as the account. No
+         // gateway asks here and no sign-in is passed on: the sender of
+         // this action is the owner, whose own service was asked with them
+         // when the transaction came in.
          if (!Actor<AuthInterface>{service, ownerAuth}.checkAuthSys(
-                 0, owner, ServiceMethod{action.service, action.method}, claims))
+                 0, owner, ServiceMethod{action.service, action.method}, claims, std::nullopt))
             abortMessage(std::format("the owner's authorization does not cover {}::{}",
                                      action.service.str(), action.method.str()));
          to<Transact>().runAs(std::move(action), std::vector<ServiceMethod>{});

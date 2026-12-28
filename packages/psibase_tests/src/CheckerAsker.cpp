@@ -3,33 +3,51 @@
 #include <psibase/api.hpp>
 #include <psibase/checker.hpp>
 #include <psibase/dispatch.hpp>
+#include <psibase/serviceEntry.hpp>
 
 using namespace psibase;
 using namespace TestService;
 
 namespace
 {
-   // The id as the number a call names code by: its 8 bytes, the first
-   // the lowest
-   AccountNumber numberOf(const CodeId& id)
+   // The action that names `code` by its hash and hands it no arguments:
+   // `service` 0 and the 32 bytes as its data, formed in the library's one
+   // place.
+   Action byHash(const Checksum256& code)
    {
-      std::uint64_t number = 0;
-      for (std::size_t i = 0; i < id.size(); ++i)
-         number |= std::uint64_t{id[i]} << (8 * i);
-      return AccountNumber{number};
+      return actionByHash(code, MethodNumber{"verifySys"}, {});
    }
 }  // namespace
 
-bool CheckerAsker::accepts(CodeId            id,
+bool CheckerAsker::accepts(Checksum256       code,
                            Checksum256       hash,
                            std::vector<char> key,
                            std::vector<char> proof)
 {
-   return checkerAccepts(id, hash, key, proof);
+   return checkerAccepts(code, hash, key, proof);
 }
 
-TwoAnswers CheckerAsker::acceptsTwice(CodeId            first,
-                                      CodeId            second,
+bool CheckerAsker::acceptsNaming(Checksum256       code,
+                                 Checksum256       named,
+                                 Checksum256       hash,
+                                 std::vector<char> key,
+                                 std::vector<char> proof)
+{
+   // As `checkerAccepts` asks (service/src/callInto.cpp), but for the
+   // claim: it names `named`, whatever code is asked.
+   const auto action = actionByHash(
+       code, MethodNumber{"verifySys"},
+       psio::to_pssz(VerifyArgs{hash, Claim{named, std::move(key)}, std::move(proof)}));
+   char       answer[1] = {0};
+   const auto size      = raw::call(getReceiver().value, action.service.value,
+                                    action.method.value, action.rawData.data(),
+                                    static_cast<std::uint32_t>(action.rawData.size()),
+                                    CallFlags::runModeVerify, answer, sizeof(answer));
+   return size == 1 && answer[0] == 1;
+}
+
+TwoAnswers CheckerAsker::acceptsTwice(Checksum256       first,
+                                      Checksum256       second,
                                       Checksum256       hash,
                                       std::vector<char> key,
                                       std::vector<char> firstProof,
@@ -41,18 +59,20 @@ TwoAnswers CheckerAsker::acceptsTwice(CodeId            first,
    return answers;
 }
 
-bool CheckerAsker::byCall(CodeId id)
+bool CheckerAsker::byCall(Checksum256 code)
 {
-   auto answer = call(getReceiver(), numberOf(id), MethodNumber{"verifySys"}, {},
+   const auto action = byHash(code);
+   auto answer = call(getReceiver(), action.service, action.method, action.rawData,
                       CallFlags::runModeVerify);
    return answer == std::vector<char>{1};
 }
 
-bool CheckerAsker::byCallInto(CodeId id)
+bool CheckerAsker::byCallInto(Checksum256 code)
 {
-   char answer[8] = {};
-   auto size      = callInto(getReceiver(), numberOf(id), MethodNumber{"verifySys"}, {},
-                             CallFlags::runModeVerify, answer);
+   const auto action    = byHash(code);
+   char       answer[8] = {};
+   auto       size      = callInto(getReceiver(), action.service, action.method, action.rawData,
+                                   CallFlags::runModeVerify, answer);
    return size == 1 && answer[0] == 1;
 }
 

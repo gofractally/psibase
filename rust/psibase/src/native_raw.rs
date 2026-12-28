@@ -316,6 +316,15 @@ extern "C" {
     /// module that does not call it does not import it.
     pub fn getSequence() -> u64;
 
+    /// The accounts the current execution has called so far in its own
+    /// run mode, the caller's among them: 8 bytes each with the low byte
+    /// first, the lowest number first, by the destination rule. At most
+    /// 64 names (512 bytes). Privileged services only; refused for code
+    /// named by its hash and in an index request. See
+    /// doc/consensus/service-count.md, "What a privileged service is
+    /// told". A module that does not call it does not import it.
+    pub fn getCalledServices(dest: *mut u8, dest_size: i32) -> i64;
+
     /// Writes the SHA-256 of the `len` bytes at `data` to the 32 bytes at
     /// `out`. In every kind of run. A module that imports it is admitted
     /// only by a node that has it (the Rust node, from 2026-12-09).

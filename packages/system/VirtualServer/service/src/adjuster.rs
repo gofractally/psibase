@@ -7,8 +7,9 @@
 //! rows of `RateLimitPricing`), and the surge multiplier of disk
 //! (`DiskSurge`, in the row of `CapacityPricing`). The record is kept IN
 //! THE ROW THAT IS PRICED BY IT, so that a price is read with the row
-//! every charge reads anyway and written with the row a block's start
-//! writes anyway: no row, no read and no write is the adjuster's own.
+//! every charge reads anyway and written with the row the first billed
+//! transaction of a block writes anyway (`figures::bring_up`): no row,
+//! no read and no write is the adjuster's own.
 //!
 //! THE ARITHMETIC IS THE `diff-adj` SERVICE'S, LINE FOR LINE (it stood
 //! in `packages/user/DiffAdjust/service/src/lib.rs`; the package left
@@ -34,8 +35,14 @@
 //! * A SETTING THAT IS REFUSED IS AN ERROR TO THE CALLER, in the words
 //!   that service aborted with, so that the refusals are tested as the
 //!   arithmetic is. The callers in this service abort with them.
-//! * THE LOOP OF A FALL COUNTS ITS ROUNDS, beside the value it gives,
-//!   so that a test holds their bound (`apply_decrease`).
+//! * THE LOOP OF A FALL COUNTS ITS ROUNDS, beside the value it gives
+//!   (`apply_decrease`), and an operation that may fall hands the count
+//!   on (`increment_counted`), so that tests hold their bound.
+//! * A FALL IS AT MOST `MAX_FALL_ROUNDS` ROUNDS, BY WHAT MAY BE SET
+//!   (gofractally/psibase#3478). That service took any rate. Here the
+//!   setter of a rate of falling asks first what the worst fall at it
+//!   counts to (`worst_fall_rounds`, the loop itself) and refuses a rate
+//!   that passes the bound (`falls_too_slowly`).
 //!
 //! The value is called a difficulty and its parts keep the names that
 //! service gave them, so that the two can be read side by side.
@@ -43,6 +50,49 @@
 use psibase::TimePointSec;
 
 const ONE_MILLION: u32 = 1_000_000;
+
+/// THE MOST ROUNDS ONE FALL MAY MAKE (gofractally/psibase#3478): the
+/// rounds of the loop of `apply_decrease` from the largest value there
+/// is down to the floor. No loop is cut at it. IT IS A BOUND ON WHAT MAY
+/// BE SET: every setter of a rate of falling refuses one whose worst
+/// fall passes it (`falls_too_slowly`), so no record this service keeps
+/// can make a longer fall.
+///
+/// WHY IT IS NEEDED. A fall runs where the figures of a block are
+/// brought up (`figures::bring_up`): in the first billed transaction of
+/// a block, under `transact`'s run limit, and its time is that
+/// transaction's. After a long quiet time the fall is as long as the
+/// rate lets it be, and one that outran the limit would fail every
+/// billed transaction from then on.
+///
+/// WHAT THE RATES OF `init` COUNT TO: 96,283 for a price (halving in
+/// 1,800 seconds, from 2^64 - 1 to its floor of 1) and 158,241 for the
+/// disk surge (halving in 3,600 seconds, to its floor of 1,000,000).
+/// THE LONGEST HALVING TIME A SETTER TAKES is therefore 3,818 seconds
+/// for a price and 4,545 for the surge. `tests/roll.rs` holds the
+/// counts, and `tests/adjuster_inside.rs` the times on a chain.
+///
+/// (A fall worked out in one power, with no loop and so no such limit,
+/// is weighed and NOT BUILT: the package's INTERFACE.md, "NOT BUILT: a
+/// fall in one power".)
+pub const MAX_FALL_ROUNDS: u32 = 200_000;
+
+/// The words a rate of falling is refused with where the worst fall at
+/// it passes `MAX_FALL_ROUNDS`; nothing: it is taken. `name` is the
+/// setting as its setter calls it (`halving time`), `figure` what falls
+/// (`the price`), `decrease_ppm` the rate the setting makes and `floor`
+/// the floor of the record it is set in.
+///
+/// ONE FUNCTION GIVES THE COUNT, to the setters and to the tests:
+/// `Adjuster::worst_fall_rounds`.
+pub fn falls_too_slowly(name: &str, figure: &str, decrease_ppm: u32, floor: u64) -> Option<String> {
+    (Adjuster::worst_fall_rounds(decrease_ppm, floor) > MAX_FALL_ROUNDS).then(|| {
+        format!(
+            "{name} must be short enough that {figure} falls from its highest \
+             to its lowest in at most {MAX_FALL_ROUNDS} steps"
+        )
+    })
+}
 
 /// An adjuster's record. A record with a window of 0 seconds (the
 /// default record among them) is no adjuster: `new` makes one, and an
@@ -150,8 +200,8 @@ impl Adjuster {
         self.increase_ppm as f64 / ONE_MILLION as f64
     }
 
-    fn ratio_decrease(&self) -> f64 {
-        self.decrease_ppm as f64 / ONE_MILLION as f64
+    fn ratio_decrease(decrease_ppm: u32) -> f64 {
+        decrease_ppm as f64 / ONE_MILLION as f64
     }
 
     fn apply_increase(difficulty: u64, factor: f64, times: u32) -> u64 {
@@ -193,22 +243,25 @@ impl Adjuster {
     /// rounds away, and at least 1 once cut to a whole number; and the
     /// loop ends at the floor. So one run makes `min(times, R)` rounds,
     /// where `times` is the windows run out since the record was last
-    /// written and R is what the largest value needs to reach the least
-    /// floor at the factor nearest to 1 there is. This service's
-    /// setters make no rate under 1 part per million
-    /// (`LONGEST_RATE_TIME_SEC`: a rate of 0 is refused, and a factor of
-    /// 1 does not come here), its windows are a second, and from
-    /// u64::MAX to a floor of 1 at 0.999999 that is R = 31,123,109
-    /// ROUNDS AT MOST. (Under 1,000,000 a round at that factor takes
-    /// exactly 1 off: the last 999,999 of them.)
+    /// written and R is what the value needs to reach the floor at the
+    /// record's rate.
     ///
-    /// WHERE IT RUNS TODAY: the record is written at every block's
-    /// start (`notifyBlock`: the node's own transaction, with no payer
-    /// and no payer's limit on its time), so `times` there is the
-    /// seconds since the block before, and a read between two writes
-    /// (`value`, in a billed transaction or a query) repeats at most
-    /// those. The millions need both a value that high and that many
-    /// seconds in which no block was made.
+    /// R IS AT MOST `MAX_FALL_ROUNDS` IN THIS SERVICE, for any value: a
+    /// setter takes no rate at which the largest value there is needs
+    /// more to reach the record's floor (`worst_fall_rounds`,
+    /// `falls_too_slowly`). The loop itself has no such limit, and
+    /// called with any rate it makes what that rate takes: from
+    /// u64::MAX to a floor of 1 at 0.999999, 31,123,109 rounds. (Under
+    /// 1,000,000 a round at that factor takes exactly 1 off: the last
+    /// 999,999 of them.)
+    ///
+    /// WHERE IT RUNS TODAY: the record is written by the first call
+    /// `transact` makes of this service in a block (`figures::bring_up`,
+    /// in `prestartTx`: under `transact`'s default run limit, before any
+    /// payer's limit on its time is set, and its time is part of the
+    /// transaction's), so `times` there is the seconds since a
+    /// transaction was last billed, and a read between two writes
+    /// (`value`, in a query or a trial run) repeats at most those.
     pub(crate) fn apply_decrease(
         mut difficulty: u64,
         factor: f64,
@@ -244,21 +297,52 @@ impl Adjuster {
 
     /// What one window of falling multiplies the value by.
     pub(crate) fn decrease_factor(&self) -> f64 {
-        1.0 - self.ratio_decrease()
+        Self::factor_at(self.decrease_ppm)
+    }
+
+    /// What one window of falling at `decrease_ppm` multiplies a value
+    /// by.
+    fn factor_at(decrease_ppm: u32) -> f64 {
+        1.0 - Self::ratio_decrease(decrease_ppm)
+    }
+
+    /// THE WORST FALL at a rate and a floor: the rounds the loop makes
+    /// from the largest value there is (2^64 - 1) down to `floor`, at
+    /// `decrease_ppm` a window.
+    ///
+    /// COUNTED BY THE LOOP ITSELF (`apply_decrease`, with the factor a
+    /// record of that rate falls by), not worked out a second way: it
+    /// is the count a fall makes, to the round. The loop is asked for
+    /// one round more than `MAX_FALL_ROUNDS` and no more, so this costs
+    /// at most that: an answer over the bound says "more than the
+    /// bound", not how many.
+    ///
+    /// (A rate of 0 does not fall and a rate of 1,000,000 is at the
+    /// floor at once: the loop makes no round for either.)
+    pub fn worst_fall_rounds(decrease_ppm: u32, floor: u64) -> u32 {
+        Self::apply_decrease(
+            u64::MAX,
+            Self::factor_at(decrease_ppm),
+            MAX_FALL_ROUNDS + 1,
+            floor,
+        )
+        .1
     }
 
     /// The windows that ran out by `now` are taken in: the count of use
     /// starts again, and the value falls once for each of them if the
-    /// use counted was under `target_min`. Returns the value.
+    /// use counted was under `target_min`. Returns the value, and the
+    /// rounds the fall made (0: there was none).
     ///
     /// (The seconds run out are narrowed to 32 bits as that service
     /// narrowed them, and nothing is dropped by it in this service: `now`
     /// is a block's time, 32 bits of seconds widened, and `last_update`
     /// is only ever a `now` of before, one second more, or a `now` less
     /// part of a window, so the difference is under 2^32.)
-    fn check_difficulty_decrease(&mut self, now: TimePointSec) -> u64 {
+    fn check_difficulty_decrease(&mut self, now: TimePointSec) -> (u64, u32) {
         let seconds_elapsed = (now.ticks() - self.last_update.ticks()).max(0) as u32;
         let windows_elapsed = seconds_elapsed / self.window_seconds;
+        let mut rounds = 0;
         if windows_elapsed > 0 {
             let below_target = self.activity_count < self.target_min;
             let seconds_remainder = seconds_elapsed % self.window_seconds;
@@ -266,7 +350,7 @@ impl Adjuster {
             self.last_update = TimePointSec::from_ticks(now.ticks() - seconds_remainder as i64);
             if below_target {
                 let factor = self.decrease_factor();
-                (self.active_difficulty, _) = Self::apply_decrease(
+                (self.active_difficulty, rounds) = Self::apply_decrease(
                     self.active_difficulty,
                     factor,
                     windows_elapsed,
@@ -275,7 +359,7 @@ impl Adjuster {
             }
         }
         self.active_difficulty = self.active_difficulty.max(self.floor_difficulty);
-        self.active_difficulty
+        (self.active_difficulty, rounds)
     }
 
     fn check_difficulty_increase(&mut self, clamp_increase: bool, now: TimePointSec) -> u64 {
@@ -301,9 +385,9 @@ impl Adjuster {
                 (self.activity_count as u64 % activity_per_adjustment) as u32
             };
             // The update is happening "mid block", so we round up to the next second. In other words,
-            // updates happens at the "end" of the block. Without this, a one-second block window would
-            // cause a decrease every block, because an increase zeroes out the activity_count, so each block
-            // would consider a window to have elapsed.
+            // updates happens at the "end" of the block. Without this, where a window is no longer than
+            // the time to the next block, every block would see a decrease: an increase zeroes out the
+            // activity_count, so each block would consider a window to have elapsed.
             self.last_update = now + psibase::Seconds::from_ticks(1);
         }
         self.active_difficulty
@@ -316,10 +400,17 @@ impl Adjuster {
     /// Returns THE VALUE BEFORE ANY INCREASE THIS USE MAKES: with the
     /// windows that ran out by `now` taken in, and nothing more.
     pub fn increment(&mut self, activity: u32, now: TimePointSec) -> u64 {
-        let difficulty = self.check_difficulty_decrease(now);
+        self.increment_counted(activity, now).0
+    }
+
+    /// `increment`, and beside its answer THE ROUNDS ITS FALL MADE: the
+    /// roll adds them up over the blocks it passes (`roll::Rolled`),
+    /// where a test holds their bound.
+    pub(crate) fn increment_counted(&mut self, activity: u32, now: TimePointSec) -> (u64, u32) {
+        let (difficulty, rounds) = self.check_difficulty_decrease(now);
         self.activity_count = self.activity_count.saturating_add(activity);
         self.check_difficulty_increase(false, now);
-        difficulty
+        (difficulty, rounds)
     }
 
     /// The targets are set (that service's `set_targets`). The windows
@@ -361,7 +452,7 @@ impl Adjuster {
     /// windows are taken in again, from the record as it is kept, by the
     /// next operation that changes it.
     pub fn value(&self, now: TimePointSec) -> u64 {
-        self.clone().check_difficulty_decrease(now)
+        self.clone().check_difficulty_decrease(now).0
     }
 
     /// `(target_min, target_max)` (that service's `get_targets`).

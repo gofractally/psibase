@@ -2974,11 +2974,11 @@ namespace
       // The key is one no service has stored. What checks its signature is
       // the code that the key type's checker account holds NOW, where the
       // account is a verifier of the chain (psibase/checker.hpp,
-      // checkerId): the id is read from the chain's state while this write
-      // is answered, and kept nowhere in this node's own data. The node
-      // runs that code as it runs the code of a transaction's claim
+      // checkerHash): the hash is read from the chain's state while this
+      // write is answered, and kept nowhere in this node's own data. The
+      // node runs that code as it runs the code of a transaction's claim
       // (doc/consensus/claims-build.md, 3.5).
-      const auto checker = checkerId(*verifier);
+      const auto checker = checkerHash(*verifier);
       if (!checker)
          return fail(req, HttpStatus::badRequest,
                      "This chain holds no code that checks this kind of key.");

@@ -258,6 +258,86 @@ TEST_CASE("auth-delg: a new account does not close an ownership ring")
    CHECK(!t.from("ringa"_a).to<Accounts>().exists("ringlater"_a).returnVal());
 }
 
+// A NUMBERED NAME OF `auth-delg` IS NOT MADE THERE. Accounts holds a
+// numbered name to one rule: who asks for it is the name's base, or the
+// base approved the name before in the same transaction. auth-delg makes
+// an account by asking Accounts as itself, so for a numbered name of ITS
+// OWN the first half of that rule would hold for whoever asked.
+// WHAT DIFFERS FROM auth-sig AND auth-any: the accounts of a package are
+// made THROUGH auth-delg (every install asks it for each account of the
+// package, in the mode that takes an account that is there), and this
+// service's own query service is `auth-delg+1`. So a numbered name of its
+// own THAT IS AN ACCOUNT is met as any account that exists. What is
+// refused is MAKING one, in the words Accounts has for a numbered name:
+// for anybody, and also where the base approved the name before (this
+// service cannot see an approval).
+// FAULT: any account has auth-delg make a numbered name of `auth-delg`
+// that is no account yet, with an owner of the asker's choice.
+TEST_CASE("auth-delg: no numbered name of its own is made")
+{
+   DefaultTestChain t;
+   auto             alice   = t.from(t.addAccount("alice"_a));
+   auto             bob     = t.from(t.addAccount("bob"_a));
+   const char*      words   = "Subaccounts can only be created by the primary account";
+   auto             ownerOf = [&](AccountNumber account)
+   { return bob.to<AuthDelegate>().getOwner(account).returnVal(); };
+
+   // THE FAULT: one that is no account is made for nobody, in no mode
+   for (int sub : {2, 3, 255})
+   {
+      const AccountNumber name{AuthDelegate::service, static_cast<AccountNumber::Subaccount>(sub)};
+      REQUIRE(name.base() == AuthDelegate::service);
+      REQUIRE(name.subaccount() == sub);
+      REQUIRE(!bob.to<Accounts>().exists(name).returnVal());
+      for (auto mode : {NewAccountMode::requireNew, NewAccountMode::matchExisting,
+                        NewAccountMode::keepExisting})
+      {
+         CHECK(alice.to<AuthDelegate>().newAccount(name, alice.id, mode).failed(words));
+         CHECK(bob.to<AuthDelegate>().newAccount(name, alice.id, mode).failed(words));
+      }
+      CHECK(!bob.to<Accounts>().exists(name).returnVal());
+      CHECK(!ownerOf(name));
+   }
+
+   // ONE THAT IS AN ACCOUNT (the query service, made with the chain) is
+   // met as any account that exists: what an install asks again each time
+   // this service's package is installed. Nothing is made, and its owner
+   // stays who it was.
+   const AccountNumber there{AuthDelegate::service, AccountNumber::Subaccount{1}};
+   REQUIRE(bob.to<Accounts>().exists(there).returnVal());
+   const auto owner = ownerOf(there);
+   REQUIRE(owner.has_value());
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(there, *owner, NewAccountMode::matchExisting)
+             .returnVal() == false);
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(there, alice.id, NewAccountMode::keepExisting)
+             .returnVal() == false);
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(there, alice.id, NewAccountMode::requireNew)
+             .failed("account already exists"));
+   CHECK(ownerOf(there) == owner);
+
+   // A numbered name of ANOTHER account that nobody approved: refused by
+   // Accounts in the same words, whoever asks, the base itself included
+   // (who asks Accounts here is auth-delg, not the base).
+   const AccountNumber ofAlice{alice.id, AccountNumber::Subaccount{1}};
+   CHECK(bob.to<AuthDelegate>()
+             .newAccount(ofAlice, bob.id, NewAccountMode::requireNew)
+             .failed(words));
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(ofAlice, alice.id, NewAccountMode::requireNew)
+             .failed(words));
+   CHECK(!bob.to<Accounts>().exists(ofAlice).returnVal());
+   CHECK(!ownerOf(ofAlice));
+
+   // (and a name that is no numbered name is made as before)
+   REQUIRE(alice.to<AuthDelegate>()
+               .newAccount("ownedone"_a, alice.id, NewAccountMode::requireNew)
+               .succeeded());
+   CHECK(ownerOf("ownedone"_a) == std::optional{alice.id});
+}
+
 SCENARIO("An owner acts as an account it owns")
 {
    DefaultTestChain t;
@@ -427,4 +507,73 @@ SCENARIO("An owner acts as an account it owns")
       CHECK(ask.ownedBy(shop, AccountNumber{}, 64).returnVal() == Names{kiosk});
       CHECK(ask.ownedBy(mallory, AccountNumber{}, 64).returnVal() == Names{});
    }
+}
+
+// THE GATEWAY CHECK THROUGH AN OWNED ACCOUNT. An account of auth-delg is
+// sent as by whoever its owner's auth service lets through. auth-delg
+// passes on, unchanged, both facts a node's gateway adds to the question:
+// the flag (`AuthInterface::gatewayFlag`) and whose sign-in the request
+// carries (`signedIn`). The owner here is of auth-any with host data: left
+// to the node that hosts it, and at a gateway its own sign-in's alone. So
+// at a gateway the owned account is sent as under the OWNER's sign-in and
+// no other: not with none, not under another account's, and not under the
+// owned account's own (the owner decides, and the owner is not signed in).
+// In a block the answer is the yes it was.
+//
+// The service is asked directly: no road sets the flag yet.
+// FAULT: the sign-in is not passed on, so the owner's service hears "a
+// gateway, and nobody signed in", and the owner cannot send as the account
+// through any node.
+// FAULT: the flag is not passed on (flags 0), so the owner's service
+// answers as in a block, and anybody sends as the account through a node.
+TEST_CASE("auth-delg: at a gateway an owned account is its owner's sign-in's")
+{
+   DefaultTestChain t;
+   auto             owner   = t.from(t.addAccount("owner"_a));
+   auto             owned   = t.from(t.addAccount("owned"_a));
+   auto             kiosk   = t.from(t.addAccount("kiosk"_a));
+   auto             other   = t.from(t.addAccount("other"_a));
+   const auto       gateway = AuthInterface::gatewayFlag;
+   const auto       first   = AuthInterface::firstAuthFlag;
+   const auto       none    = std::optional<AccountNumber>{};
+
+   // owned is owner's, and kiosk is owned's: two steps to the owner
+   REQUIRE(owned.to<AuthDelegate>().setOwner(owner.id).succeeded());
+   REQUIRE(kiosk.to<AuthDelegate>().setOwner(owned.id).succeeded());
+
+   auto asked =
+       [&](std::uint32_t flags, AccountNumber sender, std::optional<AccountNumber> signedIn)
+   {
+      return other.to<AuthDelegate>()
+          .checkAuthSys(flags, sender, ServiceMethod{}, std::vector<Claim>{}, signedIn)
+          .returnVal();
+   };
+
+   // The owner has no host data: open, and so is what it owns
+   for (auto account : {owned.id, kiosk.id})
+   {
+      CHECK(asked(0, account, none));
+      CHECK(asked(gateway, account, none));
+      CHECK(asked(gateway, account, other.id));
+   }
+
+   REQUIRE(owner.to<AuthAny>().setHost(std::vector<char>{'k'}).succeeded());
+
+   for (auto account : {owned.id, kiosk.id})
+   {
+      INFO("asked about " << account.str());
+      // In a block (no flag): yes, whoever is signed in
+      CHECK(asked(0, account, none));
+      CHECK(asked(first, account, none));
+      CHECK(asked(0, account, other.id));
+      // At a gateway: the owner's sign-in, and no other
+      CHECK(asked(gateway, account, owner.id));
+      CHECK(asked(gateway | first, account, owner.id));
+      CHECK(!asked(gateway, account, none));
+      CHECK(!asked(gateway | first, account, none));
+      CHECK(!asked(gateway, account, other.id));
+      CHECK(!asked(gateway, account, account));
+   }
+   // ... nor the one that stands between
+   CHECK(!asked(gateway, kiosk.id, owned.id));
 }

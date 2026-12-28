@@ -2,7 +2,7 @@
 //! native functions plug into.
 //!
 //! The list is `PSIBASE_NATIVE_HOST_FUNCTIONS` and
-//! `PSIBASE_LOCAL_HOST_FUNCTIONS` (`NativeHostFunctions.hpp`), 34 + 8, each
+//! `PSIBASE_LOCAL_HOST_FUNCTIONS` (`NativeHostFunctions.hpp`), 33 + 9, each
 //! with the parameters of the C++ member function of `NativeFunctions`
 //! (`NativeFunctions.hpp:29-79`). In C++ the wasm signature of each is
 //! derived from the C++ one: an integer is `i32` or `i64` by size, a span is
@@ -336,6 +336,10 @@ host_functions! {
     /// `t`, the number of its `events` database) and how many calls that root has made in the block before
     /// this one (bits 23..0). In a transaction and on an index thread.
     chain fn get_sequence = "getSequence" () -> u64;
+    /// The accounts the execution has called so far in its own run mode,
+    /// 8 bytes each, the lowest number first, by the destination rule
+    /// (`doc/consensus/service-count.md`). For a privileged service.
+    chain fn get_called_services = "getCalledServices" (dest: u32, dest_size: i32) -> i64;
     local fn file_append = "fileAppend" (name: Span, data: Span) -> i32;
     local fn file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
     local fn file_remove = "fileRemove" (name: Span, pending: u32) -> i32;

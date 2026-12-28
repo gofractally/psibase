@@ -3,6 +3,11 @@
 // refused ones too. The files are read where they are in the tree; they are
 // written by doc/consensus/vectors/claim_vectors.py, which packs by itself
 // and imports no node's code.
+//
+// THE FILE'S SIGNING HEADS are not read here: their reader is the format
+// library's (src/signing-head.ts), which plain `node` does not load, and
+// its tests run under vitest
+// (packages/user/Supervisor/ui/src/common-lib-signing-head.test.ts).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -27,7 +32,6 @@ const {
     pairInForce,
     pairMayChange,
     readSignedTransaction,
-    readSigningHead,
     readTapos,
     readTransaction,
     signatureBudget,
@@ -360,58 +364,6 @@ const notSigned = () => {
 };
 for (const [what, packed] of Object.entries(notSigned()))
     test(`no signed transaction: ${what}`, () => assert.throws(() => readSignedTransaction(packed), /^Error: not a packed signed transaction$/));
-
-// ---- signed-transaction.json: the head a signer reads (claims.md, section 8) ----
-
-const headOf = (c) => ({
-    headNum: c.headNum,
-    headTime: BigInt(c.headTime),
-    refBlockIndex: c.refBlockIndex,
-    refBlockNum: c.refBlockNum,
-    refBlockId: bytes(c.refBlockId),
-    isFinal: c.isFinal,
-    claimGasLimit: BigInt(c.claimGasLimit),
-    claimGasSetup: BigInt(c.claimGasSetup),
-});
-
-test("the head a signer reads is read from the file's 67 bytes", () => {
-    for (const c of signed.signingHead) assert.deepEqual(readSigningHead(bytes(c.packed)), headOf(c), c.name);
-});
-
-test("a head that gained members is read by the size it states: the known members, and the rest is passed over", () => {
-    const c = signed.signingHead[0];
-    // The size 70 in place of 66, and 4 bytes of members this reader does not know after the known ones.
-    assert.deepEqual(readSigningHead(Uint8Array.from([70, ...bytes(c.packed).subarray(1), 9, 9, 9, 9])), headOf(c));
-});
-
-test("bytes that are not a signing head are refused", () => {
-    const head = bytes(signed.signingHead[0].packed);
-    const notOne = {
-        nothing: new Uint8Array(0),
-        "one byte short of the size it states": head.subarray(0, 66),
-        "a size under the known members": Uint8Array.from([65, ...head.subarray(1)]),
-        "a size beyond its bytes": Uint8Array.from([67, ...head.subarray(1)]),
-        // The mark is the byte after the 32 of the id: 1 + 4 + 8 + 1 + 4 + 32 = 50.
-        "a final mark that is neither 0 nor 1": Uint8Array.from([...head.subarray(0, 50), 2, ...head.subarray(51)]),
-    };
-    for (const [what, packed] of Object.entries(notOne)) assert.throws(() => readSigningHead(packed), /not a packed signing head/, what);
-});
-
-test("bytes beyond the size a head states are not a head: its length is exactly one byte and that size", () => {
-    const head = bytes(signed.signingHead[0].packed);
-    // One byte after the 67.
-    assert.throws(() => readSigningHead(Uint8Array.from([...head, 0])), /not a packed signing head/);
-    // A head that gained 4 bytes of members and says so (70), and one byte after them.
-    assert.throws(() => readSigningHead(Uint8Array.from([70, ...head.subarray(1), 9, 9, 9, 9, 0])), /not a packed signing head/);
-});
-
-test("a head that contradicts itself is refused: an index that does not name its block, an id that is not its block's", () => {
-    const head = bytes(signed.signingHead[0].packed);
-    // Under the head 390 the index 4 names block 388, and the head says 387 (the index is the byte at 1 + 4 + 8 = 13).
-    assert.throws(() => readSigningHead(Uint8Array.from([...head.subarray(0, 13), 4, ...head.subarray(14)])), /index does not name its block/);
-    // A block's id begins with its number, most significant byte first: here 388 (00000184) where the block is 387.
-    assert.throws(() => readSigningHead(Uint8Array.from([...head.subarray(0, 18), 0, 0, 1, 0x84, ...head.subarray(22)])), /id does not begin with its number/);
-});
 
 // ---- the block an index names (claims.md, section 4) ----
 

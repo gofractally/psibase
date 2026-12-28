@@ -81,6 +81,9 @@ namespace SystemService
       psibase::AccountNumber sender     = {};
       std::uint32_t          txSequence = 0;
       psibase::BlockNum      lastHead   = 0;
+      // It is the one transaction that names the billing service
+      // (`isSetBillingService`): see BillingSetRow.
+      bool namesBilling = false;
 
       using CTimeKey      = psibase::CompositeKey<&PendingTransactionRecord::ctime,
                                                   &PendingTransactionRecord::sequence>;
@@ -101,7 +104,8 @@ namespace SystemService
                 speculative,
                 sender,
                 txSequence,
-                lastHead);
+                lastHead,
+                namesBilling);
 
    using PendingTransactionTable = psibase::Table<PendingTransactionRecord,
                                                   &PendingTransactionRecord::id,
@@ -137,6 +141,9 @@ namespace SystemService
       psibase::AccountNumber sender     = {};
       std::uint32_t          txSequence = 0;
       psibase::BlockNum      lastHead   = 0;
+      // See PendingTransactionRecord: carried to the row that is written
+      // when the transaction is queued.
+      bool namesBilling = false;
 
       TrxLifetime lifetime() const { return {expiration, sender, txSequence, lastHead}; }
       PSIO_REFLECT(UnverifiedTransactionRecord,
@@ -148,7 +155,8 @@ namespace SystemService
                    speculative,
                    sender,
                    txSequence,
-                   lastHead)
+                   lastHead,
+                   namesBilling)
    };
 
    using UnverifiedTransactionTable =
@@ -387,6 +395,41 @@ namespace SystemService
    PSIO_REFLECT(LateWaitRow, id)
    using LateWaitTable = psibase::Table<LateWaitRow, &LateWaitRow::id>;
    PSIO_REFLECT_TYPENAME(LateWaitTable)
+
+   // THE TRANSACTION THAT NAMES THE BILLING SERVICE, WAITING TO BE HANDED
+   // OUT (gofractally/psibase#3478). A billing service is asked before an
+   // ordinary transaction is handed to the node (`can_push_tx`), and one
+   // that aborts in that call, has no code, or says no for good, would
+   // hold back the very transaction that takes it away. (One that does
+   // not return from it: gofractally/psibase#3507.) So that transaction
+   // (exactly one action, `transact::setBillingService`, sent by
+   // `transact`: `isSetBillingService`) has an entry here while it waits,
+   // and `next` looks here before it asks anybody.
+   //
+   // AN ENTRY IS WRITTEN WHERE THE TRANSACTION IS QUEUED AND NOWHERE ELSE
+   // (`queueTransaction`): after this service's own checks of the push,
+   // `Transact::checkFirstAuth`, every signature check, and the trial run
+   // where the chain enforces authority. A transaction that fails any of
+   // them is never queued and has no entry. The entry is taken away when
+   // the transaction is handed out, and with its row in
+   // PendingTransactionTable wherever that row is taken away before
+   // (expired, superseded, queued again after the verify services
+   // changed).
+   //
+   // Keyed by the place in the order of arrival, which is the `sequence`
+   // of the transaction's PendingTransactionRecord: `next` reads the first
+   // entry, with no scan of the queue. No row of the chain's state, and
+   // nothing here is consensus. What handing out first costs is said at
+   // `nextBillingSet` (RTransact.cpp): three limits, the first of them
+   // that a hand-out which is lost is not made again by this service.
+   struct BillingSetRow
+   {
+      std::uint64_t        sequence;
+      psibase::Checksum256 id;
+   };
+   PSIO_REFLECT(BillingSetRow, sequence, id)
+   using BillingSetTable = psibase::Table<BillingSetRow, &BillingSetRow::sequence>;
+   PSIO_REFLECT_TYPENAME(BillingSetTable)
 
    struct JWTKeyRecord
    {
@@ -664,6 +707,35 @@ namespace SystemService
    };
    PSIO_REFLECT(SessionLookup, session, bearerPassedOver, cookiePassedOver)
 
+   /// What `getBoundSession` answers (gofractally/psibase#3381): the
+   /// session a request's bearer token is, as `getSession` says it, and
+   /// what a socket that is held to that token keeps of it:
+   /// - `id`: what the token is retired under (RetiredTokenRow). Empty
+   ///   where the bearer is no session, and for a token that has no id of
+   ///   its own and so cannot be given up;
+   /// - `exp`: the second the token expires in (it is a session up to and
+   ///   in that second), 0 where the bearer is no session.
+   struct BoundSession
+   {
+      SessionInfo  session;
+      std::string  id;
+      std::int64_t exp = 0;
+   };
+   PSIO_REFLECT(BoundSession, session, attr(id, utf8), exp)
+
+   /// There while the node's event service (x-events) may hold a socket to
+   /// a token: written when it first asks about one (`getBoundSession`).
+   /// A node need not have that service, and a service that is not there
+   /// cannot be called: only where this row is there is it told of a
+   /// token that is given up.
+   struct EventSocketsRow
+   {
+      bool bound = false;
+   };
+   PSIO_REFLECT(EventSocketsRow, bound)
+   using EventSocketsTable = psibase::Table<EventSocketsRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(EventSocketsTable)
+
    // Transactions enter this service through the push_transaction endpoint
    // or over p2p (recv). Speculative execution and signature verification
    // are dispatched asynchronously. When they complete, the transaction
@@ -721,20 +793,22 @@ namespace SystemService
       // waiting for a block are here: one that was accepted and is in no
       // block when the node stops is gone, and whoever sent it sends it
       // again or sees it expire.
-      using Session = psibase::SessionTables<TraceClientTable,
-                                             HeldTransactionTable,
-                                             HeldDataTable,
-                                             HeldTotalsTable,
-                                             PendingTransactionTable,
-                                             TransactionDataTable,
-                                             TxFailedTable,
-                                             UnverifiedTransactionTable,
-                                             PendingVerifyTable,
-                                             ReverifySignaturesTable,
-                                             SpeculativeTransactionTable,
-                                             TxStatsTable,
-                                             // New tables go last.
-                                             LateWaitTable>;
+      using Session                 = psibase::SessionTables<TraceClientTable,
+                                                             HeldTransactionTable,
+                                                             HeldDataTable,
+                                                             HeldTotalsTable,
+                                                             PendingTransactionTable,
+                                                             TransactionDataTable,
+                                                             TxFailedTable,
+                                                             UnverifiedTransactionTable,
+                                                             PendingVerifyTable,
+                                                             ReverifySignaturesTable,
+                                                             SpeculativeTransactionTable,
+                                                             TxStatsTable,
+                                                             // New tables go last.
+                                                             LateWaitTable,
+                                                             EventSocketsTable,
+                                                             BillingSetTable>;
       using WriteOnly               = psibase::WriteOnlyTables<UnappliedTransactionTable,
                                                                ReversibleBlocksTable,
                                                                TxSuccessTable,
@@ -749,6 +823,12 @@ namespace SystemService
       // Handles transactions coming over P2P. A transaction that was held
       // for a later block (push_transaction?after=N) is handed on when it
       // is released and not before: `after` does not travel between nodes.
+      //
+      // Transact is told of no gateway for it (`Gateway`): the gateway of
+      // the node it was pushed to has looked at it, and the block that
+      // carries it is applied with none named. What a client pushes to
+      // THIS node (push_transaction) is asked about as a gateway's, with
+      // nobody signed in, at the first look and in the trial.
       void recv(psio::pssz_view<psibase::SignedTransaction> transaction);
       // Takes a transaction from this node's own sign-up service (x-signup),
       // which had the node's sponsor key sign it, and handles it as recv
@@ -762,10 +842,12 @@ namespace SystemService
       // around all of that. x-signup is node-local code that the operator
       // installed, it is reached only through its own HTTP routes, and no
       // chain account can have its name (accounts refuses the `x-` prefix).
+      // No gateway is named for it either: no request chose its sender.
       void submit(psio::pssz_view<psibase::SignedTransaction> transaction);
       // The head has changed, or a held transaction's time is up (x-timer)
       void onHeld(std::uint64_t timer);
-      // Puts a held transaction through what a pushed one goes through
+      // Puts a held transaction through what a pushed one goes through,
+      // asked about as a pushed one is: a gateway's, with nobody signed in
       void release(const psibase::Checksum256& id);
       void onRelease(std::uint64_t id, psio::pssz_view<psibase::TransactionTrace> trace);
       // Callbacks used to track successful/expired transactions
@@ -813,6 +895,12 @@ namespace SystemService
       /// request carried was passed over (SessionLookup). For the node's
       /// HTTP service, which says so on the answer.
       SessionLookup lookupSession(psibase::HttpRequest request);
+      /// The same lookup for the bearer token of `request`, with what a
+      /// socket that is held to the token keeps of it (BoundSession).
+      /// Only the node's event service (x-events) may call this: from
+      /// then on it is told when a token is given up (`retireToken`,
+      /// `retireLogin`) and closes the sockets it holds to that token.
+      BoundSession getBoundSession(psibase::HttpRequest request);
       /// Retires the login token `request` carries as its bearer token:
       /// from now on it names nobody. Called by the http service, which
       /// alone sees the token, for `POST /logout` on this service's host.
@@ -843,6 +931,7 @@ namespace SystemService
                 method(getUser, request),
                 method(getSession, request),
                 method(lookupSession, request),
+                method(getBoundSession, request),
                 method(retireToken, request),
                 method(newAnonToken, rootHost),
                 method(submit, transaction))

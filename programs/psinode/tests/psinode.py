@@ -162,11 +162,17 @@ class Cluster(object):
         if hasattr(self, 'tempdir'):
             self.tempdir.__exit__(exc_type, exc_value, traceback)
 
-def _get_producer_claim(producer):
+# A producer without a key, as a key is written (below): no type, no bytes
+_NO_KEY = {'service': '', 'rawData': ''}
+
+def _producer_and_key(producer):
+    '''A producer in the json form {"name", "auth"}: `auth` is its KEY, as
+    the node's call for its keys answers one (the word of the key's type
+    and the key's bytes), and no claim.'''
     if isinstance(producer, str):
-        return {'name': producer, 'auth':{'service':'', 'rawData': ''}}
+        return {'name': producer, 'auth': dict(_NO_KEY)}
     elif isinstance(producer, Node):
-        return {'name': producer.producer, 'auth':{'service':'', 'rawData': ''}}
+        return {'name': producer.producer, 'auth': dict(_NO_KEY)}
     else:
         return producer
 
@@ -300,16 +306,35 @@ def checker_of(spki, chosen=None):
 def key_claim(checkers, spki, chosen=None):
     """The claim a TRANSACTION carries for the key whose DER
     SubjectPublicKeyInfo is spki. It names the code that checks the key by
-    the ID of that code, as the node's list gives it (checkers: the answer
-    of API.checkers, the code each checker account holds now): never by
-    the checker's account. An error where the list has no entry for the
-    key's checker account: nothing can be signed with the key on that
-    chain, and no claim is formed any other way."""
+    the hash of that code, all 32 bytes, as the node's list gives it
+    (checkers: the answer of API.checkers, the code each checker account
+    holds now): never by the checker's account. An error where the list
+    has no entry for the key's checker account: nothing can be signed with
+    the key on that chain, and no claim is formed any other way."""
     account = checker_of(spki, chosen)
-    code_id = checkers.get(psibase.AccountNumber.parse(account))
-    if code_id is None:
+    code_hash = checkers.get(psibase.AccountNumber.parse(account))
+    if code_hash is None:
         raise Exception("this chain has no checker for that type of key (its node lists no code for `%s`): no transaction can be signed with such a key here" % account)
-    return psibase.key_claim(code_id, spki)
+    return psibase.key_claim(code_hash, spki)
+
+# The claim of a candidate that registers without a key: 32 zero bytes
+# name no code
+NO_CODE_CLAIM = {'verifier': bytes(32).hex(), 'rawData': ''}
+
+def producer_claim(checkers, key):
+    """The claim of a PRODUCER's key, in JSON. `key` is a key as the node's
+    call for its keys answers it and as set_producers is given it
+    ({'service', 'rawData'}): `service` is the word of the key's TYPE, the
+    name of the type's checker account, and names no code. The claim names
+    the code that account holds on this chain now, by the hash of that
+    code, all 32 bytes (checkers: the answer of API.checkers). An error
+    where the list has no entry for the account: no producer can have
+    such a key on that chain, and no claim is formed any other way."""
+    account = key['service']
+    code_hash = checkers.get(psibase.AccountNumber.parse(account))
+    if code_hash is None:
+        raise Exception("this chain has no checker for that type of key (its node lists no code for `%s`): no producer can have such a key here" % account)
+    return {'verifier': code_hash.hex(), 'rawData': key['rawData']}
 
 # A secp256k1 private key as one line of text: Bitcoin's wallet import format
 # (WIF), base58(version || secret[32] || [0x01] || check[4]). version is 0x80
@@ -644,12 +669,12 @@ class API:
     def checkers(self):
         '''Which code checks each type of key on this chain now (GET
         /common/checkers): a dict from a checker's account
-        (psibase.AccountNumber) to the id of the code it holds (8 bytes).
-        Asked each time a transaction is signed and never kept: an id of
-        code the account no longer holds signs for nothing. An error if
-        the node does not answer so: there is no other source of the id a
-        claim names, and a node without the list is not a reason to name
-        the checker's account.'''
+        (psibase.AccountNumber) to the hash of the code it holds (32
+        bytes). Asked each time a transaction is signed and never kept: a
+        hash of code the account no longer holds signs for nothing. An
+        error if the node does not answer so: there is no other source of
+        the hash a claim names, and a node without the list is not a
+        reason to name the checker's account.'''
         no_list = "the node's /common/checkers does not give the checkers of this chain's keys"
         with self.get('/common/checkers') as result:
             if result.status_code != 200:
@@ -664,9 +689,9 @@ class API:
     def sign_transaction(self, trx, keys=[]):
         if isinstance(trx, Transaction):
             if keys:
-                # Each key's claim names the code that checks it by the id
-                # of that code, read from this node now: never the checker
-                # account's number
+                # Each key's claim names the code that checks it by the
+                # hash of that code, read from this node now: never the
+                # checker account's number
                 checkers = self.checkers()
                 trx.claims += [key_claim(checkers, key.spki_der(), key.verifier) for key in keys]
             if trx.claims:
@@ -732,58 +757,128 @@ class API:
                 pass
         return None
 
-    def register_candidates(self, producers, provers=None, creator='accounts', keys=[]):
+    def register_candidates(self, producers, provers=None, creator='accounts', keys=[], in_force=()):
         '''
-        What the Producers service asks of a producer with a key before it
-        takes it into a set: the account registers as a candidate with a
-        proof that it holds the key (regCandidate). For each producer of
-        `producers` (the json form) that has a key: its account is made
-        if there is none (auth-any; by the accounts service's own account,
-        which may make a name of any length: the tests' producers have
-        names of one letter; `keys` sign that transaction: once the
-        producers have keys, that account's actions need them),
-        a node that holds the key proves it, and the account registers.
-        A producer whose key no node holds is left as it is: the service
-        refuses the set.
+        What the Producers service asks of an account before the
+        producers can take it into a set: it is a registered candidate
+        (regCandidate), and a key it has is registered with the proof
+        that it holds it. For each producer of `producers` (the json
+        form): its account is made if there is none (auth-any; by the
+        accounts service's own account, which may make a name of any
+        length: the tests' producers have names of one letter; `keys`
+        sign that transaction: once the producers have keys, that
+        account's actions need them). One with a key: a node that holds
+        the key proves it and the account registers with the key and
+        the proof; a producer whose key no node holds is left as it is,
+        and the service refuses a set that names it. One with no key
+        registers with none, unless it is one of `in_force` (the
+        producers in force, who keep their seats without registering).
+
+        A key is given as the node's call for its keys answers it
+        (`auth`: the word of its type and its bytes). The claim is formed
+        here, with the hash of the code that type's checker account holds
+        on this chain (producer_claim).
         '''
-        keyed = [p for p in producers if p['auth'].get('service')]
-        # A producer with no key is an account too (auth-any): what the
-        # producers' account may do is asked of the producers' accounts,
-        # and a producer whose name is no account's is not counted, so a
-        # set of such names could not be changed again.
+        claims = self._producer_claims(producers)
         for p in producers:
+            name = p['name']
             if not p['auth'].get('service'):
-                self.push_action(creator, 'accounts', 'newAccount', {'name': p['name'], 'authService': 'auth-any', 'mode': 0}, keys=keys)
-        if not keyed:
-            return
-        for p in keyed:
-            name, claim = p['name'], {'service': p['auth']['service'], 'rawData': p['auth']['rawData']}
+                # A producer with no key is an account too (auth-any): a
+                # producer whose name is no account's has no vote, so a
+                # set of such names could not be changed again.
+                self.push_action(creator, 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 0}, keys=keys)
+                if name not in in_force:
+                    self.push_action(name, 'producers', 'regCandidate', {'endpoint': '', 'claim': dict(NO_CODE_CLAIM), 'proof': ''})
+                continue
+            claim = claims[name]
             proof = self.prove_candidate_key(name, claim, provers)
             if proof is None:
                 continue
             self.push_action(creator, 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 0}, keys=keys)
             self.push_action(name, 'producers', 'regCandidate', {'endpoint': '', 'claim': claim, 'proof': proof})
 
-    def set_producers(self, prods, algorithm=None, provers=None):
+    def _producer_claims(self, producers):
+        '''The claim of each producer of `producers` that has a key, by the
+        producer's name (producer_claim), formed with the list of checkers
+        this node answers now. The list is asked for once, and only where
+        a producer has a key.'''
+        keyed = [p for p in producers if p['auth'].get('service')]
+        if not keyed:
+            return {}
+        checkers = self.checkers()
+        return {p['name']: producer_claim(checkers, p['auth']) for p in keyed}
+
+    def producers_change_ended(self, token=None, timeout=120):
         '''
-        Pushes a transaction to set the block producers. A producer with
-        a key is registered as a candidate first (register_candidates;
-        `provers`: more nodes to ask for the proof of a key).
+        Waits until no change of the producers is pending: the service
+        takes one change of consensus at a time, and refuses the next
+        while a set that was decided has not taken over.
+
+        Raise TimeoutError if the timeout (seconds) expires first
+        '''
+        for i in range(timeout * 2):
+            if self.producers_network(token)['pending'] is None:
+                return
+            time.sleep(0.5)
+        raise TimeoutError('a change of the producers is still pending')
+
+    def set_producers(self, prods, algorithm=None, provers=None, keys=[], token=None):
+        '''
+        Makes the block producers `prods`, by the producers' own acts
+        (the service has no action that sets them from outside):
+
+        - each account registers as a candidate, a key with the proof
+          of the node that holds it (register_candidates; `provers`:
+          more nodes to ask for the proof of a key);
+        - a producer in force that is to have another key takes it
+          itself (takeKey): alone, one producer at a time, each after
+          the change before it has ended, and each at most once a day;
+        - if the names, their order or the algorithm are to be other
+          than those in force, the producers in force decide the set
+          (propose): as many of them as the set in force needs say yes,
+          each by proposing the same change, which is one decision.
+
         prods should be a list whose elements are any of
         - The name of a producer
         - A Node object
-        - A json dict of the form {"name":<name>, "auth":{"service":<verify service>,"rawData":<hex string>}}
+        - A json dict of the form {"name":<name>, "auth":<key>}, the key as
+          the node's call for its keys answers it: the word of its type
+          (the name of the type's checker account) and its bytes as hex
         algorithm should be either "cft" or "bft". If algorithm is None, the current consensus algorithm will be used.
+
+        Every action is sent as the producer's own account, signed with
+        `keys` (none for the open accounts of a test chain). `token`:
+        as for get_producers. Returns the trace of the last transaction
+        pushed, or None if there was nothing to change. The set the
+        producers decided is pending when this returns.
         '''
-        producers = [_get_producer_claim(p) for p in prods]
-        self.register_candidates(producers, provers=provers)
-        if algorithm is None:
-            return self.push_action('producers', 'producers', 'setProducers', {'producers': producers})
-        elif algorithm == 'cft':
-            mode = 'CftConsensus'
-        elif algorithm == 'bft':
-            mode = 'BftConsensus'
-        return self.push_action('producers', 'producers', 'setConsensus', {'consensus':{mode: {'producers': producers}}})
+        if algorithm not in (None, 'cft', 'bft'):
+            raise ValueError('algorithm is "cft" or "bft"')
+        producers = [_producer_and_key(p) for p in prods]
+        network = self.producers_network(token)
+        seats = {seat['account']: seat for seat in network['producers']}
+        self.register_candidates(producers, provers=provers, keys=keys, in_force=seats)
+        claims = self._producer_claims(producers)
+        result = None
+        for p in producers:
+            seat = seats.get(p['name'])
+            if seat is None or p['name'] not in claims:
+                continue
+            # A seat has the key already where it has these bytes under
+            # this code: the whole hash is compared
+            claim = claims[p['name']]
+            if bytes(seat['keyVerifier']) == bytes.fromhex(claim['verifier']) and bytes(seat['key']) == bytes.fromhex(claim['rawData']):
+                continue
+            self.producers_change_ended(token)
+            result = self.push_action(p['name'], 'producers', 'takeKey', {}, keys=keys)
+        names = [p['name'] for p in producers]
+        bft = network['bft'] if algorithm is None else algorithm == 'bft'
+        if names != list(seats) or bft != network['bft']:
+            self.producers_change_ended(token)
+            change = {'Set': {'bft': bft, 'producers': names}}
+            for voter in list(seats)[:network['needed']]:
+                result = self.push_action(voter, 'producers', 'propose', {'change': change}, keys=keys)
+        return result
 
     # Queries
     def graphql(self, service, query, token=None):
@@ -902,12 +997,57 @@ class API:
         return {'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence)), 'flags': flags | API.SEQUENCED,
                 'refBlockIndex': head['refBlockIndex'], 'claimBudget': 0}
 
-    def get_producers(self):
-        '''Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.'''
-        def flatten(producers):
-            return [p['name'] for p in producers]
-        result = self.graphql('producers', 'query { producers { name } nextProducers { name } }')
-        return (flatten(result['producers']), flatten(result['nextProducers']))
+    def ask_producers(self, query, token=None):
+        '''
+        The answer of the producers' query service to `query` (GraphQL
+        text to the service's `/graphql`, which `http` answers for a
+        service that publishes a pql schema).
+
+        The service answers only an account that is signed in. `token`
+        is the login token of any account (services.Transact.login).
+        Without one this signs in as the account that made the head
+        block, which on a test chain is an open account (auth-any)
+        whatever its block key, and keeps the token for the next call;
+        a token that is refused is replaced once. A chain whose
+        producers' accounts answer to keys needs `token`.
+        '''
+        if token is not None:
+            return self.graphql('producers', query, token=token)
+        kept = getattr(self, '_producers_reader', None)
+        if kept is not None:
+            try:
+                return self.graphql('producers', query, token=kept)
+            except (GraphQLError, requests.exceptions.HTTPError):
+                self._producers_reader = None
+        # (services imports this module: imported here, when it is used)
+        from services import Transact
+        self._producers_reader = Transact(self).login(self.get_block_header()['producer'])
+        return self.graphql('producers', query, token=self._producers_reader)
+
+    def get_producers(self, token=None):
+        '''
+        Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.
+
+        `token`: see ask_producers.
+        '''
+        network = self.ask_producers('{ network { producers { account } pending { producers { account } } } }', token)['network']
+        seats = lambda consensus: [seat['account'] for seat in consensus['producers']]
+        return (seats(network), seats(network['pending']) if network['pending'] else [])
+
+    def producers_network(self, token=None):
+        '''
+        The set in force as the producers' query service answers it:
+        `bft`, `needed` (how many yes a change needs), `producers` (in
+        their order; each `account`, `keyVerifier` and `key`: the hash of
+        the code that checks the key, 32 bytes, and the key's bytes, each
+        as a list of numbers; 32 zero bytes and no bytes for no key) and
+        `pending`
+        (None, or `sinceBlock` of the set that was decided and has not
+        taken over).
+
+        `token`: see ask_producers.
+        '''
+        return self.ask_producers('{ network { bft needed producers { account keyVerifier key } pending { sinceBlock } } }', token)['network']
 
     def get_block_header(self, num=-1):
         '''Returns the header for a given blocknum. A negative num will return blocks from the end of the chain. -1 is the head block.'''

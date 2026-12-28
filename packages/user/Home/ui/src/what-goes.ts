@@ -5,8 +5,8 @@
 // app's removal"), the offer to block it and the bar's line about it, that it was open and the place kept in it, its
 // frame, and what is on top of the stage for it. It used to ask `mayFrame` for that, which says "no" to what it does
 // not know yet; so a block on a page of the network's own went at every load of the dock (the chain's answer about
-// its account is never there when the store first says the list), and the same wherever the store's answer came
-// before the accounts service's or while the stack of roles was being confirmed again.
+// its account is never there when the list is first read), and the same wherever the list was read before the
+// accounts service answered or while the stack of roles was being confirmed again.
 //
 //   NOTHING IS TAKEN ON "NOT KNOWN". Only "may-not" takes, and what was not known is decided when its answer is
 //   kept: main.ts runs this again there (the accounts service answered; the stack is confirmed; an account's
@@ -15,9 +15,15 @@
 //   A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE (`frameGoes`): a loaded page does not wait
 //   for an answer it cannot owe its place to.
 //   WHERE AN ACCOUNT STANDS IS ASKED BY NOBODY unless its page is opened; so for a BLOCKED app outside the list the
-//   dock asks, once the store has said the list (`blockAsker`): the same two questions as for a page, once for an
+//   dock asks, once the list is read (`blockAsker`): the same two questions as for a page, once for an
 //   app and a load. An account with no block outside its list causes no request. Nothing is asked for a place that
 //   was kept: nobody sees it until the app is asked for, and then it is asked.
+//
+// WHAT THE PERSON ALLOWED AN APP GOES BY THE LIST ALONE (gofractally/psibase#3494): that it may reach the account
+// while closed, and that it may use the camera and microphone (`allowed`). The dock's settings show those two switches
+// only for an app of the account's list, so off the list an entry can be seen and turned off nowhere, also where the
+// dock may still frame the app. Nothing is asked and nothing waits for an answer: once the list is read,
+// an app that is not in it loses them. A BLOCK STAYS BY THE RULE ABOVE: an app the dock still frames can still ask.
 import { type AskedOf, type Framing, framing, nextAsking } from "./arrive";
 
 /** WHAT THE DOCK KNOWS NOW of the reasons a page may be framed by (arrive.ts `framing`), as main.ts hands it over. */
@@ -34,10 +40,12 @@ export type Known = {
 
 /** WHAT THE DOCK KEEPS that the rule can take away. */
 export type Holds = {
-    /** The store has said the account's list since the dock started as it. False: the list is this device's copy of its last answer. */
+    /** The account's own list is read since the dock started as it (grid.ts). False: the list is this device's copy of the last reading. */
     storeSaid: boolean;
     /** The apps whose requests the account blocked, as the blocks hold now. */
     blocked: readonly string[];
+    /** The apps the account allowed something, or refused it: to reach it while closed, to use the camera and microphone. As the settings hold now. */
+    allowed: readonly string[];
     /** The app the dock's bar offers to block. */
     offer: string | undefined;
     /** The bar's line that an approval was not asked for: the app whose page was needed, and the app that asked. */
@@ -51,8 +59,8 @@ export type Holds = {
     onTop: readonly string[];
 };
 
-/** WHAT GOES NOW. `desk`: the desk keeps nothing of them (not open, no place). `frames`: their frames are taken away. */
-export type Goes = { blocks: string[]; offer: boolean; refused: boolean; desk: string[]; frames: string[]; front: boolean; onTop: string[] };
+/** WHAT GOES NOW. `allowed`: what the account allowed or refused them goes. `desk`: the desk keeps nothing of them (not open, no place). `frames`: their frames are taken away. */
+export type Goes = { blocks: string[]; allowed: string[]; offer: boolean; refused: boolean; desk: string[]; frames: string[]; front: boolean; onTop: string[] };
 
 /**
  * The rule, for one app, by what the dock knows. WITH NO ROLE IN USE THERE IS NO STACK TO CONFIRM: its services are
@@ -100,16 +108,18 @@ export type Carrying = "carried" | "answered" | "dropped";
 export const carrying = (app: string, served: boolean, known: Known): Carrying => (served ? "carried" : ofStackConfirmedAgain(app, known) ? "answered" : "dropped");
 
 /**
- * WHAT GOES, by what the dock knows now. A block, the offer and the bar's line go only once the store itself has said
- * the list (`storeSaid`: nothing of them is concluded from this device's copy, as before); the desk is held to the
+ * WHAT GOES, by what the dock knows now. A block, the offer and the bar's line go only once the account's list is
+ * read (`storeSaid`: nothing of them is concluded from this device's copy, as before); the desk is held to the
  * copy too, as before. THE BAR'S LINE also goes where the app it was refused for MAY be framed now (the person added
- * it: there is nothing to say), and "not known" is not that either.
+ * it: there is nothing to say), and "not known" is not that either. WHAT AN APP WAS ALLOWED goes by the list alone,
+ * and like a block only once the list is read: the copy may be of before the person added the app.
  */
 export const whatGoes = (holds: Holds, known: Known): Goes => {
     const gone = (app: string) => framingOf(app, known) === "may-not";
     const frameGone = (app: string) => frameGoes(app, known);
     return {
         blocks: holds.storeSaid ? holds.blocked.filter(gone) : [],
+        allowed: holds.storeSaid ? holds.allowed.filter((app) => !known.inDock(app)) : [],
         offer: holds.storeSaid && holds.offer !== undefined && gone(holds.offer),
         refused: holds.storeSaid && !!holds.refused && (framingOf(holds.refused.app, known) === "may" || gone(holds.refused.askerApp)),
         desk: [...new Set([...holds.open, ...holds.places])].filter(gone),
@@ -146,8 +156,8 @@ export type BlockDoings<S, C> = {
 };
 
 /**
- * THE ASKING FOR THE BLOCKS OUTSIDE THE LIST. `run(blocked)`: the store has said the account's list (its first answer
- * and every later one). Each app `blockedToAsk` names is asked about ONCE FOR A LOAD OF THE DOCK AS THE ACCOUNT,
+ * THE ASKING FOR THE BLOCKS OUTSIDE THE LIST. `run(blocked)`: the account's list is read (its first reading and
+ * every later one). Each app `blockedToAsk` names is asked about ONCE FOR A LOAD OF THE DOCK AS THE ACCOUNT,
  * whatever comes of it: the store first, then the chain, each answer kept as a page's asking keeps it, and then what
  * waited is settled. COULD NOT BE ASKED: nothing is kept and nothing concluded; the block stays, and the next load
  * asks again. `clear()`: another account, or nobody: an answer that comes late is kept for nobody.

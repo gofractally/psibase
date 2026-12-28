@@ -48,6 +48,27 @@ function(add_sys_cargo_psibase_test name)
     add_cargo_psibase_test(system ${name})
 endfunction()
 
+# The chain tests of a crate that is a WORKSPACE OF ITS OWN (a system
+# service in Rust whose release profile and stack are its own:
+# packages/system/<Package>/service-rs and what sits beside it). Such a
+# crate is in neither package workspace, so one entry builds its test
+# module and runs it, in a target directory of its own, whose lock it
+# holds. The service a test chain runs is the one of this build's package
+# (PSIBASE_DATADIR), not the crate as the entry compiles it.
+#
+# add_own_cargo_psibase_test(<Name> <manifest, from this directory>)
+function(add_own_cargo_psibase_test name manifest)
+    set(target-dir ${CMAKE_CURRENT_BINARY_DIR}/rs-test-${name}-target)
+    add_test(
+        NAME rs-test-${name}
+        COMMAND ${PSIBASE_CARGO_PSIBASE} test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${manifest} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    )
+    set_tests_properties(rs-test-${name} PROPERTIES
+        RESOURCE_LOCK rs-test-${name}-target
+        TIMEOUT 3600
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
+endfunction()
+
 function(add_usr_cargo_psibase_test name)
     add_cargo_psibase_test(user ${name})
 endfunction()
@@ -127,15 +148,42 @@ add_subdirectory(user)
 add_subdirectory(psibase_tests)
 
 if(DEFINED IS_WASM)
+    # psibase_tests holds nothing but the tests' services and programs:
+    # built by the target wasm-tests, not by the default build
+    # (wasm/CMakeLists.txt).
+    wasm_test_only_directory(psibase_tests)
+    # One test service stays in the default build: MockTransact. The
+    # consensus tests of the node written in C++ (libraries/net/test) boot
+    # their chains with MockTransact.wasm, and their entries are not given
+    # the fixture wasm-tests.
+    if(TARGET MockTransact)
+        set_target_properties(MockTransact PROPERTIES EXCLUDE_FROM_ALL OFF)
+    endif()
+    # The target wasm-node-tests (wasm/CMakeLists.txt): what the Rust node's
+    # own crate tests read by name. psinode-http's tests install the test
+    # package WSEcho, which packs the service WSEcho with its schema, and
+    # give a chain MarkedOutletWriter.wasm.
+    add_dependencies(wasm-node-tests WSEcho WSEcho-schema MarkedOutletWriter)
+
     add_sys_cargo_psibase_test(AuthDyn)
     add_sys_cargo_psibase_test(Credentials)
     add_sys_cargo_psibase_test(StagedTx)
     add_sys_cargo_psibase_test(VirtualServer)
+    # Its tests give a chain two test services of this build, Nest.wasm and
+    # MockCpuLimit.wasm (service/src/tests/call_limits.rs, differential.rs).
+    set_tests_properties(rs-test-VirtualServer PROPERTIES
+        FIXTURES_REQUIRED "cargo-psibase-system-tests;wasm-tests")
     # Shared accounts (gofractally/psibase#2536): the basic auth service
     # (members with levels, proposals, the unsigned send, the definer's
     # door, its queries) and the registry of roles.
     add_sys_cargo_psibase_test(MultiAuth)
     add_sys_cargo_psibase_test(Roles)
+    # The producers' own decisions (gofractally/psibase#2484): the tests
+    # of the `producers` service (who decides, the counting, how a
+    # decision ends, what is said) and of its query service
+    # `producers+1` (who is answered what).
+    add_own_cargo_psibase_test(Producers system/Producers/service-rs/Cargo.toml)
+    add_own_cargo_psibase_test(ProducersQuery system/Producers/query-service/Cargo.toml)
     # More signature key types (gofractally/psibase#2554): each built verify
     # service run in verify mode. (The published vectors run natively:
     # `cargo test -p verify-p384-core --target <host>` in packages/system.)

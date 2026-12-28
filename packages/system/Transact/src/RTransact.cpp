@@ -1,4 +1,5 @@
 #include <services/local/XAdmin.hpp>
+#include <services/local/XEvents.hpp>
 #include <services/local/XRun.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/local/XTransact.hpp>
@@ -221,11 +222,33 @@ namespace
       return supersededRefusal(id, *trx.transaction());
    }
 
-   bool validateTransaction(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
+   // WHO ASKS, at the two looks this node takes at a transaction before it
+   // is in any block (the first sender's auth service, and the trial): what
+   // Transact is told as `gateway`, and tells every auth service it asks.
+   //
+   // `gatewayPush`: a transaction a client pushed to this node over HTTP
+   // (POST /push_transaction, at transact's own host or through an app's,
+   // and a push that was held, when it is tried). The node's gateway asks,
+   // and NOBODY IS SIGNED IN: no sign-in is taken from the request. An
+   // account that is left to its host (auth-any, with host data) sends no
+   // action of such a transaction: its auth service says no to a gateway
+   // with nobody signed in. Every other account is answered as before.
+   //
+   // `noGateway`: what another node sent (`recv`: the gateway of the node
+   // it was pushed to has looked at it, and this node will apply the block
+   // that carries it with no gateway named), and what a service of this
+   // node made itself (`submit`).
+   constexpr std::optional<Gateway> gatewayPush{Gateway{}};
+   constexpr std::optional<Gateway> noGateway{};
+
+   // The first look. `gateway`: who asks (above).
+   bool validateTransaction(const Checksum256&                 id,
+                            psio::pssz_view<SignedTransaction> trx,
+                            const std::optional<Gateway>&      gateway)
    {
       if (auto words = ownRefusal(id, trx))
          abortMessage(*words);
-      return to<Transact>().checkFirstAuth(id, *trx.transaction());
+      return to<Transact>().checkFirstAuth(id, *trx.transaction(), gateway);
    }
 
    // Whether this node has the transaction already: it waits for its
@@ -253,11 +276,160 @@ namespace
          return std::nullopt;
       return row->service;
    }
+
+   // A pending row is taken away WITH ITS ENTRY in the table of the
+   // transactions that name the billing service (BillingSetRow), where
+   // it is one of those. (One that was handed out has no entry any more;
+   // erasing what is not there does nothing.) Every place that drops a
+   // pending row for good goes through here. Must be run in a subjective
+   // transaction.
+   void removePending(PendingTransactionTable& table, const PendingTransactionRecord& row)
+   {
+      table.remove(row);
+      if (row.namesBilling)
+         RTransact::Session{}.open<BillingSetTable>().erase(row.sequence);
+   }
+
+   // THE TRANSACTION THAT NAMES THE BILLING SERVICE IS HANDED OUT FIRST,
+   // AND NOBODY IS ASKED ABOUT IT (gofractally/psibase#3478; BillingSetRow
+   // in the header). `next` calls this before it asks the billing service
+   // whether the block has room: a billing service that aborts in that
+   // call, has no code, or never says yes, holds back every other
+   // transaction and not the one that takes it away. (One that DOES NOT
+   // RETURN from that call holds back this one too, and everything: the
+   // run `next` is called in has no time limit in either node program.
+   // gofractally/psibase#3507.) `next` calls this before the soft limit
+   // of a block during boot as well: the one transaction is not held to
+   // that either.
+   //
+   // WHAT IT COSTS A CALL OF `next` THAT FINDS NONE: one lookup, in a
+   // table that is empty but while such a transaction waits. No section
+   // (so no lock: gofractally/psibase#2276) and no scan of the queue.
+   //
+   // HANDED OUT ONCE. The entry is taken away here, and the queue's own
+   // pass in `next` steps over the transaction's row (`namesBilling`),
+   // which stays, for `preverify` and for the answers to whoever waits,
+   // until the transaction is final or has expired.
+   //
+   // NOTHING HERE STOPS `next`: an entry whose transaction is gone, is
+   // in the chain already or has its sequence used up is dropped and the
+   // next one looked at.
+   //
+   // THREE LIMITS. Each is of THE ORDER IN WHICH THIS NODE OFFERS WHAT
+   // IT HOLDS, which is the node's own and no rule of a block: none of
+   // the three is consensus, and each can be bettered without a fork.
+   //
+   // 1. A HAND-OUT THAT IS LOST IS NOT MADE AGAIN BY THIS SERVICE. The
+   //    entry is session state, and nothing here brings it back. Where
+   //    the block the transaction was handed out for is given up, or
+   //    the node took the transaction from `next` and no block holds
+   //    it, this service does not offer it again: its row waits here
+   //    until it expires, and whoever sent it sends ANOTHER.
+   //    THE SAME ONE, PUSHED HERE AGAIN, queues nothing while its row
+   //    waits, AND ITS PUSHER IS NOT TOLD that the hand-out was lost.
+   //    A push that waits for nothing is answered ok. One that waits
+   //    for the trial run is told the trial passed. One that waits for
+   //    a block, or for finality, hears nothing until the row expires.
+   //    (Every other producer that has it holds an entry of its own.)
+   //    ONE EXCEPTION: after the verify services change, `requeue`
+   //    takes every pending row queued before the change, with an
+   //    entry or without, and queues its transaction anew with a new
+   //    entry (limit 3). Then it is offered again, unless the chain
+   //    has it.
+   //    THE NODE PROGRAM ITSELF keeps two kinds of transaction it took
+   //    from `next` (blocknet.hpp; producer.rs of the node written in
+   //    Rust). ONE THAT DID NOT FIT ITS BLOCK IS KEPT, also when the
+   //    node stops leading: it is offered first to the next block this
+   //    node produces (which refuses it if it has expired by then, as
+   //    any block does). So such a hand-out is not lost if this node
+   //    leads again in time. THOSE DEFERRED for code not yet compiled
+   //    are offered again while the node leads and DROPPED when it
+   //    stops (the node written in Rust defers none). The comment
+   //    there, that this queue offers a dropped one again if the block
+   //    it was taken in was abandoned, is true of an ordinary
+   //    transaction and NOT OF THIS ONE.
+   //    THAT IS LESS THAN AN ORDINARY TRANSACTION GETS: the queue's
+   //    cursor follows forks, so an ordinary one whose block is given
+   //    up is offered again.
+   // 2. AHEAD OF ITS SENDER'S OTHER TRANSACTIONS. Where this one is
+   //    sequenced, a transaction of `transact` that waits with a lower
+   //    sequence is passed by it, and whoever waits for that one is
+   //    told so (`answerSuperseded`).
+   // 3. AFTER THE VERIFY SERVICES CHANGED, UNTIL `requeue` HAS RUN (a
+   //    short while): an entry written before the change is left for
+   //    `requeue`, which takes it away and has the transaction's
+   //    signatures checked again, after which it is queued anew with a
+   //    new entry. Until then a call of `next` finds none here and goes
+   //    on to ask the billing service as before.
+   std::optional<SignedTransaction> nextBillingSet()
+   {
+      auto waiting = RTransact::Session{}.open<BillingSetTable>();
+      if (waiting.getIndex<0>().empty())
+         return {};
+
+      auto reverify = RTransact{}.open<ReverifySignaturesTable>();
+      auto verifyId = RTransact{}.open<VerifyIdTable>().get({}).value_or(VerifyIdRecord{}).verifyId;
+      auto applied  = Transact::Tables{Transact::service}.open<AppliedTrxTable>();
+      std::optional<SignedTransaction> result;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         // (Every pass of the body starts from no result.)
+         result.reset();
+         // The verify services changed: whatever is queued has its
+         // signatures checked again before it is handed out, as in
+         // `next`. An entry below `endSequence` is left for `requeue`,
+         // which takes it away and queues its transaction anew.
+         auto invalidated = reverify.get({}).value_or(ReverifySignaturesRecord{});
+         if (invalidated.verifyId != verifyId)
+         {
+            flushTransactions(reverify, invalidated, verifyId);
+         }
+         auto pending  = RTransact::Session{}.open<PendingTransactionTable>();
+         auto index    = waiting.getIndex<0>();
+         auto sequence = invalidated.endSequence;
+         // (Looked up anew after each entry taken away; there is one
+         // entry, or a few.)
+         while (!result)
+         {
+            auto iter = index.lower_bound(sequence);
+            if (iter == index.end())
+               break;
+            auto entry = *iter;
+            sequence   = entry.sequence + 1;
+            waiting.remove(entry);
+            auto item = pending.get(entry.id);
+            if (!item)
+               continue;
+            if (item->lastHead == 0)
+            {
+               // Not sequenced: not offered if it is in the chain already
+               if (isApplied(applied, item->expiration, item->id))
+                  continue;
+            }
+            else if (item->txSequence <= lastSequence(item->sender))
+            {
+               // Sequenced, and its sequence is used up
+               continue;
+            }
+            auto data = RTransact::Session{}.open<TransactionDataTable>().get(item->id);
+            if (!data)
+               continue;
+            result = std::move(data->trx);
+         }
+      }
+      return result;
+   }
 }  // namespace
 
 std::optional<SignedTransaction> SystemService::RTransact::next()
 {
    check(getSender() == AccountNumber{}, "Wrong sender");
+   // The one transaction that names the billing service, if one waits:
+   // before any billing service is asked (gofractally/psibase#3478).
+   if (auto first = nextBillingSet())
+   {
+      return first;
+   }
    if (auto billing = billingService())
    {
       if (!to<VirtualServer>(*billing).can_push_tx())
@@ -304,6 +476,10 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       {
          auto item = *iter;
          sequence  = item.sequence + 1;
+         // The one transaction that names the billing service is handed
+         // out by `nextBillingSet`, once, and not from here.
+         if (item.namesBilling)
+            continue;
          if (item.lastHead == 0)
          {
             // Not sequenced: offered only if it is not in the chain
@@ -337,6 +513,10 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
                auto first = *lower;
                if (first.sender != item.sender || first.txSequence >= item.txSequence)
                   break;
+               // (Not this way: see above. Its place in the order is
+               // also the key of its entry, and is not changed.)
+               if (first.namesBilling)
+                  continue;
                if (first.sequence > item.sequence)
                {
                   // (Both rows out before either goes back: a place in
@@ -615,11 +795,19 @@ namespace
       return result;
    }
 
+   // THE ONE PLACE A TRANSACTION IS TAKEN INTO THE QUEUE. It is reached
+   // only when every signature check has passed and, where the chain
+   // enforces authority, the trial run too (scheduleVerify, onVerify,
+   // onSpecTrx). `namesBilling`: it is the one transaction that names the
+   // billing service, and gets its entry here, with its row
+   // (BillingSetRow; gofractally/psibase#3478).
+   //
    // Must be run in a subjective transaction
    void queueTransaction(const Checksum256&                                       id,
                          const TrxLifetime&                                       lifetime,
                          std::vector<UnverifiedTransactionRecord::VerifyStatus>&& verifies,
-                         std::optional<std::uint64_t>                             speculative)
+                         std::optional<std::uint64_t>                             speculative,
+                         bool                                                     namesBilling)
    {
       auto pending = RTransact{}.open<PendingTransactionTable>();
       // Find the next sequence number
@@ -630,12 +818,15 @@ namespace
                    .expiration = lifetime.expiration,
                    .ctime      = std::chrono::time_point_cast<psibase::Seconds>(
                        std::chrono::system_clock::now()),
-                   .sequence    = sequence,
-                   .verifies    = resolveVerifies(std::move(verifies)),
-                   .speculative = speculative,
-                   .sender      = lifetime.sender,
-                   .txSequence  = lifetime.txSequence,
-                   .lastHead    = lifetime.lastHead});
+                   .sequence     = sequence,
+                   .verifies     = resolveVerifies(std::move(verifies)),
+                   .speculative  = speculative,
+                   .sender       = lifetime.sender,
+                   .txSequence   = lifetime.txSequence,
+                   .lastHead     = lifetime.lastHead,
+                   .namesBilling = namesBilling});
+      if (namesBilling)
+         RTransact::Session{}.open<BillingSetTable>().put({.sequence = sequence, .id = id});
 
       // Tell native that we have a transaction
       to<XTransact>().addCallback(TransactionCallbackType::nextTransaction, MethodNumber{"next"});
@@ -840,7 +1031,7 @@ namespace
          {
             if (auto pending = pendingTxTable.get(id))
             {
-               pendingTxTable.remove(*pending);
+               removePending(pendingTxTable, *pending);
                cancelSpeculative(pending->speculative);
             }
             dataTable.erase(id);
@@ -2006,7 +2197,7 @@ void RTransact::onBlock()
          {  // Stop tracking a finalized tx if no client is waiting for a reply.
             if (auto pending = pendingTxTable.get(id))
             {
-               pendingTxTable.remove(*pending);
+               removePending(pendingTxTable, *pending);
                cancelSpeculative(pending->speculative);
             }
             dataTable.erase(id);
@@ -2077,7 +2268,8 @@ void RTransact::onVerify(std::uint64_t                      id,
                if (!prevVerified)
                   broadcastTxId = tx->id;
                passedTxId = tx->id;
-               queueTransaction(tx->id, tx->lifetime(), std::move(tx->verifies), std::nullopt);
+               queueTransaction(tx->id, tx->lifetime(), std::move(tx->verifies), std::nullopt,
+                                tx->namesBilling);
                unverifiedTransactions.remove(*tx);
             }
             else
@@ -2182,8 +2374,8 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                                              .verifyId)
                {
                   passedTxId = trx->id;
-                  queueTransaction(trx->id, trx->lifetime(), std::move(trx->verifies),
-                                   std::nullopt);
+                  queueTransaction(trx->id, trx->lifetime(), std::move(trx->verifies), std::nullopt,
+                                   trx->namesBilling);
                   unverified.remove(*trx);
                }
                else
@@ -2222,7 +2414,7 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
             }
             else if (auto trx = pending.get(row->txid))
             {
-               pending.remove(*trx);
+               removePending(pending, *trx);
             }
             else
             {
@@ -2262,12 +2454,18 @@ namespace
    static_assert(maxPushedTransactionSize <= maxProofRowPushed,
                  "the proofs of a block are read up to a smaller transaction than can be pushed");
 
-   std::uint64_t scheduleSpeculative(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
+   // The trial. `gateway`: who asks (`gatewayPush`, `noGateway`), as the
+   // first look of this transaction was asked: the trial holds EVERY sender
+   // of the transaction to it, where the first look held the first.
+   std::uint64_t scheduleSpeculative(const Checksum256&                 id,
+                                     psio::pssz_view<SignedTransaction> trx,
+                                     const std::optional<Gateway>&      gateway)
    {
       // The call of execTrx is written into the call of post: one buffer.
       LazyActionBuilder<Transact> transact{RTransact::service, Transact::service};
-      auto runid = to<XRun>().post(RunMode::speculative, transact.execTrx(trx.transaction(), true),
-                                   std::chrono::seconds(1), MethodNumber{"onSpecTrx"});
+      auto                        runid =
+          to<XRun>().post(RunMode::speculative, transact.execTrx(trx.transaction(), true, gateway),
+                          std::chrono::seconds(1), MethodNumber{"onSpecTrx"});
       RTransact{}.open<SpeculativeTransactionTable>().put({id, runid});
       return runid;
    }
@@ -2309,22 +2507,27 @@ namespace
       // boundary... it rate limits the user to 1 per second dependent... or
       // forces them to group it into one transaction."
       const auto lifetime = lifetimeOf(*trx.transaction());
+      // The one transaction that names the billing service: told by its
+      // form here, where the transaction is at hand, and carried to where
+      // it is queued (gofractally/psibase#3478).
+      const bool namesBilling = isSetBillingService(*trx.transaction());
       if (claims.empty() && !speculative)
       {
-         queueTransaction(id, lifetime, std::move(remaining), std::nullopt);
+         queueTransaction(id, lifetime, std::move(remaining), std::nullopt, namesBilling);
       }
       else
       {
          UnverifiedTransactionRecord row{
-             .id          = id,
-             .expiration  = lifetime.expiration,
-             .verifies    = std::move(remaining),
+             .id         = id,
+             .expiration = lifetime.expiration,
+             .verifies   = std::move(remaining),
              // Nothing to check: only the speculative run is awaited.
-             .verified    = verified || claims.empty(),
-             .speculative = speculative,
-             .sender      = lifetime.sender,
-             .txSequence  = lifetime.txSequence,
-             .lastHead    = lifetime.lastHead,
+             .verified     = verified || claims.empty(),
+             .speculative  = speculative,
+             .sender       = lifetime.sender,
+             .txSequence   = lifetime.txSequence,
+             .lastHead     = lifetime.lastHead,
+             .namesBilling = namesBilling,
          };
          unverifiedTransactions.put(row);
       }
@@ -2354,11 +2557,14 @@ namespace
       to<HttpServer>().deferReply(client.socket);
    }
 
+   // `gateway`: who asks, for the trial: what the first look of this
+   // transaction was asked with (`gatewayPush`, `noGateway`).
    // `received`: it came from another producer (recv), which has sent it
    // to every producer: this node does not send it on.
    bool pushTransaction(const Checksum256&                 id,
                         psio::pssz_view<SignedTransaction> trx,
                         bool                               speculate,
+                        const std::optional<Gateway>&      gateway,
                         std::optional<TraceClientInfo>     client   = std::nullopt,
                         bool                               received = false)
    {
@@ -2440,7 +2646,8 @@ namespace
                Session{}.open<LateWaitTable>().put({id});
             continue;
          }
-         auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
+         auto speculative =
+             speculate ? std::optional{scheduleSpeculative(id, trx, gateway)} : std::nullopt;
          scheduleVerify(id, trx, false, speculative);
          queued = pending.get(id).has_value();
          Session{}.open<TransactionDataTable>().put(TransactionDataView{id, received, trx});
@@ -2909,7 +3116,7 @@ void RTransact::requeue()
                   auto data = txdata.getView(item.id);
                   check(!!data, "Missing transaction data");
 
-                  pending.remove(item);
+                  removePending(pending, item);
 
                   scheduleVerify(item.id, (*data)->trx(), true, item.speculative);
                }
@@ -2935,8 +3142,9 @@ void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
    // service for every copy that arrived.
    if (isKnown(id, *trx.transaction()))
       return;
-   bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth, std::nullopt, true);
+   // (no gateway named: the node it was pushed to has looked at it)
+   bool enforceAuth = validateTransaction(id, trx, noGateway);
+   pushTransaction(id, trx, enforceAuth, noGateway, std::nullopt, true);
 }
 
 void RTransact::submit(psio::pssz_view<SignedTransaction> trx)
@@ -2945,8 +3153,10 @@ void RTransact::submit(psio::pssz_view<SignedTransaction> trx)
    check(getSender() == AccountNumber{"x-signup"}, "Wrong sender");
    auto packed      = trx.transaction().bytes();
    auto id          = psibase::sha256(packed.data(), packed.size());
-   bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth);
+   // (no gateway named: the node's own service made it, for the account
+   // the node's administrator named, and no request chose its sender)
+   bool enforceAuth = validateTransaction(id, trx, noGateway);
+   pushTransaction(id, trx, enforceAuth, noGateway);
 }
 
 // Looks at the held transactions. Run by x-timer when a block has ended
@@ -3071,8 +3281,12 @@ void RTransact::release(const Checksum256& id)
    // row is still there then, and onRelease, which is given this run's
    // trace, answers whoever waits with it. Whoever waits is in
    // TraceClientTable already.
-   bool enforceAuth = validateTransaction(id, trx);
-   pushTransaction(id, trx, enforceAuth);
+   //
+   // It is a push over HTTP that is tried late, and is asked about as one:
+   // the node's gateway, and nobody signed in. (The account it was held
+   // for is whom the run is billed to and no sender's sign-in.)
+   bool enforceAuth = validateTransaction(id, trx, gatewayPush);
+   pushTransaction(id, trx, enforceAuth, gatewayPush);
 }
 
 void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> trace)
@@ -3110,6 +3324,26 @@ void RTransact::onRelease(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
    if (errorTxId)
       sendTrialFailed(*errorTxId, trace, false);
 }
+
+namespace
+{
+   // THE NODE'S EVENT SERVICE IS TOLD OF A TOKEN THAT IS GIVEN UP
+   // (gofractally/psibase#3381). It holds each of its sockets to a token,
+   // and a socket whose token is given up elsewhere is to be closed then,
+   // not when it next asks something: `id` is what the token was retired
+   // under. Called after the retirement is written, so the token is no
+   // session whatever becomes of this call.
+   //
+   // The service is not part of every node, and a service that is not
+   // there cannot be called. It is told only where it has asked about a
+   // token since the node started (EventSocketsRow): where it has not, it
+   // holds no socket to any.
+   void tellEventSockets(const std::string& id)
+   {
+      if (RTransact::Session{}.open<EventSocketsTable>().get({}))
+         to<LocalService::XEvents>().tokenRetired(id);
+   }
+}  // namespace
 
 std::string RTransact::login(std::string rootHost)
 {
@@ -3164,6 +3398,7 @@ void RTransact::retireLogin(std::string id, std::int64_t exp)
          table.remove(row);
       table.put(retired);
    }
+   tellEventSockets(retired.id);
 }
 
 namespace
@@ -3390,6 +3625,32 @@ SessionLookup RTransact::lookupSession(HttpRequest request)
                         .cookiePassedOver = cookiePassedOver};
 }
 
+BoundSession RTransact::getBoundSession(HttpRequest request)
+{
+   check(getSender() == LocalService::XEvents::service, "Wrong sender");
+   auto         found = findSessionToken(request);
+   BoundSession result;
+   // (a bearer: what the caller's socket says its token as)
+   if (found.session && found.bearer)
+   {
+      if (!found.session->jti.empty())
+         result.id = retiredKey(*found.session);
+      result.exp = found.session->exp;
+      // From here on the caller may hold a socket to a token
+      // (tellEventSockets). One read, with no section, but for the first.
+      auto table = Session{}.open<EventSocketsTable>();
+      if (!table.get({}))
+      {
+         PSIBASE_SUBJECTIVE_TX
+         {
+            table.put({.bound = true});
+         }
+      }
+   }
+   result.session = sessionInfoOf(std::move(found));
+   return result;
+}
+
 std::string RTransact::newAnonToken(std::string rootHost)
 {
    check(getSender() == HttpServer::service, "Wrong sender");
@@ -3452,6 +3713,7 @@ void RTransact::retireToken(HttpRequest request)
                            table.remove(row);
                         table.put(RetiredTokenRow{retiredKey(*decoded), decoded->exp});
                      }
+                     tellEventSockets(retiredKey(*decoded));
                   });
    }
 }
@@ -3760,8 +4022,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          if (auto words = ownRefusal(id, trx))
             return refused(*words);
          // Accepted, and nothing more is said: not tried yet.
-         bool enforceAuth = validateTransaction(id, trx);
-         pushTransaction(id, trx, enforceAuth);
+         bool enforceAuth = validateTransaction(id, trx, gatewayPush);
+         pushTransaction(id, trx, enforceAuth, gatewayPush);
          PushReply reply{.level   = std::string{levelName(PushLevel::none)},
                          .outcome = std::string{outcomeOk},
                          .id      = hexId(id)};
@@ -3802,8 +4064,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       }
       if (auto words = ownRefusal(id, trx))
          return refused(*words);
-      bool enforceAuth = validateTransaction(id, trx);
-      pushTransaction(id, trx, enforceAuth, std::move(client));
+      bool enforceAuth = validateTransaction(id, trx, gatewayPush);
+      pushTransaction(id, trx, enforceAuth, gatewayPush, std::move(client));
       return {};
    }
 
@@ -3828,12 +4090,12 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       // The key is one no service has stored. What checks its signature is
       // the code that this account of the table of verifiers holds NOW,
       // where the account is a verifier of this chain (psibase/checker.hpp,
-      // checkerId): the id is read from the chain's state while this
-      // request is answered, and no id is taken from the request. The node
+      // checkerHash): the hash is read from the chain's state while this
+      // request is answered, and none is taken from the request. The node
       // runs that code as it runs the code of a transaction's claim, and
       // only its `true` is a yes: an abort, no value and every other value
       // are a no (doc/consensus/claims-build.md, 3.5).
-      const auto checker = checkerId(verifier);
+      const auto checker = checkerHash(verifier);
       if (!checker)
          return make400("That service holds no code this chain runs to check a key");
       check(checkerAccepts(*checker, sha256(message.data(), message.size()), data.key, data.sig),
@@ -3961,26 +4223,32 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          // claim it carries run, up to the cap above, within the limits of
          // a run in the mode verify (doc/consensus/claims-build.md, 3.5).
          //
-         // An account on auth-any asks for no key: a request is signed in
-         // as it with no claim at all, and with claims unless code that
-         // one of them names says no.
+         // THE DOOR ASKS AS A GATEWAY, AND NOBODY IS SIGNED IN YET: the
+         // question carries `gatewayFlag` and no sign-in. An OPEN account
+         // on auth-any asks for no key: a request is signed in as it with
+         // no claim at all, and with claims unless code that one of them
+         // names says no. An account on auth-any that is left to its host
+         // is not signed in here at all: its auth service says no to a
+         // gateway with nobody signed in, and its sign-in is its host's to
+         // give. An auth service that goes by keys does not read the bit.
          auto account = to<Accounts>().getAccount(sender);
          if (!account)
             return make404("Account not found");
          Actor<AuthInterface> auth(RTransact::service, account->authService);
-         auto                 flags = AuthInterface::firstAuthFlag;
+         auto                 flags = AuthInterface::firstAuthFlag | AuthInterface::gatewayFlag;
          if (!auth.checkAuthSys(flags, sender, ServiceMethod{AccountNumber{}, MethodNumber{}},
-                                claims))
+                                claims, std::nullopt))
          {
             return make400("Login failed");
          }
-         // THEN EACH CLAIM'S PROOF, by the code the claim's 8 bytes name: an
-         // id (doc/consensus/claims-build.md, 3.2), never an account. The
-         // node runs that code as it runs the code of a transaction's claim,
-         // and only its `true` is a yes: an abort, no value and every other
-         // value are a no. An id of 8 zero bytes and an id no code of this
-         // chain has are the node's to refuse, in its words for a
-         // transaction's claim, and end the request.
+         // THEN EACH CLAIM'S PROOF, by the code the claim's 32 bytes name:
+         // the hash of the code as it is stored (doc/consensus/
+         // claims-build.md, H.2), never an account. The node runs that code
+         // as it runs the code of a transaction's claim, and only its `true`
+         // is a yes: an abort, no value and every other value are a no. A
+         // hash of 32 zero bytes and a hash no code of this chain has are
+         // the node's to refuse, in its words for a transaction's claim, and
+         // end the request.
          //
          // A sign-in names no block and is never put in one: its keys
          // signed the hash with 32 zero bytes in the block's place.
@@ -3988,7 +4256,7 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          for (std::size_t i = 0; i < trx.proofs.size(); ++i)
          {
             const Claim claim = claims[i].unpack();
-            check(checkerAccepts(claimedCodeId(claim), signedFor, claim.rawData, trx.proofs[i]),
+            check(checkerAccepts(claim.verifier, signedFor, claim.rawData, trx.proofs[i]),
                   "the claim's code did not accept the proof");
          }
          // Once: after everything else has been checked, so that a login
@@ -4078,17 +4346,21 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
    }
    else if (target == "/jwt_key" && request.method == "GET")
    {
-      if (!to<XAdmin>().isAdmin(user, socket, forwardedFor(request)))
+      // THE KEY THAT SIGNS EVERY SIGN-IN TOKEN OF THIS NODE. A session
+      // never gets the key that makes sessions. So the one thing asked
+      // here is whether the request came on the node's own admin
+      // connection (XAdmin::isAdmin with no account named: what is left
+      // is the connection), and never who is signed in. One refusal,
+      // whoever asks. No answer names an origin that may read it: no page
+      // is meant to.
+      if (!to<XAdmin>().isAdmin(std::optional<AccountNumber>{}, socket, forwardedFor(request)))
       {
          std::string_view msg = "Not authorized";
-         return HttpReply{.status      = user ? HttpStatus::forbidden : HttpStatus::unauthorized,
+         return HttpReply{.status      = HttpStatus::forbidden,
                           .contentType = "text/html",
-                          .body        = std::vector(msg.begin(), msg.end()),
-                          .headers     = allowCors(request, AccountNumber{"x-admin"})};
+                          .body        = std::vector(msg.begin(), msg.end())};
       }
-      return HttpReply{.contentType = "application/octet-stream",
-                       .body        = getJWTKey(),
-                       .headers     = allowCors(request, AccountNumber{"supervisor"})};
+      return HttpReply{.contentType = "application/octet-stream", .body = getJWTKey()};
    }
    else if (target == "/stats" && request.method == "GET")
    {

@@ -409,7 +409,12 @@ fn verify_status_change(
     // doc/consensus/claims-build.md: each such hash is held by an entry
     // of that list, as the state's rows are now (an entry whose account
     // lost its flag earlier in this block holds nothing).
-    check_claims_are_listed(&next.consensus)?;
+    check_claims_are_listed(&next.consensus)
+        // (The rule judges a block's header too, where no sender is to
+        // blame, and gives no cause there. Here a sender asked: it is
+        // told that what it sent is refused, as by the lines beside
+        // this one.)
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.what()))?;
     check_as(
         claims_are_held(&bc.db, &next.consensus)?,
         Cause::Argument,
@@ -2884,6 +2889,27 @@ impl Host for NativeFunctions {
         )?;
         let packed = psio::to_pssz(&host.tc().storage_usage.get());
         Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
+    }
+
+    /// The accounts this execution has called so far in its own run mode
+    /// (doc/consensus/service-count.md, "What a privileged service is
+    /// told"): 8 bytes each, the lowest number first, by the destination
+    /// rule. For a privileged service; code named by its hash has no flag
+    /// and so is refused, and an index service is refused before this
+    /// (`index_gas::RULES`).
+    fn get_called_services(
+        cx: &mut HostContext<'_, Self>,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
+        let host = cx.host_mut();
+        check_as(
+            host.is_privileged(),
+            Cause::Refused,
+            "getCalledServices requires privileges",
+        )?;
+        let names = host.tc().called_services();
+        Ok(deliver(cx, &names, names.len(), dest, dest_size)?)
     }
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {

@@ -1631,6 +1631,26 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
          refused(bad, "the proof begins at block " + std::to_string(changed.start),
                  "without the first block");
       }
+      // A header without the root of the deployment tree
+      // (doc/consensus/deployment-directory.md, section 2): a header of a
+      // change, and each header of the reveal
+      {
+         auto bad   = proof;
+         auto block = psio::from_pssz<SignedBlock>(bad.changes[1]);
+         REQUIRE(block.block.header.deploymentRoot.has_value());
+         block.block.header.deploymentRoot.reset();
+         bad.changes[1] = psio::to_pssz(block);
+         refused(bad, "the header has no deploymentRoot", "a header of a change without the root");
+      }
+      for (std::size_t index = 0; index < proof.reveal.headers.size(); ++index)
+      {
+         auto bad    = proof;
+         auto header = ForkDb::readLightHeader(bad.reveal.headers[index]).header;
+         header.deploymentRoot.reset();
+         bad.reveal.headers[index] = ForkDb::lightHeaderBytes(header);
+         refused(bad, "the header has no deploymentRoot",
+                 "header " + std::to_string(index) + " of the reveal without the root");
+      }
       // The end of the change without what proves it.
       if (bftFirst)
       {

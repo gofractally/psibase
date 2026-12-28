@@ -28,14 +28,57 @@ const BEING_RELEASED: &str = "that is being released: call collect, then try aga
 
 // ---- content: rows written once ----
 
+// The table of chunks here is the one the store's format names
+// (`core::stored_chunk`, which a node reads the store's rows by), and the
+// two databases the format names by number are the chain's.
+const _: () = assert!(<ChunkTable as Table<Chunk>>::TABLE_INDEX == core::stored_chunk::TABLE);
+const _: () = assert!(
+    core::stored_chunk::SERVICE_DB == DbId::Service as u32
+        && core::stored_chunk::WRITE_ONLY_DB == DbId::WriteOnly as u32
+);
+// The row of that table and the format's row have the same members, by
+// name and type: a member added to one, taken from one or changed in one
+// does not compile. (Their order, and so the bytes, is held by the tests
+// of `tests/format_row.rs`, which need no chain.)
+const _: fn(Chunk) -> core::stored_chunk::Row =
+    |Chunk {
+         hash,
+         size,
+         refs,
+         tier,
+     }| core::stored_chunk::Row {
+        hash,
+        size,
+        refs,
+        tier,
+    };
+const _: fn(core::stored_chunk::Row) -> Chunk =
+    |core::stored_chunk::Row {
+         hash,
+         size,
+         refs,
+         tier,
+     }| Chunk {
+        hash,
+        size,
+        refs,
+        tier,
+    };
+
 /// The rows of the chunks' bytes, in the database of a tier.
 pub fn chunk_data(service: AccountNumber, tier: u8, mode: KvMode) -> KvHandle {
-    KvHandle::new(chunk_db(tier), &psio::to_key(&(service, CHUNK_DATA)), mode)
+    KvHandle::new(
+        chunk_db(tier),
+        &core::stored_chunk::data_prefix(service.value),
+        mode,
+    )
 }
 
-/// The database a tier's chunk bytes are in.
+/// The database a tier's chunk bytes are in: the one the store's format
+/// names for the tier (`core::stored_chunk::data_db`, which a node asks
+/// too), as the chain's own name for it.
 pub fn chunk_db(tier: u8) -> DbId {
-    if tier == core::REPLICATED {
+    if core::stored_chunk::data_db(tier) == core::stored_chunk::WRITE_ONLY_DB {
         DbId::WriteOnly
     } else {
         DbId::Service
@@ -51,9 +94,7 @@ pub fn chunk_db(tier: u8) -> DbId {
 /// - 2: `CHUNK_DATA` (100), big-endian;
 /// - 32: the sha-256 of the chunk's bytes.
 pub fn chunk_data_key(service: AccountNumber, hash: &Checksum256) -> Vec<u8> {
-    let mut key = psio::to_key(&(service, CHUNK_DATA));
-    key.extend_from_slice(hash);
-    key
+    core::stored_chunk::data_key(service.value, hash)
 }
 
 /// Where a stored chunk's bytes are: the database of its tier and the
@@ -450,14 +491,9 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
     require_tier(tier);
     let data = chunk_data_to_write(tier);
     for chunk in chunks {
-        require(
-            chunk.data.len() <= CHUNK,
-            "a chunk is at most 1048576 bytes",
-        );
-        require(
-            core::sha256(&chunk.data) == chunk.hash,
-            "a chunk's bytes do not have the hash given for them",
-        );
+        if let Some(fault) = core::stored_chunk::fault(&chunk.hash, &chunk.data) {
+            fail(fault);
+        }
         keep_chunk(sender, chunk.hash, &chunk.data, tier, &data);
     }
 }
@@ -465,10 +501,11 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
 /// `put`: the bytes as one chunk (its hash is computed here, once), then
 /// `set_path` of that chunk's id. The id.
 pub fn put(sender: AccountNumber, path: &str, bytes: &[u8], tier: u8) -> String {
-    require(
-        bytes.len() <= CHUNK,
-        "put stores a file of one chunk, at most 1048576 bytes: a larger file is put as its chunks (putChunks, mkNode, setPath)",
-    );
+    // The format's one rule for how long a chunk may be, in its words,
+    // before anything is hashed.
+    if let Some(fault) = core::stored_chunk::length_fault(bytes) {
+        fail(fault);
+    }
     require_tier(tier);
     let hash = core::sha256(bytes);
     keep_chunk(sender, hash, bytes, tier, &chunk_data_to_write(tier));

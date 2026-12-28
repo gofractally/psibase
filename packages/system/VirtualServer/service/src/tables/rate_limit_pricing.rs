@@ -1,6 +1,7 @@
-use crate::adjuster::Adjuster;
+use crate::adjuster::{falls_too_slowly, Adjuster};
 use crate::math_utils::*;
 use crate::resource_type::ResourceType;
+use crate::roll::Rate;
 use crate::tables::tables::*;
 use psibase::*;
 
@@ -46,8 +47,12 @@ pub fn time_to_rate_ppm(t: u32) -> u32 {
 /// one with a rate of 0 for its rise never answers congestion: so every
 /// setter of such a time refuses a longer one (`too_long`), and the
 /// lowest rate there is on a chain is 1 part per million
-/// (gofractally/psibase#3403). The bound on the rounds of a fall rests
-/// on that (`Adjuster::apply_decrease`).
+/// (gofractally/psibase#3403).
+///
+/// A HALVING TIME IS HELD TO FAR LESS THAN THIS (gofractally/psibase#3478):
+/// to what lets the worst fall end in `adjuster::MAX_FALL_ROUNDS` rounds
+/// (`too_slow_a_fall`), 3,818 seconds for a price and 4,545 for the disk
+/// surge. A doubling time may be this long.
 ///
 /// (A rate is a whole number of parts per million, so the steps are
 /// coarse up here: every time from 462,099 seconds to this one makes the
@@ -68,6 +73,25 @@ pub fn too_long(name: &str, never: &str, seconds: u32) -> Option<String> {
     })
 }
 
+/// The words a setter refuses a halving time with where the worst fall
+/// at the rate it makes is longer than a fall may be
+/// (`adjuster::falls_too_slowly`, which says what the bound is and
+/// counts by the loop of a fall itself); nothing: it is taken. `name`
+/// is the setting as the setter calls it, `figure` what falls (`the
+/// price`), and `floor` the floor of the record the rate is for.
+///
+/// EVERY RATE OF FALLING THIS SERVICE PUTS IN A RECORD PASSES HERE
+/// FIRST: the three setters, and the records `init` makes.
+///
+/// THIS CHECK DOES NOT KEEP OUT A RATE OF 0, AND `too_long` DOES: a
+/// value that never falls makes no round, so its fall counts 0 rounds
+/// and passes here. A time so long that it makes a rate of 0 is refused
+/// by `too_long`, which each setter runs beside this. THE TWO STAY
+/// TOGETHER: neither is the other.
+pub fn too_slow_a_fall(name: &str, figure: &str, seconds: u32, floor: u64) -> Option<String> {
+    falls_too_slowly(name, figure, time_to_rate_ppm(seconds), floor)
+}
+
 /// The adjuster of a price as `init` makes it, from `now`: the price at 1,
 /// which is also its floor, and windows of a second.
 fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec) -> Adjuster {
@@ -78,6 +102,15 @@ fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec
     //   above 55% it increases; in between it holds steady.
     const DEFAULT_TARGET_MIN: u32 = 45_0000;
     const DEFAULT_TARGET_MAX: u32 = 55_0000;
+
+    if let Some(words) = too_slow_a_fall(
+        "halving time",
+        "the price",
+        halving_time_sec,
+        DEFAULT_FLOOR_DIFFICULTY,
+    ) {
+        abort_message(&words);
+    }
 
     Adjuster::new(
         DEFAULT_INITIAL_DIFFICULTY,
@@ -92,45 +125,9 @@ fn new_adjuster(doubling_time_sec: u32, halving_time_sec: u32, now: TimePointSec
     .unwrap_or_else(|words| abort_message(words))
 }
 
-// Updates avg_usage with an exponentially-weighted average, then zeroes out current_usage.
-// Counts the average usage, in PPM of total capacity, into the adjuster, as of `now`.
-fn update_average_usage(
-    avg_usage: &mut u64,
-    last_block_usage: &mut u64,
-    num_blocks_to_average: u8,
-    capacity: u64,
-    adjuster: &mut Adjuster,
-    now: TimePointSec,
-) -> (u32, u64) {
-    let n = num_blocks_to_average as u128;
-
-    // Exponential moving average (https://en.wikipedia.org/wiki/Exponential_smoothing):
-    //   avg = α * sample + (1 − α) * avg_prev
-    // Setting α = 1/N and multiplying through by N to keep everything in integer arithmetic:
-    //   avg = (sample + (N − 1) * avg_prev) / N
-    // (In 128 bits, and nothing is dropped where it is narrowed: `n` is at
-    // least 1, the setters and `init` giving no 0, and at most 255, so the
-    // sum is under 2^72 and the quotient is at most the larger of the two
-    // 64-bit figures it is the mean of.)
-    *avg_usage = ((*last_block_usage as u128 + (n - 1) * *avg_usage as u128) / n) as u64;
-
-    let ppm = ratio_to_ppm(*avg_usage, capacity);
-
-    // We need to clamp this to fit in u32, which is what the adjuster counts use in.
-    // This clamps it at u32 max, which means that if the usage is more than 4,294x over capacity,
-    //   then we lose the real multiple.
-    let ppm = ppm.min(u32::MAX as u128) as u32;
-
-    // (The adjuster answers its value before it takes this figure in:
-    // the price the block before was charged at.)
-    let price = adjuster.increment(ppm, now);
-
-    *last_block_usage = 0;
-
-    (ppm, price)
-}
-
-fn capacity(resource: ResourceType) -> u64 {
+/// A block's capacity of a rate-limited resource: one read of the
+/// network's specs.
+pub(crate) fn capacity(resource: ResourceType) -> u64 {
     let specs = NetworkSpecs::get_assert();
     match resource {
         ResourceType::Net => specs.net_bps,
@@ -168,6 +165,14 @@ impl RateLimitPricing {
     /// `get_assert`) and is changed in place, so that a change costs one
     /// read and one write, not a second read of the same row.
     ///
+    /// THE FIGURES OF A BLOCK ARE STORED AT THE BLOCK THIS RUN IS IN
+    /// FIRST (`figures::bring_up`, which does nothing where they are):
+    /// the caller's row has them so, `get`, and with the other rows left
+    /// at an earlier block the next roll would take this one over the
+    /// same blocks again. Every call `transact` makes of this service
+    /// has done it already, and this then finds so by its two reads;
+    /// it is for a write in any other run.
+    ///
     /// WARNING: between the caller's read and this write, nothing may change
     /// the row in the database, because this writes the whole row as the
     /// caller holds it. So in that span: no call to another service that
@@ -175,10 +180,18 @@ impl RateLimitPricing {
     /// write of this service's whose size changes (the node reports such a
     /// write through `useDiskSys`, which updates pricing rows: that nested
     /// update would be overwritten here).
-    /// (`consume`, `new_block` and the setters call no service in that
+    /// (`consume`, the roll and the setters call no service in that
     /// span: the price's adjuster is in the row, and the block's time is
     /// read from the node.)
-    fn save(&self) {
+    pub(crate) fn save(&self) {
+        crate::figures::bring_up();
+        self.store();
+    }
+
+    /// The row written as it lies here, and nothing before it: for
+    /// `figures::bring_up`, which writes the figures it brought up, and
+    /// for `save`. Every other write of the row goes through `save`.
+    pub(crate) fn store(&self) {
         crate::db::write::<RateLimitPricingTable, _>()
             .put(self)
             .unwrap();
@@ -188,11 +201,41 @@ impl RateLimitPricing {
         Self::get(resource).expect(&format!("resource {} not initialized", resource.name()))
     }
 
-    pub fn get(resource: ResourceType) -> Option<Self> {
+    /// The row AS IT IS STORED: its figures are of the block the disk
+    /// pricing row names (`DiskSurge::block`), which may be an earlier
+    /// one than this run is in. For the roll, and for whoever wants the
+    /// use counted since they were written (`can_push_tx`).
+    pub(crate) fn stored(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
         crate::db::read::<RateLimitPricingTable, _>()
             .get_index_pk()
             .get(&id)
+    }
+
+    /// The row, ITS FIGURES AT THE BLOCK THIS RUN IS IN: as it is stored
+    /// where they are of that block, and else brought up to it in memory
+    /// (`figures::rate_now`). Stores nothing.
+    pub fn get(resource: ResourceType) -> Option<Self> {
+        Self::stored(resource).map(crate::figures::rate_now)
+    }
+
+    /// The figures the roll moves (`roll::Rate`), with a block's
+    /// capacity: one read of the network's specs.
+    pub(crate) fn rate(&self) -> Rate {
+        Rate {
+            blocks: self.num_blocks_to_average,
+            capacity: capacity(self.resource()),
+            avg_usage: self.avg_usage,
+            current_usage: self.current_usage,
+            adjuster: self.adjuster.clone(),
+        }
+    }
+
+    /// Takes them back as the roll left them.
+    pub(crate) fn keep(&mut self, rate: Rate) {
+        self.avg_usage = rate.avg_usage;
+        self.current_usage = rate.current_usage;
+        self.adjuster = rate.adjuster;
     }
 
     fn resource(&self) -> ResourceType {
@@ -228,25 +271,6 @@ impl RateLimitPricing {
         amount_units
             .checked_mul(price)
             .expect(&format!("{} usage overflow", resource.name()))
-    }
-
-    /// Once a block, at its start; `now` is the block's time. Returns the
-    /// block before's use, in parts per million of the capacity, and the
-    /// price it was charged at.
-    pub fn new_block(&mut self, now: TimePointSec) -> (u32, u64) {
-        let resource = self.resource();
-
-        let last_block = update_average_usage(
-            &mut self.avg_usage,
-            &mut self.current_usage,
-            self.num_blocks_to_average,
-            capacity(resource),
-            &mut self.adjuster,
-            now,
-        );
-        self.save();
-
-        last_block
     }
 
     /// The price of a billable unit now: the adjuster's value at the time
@@ -286,6 +310,17 @@ impl RateLimitPricing {
             if let Some(words) = too_long(name, never, seconds) {
                 abort_message(&words);
             }
+        }
+        // (`too_long` above keeps out a rate of 0, which the check
+        // below passes: see `too_slow_a_fall`. A record's floor is the
+        // one it was made with: nothing sets it.)
+        if let Some(words) = too_slow_a_fall(
+            "halving time",
+            "the price",
+            halving_time_sec,
+            self.adjuster.floor_difficulty,
+        ) {
+            abort_message(&words);
         }
 
         self.doubling_time_sec = doubling_time_sec;

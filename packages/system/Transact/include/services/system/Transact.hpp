@@ -57,16 +57,61 @@ namespace SystemService
       /// sender of the first action of a transaction.
       static constexpr uint32_t firstAuthFlag = 0x4000'0000;
 
+      /// See header
+      ///
+      /// A node's own gateway asks.
+      ///
+      /// With this flag a caller says that the question is asked for a
+      /// transaction that came to this node over HTTP and is in no block
+      /// yet. Transact never sets it for a transaction in a block, nor
+      /// for one received from another node.
+      ///
+      /// The flag is the caller's word and no more. ANYBODY may send
+      /// `checkAuthSys` to an auth service as an action, with this flag
+      /// and with any `signedIn`, and that action runs in a block. So an
+      /// auth service answers from chain state and its arguments alone,
+      /// whether or not the flag is set, and reads nothing of the node's
+      /// own under it: a service that did would give a block one result
+      /// on one node and another on the next. (The tests of the gateway
+      /// check send exactly that action in a block: `asked_each_way` in
+      /// rust/node/psinode-native/tests/system_services.rs.)
+      ///
+      /// Most auth services take no notice of it: a key decides
+      /// everywhere. A service that leaves an account to the node that
+      /// hosts it answers by it. A service that passes the question on
+      /// to another account's service passes the flag on unchanged.
+      static constexpr uint32_t gatewayFlag = 0x2000'0000;
+
       /// Authenticate a top-level action or a `runAs` action
       ///
       /// * `flags`:          0 or more of the flag constants or'ed together
       /// * `sender`          The sender being requested for the action
       /// * `action`:         Action to authenticate
       /// * `claims`:         Claims in transaction (e.g. public keys)
-      bool checkAuthSys(uint32_t                    flags,
-                        psibase::AccountNumber      sender,
-                        ServiceMethod               action,
-                        std::vector<psibase::Claim> claims);
+      /// * `signedIn`:       The account whose sign-in the request carries,
+      ///                     where a node's own gateway asks (`gatewayFlag`);
+      ///                     otherwise none
+      ///
+      /// `signedIn` is the last argument and optional. A call that names
+      /// nobody is, byte for byte, the call as it was before the argument,
+      /// and an auth service that does not declare it reads the other
+      /// four: only a service that answers by a sign-in declares it. A
+      /// caller names it, as none where it has no sign-in to pass on.
+      ///
+      /// A YES BECAUSE OF `signedIn` NEEDS A YES WITH NO BIT. A block is
+      /// applied with no gateway. So an auth service may answer yes
+      /// because of `signedIn` only where its answer to the same question
+      /// with no `gatewayFlag` is also yes: the bit and the sign-in only
+      /// ever turn a yes into a no (as `auth-any` does for an account
+      /// that is left to its host). A service that said yes at a gateway
+      /// and no in a block would have a node let in what the block then
+      /// refuses. And whoever sets the bit and names a sign-in of his
+      /// choosing is then told nothing he would not be told with no bit.
+      bool checkAuthSys(uint32_t                              flags,
+                        psibase::AccountNumber                sender,
+                        ServiceMethod                         action,
+                        std::vector<psibase::Claim>           claims,
+                        std::optional<psibase::AccountNumber> signedIn);
 
       /// Verify that a particular user is allowed to use a
       /// particular auth service. Allows auth services to use user
@@ -118,7 +163,7 @@ namespace SystemService
                        std::optional<ServiceMethod>        method);
    };
    PSIO_REFLECT(AuthInterface,
-                method(checkAuthSys, flags, sender, action, claims),
+                method(checkAuthSys, flags, sender, action, claims, signedIn),
                 method(canAuthUserSys, user),
                 method(getDlgsSys, sender),
                 method(isAuthSys, sender, authorizers, method),
@@ -156,6 +201,27 @@ namespace SystemService
       PSIO_REFLECT(AuthTarget, sender, action)
    };
 
+   /// What a node's own gateway tells Transact of a transaction that came to
+   /// the node over HTTP and is in no block yet
+   ///
+   /// It is the last, optional argument of [Transact::checkFirstAuth] and
+   /// [Transact::execTrx]. A caller that names one says by that alone that a
+   /// node's gateway asks: Transact then sets [AuthInterface::gatewayFlag] in
+   /// every question it asks an auth service for that transaction, and passes
+   /// `signedIn` on with it. A gateway that names nobody is not no gateway:
+   /// the record is packed either way, and an account that is left to its
+   /// host is refused.
+   ///
+   /// A caller that names none is answered as before, byte for byte. The
+   /// entry a block's transactions are applied through takes no such
+   /// argument, so nothing in a block is asked about with it.
+   struct Gateway
+   {
+      /// The account whose sign-in the request carries, or none
+      std::optional<psibase::AccountNumber> signedIn;
+      PSIO_REFLECT(Gateway, signedIn)
+   };
+
    struct TransactStatus
    {
       bool enforceAuth = true;
@@ -167,9 +233,10 @@ namespace SystemService
    PSIO_REFLECT_TYPENAME(TransactStatusTable)
 
    // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names the
-   // account of the service this one tells of every block and every
-   // transaction, and which alone may mark a span of writes as the
-   // system's. NO ROW IS NO BILLING: no call is made, nothing is stored
+   // account of the service this one tells of every transaction (not of a
+   // block's start: gofractally/psibase#3478), and which alone may mark a
+   // span of writes as the system's. NO ROW IS NO BILLING: no call is
+   // made, nothing is stored
    // for it. The name of no billing service is written in this service's
    // code: only `setBillingService` writes the row, and only this account
    // sends it.
@@ -364,6 +431,30 @@ namespace SystemService
    using RunLimitTable = psibase::Table<RunLimit, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(RunLimitTable)
 
+   // THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478). A block's
+   // start is a transaction of the node's own, and no billing service is
+   // called in it. What it stored in the objective databases, added and
+   // removed as the node counted them, is kept in this one row until the
+   // next transaction that is settled, which hands it on with its own
+   // settlement (`finishTx`, in the system's bytes) and takes the row away.
+   // So a billing service's measure of what the chain holds does not
+   // drift, and nothing is called for it.
+   //
+   // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY WHERE
+   // A START STORED SOMETHING NET. A chain that names no billing service
+   // writes none; a start that stored nothing net writes nothing; where
+   // the row is there, a start's bytes join what it holds; and it goes
+   // when another service is named or none is (`setBillingService`). Its
+   // own bytes are in what it holds, from when it is made.
+   struct StartBytes
+   {
+      std::uint64_t added   = 0;
+      std::uint64_t removed = 0;
+   };
+   PSIO_REFLECT(StartBytes, added, removed)
+   using StartBytesTable = psibase::Table<StartBytes, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(StartBytesTable)
+
    /// All transactions enter the chain through this service
    ///
    /// This privileged service dispatches top-level actions to other
@@ -389,7 +480,8 @@ namespace SystemService
                                             CallbacksTable,
                                             EventIndexerTable,
                                             SnapshotInfoTable,
-                                            RunLimitTable>;
+                                            RunLimitTable,
+                                            StartBytesTable>;
 
       /// The default run limit where the row is absent: 200 ms
       static constexpr std::uint64_t defaultRunLimitNs = 200'000'000;
@@ -419,8 +511,17 @@ namespace SystemService
       void startBlock();
 
       /// Called by RTransact to execute a transaction speculatively
+      ///
+      /// * `gateway`: what the node's gateway tells of the transaction,
+      ///   where it came to this node over HTTP ([Gateway]); otherwise
+      ///   none. With one, every sender's auth service is asked with
+      ///   [AuthInterface::gatewayFlag] and the gateway's `signedIn`.
+      ///
+      /// `gateway` is the last argument and optional: a call that names
+      /// none is, byte for byte, the call as it was before the argument.
       void execTrx(psio::pssz_view<psio::shared_pssz<psibase::Transaction>> transaction,
-                   bool                                                          speculative);
+                   bool                                                          speculative,
+                   std::optional<Gateway>                                        gateway);
 
       /// Sets the time between snapshots
       ///
@@ -539,18 +640,53 @@ namespace SystemService
       bool isAuth(std::vector<AuthTarget> actions, std::vector<psibase::AccountNumber> authorizers);
 
       /// Checks authorization for the sender of the first action
+      ///
+      /// * `gateway`: what the node's gateway tells of the transaction,
+      ///   where it came to this node over HTTP ([Gateway]); otherwise
+      ///   none. With one, the sender's auth service is asked with
+      ///   [AuthInterface::gatewayFlag] and the gateway's `signedIn`.
+      ///
+      /// `gateway` is the last argument and optional: a call that names
+      /// none is, byte for byte, the call as it was before the argument.
+      ///
+      /// ANYBODY MAY ASK, with any gateway: this is a question. It stores
+      /// nothing and its answer lets nothing through; a caller that names
+      /// a sign-in nobody made learns what that account's auth service
+      /// would answer, which anybody can ask that service itself.
       bool checkFirstAuth(psibase::Checksum256                   id,
-                          psio::pssz_view<psibase::Transaction> transaction);
+                          psio::pssz_view<psibase::Transaction> transaction,
+                          std::optional<Gateway>                gateway);
 
       /// Names the service that bills, or none (gofractally/psibase#3467).
       ///
-      /// While one is named, this service tells it of every block
-      /// (`notifyBlock`) and of every transaction (`prestartTx`,
-      /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
-      /// `sysStored`: the interface `VirtualServer` declares, sent to the
-      /// account named here), and takes `systemWrite` from it alone.
-      /// While none is named it makes none of these calls and stores
-      /// nothing for them: a chain that never sends this has no billing.
+      /// While one is named, this service tells it of every transaction
+      /// (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+      /// `finishTx`, `sysStored`: the interface `VirtualServer` declares,
+      /// sent to the account named here), and takes `systemWrite` from it
+      /// alone. While none is named it makes none of these calls and
+      /// stores nothing for them: a chain that never sends this has no
+      /// billing.
+      ///
+      /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
+      /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT
+      /// NAMES THE BILLING SERVICE: a transaction of exactly this one
+      /// action, sent by `transact` (`isSetBillingService`). So a billing
+      /// service that ABORTS IN ITS CALLS OR HAS NO CODE stops no block,
+      /// and the transaction that takes it away is not stopped by it.
+      /// (One that DOES NOT RETURN from a call is not held by this: the
+      /// run in which the queue asks it has no time limit in either node
+      /// program, and `setCpuLimit` has no upper bound.
+      /// gofractally/psibase#3507.) That transaction is a transaction in
+      /// everything else: its authority is checked, the default run limit
+      /// is armed for it, it is recorded as applied, and the service it
+      /// names is started.
+      ///
+      /// THE WAY OUT ON A BOOTED CHAIN IS THAT ONE TRANSACTION, SIGNED BY
+      /// ENOUGH PRODUCERS. There `transact` answers to `root`, and `root`
+      /// to the producers' strong threshold: the transaction carries the
+      /// claims of that many producers' own accounts. A PROPOSAL IS NOT A
+      /// WAY OUT: a proposal's own transactions are billed, and are
+      /// stopped by the service they mean to remove.
       ///
       /// The sender must be `transact` itself. No service turns itself on.
       ///
@@ -559,9 +695,15 @@ namespace SystemService
       /// action of the billing interface. What a billing service is called
       /// with, and what it must hold its start to, is listed in one place:
       /// the head of `rust/psibase/src/services/virtual_server.rs`. If the
-      /// start action aborts the set fails with it. What the transaction
-      /// stored up to the return of the start action is not told at its
-      /// settlement; what it stores after is.
+      /// start action aborts the set fails with it. In a transaction
+      /// that is settled (one that holds this action beside others), what
+      /// the transaction stored up to the return of the start action is
+      /// not told at its settlement, and what it stores after is. THE ONE
+      /// TRANSACTION above has no settlement. The record of its
+      /// application is written before its action runs, so a service
+      /// that counts what the chain holds in its start has counted it;
+      /// what the transaction stores after the start has returned (its
+      /// tail, after the action) is told to nobody.
       ///
       /// None calls nobody. A set from one service to another calls the new
       /// one only. A set that names the service that is set already changes
@@ -661,7 +803,7 @@ namespace SystemService
                 method(startBoot, bootTransactions),
                 method(finishBoot),
                 method(startBlock),
-                method(execTrx, transaction, speculative),
+                method(execTrx, transaction, speculative, gateway),
                 method(setSnapTime, seconds),
                 method(setMaxBlockSize, bytes),
                 method(setMaxUiEvents, count),
@@ -673,7 +815,7 @@ namespace SystemService
                 method(regEvIdx, service),
                 method(runAs, action, allowedActions),
                 method(isAuth, actions, authorizers),
-                method(checkFirstAuth, id, transaction),
+                method(checkFirstAuth, id, transaction, gateway),
                 method(setBillingService, service),
                 method(getBillingService),
                 method(setRunLimit, nanoseconds),
@@ -814,5 +956,21 @@ namespace SystemService
    inline bool isStartBlock(psio::pssz_view<psibase::Transaction> tx)
    {
       return tx.actions().size() == 1 && isStartBlock(tx.actions()[0]);
+   }
+
+   // THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
+   // (gofractally/psibase#3478): exactly one action, `setBillingService`
+   // of `transact`, sent by the account `transact`. It makes none of a
+   // transaction's calls to a billing service, and the queue asks no
+   // billing service before it hands it out. The same action from another
+   // sender, or beside another action, is an ordinary transaction.
+   inline bool isSetBillingService(psio::pssz_view<psibase::Action> act)
+   {
+      return act.sender() == Transact::service && act.service() == Transact::service &&
+             act.method() == psibase::MethodNumber{"setBillingService"};
+   }
+   inline bool isSetBillingService(psio::pssz_view<psibase::Transaction> tx)
+   {
+      return tx.actions().size() == 1 && isSetBillingService(tx.actions()[0]);
    }
 }  // namespace SystemService

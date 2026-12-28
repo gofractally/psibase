@@ -89,19 +89,26 @@ fn number(name: &str) -> u64 {
     AccountNumber::from_text(name).unwrap().value
 }
 
-/// The ids of the vector's keys that a checker account holds now, in these
-/// tests, and the account that does (the ids are those of
-/// doc/consensus/vectors/code-id.json). Nobody holds the other two ids of
-/// the file.
+/// The hashes of the vector's keys that a checker account holds now, in
+/// these tests, and the account that does (the hashes are those of
+/// doc/consensus/vectors/checkers.json). Nobody holds the other two hashes
+/// of the file.
 const HELD: [(&str, &str); 2] = [
-    ("verify-k1", "93a44bbb96c75121"),
-    ("verify-r1", "98a79e4eef215b72"),
+    (
+        "verify-k1",
+        "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
+    ),
+    ("verify-r1", R1),
 ];
+/// The hash the file's keys are mostly stored with: of the code `verify-r1`
+/// holds in it.
+const R1: &str = "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
 
-/// The node's list of checkers, as a node answers it: 16 bytes an entry.
+/// The node's list of checkers, as a node answers it: 40 bytes an entry,
+/// the account's number and the hash of the code it holds.
 fn checkers() -> Vec<u8> {
     HELD.iter()
-        .flat_map(|(account, id)| [number(account).to_le_bytes().to_vec(), unhex(id)].concat())
+        .flat_map(|(account, hash)| [number(account).to_le_bytes().to_vec(), unhex(hash)].concat())
         .collect()
 }
 
@@ -217,13 +224,13 @@ fn the_request(case: &Value) -> Asked {
 }
 
 /// A key as a screen is told it, from the file's plain members: its
-/// checker's 8 bytes, the account that holds that code now (none: no name),
+/// checker's 32 bytes, the account that holds that code now (none: no name),
 /// its number, and the end of its text.
 fn key_info(key: &Value) -> KeyInfo {
     let checker = text(key, "checker");
     let der = unhex(text(key, "key"));
     let pem = auth_sig_record::Key {
-        checker: [1; 8],
+        checker: [1; 32],
         key: der,
         seq: 0,
     }
@@ -232,7 +239,7 @@ fn key_info(key: &Value) -> KeyInfo {
         checker: unhex(checker),
         checker_account: HELD
             .iter()
-            .find(|(_, id)| *id == checker)
+            .find(|(_, hash)| *hash == checker)
             .map_or_else(String::new, |(account, _)| account.to_string()),
         sequence: member(key, "seq").as_u64().expect("`seq`"),
         ending: ending(&pem),
@@ -360,7 +367,7 @@ fn an_accounts_status_is_what_the_vectors_answer_says() {
             heidi.sign_in.sequence,
             heidi.sign_in.ending.as_str()
         ),
-        (&unhex("98a79e4eef215b72")[..], "verify-r1", 2, "QkJCQkJA")
+        (&unhex(R1)[..], "verify-r1", 2, "QkJCQkJA")
     );
     assert_eq!(
         (heidi.owner.sequence, heidi.owner.ending.as_str()),
@@ -447,19 +454,20 @@ fn with_no_account_named_the_signed_in_accounts_record_is_asked() {
     assert!(asked.is_empty());
 }
 
-/// `answer` with the `nth` place where the 8 bytes `id` stand made 8 zero
-/// bytes.
-fn without_id(answer: &[u8], id: &str, nth: usize) -> Vec<u8> {
-    let id = unhex(id);
+/// `answer` with the `nth` place where the 32 bytes `hash` stand made 32
+/// zero bytes.
+fn without_hash(answer: &[u8], hash: &str, nth: usize) -> Vec<u8> {
+    let hash = unhex(hash);
+    assert_eq!(hash.len(), 32);
     let at = answer
-        .windows(8)
+        .windows(32)
         .enumerate()
-        .filter(|(_, window)| *window == id.as_slice())
+        .filter(|(_, window)| *window == hash.as_slice())
         .map(|(at, _)| at)
         .nth(nth)
-        .expect("the id is in the answer that many times");
+        .expect("the hash is in the answer that many times");
     let mut out = answer.to_vec();
-    out[at..at + 8].fill(0);
+    out[at..at + 32].fill(0);
     out
 }
 
@@ -483,7 +491,7 @@ fn answer_without_sets(account: &str) -> Vec<u8> {
 /// that was not read is not 0); "you may not be told" not told apart from
 /// the other refusals (it is the failure `not-signed-in`), or told in the
 /// service's sentence, which is no sentence for a person (the words are
-/// the plugin's own: [`not_signed_in_as`]); a key whose stored id is 8
+/// the plugin's own: [`not_signed_in_as`]); a key whose stored hash is 32
 /// zero bytes shown as a key; and a failure of the host said in other
 /// words than its own.
 /// After a refusal nothing more is asked: not the list of checkers, and
@@ -500,18 +508,14 @@ fn what_is_no_record_fails_the_read_in_words() {
     let said = |why: &Error| (why.kind().to_string(), why.text().to_string());
     let plain = |text: &str| (kind::PLUGIN.to_string(), text.to_string());
 
-    // The sign-in key's id is 8 zero bytes (frank's keys have one id: the
-    // owner key's is its first place in the answer, the sign-in key's its
-    // second).
-    let why = refused(Service::Answers(&without_id(
-        &answer,
-        "98a79e4eef215b72",
-        1,
-    )));
+    // The sign-in key's hash is 32 zero bytes (frank's keys have one hash:
+    // the owner key's is its first place in the answer, the sign-in key's
+    // its second).
+    let why = refused(Service::Answers(&without_hash(&answer, R1, 1)));
     assert_eq!(
         said(&why),
         plain(
-            "the account's record cannot be read: the id stored with the key `active` is 8 \
+            "the account's record cannot be read: the hash stored with the key `active` is 32 \
              zero bytes, which name no code"
         )
     );

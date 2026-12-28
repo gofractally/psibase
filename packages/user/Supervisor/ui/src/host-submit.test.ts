@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
+import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import * as psio from "../../../../../external/psio/js/src/index";
 import { recordRequest } from "./auth-record";
@@ -102,7 +103,7 @@ const PACKED_HEAD = Uint8Array.from(
     (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as { signingHead: { packed: string }[] }).signingHead[0].packed.match(/../g)!,
     (b) => parseInt(b, 16),
 );
-const THE_HEAD = transactionBytes.readSigningHead(PACKED_HEAD);
+const THE_HEAD = readSigningHead(PACKED_HEAD);
 /** What a key signs for a packed `Transaction` built for that head: the hash for the head's block and the transaction's id. */
 const signsFor = (packed: Uint8Array) => sha256(transactionBytes.signedPreimage(THE_HEAD.refBlockId, sha256(packed)));
 /** Whether the test's `finish-tx` asks the host for the signing's head first, as every signer does. A case switches it off to show what then leaves: nothing. */
@@ -825,12 +826,13 @@ describe("Supervisor.hostSubmit", () => {
         /**
          * HOW A SUBMIT OF ONE PIECE OF `bridgev` ENDS WHERE `bridgev` HOLDS CODE OF THIS HASH, by the frame's own
          * readers: the network's list is the vector file's three default checkers, the second of which is the hash
-         * the signer of these tests claims for its key (`transactionFor`); the sender's record is the vector file's.
-         * Answers how it ended, whether anything was started, and how many transactions left.
+         * the signer of these tests claims for its key (`transactionFor`); the sender's record is the vector file's,
+         * or the answer a case hands (`recorded`, as hex). Answers how it ended, whether anything was started, and
+         * how many transactions left.
          */
-        const endedWhereBridgevHolds = async (codeHash: string) => {
+        const endedWhereBridgevHolds = async (codeHash: string, recorded = recordOfAlice().answer) => {
             keyHashes.real = true;
-            chain(true, undefined, {}, { listed: hashBytes(DEFAULT_CHECKERS.packed), recorded: hashBytes(recordOfAlice().answer), codes: { bridgev: codeRow("bridgev", codeHash) } });
+            chain(true, undefined, {}, { listed: hashBytes(DEFAULT_CHECKERS.packed), recorded: hashBytes(recorded), codes: { bridgev: codeRow("bridgev", codeHash) } });
             const { supervisor, calls, pushed } = supervisorWith("alice");
             // (The token the frame holds for the person's queries, which its questions to the node carry.)
             vi.spyOn(supervisor as unknown as { getActiveQueryToken: () => string | undefined }, "getActiveQueryToken").mockReturnValue("t0k");
@@ -840,16 +842,6 @@ describe("Supervisor.hostSubmit", () => {
             );
             return [ended, txCalls(calls).length > 0, pushed.length];
         };
-        /**
-         * HELD, NOT RED. The records of record-pql.json still answer, beside each key, a checker of the width before
-         * the whole hash, and the seam (stored-checker.ts) takes 32 bytes and nothing shorter: what the sender's
-         * record holds beside a key cannot reach a check from that file. The test is SKIPPED UNDER ITS OWN NAME, with
-         * this reason in its name, and with what turns it back: THE FILE MADE AGAIN BY ITS MAKER, the service's own
-         * test (packages/system/AuthSig/test/src/AuthSig-pql-test.cpp), which writes it from the running service;
-         * nobody writes it by hand. The test is turned back in the commit that follows the file's.
-         */
-        const HELD = "HELD: record-pql.json still holds checkers of eight bytes; turned back when its maker, AuthSig's test AuthSig-pql-test.cpp, has written the file again from the running service";
-        const held = (name: string, body: () => Promise<void>) => it.skip(`${name} [${HELD}]`, body);
 
         it("EVIDENCE NEVER NAMES A KEY CHECKER, BY THE HASH OF ITS CODE, as the frame's own readers say it: an account that holds a copy of the code a checker account holds today is refused before anything is started; code whose hash differs from that one in its last byte only, and any other code, is signed for", async () => {
             // (The first of the list, verify-k1's, as `setcode` writes a hash; and the same but for its last byte.)
@@ -866,10 +858,15 @@ describe("Supervisor.hostSubmit", () => {
             expect([...new Set(asked)]).toEqual([["auth-sig", "/pql", "POST", "no-store", "application/x-pql", "Bearer t0k", Array.from(recordRequest("alice"), (b) => b.toString(16).padStart(2, "0")).join("")].join(" | ")]);
         });
 
-        held("EVIDENCE NEVER NAMES A KEY CHECKER, BY THE HASH OF ITS CODE, as the frame's own readers say it: an account that holds a copy of the code the sender's record holds beside a key is refused before anything is started", async () => {
-            // (What the file states the record holds beside alice's owner key, as `setcode` writes a hash.)
-            const recorded = recordOfAlice().record!.owner.checker.toUpperCase();
-            expect(await endedWhereBridgevHolds(recorded)).toEqual([expect.stringMatching(/evidence: bridgev holds code that checks a key/), false, 0]);
+        it("EVIDENCE NEVER NAMES A KEY CHECKER, BY THE HASH OF ITS CODE, as the frame's own readers say it: an account that holds a copy of the code the sender's record holds beside a key is refused before anything is started", async () => {
+            // BY THE RECORD ALONE, not by the list: the record handed here is the file's answer with the hash beside
+            // alice's owner key written over, wherever the answer holds it, by one made up here (of a text that is no
+            // code), and the list of this world does not hold that one.
+            const { answer, record } = recordOfAlice();
+            const madeUp = hashText(sha256(new TextEncoder().encode("a text that is no checker's code")));
+            expect(DEFAULT_CHECKERS.entries.map((entry) => entry.codeHash), "the list this world hands").not.toContain(madeUp);
+            // (bridgev's code by that hash, as `setcode` writes one.)
+            expect(await endedWhereBridgevHolds(madeUp.toUpperCase(), answer.split(record!.owner.checker).join(madeUp))).toEqual([expect.stringMatching(/evidence: bridgev holds code that checks a key/), false, 0]);
         });
 
         it("WHERE THE SENDER'S RECORD DID NOT COME NOTHING IS SIGNED, by the frame's own reader: a node that does not answer the prepared question is not 'an account with no record'; the same node answering it, the transaction leaves", async () => {
@@ -1985,7 +1982,7 @@ type How = {
     flags?: number;
     expiration?: bigint;
     /** What the key store is asked to sign, where it is not the hash for the head's block and the transaction's id. */
-    digest?: (id: Uint8Array, head: transactionBytes.SigningHead) => Uint8Array;
+    digest?: (id: Uint8Array, head: SigningHead) => Uint8Array;
     /** The actions the transaction is built of, where they are not the ones that were added. */
     actions?: <T>(added: T[]) => T[];
     /** The key the transaction's claim names, where it is not the one the key store is asked to sign with. */
@@ -2007,7 +2004,7 @@ const headSigner = (how: How = {}, nodeSays: () => { status: number; body?: Uint
         "alice",
         -1,
         (added, _push, _carried, { send }) => {
-            const head = transactionBytes.readSigningHead(made.supervisor.headForSigning()!.body!.val as Uint8Array);
+            const head = readSigningHead(made.supervisor.headForSigning()!.body!.val as Uint8Array);
             const packed = packTransaction(
                 how.actions ? how.actions(added) : added,
                 {
@@ -2275,7 +2272,7 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
                 return "the call's answer";
             }
             if (args.service !== "transact" || args.method !== "finish-tx") return null;
-            const head = transactionBytes.readSigningHead(supervisor.headForSigning()!.body!.val as Uint8Array);
+            const head = readSigningHead(supervisor.headForSigning()!.body!.val as Uint8Array);
             const packed = packTransaction(
                 [{ sender: "alice", ...action("tokens") }],
                 { expiration: head.headTime + 8n, flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: transactionBytes.signatureBudget(head.claimGasLimit, head.claimGasSetup, 1)! },

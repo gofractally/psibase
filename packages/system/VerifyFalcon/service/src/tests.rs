@@ -1,6 +1,6 @@
-//! The built service, run as the node runs a verify service: `verifySys`
-//! in verify mode with the signed hash, the claim and the proof, and
-//! nothing else. (The rules themselves are held to the library's known
+//! The built service, run as the node runs the code of a claim: by its
+//! hash, `verifySys` in verify mode with the signed hash, the claim and the
+//! proof, and nothing else. (The rules themselves are held to the library's known
 //! answers in ../../core/tests/vectors.rs.)
 
 use fn_dsa_comm::shake::SHAKE256;
@@ -10,7 +10,7 @@ use fn_dsa_sign::{
     sign_key_size, signature_size, vrfy_key_size, SigningKey, SigningKey512, DOMAIN_NONE,
     HASH_ID_RAW,
 };
-use psibase::{account, AccountNumber, Action, MethodNumber, RunMode};
+use psibase::{account, AccountNumber, RunMode};
 
 const SERVICE: AccountNumber = account!("verify-fn5");
 const ID: [u8; 32] = [0x5a; 32];
@@ -55,25 +55,21 @@ fn signed(seed: &[u8], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
 /// What the service answered: nothing, or the text it refused with.
 ///
-/// In verify mode the node finds code by its id and never by an account
+/// In verify mode the node finds code by its hash and never by an account
 /// (a claim's code, doc/consensus/claims-build.md, 3.2): so the action and
-/// the claim name the id of the code the service's account holds on this
-/// chain, read from the chain. The account's number in that place is
-/// refused before any code runs.
+/// the claim name the hash of the code the service's account holds on
+/// this chain, read from the chain. The library forms the action
+/// (`make_verify`); one that names an account is refused before any code
+/// runs.
 fn verify(chain: &psibase::Chain, id: &[u8; 32], key: &[u8], proof: &[u8]) -> Option<String> {
     let checker = chain
-        .code_id_of(SERVICE)
+        .code_hash_of(SERVICE)
         .expect("the verify service holds code on this chain");
-    let claim = psibase::key_claim(checker, key);
+    let claim = psibase::key_claim(&checker, key);
     let trace = chain.run_action(
         RunMode::VERIFY,
         true,
-        Action {
-            sender: AccountNumber::default(),
-            service: claim.service,
-            method: MethodNumber::from("verifySys"),
-            rawData: psio::to_pssz(&(*id, claim, proof.to_vec())).into(),
-        },
+        psibase::make_verify(id, &claim, proof),
     );
     trace
         .error

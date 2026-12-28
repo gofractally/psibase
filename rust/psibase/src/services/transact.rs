@@ -15,6 +15,39 @@ pub struct AuthTarget {
     action: Option<ServiceMethod>,
 }
 
+/// What a node's own gateway tells Transact of a transaction that came to
+/// the node over HTTP and is in no block yet
+///
+/// It is the last, optional argument of
+/// [checkFirstAuth](crate::services::transact::Actions::checkFirstAuth)
+/// and [execTrx](crate::services::transact::Actions::execTrx). A caller
+/// that names one says by that alone that a node's gateway asks: Transact
+/// then sets `GATEWAY_FLAG` in every question it asks an auth service for
+/// that transaction, and passes `signedIn` on with it.
+/// A gateway that names nobody is not no gateway: the record is packed
+/// either way, and an account that is left to its host is refused.
+///
+/// A caller that names none is answered as before, byte for byte. The
+/// entry a block's transactions are applied through takes no such
+/// argument, so nothing in a block is asked about with it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct Gateway {
+    /// The account whose sign-in the request carries, or none
+    pub signedIn: Option<AccountNumber>,
+}
+
 /// Authenticate actions
 ///
 /// [transact](crate::services::transact::Actions)
@@ -66,6 +99,29 @@ pub mod auth_interface {
     /// sender of the first action of a transaction.
     pub const FIRST_AUTH_FLAG: u32 = 0x4000_0000;
 
+    /// A node's own gateway asks.
+    ///
+    /// With this flag a caller says that the question is asked for a
+    /// transaction that came to this node over HTTP and is in no block
+    /// yet. Transact never sets it for a transaction in a block, nor
+    /// for one received from another node.
+    ///
+    /// The flag is the caller's word and no more. ANYBODY may send
+    /// `checkAuthSys` to an auth service as an action, with this flag
+    /// and with any `signedIn`, and that action runs in a block. So an
+    /// auth service answers from chain state and its arguments alone,
+    /// whether or not the flag is set, and reads nothing of the node's
+    /// own under it: a service that did would give a block one result
+    /// on one node and another on the next. (The tests of the gateway
+    /// check send exactly that action in a block: `asked_each_way` in
+    /// rust/node/psinode-native/tests/system_services.rs.)
+    ///
+    /// Most auth services take no notice of it: a key decides
+    /// everywhere. A service that leaves an account to the node that
+    /// hosts it answers by it. A service that passes the question on
+    /// to another account's service passes the flag on unchanged.
+    pub const GATEWAY_FLAG: u32 = 0x2000_0000;
+
     /// Authenticate a top-level action or a `runAs` action
     ///
     /// * `flags`:          0 or more of the flag constants or'ed
@@ -73,12 +129,32 @@ pub mod auth_interface {
     /// * `sender`:         The sender being requested for the action
     /// * `action`:         Action to authenticate
     /// * `claims`:         Claims in transaction (e.g. public keys)
+    /// * `signedIn`:       The account whose sign-in the request
+    ///                     carries, where a node's own gateway asks
+    ///                     (`GATEWAY_FLAG`); otherwise none
+    ///
+    /// `signedIn` is the last argument and optional. A call that names
+    /// nobody is, byte for byte, the call as it was before the argument,
+    /// and an auth service that does not declare it reads the other
+    /// four: only a service that answers by a sign-in declares it. A
+    /// caller names it, as none where it has no sign-in to pass on.
+    ///
+    /// A YES BECAUSE OF `signedIn` NEEDS A YES WITH NO BIT. A block is
+    /// applied with no gateway. So an auth service may answer yes
+    /// because of `signedIn` only where its answer to the same question
+    /// with no `GATEWAY_FLAG` is also yes: the bit and the sign-in only
+    /// ever turn a yes into a no (as `auth-any` does for an account
+    /// that is left to its host). A service that said yes at a gateway
+    /// and no in a block would have a node let in what the block then
+    /// refuses. And whoever sets the bit and names a sign-in of his
+    /// choosing is then told nothing he would not be told with no bit.
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: crate::AccountNumber,
         action: crate::ServiceMethod,
         claims: Vec<crate::Claim>,
+        signedIn: Option<crate::AccountNumber>,
     ) -> bool {
         unimplemented!()
     }
@@ -159,7 +235,7 @@ pub mod auth_interface {
 #[crate::service(name = "transact", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{AuthTarget, CallbackType};
+    use super::{AuthTarget, CallbackType, Gateway};
     use crate::{AccountNumber, Action, Checksum256, Transaction};
 
     /// Only called once, immediately after the boot transaction.
@@ -192,8 +268,20 @@ mod service {
     }
 
     /// Called by RTransact to execute a transaction speculatively
+    ///
+    /// * `gateway`: what the node's gateway tells of the transaction,
+    ///   where it came to this node over HTTP ([Gateway]); otherwise
+    ///   none. With one, every sender's auth service is asked with
+    ///   `GATEWAY_FLAG` and the gateway's `signedIn`.
+    ///
+    /// `gateway` is the last argument and optional: a call that names
+    /// none is, byte for byte, the call as it was before the argument.
     #[action]
-    fn execTrx(transaction: psio::pssz::Nested<Transaction>, speculative: bool) {
+    fn execTrx(
+        transaction: psio::pssz::Nested<Transaction>,
+        speculative: bool,
+        gateway: Option<Gateway>,
+    ) {
         unimplemented!()
     }
 
@@ -327,20 +415,53 @@ mod service {
     }
 
     /// Checks authorization for the sender of the first action
+    ///
+    /// * `gateway`: what the node's gateway tells of the transaction,
+    ///   where it came to this node over HTTP ([Gateway]); otherwise
+    ///   none. With one, the sender's auth service is asked with
+    ///   `GATEWAY_FLAG` and the gateway's `signedIn`.
+    ///
+    /// `gateway` is the last argument and optional: a call that names
+    /// none is, byte for byte, the call as it was before the argument.
+    ///
+    /// ANYBODY MAY ASK, with any gateway: this is a question. It stores
+    /// nothing and its answer lets nothing through; a caller that names
+    /// a sign-in nobody made learns what that account's auth service
+    /// would answer, which anybody can ask that service itself.
     #[action]
-    fn checkFirstAuth(id: Checksum256, transaction: Transaction) -> bool {
+    fn checkFirstAuth(id: Checksum256, transaction: Transaction, gateway: Option<Gateway>) -> bool {
         unimplemented!()
     }
 
     /// Names the service that bills, or none (gofractally/psibase#3467).
     ///
-    /// While one is named, this service tells it of every block
-    /// (`notifyBlock`) and of every transaction (`prestartTx`,
-    /// `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
-    /// `sysStored`: the interface of `services::virtual_server`, sent to
-    /// the account named here), and takes `systemWrite` from it alone.
-    /// While none is named it makes none of these calls and stores
-    /// nothing for them: a chain that never sends this has no billing.
+    /// While one is named, this service tells it of every transaction
+    /// (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+    /// `finishTx`, `sysStored`: the interface of
+    /// `services::virtual_server`, sent to the account named here), and
+    /// takes `systemWrite` from it alone. While none is named it makes
+    /// none of these calls and stores nothing for them: a chain that
+    /// never sends this has no billing.
+    ///
+    /// NO BILLING SERVICE IS CALLED AT A BLOCK'S START
+    /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT
+    /// NAMES THE BILLING SERVICE: a transaction of exactly this one
+    /// action, sent by `transact`. So a billing service that ABORTS IN
+    /// ITS CALLS OR HAS NO CODE stops no block, and the transaction that
+    /// takes it away is not stopped by it. (One that DOES NOT RETURN
+    /// from a call is not held by this: the run in which the queue asks
+    /// it has no time limit in either node program, and `setCpuLimit`
+    /// has no upper bound. gofractally/psibase#3507.) That transaction
+    /// is a transaction in everything else: its authority is checked,
+    /// the default run limit is armed for it, it is recorded as applied,
+    /// and the service it names is started.
+    ///
+    /// THE WAY OUT ON A BOOTED CHAIN IS THAT ONE TRANSACTION, SIGNED BY
+    /// ENOUGH PRODUCERS. There `transact` answers to `root`, and `root`
+    /// to the producers' strong threshold: the transaction carries the
+    /// claims of that many producers' own accounts. A PROPOSAL IS NOT A
+    /// WAY OUT: a proposal's own transactions are billed, and are
+    /// stopped by the service they mean to remove.
     ///
     /// The sender must be `transact` itself. No service turns itself on.
     ///
@@ -349,9 +470,14 @@ mod service {
     /// action of the billing interface. What a billing service is called
     /// with, and what it must hold its start to, is listed in one place:
     /// the head of `services::virtual_server`. If the start action aborts
-    /// the set fails with it. What the transaction stored up to the
-    /// return of the start action is not told at its settlement; what it
-    /// stores after is.
+    /// the set fails with it. In a transaction that is settled (one that
+    /// holds this action beside others), what the transaction stored up
+    /// to the return of the start action is not told at its settlement,
+    /// and what it stores after is. THE ONE TRANSACTION above has no
+    /// settlement. The record of its application is written before its
+    /// action runs, so a service that counts what the chain holds in its
+    /// start has counted it; what the transaction stores after the start
+    /// has returned (its tail, after the action) is told to nobody.
     ///
     /// None calls nobody. A set from one service to another calls the new
     /// one only. A set that names the service that is set already changes

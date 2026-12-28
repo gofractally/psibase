@@ -32,15 +32,15 @@ pub const SERVICE: &str = "auth-multi";
 
 /// One member: an account, or a key (`key` set).
 ///
-/// A KEY'S CHECKER IS 8 BYTES, NEVER A NAME. `checker` is the id of the
+/// A KEY'S CHECKER IS 32 BYTES, NEVER A NAME. `checker` is the hash of the
 /// code that checks the key's signatures, as the record holds it: what a
 /// claim for the key names. A page that hands a record back
-/// (`propose_set_record`) hands back, for A KEY THAT STAYS, the 8 bytes it
+/// (`propose_set_record`) hands back, for A KEY THAT STAYS, the 32 bytes it
 /// read here: they are taken as they were read and never replaced. A NEW
-/// KEY is handed in with `checker` EMPTY: no page works out an id. The
-/// plugin gives the key the id of the code that the checker account of the
+/// KEY is handed in with `checker` EMPTY: no page works out a hash. The
+/// plugin gives the key the hash of the code that the checker account of the
 /// key's type holds now, from the node's list, and refuses in words where
-/// that list has no checker for the type. A checker of 8 zero bytes is
+/// that list has no checker for the type. A checker of 32 zero bytes is
 /// refused both ways: they name no code.
 ///
 /// WHICH OF THE TWO A KEY IS, THE CALLER SAYS, by handing the checker in or
@@ -54,12 +54,12 @@ pub const SERVICE: &str = "auth-multi";
 /// not hand it back: it may be left out of a member that is handed in
 /// (which is why it is optional: a host reads a member that is left out
 /// only where it is optional), and whatever is there is not read, not
-/// compared and never made into an id.
+/// compared and never made into a hash.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Member {
     /// Empty for a key.
     pub account: String,
-    /// The id of the code that checks the key's signatures: 8 bytes.
+    /// The hash of the code that checks the key's signatures: 32 bytes.
     /// Empty for an account, and for a new key that is handed in.
     pub checker: Vec<u8>,
     /// FOR SHOWING ONLY. In what `record` answers it is always there: the

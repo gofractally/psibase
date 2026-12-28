@@ -23,13 +23,14 @@ use crate::tables::disk::{
 };
 use crate::tables::tables::{
     CapacityPricing, CapacityPricingTable, DiskAccountRow, DiskAccountTable, DiskPool, DiskSurge,
+    IndexPoint, IndexPointsTable,
 };
 use crate::Wrapper;
 use psibase::services::token_types::{Quantity, TID};
 use psibase::services::virtual_server::{Billed, DiskAccount, DiskIndex, DiskParams, SURGE_FLOOR};
 use psibase::{
-    account, tester::PRODUCER_ACCOUNT, AccountNumber, Action, Chain, Push, RunMode, ServiceWrapper,
-    Table, TransactionTrace,
+    account, status_key, tester::PRODUCER_ACCOUNT, AccountNumber, Action, Chain, Push, RunMode,
+    ServiceWrapper, StatusRow, Table, TransactionTrace,
 };
 
 type Storage = t_storage::Wrapper;
@@ -61,8 +62,53 @@ pub(super) fn pricing(chain: &Chain) -> CapacityPricing {
         .get(&2u8)
         .expect("disk pricing")
 }
+/// THE SURGE FIGURES AS THE ROW KEEPS THEM: those of the last block that
+/// had a billed transaction (gofractally/psibase#3478). Nobody reports a
+/// block's start to the service, so in a block that has had none yet the
+/// row is of an earlier block: its `block` says which. What the figures
+/// are in the block being built is asked of the service (`surge_now`,
+/// `get_disk_index`), which answers as the blocks passed leave them.
 pub(super) fn surge(chain: &Chain) -> DiskSurge {
     pricing(chain).surge
+}
+/// The number of the block being built: the node's status row.
+pub(super) fn block_being_built(chain: &Chain) -> u32 {
+    chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .expect("the status row")
+        .current
+        .blockNum
+}
+/// THE SURGE OF THE BLOCK BEING BUILT, as anybody is told it
+/// (`diskState`): the multiplier, and the block the figures are of. A
+/// query is answered from the rows of the last block made, in a block of
+/// its own with the number and the time of the block being built.
+pub(super) fn surge_now(chain: &Chain) -> (u64, u32) {
+    let reply: serde_json::Value = chain
+        .graphql(Wrapper::SERVICE, "query { diskState { surgePpm block } }")
+        .unwrap();
+    assert!(reply["errors"].is_null(), "{}", reply["errors"]);
+    let state = &reply["data"]["diskState"];
+    let num = |value: &serde_json::Value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or_else(|| panic!("not a number: {value}"))
+    };
+    (
+        num(&state["surgePpm"]) + SURGE_FLOOR,
+        num(&state["block"]) as u32,
+    )
+}
+/// The points of the index's running sum, as their row keeps them.
+pub(super) fn index_points(chain: &Chain) -> Vec<IndexPoint> {
+    chain
+        .open::<_, IndexPointsTable>()
+        .get_index_pk()
+        .get(&())
+        .expect("the index's points")
+        .points
 }
 pub(super) fn pool(chain: &Chain) -> DiskPool {
     pricing(chain).pool
@@ -1150,6 +1196,30 @@ fn the_parameters_are_the_services_to_set(chain: Chain) -> Result<(), psibase::E
             .set_disk_params(bad);
         assert!(refused.trace.error.is_some(), "{bad:?}");
     }
+    // AT MOST 255 BLOCKS FOR THE SURGE'S AVERAGE (gofractally/psibase#3478):
+    // what bringing the figures up to a block costs is bounded by it
+    // (`roll::MOST_SINGLE_STEPS`). 255 is taken; 256 is refused, in words.
+    set_params(
+        &chain,
+        DiskParams {
+            surge_blocks_avg: 255,
+            ..changed
+        },
+    );
+    assert_error(
+        chain
+            .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
+            .set_disk_params(DiskParams {
+                surge_blocks_avg: 256,
+                ..changed
+            }),
+        crate::tables::disk::SURGE_BLOCKS_AVG_TOO_MANY,
+    );
+    assert_eq!(
+        ask::<DiskParams>(&chain, Wrapper::pack_from(ALICE).get_disk_params()).surge_blocks_avg,
+        255
+    );
+    set_params(&chain, changed);
     // The changed fee is what a give-back uses.
     let n = row(3000);
     let paid = run(&chain, vec![put(ALICE, 1, 3000)]).disk() as u64;
@@ -1241,6 +1311,15 @@ fn the_collateral_is_what_was_paid_in_less_what_was_paid_out(
 
 // THE INDEX: the spot price at each block's start, summed; the index is
 // the average over the window.
+//
+// The sum takes a block's price in WHEN THE FIGURES ARE BROUGHT UP TO
+// THAT BLOCK: by the block's first billed transaction, which writes them,
+// or in memory for whoever asks before it (gofractally/psibase#3478). So
+// the index is asked of the service in the block being built
+// (`get_disk_index`), and what it must answer is kept here BLOCK BY
+// BLOCK, the way a block's start left it: the sum (`sum`), and the points
+// kept of it (`points_after_a_block`). The rows are compared where a
+// transaction has just written them.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn the_index_is_the_spot_price_averaged_over_the_window(
     chain: Chain,
@@ -1251,25 +1330,23 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
     // so near the spot price; not the price of before the token was
     // named, when the budget had no bound.
     {
-        use crate::tables::tables::IndexPointsTable;
         chain.start_block();
         let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
-        let points = chain
-            .open::<_, IndexPointsTable>()
-            .get_index_pk()
-            .get(&())
-            .unwrap()
-            .points;
-        let row = surge(&chain);
+        let points = index_points(&chain);
         assert_eq!(points.len(), 1, "one point, where billing was set up");
-        let age = row.block - points[0].block;
+        assert_eq!(
+            index.block,
+            block_being_built(&chain),
+            "the index is of the block it is asked in"
+        );
+        let age = index.block - points[0].block;
         assert!(
             age > 0 && age < index.window_blocks,
             "the chain is {age} blocks old"
         );
         assert_eq!(
             index.index,
-            row.cumulative.wrapping_sub(points[0].cumulative) / age as u64
+            index.cumulative.wrapping_sub(points[0].cumulative) / age as u64
         );
         println!(
             "INDEX on a chain {age} blocks old (window {}): {} per MB; spot {}",
@@ -1294,41 +1371,41 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
     chain.finish_block();
     let mut spots = Vec::new();
     let mut spans = Vec::new();
-    let mut sum = surge(&chain).cumulative;
+    // The rows are of the last block made, which the transaction that
+    // set the parameters was in: the sum and the points are kept on from
+    // there.
+    let row = surge(&chain);
+    let (mut block, mut sum) = (row.block, row.cumulative);
+    let mut points = index_points(&chain);
     for i in 0..80u32 {
         // The price a block's start reads is the price the block before
         // left.
         let spot = pricing(&chain).spot();
         chain.start_block();
-        let row = surge(&chain);
+        block += 1;
         sum = sum.wrapping_add(spot);
-        assert_eq!(row.cumulative, sum, "block {i}");
-        spots.push((row.block, spot, row.cumulative));
+        points_after_a_block(&mut points, 32, block, sum);
+        assert_eq!(block, block_being_built(&chain), "block {i}");
+        let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
+        assert_eq!((index.block, index.cumulative), (block, sum), "block {i}");
+        spots.push((block, spot, sum));
         // WHAT `get_disk_index` ANSWERS AT EVERY AGE OF THE WINDOW: the
         // average from the oldest point kept that the window still holds.
         // Younger than the window (the first blocks after it was set):
         // over the blocks there are. At the window and past it: over the
         // last 30 to 32 blocks (a point is kept every 2).
         {
-            use crate::tables::tables::IndexPointsTable;
-            let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
-            let points = chain
-                .open::<_, IndexPointsTable>()
-                .get_index_pk()
-                .get(&())
-                .unwrap()
-                .points;
-            let far = row.block.saturating_sub(32);
+            let far = block.saturating_sub(32);
             let from = points
                 .iter()
                 .find(|p| p.block >= far)
                 .or(points.last())
                 .unwrap();
-            let span = row.block - from.block;
+            let span = block - from.block;
             if span > 0 {
                 assert_eq!(
                     index.index,
-                    row.cumulative.wrapping_sub(from.cumulative) / span as u64,
+                    sum.wrapping_sub(from.cumulative) / span as u64,
                     "block {i}"
                 );
                 assert!(span <= 32, "block {i}: averaged over {span} blocks");
@@ -1343,8 +1420,14 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
             spans.push(span);
         }
         if i % 20 == 5 {
-            // Something large moves the price.
+            // Something large moves the price. It is the first billed
+            // transaction in 20 blocks: it writes the figures, brought up
+            // over all of them at once, and they are what was kept here
+            // block by block.
             push_actions(&chain, vec![buy(ALICE, 20_000)]);
+            let row = surge(&chain);
+            assert_eq!((row.block, row.cumulative), (block, sum), "block {i}");
+            assert_eq!(index_points(&chain), points, "block {i}");
         }
         chain.finish_block();
     }
@@ -1355,12 +1438,14 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
         spans[40..].iter().all(|s| (30..=32).contains(s)),
         "past it: the last 30 to 32 blocks"
     );
+    let spot = pricing(&chain).spot();
     chain.start_block();
+    block += 1;
+    sum = sum.wrapping_add(spot);
     let index: DiskIndex = ask(&chain, Wrapper::pack_from(BOB).get_disk_index());
-    let row = surge(&chain);
     assert_eq!(
         (index.block, index.cumulative, index.window_blocks),
-        (row.block, row.cumulative, 32)
+        (block, sum, 32)
     );
     assert_eq!(index.spot, pricing(&chain).spot());
     // The window: the last 30 to 32 blocks (a point is kept every 2).
@@ -1368,10 +1453,10 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
         .map(|blocks| {
             let from = spots
                 .iter()
-                .find(|(block, _, _)| *block == row.block - blocks)
+                .find(|(at, _, _)| *at == block - blocks)
                 .unwrap()
                 .2;
-            row.cumulative.wrapping_sub(from) / blocks as u64
+            sum.wrapping_sub(from) / blocks as u64
         })
         .collect::<Vec<_>>();
     println!(
@@ -1388,6 +1473,23 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
         "the price rose in the window: the average is under the price now"
     );
     Ok(())
+}
+
+/// THE POINTS OF THE INDEX'S RUNNING SUM AS ONE BLOCK'S START LEAVES THEM:
+/// a point is added where the block is a sixteenth of the window or more
+/// after the last one, and then the points the window has left behind
+/// are dropped but one. (Block by block, as the test keeps them; the
+/// service brings them up over any number of blocks at once.)
+fn points_after_a_block(points: &mut Vec<IndexPoint>, window: u32, block: u32, cumulative: u64) {
+    let step = (window / 16).max(1);
+    if points.last().is_some_and(|last| block - last.block < step) {
+        return;
+    }
+    points.push(IndexPoint { block, cumulative });
+    let far = block.saturating_sub(window);
+    while points.len() > 1 && points[1].block <= far {
+        points.remove(0);
+    }
 }
 
 fn no_surge_keep_index(chain: &Chain) {
@@ -1505,11 +1607,13 @@ fn one_account_rushing_pays_its_own_surge_first(chain: Chain) -> Result<(), psib
         chain.finish_block();
     }
     chain.start_block();
-    let s = surge(&chain);
-    let now = then.taken_at(s.block, s.acct_window_blocks);
+    // (The block being built, from the node: the row is of the last
+    // block that had a billed transaction, 31 blocks back.)
+    let (block, window) = (block_being_built(&chain), surge(&chain).acct_window_blocks);
+    let now = then.taken_at(block, window);
     println!(
         "her average: {} at block {}, {} at block {}",
-        then.taken, then.last_block, now, s.block
+        then.taken, then.last_block, now, block
     );
     assert!(now < 2000, "back under the allowance");
     let ran = run(&chain, vec![buy(ALICE, 100)]);
@@ -1545,16 +1649,19 @@ fn a_rush_over_many_accounts_raises_the_network_surge(chain: Chain) -> Result<()
     let mut seen = Vec::new();
     for round in 0..4 {
         chain.start_block();
-        let s = surge(&chain);
-        seen.push(s.multiplier);
+        // (Asked of the service: before the block's first transaction the
+        // row is of the block before.)
+        let (multiplier, block) = surge_now(&chain);
+        assert_eq!(block, block_being_built(&chain), "round {round}");
+        seen.push(multiplier);
         let mut expected = Vec::new();
         for who in many {
             let before = (pricing(&chain), disk_of(&chain, who));
             let trace = push_actions(&chain, vec![buy(who, 1000)]);
             assert!(trace.error.is_none(), "{:?}", trace.error_text());
             let cost = curve(&before.0).cost_of(1000);
-            let network = network_surge(cost, s.multiplier);
-            let own = account_surge(cost, 1000, before.1.taken_at(s.block, 10), 2000, 1_000_000);
+            let network = network_surge(cost, multiplier);
+            let own = account_surge(cost, 1000, before.1.taken_at(block, 10), 2000, 1_000_000);
             assert_eq!(disk_of(&chain, who).cost_basis, before.1.cost_basis + cost);
             if round == 0 {
                 assert_eq!(
@@ -1581,7 +1688,7 @@ fn a_rush_over_many_accounts_raises_the_network_surge(chain: Chain) -> Result<()
     chain.start_block();
     chain.finish_block();
     chain.start_block();
-    let raised = surge(&chain).multiplier;
+    let raised = surge_now(&chain).0;
     seen.push(raised);
     println!("NETWORK SURGE multiplier at the start of each block of the rush: {seen:?} (floor {SURGE_FLOOR})");
     assert!(raised > SURGE_FLOOR, "the network's fee rose");
@@ -1609,14 +1716,14 @@ fn a_rush_over_many_accounts_raises_the_network_surge(chain: Chain) -> Result<()
         chain.start_block();
         chain.finish_block();
     }
-    let mut falling = vec![surge(&chain).multiplier];
+    let mut falling = vec![surge_now(&chain).0];
     for _ in 0..12 {
         for _ in 0..10 {
             chain.start_block();
             chain.finish_block();
         }
         chain.start_block();
-        falling.push(surge(&chain).multiplier);
+        falling.push(surge_now(&chain).0);
         chain.finish_block();
     }
     println!("and every 10 blocks after it stopped: {falling:?}");

@@ -1,0 +1,10 @@
+# The accounts that have offered a node: the first page, in the order of
+# their accounts' numbers. A page is as many as the service answers at
+# most where no number is asked for. `next` is where the page after it
+# begins (candidatesAfter.graphql), when there are more.
+query {
+  candidates {
+    candidates { account endpoint keyService keyId key proven finality producer card { peer operator country site contact software } }
+    next
+  }
+}

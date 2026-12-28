@@ -29,11 +29,15 @@ static void emit(const Bytes& hash32, const Bytes& key, const Bytes& sig, int ca
 {
    Checksum256 hash{};
    std::copy_n(hash32.begin(), std::min<std::size_t>(32, hash32.size()), hash.begin());
-   Claim             claim{AccountNumber{"verify-sig"}, {key.begin(), key.end()}};
+   // A claim names its code by the code's hash, and no verifier reads that
+   // member: these 32 bytes are made up.
+   Checksum256 code;
+   code.fill(0xc5);
+   Claim             claim{code, {key.begin(), key.end()}};
    std::vector<char> proof(sig.begin(), sig.end());
-   Action            act{.service = claim.service,
-                         .method  = MethodNumber{"verifySys"},
-                         .rawData = psio::to_frac(std::tie(hash, claim, proof))};
+   // The entry of a claim's code, formed in the library's one place
+   // (psibase/serviceEntry.hpp)
+   const Action      act    = makeVerify(hash, claim, proof);
    auto              packed = psio::to_frac(act);
    uint32_t          n      = packed.size();
    uint16_t          l      = label.size();

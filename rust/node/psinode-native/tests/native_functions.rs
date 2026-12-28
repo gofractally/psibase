@@ -1222,8 +1222,8 @@ fn native_puts(rows: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
 /// number of no table of `native`. The first block stores the code of its
 /// services and a service stores code, and neither leaves a row under
 /// that number. A service's put there is refused as a put in any table
-/// the node does not know, and so is a row there in a state delta,
-/// whatever its bytes.
+/// the node does not know; so is its removal of a row there; and so is a
+/// row there in a state delta, whatever its bytes.
 #[test]
 fn no_code_is_bound() {
     use psibase::{CodeByHashRow, DbId};
@@ -1292,6 +1292,47 @@ fn no_code_is_bound() {
         }
         assert_eq!(under_31(&chain), none);
     }
+
+    // A SERVICE'S REMOVAL THERE IS REFUSED THE SAME WAY. Of a key with no
+    // row nothing is asked, and no put leaves a row there (above): so each
+    // of the two rows is written straight into the database, as the
+    // database of a node that bound ids held it, and a service removes
+    // it, by its key and by a range that holds it alone. Each time the
+    // removal is refused and the row is as it was. (A service without the
+    // privilege does not open `native` to write at all.)
+    chain.set_privileged(true);
+    for (key, value) in rows {
+        let bc = chain.block();
+        bc.db.kv_put_raw(DbId::Native, key, value).unwrap();
+        chain.finish(bc);
+        let mut past = key.to_vec();
+        past.push(0);
+        for (how, removal) in [
+            ("kvRemove", native_remove(key)),
+            ("kvRemoveRange", native_remove_range(key, &past)),
+        ] {
+            assert_eq!(
+                chain.run(removal).error_text().as_deref(),
+                Some(UNKNOWN),
+                "{how} of {key:?}"
+            );
+            assert_eq!(
+                chain
+                    .block()
+                    .db
+                    .kv_get_raw(DbId::Native, key)
+                    .unwrap()
+                    .as_deref(),
+                Some(value),
+                "{how} of {key:?}"
+            );
+        }
+        // (the row leaves as it came, for what is asked after it)
+        let bc = chain.block();
+        bc.db.kv_remove_raw(DbId::Native, key).unwrap();
+        chain.finish(bc);
+    }
+    assert_eq!(under_31(&chain), none);
 
     // A STATE DELTA'S ROW THERE IS REFUSED THE SAME WAY: the check every
     // row of `native` in a delta goes through, for a put of each of the
@@ -1968,6 +2009,9 @@ fn modes_and_local_checks() {
     let mut chain = Chain::new("modes");
     admit_the_conformance_module_as_verify_code(&mut chain);
     chain.set_privileged(true);
+    // (the conformance module has no operation for `getCalledServices`:
+    // the probe of that call is the code named by its hash)
+    let probe = hash_of(&store_code(&mut chain, &called_services_probe(), 0));
     let script = |ops: &[(u32, Vec<Arg>)]| {
         let mut data = MAGIC.to_vec();
         for (op, args) in ops {
@@ -2561,10 +2605,20 @@ fn modes_and_local_checks() {
             failures.push(format!("{name}: expected {expected:?}, got {error:?}"));
         }
     }
+    // One row more, of a module of its own
+    let error = act_in(
+        &chain,
+        DbMode::verify(),
+        psibase::action_by_hash(&probe, MethodNumber::new(PROBE_ASKS), &[]),
+    )
+    .err();
+    if error.as_deref() != Some("getCalledServices requires privileges") {
+        failures.push(format!("by hash: getCalledServices: got {error:?}"));
+    }
     // NEITHER KIND OF VERIFY CODE HAS THE TWO HANDLES A SERVICE STARTS
     // WITH (gofractally/psibase#3406, rule 6). Each call that names a
     // handle finds none under number 0 and none under number 1: the code
-    // a claim names by its id, and a listed verify service.
+    // a claim names by its hash, and a listed verify service.
     let naming = |handle: u32| -> Vec<(&str, Vec<u8>)> {
         let key = || Bytes(b"k".to_vec());
         let none = || Bytes(vec![]);
@@ -2703,6 +2757,380 @@ fn storage_usage_is_as_the_vectors_say() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The methods of [`CALLED_SERVICES_PROBE`] other than 0, by which it
+/// does nothing: it runs its script; it runs its script and then asks;
+/// it runs its script and returns what its last call returned.
+const PROBE_RUNS: u64 = 1;
+const PROBE_ASKS: u64 = 2;
+const PROBE_HANDS_ON: u64 = 3;
+
+/// THE PROBE OF `getCalledServices`: a service that makes the calls a
+/// script names and then asks the node which services its execution has
+/// called.
+///
+/// Called by method 0 it does nothing. By any other it runs the script
+/// its arguments hold, call by call ([`probe_call`]), each as itself and
+/// with a destination of 32,768 bytes at 65536; by [`PROBE_RUNS`] no
+/// more. By [`PROBE_HANDS_ON`] it then returns what the last of those
+/// calls returned. By [`PROBE_ASKS`] it then asks three times, once by
+/// each form of the destination rule, and returns its memory from 1024
+/// to the end of what its `psibase_alloc` has given room for (which
+/// starts at 4096 and gives each byte once):
+///
+/// - at 1024, 1032 and 1040, the three results;
+/// - asked with room for 1,024 bytes, at 1072;
+/// - asked with room for 8 bytes, at 1048, where 24 bytes held EE;
+/// - asked with no destination: where its `psibase_alloc` said.
+const CALLED_SERVICES_PROBE: &str = r#"
+(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "getCalledServices" (func $told (param i32 i32) (result i64)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 1048)
+    "\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee")
+  (global $top (mut i32) (i32.const 4096))
+  (func (export "psibase_alloc") (param $size i32) (result i32)
+    (local $at i32)
+    (local.set $at (global.get $top))
+    (global.set $top (i32.add (local.get $at) (local.get $size)))
+    (local.get $at))
+  (func (export "called")
+    (param $sender i64) (param $self i64) (param $method i64)
+    (param $at i32) (param $len i32)
+    (local $end i32) (local $size i32) (local $last i64)
+    (if (i64.eqz (local.get $method)) (then (return)))
+    (local.set $end (i32.add (local.get $at) (local.get $len)))
+    (block $ran
+      (loop $next
+        (br_if $ran (i32.ge_u (local.get $at) (local.get $end)))
+        (local.set $size (i32.load (i32.add (local.get $at) (i32.const 24))))
+        (local.set $last (call $call
+          (local.get $self)
+          (i64.load (local.get $at))
+          (i64.load (i32.add (local.get $at) (i32.const 8)))
+          (i32.add (local.get $at) (i32.const 28))
+          (local.get $size)
+          (i64.load (i32.add (local.get $at) (i32.const 16)))
+          (i32.const 65536) (i32.const 32768)))
+        (local.set $at
+          (i32.add (local.get $at) (i32.add (local.get $size) (i32.const 28))))
+        (br $next)))
+    (if (i64.eq (local.get $method) (i64.const 1)) (then (return)))
+    (if (i64.eq (local.get $method) (i64.const 3))
+      (then
+        (call $setRetval (i32.const 65536) (i32.wrap_i64 (local.get $last)))
+        (return)))
+    (i64.store (i32.const 1024) (call $told (i32.const 1072) (i32.const 1024)))
+    (i64.store (i32.const 1032) (call $told (i32.const 1048) (i32.const 8)))
+    (i64.store (i32.const 1040) (call $told (i32.const 0) (i32.const 0)))
+    (call $setRetval
+      (i32.const 1024) (i32.sub (global.get $top) (i32.const 1024)))))
+"#;
+
+fn called_services_probe() -> Vec<u8> {
+    wat::parse_str(CALLED_SERVICES_PROBE).unwrap()
+}
+
+/// One call of the probe's script: the service, the method, the flags
+/// (8 bytes each), the size of the arguments (4 bytes), the arguments.
+/// A call of code by its hash is `service` 0 with the 32 bytes of the
+/// hash before the arguments (doc/consensus/claims-build.md, H.5).
+fn probe_call(service: u64, method: u64, flags: u64, args: &[u8]) -> Vec<u8> {
+    let mut call = Vec::new();
+    for word in [service, method, flags] {
+        call.extend_from_slice(&word.to_le_bytes());
+    }
+    call.extend_from_slice(&(args.len() as u32).to_le_bytes());
+    call.extend_from_slice(args);
+    call
+}
+
+/// The action that has the probe under `service` run `script` and ask
+fn probe_asks(service: AccountNumber, script: Vec<u8>) -> Action {
+    Action {
+        sender: service,
+        service,
+        method: MethodNumber::new(PROBE_ASKS),
+        rawData: script,
+    }
+}
+
+/// THE BYTES THE PROBE WAS TOLD, from what it returned, and that the three
+/// forms of the destination rule told it the same (the rule of
+/// `kvGetStorageUsage` and of every answer of the node,
+/// doc/consensus/host-api.md, section 3).
+fn told_the_probe(returned: &[u8]) -> Vec<u8> {
+    let word = |at: usize| i64::from_le_bytes(returned[at..at + 8].try_into().unwrap());
+    // With room for all of it: the size, and that many bytes
+    let size = word(0) as usize;
+    assert!((8..=1024).contains(&size), "told {size} bytes");
+    let told = &returned[48..48 + size];
+    // With room for 8 bytes: the whole size all the same, the first 8
+    // bytes, and the bytes after them as they were
+    assert_eq!(word(8) as usize, size);
+    assert_eq!(returned[24..32], told[..8]);
+    assert_eq!(returned[32..48], [0xee; 16]);
+    // With no destination: the size above the place its `psibase_alloc`
+    // gave, which was asked for exactly that many bytes (they are the
+    // last it gave room for)
+    assert_eq!((word(16) >> 32) as usize, size);
+    let at = (word(16) & 0xffff_ffff) as usize - 1024;
+    assert_eq!(returned[at..], *told);
+    told.to_vec()
+}
+
+/// The names in such bytes: 8 bytes each, the low byte first
+fn names_in(told: &[u8]) -> Vec<u64> {
+    assert_eq!(told.len() % 8, 0);
+    told.chunks(8)
+        .map(|name| u64::from_le_bytes(name.try_into().unwrap()))
+        .collect()
+}
+
+/// `getCalledServices` (doc/consensus/service-count.md, "What a
+/// privileged service is told"): A SERVICE WITH THE PRIVILEGE IS TOLD THE
+/// NAMES ITS EXECUTION HAS CALLED SO FAR. The accounts the execution has
+/// counted in its own run mode, each once, the lowest number first, 8
+/// bytes a name with the low byte first. Not what was called in another
+/// run mode, and not the code a service asked by its hash. An execution
+/// starts with none of the names of the one before. No other code is
+/// told: not a service without the privilege, not code named by its
+/// hash, not an index service.
+#[test]
+fn a_privileged_service_is_told_the_names_its_execution_has_called() {
+    const REFUSED: &str = "getCalledServices requires privileges";
+    let mut chain = Chain::new("called-services");
+    // (the conformance service stores the codes)
+    chain.set_privileged(true);
+    let probe_code = store_code(&mut chain, &called_services_probe(), 0);
+    let idle_code = store_code(&mut chain, &wat::parse_str(IDLE_WAT).unwrap(), 0);
+    // The probe with the privilege and without it. Three accounts that do
+    // nothing when called: `twice` is below `low` as a number and above
+    // it byte by byte (ff 00 against 00 01). One that may be called in
+    // the other run mode.
+    let account = AccountNumber::new;
+    let (probe, plain) = (account(0x1_0000_0000), account(0x2_0000_0000));
+    let (high, low, twice) = (
+        account(0xff00_0000_0000_0001),
+        account(0x0100),
+        account(0x00ff),
+    );
+    let other_mode = account(0x0300);
+    give_code_with(&mut chain, &[probe], &probe_code, CodeRow::IS_PRIVILEGED);
+    give_code(&mut chain, &[plain], &probe_code);
+    give_code(&mut chain, &[high, low, twice], &idle_code);
+    give_code_with(
+        &mut chain,
+        &[other_mode],
+        &idle_code,
+        CodeRow::ALLOW_SUBJECTIVE_MODE,
+    );
+    {
+        // Two executions of one context
+        let bc = chain.block();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::transaction(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let told = |script: Vec<u8>| -> Vec<u64> {
+            if let Err(e) = tc.exec_non_trx_action(0, probe_asks(probe, script)) {
+                panic!("{}", e.what());
+            }
+            let trace = tc.take_trace();
+            names_in(&told_the_probe(&trace.action_traces[0].raw_retval))
+        };
+        // The probe calls a high number, a low one, itself, one twice,
+        // one in the RPC run mode and one code by its hash, and asks
+        let script = [
+            probe_call(high.value, 0, 0, &[]),
+            probe_call(low.value, 0, 0, &[]),
+            probe_call(probe.value, 0, 0, &[]),
+            probe_call(twice.value, 0, 0, &[]),
+            probe_call(twice.value, 0, 0, &[]),
+            probe_call(other_mode.value, 0, 1, &[]),
+            probe_call(0, 0, RUN_MODE_VERIFY, &hash_of(&idle_code)),
+        ]
+        .concat();
+        assert_eq!(
+            told(script),
+            [twice.value, low.value, probe.value, high.value]
+        );
+        // The next execution has called itself and no more
+        assert_eq!(told(Vec::new()), [probe.value]);
+    }
+    // A service without the privilege
+    assert_eq!(
+        act_in(&chain, DbMode::transaction(), probe_asks(plain, Vec::new())),
+        Err(REFUSED.to_string())
+    );
+    // Code named by its hash has no flag, whose code it is: the code of
+    // a claim, and code that a service with the privilege asks
+    let by_hash = hash_of(&probe_code);
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::verify(),
+            psibase::action_by_hash(&by_hash, MethodNumber::new(PROBE_ASKS), &[]),
+        ),
+        Err(REFUSED.to_string())
+    );
+    let asks_its_code = probe_call(0, PROBE_ASKS, RUN_MODE_VERIFY, &by_hash);
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::transaction(),
+            probe_asks(probe, asks_its_code)
+        ),
+        Err(REFUSED.to_string())
+    );
+    // An index service, which is refused every call but its own
+    assert_eq!(
+        act_in(&chain, DbMode::index(1), probe_asks(probe, Vec::new())),
+        Err("an index service cannot call getCalledServices".to_string())
+    );
+}
+
+const CALLED_SERVICES: &str =
+    include_str!("../../../../doc/consensus/vectors/called-services.json");
+
+/// `getCalledServices` by the cases of
+/// doc/consensus/vectors/called-services.json: each is one execution on a
+/// chain that holds the file's accounts, and the one service that asks in
+/// it is told the file's bytes, or is refused in the file's words. So
+/// are code named by its hash and an index service, in the two texts of
+/// the file.
+#[test]
+fn called_services_are_as_the_vectors_say() {
+    fn number(value: &serde_json::Value) -> u64 {
+        u64::from_str_radix(value.as_str().unwrap(), 16).unwrap()
+    }
+    // The calls a service makes, as the probe's script. A service that is
+    // to make calls in its turn is handed them as its own script.
+    fn script(calls: &serde_json::Value, idle: &psibase::Checksum256) -> Vec<u8> {
+        let mut made = Vec::new();
+        for call in calls.as_array().unwrap() {
+            let flags = call["flags"].as_u64().unwrap();
+            if call.get("code").is_some() {
+                assert_eq!(call["code"], "idle");
+                assert_eq!(flags, RUN_MODE_VERIFY);
+                made.extend(probe_call(0, 0, flags, idle));
+                continue;
+            }
+            let inner = call
+                .get("calls")
+                .map_or(Vec::new(), |calls| script(calls, idle));
+            let method = if call.get("asks").is_some() {
+                PROBE_ASKS
+            } else if inner.is_empty() {
+                0
+            } else {
+                PROBE_RUNS
+            };
+            made.extend(probe_call(number(&call["service"]), method, flags, &inner));
+        }
+        made
+    }
+    let vectors: serde_json::Value = serde_json::from_str(CALLED_SERVICES).unwrap();
+    let mut chain = Chain::new("called-services-vectors");
+    // (the conformance service stores the codes)
+    chain.set_privileged(true);
+    let probe_code = store_code(&mut chain, &called_services_probe(), 0);
+    let idle_code = store_code(&mut chain, &wat::parse_str(IDLE_WAT).unwrap(), 0);
+    let idle = hash_of(&idle_code);
+    put_services_limit(
+        &mut chain,
+        vectors["maxServicesPerTransaction"].as_u64().unwrap() as u32,
+    );
+    for account in vectors["accounts"].as_array().unwrap() {
+        let code = match account["code"].as_str().unwrap() {
+            "probe" => &probe_code,
+            "idle" => &idle_code,
+            other => panic!("{other}"),
+        };
+        let flags = account["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| match flag.as_str().unwrap() {
+                "isPrivileged" => CodeRow::IS_PRIVILEGED,
+                "allowSubjectiveMode" => CodeRow::ALLOW_SUBJECTIVE_MODE,
+                "allowCallbackMode" => CodeRow::ALLOW_CALLBACK_MODE,
+                other => panic!("{other}"),
+            })
+            .fold(0, |all, flag| all | flag);
+        let account = AccountNumber::new(number(&account["number"]));
+        give_code_with(&mut chain, &[account], code, flags);
+    }
+    let mut failures = Vec::new();
+    let (mut answered, mut refused) = (0, 0);
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let root = AccountNumber::new(number(&case["root"]));
+        // The service that asks: the root, or the service of the root's
+        // last call, whose answer the root hands on
+        let method = if case["rootAsks"].as_bool().unwrap() {
+            PROBE_ASKS
+        } else {
+            assert_eq!(
+                case["calls"].as_array().unwrap().last().unwrap()["asks"],
+                true,
+                "{name}"
+            );
+            PROBE_HANDS_ON
+        };
+        let action = Action {
+            sender: root,
+            service: root,
+            method: MethodNumber::new(method),
+            rawData: script(&case["calls"], &idle),
+        };
+        let result = act_in(&chain, DbMode::transaction(), action);
+        let expected = match case.get("answer") {
+            Some(answer) => {
+                answered += 1;
+                Ok(unhex(answer.as_str().unwrap()))
+            }
+            None => {
+                refused += 1;
+                Err(case["refused"].as_str().unwrap().to_string())
+            }
+        };
+        let told = result.map(|returned| told_the_probe(&returned));
+        if told != expected {
+            failures.push(format!(
+                "{name}: {told:02x?}, the vectors say {expected:02x?}"
+            ));
+        }
+    }
+    assert_eq!((answered, refused), (12, 2));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // The two texts. Code named by its hash has no flag: the probe's code
+    // as the code of a claim. An index service: the first case's root,
+    // which has the privilege.
+    let texts = &vectors["texts"];
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::verify(),
+            psibase::action_by_hash(&hash_of(&probe_code), MethodNumber::new(PROBE_ASKS), &[]),
+        )
+        .err()
+        .as_deref(),
+        texts["noPrivilege"].as_str()
+    );
+    let privileged = AccountNumber::new(number(&vectors["cases"][0]["root"]));
+    assert_eq!(
+        act_in(&chain, DbMode::index(1), probe_asks(privileged, Vec::new()))
+            .err()
+            .as_deref(),
+        texts["indexService"].as_str()
+    );
 }
 
 /// A chain whose stored config row has the two members that
@@ -5338,6 +5766,9 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     let mut chain = Chain::new("verify-call-table");
     admit_the_conformance_module_as_verify_code(&mut chain);
     chain.set_privileged(true);
+    // (the conformance module has no operation for `getCalledServices`:
+    // the probe of that call is asked for that row)
+    let probe = hash_of(&store_code(&mut chain, &called_services_probe(), 0));
     // The callee is the conformance module, named by the hash of its code
     let code = conf_hash(&chain);
     let run = MethodNumber::from("run").value;
@@ -5569,6 +6000,15 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
                     "{name} ({mode:?}): expected {expected:?}, got {error:?}"
                 ));
             }
+        }
+        // One row more, of a module of its own
+        let asks_the_probe = o()
+            .call_code(conf().value, &probe, PROBE_ASKS, &[], RUN_MODE_VERIFY, 16)
+            .returns(&[1])
+            .done();
+        let error = script_in(&chain, mode, asks_the_probe).err();
+        if error.as_deref() != Some("getCalledServices requires privileges") {
+            failures.push(format!("getCalledServices ({mode:?}): got {error:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -6136,11 +6576,21 @@ fn two_pages() -> Vec<u8> {
 /// Gives accounts stored code by the node's own hand, as `set_privileged`
 /// writes a code row: each runs `code`, with no flag.
 fn give_code(chain: &mut Chain, accounts: &[AccountNumber], code: &psibase::CodeByHashRow) {
+    give_code_with(chain, accounts, code, 0)
+}
+
+/// The same with these flags in each row
+fn give_code_with(
+    chain: &mut Chain,
+    accounts: &[AccountNumber],
+    code: &psibase::CodeByHashRow,
+    flags: u64,
+) {
     let bc = chain.block();
     for account in accounts {
         let row = CodeRow {
             codeNum: *account,
-            flags: 0,
+            flags,
             codeHash: code.codeHash,
             vmType: code.vmType,
             vmVersion: code.vmVersion,
@@ -8501,6 +8951,227 @@ fn the_memory_of_a_claims_code_is_paid_by_the_page() {
             page: 250_000
         }
     );
+}
+
+/// A CLAIM'S CODE THAT CALLS THE CODE ITS CLAIM'S DATA NAMES, for the test
+/// below. The data is 56 bytes: the hash of the code to call (32), a
+/// number to hand it (8), and the 16 bytes it must answer. The code is
+/// handed the packed arguments of a check, in which the claim's data
+/// begins at byte 84 (the test holds that place to the library's
+/// packing); with data of 56 bytes and the empty proof they are 140 bytes.
+/// It calls the code by its hash, giving the hash and the number as they
+/// lie in the data, and accepts where the answer is 16 bytes and they are
+/// the last 16 of the data. Otherwise it returns nothing. Its memory is
+/// one page.
+fn calls_the_code_its_data_names() -> Vec<u8> {
+    wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $args i32) (param $len i32)
+    (local $data i32)
+    (if (i32.ne (local.get $len) (i32.const 140)) (then (return)))
+    (local.set $data (i32.add (local.get $args) (i32.const 84)))
+    (if (i64.ne
+          (call $call (i64.const 0) (i64.const 0) (local.get $method)
+            (local.get $data) (i32.const 40) (i64.const 0) (i32.const 512) (i32.const 16))
+          (i64.const 16))
+      (then (return)))
+    (if (i64.ne (i64.load (i32.const 512))
+          (i64.load align=1 (i32.add (local.get $data) (i32.const 40))))
+      (then (return)))
+    (if (i64.ne (i64.load (i32.const 520))
+          (i64.load align=1 (i32.add (local.get $data) (i32.const 48))))
+      (then (return)))
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap()
+}
+
+/// THE CODE THAT CLAIM'S CODE IS MADE TO CALL: handed a number of 8 bytes,
+/// it answers 16 bytes, the number plus 1 and the number times 3. `first`
+/// is run before that. Its memory is two pages.
+fn answers_16_bytes(first: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $args i32) (param $len i32)
+    (local $n i64)
+    {first}
+    (local.set $n (i64.load align=1 (local.get $args)))
+    (i64.store (i32.const 512) (i64.add (local.get $n) (i64.const 1)))
+    (i64.store (i32.const 520) (i64.mul (local.get $n) (i64.const 3)))
+    (call $setRetval (i32.const 512) (i32.const 16))))"#
+    ))
+    .unwrap()
+}
+
+/// A CLAIM'S CODE CALLS THE CODE ITS DATA NAMES, AND BOTH DRAW A SETUP
+/// (doc/consensus/claims.md, section 6: verify code may call other verify
+/// code by its hash, and "which hash it calls is its own matter: a
+/// constant in its code, or part of the claim's data"; section 7 has what
+/// a check costs). The claim's code here reads the hash of other stored
+/// code out of its claim's data, calls that code, and accepts where it
+/// answers the 16 bytes the data says
+/// ([`calls_the_code_its_data_names`], [`answers_16_bytes`]).
+///
+/// * WHAT THE CHECK COSTS, AS ONE TOTAL, under the default pair (a setup
+///   of 1,000,000, so a page of 250,000): the setup of the claim's code,
+///   the setup of the code it calls, a page for each 64 KiB of the two
+///   memories (one page and two), and the count of what the two ran. That
+///   is 2,751,956. The count is made by hand from the table of section 7.
+///   The claim's own setup is the budget's, before anything runs; the rest
+///   is drawn from the run, and is held here to the unit. A transaction
+///   that states the smallest budget which covers the total is accepted,
+///   and one that states the next budget under it is refused.
+/// * THE ANSWER DECIDES: the same claim with another answer in its data is
+///   not accepted.
+/// * A CALLED CODE THAT HOLDS A FLOAT OPERATOR REFUSES THE CLAIM, in the
+///   words for a float in a claim's code, though the chain holds that code
+///   and it would answer as the data says, were it run.
+///
+/// THE FAULTS THIS FAILS FOR: a node that draws no setup for the code a
+/// claim's code calls; and a node that loads such code without asking the
+/// rule against floats of it.
+#[test]
+fn a_claims_code_calls_the_code_its_data_names_and_both_draw_setup() {
+    use psibase::claim_gas::{self, Run, DEFAULT_PAIR};
+    const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
+    const FLOAT: &str = "the float operator 0x44: a claim's code may hold none";
+    let mut chain = Chain::new("claim-calls-named-code");
+    chain.set_privileged(true);
+    let caller = stored(&mut chain, &calls_the_code_its_data_names());
+    let callee = stored(&mut chain, &answers_16_bytes(""));
+    let with_a_float = stored(
+        &mut chain,
+        &answers_16_bytes("(drop (f64.sqrt (f64.const 4)))"),
+    );
+    // A claim's data: the hash of the code to call, the number to hand it,
+    // and the 16 bytes it must answer
+    const NUMBER: u64 = 0x0123_4567_89ab_cdef;
+    let answer = [NUMBER.wrapping_add(1), NUMBER.wrapping_mul(3)];
+    let data = |names: &psibase::Checksum256, answer: [u64; 2]| -> Vec<u8> {
+        let mut data = names.to_vec();
+        for word in [NUMBER, answer[0], answer[1]] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+        data
+    };
+    let good = data(&callee, answer);
+    // WHAT THE CLAIM'S CODE IS HANDED: the packed arguments of a check.
+    // Where the proof is empty, the claim's data is their bytes from 84 to
+    // the end, which is where the claim's code reads it.
+    let arguments = psio::to_pssz(&psibase::VerifyArgs {
+        transactionHash: [0x5a; 32],
+        claim: Claim {
+            verifier: caller,
+            rawData: good.clone(),
+        },
+        proof: Vec::new(),
+    });
+    assert_eq!((arguments.len(), &arguments[84..]), (140, &good[..]));
+
+    // THE COUNT, by hand (section 7: 1 for an operator, but 16 for a load
+    // or a store, 64 for `call` and 8 for `if`; 1 for a function that
+    // begins to run; 500 for a call to the node and 1 for each byte it
+    // copies).
+    // The claim's code: its `psibase_alloc` makes room for its arguments
+    // ([`HANDED`]); its function; the test of their size (three operators
+    // and the `if`); where the data begins (4); the call (its eight
+    // arguments and `call`, the node's 500, the 40 bytes of the hash and
+    // the number, and the 16 bytes of the answer); the test of the
+    // answer's size (two operators and the `if`); the two comparisons
+    // (each a constant and a load, three operators and a load, `i64.ne`
+    // and the `if`); and its accept.
+    let callers = HANDED
+        + 1
+        + (3 + IF)
+        + 4
+        + (8 + CALL + NODE_CALL + 40 + 16)
+        + (2 + IF)
+        + 2 * ((1 + LOAD) + (3 + LOAD) + 1 + IF)
+        + ACCEPTS;
+    // The code it calls: its `psibase_alloc` makes room for the number;
+    // its function; reading the number (two operators and the load); two
+    // stores (four operators and the store each); and its answer (two
+    // constants, `call`, the node's 500 and the 16 bytes).
+    let callees = HANDED + 1 + (2 + LOAD) + 2 * (4 + STORE) + (2 + CALL + NODE_CALL + 16);
+    let counted = callers + callees;
+    let kept = Run {
+        counted,
+        called: 1,
+        pages: 3,
+    };
+
+    // WHAT THE RUN OF THE CLAIM'S CODE DRAWS, TO THE UNIT: the setup of the
+    // code it calls, three pages, and the count. (The claim's own setup is
+    // not the run's: the budget holds it before anything runs.)
+    let draws = ClaimDraws::of(DEFAULT_PAIR);
+    let run_draws = draws.setup + 3 * draws.page + counted;
+    let (outcome, run, left) = claim_run_of(&chain, caller, &arguments, AMPLE_GAS, draws);
+    println!(
+        "a claim's code that calls the code its data names: its run drew {} ({run:?})",
+        AMPLE_GAS - left
+    );
+    assert_eq!(
+        (outcome, run, AMPLE_GAS - left),
+        (Ok(()), Some(kept), run_draws)
+    );
+
+    // THE CHECK OF A TRANSACTION WITH THAT CLAIM costs, as one total, the
+    // claim's own setup and what its run draws: 2,751,956. Where it states
+    // the smallest budget that covers the total it is accepted, and the
+    // check kept that same run. The next budget under that one states
+    // 2,748,583, less than two setups and three pages alone: refused.
+    let total = DEFAULT_PAIR.setup + run_draws;
+    assert_eq!(total, 2_751_956);
+    let slot = chain.head_slot();
+    let check = |budget: u16, data: &[u8]| {
+        let transaction = Transaction {
+            tapos: psibase::Tapos {
+                refBlockIndex: slot,
+                claimBudget: budget,
+                ..Default::default()
+            },
+            actions: vec![Action {
+                sender: conf(),
+                service: conf(),
+                ..Default::default()
+            }],
+            claims: vec![Claim {
+                verifier: caller,
+                rawData: data.to_vec(),
+            }],
+        };
+        chain.check_proofs(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+            proofs: vec![Vec::new()],
+            subjectiveData: None,
+        })
+    };
+    let covers = claim_gas::smallest(DEFAULT_PAIR.limit, total).unwrap();
+    let checked = check(covers, &good).expect("within its budget");
+    assert_eq!(checked.runs, [kept]);
+    assert_eq!(check(covers - 1, &good).err().as_deref(), Some(OVER));
+
+    // THE ANSWER DECIDES: the same claim, with another answer in its data
+    let ample = one_claim_budget();
+    let other = data(&callee, [answer[0], answer[1] ^ 1]);
+    assert_eq!(check(ample, &other).err().as_deref(), Some(NOT_ACCEPTED));
+
+    // A CALLED CODE THAT HOLDS A FLOAT OPERATOR. The chain holds it, and it
+    // would answer as the data says. The claim is refused where the node
+    // loads that code, in the words for a float in a claim's code.
+    let float = data(&with_a_float, answer);
+    assert_eq!(check(ample, &float).err().as_deref(), Some(FLOAT));
 }
 
 /// What [`burner`] uses besides what its proof asks for, where it is
@@ -11917,6 +12588,108 @@ fn the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by
     assert_eq!(producer.last_refusal().as_deref(), Some(NAMES_NO_BLOCK));
 }
 
+/// A CLAIM NAMES CODE FROM THE BLOCK AFTER THE ONE THAT STORED IT
+/// (doc/consensus/claims.md, section 5, "Uploading verify code";
+/// doc/consensus/claims-build.md, H.3: the check of a transaction's claim
+/// asks the chain's state at the start of the block). Code is stored by a
+/// transaction: by the put of the code's row, which is the put `setCode`
+/// of `setcode` makes. A claim that a later transaction of THE SAME BLOCK
+/// has, and that names that code, is refused as one that names code the
+/// chain does not hold. In the next block the same transaction is taken.
+///
+/// On the path a node makes every block by and takes every block by
+/// (`ForkDb`):
+///
+/// * a producer is given the transaction that stores the code and then
+///   the one whose claim names it (`ForkDb::push_transaction`). Its block
+///   holds the first and not the second, and the node tells of the second
+///   that it was refused, in those words. Its next block takes that same
+///   transaction. A node that is given this chain makes each block its
+///   head, and ran the claim's code once, for the last block;
+/// * a block that holds both transactions, made by a producer that ran
+///   the second without checking its proofs, is refused in the same words
+///   by a node that is given it.
+///
+/// THE FAULT THIS FAILS FOR: a node that checks a claim on the state as
+/// the transactions before it in the block left it, where the rule is the
+/// state the block starts from. Its producer takes the claim in the block
+/// that stored the code, and makes a block that other nodes refuse.
+#[test]
+fn a_claim_names_code_from_the_block_after_the_one_that_stored_it() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    // The code: a checker that accepts. No chain here holds it at first.
+    let row = psibase::CodeByHashRow::of_module(
+        &checker("(call $setRetval (i32.const 0) (i32.const 1))"),
+        0,
+        0,
+    );
+    let code = hash_of(&row);
+    // The transaction that stores the code (it has no claim), and the one
+    // whose one claim names the code, made for the head of a node
+    let stores = || {
+        claims_trx(
+            0,
+            0,
+            &[],
+            Some(native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row))),
+        )
+    };
+    let names = |on: &Node| claims_trx(on.head_slot(), one, &[(code, b"a proof".to_vec())], None);
+
+    // A PRODUCER. Its chain so far: the first block, and one whose
+    // transaction names the service a node tells of a transaction it
+    // refused. (The first transaction of every block a producer makes
+    // after the first is the node's own: what a test gives is the second
+    // and on.)
+    let mut producer = Node::new("claim-next-block-made").with_pre_check();
+    let first = producer.produce(Vec::new(), Vec::new());
+    let second = producer.produce(vec![tells_of_refusals()], Vec::new());
+    assert_eq!(second.block.transactions.len(), 1 + 1);
+    assert_eq!(producer.last_refusal(), None);
+    // THE BLOCK THAT STORES THE CODE holds the transaction that stores it
+    // and not the one whose claim names it
+    let naming = names(&producer);
+    let storing = producer.produce(vec![stores(), naming.clone()], Vec::new());
+    assert_eq!(
+        (
+            storing.block.transactions.len(),
+            producer.last_refusal().as_deref()
+        ),
+        (1 + 1, Some(NOT_HELD)),
+        "a claim that names code a transaction before it in the same block stored"
+    );
+    // THE BLOCK AFTER IT takes that same transaction
+    let after = producer.produce(vec![naming.clone()], Vec::new());
+    assert_eq!(after.block.transactions.len(), 1 + 1);
+    assert_eq!(
+        after.block.transactions[1].bytes(),
+        naming.transaction.bytes()
+    );
+    // A node that is given this chain makes each block its head. It ran
+    // the code of a claim once: for the last block.
+    let mut node = Node::new("claim-next-block-given");
+    for block in [&first, &second, &storing] {
+        assert_eq!(node.given(block), (None, 0));
+    }
+    assert_eq!(node.given(&after), (None, 1));
+    drop((producer, node));
+
+    // A BLOCK THAT HOLDS BOTH, by a producer that ran the second without
+    // checking its proofs: a node that is given it refuses it, in the same
+    // words. (The one run it began is the claim's: whether the chain holds
+    // the code is asked in that run, before any code is loaded.)
+    let mut producer = Node::new("claim-next-block-both-made");
+    let first = producer.produce(Vec::new(), Vec::new());
+    let naming = names(&producer);
+    let both = producer.produce(vec![stores()], vec![naming]);
+    assert_eq!(both.block.transactions.len(), 1 + 2);
+    let mut node = Node::new("claim-next-block-both-given");
+    assert_eq!(node.given(&first), (None, 0));
+    assert_eq!(node.given(&both), (Some(NOT_HELD.to_string()), 1));
+}
+
 /// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
 /// it costs"; 4.3, "A service's question"): `call` with the flag value 3
 /// runs the code counted, by the same table and with the same draws as a
@@ -12574,7 +13347,7 @@ fn a_module_left_to_another_thread_is_the_nodes_own_failure() {
 /// and goes on; `traps` traps.
 ///
 /// FOR A CLAIM CHECKED INSIDE SUCH A CALL (`call` with the value 3 of its
-/// flags, which names code by its id and has it run as a claim's checker
+/// flags, which names code by its hash and has it run as a claim's checker
 /// is: doc/consensus/claims-build.md, 3.5) the chain holds code to ask,
 /// each under an account that nothing calls. The code of `accepts` returns
 /// the byte 01 and that of `refuses` 00. That of `trapsin` traps. That of
@@ -14351,7 +15124,7 @@ fn a_claims_code_is_run_as_the_run_vectors_say() {
     assert!(cases.iter().any(|case| case.outcome.is_ok()));
     assert!(cases.iter().any(|case| case.outcome.is_err()));
     let text = serde_json::to_string_pretty(&serde_json::json!({
-        "what": "gofractally/psibase#3420: what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile (doc/consensus/claims.md, section 7). cases: `wasm` is a module, as its bytes in lower-case hex. It is stored as code of code version 0 on a chain with the default limits, and a transaction with one claim that names it by its id, whose proof is the 7 bytes `a proof`, has its proofs checked under the default pair. `verdict` accept: the claim is accepted; the run called no other code and its instance held one page; `counted` is what the run used but for what hangs on the pair, that is the engine's count and the node's charges for its calls (claims-build.md, 4.1). `verdict` refuse: the check fails; `text` is the Rust node program's words for it, which are no rule between nodes: the refusal is. THE RULE OF THE FIRST CASES: nothing an author writes in a custom section reaches the compiler, but `psizam.execution`, so code with such a section is accepted as the code without it is and counts the same. THE RULE OF THE CASES OF THE ONE-PAGE PROFILE (their names begin `code of one page`): a module that declares the profile in a section `psizam.execution` (two forms: pointers of 16 bits, the content 01 10 10 00, and of 32, 01 10 20 00) is run as the same module without the section but for this. The address of a load or a store is the address from the stack cut to its low 16 bits, plus the operator's offset, which is not cut: no load and no store ends a run for where it points. The instance's memory is 131,086 bytes: the 65,536 of the page, and 65,550 above it, zero when a run begins, which loads and stores reach and nothing else does. `memory.size` answers 1; `memory.fill`, `memory.copy`, `memory.init`, a data segment and a call to the node take an address whole and hold it to the 65,536 bytes of the page. `memory.grow` answers -1 for a page or more and 1 for none. And a span of no bytes handed to the node at an address above 65,536 fails the call for such a module, and is taken for a module without the section. The check of every case is made twice and comes to the same. Written by the Rust node program's test a_claims_code_is_run_as_the_run_vectors_say from its own table (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1), which states each count by the rule's numbers.",
+        "what": "gofractally/psibase#3420: what a node does with code a claim names where the code holds what admission does not judge, or declares the one-page profile (doc/consensus/claims.md, section 7). cases: `wasm` is a module, as its bytes in lower-case hex. It is stored as code of code version 0 on a chain with the default limits, and a transaction with one claim that names it by its hash, whose proof is the 7 bytes `a proof`, has its proofs checked under the default pair. `verdict` accept: the claim is accepted; the run called no other code and its instance held one page; `counted` is what the run used but for what hangs on the pair, that is the engine's count and the node's charges for its calls (claims-build.md, 4.1). `verdict` refuse: the check fails; `text` is the Rust node program's words for it, which are no rule between nodes: the refusal is. THE RULE OF THE FIRST CASES: nothing an author writes in a custom section reaches the compiler, but `psizam.execution`, so code with such a section is accepted as the code without it is and counts the same. THE RULE OF THE CASES OF THE ONE-PAGE PROFILE (their names begin `code of one page`): a module that declares the profile in a section `psizam.execution` (two forms: pointers of 16 bits, the content 01 10 10 00, and of 32, 01 10 20 00) is run as the same module without the section but for this. The address of a load or a store is the address from the stack cut to its low 16 bits, plus the operator's offset, which is not cut: no load and no store ends a run for where it points. The instance's memory is 131,086 bytes: the 65,536 of the page, and 65,550 above it, zero when a run begins, which loads and stores reach and nothing else does. `memory.size` answers 1; `memory.fill`, `memory.copy`, `memory.init`, a data segment and a call to the node take an address whole and hold it to the 65,536 bytes of the page. `memory.grow` answers -1 for a page or more and 1 for none. And a span of no bytes handed to the node at an address above 65,536 fails the call for such a module, and is taken for a module without the section. The check of every case is made twice and comes to the same. Written by the Rust node program's test a_claims_code_is_run_as_the_run_vectors_say from its own table (PSIBASE_WRITE_CLAIM_RUN_VECTORS=1), which states each count by the rule's numbers.",
         "cases": listed,
     }))
     .unwrap()

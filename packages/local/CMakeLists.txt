@@ -11,6 +11,8 @@ function(add_local_test_impl suffix name)
     add_executable(${TARGET} ${ARGN})
     target_link_libraries(${TARGET} services_local services_test psitestlib${suffix} catch2)
     set_target_properties(${TARGET} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    # Built by the target wasm-tests, not by the default build (wasm/CMakeLists.txt)
+    wasm_test_only(${TARGET})
 endfunction()
 
 function(add_local_test name)

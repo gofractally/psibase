@@ -582,8 +582,8 @@ pub struct DiskQuote {
 }
 
 /// One bar of the network's resources: prices at the bucket's open, high,
-/// low and close, taken once a block, and how disk was allocated at its
-/// close (for the open bar: now). Prices of disk are per MB (1,000,000
+/// low and close, taken once in a block a transaction is billed in, and
+/// how disk was allocated at its close (for the open bar: now). Prices of disk are per MB (1,000,000
 /// bytes); `cpu*` and `net*` are the price of one billable unit
 /// (`cpuPricing { billableUnit }`, `networkPricing { billableUnit }`).
 #[derive(psio::GraphqlObject)]
@@ -1014,12 +1014,27 @@ impl Query {
     }
 
     /// The bars of the network's resources at one resolution, the newest
-    /// first: the bar that is still open (cursor `open`), then closed ones
+    /// first: the bar that is open (cursor `open`), then closed ones
     /// from the node's history. `interval` is 7200, 28800, 86400 or
     /// 345600 seconds (2 hours, 8 hours, a day, 4 days: a week, a month,
     /// a quarter and a year are each under 100 bars). `first` bars, at
     /// most 100 (100 unless said); `after` a cursor of an earlier page,
-    /// for older ones. No bar is made up for a time without blocks.
+    /// for older ones.
+    ///
+    /// A BAR TAKES THE FIGURES OF BLOCKS IN WHICH A TRANSACTION WAS
+    /// BILLED, and none is made up for a time without one.
+    ///
+    /// THE OPEN BAR IS OF THE BLOCK THE QUERY RUNS IN: the stored one with
+    /// that block's figures taken in, which is what a transaction billed
+    /// in that block would store.
+    ///
+    /// A BAR IS NOT SHOWN OPEN AFTER ITS TIME HAS ENDED. The stored open
+    /// bar is written to the history by the first transaction billed
+    /// after its time. Between the two a page has it as a third kind of
+    /// entry, after the open bar and before the history: CLOSED
+    /// (`complete`), under the cursor `closing`, with the figures the
+    /// history then gets. (A page asked `after: "closing"` once the bar
+    /// is in the history starts with it, under its number there.)
     fn candles(
         &self,
         interval: u32,
@@ -1035,8 +1050,9 @@ impl Query {
             .unwrap_or(CANDLE_MOST as i32)
             .clamp(0, CANDLE_MOST as i32) as usize;
         let after_open = after.as_deref() == Some("open");
+        let after_closing = after.as_deref() == Some("closing");
         let older_than = match &after {
-            Some(cursor) if !after_open => Some(
+            Some(cursor) if !after_open && !after_closing => Some(
                 cursor
                     .parse::<u64>()
                     .map_err(|_| "'after' is not a cursor".to_string())?,
@@ -1047,14 +1063,23 @@ impl Query {
         if limit == 0 {
             return Ok(Connection::new(bars, after.is_some(), false));
         }
-        if after.is_none() {
-            if let Some(open) = candles::current(interval) {
-                bars.push(("open".to_string(), CandleView::of(&open, false)));
+        // What comes before the history: the open bar, and the stored one
+        // where its time has ended.
+        let mut newest = Vec::new();
+        if after.is_none() || after_open {
+            let (open, closing) = crate::figures::bars_now(interval);
+            if let (Some(open), true) = (open, after.is_none()) {
+                newest.push(("open".to_string(), CandleView::of(&open, false)));
+            }
+            if let Some(closing) = closing {
+                newest.push(("closing".to_string(), CandleView::of(&closing, true)));
             }
         }
+        let more_of_those = newest.len() > limit;
+        bars.extend(newest.into_iter().take(limit));
         let wanted = (limit - bars.len()) as u32;
         let (closed, more) = candles::closed(interval, wanted.max(1), older_than)?;
-        let more = more || closed.len() > wanted as usize;
+        let more = more_of_those || more || closed.len() > wanted as usize;
         for (id, candle) in closed.iter().take(wanted as usize) {
             bars.push((id.to_string(), CandleView::of(candle, true)));
         }

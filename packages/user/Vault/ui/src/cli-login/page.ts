@@ -64,7 +64,7 @@ import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts
 import { accountNumber, bytesToHex, ownerSecret, publicKeyHex } from "../passkey/account-keys";
 import { accountOfUserId } from "../passkey/labels";
 import { namedPasskey } from "../passkey/named-passkey";
-import { activeKeyOf, adopt } from "../passkey/ops";
+import { type UnlockBegun, activeKeyOf, adopt, unlockBegins } from "../passkey/ops";
 import { Cancelled, type PrfResult, type Unlocked, fetchChainId, onPasskeyWithoutSecret, readPasskey, unlockWith } from "../passkey/passkey";
 import { WORDS as KEY_WORDS, inPlaceOfPasskey, secretKeyForm } from "../passkey/secret-key";
 import { ownPageStarts } from "../own-page";
@@ -286,6 +286,9 @@ const sealFor = async (link: TerminalLink, name: string, code: string, way: Way)
     const words = terminalWords(byKey);
     // (The page's standing line, in the words of what this approval is given with.)
     $("cl-about").textContent = words.about;
+    // (What the opening of the vault below holds itself to, read BEFORE the passkey or the key is asked for:
+    // passkey/ops.ts `unlockBegins`. The account signed out in another tab meanwhile, and nothing is opened or kept.)
+    const begun = await unlockBegins(name);
     let unlocked: Unlocked | undefined;
     try {
         // Anew, whether or not the vault is unlocked.
@@ -304,7 +307,7 @@ const sealFor = async (link: TerminalLink, name: string, code: string, way: Way)
         // The account's keys under what was given, for the sequence numbers
         // the chain has now. It is the account's if it makes the account's
         // owner key; the key handed over is the chain's.
-        const keys = await adopted(unlocked, name, record, byKey);
+        const keys = await adopted(unlocked, name, record, byKey, begun);
         const expires = Math.floor(Date.now() / 1000) + LIFETIME_S;
         // The signing key, and the vault secret that what was given makes (it was just checked to be the
         // account's): what the terminal's vault is handed, the same on both ways (handed.ts).
@@ -339,8 +342,9 @@ const sealFor = async (link: TerminalLink, name: string, code: string, way: Way)
  * `Refused` in words when the passkey is not the account's, or does not
  * make the key the chain has. `byKey`: what was given is the account's
  * secret key, typed, and the same tests are said of that (words.ts).
+ * `begun`: what was read before either was asked for (`unlockBegins`).
  */
-const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, byKey: boolean): Promise<{ active: string }> => {
+const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, byKey: boolean, begun: UnlockBegun): Promise<{ active: string }> => {
     const words = terminalWords(byKey);
     // Nothing is kept until both keys are known to be the chain's: the
     // public keys first (pk/account-keys does the same derivation).
@@ -380,7 +384,8 @@ const adopted = async (unlocked: Unlocked, name: string, record: ChainRecord, by
     if (!signsForIt) throw new Refused(words.notSigning(name));
     // The account's, and its present key: the vault keeps it from here on
     // (and no older one), whatever it kept before.
-    await adopt(unlocked, name, record.owner.seq, record.active.seq);
+    // (FOUND TO BE THE ACCOUNT'S BY THE KEY, just above, against the record read from the chain: `adopt` is told so.)
+    await adopt(unlocked, name, record.owner.seq, record.active.seq, begun, true);
     return { active };
 };
 

@@ -195,6 +195,15 @@ impl CapacityPricing {
     /// `get_assert`) and is changed in place, so that a change costs one
     /// read and one write, and the caller is left holding the row as written.
     ///
+    /// THE FIGURES OF A BLOCK ARE STORED AT THE BLOCK THIS RUN IS IN
+    /// FIRST (`figures::bring_up`, which does nothing where they are):
+    /// the caller's row has its surge figures so, `get`, and names that
+    /// block as the one all the figures are of; the rows of bandwidth
+    /// and CPU, the index's points and the open bars have to be there
+    /// with it. Every call `transact` makes of this service has done it
+    /// already, and this then finds so by its two reads; it is for a
+    /// write in any other run.
+    ///
     /// WARNING: between the caller's read and this write, nothing may change
     /// the row in the database, because this writes the whole row as the
     /// caller holds it. So in that span: no call to another service that
@@ -202,6 +211,14 @@ impl CapacityPricing {
     ///
     /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
     pub(crate) fn put(&self) {
+        crate::figures::bring_up();
+        self.store();
+    }
+
+    /// The row written as it lies here, and nothing before it: for
+    /// `figures::bring_up`, which writes the figures it brought up, and
+    /// for `put`. Every other write of the row goes through `put`.
+    pub(crate) fn store(&self) {
         crate::db::write::<CapacityPricingTable, _>()
             .put(self)
             .unwrap();
@@ -260,11 +277,22 @@ impl CapacityPricing {
             .unwrap();
     }
 
-    pub fn get(resource: ResourceType) -> Option<Self> {
+    /// The row AS IT IS STORED: its surge figures are of the block they
+    /// name (`DiskSurge::block`), which may be an earlier one than this
+    /// run is in. For the roll.
+    pub(crate) fn stored(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
         crate::db::read::<CapacityPricingTable, _>()
             .get_index_pk()
             .get(&id)
+    }
+
+    /// The row, ITS SURGE FIGURES AT THE BLOCK THIS RUN IS IN: as it is
+    /// stored where they are of that block, and else brought up to it in
+    /// memory (`figures::disk_now`). Stores nothing. (The curve, the
+    /// reservations and the pool are of no block: they are as stored.)
+    pub fn get(resource: ResourceType) -> Option<Self> {
+        Self::stored(resource).map(crate::figures::disk_now)
     }
 
     pub fn get_assert(resource: ResourceType) -> Self {
@@ -336,10 +364,11 @@ impl CapacityPricing {
     /// BYTES NOBODY PAYS FOR (the system's own writes, a transaction
     /// without a payer): the bytes left move by `net`, within what there
     /// is, and the collateral does not. The count of unpaid bytes follows.
-    /// The row is NOT written (`put`). It never aborts: it runs at the
-    /// start of every block. (So the count of unpaid bytes is held at
-    /// its bounds, A CAP AND NOT A FAILURE: it is a figure to show, and
-    /// no price is worked out from it.)
+    /// The row is NOT written (`put`). It never aborts: it runs in the
+    /// settlement of every transaction, for the system's bytes. (So the
+    /// count of unpaid bytes is held at its bounds, A CAP AND NOT A
+    /// FAILURE: it is a figure to show, and no price is worked out from
+    /// it.)
     pub(crate) fn account(&mut self, net: i128) {
         if net > 0 {
             let amount = u64::try_from(net)

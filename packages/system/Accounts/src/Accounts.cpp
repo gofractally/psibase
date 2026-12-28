@@ -193,6 +193,18 @@ namespace SystemService
       return true;
    }
 
+   namespace
+   {
+      // Says that the account's `authSequence` moved (AuthSeqMoved): at
+      // every write that moves it, and nowhere else.
+      void authSeqMoved(AccountNumber account)
+      {
+         std::vector<AccountNumber> told{account};
+         auto                       data = psio::to_pssz(AuthSeqMoved{.account = account});
+         emitUiEvent(AuthSeqMoved::eventBit, told, data);
+      }
+   }  // namespace
+
    void Accounts::assignAuth(AccountNumber name, AccountNumber authService)
    {
       auto accountTable = open<AccountTable>();
@@ -204,6 +216,7 @@ namespace SystemService
       account->authService = authService;
       ++account->authSequence;
       accountTable.put(*account);
+      authSeqMoved(name);
    }
 
    void Accounts::setAuthServ(psibase::AccountNumber authService)
@@ -248,7 +261,23 @@ namespace SystemService
       {
          ++accountRow->authSequence;
          accountTable.put(*accountRow);
+         authSeqMoved(name);
       }
+   }
+
+   // SIGNING OUT EVERYWHERE: the sender's own number, by one. A sign-in's
+   // token is held to the number, so every sign-in of the account made
+   // before this ends. No argument: nobody moves another account's number
+   // by it.
+   void Accounts::signOut()
+   {
+      auto name         = getSender();
+      auto accountTable = open<AccountTable>();
+      auto accountRow   = accountTable.getIndex<0>().get(name);
+      check(accountRow.has_value(), "account " + name.str() + " does not exist");
+      ++accountRow->authSequence;
+      accountTable.put(*accountRow);
+      authSeqMoved(name);
    }
 
    bool Accounts::exists(AccountNumber name)

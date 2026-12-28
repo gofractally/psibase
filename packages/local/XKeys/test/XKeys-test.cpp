@@ -8,6 +8,7 @@
 #include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/AuthAny.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Spki.hpp>
@@ -175,34 +176,35 @@ TEST_CASE("x-keys asks as an account only for a service that proves it holds the
 
 namespace
 {
-   // The id of the code `account` holds: what a claim names to have that
-   // code check it.
-   CodeId idOfCode(TestChain& t, AccountNumber account)
+   // The hash of the code `account` holds, all 32 bytes: what a claim
+   // names to have that code check it.
+   Checksum256 hashOfCode(TestChain& t, AccountNumber account)
    {
-      auto row = t.kvGet<CodeRow>(CodeRow::db, codeKey(account));
-      REQUIRE(row.has_value());
-      REQUIRE(row->codeHash != Checksum256{});
-      return codeId(row->codeHash);
+      const auto hash = t.codeHashOf(account);
+      REQUIRE(hash.has_value());
+      REQUIRE(*hash != Checksum256{});
+      return *hash;
    }
 
    constexpr std::string_view notAccepted = "the claim's code did not accept the proof";
-   // x-keys' words for a claim whose 8 bytes are not the id of code that a
-   // verifier allowed for the key holds now (the words of the Rust
+   // x-keys' words for a claim whose 32 bytes are not the hash of code that
+   // a verifier allowed for the key holds now (the words of the Rust
    // services for the same refusal)
    constexpr std::string_view notCurrent = "Claim must name a verifier allowed for its key";
 }  // namespace
 
-// THE KEY'S CHECKER IS ASKED BY THE ID OF ITS CODE, READ NOW
-// (doc/consensus/claims-build.md, 3.5, "Who moves to it"). x-keys has the
-// caller's signature checked by the code the claim's 8 bytes name
+// THE KEY'S CHECKER IS ASKED BY THE HASH OF ITS CODE, READ NOW
+// (doc/consensus/claims-build.md, 3.5, "Who moves to it"; H.2). x-keys has
+// the caller's signature checked by the code the claim's 32 bytes name
 // (`psibase::checkerAccepts`), and goes on only where that code answers
-// `true`. The caller forms its claim with the id of the code the key
+// `true`. The caller forms its claim with the hash of the code the key
 // type's checker account holds when it asks (VaultSign::claim). Here that
 // account is given other code, which answers every signature `false` and
 // does not abort (CheckerStub, packages/psibase_tests): the next question
 // names that code and is refused in x-keys' words. The signature is the
 // vault's both times. (The faults: a question that goes on because the
-// code "did not abort"; an id kept from before the account's code changed.)
+// code "did not abort"; a hash kept from before the account's code
+// changed.)
 //
 // WRITTEN, NOT BUILT OR RUN: the first whole build runs it. It passes only
 // on the Rust tester: the node program written in C++ refuses the value 3
@@ -227,7 +229,7 @@ TEST_CASE("x-keys asks the code the key's checker holds now, and goes on only wh
       return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
    };
    // The chain's own checker answers `true` for the vault's signature, and
-   // the account's auth service has the key with that code's id: asked.
+   // the account's auth service has the key with that code's hash: asked.
    {
       auto [status, text] = ask();
       INFO(text);
@@ -250,24 +252,26 @@ TEST_CASE("x-keys asks the code the key's checker holds now, and goes on only wh
    CHECK(text.find(notAccepted) != std::string::npos);
 }
 
-// THE CLAIM'S 8 BYTES ARE AN ID, AND NOT ANY ID: the id of the code that a
-// verifier the table allows for the key's type holds NOW
-// (`psibase::isCurrentChecker`). The key is one no rule of the chain ties
-// to an id until the account's auth service is asked, and the node runs
-// whatever stored code an id names: so x-keys refuses every other id
-// before any code is asked, in the words of the Rust services. Then the
-// account's auth service is asked with the claim AS IT IS: a current
-// checker's id that is not the one stored beside the account's key is no
-// claim of the account's.
+// THE CLAIM'S 32 BYTES ARE A HASH, AND NOT ANY HASH: the hash of the code
+// that a verifier the table allows for the key's type holds NOW
+// (`psibase::isCurrentChecker`), all 32 bytes of it. The key is one no
+// rule of the chain ties to code until the account's auth service is
+// asked, and the node runs whatever stored code a hash names: so x-keys
+// refuses every other hash before any code is asked, in the words of the
+// Rust services. Then the account's auth service is asked with the claim
+// AS IT IS: a current checker's hash that is not the one stored beside the
+// account's key is no claim of the account's.
 //
-// The caller here names the 8 bytes the test gives (POST /ask-named of
+// The caller here names the 32 bytes the test gives (POST /ask-named of
 // XKeysCaller); the signature is the vault's, of this very question, each
 // time. The faults, by the words of the refusal: without the test of the
-// id, the stored code that is no checker is asked and answers the vault's
-// signature `false` (`the claim's code did not accept the proof`), and the
-// number of the checker's account reaches the node (`the claim names code
-// this chain does not hold`); with a claim formed anew for the auth
-// service, the question under the second checker's id is asked.
+// hash, the stored code that is no checker is asked and answers the
+// vault's signature `false` (`the claim's code did not accept the
+// proof`), and a hash no code has reaches the node (`the claim names code
+// this chain does not hold`); with the hashes compared by their first
+// bytes, the hash that only begins like the checker's is taken as the
+// checker's and reaches the node too; with a claim formed anew for the
+// auth service, the question under the second checker's hash is asked.
 //
 // WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester, as the
 // case above (gofractally/psibase#3275).
@@ -287,56 +291,139 @@ TEST_CASE("x-keys asks only under a claim that names the code a checker of the k
    t.startBlock();
 
    const AccountNumber checker = requireVerifierFor(key.data);
-   const CodeId        real    = idOfCode(t, checker);
-   const CodeId        stub    = idOfCode(t, stubAccount);
+   const Checksum256   real    = hashOfCode(t, checker);
+   const Checksum256   stub    = hashOfCode(t, stubAccount);
    REQUIRE(real != stub);
-   auto askNamed = [&](const CodeId& id)
+   auto askNamed = [&](const Checksum256& hash)
    {
       const Action nop{.sender = alice, .service = Nop::service, .method = MethodNumber{"nop"}};
       auto         reply =
-          t.post<HttpReply>(XKeysCaller::service, "/ask-named", PsszBody{AskNamed{nop, id}});
+          t.post<HttpReply>(XKeysCaller::service, "/ask-named", PsszBody{AskNamed{nop, hash}});
       return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
    };
-   auto refusedWith = [&](const CodeId& id, std::string_view words)
+   auto refusedWith = [&](const Checksum256& hash, std::string_view words)
    {
-      auto [status, text] = askNamed(id);
+      auto [status, text] = askNamed(hash);
       INFO(text);
       CHECK(status == HttpStatus::internalServerError);
       CHECK(text.find(words) != std::string::npos);
    };
 
-   // The id of the code the key's checker holds now: asked
+   // The hash of the code the key's checker holds now: asked
    {
       auto [status, text] = askNamed(real);
       INFO(text);
       CHECK(status == HttpStatus::ok);
    }
-   // Stored code that is no checker, by its id
+   // Stored code that is no checker, by its hash
    refusedWith(stub, notCurrent);
-   // The old form: the number of the checker's account, as 8 bytes
+   // A hash that only BEGINS like the real one: the same first 8 bytes,
+   // and zeros after them. All 32 bytes are compared.
    {
-      CodeId old{};
-      for (std::size_t i = 0; i < old.size(); ++i)
-         old[i] = static_cast<std::uint8_t>(checker.value >> (8 * i));
-      refusedWith(old, notCurrent);
+      Checksum256 lookAlike{};
+      for (std::size_t i = 0; i < 8; ++i)
+         lookAlike[i] = real[i];
+      REQUIRE(lookAlike != real);
+      refusedWith(lookAlike, notCurrent);
    }
-   // An id no code has, and the id of 8 zero bytes
-   refusedWith(CodeId{7, 7, 7, 7, 7, 7, 7, 7}, notCurrent);
-   refusedWith(CodeId{}, notCurrent);
+   // An account's number in the first 8 bytes, which is what a claim
+   // held before it held a hash: here the number of the key's verifier
+   {
+      Checksum256 account{};
+      for (std::size_t i = 0; i < 8; ++i)
+         account[i] = static_cast<std::uint8_t>(checker.value >> (8 * i));
+      refusedWith(account, notCurrent);
+   }
+   // A hash no code has, and the hash of 32 zero bytes
+   {
+      Checksum256 sevens;
+      sevens.fill(7);
+      refusedWith(sevens, notCurrent);
+   }
+   refusedWith(Checksum256{}, notCurrent);
 
    // THE AUTH SERVICE IS ASKED WITH THE CLAIM AS IT IS. The second account
    // the table allows for this type of key holds other code, which takes
-   // the vault's signature as well: a current checker's id, and not the
+   // the vault's signature as well: a current checker's hash, and not the
    // one stored beside alice's key.
    {
       const AccountNumber second = verifier::br1;
       REQUIRE(isAllowedVerifier(second, key.data));
-      const CodeId other = idOfCode(t, second);
+      const Checksum256 other = hashOfCode(t, second);
       REQUIRE(other != real);
       refusedWith(other, "the caller does not hold the keys of " + alice.str());
    }
    // (and the refusals left x-keys as it was)
    CHECK(askNamed(real).first == HttpStatus::ok);
+}
+
+// x-keys ASKS AS A GATEWAY. A service of the node that holds a key asks
+// through x-keys as an account, and x-keys asks the account's auth service
+// whether the claim of that key is the account's. It is the node's own
+// road that asks, with no sign-in of the account behind it: the question
+// carries `AuthInterface::gatewayFlag` and no sign-in. An account that is
+// left to its host (auth-any, with host data) is then nobody's by a key:
+// its auth service says no, and x-keys refuses in its own words. An open
+// account is asked as, as before (it is anybody's at every door), and so
+// is the account whose key the caller holds.
+//
+// FAULT this keeps out: the question is asked with `readOnlyFlag` alone.
+// auth-any answers it as it answers a block's, with yes, and a service of
+// the node that holds any key at all acts as an account that is left to
+// its host.
+// FAULT: x-keys refuses every account on auth-any, so an open account,
+// which asks for nothing, is no longer asked as.
+//
+// WRITTEN, NOT BUILT OR RUN. It passes only on the Rust tester, as the
+// cases above (gofractally/psibase#3275).
+TEST_CASE("x-keys does not ask as an account that is left to its host")
+{
+   using SystemService::AuthAny;
+   DefaultTestChain t;
+   const auto       keyed  = AccountNumber{"alice123"};
+   const auto       open   = AccountNumber{"openacct"};
+   const auto       hosted = AccountNumber{"hosted"};
+   installCaller(t);
+   auto key = keyOf(t);
+   REQUIRE(t.to<AuthSig>()
+               .newAccount(keyed, KeySpec::of(key), KeySpec::of(key), std::nullopt)
+               .succeeded());
+   t.addAccount(open);
+   t.addAccount(hosted);
+   REQUIRE(t.from(hosted).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+   t.startBlock();
+
+   auto ask = [&](AccountNumber as)
+   {
+      const Action nop{.sender = as, .service = Nop::service, .method = MethodNumber{"nop"}};
+      auto         reply = t.post<HttpReply>(XKeysCaller::service, "/ask", JsonBody{nop});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto askedAs = [&](AccountNumber as)
+   {
+      auto [status, text] = ask(as);
+      INFO("as " << as.str() << ": " << text);
+      CHECK(status == HttpStatus::ok);
+   };
+
+   // The account whose key the caller holds, and an open account
+   askedAs(keyed);
+   askedAs(open);
+   // The account that is left to its host: refused, in x-keys' words
+   {
+      auto [status, text] = ask(hosted);
+      INFO(text);
+      CHECK(status == HttpStatus::internalServerError);
+      CHECK(text.find("the caller does not hold the keys of " + hosted.str()) != std::string::npos);
+   }
+   // (the refusal left x-keys as it was)
+   askedAs(keyed);
+   askedAs(open);
+
+   // The host data removed: the account is open again, and is asked as
+   REQUIRE(t.from(hosted).to<AuthAny>().setHost(std::vector<char>{}).succeeded());
+   t.startBlock();
+   askedAs(hosted);
 }
 
 // gofractally/psibase#2775. The tests run with -s, so a passing CHECK prints

@@ -103,6 +103,10 @@ The payer's fuel moves once, for the sum, and the payer's row is written once,
 at settlement, with its fuel and its disk. `transact` takes one counter
 reading per root action more than before and calls no service for it.
 
+Removed: `notifyBlock(block_num)`. `transact` reports no block's start to a
+billing service (gofractally/psibase#3478), and this service has no such
+action: see "The figures of a block" under State.
+
 ## What a transaction costs in rows and events
 
 Measured in the tester (the service's own reads and writes, from an
@@ -206,7 +210,7 @@ declaration of an event takes 16 arguments at most.) Indexed on `account`.
 This is the only record of an account's disk over time; `diskHistory` and
 `billedHistory` read it and answer the figures as fields of their own.
 
-### `Summary`: UI event, to everybody, once a block
+### `Summary`: UI event, to everybody, once in a block a transaction is billed in
 
 NOT EMITTED YET (`events::EMIT_BLOCK_SUMMARY` is false). With a UI event emitted
 at a block's start, the C++ node does not deliver the UI events of the
@@ -217,8 +221,12 @@ tested; until the C++ node is fixed (gofractally/psibase#2451) a page reads
 `diskState` again on its block floor.
 
 Event bit 2 (`UI_EVENT_SUMMARY`) of `vserver`; audience: anybody. Not stored;
-nothing on chain depends on it. Emitted at the start of each block
-(`notifyBlock`), never in a transaction. 96 bytes of data, little-endian
+nothing on chain depends on it. Nobody reports a block's start to this
+service (gofractally/psibase#3478): it is emitted where the figures are
+brought up to a block, in the first transaction billed in it (see "The
+figures of a block" under State), and not in a block without one. (What is
+said above of the C++ node was measured with the event emitted at a block's
+start, and has not been measured again.) 96 bytes of data, little-endian
 (`psibase::services::virtual_server::Summary`):
 
 | Offset | Field | Type | Meaning |
@@ -244,14 +252,17 @@ at), `spot_open spot_high spot_low spot_close`, the same four of `surge`,
 `cpu` and `net`, and `disk_used disk_reserved disk_pool disk_unpaid
 disk_capacity disk_index` at the close. The bar that is open is a row (State).
 
-### `block_summary`: history event, every 10 blocks
+### `block_summary`: history event, of a block whose number is a multiple of 10
 
 `block_summary(block_num: u32, time_sec: u32, net_usage_ppm: u32, cpu_usage_ppm: u32,
 disk_usage_ppm: u32, cpu_price: u64, net_price: u64, disk_used: u64, disk_reserved: u64, disk_pool: u64,
 disk_unpaid: u64,
 disk_capacity: u64, spot_price: u64, surge_fee: u64, surge_ppm: u64, disk_index: u64)`.
 The figures of `Summary`, with the use of network and CPU in the block before.
-No longer indexed on `time_sec`.
+No longer indexed on `time_sec`. Of every such block while a transaction is
+billed in every block. Where blocks pass without one, the transaction that
+ends the stretch emits one event, for the newest such block passed, with that
+block's figures; the others passed have none.
 
 Removed: the history event `disk_moved` and its `kind`s.
 
@@ -271,7 +282,7 @@ text and asks `/pql`.
 | `diskCost(bytes, account)` | `diskQuote.reserve.total` | As `diskQuote` |
 | `diskParams` | `DiskParams` | None |
 | `heldRedemption` | `account block`: the account and the block of the FIRST redemption the service held back, or nothing. Nothing is the ordinary answer. A redemption (what the pool accrued to an account becoming its reserved disk at the start of its next transaction) or the return of a claim beyond an account's bytes paid for is held back only where the books of disk do not agree; the claim then stays (`diskAccount`: `accrued`) and the account's transactions go on. The row is written once and no action removes it | None |
-| `candles(interval, first, after)` | The bars of one resolution, NEWEST FIRST, as a connection (`edges { cursor node }`, `pageInfo { hasNextPage }`). `interval`: 7200, 28800, 86400 or 345600 seconds. `first`: at most 100 (100 unless said). The first bar of the newest page is the one still open (cursor `open`, `complete: false`); the rest are closed bars from the node's history. `after`: a cursor, for older ones. Each node: `time` (the second the bucket starts at), `interval`, `complete`, `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose` (the price of one billable unit: `cpuPricing { billableUnit }` ns, `networkPricing { billableUnit }` bits), and at the close `used reserved pool unpaid capacity` (bytes) and `index`. No bar is made up for a time without blocks | None |
+| `candles(interval, first, after)` | The bars of one resolution, NEWEST FIRST, as a connection (`edges { cursor node }`, `pageInfo { hasNextPage }`). `interval`: 7200, 28800, 86400 or 345600 seconds. `first`: at most 100 (100 unless said). The first bar of the newest page is the one open in the block the query runs in (cursor `open`, `complete: false`); then, where the stored open bar's time has ended and no transaction has been billed since, that bar, closed (cursor `closing`, `complete: true`, the figures the history then gets); the rest are closed bars from the node's history. `after`: a cursor, for older ones. Each node: `time` (the second the bucket starts at), `interval`, `complete`, `spotOpen spotHigh spotLow spotClose`, `surgeOpen surgeHigh surgeLow surgeClose` (per MB), `cpuOpen cpuHigh cpuLow cpuClose`, `netOpen netHigh netLow netClose` (the price of one billable unit: `cpuPricing { billableUnit }` ns, `networkPricing { billableUnit }` bits), and at the close `used reserved pool unpaid capacity` (bytes) and `index`. No bar is made up for a time in which no transaction was billed | None |
 | `diskHistory(account, first, last, before, after)` | What each transaction did to the account's disk, oldest first, as a connection (at most 1000 a page): the kept billing records (`billed`) of transactions that stored, removed, reserved, gave back or redeemed. A transaction that wrote as many bytes as it removed has a row too (`diskAdded` = `diskRemoved`, every movement 0, the disk after unchanged). EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED ITS HISTORY ON (`set_billing_events(1)`). Each node: `block`, `time`, `diskMoved`, `diskAdded diskRemoved`, `diskFromReserve diskFromMarket diskBought diskSold diskFreed diskPooled diskRedeemed` (bytes), `diskCurve diskSurge diskCost` (tokens; each with `...Units`), and the account's disk after: `reserved paid` (bytes), `costBasis costInUse` (each with `...Units`); and the rest of the record (`netBytes cpuMs netCost cpuCost cost costUnits credit creditUnits`) | The account |
 | `billedHistory(account, ...)` | The same records, all of them, with the same fields, except `block`: its nodes come through the event query, whose `block` is an object of its own (`block { blockNum blockTime }`) | The account |
 | `userResources(account)` | Unchanged: `credit` is the account's fuel, `escrow` what waits, `balance` their sum, each with `...Units`; `billingEvents` | The account |
@@ -281,11 +292,16 @@ text and asks `/pql`.
 THE BARS. Four resolutions, chosen so
 that each range a page shows is under 100 bars: 2 hours (a week: 84), 8 hours
 (a month: 90), a day (a quarter: 90), 4 days (a year: 92). The open bar of
-each is objective state, in one row, brought up to date once a block; a bar
+each is objective state, in one row, brought up to date by the first
+transaction billed in a block; a bar
 that closes is one history event and nothing of it stays in objective state.
 A read is the open bar and the newest closed ones by their place in the
 history: no scan and no grouping. A node keeps as many closed bars as it keeps
-history.
+history. A bar takes one sample for each block a transaction was billed in.
+A bar is not shown open after its time has ended: between its end and the
+next billed transaction, which writes it to the history, a page has it as
+closed under the cursor `closing`, after the bar that is open at the query's
+block and before the history.
 
 WHAT A PAGE DRAWS FROM. Current figures (an account's reserved bytes, bytes
 paid for, cost basis, cost in use, accrued, redeemable): `diskAccount`, which
@@ -330,15 +346,21 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 
 `set_disk_params`, by the service's own authority. All provisional.
 
+SOME ARE COUNTED IN BLOCKS AND SOME IN SECONDS, and the service assumes no pace: it works by
+each block's own time. Where the reason below for a parameter counted in blocks is a time (a
+minute, an hour, a day, six months), and where `surge_doubling_sec` is told in blocks' worth of
+the target, THE REASON IS AT A BLOCK A SECOND. At another pace the parameters are what they
+are, and those reasons move with it.
+
 | Parameter | Default | Why |
 |---|---|---|
 | `give_back_fee_ppm` | 100,000 (10%) | The specification's tenth |
 | `surge_target_rate` | 32,768 bytes a block | 2.8 GB a day, at which the default 499 GB of objective storage lasts six months |
-| `surge_blocks_avg` | 60 | A minute. One large file is not one block's spike |
+| `surge_blocks_avg` | 60 | A minute. One large file is not one block's spike. AT MOST 255 (`surge_blocks_avg must be at most 255`): the bound on what bringing the figures up to a block costs rests on it |
 | `surge_idle_ppm` | 500,000 | The fee falls while the network takes less than half the target |
 | `surge_congested_ppm` | 1,000,000 | The fee rises while it takes more than the target |
 | `surge_doubling_sec` | 14,400 | The controller moves in proportion to the excess: the multiplier doubles for each 14,400 blocks' worth of target, 472 MB, taken above it |
-| `surge_halving_sec` | 3,600 | A rush is forgotten in a few hours |
+| `surge_halving_sec` | 3,600 | A rush is forgotten in a few hours. AT MOST 4,545 (`surge_halving_sec must be short enough that the surge falls from its highest to its lowest in at most 200000 steps`): the bound on what bringing the figures up to a block costs rests on it |
 | `acct_window_blocks` | 3,600 | What an account took fades over about an hour |
 | `acct_allowance` | 1,073,741,824 bytes (1 GiB) | 0.2% of the default capacity. An ordinary reservation on an idle chain pays nothing of its own: reserving 1, 4, 16, 64 MB or 1 GB at once costs the curve's price alone |
 | `acct_factor_ppm` | 500,000 | At twice the allowance, a byte costs half as much again: 2 GB at once pays 11% more than the curve's price, 4 GB 51%, 16 GB 3.3 times more |
@@ -350,13 +372,211 @@ basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
 longest. (The same holds for the doubling and halving times of the prices of bandwidth and CPU,
 `net_rates` and `cpu_rates`.)
 
+A HALVING TIME HAS A SHORTER LIMIT (gofractally/psibase#3478): 4,545 seconds for
+`surge_halving_sec` and 3,818 seconds for the halving time of `net_rates` and of `cpu_rates`,
+where it was 1,386,294 for each. A value falls in a loop of one round a second, in the
+transaction that brings the figures up to a block ("The figures of a block", below), and the
+longest fall there is, from the largest 64-bit value down to the floor, may make no more than
+200,000 rounds, for each of the three figures. A halving time at which it makes more is
+refused, in the words above for the surge and `halving time must be short enough that the
+price falls from its highest to its lowest in at most 200000 steps` for a price. (The surge's
+floor is 1,000,000 and a price's is 1, so the surge is at its floor sooner and its limit is the
+longer.) At the defaults the longest fall is 96,283 rounds for a price, halving in 1,800
+seconds, and 158,241 for the surge, halving in 3,600. THIS LIMIT ON WHAT A NETWORK MAY CHOOSE
+IS MADE BY THE LOOP and by nothing else. (What would lift it, and at what cost, is written and
+not built: "NOT BUILT: a fall in one power", below.)
+
 ## State
 
 | Row | Fields | Written |
 |---|---|---|
 | Account, one per account that has had fuel or a disk movement | `fuel`, `events` (its choice of billing events), `reserved`, `paid`, `cost_basis`, `cost_in_use`, `reading` (the pool's figure when `accrued` was brought up to date, 128 bits), `accrued`, `taken`, `last_block`, `inviter`, `commission` (due to the inviter), `inviter2` (the inviter's own inviter): 101 bytes of figures, 109 with the account; 257 billed bytes as a row (it was 256, the least row: `inviter2` takes it one byte over) | Read once at the start of every transaction the account pays for. Written once at its settlement (its fuel fell); also at a refill and inside `buy_disk` / `sell_disk` |
 | Fuel of a named reserve, per reserve in use | `credit` | A transaction billed to the reserve |
-| Disk, ONE row: the curve, the pool and the surge figures | The curve: `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid`, `give_back_fee_ppm`. The pool: `bytes`, `sum_paid`, `figure` (128 bits). The surge: the block, this block's net bytes from the market, the average, the multiplier, the running sum of the index, and the parameters of `DiskParams` | Read at the start of a transaction whose payer has bytes paid for (for the pool), and at settlement. Written at every settlement (the system's own bytes move the bytes left), so a movement of disk writes no row more; and once a block |
-| Index points, one row | 16 points of the running sum across the window | Every `index_window_blocks / 16` blocks |
+| Disk, ONE row: the curve, the pool and the surge figures | The curve: `remaining_capacity`, `max_reserve`, `max_capacity`, `curve_d`, `collateral`, `reserved` (all accounts, and the pool), `unpaid`, `give_back_fee_ppm`. The pool: `bytes`, `sum_paid`, `figure` (128 bits). The surge: the block the figures are of and its time in microseconds, this block's net bytes from the market, the average, the multiplier, the running sum of the index, and the parameters of `DiskParams` | Read at the start of a transaction whose payer has bytes paid for (for the pool), and at settlement. Written at every settlement (the system's own bytes move the bytes left), so a movement of disk writes no row more; and by the first transaction billed in a block, which brings the figures of a block up to it |
+| Index points, one row | 16 points of the running sum across the window | By the first transaction billed at or after a block a point is due in (every `index_window_blocks / 16` blocks), with the points of every block passed that the window still holds |
 | Disk parameters, one row | `DiskParams` | `set_disk_params` |
-| Open bars, one row | The open `Candle` of each of the four resolutions | Once a block |
+| Open bars, one row | The open `Candle` of each of the four resolutions | By the first transaction billed in a block |
+
+### The figures of a block
+
+Some of what the service keeps are figures of a block: the use of bandwidth
+and of CPU in the block, its average over the last blocks and the adjuster
+of each price (the two rows of bandwidth and CPU); the bytes taken from the
+market in the block, their average, the surge multiplier with its controller
+and the index's running sum (the surge figures of the disk row); the index's
+points; the open bars. A call `transact` made at every block's start moved
+them, and a service that failed in that call stopped every block. Nobody
+reports a block's start now (gofractally/psibase#3478). (That holds a
+billing service that aborts in its calls or has no code. One that does not
+return from a call is not held by it: gofractally/psibase#3507.)
+
+THEY ARE KEPT WITH THE BLOCK AND THE TIME THEY ARE OF (in the surge figures:
+the block, and its time in microseconds), and brought up to a later block as
+the starts of the blocks passed would have left them. The first block passed
+takes in the use counted since they were written; every block after it took
+in a use of 0, because any use would have brought the figures up to its
+block.
+
+* THE FIRST CALL `transact` MAKES OF THE SERVICE IN A TRANSACTION STORES
+  THEM (`prestartTx`; the five other calls of the interface begin with the
+  same, and so does every other write of one of these rows).
+* EVERY READ HAS THEM BROUGHT UP IN MEMORY, BY THE SAME ARITHMETIC, AND
+  STORES NOTHING: the queries, `get_disk_index`, a quote, a price. So a
+  query, and the transaction that follows it in the same block, are told the
+  same figures. `diskState { block }` is the block the query runs in, and
+  `takenThisBlock` what was taken in that block.
+* `can_push_tx` answers by the row of bandwidth as it is stored; where its
+  figures are of an earlier block than the run is in, nothing has been used
+  in this block yet.
+
+THE TIME OF A BLOCK PASSED is in no row, and the adjusters move by time. The
+time passed, from the time the figures are of to the time of the block they
+are brought up to, is spread evenly over the blocks passed, in whole
+microseconds; what does not divide goes before the first of them. Two nodes
+that bring the same figures up to the same block take the same steps at the
+same times. (A block's time is whole seconds: for blocks a whole number of
+seconds apart, at an even pace, the times are the blocks' own. Where the pace
+was not even, an adjuster may take a window in a block earlier or later than
+it would have; the time passed in all is the same.)
+
+THE TIME A STEP IS HANDED. A block passed that is stepped by itself (below:
+a single step, one that takes a use in) hands its adjuster NO MORE THAN ONE
+WINDOW RUN OUT: the block's time, or the last second before a second window
+has run out, whichever is earlier. THE LAST BLOCK PASSED IS HANDED ITS OWN
+TIME, always, and so are the blocks taken at once. A window is a second, for
+all three adjusters. So where the blocks passed came no more than a second
+apart nothing is held back: at an even pace the figures are then exactly
+what a step at every block's start left, at every block's own time. And so
+they are when one block has passed, however long it took to come. The time
+handed is by the adjuster's record and the blocks passed alone, so the write,
+which brings the figures up in two parts at a tenth block, and a read, which
+brings them up in one, come to the same figures: the test
+`a_roll_taken_in_two_parts_at_any_block_is_the_roll_taken_whole` of
+`service/src/tests/roll.rs` parts a roll at every block.
+
+AFTER A STAND-STILL, or over blocks that came more slowly than that, the time
+beyond one window a block is taken in AT THE END OF THE ROLL: by the blocks
+taken at once, or, where every block passed is a single step, by the last of
+them. The time given to falling is the time passed: a value whose use is
+under its lower target at every step ends at the same figure however the time
+is given out. What is not the same: the time held back falls or does not by
+the use carried to the step that takes it in (the adjuster's rule for the
+windows an operation takes in), not by the use of each block it was spread
+over; and a rise made in a single step comes before that fall, not between
+its parts. WHY: a step handed many windows can fall the whole way, a use
+still averaged can drive the value up again in the same step, and the next
+step falls again: a fall for every single step, in the transaction that
+brings the figures up. A transaction that fails by its run limit moves no
+figure, so the next would fail the same way. And where in a stand-still its
+blocks came is not known: a use counted in one block is not a use through
+the hours after it in which nothing was used.
+
+WHAT IT COSTS. In `prestartTx`, the first call of every billed transaction:
+two reads, of the node's status row and of the disk row; no write and no
+call when the figures are of the block. THAT LOOK IS NOT MADE ONCE A
+TRANSACTION: each of the six calls `transact` makes of this service in a
+billed transaction (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
+`finishTx`, `sysStored`) makes it, and so does every read (`get`) and every
+write (`save`, `put`) of a figure's row inside them, two rows read each time
+(a read of the disk row has that row and reads the status row beside it; the
+status row is decoded whole). The first billed transaction after a
+block's start pays the roll and its writes (the two rows of bandwidth and
+CPU, the disk row, the open bars; the index's points where one is due), which
+`transact` tells as the system's (`system` of `finishTx`): nobody's charge.
+THE TIME THE ROLL TAKES IS PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED:
+it is run time of that payer's transaction, under `transact`'s default run
+limit.
+
+THE BOUND, whatever the number of blocks passed: a figure is stepped block by
+block only while its average is above 0, and from then on all the blocks left
+are taken at once. An average over `n` blocks that takes in a use of 0 falls
+to `(n - 1) / n` of itself, rounded down; `n` is at most 255 (8 bits for
+bandwidth and CPU, the refusal of `set_disk_params` for the surge), and from
+the largest 64-bit average that is 10,027 steps. So bringing the figures up
+takes AT MOST 10,028 SINGLE STEPS FOR EACH OF THE THREE FIGURES (bandwidth,
+CPU, the surge), and one closed step in each of the two parts it is taken in
+(below), and makes at most 32 points of the index. (At the defaults: 2,432
+for the surge's 60 blocks, 196 for the 5 of bandwidth and CPU.)
+
+THE ROUNDS OF A FALL. Inside a step an adjuster's fall over the windows that
+ran out is its own loop, one round a window, ending at its floor, as in every
+read of a price. ONE FALL IS AT MOST 200,000 ROUNDS, FOR EACH OF THE THREE
+FIGURES, from any value there is: no setter takes a halving time at which the
+largest value needs more to reach its floor ("A HALVING TIME HAS A SHORTER
+LIMIT", above). A single step, handed one window at most, makes one round at
+most; the blocks taken at once make one fall and at most a round more; and
+where the last block passed is a single step it makes one fall, and nothing
+is taken at once after it. So one roll makes at most 210,029 rounds (10,028,
+200,000 and 1). BRINGING THE FIGURES UP TAKES THE ROLL IN TWO PARTS where a
+block whose number is a multiple of ten passed before the last one (to that
+block, for the history, and on), and each part may end in blocks taken at
+once. The single steps of the two parts are those of the one roll and the
+fall is one; each run of an adjuster after the run that ended the fall finds
+the value at its floor and makes one round, and there are three such runs at
+most. So bringing the figures up makes AT MOST 210,031 ROUNDS (10,028,
+200,000 and 3) FOR EACH OF THE THREE FIGURES, whatever the time passed. The
+loop is cut nowhere: the bound is on what may be set, and on the time a step
+is handed.
+
+WHAT A STRETCH OF BLOCKS WITH NO BILLED TRANSACTION LOSES. Not the figures,
+where its blocks came no more than a window apart: they are what a step at
+every block leaves (after a stand-still: THE TIME A STEP IS HANDED, above).
+Two things that were written at
+every block's start are written once for the stretch, by the transaction
+that ends it:
+
+* `block_summary` is emitted for the newest block passed whose number is a
+  multiple of 10, with that block's figures. The other such blocks passed
+  have no event.
+* The bars take one sample, that of the block brought up to. A bar whose
+  whole time passed inside the stretch does not exist, and a bar that was
+  open when it began closes with what it had.
+
+## NOT BUILT: a fall in one power
+
+A choice written down with its cost, for whoever takes the adjusters up. NOTHING OF IT IS IN THE
+SERVICE (gofractally/psibase#3478).
+
+TODAY a fall over `n` windows is a loop of `n` rounds. Each round multiplies the value by
+`F = 1 - rate / 1,000,000`, in 64-bit floats, and cuts it to a whole number; the loop ends at the
+floor. Its cost grows with `n`. That is why a halving time has the limit it has ("Parameters",
+above) and why a block passed is handed one window at most ("THE TIME A STEP IS HANDED").
+
+WHAT IT WOULD BE. One operation for every `n`, 1 included: `max(floor, cut(value x F^n))`, with
+`F^n` raised by squaring, in integers: at most 32 squarings and 32 multiplies of 64 by 64 bits
+in 128, for any 32-bit `n`.
+
+THE CONDITION IT IS SOUND ON. `F^n` is kept as a mantissa of 64 bits with a binary exponent, and
+is rounded DOWN at every multiply. (Plain fixed point of 64 bits loses its digits as the power
+shrinks, and "more windows, never a higher value" could then fail by a unit.) Kept so, the value
+never rises (every factor is at most 1 and every rounding is down), nothing overflows, the floor
+is reached by the `max`, and it is integers alone: the same on every node.
+
+WHAT WOULD DIFFER from today's figures, which are cut to a whole number at EVERY window where
+this cuts once an operation:
+
+1. AN OPERATION OF ONE WINDOW is the same figure, but for a unit where the exact product and
+   today's float product round apart (a value over 2^53 loses its low bits in a float). The
+   lists of prices pinned block by block (`service/src/tests/adjuster_inside.rs`) would hold, or
+   move by a unit.
+2. AN OPERATION OF MANY WINDOWS differs in the last digits of a large value, and BY MUCH NEAR
+   THE FLOOR. Today a value under `1,000,000 / rate` loses exactly 1 a window; in one power it
+   goes on falling in proportion. At the default 385 parts per million, from 2,597 down to the
+   floor of 1: 2,596 seconds today, about 18,600 then, some seven times as long.
+3. "A FALL OVER `n` WINDOWS AT ONCE IS THE `n` FALLS TAKEN ONE BY ONE" is true today and would
+   not be. Three things rest on it: the adjuster's own tests of windows taken together
+   (`service/src/tests/adjuster.rs`); the blocks taken at once when the figures are brought up,
+   with the two tests that hold them against the steps (`service/src/tests/roll.rs`); and a
+   read of a price between two writes, which must be what the next write stores.
+
+WHAT KEEPING (3) TRUE WOULD COST: an anchor in each record, the value as it stood when it last
+rose or was set and what has passed since, the value being always `cut(anchor x F^windows)`
+from there: 8 to 16 bytes more in each of the three rows (the two of bandwidth and CPU, and the
+disk pricing row). It then holds by construction.
+
+WHAT IT WOULD LIFT. The limit on a halving time would be 1,386,294 seconds again for all three
+(3,818 and 4,545 today), and a block passed could be handed its whole time again: the bound of
+200,000 rounds and the held time would both go.
+
+THE RISE HAS THAT SHAPE ALREADY: one power by squaring, one multiply and one cut, saturating at
+the largest value, in 64-bit floats. It could move to the same integer power; no bound needs it.

@@ -102,7 +102,10 @@ is named it has what is asked of `cpu-limit` for it: the empty result of
 each `setCpuLimit` the billing service makes, and the 8 bytes of CPU time
 the transaction is then billed for (`getCpuTime`, which `transact` asks).
 (The default run limit that `transact` arms for every transaction is no
-such call: gofractally/psibase#3471.) A node that executes the block does
+such call: gofractally/psibase#3471. The one transaction that names the
+billing service, of exactly one action `transact::setBillingService` sent
+by `transact`, has none either: no billing service is called in it and the
+clock is not read, gofractally/psibase#3478.) A node that executes the block does
 not make the call: the call returns the recorded item, and a transaction
 that has not read every item, or wants one more, fails. Nothing in the
 section can be left off for a node that executes blocks: an item that holds

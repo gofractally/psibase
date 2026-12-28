@@ -16,15 +16,15 @@ const knows = (over: { list?: string[]; sessionAuth?: Known["sessionAuth"] | "no
         return said === "not-known" ? undefined : said;
     },
 });
-const holds = (over: Partial<Holds> = {}): Holds => ({ storeSaid: true, blocked: [], offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [], ...over });
+const holds = (over: Partial<Holds> = {}): Holds => ({ storeSaid: true, blocked: [], allowed: [], offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [], ...over });
 /** Everything the desk and the settings keep of one app. */
-const keeps = (app: string): Partial<Holds> => ({ blocked: [app], open: [app], places: [app] });
+const keeps = (app: string): Partial<Holds> => ({ blocked: [app], allowed: [app], open: [app], places: [app] });
 /** The block and the desk's part of what goes. */
 const kept = (goes: { blocks: string[]; desk: string[] }) => ({ blocks: goes.blocks, desk: goes.desk });
 
-describe("the chain has not said where an account stands (N): the store has said the list, and `accounts` is in nobody's list", () => {
+describe("the chain has not said where an account stands (N): the list is read, and `accounts` is in nobody's list", () => {
     // THE FAULT THIS HOLDS (gofractally/psibase#3428, the certain case): the chain's answer is kept for the life of
-    // the page, so at the store's first answer of every load it is not there, and a block the person had set on a
+    // the page, so when the list is first read in a load it is not there, and a block the person had set on a
     // page of the network's own was dropped there, every time.
     it("its block stays", () => {
         expect(whatGoes(holds(keeps("accounts")), knows({ own: { accounts: "not-known" } })).blocks).toEqual([]);
@@ -82,11 +82,11 @@ describe("the stack of roles in use is not confirmed (K): at a start with a kept
 
 describe("everything is known", () => {
     const all = { ...keeps("evil"), loaded: ["evil"], front: "evil", onTop: ["evil"], offer: "evil" };
-    it("an app that left the list: its block, the offer to block it, its place, its frame and what is on top for it go, as before", () => {
-        expect(whatGoes(holds(all), knows())).toEqual({ blocks: ["evil"], offer: true, refused: false, desk: ["evil"], frames: ["evil"], front: true, onTop: ["evil"] });
+    it("an app that left the list: its block, what it was allowed, the offer to block it, its place, its frame and what is on top for it go", () => {
+        expect(whatGoes(holds(all), knows())).toEqual({ blocks: ["evil"], allowed: ["evil"], offer: true, refused: false, desk: ["evil"], frames: ["evil"], front: true, onTop: ["evil"] });
     });
     it("an app that is in the list: nothing goes", () => {
-        expect(whatGoes(holds({ ...keeps("forum"), loaded: ["forum"], front: "forum", onTop: ["forum"], offer: "forum" }), knows())).toEqual({ blocks: [], offer: false, refused: false, desk: [], frames: [], front: false, onTop: [] });
+        expect(whatGoes(holds({ ...keeps("forum"), loaded: ["forum"], front: "forum", onTop: ["forum"], offer: "forum" }), knows())).toEqual({ blocks: [], allowed: [], offer: false, refused: false, desk: [], frames: [], front: false, onTop: [] });
     });
     it("each app goes once, whichever record has it: the desk's two, and a frame the desk no longer has", () => {
         expect(whatGoes(holds({ open: ["evil", "forum", "left"], places: ["evil", "gone"], loaded: ["evil", "evil", "stray"], onTop: ["evil", "evil"] }), knows())).toMatchObject({ desk: ["evil", "left", "gone"], frames: ["evil", "stray"], onTop: ["evil"] });
@@ -124,7 +124,7 @@ describe("A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE",
         expect(whatGoes(holds(loaded("evil")), knows({ sessionAuth: "not-kept" })).desk).toEqual([]);
     });
     it("a loaded page of a service of the stack as last confirmed is kept while the stack is confirmed again, with what is on top for it", () => {
-        // THE FAULT THIS HOLDS: the store said the list during a reconfirm, and the page of an auth service that ONLY THE
+        // THE FAULT THIS HOLDS: the list was read during a reconfirm, and the page of an auth service that ONLY THE
         // STACK frames (a rung's below the one in use, or the person's own) was taken away, with the approval window it had up ended undecided.
         expect(whatGoes(holds(loaded("auth-multi")), knows({ stack: again }))).toMatchObject({ frames: [], front: false, onTop: [] });
     });
@@ -142,7 +142,7 @@ describe("A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE",
     });
 });
 
-describe("only this device's copy of the list is there: the store has not answered since the dock started", () => {
+describe("only this device's copy of the list is there: the list is not read since the dock started as the account", () => {
     const all = { ...keeps("evil"), offer: "evil", refused: { app: "wallet", askerApp: "evil" }, storeSaid: false };
     it("no block is dropped from the copy", () => {
         expect(whatGoes(holds(all), knows()).blocks).toEqual([]);
@@ -153,9 +153,34 @@ describe("only this device's copy of the list is there: the store has not answer
     it("the desk is held to the copy, as before", () => {
         expect(whatGoes(holds(all), knows()).desk).toEqual(["evil"]);
     });
+    it("NOTHING SHE ALLOWED AN APP IS DROPPED WHILE THE LIST IS NOT KNOWN: the copy may be of before she added it", () => {
+        // THE FAULT THIS HOLDS: dropped though the list was not known. A load where the list could not be read would
+        // take "may reach you when closed" and the camera from an app that is in her list.
+        expect(whatGoes(holds(all), knows()).allowed).toEqual([]);
+    });
 });
 
-describe("which blocked apps the network is asked about, once the store has said the list (blockedToAsk)", () => {
+describe("WHAT SHE ALLOWED AN APP GOES WHEN THE APP IS NOT IN HER LIST (gofractally/psibase#3494): the list itself says it", () => {
+    // (`allowed`: the apps "may reach you when closed" or "may use the camera and microphone" name. Settings shows
+    // those two switches only for an app of the list, so off the list an entry can be seen and turned off nowhere.)
+    it("an app that left the list: what it was allowed goes", () => {
+        expect(whatGoes(holds({ allowed: ["evil", "forum"] }), knows()).allowed).toEqual(["evil"]);
+    });
+    it("an app that is in the list keeps it", () => {
+        expect(whatGoes(holds({ allowed: ["forum", "chat"] }), knows({ list: ["forum", "chat"] })).allowed).toEqual([]);
+    });
+    it("AN APP OFF THE LIST THAT THE DOCK MAY STILL FRAME (her account's auth service; a page of the network's own): it goes all the same, and the block on it stays", () => {
+        // THE FAULT THIS HOLDS: the block's rule taken for these too. Her auth service's page would keep the camera
+        // and microphone with no switch anywhere to take them back.
+        expect(whatGoes(holds({ allowed: ["auth-sig", "accounts"], blocked: ["auth-sig", "accounts"] }), knows({ own: { accounts: true } }))).toMatchObject({ allowed: ["auth-sig", "accounts"], blocks: [] });
+    });
+    it("NOTHING WAITS FOR AN ANSWER: not where the chain has not said where the account stands, nor the accounts service which auth service is hers, nor the frame the stack", () => {
+        const waits = [knows({ own: { accounts: "not-known" } }), knows({ sessionAuth: "not-kept" }), knows({ stack: { inUse: true, confirmed: false, auth: [] } })];
+        expect(waits.map((known) => whatGoes(holds({ allowed: ["accounts", "auth-sig", "auth-multi"] }), known).allowed)).toEqual([["accounts", "auth-sig", "auth-multi"], ["accounts", "auth-sig", "auth-multi"], ["accounts", "auth-sig", "auth-multi"]]);
+    });
+});
+
+describe("which blocked apps the network is asked about, once the list is read (blockedToAsk)", () => {
     it("AN ACCOUNT WITH NO BLOCK OUTSIDE ITS LIST CAUSES NO REQUEST", () => {
         expect(blockedToAsk(["forum", "chat"], knows({ list: ["forum", "chat"] }), () => false)).toEqual([]);
     });
@@ -230,7 +255,7 @@ describe("the asking for a block outside the list: the store, then the chain, an
         await asker.run(["evil"]);
         expect(did).toEqual(["store evil", "keep store evil", "settle"]);
     });
-    it("ONCE FOR AN APP AND A LOAD: the store's next answer asks nothing again, though nothing was kept", async () => {
+    it("ONCE FOR AN APP AND A LOAD: the list's next reading asks nothing again, though nothing was kept", async () => {
         const { did, asker } = dock({ store: () => Promise.resolve(undefined) });
         await asker.run(["accounts"]);
         await asker.run(["accounts"]);

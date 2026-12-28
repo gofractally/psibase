@@ -87,16 +87,6 @@ pub fn named_block(head: u32, ref_block_index: u8) -> Option<u32> {
     }
 }
 
-/// The id of verify code: the first 8 bytes of the hash of its code.
-pub type CodeId = [u8; 8];
-
-/// The id of the code whose hash is `code_hash`.
-pub fn code_id(code_hash: &Checksum256) -> CodeId {
-    let mut id = [0u8; 8];
-    id.copy_from_slice(&code_hash[..8]);
-    id
-}
-
 /// The claim for the key `key` (the DER bytes of its
 /// SubjectPublicKeyInfo), to be checked by the code whose hash is
 /// `checker`: all 32 bytes of the hash of that code as it is stored

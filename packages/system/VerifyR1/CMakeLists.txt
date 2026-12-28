@@ -64,10 +64,13 @@ function(add suffix)
             -o ${ROOT_BINARY_DIR}/VerifyR1${suffix}.wasm
         BYPRODUCTS ${ROOT_BINARY_DIR}/VerifyR1${suffix}.wasm
     )
-    psibase_schema(VerifyR1${suffix} OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    # (its schema, and its place in the default build, where the build packs
+    # this form: psibase_cpp_form, wasm/CMakeLists.txt)
+    psibase_cpp_form(VerifyR1${suffix} VerifyR1)
 
     # For a test only, never packaged: the same code without pre-initialization.
     # It grows its memory when it needs to, so it starts with what the linker gives it.
+    # Built by the target wasm-tests, not by the default build (the last line).
     add_executable(VerifyR1NotPreinitialized${suffix} src/VerifyR1.cpp)
     target_compile_definitions(VerifyR1NotPreinitialized${suffix} PRIVATE VERIFY_R1_NOT_PREINITIALIZED)
     target_mapped_include_directories(VerifyR1NotPreinitialized${suffix} PUBLIC include)
@@ -78,6 +81,7 @@ function(add suffix)
     target_compile_options(VerifyR1NotPreinitialized${suffix} PRIVATE "-Wno-#pragma-messages")
     target_link_libraries(VerifyR1NotPreinitialized${suffix} PUBLIC -lbotan-3 exception-stub${suffix} -Wl,-z,stack-size=${VERIFY_R1_STACK})
     set_target_properties(VerifyR1NotPreinitialized${suffix} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    wasm_test_only(VerifyR1NotPreinitialized${suffix})
 endfunction(add)
 
 conditional_add()

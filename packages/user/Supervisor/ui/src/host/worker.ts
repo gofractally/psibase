@@ -8,6 +8,7 @@ import { APP_PLACEHOLDER, type FromHost, type ToHost, serveHost, transferOf } fr
 import { workerProofs } from "./signed-page";
 import { setProofsPage } from "./signed-proofs";
 import { browserSigned } from "./signed-rows";
+import { stillTaken } from "./still-taken";
 
 declare const self: SharedWorkerGlobalScope;
 
@@ -45,25 +46,8 @@ const connect = serveHost(
     // Granted when the frame that holds it gave it up, or is gone, or its document is kept by the browser (remote.ts, the top).
     (lock, run) => void navigator.locks.request(lock, async () => run()),
     undefined,
-    // WHOSE THE TOKEN IS, as the node says of any request that carries it (`/common/whoami`, at this origin's own
-    // host, with the token alone: no cookie). A token given up is nobody's; the node refusing the request says the
-    // same. Anything else (no answer, a node from before `whoami`) is not known.
-    async (hello, token) => {
-        try {
-            const res = await fetch(hello.siblingTemplate.replace(APP_PLACEHOLDER, "supervisor").replace(/\/$/, "") + "/common/whoami", {
-                headers: { Authorization: `Bearer ${token}` },
-                credentials: "omit",
-                cache: "no-store",
-            });
-            if (res.status === 401 || res.status === 403) return false;
-            if (!res.ok) return undefined;
-            const said = (await res.json()) as { account?: unknown } | null;
-            if (!said || !("account" in said)) return undefined;
-            return said.account === hello.user;
-        } catch {
-            return undefined;
-        }
-    },
+    // WHOSE THE TOKEN IS, as the node says of a request that carries it alone (./still-taken.ts).
+    stillTaken,
     // No frame is on this host any more AND EACH LEFT BY ITS OWN WORD (remote.ts `lastGone`): the worker ends, and
     // every plugin instance with it. The account entered again is another worker of the same name. (Where a frame
     // went with no word, the worker lives on, with nothing of its user in it, until the browser ends it.)

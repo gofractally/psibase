@@ -1,5 +1,5 @@
 // WHETHER A PASSKEY IS AN ACCOUNT'S, where this browser keeps no vault of the account to test it against (the vault's
-// own page on the way into an app, enter/page.ts; the vault's own unlock, passkey/page.ts).
+// own page on the way into an app, enter/page.ts; the vault's own unlock, ops.ts `openOwnWith`).
 //
 // THE TEST IS THE KEY: a passkey is the account's if the active key it derives for the account, at the sequence
 // numbers the chain has, is the key the chain names. What the passkey says of itself (its user id, labels.ts
@@ -7,8 +7,10 @@
 // may be given another account's keys (an account handed over to its holder), and it then derives that account's key
 // while it still says the name it was made for.
 //
-// Only where the chain's record could NOT be read is there nothing to compare with, and the label is all there is:
-// a passkey that does not say the account is refused there, as it always was.
+// Only where the chain's record could NOT be read is there nothing to compare with, and the label is all there is. IT
+// IS THEN TAKEN FOR ONE THING ONLY: a secret that is held from the vault's backup file, at the vault's own unlock
+// (`mayTakeHeld`). It makes no vault where nothing is held, and no key is kept by it: a vault is made only with a
+// passkey that was found to be the account's by the key (session.ts `openWith`).
 import type { ChainRecord } from "../cli-login/chain-record";
 import { keyId } from "../cli-login/chain-record";
 import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex } from "./account-keys";
@@ -60,13 +62,16 @@ export const whoseIs = (passkey: Passkey, account: string, chain: Pick<ChainReco
 };
 
 /**
- * WHETHER THE ACCOUNT'S VAULT MAY BE MADE HERE WITH `passkey` (the vault's own unlock, page.ts `openVault`, where
- * this browser keeps none). WIDER than `whoseIs`, never narrower: the passkey derives the account's key on the chain,
- * OR it says the account. A vault gives no power to sign that the chain does not grant, and an account's own passkey
- * need not make the chain's key at every moment: the keys may have been set another way, replaced elsewhere, or not
- * yet set to the passkey's (an account about to be handed over to it). Refused only where neither holds.
+ * WHETHER THE VAULT'S OWN UNLOCK TAKES, WITH THIS PASSKEY, A SECRET THAT IS HELD FROM THE VAULT'S BACKUP FILE (ops.ts
+ * `openOwnWith`): to open the vault that is kept here with it, or, where none is kept, to make the vault from it.
+ * WIDER than `whoseIs`, never narrower: the passkey derives the account's key on the chain, OR it says the account.
+ * Whoever brought the file and its password has the vault's secret already, and the test keeps another account's
+ * passkey off it. Refused only where neither holds.
+ *
+ * THAT IS ALL IT DECIDES. Where nothing is held it makes no vault: one is made there only with a passkey that derives
+ * the key the chain names (`whoseIs`, by the key).
  */
-export const mayMakeVault = (passkey: Passkey, account: string, chain: Pick<ChainRecord, "owner" | "active"> | undefined): boolean => {
+export const mayTakeHeld = (passkey: Passkey, account: string, chain: Pick<ChainRecord, "owner" | "active"> | undefined): boolean => {
     const whose = whoseIs(passkey, account, chain);
     return whose.its || whose.says === account;
 };

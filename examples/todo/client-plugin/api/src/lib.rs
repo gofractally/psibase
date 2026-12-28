@@ -4,7 +4,7 @@
 //! It is a crate of its own because two things are built from it: the
 //! plugin, which ANSWERS these methods (../src/lib.rs), and the terminal
 //! view, which CALLS them (../../cli). The page calls them too, by name,
-//! as JSON (../../site/src/todo.ts).
+//! as JSON (../../ui/src/todo.ts).
 //!
 //! `interface!` turns the declaration into both sides: a trait the plugin
 //! implements (`ApiHandler`) and a proxy callers use

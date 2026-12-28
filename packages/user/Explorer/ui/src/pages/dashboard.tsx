@@ -3,7 +3,6 @@ import {
     Boxes,
     Gauge,
     HardDrive,
-    Radio,
     ShieldCheck,
     Timer,
     Waypoints,
@@ -16,7 +15,7 @@ import {
     formatNumber,
     formatSeconds,
 } from "@/lib/format";
-import { fetchNetworkName, fetchProducersInfo } from "@/lib/queries";
+import { fetchNetworkName } from "@/lib/queries";
 import { useLiveChain } from "@/store/use-live-chain";
 
 import { AccountLink } from "@/components/account-link";
@@ -25,9 +24,8 @@ import { BlocksTable } from "@/components/blocks-table";
 import { BlockActivityChart } from "@/components/charts/block-activity-chart";
 import { DocLabel } from "@/components/doc-link";
 import { Panel } from "@/components/page-header";
-import { ProducerRing } from "@/components/producer-ring";
 import { StatCard } from "@/components/stat-card";
-import { DOC_PATHS, consensusDocPath } from "@/lib/docs";
+import { DOC_PATHS } from "@/lib/docs";
 
 import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -36,25 +34,18 @@ export const DashboardPage = () => {
     const state = useLiveChain();
     const { blocks, head, stats, status } = state;
 
-    const { data: producersInfo } = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
-        refetchInterval: 15_000,
-    });
     const { data: networkName } = useQuery({
         queryKey: ["branding", "name"],
         queryFn: fetchNetworkName,
         staleTime: Infinity,
     });
 
-    const producerNames = producersInfo?.producers.map((p) => p.name) ?? [];
     const latestBlocks = blocks.slice(-10).reverse();
     const intervals = stats.series
         .map((p) => p.interval)
         .filter((v): v is number => v !== null)
         .slice(-60);
     const sizeSpark = stats.series.slice(-60).map((p) => p.size);
-    const activeProducers = stats.producers.length;
 
     return (
         <div className="flex flex-col gap-4">
@@ -74,7 +65,7 @@ export const DashboardPage = () => {
                     </div>
                 </div>
 
-                <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+                <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
                     <StatCard
                         label="Head block"
                         icon={Boxes}
@@ -137,28 +128,6 @@ export const DashboardPage = () => {
                     />
                     <StatCard
                         label={
-                            <DocLabel
-                                path={consensusDocPath(producersInfo?.mode)}
-                                topic={producersInfo?.mode ?? "consensus"}
-                            >
-                                Providers
-                            </DocLabel>
-                        }
-                        icon={Radio}
-                        accent="var(--chart-5)"
-                        value={
-                            producersInfo
-                                ? producersInfo.producers.length
-                                : activeProducers || "—"
-                        }
-                        sub={
-                            producersInfo
-                                ? `${producersInfo.mode} consensus · ${activeProducers} active in window`
-                                : "loading consensus…"
-                        }
-                    />
-                    <StatCard
-                        label={
                             <DocLabel path={DOC_PATHS.peerConsensus} topic="block finality">
                                 Finality
                             </DocLabel>
@@ -202,39 +171,17 @@ export const DashboardPage = () => {
                 )}
             </Panel>
 
-            <div className="grid gap-4 xl:grid-cols-3">
-                <Panel
-                    title="Blocks"
-                    description="Size of each block (bars) and time since the block before it (line)"
-                    className="xl:col-span-2"
-                    bodyClassName="px-2 pt-3 pb-1"
-                >
-                    {stats.series.length > 1 ? (
-                        <BlockActivityChart series={stats.series.slice(-180)} height={260} />
-                    ) : (
-                        <Skeleton className="m-2 h-[240px]" />
-                    )}
-                </Panel>
-                <Panel
-                    title="Provider network"
-                    description="Live view of the infrastructure providers"
-                    actions={
-                        <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                            <Link to="/providers">Details</Link>
-                        </Button>
-                    }
-                    bodyClassName="flex items-center justify-center p-3"
-                >
-                    <ProducerRing
-                        producers={producerNames}
-                        stats={stats.producers}
-                        head={head}
-                        mode={producersInfo?.mode}
-                        size={340}
-                        className="w-full max-w-[340px]"
-                    />
-                </Panel>
-            </div>
+            <Panel
+                title="Blocks"
+                description="Size of each block (bars) and time since the block before it (line)"
+                bodyClassName="px-2 pt-3 pb-1"
+            >
+                {stats.series.length > 1 ? (
+                    <BlockActivityChart series={stats.series.slice(-180)} height={260} />
+                ) : (
+                    <Skeleton className="m-2 h-[240px]" />
+                )}
+            </Panel>
 
             <Panel
                 title="Latest blocks"

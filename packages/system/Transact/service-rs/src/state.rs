@@ -3,7 +3,10 @@
 //! what it stored, its settlement.
 
 use crate::tables::*;
-use psibase::services::transact::auth_interface::{AuthWrapper, FIRST_AUTH_FLAG, READ_ONLY_FLAG};
+use psibase::services::transact::auth_interface::{
+    AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
+};
+use psibase::services::transact::Gateway;
 use psibase::services::{accounts, cpu_limit, events, virtual_server};
 use psibase::*;
 use std::collections::BTreeMap;
@@ -196,8 +199,25 @@ pub fn billing_service() -> Option<AccountNumber> {
     }
 }
 
-/// The billing service to call, where one is set
+// THE TRANSACTION BEING RUN CALLS NO BILLING SERVICE
+// (gofractally/psibase#3478). Two transactions are so, each known by its
+// form alone:
+//
+// * the node's own transaction at a block's start (`is_start_block`): a
+//   call that fails there gives the block up;
+// * the one transaction that names the billing service
+//   (`is_set_billing_service`): a billing service that aborts in a call
+//   every transaction makes could otherwise never be taken away.
+//
+// Set when a transaction begins and cleared when it has ended.
+static mut UNBILLED: bool = false;
+
+/// The billing service to call for the transaction being run: the one that
+/// is set, and none for a transaction that calls no billing service.
 pub fn billing() -> Option<virtual_server::Actions<ServiceCaller>> {
+    if unsafe { UNBILLED } {
+        return None;
+    }
     billing_service().map(virtual_server::Wrapper::call_to)
 }
 
@@ -293,7 +313,10 @@ pub fn start_billing(service: AccountNumber) {
 //   window   from the start of the transaction to the return of its last
 //            action;
 //   system   the spans inside the window in which the system works on its
-//            own account.
+//            own account: every call made to the billing service there
+//            (`prestartTx`, `setBillableAcc`, `useNetSys`), the record of
+//            the transaction, and what the billing service brackets
+//            itself (`systemWrite`).
 // The user's is the window less the system's, told root action by root
 // action. Everything after the window is the system's.
 
@@ -345,13 +368,15 @@ static mut WINDOW: StorageWindow = CLOSED;
 // What each root action of the running transaction stored, in order
 static mut STORED_BY_ACTION: Vec<StorageUsage> = Vec::new();
 
-fn open_storage_window() {
+// (returns the reading it opened at)
+fn open_storage_window() -> StorageUsage {
     unsafe {
         WINDOW = CLOSED;
         WINDOW.open = true;
         WINDOW.start = kv_get_storage_usage();
         WINDOW.action_start = WINDOW.start;
         STORED_BY_ACTION.clear();
+        WINDOW.start
     }
 }
 
@@ -428,6 +453,69 @@ fn close_storage_window() -> (StorageUsage, StorageUsage) {
         WINDOW = CLOSED;
         (system, now)
     }
+}
+
+// ---------------------------------------------------------------------
+// THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478; see
+// `StartBytesTable`). No billing service is called in the node's own
+// transaction at a block's start, so what that transaction stored is kept
+// in a row and handed on with the settlement of the next transaction that
+// is settled.
+
+/// KEEPS what the node's own transaction stored, at its very end:
+/// `opened` is the reading the transaction began at. Only where a billing
+/// service is named, and only where something was stored net.
+///
+/// THE ROW'S OWN BYTES ARE IN WHAT IT HOLDS. Where this makes the row, the
+/// row is counted like any other, and that is read and written into it
+/// (the second write is of a row that is there and keeps its size, so
+/// nothing follows it). The settlement that takes the row away counts its
+/// removal, so the two meet and the service is told what the starts
+/// stored, to the byte.
+fn keep_start_bytes(opened: StorageUsage) {
+    if billing_service().is_none() {
+        return;
+    }
+    let stored = since(kv_get_storage_usage(), opened);
+    if stored.objectiveAdded == stored.objectiveRemoved {
+        return;
+    }
+    let table = StartBytesTable::read_write();
+    let mut row = table.get_index_pk().get(&()).unwrap_or(StartBytes {
+        added: 0,
+        removed: 0,
+    });
+    row.added = row.added.wrapping_add(stored.objectiveAdded);
+    row.removed = row.removed.wrapping_add(stored.objectiveRemoved);
+    let before = kv_get_storage_usage();
+    table.put(&row).unwrap();
+    let own = since(kv_get_storage_usage(), before);
+    if own.objectiveAdded != own.objectiveRemoved {
+        row.added = row.added.wrapping_add(own.objectiveAdded);
+        row.removed = row.removed.wrapping_add(own.objectiveRemoved);
+        table.put(&row).unwrap();
+    }
+}
+
+/// HANDS ON what the row holds, and takes the row away: for the
+/// settlement of the transaction being run, before the reading that
+/// settlement is given (the removal of the row is in that reading).
+/// Nothing where no row is.
+fn take_start_bytes() -> StorageUsage {
+    let table = StartBytesTable::read_write();
+    let mut held = ZERO;
+    if let Some(row) = table.get_index_pk().get(&()) {
+        held.objectiveAdded = row.added;
+        held.objectiveRemoved = row.removed;
+        table.erase(&());
+    }
+    held
+}
+
+/// What `setBillingService` does with the row where the service that
+/// bills changes: nobody is told of it.
+pub fn drop_start_bytes() {
+    StartBytesTable::read_write().erase(&());
 }
 
 // ---------------------------------------------------------------------
@@ -516,6 +604,23 @@ fn is_start_block(trx: &Transaction) -> bool {
         && trx.actions[0].sender.value == 0
         && trx.actions[0].service == TRANSACT
         && trx.actions[0].method == MethodNumber::from("startBlock")
+}
+
+/// THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
+/// (gofractally/psibase#3478): exactly one action, `setBillingService` of
+/// this service, sent by this service's account. It makes none of a
+/// transaction's calls to a billing service, to the one that is named or
+/// to the one it names, so a billing service that aborts in those calls can
+/// be taken away. In everything else it is a transaction like any other:
+/// its authority is checked, the default run limit is armed for it, it is
+/// recorded as applied, and the service it names is started. Whoever sends
+/// it must pass as `transact`; the same action from another sender, or
+/// beside another action, is an ordinary transaction.
+fn is_set_billing_service(trx: &Transaction) -> bool {
+    trx.actions.len() == 1
+        && trx.actions[0].sender == TRANSACT
+        && trx.actions[0].service == TRANSACT
+        && trx.actions[0].method == MethodNumber::from("setBillingService")
 }
 
 fn id_text(id: &Checksum256) -> String {
@@ -709,12 +814,19 @@ fn record_applied(id: &Checksum256, tapos: &Tapos) {
 /// `known_auth_service`: the sender's, if the caller has it already (the
 /// sender of the first action of a sequenced transaction: the call that
 /// checks its sequence returns it).
+///
+/// `gateway`: what a node's gateway told of the transaction, where the
+/// caller of `checkFirstAuth` or `execTrx` named one. The auth service is
+/// then asked with the bit that says so and with the gateway's sign-in,
+/// which may be nobody's. With none it is asked as before: no bit, and no
+/// sign-in named.
 pub fn check_auth(
     act: &Action,
     claims: &[Claim],
     first: bool,
     read_only: bool,
     known_auth_service: Option<AccountNumber>,
+    gateway: Option<&Gateway>,
 ) {
     let auth_service = known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender));
     let mut flags = 0;
@@ -731,6 +843,9 @@ pub fn check_auth(
     if read_only {
         flags |= READ_ONLY_FLAG;
     }
+    if gateway.is_some() {
+        flags |= GATEWAY_FLAG;
+    }
     // This can execute user defined code, so we must set the timer first
     if !AuthWrapper::call_to(auth_service).checkAuthSys(
         flags,
@@ -740,6 +855,7 @@ pub fn check_auth(
             method: act.method,
         },
         claims.to_vec(),
+        gateway.and_then(|gateway| gateway.signedIn),
     ) {
         abort_message(&format!(
             "Authorization for {} -> {}::{} failed",
@@ -800,7 +916,14 @@ fn stated_proof_gas(trx: &Transaction) -> u64 {
 /// Runs a transaction: `bytes` is the packed transaction. What its actions
 /// returned, one entry per action in order; empty if none of them returned
 /// anything.
-pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
+///
+/// `gateway`: what a node's gateway told of it (see [`check_auth`]); none
+/// for a transaction of a block.
+pub fn process_transaction(
+    bytes: &[u8],
+    speculative: bool,
+    gateway: Option<&Gateway>,
+) -> Vec<Vec<u8>> {
     let mut results: Vec<Vec<u8>> = Vec::new();
     // Canonical, and no members this build does not know: they would be
     // part of the transaction's id and ignored by its execution.
@@ -814,7 +937,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     }
     // FIRST READING of what the execution has stored: before anything of
     // this transaction has run or written.
-    open_storage_window();
+    let opened = open_storage_window();
     let id = sha256(bytes);
 
     check(!trx.actions.is_empty(), "transaction has no actions");
@@ -823,6 +946,9 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     let claims = &trx.claims;
 
     let start_block = is_start_block(&trx);
+    // (from here to the end of the transaction `billing()` answers none
+    // for these two)
+    unsafe { UNBILLED = start_block || is_set_billing_service(&trx) }
     let enforce_auth = check_tapos(&id, tapos, speculative, start_block);
 
     // NO TRANSACTION IS APPLIED TWICE, and that is settled HERE, check and
@@ -846,6 +972,11 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     if enforce_auth {
         arm_run_limit();
         if let Some(billing) = billing() {
+            // The system's own, like every call of the interface made
+            // inside the window: what a billing service stores in one is
+            // no account's. (It may bring its figures up to the block
+            // being built here, in the first call a block makes of it.)
+            let _system = SystemStorage::begin();
             billing.prestartTx(trx_sender);
         }
     }
@@ -859,6 +990,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
                 first,
                 false,
                 if first { first_auth_service } else { None },
+                gateway,
             );
 
             // Anything that could be billed should be done after first
@@ -914,10 +1046,16 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
     // (read here and not before: an action of the transaction may have
     // set the service, or another, or none)
     if let Some(billing) = billing() {
+        // What blocks' starts stored since a transaction was last settled
+        // (`StartBytesTable`): handed on here, with the system's bytes.
+        // The row is taken away before the reading, which so holds its
+        // removal.
+        let of_starts = take_start_bytes();
         // What the system stored after the window, up to here: on the
         // capacity curve, and nobody's charge.
         window_end = kv_get_storage_usage();
         add(&mut system_stored, since(window_end, closed_at));
+        add(&mut system_stored, of_starts);
         if enforce_auth {
             // (worked out first: reading it is part of the time billed)
             let proof_gas = stated_proof_gas(&trx);
@@ -944,8 +1082,15 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
         }
     }
 
+    // The node's own transaction at a block's start told no billing
+    // service anything: what it stored is kept for the next settlement.
+    if start_block {
+        keep_start_bytes(opened);
+    }
+
     unsafe {
         TRX_DATA = None;
+        UNBILLED = false;
         if let Some(account) = REMAINING_WORK.first() {
             abort_message(&format!("Work not completed: {}", account));
         }

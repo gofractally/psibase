@@ -144,7 +144,9 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   `refuel`, the broker's question to the fuel app before a transaction is signed
   (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
   account whose fuel is below its threshold has it refilled in the same transaction, whatever
-  app the transaction is of.
+  app the transaction is of. What is put first holds no account-control service's action:
+  where the fuel app's plugins added one, none of what they added is put first, the log
+  names the service, and the transaction goes on as it was.
 
 - Resources (`vserver`'s client plugin: `fuel`, `card`, `fill`, `set_auto_fill`; its terminal
   view; a card on the landing page). It is NOT live: `vserver` emits no event when fuel is

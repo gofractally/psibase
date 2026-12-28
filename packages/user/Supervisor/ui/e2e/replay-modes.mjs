@@ -31,10 +31,10 @@
 // Run from a directory that holds this file, signin-lib.mjs and the
 // Tokens suite's chain-cli.mjs, welcome.mjs and groups.mjs (or name their
 // directory with TOKENS_E2E), and a node_modules with playwright-core.
-// The node's head is one packed record (doc/consensus/claims.md): it is
-// read by the shared library's own reader, from its source, which imports
-// nothing (run from elsewhere, name that source's directory with
-// COMMON_LIB_SRC, as an address that ends in a slash).
+// The node's head is one packed record (doc/consensus/claims.md), read by
+// the shared library's reader from its BUILT entry (dist/tapos.js: plain
+// node loads no source that takes the format library). From elsewhere:
+// COMMON_LIB_SRC = the library's src/ (ends in a slash; dist/ beside it).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -46,8 +46,8 @@ const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { findCli } = await import(new URL("chain-cli.mjs", tokensE2e).href);
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 const commonLibSrc = process.env.COMMON_LIB_SRC ?? new URL("../../../CommonApi/common/packages/common-lib/src/", import.meta.url).href;
-const { readSigningHead, signatureBudget } = await import(new URL("transaction-bytes.ts", commonLibSrc).href);
-
+const { signatureBudget } = await import(new URL("transaction-bytes.ts", commonLibSrc).href);
+const { readSigningHead } = await import(new URL("../dist/tapos.js", commonLibSrc).href);
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 const PSI = cli.networkToken();

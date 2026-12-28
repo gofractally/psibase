@@ -561,7 +561,13 @@ pub mod tables {
     /// running sum of the index, and the parameters of both
     /// (gofractally/psibase#2445). Kept in the capacity pricing row
     /// (`CapacityPricing::surge`), which is written when bytes are taken
-    /// from or returned to the market and once a block.
+    /// from or returned to the market, and by the first call `transact`
+    /// makes of this service in a block (`figures::bring_up`).
+    ///
+    /// THE FIGURES OF A BLOCK THIS SERVICE KEEPS ARE OF THE BLOCK NAMED
+    /// HERE (`block`, at `time_us`): these, the two rows of bandwidth and
+    /// CPU, the index's points and the open bars. Whoever reads one in a
+    /// later block has it brought up to that block (`figures.rs`).
     #[derive(
         Debug,
         Clone,
@@ -576,8 +582,15 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct DiskSurge {
-        /// The block being built
+        /// The block the figures are of: the last one they were brought
+        /// up to and stored in
         pub block: u32,
+        /// The time of that block, in microseconds since 1970. With the
+        /// time of a later block it gives the time passed, which the
+        /// roll spreads over the blocks passed (`roll::Span`): the
+        /// adjusters move by time, and the times of the blocks in
+        /// between are in no row
+        pub time_us: i64,
         /// Net bytes taken from the market in this block: reserved and
         /// used beyond reservations, less given back and returned
         pub taken: i64,
@@ -628,7 +641,10 @@ pub mod tables {
 
     /// The running sum of the index at points across its window, oldest
     /// first: one is added every sixteenth of the window, and those older
-    /// than the window go. Written only then.
+    /// than the window go. Written only then: by the first call
+    /// `transact` makes of this service in a block at or after the one a
+    /// point is due in (`figures::bring_up`), with the points of every
+    /// block passed that the window still holds.
     #[table(name = "IndexPointsTable", index = 12)]
     #[derive(
         Debug,
@@ -654,9 +670,11 @@ pub mod tables {
     /// THE BARS THAT ARE OPEN, one for each resolution
     /// (`psibase::services::virtual_server::CANDLE_INTERVALS`), in one
     /// row: prices at each bucket's open, high, low and close and the
-    /// allocation of disk now. Brought up to date once a block, in one
-    /// write; when a bucket closes its bar is emitted as a history event
-    /// and the next one starts. Nothing older is kept in objective state.
+    /// allocation of disk now. Brought up to date in one write, by the
+    /// first call `transact` makes of this service in a block
+    /// (`figures::bring_up`); when a bucket has closed its bar is emitted
+    /// as a history event and the next one starts. Nothing older is kept
+    /// in objective state.
     #[table(name = "CurrentCandleTable", index = 13)]
     #[derive(
         Debug,

@@ -163,6 +163,30 @@ def admin_get(sock, target, timeout=30):
     return json.loads(body)
 
 
+def checker_hash(sock, account):
+    """The hash of the code the checker account `account` holds now on
+    the chain of the node at `sock`: 32 bytes, read from the node's list
+    (GET /common/checkers) by the reader of the node's tests in Python
+    (programs/psinode/tests/psibase.py, unpack_checkers). An error where
+    the node gives no list or the list has no entry for the account: no
+    claim can be formed for a key of that type, and none is formed any
+    other way."""
+    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..')
+    for folder in (('programs', 'psinode', 'tests'), ('external', 'psio', 'python', 'src')):
+        path = os.path.normpath(os.path.join(repo, *folder))
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    import psibase
+    status, body = unix_request(sock, 'GET', '/common/checkers', host='psibase.localhost')
+    if status != 200:
+        raise Exception("the node's /common/checkers does not give the checkers of this chain's keys: HTTP %s %r"
+                        % (status, body[:120]))
+    code_hash = psibase.unpack_checkers(body).get(psibase.AccountNumber.parse(account))
+    if code_hash is None:
+        raise Exception('this chain has no checker for that type of key (its node lists no code for `%s`)' % account)
+    return code_hash
+
+
 def du(path):
     """Bytes of the files under a path (their lengths; and the blocks the
     file system holds for them, which differ for a sparse database file)."""
@@ -448,10 +472,13 @@ class Chain:
         others = self.state['others']
         out = {'command': 'consensus'} if out is None else out
         report = 'command' in out and out['command'] == 'consensus'
+        # A producer's claim names the code that checks its key by the hash
+        # the chain's node gives for that code now, all 32 bytes
+        code_hash = checker_hash(self.socket, 'verify-k1').hex()
         def claim(name, key):
             r = subprocess.run([self.psibase, 'key', 'show', key], capture_output=True, text=True, check=True)
             body = ''.join(line for line in r.stdout.splitlines() if line and not line.startswith('-----'))
-            return {'name': name, 'auth': {'service': 'verify-k1', 'rawData': base64.b64decode(body).hex()}}
+            return {'name': name, 'auth': {'verifier': code_hash, 'rawData': base64.b64decode(body).hex()}}
         producers = [claim('prod', self.state['block_key'])] + [claim(o['name'], o['key']) for o in others]
         # every node at the producer's head before the set changes
         for o in others:
@@ -462,7 +489,6 @@ class Chain:
         # other producers' accounts are open (auth-any): a benchmark's.
         for o in others:
             self.psibase_cli(['create', '-a', self.url(), '-s', self.state['producer_key'], '-i', o['name']], timeout=120)
-        mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
         # (the sender of a transaction pays for it: `producers` needs fuel)
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': '0'}
@@ -484,8 +510,12 @@ class Chain:
             self.push([{'sender': o['name'], 'service': 'producers', 'method': 'regCandidate',
                         'data': {'endpoint': '', 'claim': producer['auth'], 'proof': json.loads(body)['proof']}}],
                       name='candidate-' + o['name'])
-        self.push([{'sender': 'producers', 'service': 'producers', 'method': 'setConsensus',
-                    'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['producer_key'], name='consensus')
+        # The set is the producers' own decision: the one producer in
+        # force proposes it, and its proposal is all the yes it needs. It
+        # keeps the key it has; the others take the keys they registered.
+        self.push([{'sender': 'prod', 'service': 'producers', 'method': 'propose',
+                    'data': {'change': {'Set': {'bft': a.consensus == 'bft', 'producers': [p['name'] for p in producers]}}}}],
+                  sign=self.state['producer_key'], name='consensus')
         self.state['consensus'] = '%s, %d producers' % (a.consensus, len(producers))
         self.save()
         time.sleep(8)

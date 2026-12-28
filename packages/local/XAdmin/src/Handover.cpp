@@ -491,14 +491,14 @@ namespace LocalService::Handover
          if (!budget)
             return refusal(HttpStatus::serviceUnavailable,
                            "the chain's limit for proofs does not cover one signature");
-         // The claim names the checker's CODE by its id, read from the
-         // chain's state now (psibase/checker.hpp): a transaction's claim
-         // that names the checker's account counts for no key, and the
-         // node refuses it. Where that account holds no code the chain runs
-         // as a checker, no transaction is made: never a claim of 8 zero
-         // bytes.
+         // The claim names the checker's CODE by its whole hash, read from
+         // the chain's state now (psibase/checker.hpp): a transaction's
+         // claim that names the checker's account counts for no key, and
+         // the node refuses it. Where that account holds no code the chain
+         // runs as a checker, no transaction is made: never a claim of 32
+         // zero bytes.
          const AccountNumber checker = requireVerifierFor(claimKey.bytes);
-         const auto          codeNow = checkerId(checker);
+         const auto          codeNow = checkerHash(checker);
          if (!codeNow)
             return refusal(HttpStatus::serviceUnavailable,
                            "`" + checker.str() +

@@ -29,12 +29,21 @@ class TestPsibaseTypes(unittest.TestCase):
 
     def test_transaction(self):
         tapos = {"expiration": "1970-01-01T00:00:00Z", "flags": 0, "refBlockIndex": 0, "claimBudget": 0}
-        trx = Transaction(tapos, [Action('alice', 'ink', 'foo', '0000')], [{"service": "verify-k1", "rawData": "02030405"}])
+        # A claim names the code that checks it by the 32 bytes of the code's hash
+        code = '93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476'
+        trx = Transaction(tapos, [Action('alice', 'ink', 'foo', '0000')], [{"verifier": code, "rawData": "02030405"}])
         self.assertEqual(psio.to_pssz(trx).hex().upper(),
                          '1500000000000000000000000000000000150000003B00000004000000'
                          '1C00000000000000008F17090000000000C00B160000000000B0290C1C0000000000'
-                         '040000000C0000000000FA8F55E487710C00000002030405')
-        self.assertEqual(trx.claims, [Claim('verify-k1', bytes.fromhex('02030405'))])
+                         '0400000024000000' + code.upper() + '2400000002030405')
+        self.assertEqual(trx.claims, [Claim(code, bytes.fromhex('02030405'))])
+        self.assertEqual(trx.claims[0].verifier, bytes.fromhex(code))
+        # What is not 32 bytes names no code and is no claim: an account's
+        # name, an account's number, a hash cut short or with a byte more
+        for not_a_hash in ("verify-k1", "0000fa8f55e48771", code[:16], code[:62], code + '00', ''):
+            with self.subTest(not_a_hash):
+                with self.assertRaises(ValueError):
+                    Transaction(tapos, [], [{"verifier": not_a_hash, "rawData": "02030405"}])
     def test_cpp_transactions(self):
         '''The transactions of the C++ fixture: their bytes, their id and their text are read and written alike'''
         fixture = pathlib.Path(__file__).parent / '../../../libraries/psibase/common/tests/rust-twins.json'
@@ -115,7 +124,7 @@ class TestPsibaseTypes(unittest.TestCase):
                     'claimGasLimit': int(c['claimGasLimit']), 'claimGasSetup': int(c['claimGasSetup']),
                 })
     def test_checkers(self):
-        '''What a node answers GET /common/checkers is read as the vectors say: taken whole or refused whole. A claim made from an id has the id's 8 bytes, in order, where it names its checker'''
+        '''What a node answers GET /common/checkers is read as the vectors say: taken whole or refused whole. A claim made from a hash has the hash's 32 bytes, in order, where it names its checker'''
         import psibase
         vectors = pathlib.Path(__file__).parent / '../../../doc/consensus/vectors'
         with open(vectors / 'checkers.json') as f:
@@ -126,12 +135,12 @@ class TestPsibaseTypes(unittest.TestCase):
         # case's name (the file's `why` is for a person and is not compared). A refused case
         # the file gains has to be given its reason here.
         refused_for = {
-            'one byte short': 'its 47 bytes are no whole number of 16-byte entries',
-            'one byte more': 'its 49 bytes are no whole number of 16-byte entries',
-            '8 bytes more (half an entry)': 'its 56 bytes are no whole number of 16-byte entries',
-            'an id of 8 zero bytes': 'the id it gives `verify-r1` is 8 zero bytes, which name no code',
+            'one byte short': 'its 119 bytes are no whole number of 40-byte entries',
+            'one byte more': 'its 121 bytes are no whole number of 40-byte entries',
+            '8 bytes more (an account and no hash)': 'its 128 bytes are no whole number of 40-byte entries',
+            'a hash of 32 zero bytes': 'the hash it gives `verify-r1` is 32 zero bytes, which name no code',
             'the same account twice': 'it lists `verify-r1` twice',
-            'the same account twice, with another id': 'it lists `verify-r1` twice',
+            'the same account twice, with another hash': 'it lists `verify-r1` twice',
         }
         self.assertEqual(sorted(refused_for), sorted(c['name'] for c in cases if c['outcome'] == 'refused'))
         for c in cases:
@@ -145,28 +154,34 @@ class TestPsibaseTypes(unittest.TestCase):
                 self.assertEqual(c['outcome'], 'accepted')
                 held = psibase.unpack_checkers(packed)
                 # (a dict keeps the answer's order)
-                self.assertEqual([(str(account.value), code_id.hex()) for (account, code_id) in held.items()],
-                                 [(e['account'], e['codeId']) for e in c['entries']])
+                self.assertEqual([(str(account.value), code_hash.hex()) for (account, code_hash) in held.items()],
+                                 [(e['account'], e['codeHash']) for e in c['entries']])
         # The accounts are the checkers' own: read by name. (The case is taken by ITS name,
         # not by where it stands in the file.)
-        three = {c['name']: c for c in cases}['the default checker of each key type (verify-k1, verify-r1, verify-384) with the three ids']
+        three = {c['name']: c for c in cases}['the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes']
         held = psibase.unpack_checkers(bytes.fromhex(three['packed']))
         self.assertEqual([str(account) for account in held], ['verify-k1', 'verify-r1', 'verify-384'])
-        self.assertEqual(held[psibase.AccountNumber.parse('verify-r1')].hex(), '98a79e4eef215b72')
+        self.assertEqual(held[psibase.AccountNumber.parse('verify-r1')].hex(),
+                         '98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211')
 
-        with open(vectors / 'code-id.json') as f:
+        with open(vectors / 'code-hash.json') as f:
             entries = json.load(f)['entry']['cases']
         self.assertGreater(len(entries), 0)
         for c in entries:
             with self.subTest(c['name']):
-                claim = psibase.key_claim(bytes.fromhex(c['codeId']), bytes.fromhex(c['rawData']))
-                self.assertEqual(str(claim.service.value), c['number'])
+                claim = psibase.key_claim(bytes.fromhex(c['codeHash']), bytes.fromhex(c['rawData']))
+                self.assertEqual(claim.verifier.hex(), c['codeHash'])
                 self.assertEqual(claim.rawData.hex(), c['rawData'])
-                # In a packed claim the id's 8 bytes are there as they are
-                self.assertEqual(psio.to_pssz(claim)[4:12].hex(), c['codeId'])
-        for not_an_id in (bytes(8), bytes(7), bytes(9), b''):
-            with self.assertRaises(ValueError):
-                psibase.key_claim(not_an_id, b'\x02\x03')
+                # A packed claim holds the hash's 32 bytes as they are, and is
+                # the claim the vector's arguments hold
+                packed = psio.to_pssz(claim).hex()
+                self.assertEqual(packed, '24000000' + c['codeHash'] + '24000000' + c['rawData'])
+                self.assertIn(packed, c['args'])
+        whole = bytes.fromhex(entries[0]['codeHash'])
+        for not_a_hash in (bytes(32), whole[:8], whole[:31], whole + b'\x00', b''):
+            with self.subTest(not_a_hash.hex()):
+                with self.assertRaisesRegex(ValueError, "^a code's hash is 32 bytes that are not all zero$"):
+                    psibase.key_claim(not_a_hash, b'\x02\x03')
     def test_action_arguments(self):
         '''Arguments are packed with the schema of the service: by name, by position, names as text'''
         document = {

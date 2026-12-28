@@ -168,14 +168,14 @@ const data = async (query, p = page) => {
 const number = (n) => new Intl.NumberFormat("en-US").format(n);
 
 // Explorer's pages. `/me` is the account's own and is shown to it only.
-const PAGES = ["/", "/blocks", "/merkle-events", "/consensus", "/forks", "/time-gaps", "/providers", "/services", "/network"];
+const PAGES = ["/", "/blocks", "/merkle-events", "/consensus", "/forks", "/time-gaps", "/services", "/network"];
 /**
  * Goes to one of Explorer's pages and waits until it shows what it reads
  * from the chain (the pages that look back through headers say which
  * blocks they looked at once they have), and then for its requests to end
  * (a page that follows the head never has none for long: three seconds).
  */
-const DRAWN = { "/": /Head block #[\d,]+/i, "/blocks": /Showing #[\d,]+/i, "/merkle-events": /Looked at blocks #/i, "/consensus": /Looked at blocks #/i, "/forks": /Last irreversible block #[\d,]+/i, "/time-gaps": /Looked at blocks #/i, "/providers": /Providers/i, "/services": /Services/i, "/network": /Network/i };
+const DRAWN = { "/": /Head block #[\d,]+/i, "/blocks": /Showing #[\d,]+/i, "/merkle-events": /Looked at blocks #/i, "/consensus": /Looked at blocks #/i, "/forks": /Last irreversible block #[\d,]+/i, "/time-gaps": /Looked at blocks #/i, "/services": /Services/i, "/network": /Network/i };
 const go = async (at, p = page) => {
     await p.goto(`${APP}${at}`);
     if (DRAWN[at]) await see(DRAWN[at], p);
@@ -414,9 +414,8 @@ await step("3b a block's page: number, id, previous, time, producer, sizes, root
 // ------------------------------------------------------------------
 // 4  Consensus, time gaps, forks, merkle events
 
-await step("4a Consensus: who produces now, and the change the boot announced", async () => {
+await step("4a Consensus: the change the boot announced", async () => {
     await go("/consensus");
-    await see("Producers now");
     const found = (await data("{ consensusChanges(maxBlocks: 50000) { changes { blockNum kind } scanned { first last hasOlder } } }")).consensusChanges;
     const announced = found.changes.filter((c) => c.kind === "announced");
     check(announced.length >= 1, "the service reports no announced consensus for a booted chain");
@@ -526,7 +525,7 @@ const DISCLAIMER = "It does not show the transactions inside a block.";
 // The pages that list what is installed (packages with their descriptions,
 // the services' names) have such words in what a package says of itself:
 // on them only what the payments said is looked for.
-const DESCRIBES = ["/services", "/network", "/providers"];
+const DESCRIBES = ["/services", "/network"];
 const clean = async (who, at, p) => {
     const all = (await shown(p)).replaceAll(DISCLAIMER, "").replace(HEADER_MEMBER, "");
     for (const secret of SECRETS) check(!all.includes(secret), `${who}, ${at}: the page shows "${secret}"`);

@@ -79,18 +79,23 @@ pub mod service {
         }
     }
 
+    /// `signedIn`: the account whose sign-in the request carries, where a
+    /// node's gateway asks; otherwise none.
     #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,
         action: ServiceMethod,
         claims: Vec<Claim>,
+        signedIn: Option<AccountNumber>,
     ) -> bool {
         let _entered = enter();
         let owner = checked_owner(sender);
         unsafe { RUNNING = false }
         let auth = accounts::Wrapper::call().getAuthOf(owner);
-        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims)
+        // The owner's service decides, with what a node's gateway added to
+        // the question as it came: `flags` whole and the sign-in.
+        AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims, signedIn)
     }
 
     #[action]
@@ -168,6 +173,12 @@ pub mod service {
     // - the account exists and uses a different auth service
     // - the account exists and uses a different auth service but there is
     //   a record in auth delegate
+    //
+    // A NUMBERED NAME OF THIS SERVICE'S OWN (`auth-delg+1` to
+    // `auth-delg+255`) IS NOT MADE HERE: refused in the words `accounts`
+    // has for a numbered name. One that is an account already is met as
+    // any account that exists (an install of this service's package asks
+    // for its query service, `auth-delg+1`, each time).
     #[action]
     fn newAccount(name: AccountNumber, owner: AccountNumber, mode: NewAccountMode) -> bool {
         let _entered = enter();
@@ -206,6 +217,16 @@ pub mod service {
             None => accounts::Wrapper::call().newAccount(name, get_service(), mode),
         };
         if created {
+            // A numbered name is its base's to make: `accounts` asks that
+            // the sender be the base (or that the base approved the name
+            // before), and the sender it saw just now is this service. So
+            // a numbered name of this service's own was made for whoever
+            // asked. It is nobody's to make here: the account is undone
+            // with everything else. (This service cannot see an approval,
+            // so an approved one is refused too.)
+            if name.is_subaccount() && name.base() == get_service() {
+                abort_message("Subaccounts can only be created by the primary account");
+            }
             // No ring of owners (an account may have named `name` its
             // owner before it existed).
             let mut next = Some(owner);
@@ -279,11 +300,20 @@ pub mod service {
                 ));
             }
             // What checkAuthSys asks for a transaction sent as the account.
+            // No gateway asks here and no sign-in is passed on: the sender
+            // of this action is the owner, whose own service was asked
+            // with them when the transaction came in.
             let method = ServiceMethod {
                 service: action.service,
                 method: action.method,
             };
-            if !AuthWrapper::call_to(owner_auth).checkAuthSys(0, owner, method, claims.clone()) {
+            if !AuthWrapper::call_to(owner_auth).checkAuthSys(
+                0,
+                owner,
+                method,
+                claims.clone(),
+                None,
+            ) {
                 abort_message(&format!(
                     "the owner's authorization does not cover {}::{}",
                     action.service, action.method

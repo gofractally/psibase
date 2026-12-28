@@ -192,6 +192,18 @@ impl Producing {
 
     /// The same; a script that fails gives its error and writes nothing.
     fn try_run(&self, bc: &Rc<BlockContext>, data: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.run_or_refusal(bc, data).map_err(|(words, _)| words)
+    }
+
+    /// The same; a script that fails gives what a pusher is handed for
+    /// it: the words, and the cause as the node writes it into the trace
+    /// of a transaction that failed (`error::fail_trace`: 0 a service's
+    /// abort, otherwise the node's cause code).
+    fn run_or_refusal(
+        &self,
+        bc: &Rc<BlockContext>,
+        data: Vec<u8>,
+    ) -> Result<Vec<u8>, (String, u8)> {
         let tc = TransactionContext::new(
             bc,
             Rc::new(SignedTransaction::default()),
@@ -207,11 +219,13 @@ impl Producing {
                 rawData: data,
             },
         );
-        let trace = tc.take_trace();
+        let mut trace = tc.take_trace();
         if let Err(e) = result {
             tc.set_failed();
             drop(session);
-            return Err(e.what().to_string());
+            psinode_native::error::fail_trace(&mut trace, &e);
+            let cause = trace.cause.expect("a trace that failed has a cause");
+            return Err((e.what().to_string(), cause));
         }
         session.commit().unwrap();
         Ok(trace.action_traces[0].raw_retval.clone())
@@ -246,6 +260,20 @@ impl Producing {
     /// The same; the error of a write that fails (none of the rows is
     /// then written).
     fn try_put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> Result<(), String> {
+        let script = self.put_script(bc, rows);
+        self.try_run(bc, script).map(|_| ())
+    }
+
+    /// A write that fails, as a pusher is handed it: the words and the
+    /// cause (`run_or_refusal`).
+    fn refused_put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> (String, u8) {
+        let script = self.put_script(bc, rows);
+        self.run_or_refusal(bc, script)
+            .expect_err("the put is refused")
+    }
+
+    /// The script of `put` and `try_put`.
+    fn put_script(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> Vec<u8> {
         let u32le = |v: u32| v.to_le_bytes();
         let bytes = |data: &mut Vec<u8>, b: &[u8]| {
             data.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -283,7 +311,7 @@ impl Producing {
             bytes(&mut data, &value);
             data.extend_from_slice(&u32le(0));
         }
-        self.try_run(bc, data).map(|_| ())
+        data
     }
 
     /// `kvRemoveRange` on the native database from inside the block being
@@ -807,6 +835,47 @@ fn the_writes_of_a_service_that_would_change_both() {
     let (header7, _) = node.finish(bc);
     assert_eq!(header7.newConsensus, None, "nothing of the list changed");
     assert_eq!(header7.authCode, None);
+}
+
+/// WHO REFUSED, as a pusher is told it. A claim under a service the
+/// consensus does not have is refused for what was sent, as everything
+/// else is that a put of the status row may not ask: with the node's
+/// cause `argument`. With no cause a pusher is handed 12, "this node
+/// failed", which says nothing of what was sent, and a client does not
+/// take that for a refusal. The words of these refusals are held by
+/// `the_writes_of_a_service_that_would_change_both`; this reads the
+/// cause.
+#[test]
+fn a_claim_without_its_service_is_refused_for_what_was_sent() {
+    use psinode_native::error::Cause;
+    use psinode_native::header_validation::{CLAIM_WITHOUT_SERVICE, SERVICES_NOT_WRITTEN};
+    let argument = Cause::Argument as u32 as u8;
+    let x = verify_code(1);
+    let mut node = Producing::new("cause");
+
+    let bc = node.start();
+    // (a neighbour at the same put, which has always said its cause)
+    let with_service = Producing::ask(&bc, |consensus| {
+        consensus.services.push(psibase::BlockHeaderAuthAccount {
+            codeNum: account("verify-x"),
+            codeHash: stored_hash(&x),
+            vmType: 0,
+            vmVersion: 1,
+        })
+    });
+    assert_eq!(
+        node.refused_put(&bc, &[with_service]),
+        (SERVICES_NOT_WRITTEN.to_string(), argument)
+    );
+    // (a claim names code by its hash: here code the list does not have)
+    let keyed = Producing::ask(&bc, |consensus| {
+        consensus.data = producers(&["a"], Some(&stored_hash(&x)))
+    });
+    assert_eq!(
+        node.refused_put(&bc, &[keyed]),
+        (CLAIM_WITHOUT_SERVICE.to_string(), argument)
+    );
+    assert!(node.finish(bc).1.is_some());
 }
 
 /// A SERVICE'S WRITE OF THE STATUS ROW LEAVES THE CONSENSUS IN OFFICE AS
@@ -3420,10 +3489,14 @@ fn asks_for(
 ///   replaced: taken, the other's row holds the hash. Then the five on
 ///   the other: refused, though the list shows the first with the hash
 ///   until the block ends.
-/// - 12: the producers are asked for again under the new code of the
-///   first account (the three steps of 5.2). Until that is in office the
-///   five are refused on the second account, and from now on the first
-///   account's new code stays too.
+/// - 12: AN ENTRY HOLDS THE HASH IT HAS, AND NO OTHER. The first
+///   account, whose entry has the new code, is given the old code again
+///   with the flag: its row holds the hash the claim names, and its
+///   entry is for another. The five on the second account are refused
+///   all the same. Then the first account has its new code back, and
+///   the producers are asked for again under it (the three steps of
+///   5.2). Until that is in office the five are refused on the second
+///   account, and from now on the first account's new code stays too.
 /// - 14: TAKEN ONCE THE PRODUCERS HAVE MOVED: the five on the second
 ///   account, whose code no claim names now.
 #[test]
@@ -3578,8 +3651,21 @@ fn the_code_under_a_producers_claim_stays() {
     moved.sort_unstable();
     assert_eq!(entries(&node), moved);
 
-    // Block 12: the producer is asked for again, under the new code
+    // Block 12: X's entry has the new code, and X's row is given the old
+    // code again, with the flag. An entry holds the hash it has: X's row
+    // counts for nothing under the claim, which names the old code, and
+    // Y's is still the one row that holds it.
     let bc = node.start_with(11);
+    node.put(&bc, &[Put::Code(row(x, CodeRow::IS_VERIFY, old_hash))]);
+    refused(
+        &mut node,
+        &bc,
+        y,
+        &old,
+        "with the code under an account whose entry has another hash",
+    );
+    node.put(&bc, &Producing::verify_service(x, &new));
+    // The producer is asked for again, under the new code
     assert_eq!(
         asks_for(&mut node, &bc, producers(&["a"], Some(&new_hash))),
         Ok(())

@@ -3887,6 +3887,7 @@ dependencies = [
  "futures-util",
  "generic-array",
  "getrandom 0.2.15",
+ "hmac",
  "hyper",
  "hyper-util",
  "indexmap",
@@ -3923,6 +3924,7 @@ dependencies = [
  "smallvec",
  "spki",
  "stable_deref_trait",
+ "subtle",
  "syn 1.0.109",
  "syn 2.0.119",
  "toml_datetime 0.6.8",
@@ -4025,6 +4027,19 @@ dependencies = [
  "serde_json",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "psibase_signin"
+version = "0.29.0"
+dependencies = [
+ "hkdf",
+ "hmac",
+ "psibase_names",
+ "psio",
+ "scrypt",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

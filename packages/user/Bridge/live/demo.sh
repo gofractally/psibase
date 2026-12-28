@@ -114,16 +114,32 @@ wait_for() {
 
 # A CHANGE OF CONSENSUS MUST HAVE ENDED before the next step that could
 # begin one (a staged transaction, a package with a verify service).
-# `producers` shows the block a pending change began at; none: no change
-# is pending.
+# `producers` shows the set that is decided and has not taken over, with
+# the block it is pending from; none: no change is pending.
+#
+# `producers` answers an account that is signed in, and nobody else: the
+# script signs in as the chain's `prod` (what `psibase login` prints,
+# `Bearer <token>`), anew each time it is about to wait for a change to
+# end.
+SIGNED_IN_A=
+SIGNED_IN_B=
+sign_in() { # chain
+    local token
+    token=$(tool "$1" login prod 2>/dev/null)
+    if [ "$1" = "$A" ]; then SIGNED_IN_A=$token; else SIGNED_IN_B=$token; fi
+}
+signed_in() { [ "$1" = "$A" ] && printf '%s' "$SIGNED_IN_A" || printf '%s' "$SIGNED_IN_B"; }
 consensus_state() {
     local answer
-    answer=$(query "$1" producers 'jointStart')
+    answer=$(curl_ -H 'Content-Type: application/graphql' -H "Authorization: $(signed_in "$1")" \
+        --data 'query { network { pending { sinceBlock } } }' "$(host "$1" producers)/graphql" 2>/dev/null | jq -c '.data // empty' 2>/dev/null)
     [ -n "$answer" ] || { echo unknown; return; }
-    [ "$(jq -r '.jointStart' <<< "$answer")" = null ] && echo yes || echo no
+    # (a refused query answers `network` as null: not known, and not "none pending")
+    jq -r 'if .network == null then "unknown" elif .network.pending == null then "yes" else "no" end' <<< "$answer"
 }
 settled() { # chain, name
-    [ "$(consensus_state "$1")" != unknown ] || missing "chain $2 does not answer the producers query 'jointStart', so it cannot be told whether a change of consensus is still pending there; nothing that could begin another is sent"
+    sign_in "$1"
+    [ "$(consensus_state "$1")" != unknown ] || missing "chain $2 does not answer the producers query 'network' to its account prod, so it cannot be told whether a change of consensus is still pending there; nothing that could begin another is sent"
     wait_for "the change of consensus to end" consensus_state "$1" || missing "a change of consensus is still pending on chain $2 after $WAIT s: wait for it to end and run again"
 }
 

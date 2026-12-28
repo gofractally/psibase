@@ -1,0 +1,88 @@
+{
+ "about": [
+  "The sign-in rules of a host's password accounts (rust/psibase_signin). Every value",
+  "is hex. stretched = scrypt(password, salt, N = 2^17, r = 8, p = 1, 32 bytes); salt =",
+  "'psibase password v1', a zero byte, the chain's id, the account's number (8 bytes,",
+  "little endian). `password` is the NFKC form as UTF-8: where a vector has `typed`, a",
+  "client starts from those bytes and must reach `password` before it stretches.",
+  "token_key = HKDF-SHA256(secret, no salt, info 'psibase sign-in token v1'); the record",
+  "key is the same with info 'psibase sign-in record v1'; key = the first 8 bytes of",
+  "HMAC-SHA256(record key, 'psibase sign-in key id v1'); mac = HMAC-SHA256(record key,",
+  "'psibase password record v1', a zero byte, the account's number, stretched). The",
+  "host data of an account with a record is host_data_before_a_record, then key, then",
+  "mac (pSSZ of HostData { version: 1, password }, a record whose declared cap is 2,048",
+  "bytes, so its header and offsets are 2 bytes wide). Written by",
+  "vectors/make-vectors.py from Python's hashlib and hmac and from the format's rule,",
+  "not by the crate."
+ ],
+ "scrypt": {
+  "log_n": 17,
+  "r": 8,
+  "p": 1,
+  "length": 32
+ },
+ "stretched": [
+  {
+   "name": "alice on chain A",
+   "chain": "b4529b9398984223fb8222b4d7446ed5f6dac9f1db564687eea837d43f89538d",
+   "account": "alice",
+   "account_number": "00000000008f1709",
+   "password": "636f727265637420686f727365206261747465727920737461706c65",
+   "stretched": "2e3fb75be826288a4af1d8a5a0fb31230ed75f3c4021885ec28013f305d6d5b9"
+  },
+  {
+   "name": "bob on chain A, the same password",
+   "chain": "b4529b9398984223fb8222b4d7446ed5f6dac9f1db564687eea837d43f89538d",
+   "account": "bob",
+   "account_number": "0000000000c05d5c",
+   "password": "636f727265637420686f727365206261747465727920737461706c65",
+   "stretched": "9921252a68dbd713adee851237172922d5fd76d2d4ae77a4989ee79ec161b82e"
+  },
+  {
+   "name": "alice on chain B, a password with an accent",
+   "chain": "9e3ff7eb618ae2f259bd48d8632b04ed2b02ccdc851bdd111e38537fe61c371b",
+   "account": "alice",
+   "account_number": "00000000008f1709",
+   "typed": "63616665cc8120efac816e20e284ab",
+   "password": "636166c3a92066696e20c385",
+   "stretched": "1c9852942cb8035b1dbae652a70a17f316ab2a0ef2647ad8029cd4c6068a9727"
+  }
+ ],
+ "keys": [
+  {
+   "secret": "9e6deef93415f8cb7dd27bc9d8118423827dc7bb14f8ba7e0773779854ffae7e",
+   "token_key": "b355201310bfef387b770642259957810b7ae9a5fb19f02a461b7b9de4d7ae41",
+   "key": "e5e335214090ca85"
+  },
+  {
+   "secret": "5b01ead786d64bb4548945d1a89561473bb7309deac6d1ef642367a91667daf2",
+   "token_key": "53db7fb02d18c09b3897080f6118bbc5f1894b679fac3c31e6ea1f6c198ec5fc",
+   "key": "2f741c573beaa414"
+  }
+ ],
+ "records": [
+  {
+   "secret": "9e6deef93415f8cb7dd27bc9d8118423827dc7bb14f8ba7e0773779854ffae7e",
+   "account": "alice",
+   "stretched": "2e3fb75be826288a4af1d8a5a0fb31230ed75f3c4021885ec28013f305d6d5b9",
+   "key": "e5e335214090ca85",
+   "mac": "6add78d0a83416f9bdc69467ed68ed202574143f5f025e54e7c13aabce840707"
+  },
+  {
+   "secret": "9e6deef93415f8cb7dd27bc9d8118423827dc7bb14f8ba7e0773779854ffae7e",
+   "account": "bob",
+   "stretched": "9921252a68dbd713adee851237172922d5fd76d2d4ae77a4989ee79ec161b82e",
+   "key": "e5e335214090ca85",
+   "mac": "e8ed0652f94d2a77fe144d77f559d488d0f0f49781c838dc999a89dcb7ab4aa5"
+  },
+  {
+   "secret": "5b01ead786d64bb4548945d1a89561473bb7309deac6d1ef642367a91667daf2",
+   "account": "alice",
+   "stretched": "2e3fb75be826288a4af1d8a5a0fb31230ed75f3c4021885ec28013f305d6d5b9",
+   "key": "2f741c573beaa414",
+   "mac": "a38ab3061b203e6b33cdad49f809e5f648674c464fc853cca56f3d232aa024a7"
+  }
+ ],
+ "host_data_with_no_password": "010001",
+ "host_data_before_a_record": "030001030028"
+}

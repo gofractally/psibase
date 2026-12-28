@@ -44,7 +44,7 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 
 ## Signing
 
-`/common/common-lib.js` has no function that signs a transaction. It exports these for the header of a transaction that is about to be signed:
+`/common/common-lib.js` has no function that signs a transaction, and none for the header of one. The header of a transaction that is about to be signed is made with `/common/tapos.js`, a file of its own (it brings the reader of the node's packed answer, which `/common/common-lib.js` does not carry). It exports:
 
 | Function                                                    |       | Description                                                                                                               |
 | ----------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------- |

@@ -119,6 +119,198 @@ pub fn is_block_data_of(log_ids: &BTreeSet<Checksum256>, key: &[u8], value: &[u8
         && psio::to_pssz(&row).as_slice() == value
 }
 
+/// What a node says of a row of the write-only database (1) that a
+/// snapshot holds and it does not take: the text is followed by the row's
+/// key in upper-case hex.
+pub const NOT_A_NAMED_CHUNK: &str = "the snapshot holds a row of the write-only database that is not the bytes of a chunk its state names: key ";
+
+/// What a node says of a row of the file store's table of chunks, in the
+/// state of a snapshot or in its own, that is not a row of that table
+/// (no write of the store made it): the text is followed by the row's key
+/// in upper-case hex.
+pub const NOT_A_CHUNK_ROW: &str =
+    "the state holds, in the file store's table of chunks, a row that is not a chunk's: key ";
+
+// THE ROWS OF THE WRITE-ONLY DATABASE A SNAPSHOT HOLDS
+// (gofractally/psibase#3522): the bytes of every chunk that the
+// snapshot's own state names in the file store's replicated tier, and no
+// other row of that database.
+//
+// The pages of every app, and the client plugins, are files of that tier:
+// a chunk's small row (its hash, size, count and tier) is a row of
+// `service`, under the state checksum the producers sign, and its bytes
+// are a row of the write-only database, which no transaction reads and
+// which the checksum does not cover. A state without those bytes names
+// files it cannot serve. So a snapshot carries them, and what holds them
+// true is the state itself: each is the bytes of a chunk a signed row
+// names, by its hash.
+//
+// Every other row of that database is a node's own (its history index):
+// never written to a snapshot, never taken from one.
+//
+// What the store's rows are is the store's own format
+// (`psibase::files_format::stored_chunk`): which rows a chunk has, their
+// keys, how the small row is read, which database the bytes of a tier are
+// in, and the check of bytes against their hash. Nothing of it is written
+// in the node a second time. (In the tree the small row is declared
+// twice: by the format's reader, which the node uses, and by the
+// service's table of chunks. A test of the service that needs no chain,
+// and the format's vectors, hold the two together.)
+
+/// The account of the file store, as the store's format takes it.
+fn file_store() -> u64 {
+    psibase::services::ipfs::SERVICE.value
+}
+
+/// The database the bytes of a chunk of the replicated tier are in: the
+/// one the store's format names for that tier.
+pub fn replicated_bytes_db() -> DbId {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    DbId::from_u32(stored_chunk::data_db(REPLICATED))
+        .expect("the store's format names its databases by the chain's numbers")
+}
+
+fn key_in_hex(key: &[u8]) -> String {
+    key.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+fn chunk_id(hash: &Checksum256) -> psibase::files_format::Cid {
+    psibase::files_format::Cid::raw(*hash)
+}
+
+/// The row of the store's table of chunks that `value` is, under `key`.
+fn chunk_row_of(key: &[u8], value: &[u8]) -> Result<psibase::files_format::stored_chunk::Row> {
+    use psibase::files_format::stored_chunk;
+    stored_chunk::read_row(value)
+        .filter(|row| stored_chunk::row_key(file_store(), &row.hash) == key)
+        .ok_or_else(|| Error::msg(format!("{NOT_A_CHUNK_ROW}{}", key_in_hex(key))))
+}
+
+/// The chunks the state names in the file store's replicated tier: every
+/// row of the store's table of chunks with that tier, WHATEVER ITS COUNT
+/// (a chunk nothing holds any more has its rows until the store releases
+/// it, in a later block, on every node alike), in the order of the keys.
+/// `each` is given the row and says whether to go on.
+fn replicated_chunks(
+    database: &Database,
+    each: &mut dyn FnMut(&psibase::files_format::stored_chunk::Row) -> Result<bool>,
+) -> Result<()> {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    let prefix = stored_chunk::row_prefix(file_store());
+    let mut key = prefix.clone();
+    while let Some(kv) = database.kv_greater_equal_raw(DbId::Service, &key, prefix.len())? {
+        let row = chunk_row_of(&kv.key, &kv.value)?;
+        if row.tier == REPLICATED && !each(&row)? {
+            break;
+        }
+        key = kv.key;
+        key.push(0);
+    }
+    Ok(())
+}
+
+/// What is wrong with `value` as the bytes of the chunk of `row`: the
+/// length the state gives first, then the store's own check.
+fn not_its_bytes(row: &psibase::files_format::stored_chunk::Row, value: &[u8]) -> Option<String> {
+    if value.len() as u64 != u64::from(row.size) {
+        return Some(format!(
+            "the state says it has {} bytes and these are {}",
+            row.size,
+            value.len()
+        ));
+    }
+    psibase::files_format::stored_chunk::fault(&row.hash, value).map(str::to_string)
+}
+
+/// FOR WHOEVER WRITES A SNAPSHOT: the rows of the write-only database
+/// the state of `database` names, in the order of their keys, each read
+/// from this node's database and checked before `each` is given its key
+/// and value. A chunk the state names whose bytes this node does not
+/// have, or has wrong, is an error that names the chunk: no snapshot can
+/// be made of such a node.
+///
+/// `database`: the state, with a session open that reads it.
+pub fn named_write_only_rows(
+    database: &Database,
+    each: &mut dyn FnMut(&[u8], &[u8]) -> Result<()>,
+) -> Result<()> {
+    replicated_chunks(database, &mut |row| {
+        let key = psibase::files_format::stored_chunk::data_key(file_store(), &row.hash);
+        let Some(value) = database.kv_get_raw(replicated_bytes_db(), &key)? else {
+            return Err(Error::msg(format!(
+                "the state names chunk {} in the file store's replicated tier and this node does not have its bytes",
+                chunk_id(&row.hash)
+            )));
+        };
+        if let Some(words) = not_its_bytes(row, &value) {
+            return Err(Error::msg(format!(
+                "this node's bytes for chunk {} are not that chunk's: {words}",
+                chunk_id(&row.hash)
+            )));
+        }
+        each(&key, &value)?;
+        Ok(true)
+    })
+}
+
+/// FOR WHOEVER LOADS A SNAPSHOT: whether a row of the write-only database
+/// the snapshot holds is one its state names. `key` is the whole key of a
+/// chunk's bytes in the file store, the state's `service` rows (in
+/// `database` by now) hold that chunk's small row with the replicated
+/// tier, and `value` is that chunk's bytes: of the length the row gives
+/// and with the hash that names them. Anything else is refused, in words
+/// that give the key or name the chunk.
+pub fn check_named_write_only_row(database: &Database, key: &[u8], value: &[u8]) -> Result<()> {
+    use psibase::files_format::{stored_chunk, REPLICATED};
+    let not_named = || Error::msg(format!("{NOT_A_NAMED_CHUNK}{}", key_in_hex(key)));
+    let hash = stored_chunk::hash_of_data_key(file_store(), key).ok_or_else(not_named)?;
+    let row_key = stored_chunk::row_key(file_store(), &hash);
+    let row = match database.kv_get_raw(DbId::Service, &row_key)? {
+        Some(value) => chunk_row_of(&row_key, &value)?,
+        None => return Err(not_named()),
+    };
+    if row.tier != REPLICATED {
+        return Err(not_named());
+    }
+    match not_its_bytes(&row, value) {
+        Some(words) => Err(Error::msg(format!(
+            "the snapshot's bytes for chunk {} are not that chunk's: {words}",
+            chunk_id(&hash)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// How many rows of the write-only database the state names.
+pub fn replicated_chunk_count(database: &Database) -> Result<u64> {
+    let mut count = 0;
+    replicated_chunks(database, &mut |_| {
+        count += 1;
+        Ok(true)
+    })?;
+    Ok(count)
+}
+
+/// The first chunk, in the order of the keys, that the state names in the
+/// replicated tier and for which `database` has NO ROW of bytes; none when
+/// it has a row for each. It finds a row that is not there, not a row
+/// that is wrong: the bytes are not read. That is enough for a load, which
+/// held each row to its chunk as it came ([`check_named_write_only_row`]).
+/// Whoever must know that the bytes are the chunk's asks
+/// [`named_write_only_rows`], which reads and checks every one.
+pub fn first_replicated_chunk_without_bytes(database: &Database) -> Result<Option<Checksum256>> {
+    let mut first = None;
+    replicated_chunks(database, &mut |row| {
+        let key = psibase::files_format::stored_chunk::data_key(file_store(), &row.hash);
+        if database.kv_contains(replicated_bytes_db(), &key)? {
+            return Ok(true);
+        }
+        first = Some(row.hash);
+        Ok(false)
+    })?;
+    Ok(first)
+}
+
 /// What a node says of a header given with a snapshot (a file's block
 /// log, the headers a peer sends before the parts, the headers of the
 /// proof a join by deltas comes with) that is the neighbour of another

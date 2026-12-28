@@ -70,6 +70,9 @@ try {
         await step(one, '2. Home\'s account menu: "＋ New account" opens auth-delg\'s page in the dock: one form, one primary action, the owner named', async () => {
             const menu = await accountMenu(one);
             const row = menu.locator("#me-make-owned");
+            // (THE ROW IS THERE ONCE THE CHAIN HAS SAID WHERE ITS SERVICE'S ACCOUNT STANDS, which Home asks when it
+            // starts as the person: it is waited for until it is drawn, and looked at only then. No pause.)
+            await row.waitFor({ state: "visible", timeout: T });
             await inView(one.page, row, 'the menu\'s row "New account"');
             check(words(await row.innerText()) === "＋ New account", `the row says "${words(await row.innerText())}"`);
             frame = await fromAccountMenu(one, "#me-make-owned", APP, 'the account menu: "＋ New account"');

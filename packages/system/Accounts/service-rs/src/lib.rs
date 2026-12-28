@@ -74,8 +74,30 @@ pub mod tables {
     }
 }
 
+/// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
+pub mod ui {
+    use psibase::AccountNumber;
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum AccountsUi {
+        /// `account`'s `authSequence` MOVED (gofractally/psibase#3381).
+        /// Emitted once by each write that moves it, in the transaction
+        /// that moves it, to the account alone: the moment at which
+        /// every sign-in of the account made before it ends. It names
+        /// the account and carries nothing else. Bit 3: bits 0 to 2 are
+        /// left to the events of gofractally/psibase#2593.
+        #[bit(3)]
+        AuthSeqMoved { account: AccountNumber },
+    }
+}
+
 #[allow(non_snake_case)]
-#[psibase::service(name = "accounts", tables = "tables")]
+#[psibase::service(
+    name = "accounts",
+    tables = "tables",
+    ui_events = "crate::ui::AccountsUi"
+)]
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::NewAccountMode;
@@ -340,6 +362,13 @@ pub mod service {
         account.authService = auth_service;
         account.authSequence += 1;
         account_table.put(&account).unwrap();
+        auth_seq_moved(name);
+    }
+
+    /// Says that the account's `authSequence` moved: at every write that
+    /// moves it, and nowhere else.
+    fn auth_seq_moved(account: AccountNumber) {
+        crate::ui::AccountsUi::AuthSeqMoved { account }.emit(&[account]);
     }
 
     #[action]
@@ -388,8 +417,25 @@ pub mod service {
             if row.authService == get_sender() {
                 row.authSequence += 1;
                 account_table.put(&row).unwrap();
+                auth_seq_moved(name);
             }
         }
+    }
+
+    // SIGNING OUT EVERYWHERE: the sender's own number, by one. A sign-in's
+    // token is held to the number, so every sign-in of the account made
+    // before this ends. No argument: nobody moves another account's
+    // number by it.
+    #[action]
+    fn signOut() {
+        let name = get_sender();
+        let account_table = AccountTable::read_write();
+        let Some(mut row) = account_table.get_index_pk().get(&name) else {
+            does_not_exist(name)
+        };
+        row.authSequence += 1;
+        account_table.put(&row).unwrap();
+        auth_seq_moved(name);
     }
 
     #[action]

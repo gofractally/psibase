@@ -10,9 +10,9 @@ use auth_dyn::plugin::types::DynamicAuthPolicy;
 use explorer::plugin::types::{BlockHeader, BlockRange};
 use exports::explorer::plugin::{
     accounts::Guest as Accounts, authorized::Guest as Authorized, block_log::Guest as BlockLog,
-    network::Guest as Network, producers::Guest as Producers, registry::Guest as Registry,
-    setcode::Guest as Setcode, sites::Guest as Sites, tokens::Guest as Tokens,
-    transact::Guest as Transact, virtual_server::Guest as VirtualServer,
+    network::Guest as Network, registry::Guest as Registry, setcode::Guest as Setcode,
+    sites::Guest as Sites, tokens::Guest as Tokens, transact::Guest as Transact,
+    virtual_server::Guest as VirtualServer,
 };
 use packages::plugin::types::InstalledPackage;
 use psibase_plugin::{
@@ -155,13 +155,6 @@ impl VirtualServer for ExplorerPlugin {
     fn graphql(query: String) -> Result<String, Error> {
         assert_caller_self();
         virtual_server::plugin::authorized::graphql(&query)
-    }
-}
-
-impl Producers for ExplorerPlugin {
-    fn graphql(query: String) -> Result<String, Error> {
-        assert_caller_self();
-        producers::plugin::authorized::graphql(&query)
     }
 }
 

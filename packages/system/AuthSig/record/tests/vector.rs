@@ -79,9 +79,9 @@ fn an_accounts_record_is_asked_and_read_as_auth_sigs_own_vector_has_it() {
         records.extend(read.unwrap());
     }
     // What the cases are there for is in what was read: one account
-    // without a record; prior owner keys, of two different ids; a pending
-    // change with both keys, of a third id; a key whose id is not the one
-    // of its account's other key.
+    // without a record; prior owner keys, of two different hashes; a
+    // pending change with both keys, of a third hash; a key whose hash is
+    // not the one of its account's other key.
     assert_eq!(records.len(), 4);
     let with_prior: Vec<_> = records
         .iter()
@@ -336,8 +336,8 @@ fn a_pending_change_is_read_with_the_record_and_its_ids_as_the_vector_has_it() {
 /// with more after them); the answer of one of the crate's other two
 /// queries taken for this one's (a record read WITHOUT its sets told as a
 /// record of which none waits; the ids alone told as a record); the record
-/// of one account handed on as the record of another; and a key with an id
-/// of 8 zero bytes handed on, where the record is read with its ids.
+/// of one account handed on as the record of another; and a key with a
+/// hash of 32 zero bytes handed on, where the record is read with its ids.
 #[test]
 fn what_is_no_record_with_its_ids_is_refused_and_never_read_as_a_record_or_as_none() {
     let frank = number("frank");
@@ -398,73 +398,78 @@ fn what_is_no_record_with_its_ids_is_refused_and_never_read_as_a_record_or_as_no
         })
     );
 
-    // frank's three keys have one id: the owner key, the active key and
+    // frank's three keys have one hash: the owner key, the active key and
     // the owner key that was replaced, in the answer's order.
     for (nth, key) in ["owner", "active", "priorOwners"].into_iter().enumerate() {
         assert_eq!(
-            read_with_ids(frank, &without_id(&answer, "98a79e4eef215b72", nth)),
+            read_with_ids(frank, &without_hash(&answer, R1, nth)),
             Err(NotRecord::NoCode { key }),
             "the key numbered {nth}"
         );
     }
 }
 
-/// `answer` with the `nth` place where the 8 bytes `id` stand made 8 zero
-/// bytes.
-fn without_id(answer: &[u8], id: &str, nth: usize) -> Vec<u8> {
-    let id = unhex(id);
+/// The hashes the file's keys are stored with: of the code `verify-r1`,
+/// `verify-k1` and `verify-384` hold in it, and one that is made up.
+const R1: &str = "98a79e4eef215b729d0f5543a5ac04394766dd44f1ead41ac172840218ec8211";
+const K1: &str = "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476";
+const P384: &str = "191c49b64864b6bae37c2a7fbb0251431b9f430d6b729697ef690b036898e7ad";
+const MADE_UP: &str = "1234567890123456123456789012345612345678901234561234567890123456";
+
+/// `answer` with the `nth` place where the 32 bytes `hash` stand made 32
+/// zero bytes.
+fn without_hash(answer: &[u8], hash: &str, nth: usize) -> Vec<u8> {
+    let hash = unhex(hash);
+    assert_eq!(hash.len(), 32);
     let at = answer
-        .windows(8)
+        .windows(32)
         .enumerate()
-        .filter(|(_, window)| *window == id.as_slice())
+        .filter(|(_, window)| *window == hash.as_slice())
         .map(|(at, _)| at)
         .nth(nth)
-        .expect("the id is in the answer that many times");
+        .expect("the hash is in the answer that many times");
     let mut out = answer.to_vec();
-    out[at..at + 8].fill(0);
+    out[at..at + 32].fill(0);
     out
 }
 
-/// THE FAULT THIS CATCHES: a key handed on with an id of 8 zero bytes,
+/// THE FAULT THIS CATCHES: a key handed on with a hash of 32 zero bytes,
 /// which name no code, so that a claim would be made for no checker at
 /// all. Whichever key of the record has it, the record is refused whole,
 /// and the refusal says which key.
 #[test]
-fn a_key_whose_stored_id_is_8_zero_bytes_is_refused_in_words() {
-    // erin: the owner key and the active key have different ids.
+fn a_key_whose_stored_hash_is_32_zero_bytes_is_refused_in_words() {
+    // erin: the owner key and the active key have different hashes.
     let erin = number("erin");
     let refused = |answer: Vec<u8>, account: u64| read(account, &answer).unwrap_err();
     assert_eq!(
-        refused(without_id(&answer("erin"), "1234567890123456", 0), erin),
+        refused(without_hash(&answer("erin"), MADE_UP, 0), erin),
         NotRecord::NoCode { key: "owner" }
     );
-    let active = refused(without_id(&answer("erin"), "98a79e4eef215b72", 0), erin);
+    let active = refused(without_hash(&answer("erin"), R1, 0), erin);
     assert_eq!(active, NotRecord::NoCode { key: "active" });
     assert_eq!(
         active.words(name),
-        "the id stored with the key `active` is 8 zero bytes, which name no code"
+        "the hash stored with the key `active` is 32 zero bytes, which name no code"
     );
     assert!(!active.permission_denied());
-    // dave: the two keys of the pending change, which alone have their id.
+    // dave: the two keys of the pending change, which alone have their hash.
     let dave = number("dave");
     assert_eq!(
-        refused(without_id(&answer("dave"), "191c49b64864b6ba", 0), dave),
+        refused(without_hash(&answer("dave"), P384, 0), dave),
         NotRecord::NoCode {
             key: "pending.owner"
         }
     );
     assert_eq!(
-        refused(without_id(&answer("dave"), "191c49b64864b6ba", 1), dave),
+        refused(without_hash(&answer("dave"), P384, 1), dave),
         NotRecord::NoCode {
             key: "pending.active"
         }
     );
-    // carol: the first of the prior owner keys, which alone has its id.
+    // carol: the first of the prior owner keys, which alone has its hash.
     assert_eq!(
-        refused(
-            without_id(&answer("carol"), "93a44bbb96c75121", 0),
-            number("carol")
-        ),
+        refused(without_hash(&answer("carol"), K1, 0), number("carol")),
         NotRecord::NoCode { key: "priorOwners" }
     );
 }
@@ -664,7 +669,7 @@ fn a_keys_text_is_the_pem_text_the_chains_libraries_write() {
         .collect();
     assert!(!keys.is_empty());
     let key = |der: Vec<u8>| Key {
-        checker: [1; 8],
+        checker: [1; 32],
         key: der,
         seq: 0,
     };
