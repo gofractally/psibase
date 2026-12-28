@@ -1002,66 +1002,39 @@ fn a_script_asks_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Ok(())
 }
 
-/// Q18. THE TREE'S OWN READERS ASK IN TEXT. Pages and plugins of the
-/// model before the client plugins read the producers by GraphQL text
-/// posted to `/graphql`, through their own app's plugin or with a chain
-/// token: the list of producers the pages share, the Config app's list
-/// of candidates, the Explorer's pages, the older Producers plugin, the
-/// walk of the node's admin page. Each asks in the schema this service
-/// publishes and is answered in the shape it reads.
+/// Q18. THE TREE'S OWN READER THAT ASKS IN TEXT. The walk of the node's
+/// admin page reads the producer and its block key by GraphQL text
+/// posted to `/graphql` with a chain token. It asks in the schema this
+/// service publishes and is answered in the shape it reads. (The pages
+/// and plugins of the model before the client plugins that asked so
+/// are gone: the list of producers the pages shared, the Config app's
+/// list of candidates, the Explorer's views of the producers, the older
+/// Producers plugin.)
 ///
-/// THE TEXTS ARE THE READERS' OWN, AND ARE HELD TO THEIR FILES: each
-/// file is read when this test is compiled, and must hold its text as
-/// it is here. A reader that is removed takes its line out of this
-/// test with it.
+/// THE TEXT IS THE READER'S OWN, AND IS HELD TO ITS FILE: the file is
+/// read when this test is compiled, and must hold the text as it is
+/// here. A reader that is removed takes its line out of this test with
+/// it.
 ///
 /// A key is a list of numbers in such an answer, never text: a reader
 /// that shows one to a person writes it out itself.
 ///
 /// Faults it catches: a reader left on a field the service no longer
 /// answers (`producers { name }`), which nothing compiles; a field of
-/// the schema renamed under the readers.
+/// the schema renamed under the reader.
 #[psibase::test_case(packages("Producers"))]
 fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    const SHARED: &str = include_str!("../../../../shared-ui/lib/get-producers.ts");
-    const CONFIG: &str = include_str!("../../../../user/Config/ui/src/hooks/use-candidates.ts");
-    const EXPLORER: &str = include_str!("../../../../user/Explorer/ui/src/lib/queries.ts");
-    const OLDER_PLUGIN: &str = include_str!("../../plugin/src/lib.rs");
     const WALK: &str = include_str!("../../../../local/XAdmin/ui/e2e/production-walk.mjs");
 
-    // Who produces: the shared list, and the older plugin before it
-    // proposes a set.
-    const NAMES: &str = "{ network { producers { account } } }";
-    // The candidates, a page and the page after it: the Config app's
-    // list and the Explorer's.
-    const OFFERS: &str = "{ candidates(first: 100) { candidates { account endpoint } next } }";
-    const OFFERS_AFTER: &str =
-        "{ candidates(first: 100, after: \"${after}\") { candidates { account endpoint } next } }";
-    // The Explorer: the set in force with the set that waits, and one
-    // candidate by its name.
-    const SETS: &str = "{ network { bft producers { account keyService } \
-        pending { sinceBlock bft producers { account keyService } } } }";
-    const ONE: &str = "{ candidate(account: \"${name}\") { account endpoint } }";
     // The walk of the node's admin page: the producer and its block key.
     const KEYS: &str = "{ network { producers { account keyService key } } }";
 
-    for (reader, file, text) in [
-        ("the shared list of producers", SHARED, NAMES),
-        ("the older Producers plugin", OLDER_PLUGIN, NAMES),
-        ("the Config app's candidates", CONFIG, OFFERS),
-        ("the Config app's candidates", CONFIG, OFFERS_AFTER),
-        ("the Explorer", EXPLORER, SETS),
-        ("the Explorer", EXPLORER, ONE),
-        ("the Explorer", EXPLORER, OFFERS),
-        ("the Explorer", EXPLORER, OFFERS_AFTER),
-        ("the walk of the admin page", WALK, KEYS),
-    ] {
+    for (reader, file, text) in [("the walk of the admin page", WALK, KEYS)] {
         assert!(file.contains(text), "{reader} does not ask: {text}");
     }
 
     settle(&chain);
     let claim = keyed_candidate(&chain, B, &key(2));
-    candidate(&chain, C);
     let text = |query: &str, user: Option<AccountNumber>| -> Value {
         let login = user
             .map(|user| chain.login(user, PRODUCERS).unwrap())
@@ -1073,91 +1046,31 @@ fn the_trees_readers_ask_in_text(chain: psibase::Chain) -> Result<(), psibase::E
         assert_eq!(reply.status, 200, "{query}: {body}");
         serde_json::from_str(&body).unwrap_or_else(|error| panic!("{query}: {error}: {body}"))
     };
-    let seat = |account: AccountNumber, service: &str| json!({"account": account.to_string(), "keyService": service});
-    let offer = |account: AccountNumber| json!({"account": account.to_string(), "endpoint": address(account)});
-    let checker = claim.service.to_string();
-    // (the candidates come in the order of their accounts' numbers)
-    let mut offered = [B, C];
-    offered.sort_by_key(|account| account.value);
-    let [first, second] = offered;
 
-    // One producer, nothing waiting.
+    // One producer, with no key.
     assert_eq!(
-        text(NAMES, Some(C))["data"],
-        json!({"network": {"producers": [{"account": A.to_string()}]}})
-    );
-    assert_eq!(
-        text(SETS, Some(C))["data"],
-        json!({"network": {"bft": false, "producers": [seat(A, "")], "pending": null}})
-    );
-
-    // The candidates, whole and the page after an account; one by its
-    // name, and an account that is none.
-    assert_eq!(
-        text(OFFERS, Some(C))["data"],
-        json!({"candidates": {"candidates": [offer(first), offer(second)], "next": null}})
-    );
-    assert_eq!(
-        text(
-            &OFFERS_AFTER.replace("${after}", &first.to_string()),
-            Some(C)
-        )["data"],
-        json!({"candidates": {"candidates": [offer(second)], "next": null}})
-    );
-    assert_eq!(
-        text(&ONE.replace("${name}", &B.to_string()), Some(C))["data"],
-        json!({"candidate": offer(B)})
-    );
-    assert_eq!(
-        text(&ONE.replace("${name}", &STRANGER.to_string()), Some(C))["data"],
-        json!({"candidate": null})
-    );
-
-    // A set that waits; then in force, and its key as numbers.
-    let (block, _) = here(&chain);
-    propose(&chain, A, set_of(false, &[A, B]));
-    assert_eq!(
-        text(SETS, Some(C))["data"],
-        json!({"network": {
-            "bft": false,
-            "producers": [seat(A, "")],
-            "pending": {
-                "sinceBlock": block,
-                "bft": false,
-                "producers": [seat(A, ""), seat(B, &checker)],
-            },
-        }})
-    );
-    settle(&chain);
-    assert_eq!(
-        text(KEYS, Some(C))["data"],
+        text(KEYS, Some(B))["data"],
         json!({"network": {"producers": [
             {"account": A.to_string(), "keyService": "", "key": []},
-            {"account": B.to_string(), "keyService": checker, "key": bytes(&claim.rawData)},
         ]}})
     );
 
-    // Nobody is refused each, and told to sign in; none may take that
-    // for "no producers" or "no candidates".
-    let asked = [
-        NAMES.to_string(),
-        OFFERS.to_string(),
-        OFFERS_AFTER.replace("${after}", &first.to_string()),
-        SETS.to_string(),
-        ONE.replace("${name}", &B.to_string()),
-        KEYS.to_string(),
-    ];
-    for query in &asked {
-        let reply = text(query, None);
-        assert_eq!(reply["errors"][0]["message"], SIGN_IN, "{query}: {reply}");
-        let data = &reply["data"];
-        assert!(
-            data["network"].is_null()
-                && data["candidates"].is_null()
-                && data["candidate"].is_null(),
-            "{query}: {reply}"
-        );
-    }
+    // Two, and the second one's key as numbers.
+    propose(&chain, A, set_of(false, &[A, B]));
+    settle(&chain);
+    assert_eq!(
+        text(KEYS, Some(B))["data"],
+        json!({"network": {"producers": [
+            {"account": A.to_string(), "keyService": "", "key": []},
+            {"account": B.to_string(), "keyService": claim.service.to_string(), "key": bytes(&claim.rawData)},
+        ]}})
+    );
+
+    // Nobody is refused, and told to sign in; the walk may not take that
+    // for "no producers".
+    let reply = text(KEYS, None);
+    assert_eq!(reply["errors"][0]["message"], SIGN_IN, "{reply}");
+    assert!(reply["data"]["network"].is_null(), "{reply}");
     Ok(())
 }
 
