@@ -13,9 +13,11 @@
 //!    127.0.0.1 for the page's POST; and, only where that did not
 //!    happen, a text to paste here. The link is shown AT ONCE: nobody is
 //!    asked for a passphrase to keep the key under. clpsi makes one
-//!    itself and keeps it where the next clpsi finds it ([`crate::keep`]);
-//!    a passphrase given beforehand (`$CLPSI_PASSPHRASE`) is used instead,
-//!    and then nothing is made or kept.
+//!    itself and keeps it where the next clpsi finds it ([`crate::keep`]),
+//!    and a key for an account whose key it keeps one for already goes
+//!    under THAT one, the store not written again; a passphrase given
+//!    beforehand (`$CLPSI_PASSPHRASE`) is used instead, and then nothing
+//!    is made or kept.
 //! 2. **An account whose key is in this terminal's vault**: if the key is
 //!    locked, the passphrase clpsi keeps for it, or (where it keeps none,
 //!    or that one does not open the key) the passphrase is asked for;
@@ -48,7 +50,9 @@ struct Handoff {
     link: String,
     started: Instant,
     deadline: Instant,
-    /// What the key will be kept under in the vault. Never shown.
+    /// What the key will be kept under in the vault, where clpsi keeps
+    /// no passphrase for the account's key already (`SignIn::take`).
+    /// Never shown.
     passphrase: String,
     /// clpsi made it (nobody gave one): it is kept for the next clpsi.
     made: bool,
@@ -441,8 +445,9 @@ impl SignIn {
 
     /// The browser hand-off: the link, at once. The passphrase the key
     /// will be kept under is this terminal's, not the account's, and
-    /// nobody is asked for it: the one given beforehand, else one clpsi
-    /// makes now and keeps when the key arrives.
+    /// nobody is asked for it: the one given beforehand; else the one
+    /// clpsi keeps for the account's key already (looked for when the key
+    /// arrives); else one clpsi makes now and keeps when the key arrives.
     fn browser(&mut self, _vault: &VaultClient, account: String) {
         if let Some(passphrase) = self.given.clone() {
             return self.offer(passphrase, false, false, account);
@@ -651,7 +656,7 @@ impl SignIn {
     /// or pasted: opened, checked, the key put in the vault, and the node
     /// asked whether it is the account's.
     fn take(&mut self, sealed: &str, tab: Option<Tab>, vault: &VaultClient) {
-        let (record, passphrase, made, asked) = {
+        let (record, passphrase, made, in_file, asked) = {
             let (Stage::Waiting(handoff) | Stage::Paste { handoff, .. }) = &self.stage else {
                 return;
             };
@@ -659,6 +664,7 @@ impl SignIn {
                 handoff.offer.open(sealed),
                 handoff.passphrase.clone(),
                 handoff.made,
+                handoff.in_file,
                 handoff.offer.account.clone(),
             )
         };
@@ -681,17 +687,45 @@ impl SignIn {
             }
         };
         let checked = handoff::check(&record, &self.chain, now_seconds(), &asked).and_then(|_| {
-            // A passphrase clpsi made is kept BEFORE the key is put under
-            // it: there is no moment in which the key is under a
-            // passphrase nobody has. (In a broker process the terminal
-            // keeps it, when it is told: `Wrote::Terminal`.) A given
-            // passphrase is not kept, and what was kept for a key of that
-            // name before is of no use any more.
-            let wrote = match made {
-                true => Some(self.kept.keep(&record.account, &passphrase)?),
-                false => {
+            // THE RECORD'S ROOTS ARE READ BEFORE ANYTHING IS KEPT: a record
+            // that is none changes nothing here.
+            let roots = record.roots_for_the_vault()?;
+            // THE KEY'S FILE AND THE PASSPHRASE KEPT FOR IT ARE TWO RECORDS,
+            // and a hand-off changes ONE of them wherever it can. Where
+            // this process already has a passphrase clpsi made for the
+            // account's key (its own store; in a broker process what its
+            // terminal lent for the session's key), the key goes under
+            // THAT one: nothing is written to the store, and a take-in
+            // that fails leaves it as it was.
+            let standing = match made {
+                true => self.kept.of(&record.account).into_iter().next(),
+                false => None,
+            };
+            // Only where there is none is the new one used, and it is kept
+            // BEFORE the key is put under it: there is no moment in which
+            // the key is under a passphrase nobody has. (In a broker
+            // process the terminal keeps it, when it is told:
+            // `Wrote::Terminal`.) A given passphrase is not kept, and what
+            // was kept for a key of that name before is of no use any more.
+            let (passphrase, wrote, kept_now) = match (made, standing) {
+                (false, _) => {
                     self.kept.forget(&record.account);
-                    None
+                    (passphrase, None, false)
+                }
+                // (Kept already. This process's own store has it where the
+                // screen said with the link; a terminal that lent it keeps
+                // it and is told nothing.)
+                (true, Some(kept)) => {
+                    let place = match in_file {
+                        true => Place::File,
+                        false => Place::System,
+                    };
+                    let here = matches!(self.kept, Kept::Own(_));
+                    (kept, here.then_some(Wrote::Here(place)), false)
+                }
+                (true, None) => {
+                    let wrote = self.kept.keep(&record.account, &passphrase)?;
+                    (passphrase, Some(wrote), true)
                 }
             };
             // ONE operation of the vault takes both: the signing key to
@@ -700,7 +734,6 @@ impl SignIn {
             // which every record has, into the vault process's memory and
             // nowhere else. It is the one thing a LOCKED vault takes, and
             // then only where it replaces nothing.
-            let roots = record.roots_for_the_vault()?;
             match vault.take_in(
                 &record.account,
                 &record.private_key,
@@ -709,7 +742,8 @@ impl SignIn {
             ) {
                 Ok(usable) => Ok((wrote, usable)),
                 Err(error) => {
-                    if matches!(wrote, Some(Wrote::Here(_))) {
+                    // (What THIS take kept is removed; never what stood.)
+                    if kept_now && matches!(wrote, Some(Wrote::Here(_))) {
                         self.kept.forget(&record.account);
                     }
                     Err(error)
@@ -1507,6 +1541,7 @@ mod tests {
     use super::*;
     use crate::config::Home;
     use crate::driver::tests::OwnHome;
+    use crate::keep::Keep;
 
     /// A vault of the test's own, in a folder that goes with the test.
     fn a_vault(name: &str) -> (VaultClient, OwnHome) {
@@ -1743,5 +1778,277 @@ mod tests {
         );
         take_in(&vault, "tkbznonku", path, "a passphrase").unwrap();
         assert_eq!(vault.names().unwrap(), ["tkbznonku"]);
+    }
+
+    // -----------------------------------------------------------------
+    // THE KEY'S FILE AND THE PASSPHRASE CLPSI KEEPS FOR IT
+    //
+    // Two records with two writers: the key's file in the vault, under a
+    // passphrase; and that passphrase, kept where the next clpsi finds
+    // it. The rows below read BOTH after a hand-off from the browser,
+    // whatever it came to: what the terminal's store holds for alice's
+    // key (`Keep::kept`), and whether that opens the file that stands
+    // under her name in the vault (`VaultClient::opens`, the vault
+    // unlocked for the question). Nothing here reads a source text.
+
+    /// The first password of a test's vault (`VaultClient::of_a_test`).
+    const PASSWORD: &str = "a test's own password";
+
+    /// A signing key as the browser hands one over (a PKCS #8 PEM document).
+    fn signing_key(seed: u8) -> String {
+        use p256::pkcs8::EncodePrivateKey;
+        p256::SecretKey::from_slice(&[seed; 32])
+            .unwrap()
+            .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string()
+    }
+
+    /// A vault secret as a passkey gives one: 32 bytes, hex.
+    fn a_secret() -> String {
+        "01".repeat(32)
+    }
+
+    /// The kept passphrases of a terminal on a test's home: the file, as
+    /// a home has it where the system's store is not used.
+    fn a_store(home: &OwnHome) -> std::sync::Arc<Keep> {
+        std::sync::Arc::new(Keep::with(None, home.0.join("passphrases")))
+    }
+
+    /// A screen that waits for the browser's record for alice, in a
+    /// process that knows `kept` of kept passphrases. The key to come
+    /// goes under a passphrase clpsi made, chosen as `browser` chooses it.
+    fn waiting(kept: Kept) -> (SignIn, u64) {
+        let (screen, id) = SignIn::waiting_for_a_test(Instant::now() + Duration::from_secs(300));
+        let mut screen = screen.keeping(kept);
+        let (passphrase, in_file) = screen
+            .kept
+            .fresh()
+            .unwrap()
+            .expect("a process with a passphrase for a key to come");
+        if let Stage::Waiting(handoff) = &mut screen.stage {
+            handoff.passphrase = passphrase;
+            handoff.made = true;
+            handoff.in_file = in_file;
+        }
+        (screen, id)
+    }
+
+    /// What the sign-in page posts to that screen: alice's record with
+    /// the signing key of `seed` and the vault secret `secret`, sealed to
+    /// the screen's one-time key. With it: where the tab's verdict comes
+    /// out. (No listener's thread answers this tab: the end that would
+    /// say so is dropped here, and nothing waits for it.)
+    fn posted(
+        screen: &SignIn,
+        seed: u8,
+        secret: &str,
+    ) -> (Delivery, mpsc::Receiver<handoff::Verdict>) {
+        let Stage::Waiting(handoff) = &screen.stage else {
+            panic!("the screen waits for no browser");
+        };
+        let record = handoff::Record {
+            v: handoff::VERSION,
+            chain: "c4".repeat(32),
+            account: "alice".to_string(),
+            // (Nothing on this road reads the type's word.)
+            key_type: "p256".to_string(),
+            private_key: signing_key(seed),
+            expires: now_seconds() + 300,
+            secret: secret.to_string(),
+        };
+        let sealed = handoff::seal(
+            &handoff.offer.secret.public_key(),
+            &handoff.offer.info(),
+            &serde_json::to_vec(&record).unwrap(),
+            &p256::SecretKey::from_slice(&[0x22; 32]).unwrap(),
+        )
+        .unwrap();
+        let (delivery, answer, _) = Delivery::of_a_test(&handoff::b64(&sealed));
+        (delivery, answer)
+    }
+
+    /// THE ROWS' TWO SIDES: whether what the terminal's store keeps for
+    /// alice's key opens the file that stands under her name in the vault.
+    fn kept_opens(vault: &VaultClient, store: &Keep) -> bool {
+        store
+            .kept("alice")
+            .iter()
+            .any(|kept| vault.opens("alice", kept))
+    }
+
+    /// ALICE SIGNED IN HERE THROUGH THE BROWSER BEFORE, in the process
+    /// that sits at the terminal, the vault unlocked: her key (of seed 7)
+    /// is on file under a passphrase clpsi made, and the terminal's store
+    /// keeps that passphrase. Looked at before a row goes on: what is
+    /// kept opens the file.
+    fn alice_signed_in_before(vault: &VaultClient, store: &std::sync::Arc<Keep>) {
+        let (mut screen, id) = waiting(Kept::Own(store.clone()));
+        let (delivery, _answer) = posted(&screen, 7, &a_secret());
+        assert!(screen.delivered(id, delivery, vault));
+        assert!(screen.attempt.is_some(), "{}", screen.message);
+        assert!(
+            kept_opens(vault, store),
+            "before the road: what is kept does not open alice's key"
+        );
+    }
+
+    // ROAD 1, THE SAME KEY STOOD. A terminal that is signed in as alice is
+    // attached to her broker process and lent it what it keeps for her
+    // key, with a new passphrase for a key to come. The vault is locked
+    // when the browser's record for alice arrives (she signs in again:
+    // the key is the one on file). The vault takes it in. THEN: what the
+    // terminal keeps for alice's key opens her key's file.
+    //
+    // FAULT CAUGHT: the file written anew under the lent passphrase,
+    // which the terminal is never told to keep: what it keeps opens
+    // nothing, and the person is asked for a passphrase nobody was shown.
+    #[test]
+    fn a_locked_hand_off_in_a_broker_process_leaves_the_key_that_stood_under_what_is_kept() {
+        let (vault, home) = a_vault("road-1-same");
+        let store = a_store(&home);
+        alice_signed_in_before(&vault, &store);
+        let lent = crate::keep::lend(&store, Some("alice"));
+        vault.lock_now().unwrap();
+        let (mut screen, id) = waiting(Kept::Lent(lent));
+        let (delivery, answer) = posted(&screen, 7, &a_secret());
+        assert!(screen.delivered(id, delivery, &vault));
+        // (The road: taken in, and the terminal acts as nobody new.)
+        assert!(
+            screen.message.contains("its vault is locked") && screen.attempt.is_none(),
+            "{}",
+            screen.message
+        );
+        assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        vault.unlock_vault(PASSWORD).unwrap();
+        assert!(
+            kept_opens(&vault, &store),
+            "after a locked hand-off of the key that stood, what the terminal keeps for alice's key does not open her key's file"
+        );
+    }
+
+    // ROAD 2, THE VAULT REFUSES. In the process that sits at the terminal:
+    // alice's key is on file and its passphrase kept; the vault is locked
+    // when a record with ANOTHER signing key for alice arrives. The vault
+    // refuses it and changes nothing. THEN: what the terminal keeps for
+    // alice's key opens her key's file, as before.
+    //
+    // FAULT CAUGHT: the new passphrase kept in place of the old one before
+    // the vault is asked, and removed when it refuses: nothing is kept
+    // for the key that stands.
+    #[test]
+    fn a_hand_off_the_vault_refuses_leaves_what_is_kept_for_the_key_that_stands() {
+        let (vault, home) = a_vault("road-2-refused");
+        let store = a_store(&home);
+        alice_signed_in_before(&vault, &store);
+        let file = || std::fs::read(home.0.join("keys").join("alice.key")).unwrap();
+        let stood = file();
+        vault.lock_now().unwrap();
+        let (mut screen, id) = waiting(Kept::Own(store.clone()));
+        let (delivery, answer) = posted(&screen, 8, &a_secret());
+        assert!(screen.delivered(id, delivery, &vault));
+        // (The road: refused, in the vault's words, and the file is the one that stood.)
+        assert!(
+            screen.message.contains("Nothing was taken in") && screen.attempt.is_none(),
+            "{}",
+            screen.message
+        );
+        assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        assert_eq!(file(), stood);
+        vault.unlock_vault(PASSWORD).unwrap();
+        assert!(
+            kept_opens(&vault, &store),
+            "after a hand-off the vault refused, what the terminal keeps for alice's key does not open her key's file"
+        );
+    }
+
+    // ROAD 2, THE RECORD HAS NO VAULT SECRET. In the process that sits at
+    // the terminal, the vault unlocked: alice's key is on file under a
+    // passphrase of her own (taken in from a key file: clpsi keeps none
+    // for it); a record for alice arrives whose vault secret is not one.
+    // Nobody is signed in and the vault is not asked. THEN: clpsi keeps
+    // nothing for alice's key that does not open her key's file.
+    //
+    // FAULT CAUGHT: a new passphrase kept before the record's secret is
+    // read, and left there: it opens nothing.
+    #[test]
+    fn a_hand_off_with_no_vault_secret_keeps_nothing_that_does_not_open_the_key_that_stands() {
+        let (vault, home) = a_vault("road-2-secret");
+        let store = a_store(&home);
+        let file = home.0.join("a-key.pem");
+        std::fs::write(&file, signing_key(7)).unwrap();
+        take_in(&vault, "alice", file.to_str().unwrap(), "her own").unwrap();
+        assert!(store.kept("alice").is_empty() && vault.opens("alice", "her own"));
+        let (mut screen, id) = waiting(Kept::Own(store.clone()));
+        let (delivery, answer) = posted(&screen, 7, "no vault secret");
+        assert!(screen.delivered(id, delivery, &vault));
+        // (The road: nobody is signed in, said on the screen and to the tab.)
+        assert_eq!(
+            screen.message,
+            "The response's vault secret is not one. Nothing was signed in."
+        );
+        assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        let kept = store.kept("alice");
+        assert!(
+            kept.iter().all(|kept| vault.opens("alice", kept)),
+            "after a hand-off with no vault secret, clpsi keeps for alice's key what does not open her key's file ({} kept)",
+            kept.len()
+        );
+    }
+
+    // SIGNING IN AGAIN THROUGH A BROKER PROCESS, the vault unlocked. The
+    // terminal is signed in as alice and lent its broker process what it
+    // keeps for her key, with a new passphrase for a key to come; her
+    // record arrives with the key that is on file, and the node takes the
+    // sign-in. The terminal then does what the screen's word tells it, as
+    // `main` does when the session ends: where `Signed::lent_used` says
+    // so, it keeps the new passphrase it lent. THEN: what the terminal
+    // keeps for alice's key opens her key's file.
+    //
+    // FAULT CAUGHT: the terminal told to keep the new passphrase it lent
+    // where the key went under the one it keeps already: what it keeps
+    // then opens nothing.
+    #[test]
+    fn signing_in_again_through_a_broker_process_leaves_the_key_under_what_the_terminal_keeps() {
+        let (vault, home) = a_vault("again-lent");
+        let store = a_store(&home);
+        alice_signed_in_before(&vault, &store);
+        let lent = crate::keep::lend(&store, Some("alice"));
+        let new = lent.fresh.clone().expect("a new passphrase is lent");
+        let (mut screen, id) = waiting(Kept::Lent(lent));
+        let (delivery, _answer) = posted(&screen, 7, &a_secret());
+        assert!(screen.delivered(id, delivery, &vault));
+        assert!(screen.attempt.take().is_some(), "{}", screen.message);
+        // (The node said yes; then the terminal's part.)
+        if screen.succeeded().lent_used {
+            store.keep("alice", &new).unwrap();
+        }
+        assert!(
+            kept_opens(&vault, &store),
+            "after signing in again through a broker process, what the terminal keeps for alice's key does not open her key's file"
+        );
+    }
+
+    // SIGNING IN AGAIN IN THE PROCESS THAT SITS AT THE TERMINAL, whose
+    // passphrases rest in a file: the key goes under the passphrase that
+    // is kept already, and the screen's word still says where that one
+    // rests (`Signed::in_file`: `main` prints the file's notice for it,
+    // as after the first sign-in).
+    //
+    // FAULT CAUGHT: nothing said of the file where no new passphrase was
+    // kept.
+    #[test]
+    fn signing_in_again_at_the_terminal_still_says_that_the_passphrase_rests_in_a_file() {
+        let (vault, home) = a_vault("again-own");
+        let store = a_store(&home);
+        alice_signed_in_before(&vault, &store);
+        let (mut screen, id) = waiting(Kept::Own(store.clone()));
+        let (delivery, _answer) = posted(&screen, 7, &a_secret());
+        assert!(screen.delivered(id, delivery, &vault));
+        assert!(screen.attempt.take().is_some(), "{}", screen.message);
+        assert!(
+            screen.succeeded().in_file,
+            "after signing in again at the terminal, the screen does not say that the passphrase rests in a file"
+        );
     }
 }

@@ -423,8 +423,10 @@ protects the key at rest, not a session that is open.
   key where the account is managed, in the browser (with its owner key); a terminal that is still signed in then
   shows "<account>'s key was replaced: sign in again".
 - A key that the node does not take for the account (a hand-off of the wrong key) is put
-  aside, and what was kept for it is removed. A new hand-off for an account replaces the key
-  and what was kept for it.
+  aside, and what was kept for it is removed. A new hand-off for an account replaces the key.
+  Where clpsi already keeps a passphrase for that account's key, the new key goes under that
+  one and the store is not written again; a key the hand-off puts aside stays openable under
+  it until the sign-out. Only where nothing is kept is a new passphrase made and kept.
 - The broker process and the vault process never read or write what is kept. The terminal's
   process reads it and LENDS ONE: in its hello, what it keeps for the key the session signs
   with, and for no other key of the vault (a broker process acts for one account), with one
