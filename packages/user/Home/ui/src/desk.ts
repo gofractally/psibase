@@ -534,8 +534,12 @@ const BY_APP = Object.keys(GOES_ON) as ByApp[];
 const GONE_NOTE: Readonly<Record<GoneWhen, string>> = { allowed: "home.allowed.gone.v1", blocks: "home.asks.gone.v1" };
 const WHENS = Object.keys(GONE_NOTE) as GoneWhen[];
 const noteOf = (when: GoneWhen, account: string) => `${GONE_NOTE[when]}.${account}`;
-/** EACH OF THE THREE THAT NAMES A DROPPED APP, WITHOUT IT: read by its own entries. One that names none is not here. */
-const lessGone = (now: AppSettings | undefined, gone: Readonly<Record<GoneWhen, ReadonlySet<string>>>): AppSettings =>
+/**
+ * EACH OF THE THREE THAT NAMES AN APP OF `gone`, WITHOUT IT: read by its own entries. One that names none is not here,
+ * and one the account does not keep is not made. THE ONE TAKING-OUT, for both roads: what is dropped on this device
+ * (`goneApps`), and the person's own "Remove", where the one app is gone on both "when"s (grid.ts `removed`).
+ */
+export const lessGone = (now: AppSettings | undefined, gone: Readonly<Record<GoneWhen, ReadonlySet<string>>>): AppSettings =>
     Object.fromEntries(
         BY_APP.flatMap((key) => {
             const all = Object.entries(now?.[key] ?? {});

@@ -1871,8 +1871,9 @@ const removeApp = (app: string): boolean => {
     if (!who || !mayAddRemove()) return false;
     // (The list without it, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT: "may reach you when closed", the camera
     // and microphone and its block go in this one write, grid.ts `removed`. Kept as every setting is; the home
-    // screen follows the list, `listSaid`.)
-    putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));
+    // screen follows the list, `listSaid`. MADE FROM THE SETTINGS AS THEY HOLD NOW, `settingsNow`: made from the
+    // settings themselves, this write would put back what was dropped on this device for another app.)
+    putSettings(removed(settingsNow(), list.names(), app));
     return true;
 };
 
