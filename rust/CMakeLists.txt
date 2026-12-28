@@ -308,6 +308,28 @@ set_tests_properties(build-wasm-tests PROPERTIES
     TIMEOUT 7200
 )
 
+# The default build builds nothing of the tests, and an entry that runs a
+# test program requires the fixture (tools/build-time/check-default-build.py
+# says what is held to). The configured build is asked with
+# `ninja -t inputs` and `ctest --show-only`: nothing is built, and the
+# first build has to have configured the wasm project. Only ninja can be
+# asked, so the entry is there for a build made with it. -unit is the
+# rules' own cases, on lists made up there: no build is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME default-build-has-no-tests
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-default-build.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM} --ctest ${CMAKE_CTEST_COMMAND}
+    )
+    set_tests_properties(default-build-has-no-tests PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME default-build-has-no-tests-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-default-build.py
+            --self-test
+)
+set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
+
 # The build step that prepares a page's queries (web-apps.cmake,
 # psibase_page_queries), on its example (tools/page-queries-example).
 # t-page-queries-example-test: the example page's `tsc` (the generated types
