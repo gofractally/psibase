@@ -2113,23 +2113,30 @@ fn frozen(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
         .map(|row| row.authService)
 }
 
-/// Table 8: an account a decision of the producers froze, with the auth
-/// service that was taken from it.
+/// Table 8: an account a decision of the producers froze. The account,
+/// and nothing else: the auth service that was taken from it is kept
+/// once, by the accounts service, which puts it back (`frozen`).
 #[derive(Debug, Clone, PartialEq, psio::PsszPack, psio::PsszUnpack)]
 struct Taken {
     account: AccountNumber,
-    was: AccountNumber,
 }
 
-/// The auth service a decision took from `account`, if one froze it.
-fn taken_from(chain: &Chain, account: AccountNumber) -> Option<AccountNumber> {
-    chain
-        .kv_get::<Taken, _>(DbId::Service, &(PRODUCERS, 8u16, 0u8, account))
-        .unwrap()
-        .map(|row| {
-            assert_eq!(row.account, account);
-            row.was
-        })
+/// Whether this service has a record that a decision froze `account`.
+/// The record's bytes are read as they are stored, and are the account
+/// alone.
+fn recorded_frozen(chain: &Chain, account: AccountNumber) -> bool {
+    let key = psio::to_key(&(PRODUCERS, 8u16, 0u8, account));
+    match chain.kv_get_bytes(DbId::Service, &key) {
+        None => false,
+        Some(row) => {
+            assert_eq!(
+                row,
+                psio::to_pssz(&Taken { account }),
+                "the record of {account} is the account and nothing else"
+            );
+            true
+        }
+    }
 }
 
 /// S26. AN ACCOUNT IS FROZEN AND UNFROZEN BY DECISION. The vote that
@@ -2170,17 +2177,17 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     let was = auth_service_of(&chain, X);
     assert_ne!(was, AUTH_NONE);
     assert_eq!(frozen(&chain, X), None);
-    assert_eq!(taken_from(&chain, X), None);
+    assert!(!recorded_frozen(&chain, X));
 
     // Nothing until the vote that carries it: X's transactions are taken.
     let id = propose(&chain, A, Change::Freeze(X)).get()?;
     register(&chain, X, "x.example").get()?;
     assert_eq!(frozen(&chain, X), None);
-    assert_eq!(taken_from(&chain, X), None);
+    assert!(!recorded_frozen(&chain, X));
     vote(&chain, B, id, YES).get()?;
     assert_eq!(ended(&chain, id), Some((APPLIED, 2, 0)));
     assert_eq!(frozen(&chain, X), Some(was));
-    assert_eq!(taken_from(&chain, X), Some(was));
+    assert!(recorded_frozen(&chain, X));
     assert_eq!(auth_service_of(&chain, X), AUTH_NONE);
     unregister(&chain, X).match_error(NOT_THE_SENDERS)?;
     assert!(candidate_row(&chain, X).is_some());
@@ -2211,7 +2218,7 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
         &format!("madeso {NO_DECISION_FROZE}"),
     )?;
     refused(Change::Freeze(made), "nobody can act as madeso already")?;
-    assert_eq!(taken_from(&chain, made), None);
+    assert!(!recorded_frozen(&chain, made));
     refused(Change::Freeze(B), "bob is a producer: it is removed first")?;
     for road in [ROOT, STRONG, PRODUCERS, ACCOUNTS] {
         refused(
@@ -2236,11 +2243,11 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     let id = propose(&chain, A, Change::Unfreeze(X)).get()?;
     vote(&chain, B, id, YES).get()?;
     assert_eq!(frozen(&chain, X), Some(was));
-    assert_eq!(taken_from(&chain, X), Some(was));
+    assert!(recorded_frozen(&chain, X));
     vote(&chain, C, id, YES).get()?;
     assert_eq!(ended(&chain, id), Some((APPLIED, 3, 0)));
     assert_eq!(frozen(&chain, X), None);
-    assert_eq!(taken_from(&chain, X), None);
+    assert!(!recorded_frozen(&chain, X));
     assert_eq!(auth_service_of(&chain, X), was);
     unregister(&chain, X).get()?;
     assert_eq!(candidate_row(&chain, X), None);
