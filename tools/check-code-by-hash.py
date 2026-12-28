@@ -508,7 +508,6 @@ LISTED = together(
     listed(SET, 'Hc', FORMS, '''
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
-        packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/system/AuthSig/test/vectors/record-pql.json
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json

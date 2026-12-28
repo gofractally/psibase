@@ -437,24 +437,24 @@ export const signingHeadOf = (reply) => {
 };
 /**
  * THE NODE'S LIST OF KEY CHECKERS, as `GET /common/checkers` answers it (doc/consensus/claims-build.md, 3.4), cut
- * here by hand as a program that is not the page would: 16 bytes for each checker account, the account's number (8
- * bytes) and then the id of the code it holds now (8 bytes), nothing before, between or after. Each as lowercase
+ * here by hand as a program that is not the page would: 40 bytes for each checker account, the account's number (8
+ * bytes) and then the hash of the code it holds now (32 bytes), nothing before, between or after. Each as lowercase
  * hex, in the bytes' order. `reply`: an answer of `ask` or `askChain`.
  */
 export const checkersOf = (reply) => {
     const b = reply.bytes;
-    expect(reply.status === 200 && b.length > 0 && b.length % 16 === 0, `the node's list of key checkers is not 16 bytes for each checker: status ${reply.status}, ${b.length} byte(s), "${reply.text.slice(0, 120)}"`);
-    return Array.from({ length: b.length / 16 }, (_, i) => ({ account: b.subarray(16 * i, 16 * i + 8).toString("hex"), codeId: b.subarray(16 * i + 8, 16 * i + 16).toString("hex") }));
+    expect(reply.status === 200 && b.length > 0 && b.length % 40 === 0, `the node's list of key checkers is not 40 bytes for each checker: status ${reply.status}, ${b.length} byte(s), "${reply.text.slice(0, 120)}"`);
+    return Array.from({ length: b.length / 40 }, (_, i) => ({ account: b.subarray(40 * i, 40 * i + 8).toString("hex"), codeHash: b.subarray(40 * i + 8, 40 * i + 40).toString("hex") }));
 };
 /**
  * THE ONE CLAIM OF A TRANSACTION THE PAGE PUSHED, cut by hand from the body of its push (the packed signed
- * transaction; doc/consensus/claims.md, section 2), as a program that is not the page would: `names`, the 8 bytes
+ * transaction; doc/consensus/claims-build.md, H.2), as a program that is not the page would: `names`, the 32 bytes
  * by which the claim names what checks it, and `key`, the DER bytes of the public key; both lowercase hex.
  *
  * The signed transaction is `08000000`, the places of its two members (8, and where the proofs begin, both counted
  * from after those first four bytes), then the packed transaction: `15000000`, the 13 bytes of its header, the
  * places of its actions and of its claims (counted from the header's first byte). The claims are one 4-byte place
- * for each and then the claims themselves, each `0c000000`, its 8 bytes, `0c000000` and the key.
+ * for each and then the claims themselves, each `24000000`, its 32 bytes, `24000000` and the key.
  */
 export const claimOfPushed = (body) => {
     const b = Buffer.from(body ?? []);
@@ -462,10 +462,10 @@ export const claimOfPushed = (body) => {
     const transaction = b.subarray(12, 4 + b.readUInt32LE(8));
     expect(transaction.length > 25 && transaction.readUInt32LE(0) === 21, `what the page pushed holds no packed transaction: ${transaction.length} byte(s)`);
     const claims = transaction.subarray(4 + transaction.readUInt32LE(21));
-    expect(claims.length > 20 && claims.readUInt32LE(0) === 4, `the transaction the page pushed does not have exactly one claim: ${claims.length} byte(s) of claims`);
+    expect(claims.length > 44 && claims.readUInt32LE(0) === 4, `the transaction the page pushed does not have exactly one claim: ${claims.length} byte(s) of claims`);
     const claim = claims.subarray(4);
-    expect(claim.readUInt32LE(0) === 12 && claim.readUInt32LE(12) === 12, "the claim of the transaction the page pushed is not in a claim's form");
-    return { names: claim.subarray(4, 12).toString("hex"), key: claim.subarray(16).toString("hex") };
+    expect(claim.readUInt32LE(0) === 36 && claim.readUInt32LE(36) === 36, "the claim of the transaction the page pushed is not in a claim's form");
+    return { names: claim.subarray(4, 36).toString("hex"), key: claim.subarray(40).toString("hex") };
 };
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
 export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
@@ -2119,15 +2119,16 @@ export const partOne = async (options = {}) => {
         const HANDOVER = '[data-testid="handover-page"]';
         /**
          * THE CLAIM OF A PAYMENT THE PAGE PUSHED AS THE PRODUCER'S ACCOUNT, held to the node's list of key checkers
-         * as that list is NOW (`GET /common/checkers`): its 8 bytes are the id of code the list holds, and the
-         * number of no account in it. (gofractally/psibase#3412: the page named the checker's ACCOUNT. The chain
-         * counts such a claim for no key, so it refused the page's payments whoever held the producer's account.)
+         * as that list is NOW (`GET /common/checkers`): its 32 bytes are the hash of code the list holds, and
+         * do not begin with the number of an account in it. (gofractally/psibase#3412: the page named the checker's
+         * ACCOUNT. The chain counts such a claim for no key, so it refused the page's payments whoever held the
+         * producer's account.)
          */
         const claimAsListed = async (body, what) => {
             const claim = claimOfPushed(body);
             const listed = checkersOf(await askChain(`transact.${host}`, "/common/checkers", { headers: { Accept: "application/octet-stream" } }));
-            expect(!listed.some((checker) => checker.account === claim.names), `${what}: its claim names a checker's ACCOUNT (${claim.names}), which the chain counts for no key`);
-            expect(listed.some((checker) => checker.codeId === claim.names), `${what}: its claim names ${claim.names}, the id of no code in the node's list of key checkers: ${JSON.stringify(listed)}`);
+            expect(!listed.some((checker) => claim.names.startsWith(checker.account)), `${what}: its claim's 32 bytes begin with a checker's ACCOUNT (${claim.names}), which the chain counts for no key`);
+            expect(listed.some((checker) => checker.codeHash === claim.names), `${what}: its claim names ${claim.names}, the hash of no code in the node's list of key checkers: ${JSON.stringify(listed)}`);
             return claim;
         };
         /** The claim of the payment the chain TOOK before the hand-over: what the refusal after it is held against. */
@@ -2237,7 +2238,7 @@ export const partOne = async (options = {}) => {
             // named the checker's account in its claim that was every transaction it sent: this step passed on a
             // chain that would have refused the same payment before the hand-over. So the refused payment is held
             // to its green twin, the payment the chain TOOK before the hand-over (the step above): the same key,
-            // the same 8 bytes naming its checker, which are still the id of code the node lists, and the vault's
+            // the same 32 bytes naming its checker, which are still the hash of code the node lists, and the vault's
             // signature. What differs between the two is the account's authority and nothing else.
             expect(taken, "the payment before the hand-over was not taken (the step above): there is no claim to hold this refusal against");
             const accounts = `https://accounts.${host}:${W.port}/graphql`;
