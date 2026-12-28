@@ -238,3 +238,60 @@ SCENARIO("AuthSig::newAccount does not overwrite an existing account key")
       REQUIRE(fresh.to<AuthSig::AuthSig>().setActive(KeySpec::of(bob_keys.first)).succeeded());
    }
 }
+
+// A NUMBERED NAME OF `auth-sig` IS NOBODY'S TO MAKE THERE. Accounts holds a
+// numbered name to one rule: who asks for it is the name's base, or the
+// base approved the name before in the same transaction. auth-sig makes an
+// account by asking Accounts as itself, so for a numbered name of ITS OWN
+// the first half of that rule would hold for whoever asked. It refuses
+// such a name itself, before anything is kept, in the words Accounts has
+// for a numbered name. (Its query service, `auth-sig+1`, is an account of
+// auth-delg, made with the service's package: not through this action.)
+// FAULT: any account has auth-sig make a numbered name of `auth-sig` on
+// keys of the asker's choice.
+TEST_CASE("auth-sig: no numbered name of its own is made")
+{
+   using AuthSig::KeySpec;
+   DefaultTestChain t;
+   auto             alice  = t.from(t.addAccount("alice"_a));
+   auto             bob    = t.from(t.addAccount("bob"_a));
+   const char*      words  = "Subaccounts can only be created by the primary account";
+   const auto       key    = KeySpec::of(bob_keys.first);
+   auto             keysOf = [&](AccountNumber account)
+   { return bob.to<AuthSig::AuthSig>().getRecord(account).returnVal(); };
+   auto asked = [&](auto& sender, AccountNumber name)
+   { return sender.template to<AuthSig::AuthSig>().newAccount(name, key, key, std::nullopt); };
+
+   // (numbers that are no account on any chain: `+1` is the query service
+   // where the chain holds it)
+   for (int sub : {2, 3, 255})
+   {
+      const AccountNumber name{AuthSig::AuthSig::service,
+                               static_cast<AccountNumber::Subaccount>(sub)};
+      REQUIRE(name.base() == AuthSig::AuthSig::service);
+      REQUIRE(name.subaccount() == sub);
+      REQUIRE(!bob.to<Accounts>().exists(name).returnVal());
+      // THE FAULT
+      CHECK(asked(alice, name).failed(words));
+      CHECK(asked(bob, name).failed(words));
+      CHECK(!bob.to<Accounts>().exists(name).returnVal());
+      CHECK(!keysOf(name));
+   }
+   // (`+1` in the same words, whether or not it is an account)
+   const AccountNumber first{AuthSig::AuthSig::service, AccountNumber::Subaccount{1}};
+   CHECK(asked(alice, first).failed(words));
+   CHECK(!keysOf(first));
+
+   // A numbered name of ANOTHER account: refused by Accounts in the same
+   // words, whoever asks, the base itself included (who asks Accounts
+   // here is auth-sig, not the base). No keys stay.
+   const AccountNumber ofAlice{alice.id, AccountNumber::Subaccount{1}};
+   CHECK(asked(bob, ofAlice).failed(words));
+   CHECK(asked(alice, ofAlice).failed(words));
+   CHECK(!bob.to<Accounts>().exists(ofAlice).returnVal());
+   CHECK(!keysOf(ofAlice));
+
+   // (and a name that is no numbered name is made as before)
+   REQUIRE(asked(alice, "keyholdtwo"_a).succeeded());
+   CHECK(keysOf("keyholdtwo"_a).has_value());
+}
