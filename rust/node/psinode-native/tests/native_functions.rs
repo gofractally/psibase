@@ -11958,6 +11958,108 @@ fn the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by
     assert_eq!(producer.last_refusal().as_deref(), Some(NAMES_NO_BLOCK));
 }
 
+/// A CLAIM NAMES CODE FROM THE BLOCK AFTER THE ONE THAT STORED IT
+/// (doc/consensus/claims.md, section 5, "Uploading verify code";
+/// doc/consensus/claims-build.md, H.3: the check of a transaction's claim
+/// asks the chain's state at the start of the block). Code is stored by a
+/// transaction: by the put of the code's row, which is the put `setCode`
+/// of `setcode` makes. A claim that a later transaction of THE SAME BLOCK
+/// has, and that names that code, is refused as one that names code the
+/// chain does not hold. In the next block the same transaction is taken.
+///
+/// On the path a node makes every block by and takes every block by
+/// (`ForkDb`):
+///
+/// * a producer is given the transaction that stores the code and then
+///   the one whose claim names it (`ForkDb::push_transaction`). Its block
+///   holds the first and not the second, and the node tells of the second
+///   that it was refused, in those words. Its next block takes that same
+///   transaction. A node that is given this chain makes each block its
+///   head, and ran the claim's code once, for the last block;
+/// * a block that holds both transactions, made by a producer that ran
+///   the second without checking its proofs, is refused in the same words
+///   by a node that is given it.
+///
+/// THE FAULT THIS FAILS FOR: a node that checks a claim on the state as
+/// the transactions before it in the block left it, where the rule is the
+/// state the block starts from. Its producer takes the claim in the block
+/// that stored the code, and makes a block that other nodes refuse.
+#[test]
+fn a_claim_names_code_from_the_block_after_the_one_that_stored_it() {
+    use psibase::claim_gas::{self, DEFAULT_PAIR};
+    const NOT_HELD: &str = "the claim names code this chain does not hold";
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    // The code: a checker that accepts. No chain here holds it at first.
+    let row = psibase::CodeByHashRow::of_module(
+        &checker("(call $setRetval (i32.const 0) (i32.const 1))"),
+        0,
+        0,
+    );
+    let code = hash_of(&row);
+    // The transaction that stores the code (it has no claim), and the one
+    // whose one claim names the code, made for the head of a node
+    let stores = || {
+        claims_trx(
+            0,
+            0,
+            &[],
+            Some(native_put(&psio::to_key(&row.key()), &psio::to_pssz(&row))),
+        )
+    };
+    let names = |on: &Node| claims_trx(on.head_slot(), one, &[(code, b"a proof".to_vec())], None);
+
+    // A PRODUCER. Its chain so far: the first block, and one whose
+    // transaction names the service a node tells of a transaction it
+    // refused. (The first transaction of every block a producer makes
+    // after the first is the node's own: what a test gives is the second
+    // and on.)
+    let mut producer = Node::new("claim-next-block-made").with_pre_check();
+    let first = producer.produce(Vec::new(), Vec::new());
+    let second = producer.produce(vec![tells_of_refusals()], Vec::new());
+    assert_eq!(second.block.transactions.len(), 1 + 1);
+    assert_eq!(producer.last_refusal(), None);
+    // THE BLOCK THAT STORES THE CODE holds the transaction that stores it
+    // and not the one whose claim names it
+    let naming = names(&producer);
+    let storing = producer.produce(vec![stores(), naming.clone()], Vec::new());
+    assert_eq!(
+        (
+            storing.block.transactions.len(),
+            producer.last_refusal().as_deref()
+        ),
+        (1 + 1, Some(NOT_HELD)),
+        "a claim that names code a transaction before it in the same block stored"
+    );
+    // THE BLOCK AFTER IT takes that same transaction
+    let after = producer.produce(vec![naming.clone()], Vec::new());
+    assert_eq!(after.block.transactions.len(), 1 + 1);
+    assert_eq!(
+        after.block.transactions[1].bytes(),
+        naming.transaction.bytes()
+    );
+    // A node that is given this chain makes each block its head. It ran
+    // the code of a claim once: for the last block.
+    let mut node = Node::new("claim-next-block-given");
+    for block in [&first, &second, &storing] {
+        assert_eq!(node.given(block), (None, 0));
+    }
+    assert_eq!(node.given(&after), (None, 1));
+    drop((producer, node));
+
+    // A BLOCK THAT HOLDS BOTH, by a producer that ran the second without
+    // checking its proofs: a node that is given it refuses it, in the same
+    // words. (The one run it began is the claim's: whether the chain holds
+    // the code is asked in that run, before any code is loaded.)
+    let mut producer = Node::new("claim-next-block-both-made");
+    let first = producer.produce(Vec::new(), Vec::new());
+    let naming = names(&producer);
+    let both = producer.produce(vec![stores()], vec![naming]);
+    assert_eq!(both.block.transactions.len(), 1 + 2);
+    let mut node = Node::new("claim-next-block-both-given");
+    assert_eq!(node.given(&first), (None, 0));
+    assert_eq!(node.given(&both), (Some(NOT_HELD.to_string()), 1));
+}
+
 /// THE CODE A SERVICE ASKS IS HELD TO THE BUDGET OF ONE CLAIM (3.5, "What
 /// it costs"; 4.3, "A service's question"): `call` with the flag value 3
 /// runs the code counted, by the same table and with the same draws as a
