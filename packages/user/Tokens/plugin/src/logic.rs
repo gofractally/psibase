@@ -1438,7 +1438,7 @@ struct Response<T> {
 /// What the service refused, if it refused anything: the first refusal's
 /// words. READ BEFORE THE DATA: a refused field is null in the data, and
 /// an answer is not held to its shape before it is known to be one.
-fn refusal(json: &str) -> Result<Option<String>> {
+pub(crate) fn refusal(json: &str) -> Result<Option<String>> {
     #[derive(Deserialize)]
     struct Refusals {
         errors: Option<Vec<GraphQlError>>,

@@ -270,8 +270,8 @@ async fn read_stamped(
 
 /// What a read of the node made for a block came to.
 pub(crate) enum AsOf<T> {
-    /// Its answer: of that block or later (or of a node that says no
-    /// block: there is nothing to hold it to).
+    /// Its answer: of that block or later (or, where the read named no
+    /// block, whatever the node answered).
     Taken(T),
     /// THE NODE ANSWERED FROM BEFORE THAT BLOCK. What it says is not what
     /// is so as of the change the read was made because of: it is
@@ -301,6 +301,90 @@ impl<T> AsOf<T> {
     }
 }
 
+thread_local! {
+    /// The lowest block of what the read now running took of the node
+    /// ([`with_seen`]; noted by [`read_as_of`] and [`plain`]): `None`, it
+    /// took nothing of it; 0, it took an answer to a read that names no
+    /// block.
+    static SEEN: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// A read that [`with_seen`] runs, with the lowest block noted while it
+/// ran so far.
+struct Seeing<F> {
+    read: std::pin::Pin<Box<F>>,
+    seen: Option<u32>,
+}
+
+impl<F: std::future::Future> std::future::Future for Seeing<F> {
+    type Output = (F::Output, Option<u32>);
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // (What is noted is this read's ONLY WHILE IT RUNS: another task
+        // that runs between two steps of it notes into its own.)
+        let this = &mut *self;
+        let outer = SEEN.with(|seen| seen.replace(this.seen));
+        let step = this.read.as_mut().poll(cx);
+        this.seen = SEEN.with(|seen| seen.replace(outer));
+        step.map(|answer| (answer, this.seen))
+    }
+}
+
+/// THE BLOCK THE NODE ANSWERED AT, of everything `read` takes of the node
+/// while it runs: what `read` answers, and the LOWEST of those blocks
+/// (`None`: it took nothing of the node; 0: it took an answer to a read
+/// that names no block ([`plain`]), so no block is known of it).
+///
+/// So that what is made of several reads of the node (a balance beside
+/// its token's details; a page of history beside the tokens it names)
+/// cannot leave one out: the block is noted where such a read is made
+/// ([`read_as_of`], [`plain`]), and nowhere else. Several reads run by
+/// turns (one for each open query): each has its own note, put in place
+/// while it runs.
+pub(crate) async fn with_seen<T>(read: impl std::future::Future<Output = T>) -> (T, Option<u32>) {
+    Seeing {
+        read: Box::pin(read),
+        seen: None,
+    }
+    .await
+}
+
+/// What a read made for a block fails with where the host says no block
+/// with an answer of the node that carries something to take. The node
+/// stamps every answer: one that comes with none cannot be held to the
+/// block the read is for, and is not counted as of any. (Said only of
+/// such an answer: a REFUSAL carries no rows, and fails with its own
+/// words, with a block or without.)
+pub const UNSTAMPED: &str =
+    "the host did not say which block the node's answer is of: it is not taken";
+
+/// Notes the block of an answer of the node that the read now running
+/// took ([`with_seen`]). 0: the read named none.
+fn took(block: u32) {
+    SEEN.with(|seen| seen.set(Some(seen.get().map_or(block, |low| low.min(block)))));
+}
+
+/// A READ OF THE NODE THAT NAMES NO BLOCK (the plain query): whatever the
+/// node answers is taken, and NO BLOCK IS KNOWN OF IT (0, noted for
+/// whoever runs the read: [`with_seen`]). An open query answered from one
+/// is stamped 0: it satisfies no floor. (`host::read` would say the
+/// block of such an answer: gofractally/psibase#3014.)
+///
+/// What an open query reads so: what [`read_as_of`] reads where there is
+/// no block to read for; the two lists of the wallet's own view of one
+/// token (`groups`, which reads them first: what it asks after them, the
+/// memos of its waiting payments and the balance an issuer keeps, is of
+/// an answer already counted so); and the user's own balance of a token
+/// the tables have no row of (`balancesOf`).
+pub(crate) async fn plain(query: String) -> Result<String> {
+    let answer = host::query(query).await?;
+    took(0);
+    Ok(answer)
+}
+
 /// THE READ OF THE NODE MADE FOR A BLOCK: a read that is made because of
 /// something of a block (an event; the user's own applied command; the
 /// block the tables are at) is made with this.
@@ -308,15 +392,18 @@ impl<T> AsOf<T> {
 /// `at_least`: the block the answer must be of, or later
 /// (`state::read_floor` when the read was first made after the change).
 /// The node is asked for that block (`host::read_at`), and the answer
-/// says the block it was read at: its text, and that block's number
-/// (`None`: the node said none, and there is nothing to hold the answer
-/// to). An answer stamped BELOW `at_least` is [`AsOf::Behind`].
+/// says the block it was read at: its text, and that block's number. An
+/// answer stamped BELOW `at_least` is [`AsOf::Behind`]. AN ANSWER THE
+/// HOST GIVES WITH NO BLOCK IS A FAULT, and the read fails in words
+/// ([`UNSTAMPED`]): it is not taken as of no block. (Unless it is the
+/// service's refusal: the read then fails with the refusal's words.)
 ///
 /// 0 MEANS "NO FLOOR", and is not a second way of asking for a block: a
 /// call is made because of nothing (and a query can be opened before the
 /// tables are at any block), so there is no block to ask the node for and
-/// none to hold its answer to; it is the plain query, and whatever the
-/// node answers is taken.
+/// none to hold its answer to; it is the plain query ([`plain`]: the
+/// block it answers with is `None`), and whatever the node answers is
+/// taken.
 ///
 /// EVERY HOST HAS `read_at` (the Supervisor's, the terminal client's, the
 /// chain tests'). One that refuses it is at fault, and the read fails
@@ -339,20 +426,30 @@ pub(crate) async fn read_as_of(
     at_least: u32,
 ) -> Result<AsOf<(String, Option<u32>)>> {
     if at_least == 0 {
-        return Ok(AsOf::Taken((host::query(query).await?, None)));
+        return Ok(AsOf::Taken((plain(query).await?, None)));
     }
     let read = host::read_at(query, at_least).await?;
-    if read
+    let answer =
+        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?;
+    // (A stamp of block 0 is the host's other way of saying none.)
+    let Some(block) = read
         .block
-        .as_ref()
-        .is_some_and(|stamp| stamp.number != 0 && stamp.number < at_least)
-    {
+        .map(|stamp| stamp.number)
+        .filter(|number| *number != 0)
+    else {
+        // A REFUSAL'S OWN WORDS WIN: what the service refused carries no
+        // rows, so there is nothing for a block to be true of, and its
+        // words are the cause the person needs.
+        return Err(match logic::refusal(&answer) {
+            Ok(Some(words)) => logic::query_error(words).into(),
+            _ => Error::new(UNSTAMPED),
+        });
+    };
+    if block < at_least {
         return Ok(AsOf::Behind);
     }
-    Ok(AsOf::Taken((
-        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?,
-        read.block.map(|stamp| stamp.number),
-    )))
+    took(block);
+    Ok(AsOf::Taken((answer, Some(block))))
 }
 
 /// A token's details: from the tables if the wallet mentions it, otherwise
@@ -466,7 +563,7 @@ pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
     let text = match Table::<Balance>::new().get(&token_id).await? {
         Some(balance) => balance.amount,
         None => match logic::user_balance_from_json(
-            &host::query(logic::balance_query(&host::user(), token_id)?).await?,
+            &plain(logic::balance_query(&host::user(), token_id)?).await?,
         )? {
             Some(line) => line.balance,
             None => "0".to_string(),
@@ -3004,7 +3101,7 @@ impl ApiHandler for Tokens {
                     after_mine.as_deref(),
                     after_held.as_deref(),
                 )?;
-                let (view, at) = logic::address_view_from_json(&host::query(query).await?, me)?;
+                let (view, at) = logic::address_view_from_json(&plain(query).await?, me)?;
                 let memos = state::sent_memos(&user, &logic::waiting_in(&view)).await;
                 let page = logic::address_page(&view, at, info.precision, &memos);
                 // (A list that was not asked for has no cursor: it stays ended.)
