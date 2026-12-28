@@ -192,23 +192,36 @@ value that stands: the request's value is set over it. Two requests that both le
 before any cookie was set are still answered `false` each, and the later wins: that much
 remains, and only at a browser's first cookie.
 
-The answer names a cookie's value, so `keep` is taken only where the page that asks could read
-that value in its own cookie text. A request with `keep` is refused with `400`, the reason in
-the body as text and nothing set:
+The answer names a cookie's value, and the value that stands is set again as a cookie that
+scripts are shown. So `keep` is only for a cookie that pages read, asked for by a page that
+reads it. It is taken for a name on this list, written exactly so, and for no other:
+
+| `name`       | The cookie                                                                                         |
+|--------------|----------------------------------------------------------------------------------------------------|
+| `HOSTDB-KEY` | The supervisor's client key, in a browser where a cookie set by a server is the storage that lasts |
+
+The list is of names, and of the names that are taken, for a reason. A request does not say
+whether a cookie it carries was set `HttpOnly`, and the body's own `httpOnly` is the asking
+script's word for what is to be set, not the cookie's. A list of the names that are refused
+would be open to every name it does not know: a cookie that scripts are not shown, added later
+or never listed, would be told to a script in the answer and set again without `HttpOnly`. A
+name is added to the list when a cookie is made for scripts to read.
+
+A request with `keep` is refused with `400`, the reason in the body as text and nothing set:
 
 | Refused                                                                  | The body                                                             |
 |--------------------------------------------------------------------------|----------------------------------------------------------------------|
 | Sent to another host than the asking page's own                          | Only a page of this host itself keeps what stands                    |
-| The cookie `SESSION`, or a slot of a value in transit (`TRANSIT-...`)    | keep is not for the session's cookie or a value in transit           |
+| A name that is not on the list above                                     | keep is only for a cookie that pages are meant to read               |
 | `httpOnly` is `true`                                                     | keep is not for an HttpOnly cookie                                   |
 | `maxAge` is `0`                                                          | keep removes nothing: a max age of 0 is refused with it              |
 | The request carries the cookie more than once, with different values     | The request carries this cookie more than once with different values |
 | The request carries a value that this route would not set                | The request carries a value that is no cookie value                  |
 
 The supervisor's page may set a cookie of any host, and is shown none of them. That is why
-`keep` is answered only at the page's own host: answered at another, it could ask for the
-cookies of that host that scripts are not shown. None of these refusals is a `403`, which a
-browser's sign-in code reads as "the token is no session".
+`keep` is answered only at the page's own host: a cookie that a host's pages read is for those
+pages, and at another host the supervisor's page is none of them. None of these refusals is a
+`403`, which a browser's sign-in code reads as "the token is no session".
 
 A node from before this member does not know it and reads the body as one without it: it sets
 the request's value and answers an empty body. A page that sends `keep` tells the two apart by
