@@ -198,6 +198,16 @@ size, SHA-256 and type byte, so sequence checks still see it. Reduced files
 are named `*.reduced.*`; the tests skip only the state-root check on them
 (it needs every row). Sizes: 2.2 MB in 25 files.
 
+A capture made from the Rust programs today differs from the table below in one node, `g`,
+which gets its state from a peer. A transfer between peers carries no row of `writeOnly`
+yet, so `g` has the small rows of the file store's replicated chunks and not their bytes,
+and `psinode-rs-create-snapshot` makes no file of it (gofractally/psibase#3522). Such a
+capture holds no `cluster/g.light.snapshot`. It holds what the program said,
+`cluster/g.create-snapshot.refused.txt`, and its dump of `g` (`cluster/node-1.statedump`)
+has `g`'s rows of `service`, its block log and its block proofs beside `native`,
+`prevAuthServices` and `nativeSubjective`. The build's corpus step asks for the refusal file
+(`psinode/ci/rust_node_ci.py`), and `psinode/tests/snapshot.rs` reads both.
+
 | File (under `fixtures/`) | From | Holds |
 |---|---|---|
 | `single/tap-a.p2pcap.gz` | `p2p-tap` on producer `a` | 417 records: blocks 2..=208 in order (196 whole, the 11 boot and install blocks elided), 192 state checksums, the hello |

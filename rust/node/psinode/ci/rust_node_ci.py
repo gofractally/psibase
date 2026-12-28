@@ -265,6 +265,11 @@ def step_corpus(args):
             remove_scratch(work)
     for name in ('single/a.snapshot', 'single/tap-a.p2pcap', 'cluster/a.snapshot', 'cluster/relay-g-e.p2pcap'):
         need(os.path.join(out, name), 'a file of the capture')
+    if args.psinode_rs:
+        # What the Rust program said when it made no file of the node that joined by a peer's
+        # snapshot (capture_chain.py, the step 'create-snapshot g is refused'). Without it the
+        # capture did not get that far, or the program made a file: tests/snapshot.rs reads it.
+        need(os.path.join(out, 'cluster/g.create-snapshot.refused.txt'), 'a file of the capture')
     print('PSINODE_DIFFTEST_CORPUS=%s' % out, flush=True)
 
 

@@ -327,15 +327,32 @@ class Capture:
             raise Exception('create-snapshot failed for %s' % node.dir)
         return True
 
-    def statedump(self, node, path):
+    def snapshot_refused(self, node, path, said):
+        """A node the Rust program makes no snapshot file of: runs the program on its directory and
+        keeps what it wrote on standard error, whole, in the file `said`. Fails if a file was made."""
+        r = subprocess.run([self.psinode + '-create-snapshot', node.dir, path], timeout=300,
+                           stderr=subprocess.PIPE)
+        if r.returncode == 0 or os.path.exists(path):
+            raise Exception('create-snapshot made a file of %s (status %d): the tests hold that it makes none'
+                            % (node.dir, r.returncode))
+        with open(said, 'wb') as f:
+            f.write(r.stderr)
+        return True
+
+    # What the tool dumps when it is given no database: native, the previous auth services, the
+    # node's own rows.
+    DUMP_DBS = '2,5,65'
+    # The same and the node's `service` rows, block log and block proofs: of a node whose rows the
+    # tests can read from no snapshot file (it makes none).
+    DUMP_DBS_WHOLE = '0,2,3,4,5,65'
+
+    def statedump(self, node, path, dbs=DUMP_DBS):
         """The native databases of a stopped node: a Rust node writes the
-        file itself; a C++ node's are read by a wasm tool under the build's
-        tester (--tester)."""
+        file itself, of the databases `dbs`; a C++ node's are read by a wasm
+        tool under the build's tester (--tester), which dumps its own set
+        whatever `dbs` is."""
         if self.rust:
-            # The Rust node writes the same file itself, of the databases
-            # the tool dumps when it is given none (native, the previous
-            # auth services, the node's own rows).
-            subprocess.run([self.psinode, node.dir, '--dump-state', path, '--dump-dbs', '2,5,65'],
+            subprocess.run([self.psinode, node.dir, '--dump-state', path, '--dump-dbs', dbs],
                            check=True, timeout=120, stdout=subprocess.DEVNULL)
             return
         tool = self.args.state_dump
@@ -833,10 +850,25 @@ class Capture:
             self.stop(child)
         self.step('create-snapshot --blocks %s' % front.hostname,
                   lambda: self.snapshot(front, os.path.join(out, front.hostname + '.snapshot')))
-        self.step('create-snapshot g', lambda: self.snapshot(g, os.path.join(out, 'g.light.snapshot'), blocks=False))
+        if self.rust:
+            # g got its state from a peer, and a transfer carries no row of the write-only database
+            # yet: g has the small rows of the file store's replicated chunks and not their bytes, so
+            # the Rust program makes no file of it and names the first chunk it lacks
+            # (gofractally/psibase#3522). What it says is kept, and g's `service` rows, block log and
+            # block proofs, which the tests read from g's file while there was one, go into its dump.
+            # tests/snapshot.rs holds both (`a_node_that_joined_by_a_peers_snapshot_makes_no_file_...`,
+            # `the_recorded_transfer_replays_into_the_receiver`). On the day a transfer carries the
+            # bytes this step fails (a file was made) and that test with it: g's file comes back.
+            self.step('create-snapshot g is refused',
+                      lambda: self.snapshot_refused(g, os.path.join(out, 'g.light.snapshot'),
+                                                    os.path.join(out, 'g.create-snapshot.refused.txt')))
+        else:
+            self.step('create-snapshot g',
+                      lambda: self.snapshot(g, os.path.join(out, 'g.light.snapshot'), blocks=False))
         for n in (front, e, g):
             self.step('state-dump %s' % n.hostname,
-                      lambda n=n: self.statedump(n, os.path.join(out, 'node-%s.statedump' % n.hostname)))
+                      lambda n=n: self.statedump(n, os.path.join(out, 'node-%s.statedump' % n.hostname),
+                                                 self.DUMP_DBS_WHOLE if n is g else self.DUMP_DBS))
         self.save_logs(scenario, cluster)
         self.write_meta(scenario, {'heads': heads})
 
@@ -864,7 +896,8 @@ class Capture:
                     target = os.path.join(dest, rel, name + '.gz')
                     subprocess.run([self.tool('p2p-dump'), 'reduce', src, target,
                                     '--max', str(self.args.reduce_max)], check=True)
-                elif name in ('meta.json', 'block-ids.txt', 'messages-logged.txt'):
+                elif name in ('meta.json', 'block-ids.txt', 'messages-logged.txt',
+                              'g.create-snapshot.refused.txt'):
                     shutil.copyfile(src, os.path.join(dest, rel, name))
 
 
