@@ -258,6 +258,86 @@ TEST_CASE("auth-delg: a new account does not close an ownership ring")
    CHECK(!t.from("ringa"_a).to<Accounts>().exists("ringlater"_a).returnVal());
 }
 
+// A NUMBERED NAME OF `auth-delg` IS NOT MADE THERE. Accounts holds a
+// numbered name to one rule: who asks for it is the name's base, or the
+// base approved the name before in the same transaction. auth-delg makes
+// an account by asking Accounts as itself, so for a numbered name of ITS
+// OWN the first half of that rule would hold for whoever asked.
+// WHAT DIFFERS FROM auth-sig AND auth-any: the accounts of a package are
+// made THROUGH auth-delg (every install asks it for each account of the
+// package, in the mode that takes an account that is there), and this
+// service's own query service is `auth-delg+1`. So a numbered name of its
+// own THAT IS AN ACCOUNT is met as any account that exists. What is
+// refused is MAKING one, in the words Accounts has for a numbered name:
+// for anybody, and also where the base approved the name before (this
+// service cannot see an approval).
+// FAULT: any account has auth-delg make a numbered name of `auth-delg`
+// that is no account yet, with an owner of the asker's choice.
+TEST_CASE("auth-delg: no numbered name of its own is made")
+{
+   DefaultTestChain t;
+   auto             alice   = t.from(t.addAccount("alice"_a));
+   auto             bob     = t.from(t.addAccount("bob"_a));
+   const char*      words   = "Subaccounts can only be created by the primary account";
+   auto             ownerOf = [&](AccountNumber account)
+   { return bob.to<AuthDelegate>().getOwner(account).returnVal(); };
+
+   // THE FAULT: one that is no account is made for nobody, in no mode
+   for (int sub : {2, 3, 255})
+   {
+      const AccountNumber name{AuthDelegate::service, static_cast<AccountNumber::Subaccount>(sub)};
+      REQUIRE(name.base() == AuthDelegate::service);
+      REQUIRE(name.subaccount() == sub);
+      REQUIRE(!bob.to<Accounts>().exists(name).returnVal());
+      for (auto mode : {NewAccountMode::requireNew, NewAccountMode::matchExisting,
+                        NewAccountMode::keepExisting})
+      {
+         CHECK(alice.to<AuthDelegate>().newAccount(name, alice.id, mode).failed(words));
+         CHECK(bob.to<AuthDelegate>().newAccount(name, alice.id, mode).failed(words));
+      }
+      CHECK(!bob.to<Accounts>().exists(name).returnVal());
+      CHECK(!ownerOf(name));
+   }
+
+   // ONE THAT IS AN ACCOUNT (the query service, made with the chain) is
+   // met as any account that exists: what an install asks again each time
+   // this service's package is installed. Nothing is made, and its owner
+   // stays who it was.
+   const AccountNumber there{AuthDelegate::service, AccountNumber::Subaccount{1}};
+   REQUIRE(bob.to<Accounts>().exists(there).returnVal());
+   const auto owner = ownerOf(there);
+   REQUIRE(owner.has_value());
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(there, *owner, NewAccountMode::matchExisting)
+             .returnVal() == false);
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(there, alice.id, NewAccountMode::keepExisting)
+             .returnVal() == false);
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(there, alice.id, NewAccountMode::requireNew)
+             .failed("account already exists"));
+   CHECK(ownerOf(there) == owner);
+
+   // A numbered name of ANOTHER account that nobody approved: refused by
+   // Accounts in the same words, whoever asks, the base itself included
+   // (who asks Accounts here is auth-delg, not the base).
+   const AccountNumber ofAlice{alice.id, AccountNumber::Subaccount{1}};
+   CHECK(bob.to<AuthDelegate>()
+             .newAccount(ofAlice, bob.id, NewAccountMode::requireNew)
+             .failed(words));
+   CHECK(alice.to<AuthDelegate>()
+             .newAccount(ofAlice, alice.id, NewAccountMode::requireNew)
+             .failed(words));
+   CHECK(!bob.to<Accounts>().exists(ofAlice).returnVal());
+   CHECK(!ownerOf(ofAlice));
+
+   // (and a name that is no numbered name is made as before)
+   REQUIRE(alice.to<AuthDelegate>()
+               .newAccount("ownedone"_a, alice.id, NewAccountMode::requireNew)
+               .succeeded());
+   CHECK(ownerOf("ownedone"_a) == std::optional{alice.id});
+}
+
 SCENARIO("An owner acts as an account it owns")
 {
    DefaultTestChain t;
