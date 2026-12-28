@@ -3420,10 +3420,14 @@ fn asks_for(
 ///   replaced: taken, the other's row holds the hash. Then the five on
 ///   the other: refused, though the list shows the first with the hash
 ///   until the block ends.
-/// - 12: the producers are asked for again under the new code of the
-///   first account (the three steps of 5.2). Until that is in office the
-///   five are refused on the second account, and from now on the first
-///   account's new code stays too.
+/// - 12: AN ENTRY HOLDS THE HASH IT HAS, AND NO OTHER. The first
+///   account, whose entry has the new code, is given the old code again
+///   with the flag: its row holds the hash the claim names, and its
+///   entry is for another. The five on the second account are refused
+///   all the same. Then the first account has its new code back, and
+///   the producers are asked for again under it (the three steps of
+///   5.2). Until that is in office the five are refused on the second
+///   account, and from now on the first account's new code stays too.
 /// - 14: TAKEN ONCE THE PRODUCERS HAVE MOVED: the five on the second
 ///   account, whose code no claim names now.
 #[test]
@@ -3578,8 +3582,21 @@ fn the_code_under_a_producers_claim_stays() {
     moved.sort_unstable();
     assert_eq!(entries(&node), moved);
 
-    // Block 12: the producer is asked for again, under the new code
+    // Block 12: X's entry has the new code, and X's row is given the old
+    // code again, with the flag. An entry holds the hash it has: X's row
+    // counts for nothing under the claim, which names the old code, and
+    // Y's is still the one row that holds it.
     let bc = node.start_with(11);
+    node.put(&bc, &[Put::Code(row(x, CodeRow::IS_VERIFY, old_hash))]);
+    refused(
+        &mut node,
+        &bc,
+        y,
+        &old,
+        "with the code under an account whose entry has another hash",
+    );
+    node.put(&bc, &Producing::verify_service(x, &new));
+    // The producer is asked for again, under the new code
     assert_eq!(
         asks_for(&mut node, &bc, producers(&["a"], Some(&new_hash))),
         Ok(())
