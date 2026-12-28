@@ -15,6 +15,39 @@ pub struct AuthTarget {
     action: Option<ServiceMethod>,
 }
 
+/// What a node's own gateway tells Transact of a transaction that came to
+/// the node over HTTP and is in no block yet
+///
+/// It is the last, optional argument of
+/// [checkFirstAuth](crate::services::transact::Actions::checkFirstAuth)
+/// and [execTrx](crate::services::transact::Actions::execTrx). A caller
+/// that names one says by that alone that a node's gateway asks: Transact
+/// then sets `GATEWAY_FLAG` in every question it asks an auth service for
+/// that transaction, and passes `signedIn` on with it.
+/// A gateway that names nobody is not no gateway: the record is packed
+/// either way, and an account that is left to its host is refused.
+///
+/// A caller that names none is answered as before, byte for byte. The
+/// entry a block's transactions are applied through takes no such
+/// argument, so nothing in a block is asked about with it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[allow(non_snake_case)]
+pub struct Gateway {
+    /// The account whose sign-in the request carries, or none
+    pub signedIn: Option<AccountNumber>,
+}
+
 /// Authenticate actions
 ///
 /// [transact](crate::services::transact::Actions)
@@ -192,7 +225,7 @@ pub mod auth_interface {
 #[crate::service(name = "transact", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use super::{AuthTarget, CallbackType};
+    use super::{AuthTarget, CallbackType, Gateway};
     use crate::{AccountNumber, Action, Checksum256, Transaction};
 
     /// Only called once, immediately after the boot transaction.
@@ -225,8 +258,20 @@ mod service {
     }
 
     /// Called by RTransact to execute a transaction speculatively
+    ///
+    /// * `gateway`: what the node's gateway tells of the transaction,
+    ///   where it came to this node over HTTP ([Gateway]); otherwise
+    ///   none. With one, every sender's auth service is asked with
+    ///   `GATEWAY_FLAG` and the gateway's `signedIn`.
+    ///
+    /// `gateway` is the last argument and optional: a call that names
+    /// none is, byte for byte, the call as it was before the argument.
     #[action]
-    fn execTrx(transaction: psio::pssz::Nested<Transaction>, speculative: bool) {
+    fn execTrx(
+        transaction: psio::pssz::Nested<Transaction>,
+        speculative: bool,
+        gateway: Option<Gateway>,
+    ) {
         unimplemented!()
     }
 
@@ -360,8 +405,21 @@ mod service {
     }
 
     /// Checks authorization for the sender of the first action
+    ///
+    /// * `gateway`: what the node's gateway tells of the transaction,
+    ///   where it came to this node over HTTP ([Gateway]); otherwise
+    ///   none. With one, the sender's auth service is asked with
+    ///   `GATEWAY_FLAG` and the gateway's `signedIn`.
+    ///
+    /// `gateway` is the last argument and optional: a call that names
+    /// none is, byte for byte, the call as it was before the argument.
+    ///
+    /// ANYBODY MAY ASK, with any gateway: this is a question. It stores
+    /// nothing and its answer lets nothing through; a caller that names
+    /// a sign-in nobody made learns what that account's auth service
+    /// would answer, which anybody can ask that service itself.
     #[action]
-    fn checkFirstAuth(id: Checksum256, transaction: Transaction) -> bool {
+    fn checkFirstAuth(id: Checksum256, transaction: Transaction, gateway: Option<Gateway>) -> bool {
         unimplemented!()
     }
 

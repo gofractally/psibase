@@ -226,7 +226,7 @@ namespace
    {
       if (auto words = ownRefusal(id, trx))
          abortMessage(*words);
-      return to<Transact>().checkFirstAuth(id, *trx.transaction());
+      return to<Transact>().checkFirstAuth(id, *trx.transaction(), std::nullopt);
    }
 
    // Whether this node has the transaction already: it waits for its
@@ -2267,8 +2267,11 @@ namespace
    {
       // The call of execTrx is written into the call of post: one buffer.
       LazyActionBuilder<Transact> transact{RTransact::service, Transact::service};
-      auto runid = to<XRun>().post(RunMode::speculative, transact.execTrx(trx.transaction(), true),
-                                   std::chrono::seconds(1), MethodNumber{"onSpecTrx"});
+      // (no gateway named: the trial is asked about as a block's run is)
+      auto runid = to<XRun>().post(
+          RunMode::speculative,
+          transact.execTrx(trx.transaction(), true, std::optional<Gateway>{}),
+          std::chrono::seconds(1), MethodNumber{"onSpecTrx"});
       RTransact{}.open<SpeculativeTransactionTable>().put({id, runid});
       return runid;
    }

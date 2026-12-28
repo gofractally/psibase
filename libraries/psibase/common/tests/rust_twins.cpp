@@ -714,6 +714,18 @@ namespace
                                           {AccountNumber{"tokens"}},
                                           {PackageExport{"tokens", AccountNumber{"tokens"}}}};
       CALL(Transact, "transact", startBoot, std::vector<Checksum256>{digest, Checksum256{}});
+      // (checkFirstAuth and execTrx three times each, for the transaction
+      // `genesis` and its id: a caller that names no gateway packs the call
+      // as it was before the argument; a gateway that names nobody is not
+      // no gateway; and a gateway with bob's sign-in)
+      using SystemService::Gateway;
+      const psio::shared_pssz<Transaction> genesisPacked{genesis};
+      const Checksum256 genesisId = psibase::sha256(genesisPacked.data(), genesisPacked.size());
+      const std::optional<Gateway> told[] = {std::nullopt, Gateway{}, Gateway{bob}};
+      for (const auto& gateway : told)
+         CALL(Transact, "transact", checkFirstAuth, genesisId, genesis, gateway);
+      for (const auto& gateway : told)
+         CALL(Transact, "transact", execTrx, genesisPacked, true, gateway);
       CALL(Accounts, "accounts", newAccount, alice, AccountNumber{"auth-sig"},
            NewAccountMode::requireNew);
       CALL(AuthSigService, "auth-sig", newAccount, alice,

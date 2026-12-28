@@ -933,7 +933,7 @@ fn the_nodes_first_check_lets_the_unsigned_send_in_only_when_something_is_approv
         chain.run_action(
             RunMode::RPC,
             false,
-            transact::Wrapper::pack_from(ASKER).checkFirstAuth(id, tx),
+            transact::Wrapper::pack_from(ASKER).checkFirstAuth(id, tx, None),
         )
     };
     let the_send = || vec![Wrapper::pack_from(BOARD).sendPreApproved(id)];

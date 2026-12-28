@@ -908,6 +908,131 @@ fn auth_delg_check_auth_sys_with_no_sign_in_and_with_one_is_what_cpp_packs() {
     }
 }
 
+/// A NEW LAST OPTIONAL ARGUMENT OF `checkFirstAuth` AND `execTrx`, the two
+/// actions of Transact a node sends for a transaction that came to it over
+/// HTTP and is in no block yet: `gateway`, a record of what the node's
+/// gateway tells (one member, `signedIn`: whose sign-in the request
+/// carries). For the fixture's transaction, by the bytes:
+///
+/// * a caller that names no gateway packs the call as it was before the
+///   argument, the two arguments and no more;
+/// * A GATEWAY THAT NAMES NOBODY IS NOT NO GATEWAY: the record has bytes of
+///   its own, so "a gateway asks, and nobody is signed in" and "no gateway
+///   asks" are two calls, and each is read back as what was sent;
+/// * the two arguments before it are read from every one of the calls as
+///   they were sent, so a reader that does not declare the gateway reads
+///   what it read.
+///
+/// The fixture holds each call three times: no gateway, a gateway and
+/// nobody signed in, a gateway and bob's sign-in.
+///
+/// WHAT THIS SHOWS TODAY, AND WHAT IT DOES NOT. The fixture's six calls
+/// and its lines of the names of the two methods were TYPED IN from what
+/// Rust packs, on a machine with no C++ build, and the fixture's schema
+/// line is older than they are. So this compares Rust with Rust, until the
+/// C++ twins program has written those lines
+/// (`PSIBASE_WRITE_RUST_TWINS=1 psibase-psio-tests '[twins]'`): the schema
+/// line is made again, and the others must come out as they were typed.
+#[test]
+fn check_first_auth_and_exec_trx_with_no_gateway_are_the_calls_they_were() {
+    use psibase::services::transact::{self, Gateway};
+    use psio::pssz::Nested;
+    type ReadFirstAuth = transact::psio_actions::args::checkFirstAuth;
+    type ReadTrial = transact::psio_actions::args::execTrx;
+
+    let f = Fixture::load();
+    let (_, genesis) = f
+        .transactions
+        .iter()
+        .find(|(name, _)| name == "genesis")
+        .expect("the fixture has the transaction `genesis`");
+    let signed: SignedTransaction = psio::from_pssz(&genesis.signed).unwrap();
+    let nested: Nested<Transaction> = signed.transaction.clone();
+    let transaction: Transaction = psio::from_pssz(nested.bytes()).unwrap();
+    let id: Checksum256 = genesis.id.clone().try_into().unwrap();
+
+    // The two calls as they were before the argument
+    let was_first_auth = psio::to_pssz(&(id, transaction.clone()));
+    let was_trial = psio::to_pssz(&(nested.clone(), true));
+
+    let bob = account!("bob");
+    let told = [
+        None,
+        Some(Gateway { signedIn: None }),
+        Some(Gateway {
+            signedIn: Some(bob),
+        }),
+    ];
+    let first_auth = |gateway: &Option<Gateway>| -> Vec<u8> {
+        let call =
+            transact::Wrapper::pack().checkFirstAuth(id, transaction.clone(), gateway.clone());
+        assert_eq!(call.method, MethodNumber::from("checkFirstAuth"));
+        call.rawData.to_vec()
+    };
+    let trial = |gateway: &Option<Gateway>| -> Vec<u8> {
+        let call = transact::Wrapper::pack().execTrx(nested.clone(), true, gateway.clone());
+        assert_eq!(call.method, MethodNumber::from("execTrx"));
+        call.rawData.to_vec()
+    };
+    let in_fixture = |method: &str| -> Vec<String> {
+        f.calls
+            .iter()
+            .filter(|(interface, m, _)| interface == "transact" && m == method)
+            .map(|(_, _, bytes)| hex(bytes))
+            .collect()
+    };
+
+    // No gateway named: the call as it was.
+    assert_eq!(hex(&first_auth(&None)), hex(&was_first_auth));
+    assert_eq!(hex(&trial(&None)), hex(&was_trial));
+
+    // The fixture's three calls of each
+    assert_eq!(
+        in_fixture("checkFirstAuth"),
+        told.iter()
+            .map(|gateway| hex(&first_auth(gateway)))
+            .collect::<Vec<_>>(),
+        "checkFirstAuth: no gateway, nobody signed in, bob's sign-in"
+    );
+    assert_eq!(
+        in_fixture("execTrx"),
+        told.iter()
+            .map(|gateway| hex(&trial(gateway)))
+            .collect::<Vec<_>>(),
+        "execTrx: no gateway, nobody signed in, bob's sign-in"
+    );
+
+    // Each of the three is read back as what was sent, no two of them are
+    // the same bytes, and the two arguments before the gateway are read
+    // from each as they were.
+    let mut seen = BTreeSet::new();
+    for gateway in &told {
+        let (first, tried) = (first_auth(gateway), trial(gateway));
+        assert!(seen.insert(first.clone()), "{gateway:?}: checkFirstAuth");
+        assert!(seen.insert(tried.clone()), "{gateway:?}: execTrx");
+
+        psio::validate_pssz::<ReadFirstAuth>(&first).unwrap();
+        let read = psio::from_pssz::<ReadFirstAuth>(&first).unwrap();
+        assert_eq!(&read.gateway, gateway, "checkFirstAuth");
+        assert_eq!(hex(&psio::to_pssz(&read)), hex(&first));
+        assert_eq!(
+            hex(&psio::to_pssz(&(read.id, read.transaction))),
+            hex(&was_first_auth),
+            "{gateway:?}: the two arguments of checkFirstAuth"
+        );
+
+        psio::validate_pssz::<ReadTrial>(&tried).unwrap();
+        let read = psio::from_pssz::<ReadTrial>(&tried).unwrap();
+        assert_eq!(&read.gateway, gateway, "execTrx");
+        assert_eq!(hex(&psio::to_pssz(&read)), hex(&tried));
+        assert_eq!(
+            hex(&psio::to_pssz(&(read.transaction, read.speculative))),
+            hex(&was_trial),
+            "{gateway:?}: the two arguments of execTrx"
+        );
+    }
+}
+
 /// What the caller a service macro generates packs for a call is the
 /// fixture's bytes: the path every Rust client of a C++ service takes.
 #[test]
@@ -1101,7 +1226,7 @@ fn rust_and_cpp_declare_the_same_services() {
     use psibase::services::{
         accounts, auth_sig, http_server, nft, packages, producers, sites, tokens, transact,
     };
-    arguments!(transact: startBoot);
+    arguments!(transact: startBoot, checkFirstAuth, execTrx);
     arguments!(accounts: newAccount);
     arguments!(auth_sig: newAccount);
     arguments!(packages: postinstall, setSchema);

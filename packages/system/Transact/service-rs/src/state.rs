@@ -3,7 +3,10 @@
 //! what it stored, its settlement.
 
 use crate::tables::*;
-use psibase::services::transact::auth_interface::{AuthWrapper, FIRST_AUTH_FLAG, READ_ONLY_FLAG};
+use psibase::services::transact::auth_interface::{
+    AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
+};
+use psibase::services::transact::Gateway;
 use psibase::services::{accounts, cpu_limit, events, virtual_server};
 use psibase::*;
 use std::collections::BTreeMap;
@@ -709,12 +712,19 @@ fn record_applied(id: &Checksum256, tapos: &Tapos) {
 /// `known_auth_service`: the sender's, if the caller has it already (the
 /// sender of the first action of a sequenced transaction: the call that
 /// checks its sequence returns it).
+///
+/// `gateway`: what a node's gateway told of the transaction, where the
+/// caller of `checkFirstAuth` or `execTrx` named one. The auth service is
+/// then asked with the bit that says so and with the gateway's sign-in,
+/// which may be nobody's. With none it is asked as before: no bit, and no
+/// sign-in named.
 pub fn check_auth(
     act: &Action,
     claims: &[Claim],
     first: bool,
     read_only: bool,
     known_auth_service: Option<AccountNumber>,
+    gateway: Option<&Gateway>,
 ) {
     let auth_service = known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender));
     let mut flags = 0;
@@ -731,6 +741,9 @@ pub fn check_auth(
     if read_only {
         flags |= READ_ONLY_FLAG;
     }
+    if gateway.is_some() {
+        flags |= GATEWAY_FLAG;
+    }
     // This can execute user defined code, so we must set the timer first
     if !AuthWrapper::call_to(auth_service).checkAuthSys(
         flags,
@@ -740,7 +753,7 @@ pub fn check_auth(
             method: act.method,
         },
         claims.to_vec(),
-        None,
+        gateway.and_then(|gateway| gateway.signedIn),
     ) {
         abort_message(&format!(
             "Authorization for {} -> {}::{} failed",
@@ -801,7 +814,14 @@ fn stated_proof_gas(trx: &Transaction) -> u64 {
 /// Runs a transaction: `bytes` is the packed transaction. What its actions
 /// returned, one entry per action in order; empty if none of them returned
 /// anything.
-pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
+///
+/// `gateway`: what a node's gateway told of it (see [`check_auth`]); none
+/// for a transaction of a block.
+pub fn process_transaction(
+    bytes: &[u8],
+    speculative: bool,
+    gateway: Option<&Gateway>,
+) -> Vec<Vec<u8>> {
     let mut results: Vec<Vec<u8>> = Vec::new();
     // Canonical, and no members this build does not know: they would be
     // part of the transaction's id and ignored by its execution.
@@ -860,6 +880,7 @@ pub fn process_transaction(bytes: &[u8], speculative: bool) -> Vec<Vec<u8>> {
                 first,
                 false,
                 if first { first_auth_service } else { None },
+                gateway,
             );
 
             // Anything that could be billed should be done after first

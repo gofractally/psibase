@@ -191,6 +191,27 @@ namespace SystemService
       PSIO_REFLECT(AuthTarget, sender, action)
    };
 
+   /// What a node's own gateway tells Transact of a transaction that came to
+   /// the node over HTTP and is in no block yet
+   ///
+   /// It is the last, optional argument of [Transact::checkFirstAuth] and
+   /// [Transact::execTrx]. A caller that names one says by that alone that a
+   /// node's gateway asks: Transact then sets [AuthInterface::gatewayFlag] in
+   /// every question it asks an auth service for that transaction, and passes
+   /// `signedIn` on with it. A gateway that names nobody is not no gateway:
+   /// the record is packed either way, and an account that is left to its
+   /// host is refused.
+   ///
+   /// A caller that names none is answered as before, byte for byte. The
+   /// entry a block's transactions are applied through takes no such
+   /// argument, so nothing in a block is asked about with it.
+   struct Gateway
+   {
+      /// The account whose sign-in the request carries, or none
+      std::optional<psibase::AccountNumber> signedIn;
+      PSIO_REFLECT(Gateway, signedIn)
+   };
+
    struct TransactStatus
    {
       bool enforceAuth = true;
@@ -454,8 +475,17 @@ namespace SystemService
       void startBlock();
 
       /// Called by RTransact to execute a transaction speculatively
+      ///
+      /// * `gateway`: what the node's gateway tells of the transaction,
+      ///   where it came to this node over HTTP ([Gateway]); otherwise
+      ///   none. With one, every sender's auth service is asked with
+      ///   [AuthInterface::gatewayFlag] and the gateway's `signedIn`.
+      ///
+      /// `gateway` is the last argument and optional: a call that names
+      /// none is, byte for byte, the call as it was before the argument.
       void execTrx(psio::pssz_view<psio::shared_pssz<psibase::Transaction>> transaction,
-                   bool                                                          speculative);
+                   bool                                                          speculative,
+                   std::optional<Gateway>                                        gateway);
 
       /// Sets the time between snapshots
       ///
@@ -574,8 +604,22 @@ namespace SystemService
       bool isAuth(std::vector<AuthTarget> actions, std::vector<psibase::AccountNumber> authorizers);
 
       /// Checks authorization for the sender of the first action
+      ///
+      /// * `gateway`: what the node's gateway tells of the transaction,
+      ///   where it came to this node over HTTP ([Gateway]); otherwise
+      ///   none. With one, the sender's auth service is asked with
+      ///   [AuthInterface::gatewayFlag] and the gateway's `signedIn`.
+      ///
+      /// `gateway` is the last argument and optional: a call that names
+      /// none is, byte for byte, the call as it was before the argument.
+      ///
+      /// ANYBODY MAY ASK, with any gateway: this is a question. It stores
+      /// nothing and its answer lets nothing through; a caller that names
+      /// a sign-in nobody made learns what that account's auth service
+      /// would answer, which anybody can ask that service itself.
       bool checkFirstAuth(psibase::Checksum256                   id,
-                          psio::pssz_view<psibase::Transaction> transaction);
+                          psio::pssz_view<psibase::Transaction> transaction,
+                          std::optional<Gateway>                gateway);
 
       /// Names the service that bills, or none (gofractally/psibase#3467).
       ///
@@ -696,7 +740,7 @@ namespace SystemService
                 method(startBoot, bootTransactions),
                 method(finishBoot),
                 method(startBlock),
-                method(execTrx, transaction, speculative),
+                method(execTrx, transaction, speculative, gateway),
                 method(setSnapTime, seconds),
                 method(setMaxBlockSize, bytes),
                 method(setMaxUiEvents, count),
@@ -708,7 +752,7 @@ namespace SystemService
                 method(regEvIdx, service),
                 method(runAs, action, allowedActions),
                 method(isAuth, actions, authorizers),
-                method(checkFirstAuth, id, transaction),
+                method(checkFirstAuth, id, transaction, gateway),
                 method(setBillingService, service),
                 method(getBillingService),
                 method(setRunLimit, nanoseconds),

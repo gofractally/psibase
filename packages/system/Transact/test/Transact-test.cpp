@@ -6036,7 +6036,7 @@ TEST_CASE("Transact: a trial run uses no sequence and leaves no row")
    auto trial = [&](const SignedTransaction& trx)
    {
       transactor<Transact> transact{RTransact::service, Transact::service};
-      Action               act = transact.execTrx(trx.transaction, true);
+      Action               act = transact.execTrx(trx.transaction, true, std::nullopt);
       return psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
    };
    auto sequenced = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 5);
@@ -6881,7 +6881,7 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
    auto trx = t.signTransaction(t.makeTransaction(c.actions(), 6));
    {
       transactor<Transact> transact{RTransact::service, Transact::service};
-      Action               act = transact.execTrx(trx.transaction, true);
+      Action               act = transact.execTrx(trx.transaction, true, std::nullopt);
       auto trial = psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
       INFO(trial.error.value_or(""));
       CHECK(!trial.error);
