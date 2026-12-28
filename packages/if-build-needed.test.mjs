@@ -475,3 +475,32 @@ test('the admin page, by its own build line: it is built again when a library it
     assert.equal(runAdmin(), 2, 'the admin page kept the module it built from the library before');
     assert.equal(runAdmin(), 2, 'the admin page was built a second time for one change of the library');
 });
+
+test('the cargo settings above a page that names a dep-info file are its sources; a page that names none is not built for them', () => {
+    const root = made();
+    rustPage(root);
+    // What rustup and cargo take for a build that is started in the page: the files of these names in the
+    // folders above it, up to the tree's root.
+    const above = ['packages/rust-toolchain.toml', 'packages/.cargo/config.toml', 'rust-toolchain'];
+    // In no folder above the page: cargo, started in the page, reads neither.
+    const elsewhere = ['packages/system/rust-toolchain.toml', 'rust/.cargo/config.toml'];
+    for (const file of [...above, ...elsewhere]) write(root, file, '# as it was\n');
+    const depfile = path.join(root, 'Rust.d');
+    assert.equal(runRust(root), 1);
+    assert.equal(run(root, 'Plain'), 1);
+    above.forEach((file, changed) => {
+        write(root, file, '# another compiler, or another setting\n');
+        assert.equal(runRust(root, { depfile }), 2 + changed, `${file} changed and the page kept its module`);
+        assert.equal(runRust(root, { depfile }), 2 + changed, `the page was built a second time for one change of ${file}`);
+    });
+    const list = fs.readFileSync(depfile, 'utf-8');
+    for (const file of above) {
+        assert.ok(list.includes(` ${path.join(root, file)} `), `${file} is not on the list written for the build system:\n${list}`);
+    }
+    for (const file of elsewhere) {
+        write(root, file, '# another compiler, or another setting\n');
+        assert.equal(runRust(root, { depfile }), 4, `${file}, in no folder above the page, was read as its source`);
+        assert.ok(!fs.readFileSync(depfile, 'utf-8').includes(path.join(root, file)), `${file} is on the list written for the build system`);
+    }
+    assert.equal(run(root, 'Plain'), 1, 'a page that names no dep-info file was built for the settings of cargo');
+});
