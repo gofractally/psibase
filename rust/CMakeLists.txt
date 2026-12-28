@@ -385,8 +385,9 @@ set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
 # has to have configured the wasm project, and only ninja can be asked.
 # -unit is the rules' own cases, on a build made up there. -option is the
 # option itself, on a made-up project that includes the list: what the
-# defaults are, and that a refused form or a value that is no form stops a
-# configure. It configures in a temporary folder and compiles nothing.
+# defaults are, that a refused form, a form the list says is not built or
+# a value that is no form stops a configure, and where the target of a C++
+# form is put. It configures in a temporary folder and compiles nothing.
 if(CMAKE_GENERATOR STREQUAL "Ninja")
     add_test(
         NAME one-form-per-service

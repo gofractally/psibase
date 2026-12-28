@@ -9558,20 +9558,27 @@ changed or does not compile. So Hc holds, of each:
   CORRECTED (gofractally/psibase#3523): THE BUILD NOW PACKS ONE FORM OF A SERVICE, AND ITS
   DEFAULT BUILD COMPILES NO OTHER. `cmake/ServiceForms.cmake` lists the thirteen services
   that are written in C++ and in Rust, with the form each is packed in and an option to
-  choose the other. For `Producers` and `AuthSig` the C++ form is refused there, each
-  with its reason, so "no package carries either" is now a rule of the configure and no
-  longer a search. What this item says of the build changes in three places. "BOTH ARE
-  COMPILED TODAY" holds of the target `wasm-tests` alone: the two C++ modules, and those
-  of `SetCode`, `VerifyK1`, `VerifyR1` and `VerifyBls`, are no part of the default build,
-  and no schema is generated for them (`psibase_cpp_form`, `wasm/CMakeLists.txt`). A
-  SOURCE THAT DOES NOT COMPILE then stops `wasm-tests`, and with it every entry that
-  requires its fixture, which every `t-...` does; it stops neither the default build nor
-  a package. And TO TAKE THEM OUT is still the two build lines, the link line and the
-  test case: the two entries of the list stay, since the check of the list and its test
-  hold an entry to the source of its C++ form and to no build of a form that is not
-  packed (`tools/build-time/check-service-forms.py`, `test/test_service_forms.py`; read).
-  The warning of A BUILD FOLDER THAT WAS NOT CLEANED holds from this change on, for all
-  six: such a folder keeps the C++ modules and schemas at its top that its last default
+  choose the other. `Producers` AND `AuthSig` ARE TAKEN OUT, as this item says, AND THE
+  LIST SAYS SO OF EACH: `CPP_NOT_BUILT`, with the reason. The C++ form of the two is in
+  no target: not in the default build, not in `wasm-tests`, and no schema is generated
+  for it; its source is kept. So "no package carries either" and "out of the build" are
+  rules of the configure and no longer a search. `-DPSIBASE_FORM_Producers=cpp`, and the
+  same for `AuthSig`, stops the configure with the reason. A BUILD LINE THAT COMES BACK
+  through `add_system_service` while the list says `CPP_NOT_BUILT` stops it too
+  (`psibase_service_form_cpp_place`). A target of the name that comes back by another
+  way is a finding of the check of the list (`tools/build-time/check-service-forms.py`,
+  the entry `one-form-per-service`). So is the other mistake, a list that says the tests
+  build a C++ form which no target builds; of a form that is not built the check asks for
+  no module. TO BRING ONE BACK, with the other half, is then two things in one change:
+  its build line, and its entry of the list without `CPP_NOT_BUILT`. Four more services
+  are packed in their Rust form and have a C++ form that is built: `SetCode`, `VerifyK1`,
+  `VerifyR1` and `VerifyBls`. Those four C++ modules are compiled by the target
+  `wasm-tests` alone: they are no part of the default build, and no schema is generated
+  for them (`psibase_cpp_form`, `wasm/CMakeLists.txt`). A SOURCE of those four THAT DOES
+  NOT COMPILE stops `wasm-tests`, and with it every entry that requires its fixture,
+  which every `t-...` does; it stops neither the default build nor a package. The warning
+  of A BUILD FOLDER THAT WAS NOT CLEANED holds from this change on for those four as
+  well: such a folder keeps the C++ modules and schemas at its top that its last default
   build left, until `wasm-tests` builds the modules again. Nothing reads the schemas.
 - `programs/snapshot`, A THIRD LOADER, WHICH CHECKS BY ITSELF (`psibase-create-snapshot`
   and `psibase-load-snapshot`: programs the tester runs, linked to its library; read).

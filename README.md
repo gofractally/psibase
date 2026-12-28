@@ -115,11 +115,16 @@ where the list does not refuse it. A refused form, and a value that is neither, 
 with one line that says why. While a build folder holds a form that is not the default, every
 configure of it says so in one line: the gas figures, sizes, hashes and stored modules in the tree
 are those of the defaults, and the tests that hold to them are expected to fail with another form.
-The C++ module of a service that is packed in its Rust form (`VerifyK1.wasm`, `Producers.wasm`)
+The C++ module of a service that is packed in its Rust form (`VerifyK1.wasm`, `VerifyBls.wasm`)
 is built by `wasm-tests`, for the tests that give a chain that module by name. So
 `ctest -R rust-node-cpp-verify-k1`, which runs the C++ form of verify-k1 in the Rust node, has
-`wasm-tests` built first. `tools/build-time/check-service-forms.py <build-dir>` holds a configured
-build to the list (the entry `one-form-per-service`).
+`wasm-tests` built first. The C++ form of two of the thirteen, `AuthSig` and `Producers`, is not
+in the build at all: its source is kept in the tree and no target compiles it, not with the tests
+either, so there is no `AuthSig.wasm` and no `Producers.wasm`. The list says so of each
+(`CPP_NOT_BUILT`, with the reason); `=cpp` for one of them stops the configure with that reason,
+and so does a target that is declared for it while the list says so.
+`tools/build-time/check-service-forms.py <build-dir>` holds a configured build to the list (the
+entry `one-form-per-service`).
 
 On a machine that is handed its test packages instead of building them (no `cargo component`, no
 `yarn`), `wasm-tests` cannot be built whole: `build-wasm-tests` fails, and ctest reports every

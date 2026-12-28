@@ -118,7 +118,7 @@ endfunction()
 # the default build, and so is its schema, at the top of the build folder.
 # Where the build packs the Rust form, no schema is generated (nothing
 # would read it) and the module leaves `all` for wasm-tests: tests give a
-# chain the C++ module by its name (VerifyK1.wasm, Producers.wasm, ...),
+# chain the C++ module by its name (VerifyK1.wasm, VerifyBls.wasm, ...),
 # and the C++ form is then still compiled by some build.
 #
 # With PSIBASE_BUILD_CPP_NODE, the module of a service the list marks
@@ -126,14 +126,20 @@ endfunction()
 # MockTransact does (../packages/CMakeLists.txt): the tests of the node
 # program written in C++ read it by name, and their entries have no
 # fixture. Its schema is still not generated.
+#
+# Where the list says that the C++ form of the service is not built
+# (CPP_NOT_BUILT: AuthSig, Producers), a call of this stops the configure:
+# no target of that form is declared until the list says otherwise. Which
+# of these holds is decided beside the list
+# (psibase_service_form_cpp_place).
 function(psibase_cpp_form target name)
-    if(NOT name IN_LIST PSIBASE_SERVICE_FORMS OR PSIBASE_FORM_${name} STREQUAL "cpp")
+    psibase_service_form_cpp_place(${name} place)
+    if(place STREQUAL "packed")
         psibase_schema(${target} OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
-    elseif(PSIBASE_BUILD_CPP_NODE AND name IN_LIST PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS)
-        # (the module stays where it is, in the default build)
-    else()
+    elseif(place STREQUAL "tests")
         wasm_test_only(${target})
     endif()
+    # (node-tests: the module stays where it is, in the default build)
 endfunction()
 
 # wasm_test_only_directory(<directory>): every target of a directory that

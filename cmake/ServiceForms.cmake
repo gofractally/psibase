@@ -7,7 +7,8 @@
 # before any service is declared, and the wasm project includes it too.
 #
 #   psibase_service_form(<Name> DEFAULT <rust|cpp> CRATE <crate>
-#                        PACKAGE <package> [REFUSED <why>...]
+#                        PACKAGE <package>
+#                        [REFUSED <why>... | CPP_NOT_BUILT <why>...]
 #                        [CPP_NODE_TESTS])
 #
 #   <Name>    the service's folder. Its C++ form is the module
@@ -22,6 +23,14 @@
 #             these words say why (several quoted pieces are read as one
 #             sentence; no `;` in them, which ends a word for CMake).
 #             Without it the other form can be chosen.
+#   CPP_NOT_BUILT  the C++ form is NOT IN THE BUILD, and these words say
+#             why (read as those of REFUSED). Its source is kept in the
+#             tree and no target of any build compiles it: no module,
+#             not with the tests either, and no schema. It cannot be
+#             chosen, and a target declared for it stops the configure
+#             (psibase_service_form_cpp_place, below). Only for a
+#             service packed in its Rust form, and not with REFUSED (one
+#             reason is said once) or CPP_NODE_TESTS.
 #   CPP_NODE_TESTS  the tests of the node program written in C++
 #             (libraries/net/test) read the C++ module by its name and
 #             have no fixture: with PSIBASE_BUILD_CPP_NODE that module
@@ -48,7 +57,9 @@
 # project's target wasm-tests; psibase_cpp_form in wasm/CMakeLists.txt):
 # tests give a chain that module by its name, and the form is then still
 # compiled by some build. No schema is generated for it, since nothing
-# would read one. The Rust module of such a form is not declared at all
+# would read one. A C++ form that the list says is not built
+# (CPP_NOT_BUILT) is compiled by no build at all. The Rust module of a
+# form that is not packed is not declared at all
 # (psibase_service_form_module, below).
 #
 # A FORM THAT IS NOT THE DEFAULT IS ANOTHER PROGRAM. The figures and the
@@ -60,7 +71,7 @@
 # (packages/system/Producers/query-service), is not an entry: it has a
 # Rust form only and is built whatever these options say. Its crate
 # depends on the crate of the Rust form of Producers, which is the form
-# of Producers every build packs (the C++ form is refused, below).
+# of Producers every build packs (the C++ form is not built, below).
 #
 # tools/build-time/check-service-forms.py holds a configured build to
 # this file (the ctest entry one-form-per-service), and
@@ -69,31 +80,55 @@
 
 set(PSIBASE_SERVICE_FORMS)
 set(PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS)
+set(PSIBASE_SERVICE_FORMS_CPP_NOT_BUILT)
 
 function(psibase_service_form name)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "CPP_NODE_TESTS" "DEFAULT;CRATE;PACKAGE" "REFUSED")
-    if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_DEFAULT MATCHES "^(rust|cpp)$"
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "CPP_NODE_TESTS" "DEFAULT;CRATE;PACKAGE"
+        "REFUSED;CPP_NOT_BUILT")
+    list(JOIN ARG_REFUSED " " refused)
+    list(JOIN ARG_CPP_NOT_BUILT " " not_built)
+    string(STRIP "${refused}" refused)
+    string(STRIP "${not_built}" not_built)
+    # (a keyword with no words after it, or with empty ones, says nothing)
+    set(no_words ${ARG_KEYWORDS_MISSING_VALUES})
+    foreach(keyword REFUSED CPP_NOT_BUILT)
+        if(DEFINED ARG_${keyword} AND "${ARG_${keyword}}" MATCHES "^[; ]*$")
+            list(APPEND no_words ${keyword})
+        endif()
+    endforeach()
+    if(ARG_UNPARSED_ARGUMENTS OR no_words OR NOT ARG_DEFAULT MATCHES "^(rust|cpp)$"
        OR NOT ARG_CRATE OR NOT ARG_PACKAGE)
         message(FATAL_ERROR
             "psibase_service_form(${name}): DEFAULT <rust|cpp> CRATE <crate> PACKAGE <package> "
-            "[REFUSED <why>...] [CPP_NODE_TESTS]")
+            "[REFUSED <why>... | CPP_NOT_BUILT <why>...] [CPP_NODE_TESTS]")
     endif()
-    list(JOIN ARG_REFUSED " " refused)
+    if(not_built AND (refused OR ARG_CPP_NODE_TESTS OR NOT ARG_DEFAULT STREQUAL "rust"))
+        message(FATAL_ERROR
+            "psibase_service_form(${name}): CPP_NOT_BUILT is for a service packed in its Rust "
+            "form (DEFAULT rust), and stands with neither REFUSED nor CPP_NODE_TESTS")
+    endif()
     set(PSIBASE_SERVICE_FORMS ${PSIBASE_SERVICE_FORMS} ${name} PARENT_SCOPE)
     set(PSIBASE_FORM_DEFAULT_${name} ${ARG_DEFAULT} PARENT_SCOPE)
     set(PSIBASE_FORM_CRATE_${name} ${ARG_CRATE} PARENT_SCOPE)
     set(PSIBASE_FORM_PACKAGE_${name} ${ARG_PACKAGE} PARENT_SCOPE)
     set(PSIBASE_FORM_REFUSED_${name} "${refused}" PARENT_SCOPE)
+    set(PSIBASE_FORM_NOT_BUILT_${name} "${not_built}" PARENT_SCOPE)
     if(ARG_CPP_NODE_TESTS)
         set(PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS
             ${PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS} ${name} PARENT_SCOPE)
+    endif()
+    if(not_built)
+        set(PSIBASE_SERVICE_FORMS_CPP_NOT_BUILT
+            ${PSIBASE_SERVICE_FORMS_CPP_NOT_BUILT} ${name} PARENT_SCOPE)
     endif()
 endfunction()
 
 # THE LIST. A Rust form can be chosen where its crate is whole (the
 # actions and the rows of the C++ form) and packing it is naming its
 # module. A C++ form can be chosen where it has every action of the Rust
-# form and the node takes its module.
+# form and the node takes its module. The C++ forms of AuthSig and
+# Producers are not built: their sources read the first member of a claim
+# as an account, and a claim names its code by the code's hash.
 
 psibase_service_form(Accounts DEFAULT cpp CRATE accounts-service PACKAGE AccountsService)
 
@@ -105,17 +140,20 @@ psibase_service_form(AuthDelegate DEFAULT cpp CRATE auth-delg-service
 psibase_service_form(AuthNone DEFAULT cpp CRATE auth-none-service PACKAGE AuthNone)
 
 psibase_service_form(AuthSig DEFAULT rust CRATE auth-sig-service PACKAGE AuthSigService
-    REFUSED "the C++ form stores a key with the account of its checker and takes a claim by"
-            "that account, where a claim names the id of the checker's code: the Rust form"
-            "stores and holds that code, and the query service RAuthSig reads its rows")
+    CPP_NOT_BUILT "its source reads the first member of a claim as an account, where a claim"
+                  "names its code by the hash of the code, and it stores a key with the"
+                  "account of its checker, where the Rust form stores and holds that code"
+                  "and the query service RAuthSig reads the Rust form's rows")
 
 psibase_service_form(CpuLimit DEFAULT cpp CRATE cpu-limit-service PACKAGE CpuLimit)
 
 psibase_service_form(Db DEFAULT cpp CRATE db-service PACKAGE Db)
 
 psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Producers
-    REFUSED "the C++ form has no action propose, vote, withdraw, takeKey, setCard or"
-            "nameRelease, and no document of UI events, which the package carries")
+    CPP_NOT_BUILT "its source reads the first member of a claim as an account, where a claim"
+                  "names its code by the hash of the code, and it has no action propose,"
+                  "vote, withdraw, takeKey, setCard or nameRelease and no document of UI"
+                  "events, which the package carries")
 
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
     REFUSED "the C++ form has no action holdCode, releaseCode, setEntry or authEntry")
@@ -165,6 +203,12 @@ function(_psibase_read_service_forms)
                 "(the default is ${default}; cmake/ServiceForms.cmake)")
         endif()
         if(NOT form STREQUAL default)
+            if(PSIBASE_FORM_NOT_BUILT_${name})
+                _psibase_service_form_stop(
+                    "PSIBASE_FORM_${name} is '${form}': the C++ form of ${name} is not in the "
+                    "build, its source is kept and no target compiles it: "
+                    "${PSIBASE_FORM_NOT_BUILT_${name}} (cmake/ServiceForms.cmake)")
+            endif()
             if(PSIBASE_FORM_REFUSED_${name})
                 _psibase_service_form_stop(
                     "PSIBASE_FORM_${name} is '${form}': that form of ${name} is refused: "
@@ -203,6 +247,39 @@ function(_psibase_read_service_forms)
     set(PSIBASE_SERVICE_FORM_ARGS ${arguments} PARENT_SCOPE)
 endfunction()
 _psibase_read_service_forms()
+
+# psibase_service_form_cpp_place(<Name> <variable>)
+#
+# For the wasm project, where a target of the C++ form of a service is
+# declared (psibase_cpp_form, wasm/CMakeLists.txt): sets the variable to
+# the place of that target in this build,
+#
+#   packed      the build packs this form, or the service has no other:
+#               the module and its schema are part of the default build
+#   node-tests  the Rust form is packed, and the tests of the node
+#               program written in C++ read this module
+#               (PSIBASE_BUILD_CPP_NODE, CPP_NODE_TESTS): the module
+#               stays in the default build, without a schema
+#   tests       the Rust form is packed: the module is built with the
+#               tests, without a schema
+#
+# and STOPS the configure where the list says that the C++ form of the
+# service is not built: a target that comes back is declared together
+# with the change of the list, not against it.
+function(psibase_service_form_cpp_place name variable)
+    if(NOT name IN_LIST PSIBASE_SERVICE_FORMS OR PSIBASE_FORM_${name} STREQUAL "cpp")
+        set(${variable} packed PARENT_SCOPE)
+    elseif(name IN_LIST PSIBASE_SERVICE_FORMS_CPP_NOT_BUILT)
+        _psibase_service_form_stop(
+            "${name}: a target of its C++ form is declared, and the list says that form is "
+            "not in the build (CPP_NOT_BUILT, cmake/ServiceForms.cmake): "
+            "${PSIBASE_FORM_NOT_BUILT_${name}}")
+    elseif(PSIBASE_BUILD_CPP_NODE AND name IN_LIST PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS)
+        set(${variable} node-tests PARENT_SCOPE)
+    else()
+        set(${variable} tests PARENT_SCOPE)
+    endif()
+endfunction()
 
 # psibase_service_form_module(<Name> WASM <variable> SCHEMA <variable>
 #                             TARGET <variable> [UI_EVENTS <variable>])
