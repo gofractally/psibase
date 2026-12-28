@@ -184,15 +184,19 @@ And a node with no chain has no accounts: it gives anything but `200` to the que
 `Claim` has these fields. See [Signing (js)](#signing-js) to fill claims and proofs.
 ```json
 {
-  "service": "...",     // The service which verifies the proof meets
-                        // the claim, e.g. "verify-k1"
+  "verifier": "...",    // The code which verifies the proof meets the
+                        // claim, named by the hash of that code as the
+                        // chain stores it: 32 bytes, a hex string of
+                        // 64 digits. Never an account's name.
   "rawData": "..."      // Hex string containing the claim data.
-                        // e.g. `verify-k1` expects a public key
-                        // (the DER bytes of a SubjectPublicKeyInfo).
+                        // e.g. the code of `verify-k1` expects a public
+                        // key (the DER bytes of a SubjectPublicKeyInfo).
 }
 ```
 
-Each verifier service handles one kind of key: `verify-k1` verifies secp256k1 signatures, and `verify-r1` (the default) and `verify-br1` verify secp256r1 (P-256) signatures. A claim for an account's key must name the verifier stored with that key in `auth-sig` (`account(name) { active { key verifier } owner { key verifier } }` in its GraphQL API), which is the default for the kind of key unless another was given when the key was stored. The `verifierFor` function of the common library gives the default; `allowedVerifiers` lists every verifier a key may use.
+A claim names code, not the account that holds it. Each of the chain's checker accounts handles one kind of key: `verify-k1` checks secp256k1 signatures, and `verify-r1` (the default) and `verify-br1` check secp256r1 (P-256) signatures. Which code each of them holds now is answered by every host at `GET /common/checkers`, as bytes: 40 bytes an entry, the account's number (64 bits) and the hash of its code (32 bytes), with nothing before, between or after. `fetchCheckers` and `checkerOf` of the common library read it. A signer reads it for one signing and keeps nothing of it: the code an account holds may be replaced at any block. An account with no entry means this chain cannot check that kind of key, and nothing is signed with one.
+
+Which checker account a key goes with: `auth-sig` stores one beside each key of an account (`account(name) { active { key verifier } owner { key verifier } }` in its GraphQL API), the default for the kind of key unless another was given when the key was stored. The `verifierFor` function of the common library gives the default; `allowedVerifiers` lists every checker account a key may use.
 
 `Proof` is a hex string containing data which proves the claim. e.g. `verify-k1` expects a signature (64 bytes, `r || s`, low-S). See [Signing (js)](#signing-js) to fill claims and proofs.
 
