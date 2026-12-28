@@ -500,7 +500,7 @@ describe("WHAT SHE ALLOWED OR REFUSED AN APP GOES WITH THE APP (gofractally/psib
     };
     /** No role is in use, and her account's auth service is `auth-sig`: the dock may frame its page though it is in nobody's list. */
     const known = (list: string[]): Known => ({ inDock: (app) => list.includes(app), sessionAuth: { answer: "auth-sig" }, stack: { inUse: false, confirmed: true, auth: [] }, networksOwn: () => false });
-    /** HER LIST IS READ, as the page does it: the store said it (`said` false: only this device's copy of it is there), and what goes by it is dropped. */
+    /** HER LIST IS READ, as the page does it (`said` false: only this device's copy of it is there), and what goes by it is dropped. */
     const listRead = (at: ReturnType<typeof load>, list: string[], said = true) =>
         at.gone.drop(whatGoes({ storeSaid: said, ...at.gone.named(at.settings.get()), offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [] }, known(list)));
 
@@ -569,6 +569,15 @@ describe("WHAT SHE ALLOWED OR REFUSED AN APP GOES WITH THE APP (gofractally/psib
         at.gone.drop({ allowed: ["mail"], blocks: [] });
         // FAULT: once an app is dropped, all three are written, the two that never named it too.
         expect(at.gone.riding(at.settings.get())).toEqual({ reach: { chat: true, shop: false } });
+    });
+    it("NO SETTING STAYS NO SETTING: with an app dropped, a setting she never kept is not made for it, and where there are no settings there are none", () => {
+        const at = load(deviceOf());
+        at.settings.set({ reach: { chat: true } });
+        at.gone.drop({ allowed: ["chat", "shop"], blocks: ["shop"] });
+        // FAULT: the taking-out makes a setting she never kept (`media` and `asks` here, each empty).
+        expect(at.now()).toEqual({ ...at.settings.get(), reach: {} });
+        // FAULT: settings are made where there are none.
+        expect(at.gone.now(undefined)).toBeUndefined();
     });
     it("ONCE IT RODE, THE NOTE IS OVER: what she says of the app after adding it again holds, on this page and after a load", () => {
         const at = page();

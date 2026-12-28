@@ -1,9 +1,8 @@
-// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK (README,
-// decision 45; the owner, 2026-12-12: an outside link "may only open your
-// installed app or direct you to the app store, after install it can
-// redirect you to the link's destination"). Nothing here touches the page,
-// so that it is tested without a browser. Who calls it: main.ts, `show` and
-// "carried".
+// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK: an outside
+// link opens an installed app or sends the person to the app store, and
+// after the install the place the link named is opened. Nothing here
+// touches the page, so that it is tested without a browser. Who calls it:
+// main.ts, `show` and "carried".
 //
 // WHY. Opening an app in the dock lets it run as the person (decision 2;
 // Supervisor `seedFromDock`): its page is framed at once, entered as the
@@ -63,8 +62,8 @@ export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: stri
  * settings"): it is in nobody's list and needs no adding. No name decides it, and an account somebody else made, of
  * whatever name, has another owner and gets the dock's plain line.
  *
- * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
- * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
+ * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it,
+ * and this changes nothing for it. `standing`: the chain's answer about the account, as kept
  * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
  *
  * EXCEPT AN APP A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF (`offered`: roles-hooks.ts `menuOffers`). The store's
@@ -253,8 +252,8 @@ export type AskState = {
  *
  * THE SAME TWO QUESTIONS, IN THE SAME ORDER AS FOR A PAGE, and that order is the rule:
  *   "store"  the store has not said whether it lists the owning app. NOT YET SAID IS NOT "NOT LISTED": the dock
- *            knows of the store's list only what the store has named to it since it started (the account's own
- *            apps, a page of the list that was read, the featured ones, an app asked about by name). The chain
+ *            knows of the store's list only what the store has named to it since it started (a page of the list
+ *            that was read, the featured ones, an app asked about by name). The chain
  *            asked alone would frame an app the store lists, which the person has not added, wherever the
  *            producers speak for its account: the door around the gate (`mayPutOnTop`). Also while an asking about
  *            it is on its way (`storeAsking`): that is not "it does not list it" either.
@@ -357,8 +356,8 @@ export const atListing = (route: string, app: string): boolean => {
 };
 
 /**
- * WHETHER TO GO ON to what was kept: the account's list, read again from the store, now has exactly the app the
- * dock was keeping the place for, the store is still what is in front, and the account is the one it was kept for.
+ * WHETHER TO GO ON to what was kept: the account's own list, as it is known now, has the app the dock was keeping
+ * the place for, the store is still what is in front, and the account is the one it was kept for.
  */
 export const mayGoOn = (carried: (Carried & { who: string }) | undefined, now: { who: string | null; active: string | undefined; inDock: (app: string) => boolean }): carried is Carried & { who: string } =>
     !!carried && carried.who === now.who && now.active === STORE_APP && now.inDock(carried.app);

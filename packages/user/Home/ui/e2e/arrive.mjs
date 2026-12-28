@@ -1,4 +1,4 @@
-// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK (Home's README, decision 45; src/arrive.ts).
+// ONLY AN APP THE PERSON HAS INSTALLED IS OPENED IN THE DOCK (src/arrive.ts `mayFrame`).
 //
 // An outside page can send a browser to `home.<network>/@<app>/<path>?<query>#<fragment>`. For an app the account
 // has NOT installed the dock must load nothing of it: no frame, no request to its host, no entry as the account

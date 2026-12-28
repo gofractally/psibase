@@ -254,7 +254,7 @@ const isListed = (app: string) => list.has(app) || storeKnown.has(app) || app ==
 const inDock = (app: string) => list.has(app);
 /**
  * WHAT THE DOCK MAKES A FRAME FOR: an app the account HAS INSTALLED (its own list), the store, and "Account & keys"
- * (arrive.ts `mayFrame`; README, decision 45). An app the store lists that the account has not installed is never
+ * (arrive.ts `mayFrame`). An app the store lists that the account has not installed is never
  * framed: its page in the store is shown instead (`show`, "carried").
  */
 // (`stackAuth`: the auth services of the stack in use, once the frame has confirmed it: `roleAuth`, below.)
@@ -485,7 +485,7 @@ const ownTab = (href: string) => {
  * THE APP IN FRONT ASKS FOR ANOTHER APP (a plain link to it, `dock.open`): it is shown IN THE DOCK if the account
  * has it installed. One the store lists that the account has NOT installed is never opened for a page's asking (a
  * page can ask with nobody pressing anything): the dock shows that app's page in the store and keeps the place
- * (`show`; README, decision 45). An app the dock has not heard of yet is asked of the store, once;
+ * (`show`). An app the dock has not heard of yet is asked of the store, once;
  * what the store does not list is shown only if it is one of the network's own pages (arrive.ts `isNetworksOwn`), and
  * gets the dock's plain line if not (`show`): NO TAB IS OPENED AT AN APP'S OWN ADDRESS. Only a host that keeps its own
  * address (desk.ts `keepsOwnAddress`: the network's front page, say) gets a tab of its own, while the press that asked
@@ -955,7 +955,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // ("Account & keys" has one page, whatever the address says: desk.ts `keysPage`.)
     const keys = app === KEYS_APP;
     const route = keys ? "/" : (path ?? desk.routes[app] ?? "/");
-    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (README, decision 45). No frame is made for any other, nothing
+    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (arrive.ts `mayFrame`). No frame is made for any other, nothing
     // of it is loaded, it is told nothing and entered as nobody.
     if (!mayShow(app)) {
         // (A NAME NO ACCOUNT CAN HAVE: nothing is asked about it, of the store or anybody. arrive.ts `mayBeAccount`.)
@@ -1563,14 +1563,14 @@ const drawCarried = () => pressCarried.draw();
 // when no app is in front, and where the welcome ends: THE ACCOUNT'S APPS
 // AS A HOME SCREEN (`drawLauncher`; launcher.tsx). Icons on screens that
 // are swiped, folders, and a mode in which the icons are moved; each icon
-// is an app of `apps` (the dock's list: what the store says the account
-// has) with its picture, its name, and the one line the list says of it
-// as its tip. Nothing is said of an app that the list does not say.
+// is an app of `apps` (the dock's list: the account's own, grid.ts) with
+// its picture, its name, and the one line the list says of it as its
+// tip. Nothing is said of an app that the list does not say.
 
 // ---------------------------------------------------------------------
 // THE STORE (README, decision 36). On a network that has the app store the
-// landing page is two things: THE ACCOUNT'S OWN APPS (its dock, as the
-// store has it on chain), the home screen; and, BEHIND THE STORE'S ICON
+// landing page is two things: THE ACCOUNT'S OWN APPS (its own list, one of
+// its settings: grid.ts), the home screen; and, BEHIND THE STORE'S ICON
 // there, a screen of its own with the way back: THE STORE'S LIST to find
 // more in. The featured apps, the store's categories, and the apps whose
 // name starts with what is typed, each with its picture, its name, its one
@@ -1581,8 +1581,9 @@ const drawCarried = () => pressCarried.draw();
 // EVERYTHING IS ASKED OF THE STORE'S OWN CLIENT PLUGIN, on a channel the
 // dock opens as that app's view (the dock's hooks, decision 17): the dock holds
 // no token, asks no app's host as the account, and shows only what the
-// store itself answers. Add is the store's own action, sent by its plugin
-// as the account; the dock draws no question of its own about it.
+// store itself answers. ADD IS NOT THE STORE'S: it puts the app at the end
+// of the account's own list, one write of its settings (`addApp`), and the
+// store is told nothing of it.
 
 /** THE STORE'S LIST IS UP: the screen behind the store's icon on the landing page. This visit's: nothing keeps it. */
 let storeUp = false;
@@ -1871,8 +1872,9 @@ const removeApp = (app: string): boolean => {
     if (!who || !mayAddRemove()) return false;
     // (The list without it, AND NOTHING THE ACCOUNT GAVE THAT APP IS LEFT: "may reach you when closed", the camera
     // and microphone and its block go in this one write, grid.ts `removed`. Kept as every setting is; the home
-    // screen follows the list, `listSaid`.)
-    putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));
+    // screen follows the list, `listSaid`. MADE FROM THE SETTINGS AS THEY HOLD NOW, `settingsNow`: made from the
+    // settings themselves, this write would put back what was dropped on this device for another app.)
+    putSettings(removed(settingsNow(), list.names(), app));
     return true;
 };
 
@@ -4977,7 +4979,7 @@ const waysAsked = makeWaysAsker<Standing>({
 /**
  * A BLOCK ON AN APP OUTSIDE THE ACCOUNT'S LIST (what-goes.ts `blockAsker`, where it is tested without a page;
  * gofractally/psibase#3428). Whether the block stays rests on where the app's account stands, and nobody asks the
- * chain that unless a page of the account is opened. So once the store has said the list (`dockSaid`) the dock asks:
+ * chain that unless a page of the account is opened. So once the account's list is read (`listSaid`) the dock asks:
  * the store first, then the chain, THE SAME TWO ASKINGS AS FOR A PAGE, kept the same way, with their time limit;
  * once for an app and a load of the dock, and never for an account with no block outside its list.
  */
@@ -5222,7 +5224,7 @@ const askedAt = new Map<string, number>();
 /**
  * WHAT THE ACCOUNT ALLOWED OR REFUSED AN APP DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING (desk.ts
  * `goneApps`, where the way is tested without a page; gofractally/psibase#3494, #3428). That the app may reach the
- * account while closed and may use the camera and microphone go once the store has said the list and the app is not
+ * account while closed and may use the camera and microphone go once the list is read and the app is not
  * in it; a block of its requests, once the dock knows it may not frame the app. Dropped HERE (this page's memory and a
  * note on this device), holding at once (`settingsNow`); the account's settings file is not written for it: writing
  * is a transaction of the account's, and the person pressed nothing. The drop rides the next settings write the
@@ -5596,7 +5598,7 @@ const start = (account_: string | null) => {
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
     // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
-    // below, once the store has answered: `welcomeDecided`.)
+    // below, once the account's list is drawn: `welcomeDecided`.)
     welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, desk.welcome) : "decided";
     takeSettings();
     draw();
@@ -5862,7 +5864,7 @@ const onDevice = (user: string) => {
     get stray() {
         return stray?.app;
     },
-    /** The place the dock keeps while the store's page of an app that is not installed is shown (README, decision 45); null: none. */
+    /** The place the dock keeps while the store's page of an app that is not installed is shown; null: none. */
     get carried() {
         return carried ? { app: carried.app, path: carried.path, asker: carried.asker ?? null, how: carried.how ?? null, cut: carried.cut ?? null } : null;
     },
