@@ -331,8 +331,9 @@ set_tests_properties(build-wasm-node-tests PROPERTIES
 # The default build builds nothing of the tests, and an entry that runs a
 # test program requires the fixture (tools/build-time/check-default-build.py
 # says what is held to). The configured build is asked with
-# `ninja -t inputs` and `ctest --show-only`: nothing is built, and the
-# first build has to have configured the wasm project. Only ninja can be
+# `ninja -t inputs`, `ninja -t query` and `ctest --show-only` (the lists
+# are the same from ninja 1.11 as from a later one): nothing is built, and
+# the first build has to have configured the wasm project. Only ninja can be
 # asked, so the entry is there for a build made with it. -unit is the
 # rules' own cases, on lists made up there: no build is needed.
 if(CMAKE_GENERATOR STREQUAL "Ninja")

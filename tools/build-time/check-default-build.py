@@ -8,7 +8,9 @@ and the tests were half of its work. ctest builds that target before an
 entry that needs it: the entry requires the fixture `wasm-tests`.
 
 This asks a configured build what it would build, and builds nothing
-(`ninja -t inputs`, `ctest --show-only`). It fails, naming each one, when
+(`ninja -t inputs`, `ninja -t query`, `ctest --show-only`). The lists are
+the same from ninja 1.11 as from a later one (inputs(), below). It fails,
+naming each one, when
 
  1. an input of the wasm project's `all` is a test's: a source, an object, a
     module or a schema in a folder named `test`, `tests` or `psibase_tests`
@@ -80,6 +82,11 @@ TEST_MODULE = re.compile(r'-tests?(-debug)?\.wasm$')
 # ctest entries are not given the fixture (packages/CMakeLists.txt).
 STAYS = ('MockTransact',)
 HEADER = re.compile(r'\.(h|hh|hpp|hxx|inc|ipp)$')
+# `ninja -t query` marks what a statement takes in without naming it in its command
+# (`| `), what only has to be there first (`|| `) and what is checked beside it (`|@ `).
+MARKED = re.compile(r'^\|[|@]? ')
+# How many names one `ninja -t query` is asked about.
+AT_ONCE = 400
 
 
 def placed(line, base, build, source):
@@ -317,10 +324,62 @@ def asked(command, directory):
     return done.stdout.splitlines() if done.returncode == 0 else None
 
 
+def answered(lines):
+    """What `ninja -t query` printed of some names: for each, the rule that makes it (None
+    for a file nothing makes) and what that takes in."""
+    told = []
+    part = None
+    for line in lines:
+        if not line.startswith(' '):
+            told.append([None, []])
+            part = None
+        elif not told:
+            continue
+        elif line.startswith('  input: '):
+            told[-1][0] = line[len('  input: '):]
+            part = 'input'
+        elif not line.startswith('    '):
+            part = None
+        elif part == 'input':
+            told[-1][1].append(MARKED.sub('', line[4:]))
+    return told
+
+
 def inputs(ninja, target, directory, ask=asked):
-    """What a target is built from, the outputs on the way too; None without such a target."""
+    """What a target is built from, the outputs on the way too; None without such a target.
+
+    The same list from any ninja: what every build statement on the way takes in, without
+    the outputs of phony statements (those are names, not files). `ninja -t inputs` of 1.12
+    and later prints that. 1.11 prints what every statement that is NOT phony takes in: a
+    test program, which only the phony `wasm-tests` and the phony target of its own name
+    take in, is not in it, and a phony name that a compiler's statement takes in is. So
+    `ninja -t query` is asked of every name what makes it; what a phony one takes in is
+    added (and asked in turn), and the phony names are left out.
+    """
     lines = ask([ninja, '-t', 'inputs', target], directory)
-    return None if lines is None else [unquoted(line) for line in lines]
+    if lines is None:
+        return None
+    listed = {unquoted(line) for line in lines}
+    phony = set()
+    new = [target] + sorted(listed - {target})
+    while new:
+        names, new = new, []
+        for first in range(0, len(names), AT_ONCE):
+            some = names[first:first + AT_ONCE]
+            told = answered(ask([ninja, '-t', 'query'] + some, directory) or [])
+            if len(told) != len(some):
+                sys.exit(f'check-default-build: `{ninja} -t query` in {directory} did not '
+                         f'answer for {len(some)} names that `-t inputs {target}` gave '
+                         f'(the first: {some[0]}): nothing was checked')
+            for name, (rule, taken) in zip(some, told):
+                if rule != 'phony':
+                    continue
+                phony.add(name)
+                for path in taken:
+                    if path not in listed:
+                        listed.add(path)
+                        new.append(path)
+    return sorted(listed - phony)
 
 
 def check(build, ninja, ctest):
@@ -342,7 +401,7 @@ def check(build, ninja, ctest):
     outer_all = inputs(ninja, 'all', build)
     listed = asked([ctest, '--show-only=json-v1'], build)
     if inner_all is None or outer_all is None or listed is None:
-        print('check-default-build: `ninja -t inputs all` (ninja 1.11 or newer) or '
+        print('check-default-build: `ninja -t inputs all` (ninja 1.11 or later) or '
               '`ctest --show-only=json-v1` gave no answer')
         return 1
     inner_tests = inputs(ninja, FIXTURE, inner)
@@ -668,6 +727,38 @@ def self_test():
     cases.append(('the stand-in prints of a test program what ninja 1.11.1 printed',
                   [] if [line for line in said if 'XSites-test' in line] == recorded
                   else said, 0, ''))
+    # (ninja is asked about AT_ONCE names in one call: the same lists two at a time)
+    global AT_ONCE
+    whole, AT_ONCE = AT_ONCE, 2
+    by_twos = lists(True)
+    AT_ONCE = whole
+    cases.append(('the names asked two at a time give the same lists',
+                  [] if by_twos == lists(True) else by_twos, 0, ''))
+
+    def short(command, directory):
+        said = stand_in(inner, True)(command, directory)
+        return said[:said.index('  outputs:') + 1] if command[2] == 'query' else said
+    try:
+        ended = [f"a list: {inputs('ninja', FIXTURE, '/b/wasm', short)}"]
+    except SystemExit as stop:
+        ended = [str(stop)]
+    cases.append(('a query that answers for fewer names than asked ends the check', ended, 1,
+                  'did not answer for'))
+    # (`-t query` as ninja 1.11.1 printed it: a program, then the phony target)
+    query = ['/b/XSites-test.wasm:', '  input: CXX_EXECUTABLE_LINKER__XSites-test_',
+             '    packages/local/XSites/test/CMakeFiles/XSites-test.dir/XSites-test.cpp.obj',
+             '    | libraries/psibase/libpsitestlib.a', '    | deps/lib/libCatch2.a',
+             '    || libraries/psibase/libexception-stub.a', '  outputs:', '    wasm-tests',
+             '    XSites-test', '    XSites-test.wasm', '/s/x.cpp:', '  outputs:', '    x.obj',
+             'wasm-tests:', '  input: phony', '    /b/AbortService.wasm',
+             '    /b/Accounts-test.wasm', '  outputs:']
+    read = [['CXX_EXECUTABLE_LINKER__XSites-test_',
+             ['packages/local/XSites/test/CMakeFiles/XSites-test.dir/XSites-test.cpp.obj',
+              'libraries/psibase/libpsitestlib.a', 'deps/lib/libCatch2.a',
+              'libraries/psibase/libexception-stub.a']], [None, []],
+            ['phony', ['/b/AbortService.wasm', '/b/Accounts-test.wasm']]]
+    cases.append(('what a query printed is read, the marks of its inputs left out',
+                  [] if answered(query) == read else answered(query), 0, ''))
     quoted = [("'/b/a b/x.wasm'", '/b/a b/x.wasm'), ("'/b/it'\\''s/x'", "/b/it's/x"),
               ('/b/x.wasm', '/b/x.wasm')]
     cases.append(('a path ninja put in quotes is read as the path',
