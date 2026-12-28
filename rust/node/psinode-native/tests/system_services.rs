@@ -13945,11 +13945,11 @@ fn a_boots_actions_for_the_hosts_account_leave_it_to_no_sign_in() {
     assert_eq!(host_row(&bare, HOST), None);
 }
 
-// THE NEW ARGUMENTS WHERE THEY ARE NOT WELL FORMED: the same three calls
+// THE NEW ARGUMENTS WHERE THEY ARE NOT WELL FORMED: three calls, the same
 // for the two forms of a service (for the C++ forms: "Transact: a gateway
 // that is not well formed" of Transact-test.cpp and "auth-any: a fifth
 // argument of the wrong size is refused" of AuthAny-test.cpp), with one
-// expectation each:
+// expectation each, a test for each here:
 // 1. a `gateway` with a member after `signedIn` that no reader knows yet
 //    is READ: the member a reader knows is taken and the later one is
 //    passed over (a record grows by optional members at its end);
@@ -13960,63 +13960,76 @@ fn a_boots_actions_for_the_hosts_account_leave_it_to_no_sign_in() {
 // 3. a fifth argument of `checkAuthSys` that is not the eight bytes of an
 //    account is REFUSED.
 // A refusal is the entry's, before the action runs: "invalid argument
-// encoding for <method>: ", and then the codec's own words.
+// encoding for <method>: ", and then the codec's own words. The refusals
+// are asked for about bob, who is open: whatever is read in the argument's
+// place, he is let in, so only the reading of the bytes decides.
 // (The faults: `checkFirstAuth` declares no `gateway`, and `checkAuthSys`
 // no `signedIn`. Whatever bytes stand in that place are then passed over
 // as a later member is.)
-#[test]
-fn the_new_arguments_are_refused_where_they_are_not_well_formed() {
-    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
-    let mut chain = chain_of_owned_accounts("gateway-malformed");
-    // alice is left to her host
-    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
-    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
-    let alice = account("alice").value.to_le_bytes();
-    let not_read = |result: Result<Vec<u8>, String>, method: &str, when: &str| {
-        // (a method is printed as its number reads: in lower case)
-        let words = format!(
-            "invalid argument encoding for {}: ",
-            MethodNumber::from(method)
-        );
-        let text = result.expect_err(when);
-        assert!(text.starts_with(&words), "{when}: {text:?}");
-    };
 
-    // THE GATEWAY. Bytes in the place of the gateway are the gateway as
-    // written: a present gateway packs as its own bytes.
+/// The entry's refusal of arguments it cannot read, for `method`
+fn not_read(result: Result<Vec<u8>, String>, method: &str, when: &str) {
+    // (a method is printed as its number reads: in lower case)
+    let words = format!(
+        "invalid argument encoding for {}: ",
+        MethodNumber::from(method)
+    );
+    let text = result.expect_err(when);
+    assert!(text.starts_with(&words), "{when}: {text:?}");
+}
+
+/// `checkFirstAuth` of a transaction of `sender`'s, asked by bob, with
+/// these bytes where the gateway stands. Bytes in that place are the
+/// gateway as written: a present gateway packs as its own bytes (held
+/// here for a gateway that every caller writes).
+fn first_auth_checked_with(
+    chain: &mut Chain,
+    sender: &str,
+    gateway: Vec<u8>,
+) -> (psibase::TransactionTrace, Result<Vec<u8>, String>) {
     let told = Gateway {
         signedIn: Some(account("alice")),
     };
-    assert_eq!(psio::to_pssz(&Gateway { signedIn: None }), [0]);
-    assert_eq!(psio::to_pssz(&told), [&[1, 1][..], &alice[..]].concat());
     let sample = (psibase::Checksum256::default(), Transaction::default());
     assert_eq!(
         psio::to_pssz(&(sample.0, sample.1.clone(), psio::to_pssz(&told))),
-        psio::to_pssz(&(sample.0, sample.1, Some(told.clone())))
+        psio::to_pssz(&(sample.0, sample.1, Some(told)))
     );
-    // `checkFirstAuth` of a transaction of alice's with these bytes where
-    // the gateway stands, asked by bob
-    let checked = |chain: &mut Chain, gateway: Vec<u8>| {
-        let transaction = Transaction {
-            tapos: tapos_of(chain, 5),
-            actions: vec![asks_its_auth_service("alice")],
-            claims: Vec::new(),
-        };
-        let id = psibase::sha256(&psio::to_pssz(&transaction));
-        let arguments = psio::to_pssz(&(id, transaction, gateway));
-        chain.call_started_traced("bob", "transact", "checkFirstAuth", arguments)
+    let transaction = Transaction {
+        tapos: tapos_of(chain, 5),
+        actions: vec![asks_its_auth_service(sender)],
+        claims: Vec::new(),
     };
+    let id = psibase::sha256(&psio::to_pssz(&transaction));
+    let arguments = psio::to_pssz(&(id, transaction, gateway));
+    chain.call_started_traced("bob", "transact", "checkFirstAuth", arguments)
+}
+
+// 1. A LATER MEMBER IS PASSED OVER, and the member that is known is taken:
+// for alice, who is left to her host, the answer is that of her own
+// sign-in where the gateway names it, and a no where it names nobody.
+#[test]
+fn a_gateway_with_a_later_member_is_read_for_the_member_that_is_known() {
+    use psibase::services::transact::auth_interface::READ_ONLY_FLAG;
+    let mut chain = chain_of_owned_accounts("gateway-later-member");
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let alice = account("alice").value.to_le_bytes();
     let at_gateway = READ_ONLY_FLAG | GATEWAY_FLAG;
     let question = |told| auth_question(at_gateway, "alice", asked_action(), &[], Some(told));
-    // (the bytes of a gateway as every caller writes it are taken)
-    let (trace, answer) = checked(&mut chain, psio::to_pssz(&told));
+
+    // (a gateway as every caller writes it: one member, and the account)
+    let told = psio::to_pssz(&Gateway {
+        signedIn: Some(account("alice")),
+    });
+    assert_eq!(told, [&[1, 1][..], &alice[..]].concat());
+    let (trace, answer) = first_auth_checked_with(&mut chain, "alice", told);
     assert_eq!(answer, yes);
     assert_eq!(
         auth_questions_in(&trace, "auth-any"),
         vec![question(Some("alice"))]
     );
 
-    // 1. A LATER MEMBER: read, for the member that is known
     #[derive(psio::PsszPack)]
     #[allow(non_snake_case)]
     struct GatewayOfLater {
@@ -14032,33 +14045,45 @@ fn the_new_arguments_are_refused_where_they_are_not_well_formed() {
         later,
         [&[2, 2, 10][..], &alice[..], &[7, 0, 0, 0][..]].concat()
     );
-    let (trace, answer) = checked(&mut chain, later);
+    let (trace, answer) = first_auth_checked_with(&mut chain, "alice", later);
     assert_eq!(answer, yes, "a later member beside alice's sign-in");
     assert_eq!(
         auth_questions_in(&trace, "auth-any"),
         vec![question(Some("alice"))]
     );
+
     let later = psio::to_pssz(&GatewayOfLater {
         signedIn: None,
         more: Some(7),
     });
     assert_eq!(later, [2, 2, 2, 7, 0, 0, 0]);
-    let (trace, answer) = checked(&mut chain, later);
+    let (trace, answer) = first_auth_checked_with(&mut chain, "alice", later);
     assert_eq!(
         answer,
         Err(no_authority_for("alice")),
         "a later member and nobody signed in"
     );
     assert_eq!(auth_questions_in(&trace, "auth-any"), vec![question(None)]);
+}
 
-    // 2. NOT THE SHORTEST FORM: refused, and nothing is asked
+// 2. NOT THE SHORTEST FORM: refused, and nothing is asked.
+#[test]
+fn a_gateway_that_is_not_in_its_shortest_form_is_refused() {
+    let mut chain = chain_of_owned_accounts("gateway-not-shortest");
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    // (the shortest form of a gateway that names nobody is taken)
+    let nobody = psio::to_pssz(&Gateway { signedIn: None });
+    assert_eq!(nobody, [0]);
+    let (_, answer) = first_auth_checked_with(&mut chain, "bob", nobody);
+    assert_eq!(answer, yes);
+
     let longer: [(&str, Vec<u8>); 2] = [
         // (one member written, and it is absent)
         ("nobody signed in, written as an absent member", vec![1, 1]),
         ("no gateway, written as an absent argument", Vec::new()),
     ];
     for (when, gateway) in longer {
-        let (trace, answer) = checked(&mut chain, gateway);
+        let (trace, answer) = first_auth_checked_with(&mut chain, "bob", gateway);
         not_read(answer, "checkFirstAuth", when);
         assert_eq!(
             auth_questions_in(&trace, "auth-any"),
@@ -14066,12 +14091,18 @@ fn the_new_arguments_are_refused_where_they_are_not_well_formed() {
             "{when}"
         );
     }
+}
 
-    // 3. THE FIFTH ARGUMENT OF `checkAuthSys`, asked of auth-any by bob
-    // with these bytes where the sign-in stands: eight bytes are an
-    // account, and no other size is
+// 3. THE FIFTH ARGUMENT OF `checkAuthSys`, asked of auth-any about bob
+// with these bytes where the sign-in stands: eight bytes are an account,
+// and no other size is.
+#[test]
+fn a_fifth_argument_that_is_not_the_bytes_of_an_account_is_refused() {
+    let mut chain = chain_of_owned_accounts("gateway-fifth-argument");
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let alice = account("alice").value.to_le_bytes();
     let asked = |chain: &mut Chain, signed_in: &[u8]| {
-        let (sender, claims) = (account("alice"), Vec::<Claim>::new());
+        let (sender, claims) = (account("bob"), Vec::<Claim>::new());
         let arguments = psio::to_pssz(&(
             GATEWAY_FLAG,
             sender,
@@ -14084,18 +14115,20 @@ fn the_new_arguments_are_refused_where_they_are_not_well_formed() {
             chain.call_started("bob", "auth-any", "checkAuthSys", arguments),
         )
     };
+    // (eight bytes in that place are the argument: alice's sign-in)
     let (arguments, answer) = asked(&mut chain, &alice);
     assert_eq!(
         arguments,
         auth_question(
             GATEWAY_FLAG,
-            "alice",
+            "bob",
             asked_action(),
             &[],
             Some(Some("alice"))
         )
     );
     assert_eq!(answer, yes);
+
     let nine = [&alice[..], &[0][..]].concat();
     let wrong: [(&str, &[u8]); 4] = [
         ("one byte", &alice[..1]),
