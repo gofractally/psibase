@@ -3483,6 +3483,19 @@ impl EssentialServices {
     pub fn is_empty(&self) -> bool {
         self.remaining.is_empty()
     }
+    /// The required services that are not among `present`, the services
+    /// the packages of a set carry code for: what a boot of that set
+    /// would need in the chain's first block and not have.
+    pub fn missing_from<'a>(
+        &self,
+        present: impl IntoIterator<Item = &'a AccountNumber>,
+    ) -> Vec<AccountNumber> {
+        let mut missing = self.remaining.clone();
+        for account in present {
+            missing.retain(|service| service != account);
+        }
+        missing
+    }
     /// Whether a package is one of those installed first: one of its
     /// `accounts` is a required service's, or it PROVIDES a verifier (one
     /// of its `services`, the accounts it carries code for, is one).
