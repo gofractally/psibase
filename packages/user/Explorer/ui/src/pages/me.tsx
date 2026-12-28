@@ -6,7 +6,6 @@ import {
     Gauge,
     KeyRound,
     Package,
-    Radio,
     Server,
     Settings,
     Store,
@@ -41,7 +40,6 @@ import {
     fetchCode,
     fetchInstalledPackages,
     fetchNetworkName,
-    fetchProducersInfo,
     fetchSiteConfig,
 } from "@/lib/queries";
 
@@ -97,11 +95,6 @@ const Dashboard = ({ user }: { user: string }) => {
         queryFn: fetchInstalledPackages,
         staleTime: 5 * 60_000,
     });
-    const producers = useQuery({
-        queryKey: ["producers", "info"],
-        queryFn: fetchProducersInfo,
-        staleTime: 30_000,
-    });
     const { data: networkName } = useQuery({
         queryKey: ["branding", "name"],
         queryFn: fetchNetworkName,
@@ -119,8 +112,6 @@ const Dashboard = ({ user }: { user: string }) => {
     const pricing = useResourcePricing(status.resourcesAvailable);
 
     const isService = !!code.data;
-    const isProducer =
-        producers.data?.producers.some((p) => p.name === user) ?? false;
     const ownedPackages = packages.data?.filter((p) => p.owner === user) ?? [];
     const memberOfPackage = packages.data?.find(
         (p) => p.accounts.includes(user) || p.services.includes(user),
@@ -178,11 +169,6 @@ const Dashboard = ({ user }: { user: string }) => {
                                 <CopyIcon value={user} className="mt-1" />
                             </h1>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                {isProducer && (
-                                    <Badge className="gap-1 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/15">
-                                        <Radio className="size-3" /> Provider
-                                    </Badge>
-                                )}
                                 {isService && (
                                     <Badge
                                         variant="secondary"

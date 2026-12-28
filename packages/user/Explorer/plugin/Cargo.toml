@@ -35,7 +35,6 @@ world = "impl"
 "auth-dyn:plugin" = { path = "../../../system/AuthDyn/plugin/wit/world.wit" }
 "branding:plugin" = { path = "../../Branding/plugin/wit/world.wit" }
 "packages:plugin" = { path = "../../Packages/plugin/wit/world.wit" }
-"producers:plugin" = { path = "../../../system/Producers/plugin/wit/world.wit" }
 "registry:plugin" = { path = "../../Registry/plugin/wit/world.wit" }
 "setcode:plugin" = { path = "../../../system/SetCode/plugin/wit/world.wit" }
 "sites:plugin" = { path = "../../Sites/plugin/wit/world.wit" }
