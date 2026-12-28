@@ -1027,8 +1027,11 @@ const resumeHandOver = async (): Promise<boolean> => {
  * goes back THERE: a top-level form post to `<app>/common/enter`, the same
  * fields as ever in its body (and `again=1` on the second round), and the
  * sealed grant, when the vault returned one, in the address's FRAGMENT,
- * which no server is sent. The entering page gives the token to the node
- * only after the vault's frame there has the key, or says none was needed.
+ * which no server is sent. The post itself carries the token to the node,
+ * and the node's answer, the entering page, sets the cookies: the visitor's
+ * and, unless the form says `visitorOnly`, the app host's session. Only then
+ * does that page ask the vault's frame there, and it goes into the app once
+ * the frame has the key or says none was needed.
  * Not opened that way: `/common/accept-session`, as before.
  */
 const postSession = async (session: Pick<GuestSession, "token" | "exp">, visitorOnly = false, sealedGrant?: string) => {
