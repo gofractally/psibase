@@ -85,9 +85,10 @@ files read through x-admin over HTTP, and refused outside them
 
 `image-pages` runs live/image_pages_live.py: a chain started from a
 snapshot file serves the pages the chain it was cut from served
-(gofractally/psibase#3522). Two psinode-rs, one after the other, and the
-two snapshot programs beside P; nothing on TCP. On a failure the nodes'
-logs are copied to --out.
+(gofractally/psibase#3522), goes on with the chain, and gives an image a
+third node serves a page from. Three psinode-rs, one after the other, and
+the two snapshot programs beside P; nothing on TCP. On a failure the
+nodes' logs are copied to --out.
 
 `clean` removes what the steps wrote: each directory by its name, then F
 itself. A directory it does not know is left, and reported.

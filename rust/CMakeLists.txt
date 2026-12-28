@@ -1687,7 +1687,9 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 # One psinode-rs produces a chain booted with Minimal and is asked four
 # addresses; psinode-rs-create-snapshot makes a file of its directory,
 # psinode-rs-load-snapshot loads it into a new one, and a psinode-rs started
-# there must answer the same four with the same bytes. Nothing on TCP. Its
+# there must answer the same four with the same bytes, at once and after a
+# block of its own; a file made of ITS directory is loaded into a third, which
+# must answer the first of them. Nothing on TCP. Its
 # scratch directory is in <build>/rust-node-work and removed when it ends;
 # the nodes' logs are kept in ${CMAKE_BINARY_DIR}/rust-node-live/image-pages
 # when it fails.

@@ -148,7 +148,9 @@ ran, where a capture is given: `tests/create_snapshot.rs`
 test, `a_file_whose_write_only_rows_are_not_those_…`). On real nodes:
 `live/image_pages_live.py` (ctest `rust-node-live-image-pages`): a chain
 started from a file answers four addresses with the bytes the chain it was
-cut from answered.
+cut from answered, at the block of the file and again after it has produced
+a block of its own; a file made of that node is loaded into a third, which
+answers the first of them the same.
 
 **The C++ programs do not have this rule yet.** `create-snapshot` writes
 no row of 1 and `load-snapshot` refuses any ("Unexpected database id:
