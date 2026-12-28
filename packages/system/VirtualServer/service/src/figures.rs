@@ -26,6 +26,14 @@
 //!   `sysStored`), and before any other write of one of these rows
 //!   (`RateLimitPricing::save`, `CapacityPricing::put`): so a write
 //!   never lands on figures of an earlier block.
+//! * WHICH BLOCK THE STORED FIGURES ARE OF IS READ FROM THE ROW THAT
+//!   SAYS SO, EVERY TIME: nothing in this service's memory says it.
+//!   What a node does with a service's memory between two runs is the
+//!   node's affair, and a mark kept there ("brought up already") would
+//!   be true of the run that set it and of no other. So every look is
+//!   two reads, of the node's status row (the block this run is in) and
+//!   of the disk pricing row (the block the figures are of), and what
+//!   is stored depends on those two rows alone.
 //! * EVERY READ gets them brought up in memory, by the same arithmetic,
 //!   and stores nothing: `RateLimitPricing::get`, `CapacityPricing::get`
 //!   (and through it `DiskSurge::get`), the points (`points_now`), the
@@ -35,10 +43,17 @@
 //!
 //! ## What it costs
 //!
-//! In `prestartTx`, the first call of every billed transaction: one read
-//! of the node's status row and one of the disk pricing row; no write
-//! and no call when the figures are of the block. The first billed
-//! transaction after a block's start pays the roll and its writes (the
+//! THE LOOK: one read of the node's status row and one of the disk
+//! pricing row; no write and no call when the figures are of the block.
+//! It is made in each of the six calls `transact` makes of this service
+//! in a billed transaction, before each write of one of the rows
+//! (`save`, `put`), and in each read of a row of bandwidth or of CPU
+//! (`RateLimitPricing::get`), of the points and of the bars; a read of
+//! the disk pricing row (`CapacityPricing::get`) holds that row already
+//! and reads the status row alone.
+//!
+//! THE ROLL: the first billed transaction after a block's start pays it
+//! and its writes (the
 //! two rows of bandwidth and CPU, the disk pricing row and the row of
 //! open bars; the row of the index's points when a point is due, and a
 //! history event when a bar has closed or a tenth block has passed).
@@ -47,10 +62,15 @@
 //! it in `system` of `finishTx`, and no account is charged for it.
 //!
 //! The roll itself is bounded whatever the number of blocks passed and
-//! whatever the time: at most 10,028 single steps and one closed step
-//! for each of the three figures (`roll.rs`, `MOST_SINGLE_STEPS`), and
-//! in them at most 210,029 rounds of an adjuster's fall for each of the
-//! three figures ("The rounds of a fall", there). ITS TIME IS PART OF
+//! whatever the time. It is taken in two parts where a tenth block
+//! passed before the last one (`brought_up`: to that block, and on), so
+//! for each of the three figures it is at most 10,028 single steps
+//! (`roll.rs`, `MOST_SINGLE_STEPS`: the two parts' together are those of
+//! the roll taken whole) and two closed steps, and in them at most
+//! 210,031 rounds of an adjuster's fall: a round for each single step,
+//! 200,000 for the one fall there is to make, and three more, one for
+//! each run of an adjuster after the one that ended the fall ("The
+//! rounds of a fall", there, counts one roll: 210,029). ITS TIME IS PART OF
 //! WHAT THE BLOCK'S FIRST PAYER IS BILLED: it is run time of that
 //! payer's transaction, under `transact`'s run limit. Nothing is added
 //! to a transaction for the bound: no call, no row, no byte recorded.
@@ -78,22 +98,6 @@ use crate::tables::disk;
 use crate::tables::tables::*;
 use psibase::services::virtual_server::{Candle, Summary};
 use psibase::{abort_message, Table};
-use std::cell::Cell;
-
-thread_local! {
-    /// THE FIGURES STORED ARE OF THE BLOCK THIS EXECUTION IS IN: found
-    /// so, or brought there, by `bring_up`. Set once an execution, so
-    /// that only the first call of a transaction pays the look; and from
-    /// then on a read takes the rows as they are stored.
-    /// (An execution's memory is one transaction's, or one query's: what
-    /// this service remembers of a transaction's payer between
-    /// `transact`'s calls rests on the same, `tx_cache`.)
-    static AT_THE_BLOCK: Cell<bool> = const { Cell::new(false) };
-}
-
-fn at_the_block() -> bool {
-    AT_THE_BLOCK.with(|at| at.get())
-}
 
 /// The blocks passed since the block the figures of `pricing` are of, to
 /// the block this run is in. Nothing: none has, or the row holds no
@@ -108,12 +112,11 @@ fn behind(pricing: &CapacityPricing) -> Option<Span> {
     Span::new(surge.block, surge.time_us, block, time_us)
 }
 
-/// The blocks passed since the block the stored figures are of; nothing
-/// where this execution has them at its block already.
+/// The blocks passed since the block the stored figures are of, with the
+/// disk pricing row as it is stored; nothing where they are of the block
+/// this run is in. READ EVERY TIME (the row, and the node's status row):
+/// see the head of this file for why nothing is remembered.
 fn passed() -> Option<(CapacityPricing, Span)> {
-    if at_the_block() {
-        return None;
-    }
     let pricing = CapacityPricing::stored(ResourceType::Disk)?;
     let span = behind(&pricing)?;
     Some((pricing, span))
@@ -294,36 +297,32 @@ fn sample(summary: &Summary) -> Sample {
 }
 
 /// THE FIGURES ARE BROUGHT UP TO THE BLOCK THIS RUN IS IN, AND STORED.
-/// Nothing where they are of that block already, which the first call of
-/// an execution finds by one read of the node's status row and one of
-/// the disk pricing row, and every later one knows.
+/// Nothing where they are of that block already, which every call finds
+/// by one read of the node's status row and one of the disk pricing row.
+///
+/// THE DISK PRICING ROW IS WRITTEN LAST OF THE ROWS: it names the block
+/// all the figures are of. The rows are written as they lie here
+/// (`store`), not through `save` and `put`, which begin with this
+/// function.
 ///
 /// CALLS NOBODY. Its writes are of rows that exist, but for the row of
 /// open bars after the bars were started again, and the points' row
 /// grows by a point until the window is full: what it stores is counted
 /// like anything this service stores in the call it runs in.
 pub fn bring_up() {
-    if at_the_block() {
-        return;
-    }
-    // (First: what follows reads and writes the rows as they are stored.)
-    AT_THE_BLOCK.with(|at| at.set(true));
-    let Some(pricing) = CapacityPricing::stored(ResourceType::Disk) else {
-        return;
-    };
-    let Some(span) = behind(&pricing) else {
+    let Some((pricing, span)) = passed() else {
         return;
     };
     let brought = brought_up(pricing, &span);
-    brought.net.save();
-    brought.cpu.save();
+    brought.net.store();
+    brought.cpu.store();
     if brought.points_changed {
         crate::db::write::<IndexPointsTable, _>()
             .put(&brought.points)
             .unwrap();
     }
     let pricing = &brought.pricing;
-    pricing.put();
+    pricing.store();
 
     // THE FIGURES OF THE BLOCK BROUGHT UP TO, once: for the open bars,
     // and for everybody who is looking (a UI event, stored nowhere).
@@ -371,9 +370,6 @@ pub fn rate_now(mut row: RateLimitPricing) -> RateLimitPricing {
 /// The disk pricing row as it is stored, its surge figures brought up to
 /// the block this run is in. Stores nothing.
 pub fn disk_now(mut row: CapacityPricing) -> CapacityPricing {
-    if at_the_block() {
-        return row;
-    }
     let Some(span) = behind(&row) else {
         return row;
     };

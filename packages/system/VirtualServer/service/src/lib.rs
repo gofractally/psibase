@@ -1386,16 +1386,20 @@ mod service {
     ///
     /// WHAT IT COSTS. Two reads, of the node's status row and of the disk
     /// pricing row; no write and no call when the figures are of the
-    /// block. The first billed transaction after a block's start pays
-    /// the roll and its writes, which `transact` tells as the system's
-    /// (`system` of `finishTx`): they are nobody's charge. The roll is
+    /// block. (The five other calls, and each read and write of the
+    /// figures' rows, make the same look: nothing is remembered of it,
+    /// `figures.rs`.) The first billed transaction after a block's
+    /// start pays the roll and its writes, which `transact` tells as
+    /// the system's (`system` of `finishTx`): they are nobody's charge.
+    /// The roll is
     /// bounded whatever the number of blocks passed and whatever the
-    /// time: at most 10,028 single steps and one closed step for each
-    /// of the three figures (`roll::MOST_SINGLE_STEPS`), and in them at
-    /// most 210,029 rounds of an adjuster's fall for each of the three
-    /// figures: 200,000 for the one fall a roll makes
+    /// time: at most 10,028 single steps for each of the three figures
+    /// (`roll::MOST_SINGLE_STEPS`) and a closed step in each of the two
+    /// parts it is taken in (`figures::brought_up`), and in them at
+    /// most 210,031 rounds of an adjuster's fall for each of the three
+    /// figures: 200,000 for the one fall there is to make
     /// (`adjuster::MAX_FALL_ROUNDS`, which the setters of the halving
-    /// times hold), a round for each single step, and one. ITS TIME IS
+    /// times hold), a round for each single step, and three. ITS TIME IS
     /// PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED, and runs under
     /// `transact`'s default run limit: no payer's limit is set yet.
     ///

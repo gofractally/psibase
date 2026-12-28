@@ -82,6 +82,12 @@ pub fn too_long(name: &str, never: &str, seconds: u32) -> Option<String> {
 ///
 /// EVERY RATE OF FALLING THIS SERVICE PUTS IN A RECORD PASSES HERE
 /// FIRST: the three setters, and the records `init` makes.
+///
+/// THIS CHECK DOES NOT KEEP OUT A RATE OF 0, AND `too_long` DOES: a
+/// value that never falls makes no round, so its fall counts 0 rounds
+/// and passes here. A time so long that it makes a rate of 0 is refused
+/// by `too_long`, which each setter runs beside this. THE TWO STAY
+/// TOGETHER: neither is the other.
 pub fn too_slow_a_fall(name: &str, figure: &str, seconds: u32, floor: u64) -> Option<String> {
     falls_too_slowly(name, figure, time_to_rate_ppm(seconds), floor)
 }
@@ -164,7 +170,8 @@ impl RateLimitPricing {
     /// the caller's row has them so, `get`, and with the other rows left
     /// at an earlier block the next roll would take this one over the
     /// same blocks again. Every call `transact` makes of this service
-    /// has done it already; this is for a write in any other run.
+    /// has done it already, and this then finds so by its two reads;
+    /// it is for a write in any other run.
     ///
     /// WARNING: between the caller's read and this write, nothing may change
     /// the row in the database, because this writes the whole row as the
@@ -178,6 +185,13 @@ impl RateLimitPricing {
     /// read from the node.)
     pub(crate) fn save(&self) {
         crate::figures::bring_up();
+        self.store();
+    }
+
+    /// The row written as it lies here, and nothing before it: for
+    /// `figures::bring_up`, which writes the figures it brought up, and
+    /// for `save`. Every other write of the row goes through `save`.
+    pub(crate) fn store(&self) {
         crate::db::write::<RateLimitPricingTable, _>()
             .put(self)
             .unwrap();
@@ -297,8 +311,9 @@ impl RateLimitPricing {
                 abort_message(&words);
             }
         }
-        // (A record's floor is the one it was made with: nothing sets
-        // it.)
+        // (`too_long` above keeps out a rate of 0, which the check
+        // below passes: see `too_slow_a_fall`. A record's floor is the
+        // one it was made with: nothing sets it.)
         if let Some(words) = too_slow_a_fall(
             "halving time",
             "the price",

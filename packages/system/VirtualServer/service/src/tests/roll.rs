@@ -6,8 +6,11 @@
 //! the roll takes no more single steps than its bound, over any number
 //! of blocks; the falls of one roll make no more rounds than one fall as
 //! the setters let it be and a round for each single step; the time a
-//! single step is not handed falls at the end of the roll; and a roll
-//! taken in two parts, at any block, is the roll taken whole.
+//! single step is not handed falls at the end of the roll; a roll
+//! taken in two parts, at any block, is the roll taken whole; and what
+//! the first of two parts says of its last block is what the step at
+//! that block said, with at most two rounds more in the two parts than
+//! in the roll taken whole.
 //!
 //! THE ORACLE IS THE STEP AT EVERY BLOCK. For the use of bandwidth and
 //! CPU and for the surge it is `Rate::step` and `Surge::step`, which
@@ -643,6 +646,24 @@ impl Figure {
             Figure::Surge(surge) => &surge.adjuster,
         }
     }
+
+    /// One block's start at this time: the oracle's step (`Rate::step`,
+    /// `Surge::step`).
+    fn step(&mut self, now: TimePointSec) -> (u32, u64) {
+        match self {
+            Figure::Price(rate) => rate.step(now),
+            Figure::Surge(surge) => surge.step(now),
+        }
+    }
+
+    /// Whether a step changes nothing but the adjuster's windows: read
+    /// from the figures here, as the two tests of the steps read it.
+    fn is_quiet(&self) -> bool {
+        match self {
+            Figure::Price(rate) => rate.avg_usage == 0 && rate.current_usage == 0,
+            Figure::Surge(surge) => surge.avg_taken == 0 && surge.taken <= 0,
+        }
+    }
 }
 
 /// A figure whose value is AT THE LARGEST THERE IS: a price (the floor
@@ -1020,5 +1041,267 @@ fn a_roll_taken_in_two_parts_at_any_block_is_the_roll_taken_whole() {
                 );
             }
         }
+    }
+}
+
+/// THE MOST ROUNDS THE FALLS OF ONE FIGURE MAKE WHERE THE FIGURES ARE
+/// BROUGHT UP, which takes the roll in two parts (`figures::brought_up`):
+/// a round for each single step, one fall as long as the setters let a
+/// fall be, and THREE rounds more, where one roll makes one
+/// (`most_rounds`). Each part may end in a closed step, each closed step
+/// runs its adjuster twice, and every run after the one that ended the
+/// fall finds the value at its floor and makes one round.
+fn most_rounds_in_two_parts(single_steps: u32) -> u64 {
+    single_steps as u64 + MAX_FALL_ROUNDS as u64 + 3
+}
+
+/// WHAT A ROLL IN TWO PARTS TELLS (gofractally/psibase#3478). The writer
+/// of the figures takes the roll in two parts at the newest block passed
+/// whose number is a multiple of ten (`figures::brought_up`), and THE
+/// HISTORY IS TOLD WHAT THE FIRST PART SAID of that block: the figure of
+/// the block before it and the value its adjuster answered there
+/// (`block_summary`). The tests above hold the record the two parts
+/// leave and what the second part says. Held here:
+///
+/// * THE FIRST PART SAYS OF ITS LAST BLOCK WHAT THE STEP AT THAT BLOCK
+///   SAID, for a price and for the surge, parted at every block passed:
+///   where the blocks came within a window, where time is held back,
+///   and where the first part ends in a closed step. (The block a first
+///   part ends at is not the last passed, so its step is handed one
+///   window like any other: the oracle's rule, `handed`, with the last
+///   block of the SPAN.)
+/// * THE SINGLE STEPS of the two parts are those of the roll taken
+///   whole.
+/// * THE ROUNDS of the two parts are the whole's and AT MOST TWO MORE.
+///   A roll taken whole runs the adjuster of a quiet figure twice; two
+///   parts that both end in a closed step run it four times, and a run
+///   that finds the value at its floor makes one round. So bringing the
+///   figures up makes at most a round for each single step, one fall and
+///   three rounds more (`most_rounds_in_two_parts`), which is two over
+///   the bound of one roll. THAT COUNT IS REACHED: a quiet figure at the
+///   top over the longest time there is, parted anywhere but at its
+///   first or last block.
+/// * THE CASE AS IT COMES ON A CHAIN: figures of block 8, quiet, their
+///   value at its floor, brought up to block 13, the blocks a second
+///   apart. Parted where the writer parts it, at block 10: four rounds,
+///   where the roll taken whole makes two.
+///
+/// FAULTS this fails from: a closed step whose answer is told only by
+/// the part that ends the roll; the rounds of a second part not told; a
+/// bound of bringing up stated as the bound of one roll.
+#[test]
+fn a_roll_in_two_parts_tells_its_first_part_and_two_rounds_more_at_most() {
+    const PASSED: u32 = 13;
+
+    // THE FIRST PART'S ANSWER, AND THE COUNTS, against the step at every
+    // block.
+    let (mut closed_first, mut held_back, mut two_more) = (0, 0, 0);
+    for pace in PACES {
+        for blocks_avg in [1u32, 5] {
+            let mut starts = Vec::new();
+            // (a price: the band of `init`, 45% to 55%)
+            for adjuster in adjusters(1, (450_000, 550_000), 1) {
+                const CAPACITY: u64 = 1_000_000;
+                for (avg_usage, current_usage) in [
+                    (0, 0),
+                    (0, CAPACITY / 2),
+                    (CAPACITY, 0),
+                    (3, 0),
+                    (CAPACITY * 3, CAPACITY * 10),
+                ] {
+                    starts.push(Figure::Price(Rate {
+                        blocks: blocks_avg as u8,
+                        capacity: CAPACITY,
+                        avg_usage,
+                        current_usage,
+                        adjuster: adjuster.clone(),
+                    }));
+                }
+            }
+            // (the surge: the band it starts with, 50% to 100%)
+            for adjuster in adjusters(1, (500_000, 1_000_000), SURGE_FLOOR) {
+                for (avg_taken, taken) in [
+                    (0, 0),
+                    (0, 40_000),
+                    (32_768, 0),
+                    (2, -1),
+                    (100_000, 1_000_000),
+                ] {
+                    starts.push(Figure::Surge(Surge {
+                        blocks_avg,
+                        target_rate: 32_768,
+                        taken,
+                        avg_taken,
+                        multiplier: adjuster.active_difficulty.max(SURGE_FLOOR),
+                        adjuster: adjuster.clone(),
+                    }));
+                }
+            }
+            let span = &span(pace, PASSED);
+            for start in starts {
+                // What the step at each block said
+                let mut stepped = start.clone();
+                let mut said = Vec::new();
+                for j in 1..=PASSED {
+                    let now = handed(
+                        stepped.adjuster(),
+                        stepped.is_quiet(),
+                        (j, PASSED),
+                        block_time(pace, j),
+                        &mut held_back,
+                    );
+                    said.push(stepped.step(now));
+                }
+                let mut whole = start.clone();
+                let told = whole.roll(span, 0, PASSED);
+                assert_eq!(whole, stepped, "{pace} s, from {start:?}");
+
+                for part in 1..PASSED {
+                    let what = || format!("{pace} s, parted at {part}, from {start:?}");
+                    let mut parted = start.clone();
+                    let first = parted.roll(span, 0, part);
+                    assert_eq!(
+                        (first.ppm, first.value),
+                        said[part as usize - 1],
+                        "the first part: {}",
+                        what()
+                    );
+                    let second = parted.roll(span, part, PASSED);
+                    assert_eq!(
+                        (second.ppm, second.value),
+                        said[PASSED as usize - 1],
+                        "the second part: {}",
+                        what()
+                    );
+                    assert_eq!(parted, stepped, "{}", what());
+                    assert_eq!(
+                        first.single_steps + second.single_steps,
+                        told.single_steps,
+                        "{}",
+                        what()
+                    );
+                    let rounds = first.fall_rounds + second.fall_rounds;
+                    assert!(
+                        told.fall_rounds <= rounds && rounds <= told.fall_rounds + 2,
+                        "{rounds} rounds in two parts, {} whole: {}",
+                        told.fall_rounds,
+                        what()
+                    );
+                    if first.single_steps < part {
+                        closed_first += 1;
+                    }
+                    if rounds == told.fall_rounds + 2 {
+                        two_more += 1;
+                    }
+                }
+            }
+        }
+    }
+    // (The test is of a first part that ends in a closed step, of steps
+    // handed less than their own time, and of the two rounds more.)
+    assert!(closed_first > 1_000, "{closed_first}");
+    assert!(held_back > 1_000, "{held_back}");
+    assert!(two_more > 100, "{two_more}");
+
+    // THE COUNT IS REACHED, AND IS OVER THE BOUND OF ONE ROLL.
+    const LONGEST_QUIET: i64 = u32::MAX as i64;
+    for (figure, floor) in [("a price", 1), ("the surge", SURGE_FLOOR)] {
+        let slowest = slowest_fall_taken(floor);
+        let rates = (1_155, slowest);
+        let worst = Adjuster::worst_fall_rounds(slowest, floor) as u64;
+
+        // A QUIET FIGURE AT THE TOP, over the longest quiet time: the
+        // first run of the adjuster makes the fall, and every run after
+        // it that takes a window in makes one round. The roll taken
+        // whole has one such run. Two parts have three; but a part of
+        // one block runs its adjuster twice at one time, and the second
+        // of those takes no window in.
+        let span = Span::new(0, 0, PASSED, LONGEST_QUIET * SECOND).unwrap();
+        let (told, _) = roll_from_the_top(floor, rates, QUIET, &span);
+        assert_eq!(told.fall_rounds, worst + 1, "{figure}");
+        let mut most = 0;
+        for part in 1..PASSED {
+            let mut parted = at_the_top(floor, rates, QUIET);
+            let first = parted.roll(&span, 0, part);
+            let second = parted.roll(&span, part, PASSED);
+            let rounds = first.fall_rounds + second.fall_rounds;
+            let more = 1 + (part > 1) as u64 + (part < PASSED - 1) as u64;
+            assert_eq!(rounds, worst + more, "{figure}, parted at {part}");
+            assert_eq!(parted.adjuster().active_difficulty, floor, "{figure}");
+            most = most.max(rounds);
+        }
+        assert_eq!(most, worst + 3, "{figure}");
+        assert!(
+            most <= most_rounds_in_two_parts(0),
+            "{figure}: {most} rounds"
+        );
+        println!("{figure}: a quiet figure from the top in two parts, {most} rounds");
+
+        // THE LARGEST FIGURES, over more blocks than there are single
+        // steps in the longest time there is: parted among the single
+        // steps, where they end, and in the closed step.
+        const MANY: u32 = 20_000;
+        let span = Span::new(0, 0, MANY, LONGEST_QUIET * SECOND).unwrap();
+        let (told, _) = roll_from_the_top(floor, (693_147, slowest), LARGEST, &span);
+        assert_eq!(told.single_steps, MOST_SINGLE_STEPS, "{figure}");
+        for part in [
+            1,
+            5_000,
+            MOST_SINGLE_STEPS - 1,
+            MOST_SINGLE_STEPS,
+            MOST_SINGLE_STEPS + 1,
+            15_000,
+            MANY - 1,
+        ] {
+            let mut parted = at_the_top(floor, (693_147, slowest), LARGEST);
+            let first = parted.roll(&span, 0, part);
+            let second = parted.roll(&span, part, MANY);
+            let singles = first.single_steps + second.single_steps;
+            let rounds = first.fall_rounds + second.fall_rounds;
+            assert_eq!(singles, MOST_SINGLE_STEPS, "{figure}, parted at {part}");
+            assert!(
+                told.fall_rounds <= rounds && rounds <= told.fall_rounds + 2,
+                "{figure}, parted at {part}: {rounds} rounds, {} whole",
+                told.fall_rounds
+            );
+            assert!(
+                rounds <= most_rounds_in_two_parts(singles),
+                "{figure}, parted at {part}: {rounds} rounds"
+            );
+        }
+
+        // AS IT COMES ON A CHAIN: figures of block 8, quiet, the value
+        // at its floor, brought up to block 13, the blocks a second
+        // apart. The writer parts the roll at block 10.
+        let quiet_at_the_floor = || {
+            let adjuster = adjuster(1, (450_000, 550_000), floor, floor, 0, 0);
+            if floor == SURGE_FLOOR {
+                Figure::Surge(Surge {
+                    blocks_avg: 60,
+                    target_rate: 32_768,
+                    taken: 0,
+                    avg_taken: 0,
+                    multiplier: floor,
+                    adjuster,
+                })
+            } else {
+                Figure::Price(Rate {
+                    blocks: 5,
+                    capacity: 1_000_000,
+                    avg_usage: 0,
+                    current_usage: 0,
+                    adjuster,
+                })
+            }
+        };
+        let span = Span::new(8, START * SECOND, 13, (START + 5) * SECOND).unwrap();
+        let tenth = span.number_of(10).expect("block 10 is among those passed");
+        assert_eq!(tenth, 2);
+        let whole = quiet_at_the_floor().roll(&span, 0, 5);
+        let mut parted = quiet_at_the_floor();
+        let first = parted.roll(&span, 0, tenth);
+        let second = parted.roll(&span, tenth, 5);
+        assert_eq!(whole.fall_rounds, 2, "{figure}");
+        assert_eq!(first.fall_rounds + second.fall_rounds, 4, "{figure}");
     }
 }

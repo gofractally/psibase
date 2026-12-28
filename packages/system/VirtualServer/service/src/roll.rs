@@ -146,6 +146,16 @@
 //! EACH OF THE THREE FIGURES, whatever the time passed, the blocks
 //! passed and the figures. `tests/roll.rs` holds it over the longest
 //! time there is.
+//!
+//! WHERE A ROLL IS TAKEN IN TWO PARTS (`figures::brought_up` parts it at
+//! the newest tenth block passed), each part may end in a closed step,
+//! and the adjuster of a quiet figure then runs four times, not twice.
+//! The single steps of the two parts are those of the roll taken whole
+//! and the fall is one; each run after the one that ended the fall
+//! finds the value at its floor and makes one round. So the two parts
+//! make AT MOST TWO ROUNDS MORE than the roll taken whole: 210,031 for
+//! each of the three figures. `tests/roll.rs` holds that, and reaches
+//! it.
 
 use crate::adjuster::Adjuster;
 use crate::math_utils::{ratio_to_ppm, PPM};

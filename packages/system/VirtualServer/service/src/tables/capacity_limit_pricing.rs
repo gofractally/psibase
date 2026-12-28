@@ -201,7 +201,8 @@ impl CapacityPricing {
     /// block as the one all the figures are of; the rows of bandwidth
     /// and CPU, the index's points and the open bars have to be there
     /// with it. Every call `transact` makes of this service has done it
-    /// already; this is for a write in any other run.
+    /// already, and this then finds so by its two reads; it is for a
+    /// write in any other run.
     ///
     /// WARNING: between the caller's read and this write, nothing may change
     /// the row in the database, because this writes the whole row as the
@@ -211,6 +212,13 @@ impl CapacityPricing {
     /// [DB WRITE] No allocation: the row exists and its fields are fixed-size.
     pub(crate) fn put(&self) {
         crate::figures::bring_up();
+        self.store();
+    }
+
+    /// The row written as it lies here, and nothing before it: for
+    /// `figures::bring_up`, which writes the figures it brought up, and
+    /// for `put`. Every other write of the row goes through `put`.
+    pub(crate) fn store(&self) {
         crate::db::write::<CapacityPricingTable, _>()
             .put(self)
             .unwrap();

@@ -330,7 +330,13 @@ is given whole.
   itself makes one fall; the two operations at once make one fall and at
   most one round more; and a roll has block `n` stepped by itself or the
   two operations, not both. So a roll makes at most 10,028 + 200,000 + 1
-  rounds for each of the three figures, whatever the time passed. No loop
+  rounds for each of the three figures, whatever the time passed. The roll
+  that brings the figures up is taken in two parts (the next point), and
+  each part may end in the two operations at once: the blocks stepped by
+  themselves are those of the one roll, the fall is one, and each operation
+  after the one that ended the fall finds the value at its floor and makes
+  one round. So bringing the figures up makes at most 10,028 + 200,000 + 3
+  rounds for each of the three figures. No loop
   is cut. The limit on the halving times is made by this loop and by
   nothing else.
 - ONCE A ROLL, NOT ONCE A BLOCK: the history event `block_summary` is

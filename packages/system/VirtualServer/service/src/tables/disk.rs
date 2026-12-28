@@ -523,6 +523,9 @@ pub fn check_params(params: &DiskParams) {
             abort_message(&words);
         }
     }
+    // (`too_long` above keeps out a rate of 0, which the check below
+    // passes: `rate_limit_pricing::too_slow_a_fall`. The two stay
+    // together.)
     check_fall(params);
     check(
         params.acct_window_blocks > 0,

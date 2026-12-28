@@ -406,7 +406,9 @@ market in the block, their average, the surge multiplier with its controller
 and the index's running sum (the surge figures of the disk row); the index's
 points; the open bars. A call `transact` made at every block's start moved
 them, and a service that failed in that call stopped every block. Nobody
-reports a block's start now (gofractally/psibase#3478).
+reports a block's start now (gofractally/psibase#3478). (That holds a
+billing service that aborts in its calls or has no code. One that does not
+return from a call is not held by it: gofractally/psibase#3507.)
 
 THEY ARE KEPT WITH THE BLOCK AND THE TIME THEY ARE OF (in the surge figures:
 the block, and its time in microseconds), and brought up to a later block as
@@ -485,10 +487,10 @@ are taken at once. An average over `n` blocks that takes in a use of 0 falls
 to `(n - 1) / n` of itself, rounded down; `n` is at most 255 (8 bits for
 bandwidth and CPU, the refusal of `set_disk_params` for the surge), and from
 the largest 64-bit average that is 10,027 steps. So bringing the figures up
-takes AT MOST 10,028 SINGLE STEPS AND ONE CLOSED STEP FOR EACH OF THE THREE
-FIGURES (bandwidth, CPU, the surge), and makes at most 32 points of the
-index. (At the defaults: 2,432 for the surge's 60 blocks, 196 for the 5 of
-bandwidth and CPU.)
+takes AT MOST 10,028 SINGLE STEPS FOR EACH OF THE THREE FIGURES (bandwidth,
+CPU, the surge), and one closed step in each of the two parts it is taken in
+(below), and makes at most 32 points of the index. (At the defaults: 2,432
+for the surge's 60 blocks, 196 for the 5 of bandwidth and CPU.)
 
 THE ROUNDS OF A FALL. Inside a step an adjuster's fall over the windows that
 ran out is its own loop, one round a window, ending at its floor, as in every
@@ -498,10 +500,17 @@ largest value needs more to reach its floor ("A HALVING TIME HAS A SHORTER
 LIMIT", above). A single step, handed one window at most, makes one round at
 most; the blocks taken at once make one fall and at most a round more; and
 where the last block passed is a single step it makes one fall, and nothing
-is taken at once after it. So bringing the figures up makes AT MOST 210,029
-ROUNDS (10,028, 200,000 and 1) FOR EACH OF THE THREE FIGURES, whatever the
-time passed. The loop is cut nowhere: the bound is on what may be set, and on
-the time a step is handed.
+is taken at once after it. So one roll makes at most 210,029 rounds (10,028,
+200,000 and 1). BRINGING THE FIGURES UP TAKES THE ROLL IN TWO PARTS where a
+block whose number is a multiple of ten passed before the last one (to that
+block, for the history, and on), and each part may end in blocks taken at
+once. The single steps of the two parts are those of the one roll and the
+fall is one; each run of an adjuster after the run that ended the fall finds
+the value at its floor and makes one round, and there are three such runs at
+most. So bringing the figures up makes AT MOST 210,031 ROUNDS (10,028,
+200,000 and 3) FOR EACH OF THE THREE FIGURES, whatever the time passed. The
+loop is cut nowhere: the bound is on what may be set, and on the time a step
+is handed.
 
 WHAT A STRETCH OF BLOCKS WITH NO BILLED TRANSACTION LOSES. Not the figures,
 where its blocks came no more than a window apart: they are what a step at
