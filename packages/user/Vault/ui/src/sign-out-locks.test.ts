@@ -202,7 +202,7 @@ const inApp = async (place: Place, account = ACCOUNT) => {
     };
 };
 /** Whether `account`'s vault is open, asked in the vault's own storage as its pages ask. */
-const vault = (place: Place, account = ACCOUNT) => at(place).session.stateOf(account);
+const vault = (place: Place, account = ACCOUNT) => at(place).session.ownStateOf(account);
 /** The account's vault on this chain as its storage keeps it. */
 const record = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults").get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
 /** A page of the vault starts in `place` (own-page.ts): the accounts whose kept key it took. */

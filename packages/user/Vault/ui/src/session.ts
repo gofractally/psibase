@@ -41,13 +41,6 @@ export const idOf = async (account: string) => store.vaultId(bytesToHex(await ch
 
 export type State = "none" | "locked" | "unlocked";
 
-export const stateOf = async (account: string): Promise<State> => {
-    const id = await idOf(account);
-    const record = await store.load(id);
-    if (!record) return "none";
-    return (await store.recall(id)) ? "unlocked" : "locked";
-};
-
 /**
  * THE STATE OF THE ACCOUNT'S OWN VAULT, AS AN APP IS TOLD IT AND AS THE VAULT'S OWN PAGE DRAWS IT (store.ts `ownState`;
  * answer.ts, page.ts): a vault that carries the mark of a new account's making is nobody's yet, and is "none", open or

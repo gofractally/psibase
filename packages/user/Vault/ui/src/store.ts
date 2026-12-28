@@ -780,9 +780,9 @@ const openingOf = async (record: VaultRecord | undefined): Promise<Uint8Array | 
  * V, if the vault is unlocked here, WHETHER OR NOT THE VAULT IS THE ACCOUNT'S OWN YET: also of a record that carries
  * the mark of a new account's making (`VaultRecord.provisional`).
  *
- * FOR THE VAULT'S OWN PAGES AND THE OPENING ITSELF (session.ts `stateOf`, `openWith`, `secretByPasskey`; passkey/;
- * enter/page.ts), and for the question whether a vault's holder locked it (keystore.ts `lockedByHolder`, which uses
- * no key). WHAT ANSWERS AN APP, OR MAKES A KEY FOR ONE, READS `recallOwn`.
+ * FOR THE VAULT'S OWN PAGES AND THE OPENING ITSELF (session.ts `openWith`, `secretByPasskey`; passkey/; enter/page.ts),
+ * and for the question whether a vault's holder locked it (keystore.ts `lockedByHolder`, which uses no key). WHAT
+ * ANSWERS AN APP, OR MAKES A KEY FOR ONE, READS `recallOwn`.
  */
 export const recall = async (id: string): Promise<Uint8Array | undefined> => openingOf(await load(id));
 

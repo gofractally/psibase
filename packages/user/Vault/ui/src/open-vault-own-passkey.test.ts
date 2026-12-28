@@ -162,7 +162,7 @@ const NOT_HERS = { title: "Not this account's passkey", detail: "That passkey is
 /** Whether alice's vault here has what a backup file is checked against, as the pages ask before they offer the file. */
 const checkable = () => store.hasCheck(record());
 /** Whether alice's vault is open here now, as the pages look after the vault's answer. */
-const openNow = async () => (await session.stateOf("alice")) === "unlocked";
+const openNow = async () => (await session.ownStateOf("alice")) === "unlocked";
 
 describe("THE VAULT'S OWN UNLOCK AT AN OPEN VAULT, the passkey used for the vault's own page (passkey/ops.ts `openOwnWith`)", () => {
     it("A PASSKEY THAT OPENS NO WRAPPER AND DOES NOT MAKE THE KEY THE CHAIN NAMES FOR ALICE: nothing is added, nothing is proved, the record is as it was, and the page says it is not her passkey", async () => {
@@ -251,7 +251,7 @@ describe("THE OPENING OF A SIGN-IN AND OF THE PAGE ON THE WAY INTO AN APP TAKES 
     it("THE CALLER DID NOT READ THE CHAIN, AND THE PASSKEY OPENS A WRAPPER: the vault's own passkey opens it, as ever, and her key is kept", async () => {
         await opened(OWN);
         await store.lock(ID);
-        expect([await signedIn(OWN, false), record()!.wrappers.length, await session.stateOf("alice"), await keys()]).toEqual(["unlocked", 1, "unlocked", { keeps: true, kept: [{ apart: false }] }]);
+        expect([await signedIn(OWN, false), record()!.wrappers.length, await session.ownStateOf("alice"), await keys()]).toEqual(["unlocked", 1, "unlocked", { keeps: true, kept: [{ apart: false }] }]);
     });
 
     it("THE CALLER DID NOT READ THE CHAIN, AND THERE IS NO VAULT HERE (the page took the passkey by what it says, enter/page.ts): the vault is made with it, and her key is kept", async () => {
@@ -271,7 +271,7 @@ describe("THE OPENING OF A SIGN-IN AND OF THE PAGE ON THE WAY INTO AN APP TAKES 
         reads = (id) => void (id === ID && ++seen === 1 && epoch.raiseEpoch("alice"));
         const ended = await ending(ops.adopt(kept, "alice", 0n, 0n, begun, false).finally(() => kept.wipe()));
         reads = undefined;
-        expect([seen > 0, ended, await session.stateOf("alice"), await keys()]).toEqual([true, LOCKED_MEANWHILE, "locked", NO_KEY]);
+        expect([seen > 0, ended, await session.ownStateOf("alice"), await keys()]).toEqual([true, LOCKED_MEANWHILE, "locked", NO_KEY]);
     });
 
     it.each(["pk/adopt", "pk/open-vault"] as const)("THE FRAME'S REQUEST %s, which the sign-in page makes once it found the passkey to make the account's key: the open vault gives a replaced passkey its wrapper", async (op) => {
