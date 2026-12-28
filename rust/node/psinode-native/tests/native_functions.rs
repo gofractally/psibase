@@ -2009,6 +2009,9 @@ fn modes_and_local_checks() {
     let mut chain = Chain::new("modes");
     admit_the_conformance_module_as_verify_code(&mut chain);
     chain.set_privileged(true);
+    // (the conformance module has no operation for `getCalledServices`:
+    // the probe of that call is the code named by its hash)
+    let probe = hash_of(&store_code(&mut chain, &called_services_probe(), 0));
     let script = |ops: &[(u32, Vec<Arg>)]| {
         let mut data = MAGIC.to_vec();
         for (op, args) in ops {
@@ -2602,6 +2605,16 @@ fn modes_and_local_checks() {
             failures.push(format!("{name}: expected {expected:?}, got {error:?}"));
         }
     }
+    // One row more, of a module of its own
+    let error = act_in(
+        &chain,
+        DbMode::verify(),
+        psibase::action_by_hash(&probe, MethodNumber::new(PROBE_ASKS), &[]),
+    )
+    .err();
+    if error.as_deref() != Some("getCalledServices requires privileges") {
+        failures.push(format!("by hash: getCalledServices: got {error:?}"));
+    }
     // NEITHER KIND OF VERIFY CODE HAS THE TWO HANDLES A SERVICE STARTS
     // WITH (gofractally/psibase#3406, rule 6). Each call that names a
     // handle finds none under number 0 and none under number 1: the code
@@ -2744,6 +2757,234 @@ fn storage_usage_is_as_the_vectors_say() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The method of [`CALLED_SERVICES_PROBE`] by which it runs its script
+/// and then asks.
+const PROBE_ASKS: u64 = 2;
+
+/// THE PROBE OF `getCalledServices`: a service that makes the calls a
+/// script names and then asks the node which services its execution has
+/// called.
+///
+/// Called by method 0 it does nothing. By any other it runs the script
+/// its arguments hold, call by call ([`probe_call`]), each as itself and
+/// with a destination of 16 bytes; by 1 no more. By [`PROBE_ASKS`] it
+/// then asks three times, once by each form of the destination rule, and
+/// returns its memory from 1024 to the end of what its `psibase_alloc`
+/// has given room for (which starts at 4096 and gives each byte once):
+///
+/// - at 1024, 1032 and 1040, the three results;
+/// - asked with room for 1,024 bytes, at 1072;
+/// - asked with room for 8 bytes, at 1048, where 24 bytes held EE;
+/// - asked with no destination: where its `psibase_alloc` said.
+const CALLED_SERVICES_PROBE: &str = r#"
+(module
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+  (import "env" "getCalledServices" (func $told (param i32 i32) (result i64)))
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 1048)
+    "\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee\ee")
+  (global $top (mut i32) (i32.const 4096))
+  (func (export "psibase_alloc") (param $size i32) (result i32)
+    (local $at i32)
+    (local.set $at (global.get $top))
+    (global.set $top (i32.add (local.get $at) (local.get $size)))
+    (local.get $at))
+  (func (export "called")
+    (param $sender i64) (param $self i64) (param $method i64)
+    (param $at i32) (param $len i32)
+    (local $end i32) (local $size i32)
+    (if (i64.eqz (local.get $method)) (then (return)))
+    (local.set $end (i32.add (local.get $at) (local.get $len)))
+    (block $ran
+      (loop $next
+        (br_if $ran (i32.ge_u (local.get $at) (local.get $end)))
+        (local.set $size (i32.load (i32.add (local.get $at) (i32.const 24))))
+        (drop (call $call
+          (local.get $self)
+          (i64.load (local.get $at))
+          (i64.load (i32.add (local.get $at) (i32.const 8)))
+          (i32.add (local.get $at) (i32.const 28))
+          (local.get $size)
+          (i64.load (i32.add (local.get $at) (i32.const 16)))
+          (i32.const 16) (i32.const 16)))
+        (local.set $at
+          (i32.add (local.get $at) (i32.add (local.get $size) (i32.const 28))))
+        (br $next)))
+    (if (i64.eq (local.get $method) (i64.const 1)) (then (return)))
+    (i64.store (i32.const 1024) (call $told (i32.const 1072) (i32.const 1024)))
+    (i64.store (i32.const 1032) (call $told (i32.const 1048) (i32.const 8)))
+    (i64.store (i32.const 1040) (call $told (i32.const 0) (i32.const 0)))
+    (call $setRetval
+      (i32.const 1024) (i32.sub (global.get $top) (i32.const 1024)))))
+"#;
+
+fn called_services_probe() -> Vec<u8> {
+    wat::parse_str(CALLED_SERVICES_PROBE).unwrap()
+}
+
+/// One call of the probe's script: the service, the method, the flags
+/// (8 bytes each), the size of the arguments (4 bytes), the arguments.
+/// A call of code by its hash is `service` 0 with the 32 bytes of the
+/// hash before the arguments (doc/consensus/claims-build.md, H.5).
+fn probe_call(service: u64, method: u64, flags: u64, args: &[u8]) -> Vec<u8> {
+    let mut call = Vec::new();
+    for word in [service, method, flags] {
+        call.extend_from_slice(&word.to_le_bytes());
+    }
+    call.extend_from_slice(&(args.len() as u32).to_le_bytes());
+    call.extend_from_slice(args);
+    call
+}
+
+/// The action that has the probe under `service` run `script` and ask
+fn probe_asks(service: AccountNumber, script: Vec<u8>) -> Action {
+    Action {
+        sender: service,
+        service,
+        method: MethodNumber::new(PROBE_ASKS),
+        rawData: script,
+    }
+}
+
+/// THE BYTES THE PROBE WAS TOLD, from what it returned, and that the three
+/// forms of the destination rule told it the same (the rule of
+/// `kvGetStorageUsage` and of every answer of the node,
+/// doc/consensus/host-api.md, section 3).
+fn told_the_probe(returned: &[u8]) -> Vec<u8> {
+    let word = |at: usize| i64::from_le_bytes(returned[at..at + 8].try_into().unwrap());
+    // With room for all of it: the size, and that many bytes
+    let size = word(0) as usize;
+    assert!((8..=1024).contains(&size), "told {size} bytes");
+    let told = &returned[48..48 + size];
+    // With room for 8 bytes: the whole size all the same, the first 8
+    // bytes, and the bytes after them as they were
+    assert_eq!(word(8) as usize, size);
+    assert_eq!(returned[24..32], told[..8]);
+    assert_eq!(returned[32..48], [0xee; 16]);
+    // With no destination: the size above the place its `psibase_alloc`
+    // gave, which was asked for exactly that many bytes (they are the
+    // last it gave room for)
+    assert_eq!((word(16) >> 32) as usize, size);
+    let at = (word(16) & 0xffff_ffff) as usize - 1024;
+    assert_eq!(returned[at..], *told);
+    told.to_vec()
+}
+
+/// The names in such bytes: 8 bytes each, the low byte first
+fn names_in(told: &[u8]) -> Vec<u64> {
+    assert_eq!(told.len() % 8, 0);
+    told.chunks(8)
+        .map(|name| u64::from_le_bytes(name.try_into().unwrap()))
+        .collect()
+}
+
+/// `getCalledServices` (doc/consensus/service-count.md, "What a
+/// privileged service is told"): A SERVICE WITH THE PRIVILEGE IS TOLD THE
+/// NAMES ITS EXECUTION HAS CALLED SO FAR. The accounts the execution has
+/// counted in its own run mode, each once, the lowest number first, 8
+/// bytes a name with the low byte first. Not what was called in another
+/// run mode, and not the code a service asked by its hash. An execution
+/// starts with none of the names of the one before. No other code is
+/// told: not a service without the privilege, not code named by its
+/// hash, not an index service.
+#[test]
+fn a_privileged_service_is_told_the_names_its_execution_has_called() {
+    const REFUSED: &str = "getCalledServices requires privileges";
+    let mut chain = Chain::new("called-services");
+    // (the conformance service stores the codes)
+    chain.set_privileged(true);
+    let probe_code = store_code(&mut chain, &called_services_probe(), 0);
+    let idle_code = store_code(&mut chain, &wat::parse_str(IDLE_WAT).unwrap(), 0);
+    // The probe with the privilege and without it. Three accounts that do
+    // nothing when called: `twice` is below `low` as a number and above
+    // it byte by byte (ff 00 against 00 01). One that may be called in
+    // the other run mode.
+    let account = AccountNumber::new;
+    let (probe, plain) = (account(0x1_0000_0000), account(0x2_0000_0000));
+    let (high, low, twice) = (
+        account(0xff00_0000_0000_0001),
+        account(0x0100),
+        account(0x00ff),
+    );
+    let other_mode = account(0x0300);
+    give_code_with(&mut chain, &[probe], &probe_code, CodeRow::IS_PRIVILEGED);
+    give_code(&mut chain, &[plain], &probe_code);
+    give_code(&mut chain, &[high, low, twice], &idle_code);
+    give_code_with(
+        &mut chain,
+        &[other_mode],
+        &idle_code,
+        CodeRow::ALLOW_SUBJECTIVE_MODE,
+    );
+    {
+        // Two executions of one context
+        let bc = chain.block();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::transaction(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let told = |script: Vec<u8>| -> Vec<u64> {
+            if let Err(e) = tc.exec_non_trx_action(0, probe_asks(probe, script)) {
+                panic!("{}", e.what());
+            }
+            let trace = tc.take_trace();
+            names_in(&told_the_probe(&trace.action_traces[0].raw_retval))
+        };
+        // The probe calls a high number, a low one, itself, one twice,
+        // one in the RPC run mode and one code by its hash, and asks
+        let script = [
+            probe_call(high.value, 0, 0, &[]),
+            probe_call(low.value, 0, 0, &[]),
+            probe_call(probe.value, 0, 0, &[]),
+            probe_call(twice.value, 0, 0, &[]),
+            probe_call(twice.value, 0, 0, &[]),
+            probe_call(other_mode.value, 0, 1, &[]),
+            probe_call(0, 0, RUN_MODE_VERIFY, &hash_of(&idle_code)),
+        ]
+        .concat();
+        assert_eq!(
+            told(script),
+            [twice.value, low.value, probe.value, high.value]
+        );
+        // The next execution has called itself and no more
+        assert_eq!(told(Vec::new()), [probe.value]);
+    }
+    // A service without the privilege
+    assert_eq!(
+        act_in(&chain, DbMode::transaction(), probe_asks(plain, Vec::new())),
+        Err(REFUSED.to_string())
+    );
+    // Code named by its hash has no flag, whose code it is: the code of
+    // a claim, and code that a service with the privilege asks
+    let by_hash = hash_of(&probe_code);
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::verify(),
+            psibase::action_by_hash(&by_hash, MethodNumber::new(PROBE_ASKS), &[]),
+        ),
+        Err(REFUSED.to_string())
+    );
+    let asks_its_code = probe_call(0, PROBE_ASKS, RUN_MODE_VERIFY, &by_hash);
+    assert_eq!(
+        act_in(
+            &chain,
+            DbMode::transaction(),
+            probe_asks(probe, asks_its_code)
+        ),
+        Err(REFUSED.to_string())
+    );
+    // An index service, which is refused every call but its own
+    assert_eq!(
+        act_in(&chain, DbMode::index(1), probe_asks(probe, Vec::new())),
+        Err("an index service cannot call getCalledServices".to_string())
+    );
 }
 
 /// A chain whose stored config row has the two members that
@@ -5379,6 +5620,9 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
     let mut chain = Chain::new("verify-call-table");
     admit_the_conformance_module_as_verify_code(&mut chain);
     chain.set_privileged(true);
+    // (the conformance module has no operation for `getCalledServices`:
+    // the probe of that call is asked for that row)
+    let probe = hash_of(&store_code(&mut chain, &called_services_probe(), 0));
     // The callee is the conformance module, named by the hash of its code
     let code = conf_hash(&chain);
     let run = MethodNumber::from("run").value;
@@ -5610,6 +5854,15 @@ fn the_code_a_service_asks_is_held_to_what_verify_code_may_ask() {
                     "{name} ({mode:?}): expected {expected:?}, got {error:?}"
                 ));
             }
+        }
+        // One row more, of a module of its own
+        let asks_the_probe = o()
+            .call_code(conf().value, &probe, PROBE_ASKS, &[], RUN_MODE_VERIFY, 16)
+            .returns(&[1])
+            .done();
+        let error = script_in(&chain, mode, asks_the_probe).err();
+        if error.as_deref() != Some("getCalledServices requires privileges") {
+            failures.push(format!("getCalledServices ({mode:?}): got {error:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -6177,11 +6430,21 @@ fn two_pages() -> Vec<u8> {
 /// Gives accounts stored code by the node's own hand, as `set_privileged`
 /// writes a code row: each runs `code`, with no flag.
 fn give_code(chain: &mut Chain, accounts: &[AccountNumber], code: &psibase::CodeByHashRow) {
+    give_code_with(chain, accounts, code, 0)
+}
+
+/// The same with these flags in each row
+fn give_code_with(
+    chain: &mut Chain,
+    accounts: &[AccountNumber],
+    code: &psibase::CodeByHashRow,
+    flags: u64,
+) {
     let bc = chain.block();
     for account in accounts {
         let row = CodeRow {
             codeNum: *account,
-            flags: 0,
+            flags,
             codeHash: code.codeHash,
             vmType: code.vmType,
             vmVersion: code.vmVersion,
