@@ -12,6 +12,12 @@
 // the mark going, and by no other opening: that its own passkey opens a wrapper says whose the vault's passkey is,
 // and not whose the account is.
 //
+// AND WHERE A PASSKEY THAT IS FOUND SO OPENS NONE OF ITS WRAPPERS, THE VAULT IS STARTED AGAIN (session.ts `openWith`;
+// store.ts `create`). A vault's secret is the account's own passkey's, and a vault that carries the mark holds
+// nothing: its record is replaced by a vault made as a first one is made, with that passkey's own secret, the check
+// value of it, its one wrapper, and the count of the vault it replaces and one more. Open or locked alike. A vault
+// without the mark is never replaced (open-vault-own-passkey.test.ts; record-writers.test.ts).
+//
 // THE STORE IS THE REAL ONE over the stand-in the vault's tests share (browser.testkit.ts), and the door is the real
 // one (answer.ts), asked as Supervisor asks it: as an app, and as its `host` for an app's plugin and for the plugins'
 // key store.
@@ -20,7 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver, fakeJar } from "./browser.testkit";
 import { ERASABLE, IMPORTED } from "./core";
-import { accountNumber } from "./derive";
+import { accountNumber, stateKey } from "./derive";
 import { ownUnlockSays } from "./opened-with-words";
 import { activeSecret, exportedKeyPem, ownerSecret, publicKeyHex, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { userIdFor } from "./passkey/labels";
@@ -229,6 +235,19 @@ const told = async () => ((await ending(answer("notes", "alice", { op: "status" 
 const copied = () => structuredClone(record());
 /** The signing keys the vault's key store keeps. */
 const keysKept = () => [...rows.keys()].filter((id) => id.startsWith("key:"));
+/** Of each of them, whether it carries the mark that the vault here was not opened by the passkey it is from (keystore.ts `apart`). */
+const keysApart = () => [...rows.entries()].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { apart?: boolean }).apart === true);
+/** The passkeys alice's record has a wrapper for, each named by the number its secret is made of here. */
+const madeFor = () => record()!.wrappers.map((wrapper) => wrapper.credentialId[0]);
+/** Whether alice's vault is open here with the secret the passkey `secret` makes for her by itself (what is read to tell is wiped). */
+const openWithSecretOf = async (secret: number) => {
+    const v = await store.recall(idOf("alice"));
+    const own = v !== undefined && bytesToHex(v) === bytesToHex(passkey(secret, "alice").p);
+    v?.fill(0);
+    return own;
+};
+/** Whether the check value alice's record keeps is of the secret the passkey `secret` makes for her (store.ts `opensCheck`). */
+const checkIsOf = (secret: number) => store.opensCheck(idOf("alice"), stateKey(passkey(secret, "alice").p, { chainId: CHAIN, account: "alice" }), record()!.check);
 /** How an opening ended: what it answered, or the words it failed with. */
 const openingEnded = (run: Promise<unknown>): Promise<unknown> =>
     run.then(
@@ -291,12 +310,12 @@ describe("ONCE THE VAULT IS THE ACCOUNT'S OWN IT SERVES, by each road that takes
         expect({ mark: record()!.provisional, served: await served() }).toEqual({ mark: undefined, served: SERVED });
     });
 
-    it("THE ACCOUNT'S OWN PASSKEY, FOUND TO BE THE ACCOUNT'S, AT THE OPEN VAULT A GIVEN-UP SIGN-UP LEFT: it is given a wrapper, the mark is gone, and the requests are answered", async () => {
+    it("THE ACCOUNT'S OWN PASSKEY, FOUND TO BE THE ACCOUNT'S, AT THE OPEN VAULT A GIVEN-UP SIGN-UP LEFT, of which it opens no wrapper: THE VAULT IS STARTED AGAIN with that passkey's own secret and its one wrapper, the mark is gone, and the requests are answered", async () => {
         await signedInByKeyFile();
         await markedOpen();
         const k = passkey(OTHER, "alice");
-        expect(await openVault(session, store, "alice", k.key, k.credentialId, { derived: k.p, foundOwn: true })).toBe("unlocked");
-        expect({ mark: record()!.provisional, wrappers: record()!.wrappers.length, served: await served() }).toEqual({ mark: undefined, wrappers: 2, served: SERVED });
+        expect(await openVault(session, store, "alice", k.key, k.credentialId, { derived: k.p, foundOwn: true })).toBe("created");
+        expect({ mark: record()!.provisional, madeFor: madeFor(), ownSecret: await openWithSecretOf(OTHER), served: await served() }).toEqual({ mark: undefined, madeFor: [OTHER], ownSecret: true, served: SERVED });
     });
 
     it("AN OWN VAULT THAT IS LOCKED IS TOLD AS LOCKED, not as none, and a ticket for its own page is given: only the mark makes a vault none to an app", async () => {
@@ -411,9 +430,79 @@ describe("THE VAULT'S OWN UNLOCK AT A VAULT THAT CARRIES THE MARK ASKS THE CHAIN
         },
     );
 
-    it("THE ACCOUNT'S OWN PASSKEY, WHICH THE CHAIN NAMES AND WHICH OPENS NO WRAPPER, at the marked vault OPEN: it is given a wrapper beside the one that is there, the mark is gone, and the requests are answered", async () => {
-        await markedOpen();
-        expect([await ownUnlock(OTHER, chainNaming(OTHER)), chainAsked]).toEqual([{ outcome: "unlocked" }, 1]);
-        expect({ mark: record()!.provisional, wrappers: record()!.wrappers.length, served: await served() }).toEqual({ mark: undefined, wrappers: 2, served: SERVED });
-    });
+});
+
+describe("A VAULT THAT CARRIES THE MARK IS STARTED AGAIN BY A PASSKEY THAT IS FOUND TO BE THE ACCOUNT'S BY THE KEY THE CHAIN NAMES AND OPENS NONE OF ITS WRAPPERS (session.ts `openWith`): a vault's secret is the account's own passkey's, and a vault that carries the mark holds nothing", () => {
+    it.each(MARKED)(
+        "THE VAULT'S OWN UNLOCK, THE CHAIN NAMES THE KEY THE PASSKEY MAKES, the marked vault %s: the chain is asked once and THE VAULT IS STARTED AGAIN. Its record is a vault made with that passkey's own secret: the check value of it, its one wrapper and no other, the count of the vault it replaces and one more, no mark; and the requests are answered",
+        async (_what, kept) => {
+            await kept();
+            const count = store.locksOf(record());
+            expect([await ownUnlock(OTHER, chainNaming(OTHER)), chainAsked]).toEqual([{ outcome: "created" }, 1]);
+            expect({ mark: record()!.provisional, madeFor: madeFor(), ownSecret: await openWithSecretOf(OTHER), check: await checkIsOf(OTHER), count: store.locksOf(record()), served: await served() }).toEqual({
+                mark: undefined,
+                madeFor: [OTHER],
+                ownSecret: true,
+                check: true,
+                count: count + 1,
+                served: SERVED,
+            });
+        },
+    );
+
+    it.each(
+        MARKED.flatMap(([state, kept]): [string, string, () => ChainSays, unknown, () => Promise<void>][] => [
+            [state, "THE CHAIN'S RECORD OF ALICE CANNOT BE READ", () => UNREAD, { outcome: "not-checked" }, kept],
+            [state, "THE CHAIN NAMES THE KEY OF ANOTHER PASSKEY", () => chainNaming(SIGN_UP), { outcome: "not-its-passkey", read: true }, kept],
+            [state, "THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE", () => NO_ACCOUNT, { outcome: "not-its-passkey", read: true }, kept],
+        ]),
+    )(
+        "THE VAULT'S OWN UNLOCK, the marked vault %s, %s, and a passkey that opens none of its wrappers and says alice: THE VAULT IS NOT STARTED AGAIN. Nothing is opened, the record is as it was, and nothing is written",
+        async (_state, _what, chain, ended, kept) => {
+            await kept();
+            const before = new Map(rows);
+            const was = copied();
+            expect([await ownUnlock(OTHER, chain(), "alice"), chainAsked, record(), writtenSince(before), await told()]).toEqual([ended, 1, was, [], "none"]);
+        },
+    );
+
+    it.each(MARKED)(
+        "THE OPENING OF A PAGE THAT FOUND THE PASSKEY TO BE THE ACCOUNT'S BY THE KEY (passkey/ops.ts `adopt`, as the page on the way into an app and the terminal's sign-in page of the vault call it), a passkey that opens none of its wrappers, the marked vault %s: THE VAULT IS STARTED AGAIN with that passkey's own secret, and the account's key is kept as one whose passkey opened the vault here",
+        async (_what, kept) => {
+            await kept();
+            const begun = await ops.unlockBegins("alice");
+            const unlocked = await used(OTHER);
+            const adopted = await ops.adopt(unlocked, "alice", 0n, 0n, begun, true).finally(() => unlocked.wipe());
+            expect({ vault: adopted.vault, apart: keysApart(), mark: record()!.provisional, madeFor: madeFor(), ownSecret: await openWithSecretOf(OTHER), told: await told() }).toEqual({
+                vault: "created",
+                apart: [false],
+                mark: undefined,
+                madeFor: [OTHER],
+                ownSecret: true,
+                told: "unlocked",
+            });
+        },
+    );
+
+    it.each(MARKED)(
+        "THE SAME OPENING, TOLD THAT NOBODY FOUND THE PASSKEY TO BE THE ACCOUNT'S, a passkey that opens none of its wrappers and says alice, the marked vault %s: THE VAULT IS NOT STARTED AGAIN. The vault answers that it opens nothing, no key is kept, nothing is written, and the mark stands",
+        async (_what, kept) => {
+            await kept();
+            const before = new Map(rows);
+            const begun = await ops.unlockBegins("alice");
+            const unlocked = await used(OTHER, "alice");
+            const adopted = await ops.adopt(unlocked, "alice", 0n, 0n, begun, false).finally(() => unlocked.wipe());
+            expect([adopted.vault, keysKept(), writtenSince(before), record()!.provisional]).toEqual(["wrong-passkey", [], [], true]);
+        },
+    );
+
+    it.each(MARKED.flatMap(([state, kept]) => (["pk/adopt", "pk/open-vault"] as const).map((op): [string, string, () => Promise<void>] => [op, state, kept])))(
+        "THE FRAME'S REQUEST %s, which the sign-in page makes once it found the passkey to make the account's key, a passkey that opens none of its wrappers, the marked vault %s: THE VAULT IS STARTED AGAIN with that passkey's own secret",
+        async (op, _state, kept) => {
+            await kept();
+            const { handle } = await ops.holdAndDescribe(await used(OTHER));
+            const answered = await ops.passkeyOp(op === "pk/adopt" ? { op, handle, account: "alice", ownerSeq: "0", activeSeq: "0" } : { op: "pk/open-vault", handle, account: "alice" });
+            expect([answered, record()!.provisional, madeFor(), await openWithSecretOf(OTHER)]).toEqual([expect.objectContaining(op === "pk/adopt" ? { vault: "created" } : { outcome: "created" }), undefined, [OTHER], true]);
+        },
+    );
 });

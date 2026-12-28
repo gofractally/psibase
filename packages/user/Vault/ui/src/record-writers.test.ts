@@ -541,9 +541,11 @@ describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK
             const by = await readsBy(oldUnlock);
             expect(by).toEqual(left === LEFT[0] ? ["load", "markRooted", "keepCheck", "confirm", "noteOpenedBy", "remember"] : ["load", "keepPortable", "keepPortable", "keepCheck", "confirm", "noteOpenedBy", "remember"]);
             for (const done of NEW)
-                // (Made anew and not open yet before the old unlock's first look, the vault is to that unlock one that
-                // its passkey opens nothing of: the wrong passkey's road, which writes nothing.)
-                for (let nth = done === NEW[0] ? 2 : 1; nth <= by.length; ++nth) {
+                // (Before the old unlock's first look too. The new sign-up's vault carries the mark, and the old
+                // unlock's passkey, which was found to be the account's, opens none of its wrappers: it would start
+                // that vault again, and that making is held to the count it read on the old one, as its other writes
+                // are.)
+                for (let nth = 1; nth <= by.length; ++nth) {
                     await leftBySignUp(left);
                     const theirs = await theirsOver(done);
                     let seen = 0;
@@ -578,6 +580,92 @@ describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK
         }).toEqual({ ended: "created", moved: 1, told: [was + 1], madeFor: [LATER], checkOfItsSecret: true, openWithItsSecret: true });
         expect([await ending(store.confirm(ID, was)), record()!.provisional]).toEqual([LOCKED_MEANWHILE, true]);
         expect([await ending(store.confirm(ID, told[0])), record()!.provisional]).toEqual([undefined, undefined]);
+    });
+});
+
+describe("A VAULT THAT CARRIES THE MARK IS STARTED AGAIN BY A MAKING THAT ASKS FOR IT, AND BY NO OTHER (store.ts `create`; session.ts `openWith`): the opening of a passkey that was found to be the account's and opens none of its wrappers asks, and it is held to the vault's count as a sign-up's making is", () => {
+    const THERE = "This account already has a vault in this browser.";
+    /** A sign-up's vault as it is left where the sign-up was given up: made for an account that never came to be, open, the mark standing. */
+    const leftBySignUp = async () => {
+        reads = undefined;
+        rows.clear();
+        const k = passkey(OWN);
+        await throughDoor(k, { forNewAccount: true, derived: k.p });
+    };
+    const madeFor = () => record()!.wrappers.map((w) => w.credentialId[0]);
+    /** The account's own passkey at the door, found to be the account's by the key: it opens no wrapper of the vault that was left. */
+    const ownPasskey = (how: OpenedHow = {}) => {
+        const k = passkey(LATER);
+        return throughDoor(k, { derived: k.p, foundOwn: true, ...how });
+    };
+    /** Whether alice's vault is open with the secret her own passkey makes by itself. */
+    const openWithItsSecret = async () => {
+        const v = await store.recall(ID);
+        const its = v !== undefined && bytesToHex(v) === bytesToHex(passkey(LATER).p);
+        v?.fill(0);
+        return its;
+    };
+
+    it("THE STORE'S MAKING, OVER A RECORD THAT IS THERE. Asked to start the vault again, and not for a new account, over a record that carries the mark: taken; the new record has no mark, its one wrapper, and the count of the one it replaces and one more. Asked, over a record WITHOUT the mark: refused, and the record is the very row. NOT asked, and not for a new account, over a record that carries the mark: refused, and the record is the very row", async () => {
+        const check = await checkOf(LATER);
+        const make = (again?: boolean) => ending(store.create(ID, wrapper(LATER), check, undefined, false, false, { locks: locks() }, again));
+
+        await leftBySignUp();
+        const was = locks();
+        expect({ ended: await make(true), mark: record()!.provisional, madeFor: madeFor(), count: locks() }).toEqual({ ended: was + 1, mark: undefined, madeFor: [LATER], count: was + 1 });
+
+        await ownVault();
+        const own = record()!;
+        expect({ ended: await make(true), written: writtenTo(own) }).toEqual({ ended: THERE, written: "nothing" });
+
+        await leftBySignUp();
+        const left = record()!;
+        expect({ ended: await make(), written: writtenTo(left) }).toEqual({ ended: THERE, written: "nothing" });
+    });
+
+    it("A FIRST MAKING THAT READ NO RECORD, AND A SIGN-UP OF THE NAME HAS MADE ITS VAULT BY THE TIME THAT MAKING WRITES: it did not ask to start a vault again, and is told there is one. The sign-up's record is byte for byte as that sign-up wrote it", async () => {
+        await leftBySignUp();
+        const theirs = record()!;
+        rows.clear();
+        // (The making's first read of the record is its look, which finds none; its second is inside the write that makes the vault.)
+        let seen = 0;
+        reads = (id) => {
+            if (id === ID && ++seen === 2) rows.set(ID, theirs);
+        };
+        const ended = await ending(ownPasskey());
+        reads = undefined;
+        expect({ seen, ended, written: writtenTo(theirs) }).toEqual({ seen: 2, ended: THERE, written: "nothing" });
+    });
+
+    it("LOCKED SINCE THE PASSKEY WAS ASKED FOR, NOTHING IS STARTED AGAIN: the opening fails with the sentence a lock has, and the vault that was left is as the lock left it. STARTED AGAIN, the count goes on from the vault it replaces: it moved by one, the maker is told the new one, the vault has the check value of the passkey's own secret and is open with it, and carries no mark", async () => {
+        await leftBySignUp();
+        const begun = { locks: locks() };
+        await store.lock(ID, false);
+        const locked = record()!;
+        expect({ ended: await ending(ownPasskey({ begun })), written: writtenTo(locked) }).toEqual({ ended: LOCKED_MEANWHILE, written: "nothing" });
+
+        await leftBySignUp();
+        await store.lock(ID, false);
+        const was = locks();
+        const told: number[] = [];
+        const ended = await ownPasskey({ begun: { locks: was, made: (count) => void told.push(count) } });
+        const made = record()!;
+        expect({
+            ended,
+            moved: locks() - was,
+            told,
+            mark: made.provisional,
+            madeFor: madeFor(),
+            checkOfItsSecret: await store.opensCheck(ID, stateKey(passkey(LATER).p, { chainId: CHAIN, account: "alice" }), made.check),
+            openWithItsSecret: await openWithItsSecret(),
+        }).toEqual({ ended: "created", moved: 1, told: [was + 1], mark: undefined, madeFor: [LATER], checkOfItsSecret: true, openWithItsSecret: true });
+    });
+
+    it("WHAT IS HELD FROM A BACKUP FILE UNDER THE NAME IS NEITHER TAKEN NOR ENDED WHERE THE VAULT IS STARTED AGAIN: the new vault has the passkey's own secret and no state, and what was held is held still", async () => {
+        await leftBySignUp();
+        await store.lock(ID, false);
+        await store.holdRestore(ID, new Uint8Array(32).fill(5), { nonce: new Uint8Array(12).fill(5), data: new Uint8Array(40).fill(5) });
+        expect({ ended: await ownPasskey(), openWithItsSecret: await openWithItsSecret(), state: record()!.state, held: await store.holdsRestore(ID) }).toEqual({ ended: "created", openWithItsSecret: true, state: undefined, held: true });
     });
 });
 

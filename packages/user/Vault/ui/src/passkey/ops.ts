@@ -432,8 +432,9 @@ const isOpen = async (id: string): Promise<boolean> => {
  * vault THE CHAIN IS ASKED BEFORE ANYTHING IS OPENED, whatever the passkey opens: a passkey that opens its wrapper is
  * the one the vault was made with, which says nothing of whose the account is. The record could not be read:
  * `"not-checked"`. Read, and not its key, or the chain has no such account: `"not-its-passkey"`. Read, and its key:
- * the opening, which takes the mark off (session.ts `openWith`, `foundOwn`). The record is as it was in the first
- * two. A vault with no mark asks the chain nothing where its passkey opens a wrapper.
+ * the opening, which takes the mark off, and which starts the vault again where the passkey opens none of its
+ * wrappers (session.ts `openWith`, `foundOwn`). The record is as it was in the first two. A vault with no mark asks
+ * the chain nothing where its passkey opens a wrapper.
  *
  * `chainOf`: reads the account's record from the chain; where it fails, the record counts as not read.
  */

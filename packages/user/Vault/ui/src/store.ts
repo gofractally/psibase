@@ -89,7 +89,10 @@ export interface VaultRecord {
      * state is written into one: `create`, `editContents`), and nothing is
      * read out of it for an app, open or locked (`recallOwn`, `ownState`).
      * If that sign-up is given up and the name is asked for again with a
-     * new passkey, this vault is made anew for that passkey. The mark goes
+     * new passkey, this vault is made anew for that passkey. And where a
+     * passkey that was found to be the account's, by the key the chain
+     * names, opens none of its wrappers, it is started again as that
+     * passkey's own vault (session.ts `openWith`). The mark goes
      * (`confirm`) where the sign-up that made the vault learns that its
      * account came to be, where the chain names the key that making kept
      * beside the vault (enter/page.ts), and where a passkey that was found
@@ -126,7 +129,7 @@ export interface VaultRecord {
      * (`Begun`: every write an unlock makes to this record), so that an unlock begun before a lock never lands after
      * it (gofractally/psibase#3462). Absent: never locked, 0 (`locksOf`).
      *
-     * AND A SIGN-UP THAT MAKES THE VAULT ANEW RAISES IT, over the one it replaces (`create`): the vault an unlock
+     * AND A MAKING THAT STARTS THE VAULT AGAIN RAISES IT, over the one it replaces (`create`): the vault an unlock
      * began on is then gone, which ends that unlock as a lock does.
      */
     locks?: number;
@@ -452,9 +455,9 @@ const copied = async (id: string) => {
  * vault's secret finds that out (`editContents`).
  *
  * `begun`: what the unlock that makes it read where it began. THE MAKING HOLDS ITSELF TO IT, in its own transaction:
- * the count of what it replaces (a sign-up's vault that is started again) is the one read then, and what else of the
- * account was kept here then (`Begun.beside`: its kept keys, which a sign-out removes) is read again and still
- * stands. Where not, nothing is made (`LockedMeanwhile`).
+ * the count of what it replaces (a vault that carries the mark and is started again: `again`) is the one read then,
+ * and what else of the account was kept here then (`Begun.beside`: its kept keys, which a sign-out removes) is read
+ * again and still stands. Where not, nothing is made (`LockedMeanwhile`).
  *
  * A VAULT THAT IS REPLACED IS GONE, AND THE COUNT MOVES AS BY A LOCK OF IT: the new vault has the old one's count and
  * one more. An unlock that began on the old vault holds every write it makes to the count it read then (`Begun`), so
@@ -466,14 +469,21 @@ const copied = async (id: string) => {
  * made with nothing in it, as nothing is written into it while the mark stands (`editContents`). Handed both, nothing
  * is made. That is its caller's fault and no race (asked again it is refused again), so it fails in words of its own
  * and not as an unlock that a lock overtook.
+ *
+ * `again`: THIS MAKING STARTS AGAIN A VAULT THAT CARRIES THE MARK, which holds nothing. ASKED FOR BY ITS CALLER, and
+ * taken only over a record that carries the mark: a sign-up's making asks (as it always did: none said, it is as
+ * `provisional`), and so does the opening of a passkey that was found to be the account's and opens none of that
+ * vault's wrappers (session.ts `openWith`). A making that did not ask is told there is a vault, whatever the record
+ * carries: one that read no record where it began never replaces a vault a sign-up made in the same moment. A VAULT
+ * WITHOUT THE MARK IS NEVER REPLACED, whoever asks.
  */
-export const create = async (id: string, wrapper: Wrapper, check: Check, state?: VaultRecord["state"], provisional = false, rooted = false, begun?: Begun): Promise<number> => {
+export const create = async (id: string, wrapper: Wrapper, check: Check, state?: VaultRecord["state"], provisional = false, rooted = false, begun?: Begun, again = provisional): Promise<number> => {
     const made = await update(
         id,
         (there, beside) => {
             if (provisional && state) throw new Error("A vault for a new account is made with nothing in it.");
-            // Only over one that was made for an account that never came to be.
-            if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
+            // Only over one that carries the mark, and only by a making that asked to start it again.
+            if (there && !(there.provisional && again)) throw new Error("This account already has a vault in this browser.");
             if (begun && (locksOf(there) !== begun.locks || begun.beside?.stand(beside) === false)) throw new LockedMeanwhile();
             return { id, revision: 1, wrappers: [wrapper], check, state, ...(provisional ? { provisional } : {}), ...(rooted ? { rooted } : {}), ...(there ? { locks: locksOf(there) + 1 } : {}) };
         },

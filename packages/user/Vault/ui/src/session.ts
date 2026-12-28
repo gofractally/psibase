@@ -132,6 +132,11 @@ export class NeedsPasskey extends Error {
  * - A vault: it is unlocked if the key opens one of its wrappers. If it
  *   opens none the vault is left exactly as it is: it is never replaced
  *   because it would not open.
+ * - A vault that carries the mark of a new account's making holds
+ *   nothing (store.ts `VaultRecord.provisional`): where the key opens
+ *   none of its wrappers and the caller found the passkey to be the
+ *   account's (`foundOwn`), it is started again, as a first vault is
+ *   made.
  *
  * `fresh`: the passkey was used just now for the vault's own page, which
  * may then do the one thing it asked for.
@@ -193,6 +198,13 @@ export const openWith = async (
      * AND ONLY THEN DOES A VAULT THAT CARRIES THE MARK BECOME THE ACCOUNT'S OWN (store.ts `VaultRecord.provisional`):
      * the mark goes in that opening, and no other opening that is not for a new account opens such a vault at all,
      * whatever its key opens.
+     *
+     * WHERE THE KEY OPENS NONE OF THAT VAULT'S WRAPPERS, THE VAULT IS STARTED AGAIN, open or locked alike: a vault's
+     * secret is the account's own passkey's, and a vault that carries the mark holds nothing. Its record is replaced
+     * by a vault made as a first one is made: this passkey's own secret (`derived`), the check value of it, its one
+     * wrapper, no mark, and the count of the vault it replaces and one more (store.ts `create`, which is asked for
+     * it and holds it to the count this unlock read). What is held from a backup file under the name is neither taken
+     * nor ended by it. A VAULT WITHOUT THE MARK IS NEVER REPLACED.
      */
     foundOwn: boolean,
 ): Promise<"created" | "restored" | "unlocked"> => {
@@ -213,8 +225,23 @@ export const openWith = async (
     // vault itself, the one that making wrote (over a vault a sign-up left it moves the count: store.ts `create`).
     let since = began.locks;
     try {
-        if (!record) {
-            const restoring = forNewAccount ? undefined : await store.takeRestore(id);
+        for (const wrapper of record?.wrappers ?? []) {
+            try {
+                v = await store.unwrap(id, key, wrapper);
+                break;
+            } catch {
+                // Not this wrapper's key.
+            }
+        }
+        // A VAULT THAT CARRIES THE MARK, OF WHICH THE KEY OPENS NO WRAPPER, IS STARTED AGAIN (this opening is then one
+        // whose caller found the passkey to be the account's: said above, where the record was read). It holds
+        // nothing, and a vault's secret is the account's own passkey's: the vault is made below as a first one is
+        // made, over the record that is there, open or locked. A vault without the mark is never replaced.
+        const again = !!record?.provisional && !forNewAccount && !v;
+        if (!record || again) {
+            // (Nothing that is held from a backup file is taken where a vault is started again, and nothing of it is
+            // ended: it stays where it is for its minutes.)
+            const restoring = forNewAccount || again ? undefined : await store.takeRestore(id);
             // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
             // made that one.
             v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
@@ -225,22 +252,18 @@ export const openWith = async (
             // record is never without it, however the making ends after that write.
             const checkKey = stateKey(v, { chainId: await chainId(), account });
             const check = await store.sealCheck(id, checkKey).finally(() => checkKey.fill(0));
-            since = await store.create(id, await store.wrap(id, key, credentialId, v), check, restoring?.state, forNewAccount, !!derived && same(v, derived), began);
+            // (THE MAKING IS ASKED TO START A VAULT AGAIN only by a sign-up's opening and by the one above: a first
+            // making that read no record is told there is a vault where a sign-up made one meanwhile. store.ts
+            // `create`.)
+            since = await store.create(id, await store.wrap(id, key, credentialId, v), check, restoring?.state, forNewAccount, !!derived && same(v, derived), began, forNewAccount || again);
             began.made?.(since);
             outcome = restoring ? "restored" : "created";
         } else {
-            for (const wrapper of record.wrappers) {
-                try {
-                    v = await store.unwrap(id, key, wrapper);
-                    break;
-                } catch {
-                    // Not this wrapper's key.
-                }
-            }
             let fromFile = false;
             if (!v) {
                 // THE KEY OPENS NO WRAPPER: the account's passkey was replaced (it was recovered with a new one), or
-                // the key is not the account's at all.
+                // the key is not the account's at all. (Of a vault that is kept: one that carries the mark was started
+                // again above, unless it is opened for the new account it was made for.)
                 //
                 // If the vault is unlocked here, V is at hand. WHERE THE CALLER FOUND THE PASSKEY TO BE THE ACCOUNT'S
                 // (`foundOwn`), V is wrapped for the new passkey too, checked to open with it, and from now on the
