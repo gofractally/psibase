@@ -1048,9 +1048,18 @@ mod tests {
                 }
                 spoil(database);
             });
+            let mut written = Vec::new();
             let failed =
-                create_snapshot(&shared, Options::default(), &mut Vec::new()).expect_err(what);
+                create_snapshot(&shared, Options::default(), &mut written).expect_err(what);
             assert_eq!(failed.0, words, "{what}");
+            // Nothing went out before the refusal. What the writer is
+            // handed is all that standard output, a pipe or a path that
+            // is a link gets: nothing is taken back from those.
+            assert!(
+                written.is_empty(),
+                "{what}: {} bytes were written before the refusal",
+                written.len()
+            );
             // The program: the same line, and no file, whole or in part.
             drop(shared);
             let out = tempfile::tempdir().unwrap();
