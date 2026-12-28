@@ -7,11 +7,11 @@
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"):
 //   1  ONE and TWO sign up by passkey and are in Home (one passkey each, made at the vault's page)
 //   2  ONE: Home's account menu has "＋ New shared account". ONE press of that row and THE PAGE IS UNDER THE DOCK
-//      (/new.html): no transaction, no passkey prompt. "Shared accounts" is an app of the store that a new person
-//      has not added, AND IS NOT ASKED TO ADD: the row is Home's own, and Home frames its page where the chain says
-//      the producers speak for the app's account (Home's README, decision 46). So no page of the App Store comes
-//      up on the way, nothing says "Add app", and the dock says no line of its own. Then the page: one form, one
-//      primary action, ONE alone in it ("You"), "1 of 1"
+//      (/new.html): no transaction, no passkey prompt. "Shared accounts" is an app that is not on a new person's
+//      Home, AND THE PERSON IS NOT ASKED TO ADD IT: the row is Home's own, and Home frames its page where the chain
+//      says the producers speak for the app's account (Home's README, decision 46). So the dock says no line of its
+//      own about the app, and nothing is typed under "Add an app". Then the page: one form, one primary action,
+//      ONE alone in it ("You"), "1 of 1"
 //   3  ONE names it, adds TWO: the page asks for "2 of 2". ONE press of "Create shared account" is ONE transaction
 //      and no passkey prompt. The page says it was made, with ONE in it and TWO "Invited", and "1 of 1": what it
 //      needs NOW is never more than the people who are in it. The chain says the same (the accounts service: it
@@ -66,7 +66,7 @@
 //         ACTION HERE WRITES ROWS: it invites three accounts (SET-UP, not walked: the command line's account makes
 //         two more shared accounts to be invited). The account has no fuel and never had disk of its own. ONE
 //         proposes; TWO presses "Approve and send" (the approval applied, the account's send refused), then "Not
-//         now". TWO opens Resources (Home's account menu, its row "Fuel") and reads "Disk in use" and the list of
+//         now". TWO opens Resources (its icon on Home's home screen) and reads "Disk in use" and the list of
 //         what each transaction did to their disk; goes back by the account menu: THE NOTICE IS BEFORE THE FORM, ITS
 //         "REVIEW" IN THE WINDOW AS THE PAGE OPENS, in a phone's window (390x844) and in a desk's (1280x800), with
 //         nothing scrolled: it has its approvals and is TWO's to send, and what waits for the person's own press
@@ -113,7 +113,7 @@
 // to be seen failing its own step.)
 import { ROOT, handOff, pushAsProducer } from "./chain-lib.mjs";
 import {
-    ENGINE, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
+    ENGINE, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromHomeScreen, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
     refusedNames, shot, signUp, step, tally, type, until, words,
 } from "./walk-lib.mjs"; // prettier-ignore
 
@@ -151,9 +151,8 @@ try {
     const sorted = (list) => [...list].sort();
     /**
      * Home's account menu, "＋ New shared account", for somebody who has NOT added the app: ONE press, and the page is
-     * under the dock. NOTHING ELSE IS PRESSED AND NOTHING IS SENT: no page of the App Store on the way (nothing before
-     * this in the walk opens the store, so no frame of it exists in the person's window), no "Add app", no line of
-     * the dock's own (the one over the store's page, or the plain one), no transaction, no passkey prompt.
+     * under the dock. NOTHING ELSE IS PRESSED AND NOTHING IS SENT: no line of the dock's own about the app (the one
+     * that tells a person to add it by its name), nothing typed under "Add an app", no transaction, no passkey prompt.
      */
     const openNew = async (p) => {
         const menu = await accountMenu(p);
@@ -162,23 +161,22 @@ try {
         check(words(await row.innerText()) === "＋ New shared account", `the row says "${words(await row.innerText())}"`);
         const before = counted(p);
         await press(p, p.page, p.page, "#panel-me.open #me-make-shared:visible", 'the account menu: "＋ New shared account"');
-        // WHAT HOME PUTS IN FRONT AT THE PRESS: the app's own page. (The App Store's page of it, where the person
-        // was asked to add the app first, is the fault this holds: gofractally/psibase#2765.)
-        const front = await until(`"New shared account" in front, or the App Store's page of ${APP}`, async () => {
+        // WHAT HOME PUTS IN FRONT AT THE PRESS: the app's own page. (The dock's line about the app in its place,
+        // where the person is told to add the app first, is the fault this holds: gofractally/psibase#2765.)
+        const front = await until(`"New shared account" in front, or the dock's line about ${APP}`, async () => {
             const active = (await homeState(p.page)).active;
-            return active === APP || active === "appstore" ? active : undefined;
+            return active === APP ? active : (await p.page.locator("#stray").isVisible().catch(() => false)) ? "the dock's line" : undefined;
         });
-        check(front === APP, `the press on Home's own row brought up the App Store's page of ${APP}, not the page it offers: "${words(await p.page.locator("#carried").innerText().catch(() => ""))}"`);
+        check(front === APP, `the press on Home's own row brought up the dock's line about ${APP}, not the page it offers: "${words(await p.page.locator("#stray").innerText().catch(() => ""))}"`);
         const frame = await until('"New shared account" under the dock', async () => {
             const at = frameOf(p.page, APP);
             return at && new URL(at.url()).pathname === "/new.html" ? at : undefined;
         });
         await frame.locator("#new-shared #handle").waitFor({ state: "visible", timeout: T });
         check(new URL(frame.url()).pathname === "/new.html", `the dock shows ${frame.url()}`);
-        check(!frameOf(p.page, "appstore"), `a page of the App Store was shown on the way to "New shared account"`);
-        // (The dock's two lines: the one over the store's page, with its "Not now", and the plain one for an address it frames nothing for.)
-        const lines = p.page.locator('#carried button[data-do="carried-no"], #stray');
-        check((await lines.count()) === 0, `the dock says a line of its own with the page: "${words((await p.page.locator("#carried, #stray").allInnerTexts()).join(" "))}"`);
+        // (The dock's own line: the one it says for an address it frames nothing for.)
+        const lines = p.page.locator("#stray");
+        check((await lines.count()) === 0, `the dock says a line of its own with the page: "${words((await lines.allInnerTexts()).join(" "))}"`);
         return { frame, cost: await costs(p, before, { pushes: 0 }, 'the row "＋ New shared account"') };
     };
 
@@ -198,7 +196,7 @@ try {
     await step(two, `1b. ${TWO} signs up by passkey, in a browser of their own`, () => signUp(two, TWO));
 
     if (stopAt >= 2)
-        await step(one, `2. ${ONE}: ONE press of the account menu's "＋ New shared account" and the page is under the dock: no transaction, no page of the App Store, no "Add app"; one form, one primary action, ${ONE} alone in it`, async () => {
+        await step(one, `2. ${ONE}: ONE press of the account menu's "＋ New shared account" and the page is under the dock: no transaction, no line of the dock's about the app; one form, one primary action, ${ONE} alone in it`, async () => {
             const opened = await openNew(one);
             page1 = opened.frame;
             check((await text(page1, "#new-shared h1")) === "New shared account", `the page's title is "${await text(page1, "#new-shared h1")}"`);
@@ -210,7 +208,7 @@ try {
             await inView(one.page, page1.locator("#create"), "Create shared account");
             await plainWords(one, page1, "New shared account, the form");
             await shot(one, one.page, "2-form");
-            return `the row, one press: ${opened.cost}, no page of the App Store, no line of the dock's; ${new URL(page1.url()).host}${new URL(page1.url()).pathname}: "${await text(page1, "#needed-title")} ${await text(page1, "#needed-count")}"`;
+            return `the row, one press: ${opened.cost}, no line of the dock's; ${new URL(page1.url()).host}${new URL(page1.url()).pathname}: "${await text(page1, "#needed-title")} ${await text(page1, "#needed-count")}"`;
         });
 
     if (stopAt >= 3)
@@ -283,7 +281,7 @@ try {
             check(same(record, { members: sorted([`${ONE}:approve`, `${TWO}:approve`]), invited: [], needed: 2, approvers: 2, control: 2, public: false }), `the record of ${A}, read as ${ONE}: ${JSON.stringify(record)}`);
             await shot(two, two.page, "4-accepted");
             await shot(one, one.page, "4-accepted");
-            return `the row, one press: ${opened.cost}, no page of the App Store; the invitation: ${shown.account} ${shown.rule}, from ${shown.by}; Accept: ${cost}; both pages: ${mine.rule}, in it ${mine.in.join(", ")}; the record: needs ${record.needed} of ${record.approvers}, a change of its people ${record.control}`;
+            return `the row, one press: ${opened.cost}, no line of the dock's; the invitation: ${shown.account} ${shown.rule}, from ${shown.by}; Accept: ${cost}; both pages: ${mine.rule}, in it ${mine.in.join(", ")}; the record: needs ${record.needed} of ${record.approvers}, a change of its people ${record.control}`;
         });
 
     if (stopAt >= 5) {
@@ -750,16 +748,17 @@ try {
             const finest = unit / 10 ** m[2].length;
             return { bytes, within: bytes === 0 || finest === 1 ? 0 : finest / 2 };
         };
-        /** The app that says an account's fuel and disk ("Resources"); the store adds it for every account. */
+        /** The app that says an account's fuel and disk ("Resources"). The walk leans on its being one of the apps a new account starts with: it is opened by its icon (`diskOn`). */
         const RESOURCES = "vserver";
         const IN_USE = '[data-testid="position-in-use"] td[data-label="Amount"]';
         /**
-         * THE PERSON'S OWN RESOURCES PAGE, opened as a person opens it: Home's account menu, its one row "Fuel". It
-         * is under the dock, with "Disk in use" (under "Your positions") brought into the window. THE PAGE STAYS AS
-         * IT IS BEHIND ANOTHER APP: opened again by the same row it is the same page, not loaded again.
+         * THE PERSON'S OWN RESOURCES PAGE, opened as a person opens it: by its icon on Home's home screen (an app
+         * with no icon there is opened no other way, and the step fails saying so). It is under the dock, with "Disk
+         * in use" (under "Your positions") brought into the window. THE PAGE STAYS AS IT IS BEHIND ANOTHER APP:
+         * opened again by the same icon it is the same page, not loaded again.
          */
         const diskOn = async (p, who) => {
-            const frame = await fromAccountMenu(p, "#me-fuel", RESOURCES, 'the account menu: "Fuel"');
+            const frame = await fromHomeScreen(p, RESOURCES, "the home screen: the Resources app's icon");
             const amount = frame.locator(IN_USE);
             await amount.waitFor({ state: "visible", timeout: T });
             await amount.scrollIntoViewIfNeeded();
@@ -777,7 +776,7 @@ try {
             lines: await frame.locator('[data-testid="history-row"]').evaluateAll((all) => all.map((row) => ({ kinds: (row.dataset.kind ?? "").split(" ").filter(Boolean), ...Object.fromEntries([...row.querySelectorAll("td[data-label]")].map((cell) => [cell.dataset.label, cell.textContent.trim()])), says: row.querySelector("td:last-child").textContent.trim() }))),
         });
 
-        await step(two, `5e2. WHOSE DISK THE SEND'S SPACE IS: ${A} has no fuel and never had disk; ${ONE} proposes that it invite ${D}, ${E} and ${F} (rows that the account's action writes); ${TWO}: "Approve and send" (approval applied, ${A}'s send refused), "Not now"; Resources by the account menu's "Fuel": "Disk in use" and the list of what each transaction did to ${TWO}'s disk; back by the account menu, the notice before the form, its "Review" in the window as the page opens (a phone's window and a desk's, nothing scrolled), "Review", "Send now" (${A}'s send refused again), "Pay from ${TWO}": the one transaction of ${TWO}'s between the two readings; Resources again, the same page: ONE more line, that transaction's, a use of ${TWO}'s disk, and "Disk in use" higher by it; the three are invited; closed as executed by ${TWO}`, async () => {
+        await step(two, `5e2. WHOSE DISK THE SEND'S SPACE IS: ${A} has no fuel and never had disk; ${ONE} proposes that it invite ${D}, ${E} and ${F} (rows that the account's action writes); ${TWO}: "Approve and send" (approval applied, ${A}'s send refused), "Not now"; Resources by its icon on the home screen: "Disk in use" and the list of what each transaction did to ${TWO}'s disk; back by the account menu, the notice before the form, its "Review" in the window as the page opens (a phone's window and a desk's, nothing scrolled), "Review", "Send now" (${A}'s send refused again), "Pay from ${TWO}": the one transaction of ${TWO}'s between the two readings; Resources again, the same page: ONE more line, that transaction's, a use of ${TWO}'s disk, and "Disk in use" higher by it; the three are invited; closed as executed by ${TWO} (Resources opened by its icon on the home screen, both times: NOT RUN (written by reading))`, async () => {
             await fromNew();
             // SET-UP, NOT WALKED: two more accounts to be invited. The command line's account makes them, as it made
             // D (5a); nobody but it is in them, and nothing else is done with them.

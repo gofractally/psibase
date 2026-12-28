@@ -40,15 +40,15 @@ const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLA
 const address = pathToFileURL(path.resolve(file)).href;
 const STOP = process.env.WALK_STOP === "1";
 
-/** The sample as the walk expects it, written here on its own (src/hooks-dummy.ts and src/launcher-mock.tsx). */
+/** The sample as the walk expects it, written here on its own (src/launcher-mock.tsx; rust/psibase_client_plugin/apps.txt for the apps that file names). */
 const NETWORK = "Psibase";
 const NAMES = { tokens: "Wallet", mail: "Mail", forum: "Forum" };
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN = ["mail", "forum", "tokens"];
-/** Never arranged, by somebody who had starred PsiTube, Activity and Forum, in that order: those, then the rest in the store's order. */
-const STARRED = ["psitube", "activity", "forum", "tokens", "mail", "chat", "ipfs", "exchange", "appstore", "profiles", "contacts", "vserver", "accounts", "config", "teams", "invite"];
-/** Arranged (the sample's layout), by somebody who had starred Polls first of all and got Names and Polls since: the layout, then the two in the store's order. */
-const ARRANGED = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "f:1", "teams", "invite", "activity", "names", "polls"];
+/** Never arranged, by somebody who had starred PsiTube, Activity and Forum, in that order: those, then the rest in the list's order. */
+const STARRED = ["psitube", "activity", "forum", "tokens", "mail", "chat", "ipfs", "exchange", "profiles", "contacts", "vserver", "accounts", "config", "teams", "invite"];
+/** Arranged (the sample's layout), by somebody who had starred Polls first of all and got Names and Polls since: the layout, then the two in the list's order. */
+const ARRANGED = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "profiles", "contacts", "psitube", "f:1", "teams", "invite", "activity", "names", "polls"];
 
 let bad = 0;
 let where = "";
@@ -94,8 +94,7 @@ const open = async (browser, { width, height, scheme = "light", touch = false, h
             await pressOn(t, `${frame(app)} .mock-next`, `"Next page" in ${NAMES[app]}'s page`);
             await until(page, ([selector, was]) => (document.querySelector(`${selector} .mock-page`)?.textContent ?? was) !== was, [frame(app), was]);
         },
-        homeShown: () => until(page, () => !document.getElementById("launcher-root").hidden && document.getElementById("mock-app").hidden && document.getElementById("store-screen").hidden && document.getElementById("here").textContent === "⌂Home" && !!document.querySelector("#track .slot .launch")),
-        storeShown: () => until(page, () => !document.getElementById("store-screen").hidden && !!document.querySelector("#store-list .store-row")),
+        homeShown: () => until(page, () => !document.getElementById("launcher-root").hidden && document.getElementById("mock-app").hidden && document.getElementById("here").textContent === "⌂Home" && !!document.querySelector("#track .slot .launch")),
     };
     return { context, page, t };
 };
@@ -120,7 +119,7 @@ const parts = [
     }),
     part("1280, starred and arranged", { width: 1280, height: 900, hash: "#starred-arranged", tag: "arranged" }, async (t) => {
         const order = await placed(t);
-        check(JSON.stringify(order) === JSON.stringify(ARRANGED), `a home screen the person arranged is as they arranged it, and the apps they got since stand at its end in the store's order, whatever was starred (${order.join(", ")})`);
+        check(JSON.stringify(order) === JSON.stringify(ARRANGED), `a home screen the person arranged is as they arranged it, and the apps they got since stand at its end in the list's order, whatever was starred (${order.join(", ")})`);
     }),
 ];
 

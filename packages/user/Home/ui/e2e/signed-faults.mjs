@@ -56,7 +56,7 @@ const APPS_LINES = `            {lines.map((line) => {
                         <Mark app={{ app: line.app, name: app.label ?? app.name, about: "", icon: app.icon }} />
                         <div className="grow">
                             <b className="bg-notice-what">{BACKGROUND_WORDS.acted(app.name, line.count)}</b>
-                            <small className="bg-notice-facts">{noticeFacts(line, props.capacity(), timeOf).join(" · ")}</small>
+                            <small className="bg-notice-facts">{noticeFacts(line, undefined, timeOf).join(" · ")}</small>
                             {line.last.words ? <blockquote className="app-said">{line.last.words}</blockquote> : null}
                         </div>
                         <button className="ask-x" type="button" aria-label={BACKGROUND_WORDS.close} onClick={() => notices.close(line.app)}>

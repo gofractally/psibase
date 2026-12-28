@@ -1,12 +1,10 @@
 // launcher-chain-faults.mjs: FAULTS PLANTED IN HOW HOME USES ITS HOME SCREEN ON A CHAIN (src/main.ts: the account's
-// apps as its own list says them, the App Store's icon, Remove, and the layout as one of the account's settings), each
-// built, put on a chain and walked by launcher.mjs, which must turn red. What the launcher itself does with a hand is
+// apps as its own list says them, "Add an app", Remove, and the layout as one of the account's settings), each built,
+// put on a chain and walked by launcher.mjs, which must turn red. What the launcher itself does with a hand is
 // launcher-faults.mjs (the dummy hooks, no chain); what its layouts are is src/launcher.faults.mjs.
 //
-// THE ACCOUNT'S APPS ARE ITS OWN LIST NOW (one of its settings: src/grid.ts), no longer what the store says. The
-// faults below that were planted in the lines that took the store's answer are planted in the lines that take the
-// list: each stands once in the sources. NOT RUN SINCE: launcher.mjs has not been walked on a chain with the list
-// as the account's own, and is to be (and turned where it leans on what the store said) before these say anything.
+// THE ACCOUNT'S APPS ARE ITS OWN LIST (one of its settings: src/grid.ts). The faults below are planted in the lines
+// that take that list, write it, or say whether it may be changed: each stands once in the sources.
 //
 // A fault is one change of the sources that leaves every name and signature as it is and that the package's own
 // build takes (it is type-checked and linted like any change). It is planted in A CHECKOUT THAT IS NOT THIS ONE (the
@@ -15,8 +13,8 @@
 //
 //   FAULT_TREE=<that checkout's packages/user/Home/ui>
 //   FAULT_PUT=<a command: Home is built from that checkout and put on the chain in place of the one there>
-//   FAULT_WALK=<a command: launcher.mjs is run on that chain, Chromium, 1280x900, and what it printed is printed;
-//               it is handed LAUNCHER_ONLY and WALK_STOP in its environment>
+//   FAULT_WALK=<a command: launcher.mjs is run on that chain, Chromium, 1280x900, with its WALK_ADD, and what it
+//               printed is printed; it is handed LAUNCHER_ONLY and WALK_STOP in its environment>
 //       node launcher-chain-faults.mjs [part of a fault's name]
 //
 // `own`: the walk skips the steps it shares with the dummy page (LAUNCHER_ONLY=own: launcher.mjs says what is left),
@@ -49,31 +47,20 @@ const MAIN = "src/main.ts", TSX = "src/launcher.tsx";
 /** `find` stands exactly once in `file`; `more`: further places of the same fault. `own`: see above. */
 const OWN = [
     // ---- what is shown: the account's apps as its own list says them, now ----
-    // (NOT AMONG THESE: where the App Store's icon stands when the account's list does not name it. When the store
-    // said the account's apps it added itself for every new account, no walk came there, and a fault planted in
-    // that branch, the icon put first, left the walk green. Not looked at again since the list is the account's.)
-    { name: "the icons stand in another order than the account's list says", own: true, file: MAIN, find: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),", put: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured).reverse(), settings?.get())," },
+    { name: "the icons stand in another order than the account's list says", own: true, file: MAIN, find: "apps: seeded(apps.map(pictured), settings?.get()),", put: "apps: seeded(apps.map(pictured).reverse(), settings?.get())," },
     {
         name: "the home screen shows the apps the list first held, whatever it holds later",
         own: true,
         file: MAIN,
-        find: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),",
-        put: 'apps: seeded([...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length)), ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),',
+        find: "apps: seeded(apps.map(pictured), settings?.get()),",
+        put: 'apps: seeded([...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length))].map(pictured), settings?.get()),',
     },
-    { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
     { name: `"Remove" takes the icon away and the account's list is not changed`, file: MAIN, find: "    putSettings(removed({ ...settings?.get(), asks: asksNow() }, list.names(), app));\n    return true;", put: "    void removed({ ...settings?.get(), asks: asksNow() }, list.names(), app);\n    return true;" },
     // (ONE THING says "Remove" cannot be asked for with no network: the page's own host is not connected, `link.down`,
     // handed to the one rule of what is offered, src/grid.ts `mayChange`.)
     { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "mayChange({ down: link.down,", put: "mayChange({ down: false," },
-    // (The store's row goes by that rule too, and by the store's own host: both are planted.)
-    {
-        name: `the store's list offers "Add" with no network`,
-        own: true,
-        file: MAIN,
-        find: "              link.dark(STORE_APP) || !mayAddRemove()\n              ? []",
-        put: "              (link.dark(STORE_APP) && mine) || !mayAddRemove()\n              ? []",
-        more: [{ find: "mayChange({ down: link.down,", put: "mayChange({ down: false," }],
-    },
+    // (The row "Add an app" takes the same word of the network, through its own rule: src/add-field.ts `mayAdd`.)
+    { name: `"Add an app" offers "Add" with no network`, own: true, file: MAIN, find: "mayAdd({ down: link.down,", put: "mayAdd({ down: false," },
     // ---- what is kept, and when ----
     { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings(arranged(layout));", put: '            console.warn("home: not kept", layout.pages.length);' },
     { name: "every drop is handed to be kept", own: true, file: TSX, find: "        land(f, air.key, made.into ?? null);", put: "        land(f, air.key, made.into ?? null);\n        dirty = false;\n        props.onKeep(layout());" },
@@ -94,7 +81,7 @@ const OWN = [
         find: "            putSettings(arranged(layout));",
         put: '            putSettings(arranged(layout));\n            void navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname.split(".").slice(1).join(".") } }).catch(() => undefined);',
     },
-    { name: "with no network the layout is not kept on the device", own: true, file: MAIN, find: "            launcherKept += 1;\n            putSettings(arranged(layout));", put: "            launcherKept += 1;\n            if (link.dark(STORE_APP)) return;\n            putSettings(arranged(layout));" },
+    { name: "with no network the layout is not kept on the device", own: true, file: MAIN, find: "            launcherKept += 1;\n            putSettings(arranged(layout));", put: "            launcherKept += 1;\n            if (link.down) return;\n            putSettings(arranged(layout));" },
     {
         name: "a write that was not made is tried again at once",
         own: true,
@@ -102,7 +89,7 @@ const OWN = [
         find: '                    const wrote = await hooks.writeSettings(bytes);\n                    if (wrote.state !== "applied") throw',
         put: '                    let wrote = await hooks.writeSettings(bytes);\n                    if (wrote.state !== "applied") wrote = await hooks.writeSettings(bytes);\n                    if (wrote.state !== "applied") throw',
     },
-    { name: "what is unwritten is written as soon as the network is back, with no end of edit mode", own: true, file: MAIN, find: "const drawLauncher = () => {\n", put: "const drawLauncher = () => {\n    if (settings?.unwritten && !link.dark(STORE_APP)) syncSettings();\n" },
+    { name: "what is unwritten is written as soon as the network is back, with no end of edit mode", own: true, file: MAIN, find: "const drawLauncher = () => {\n", put: "const drawLauncher = () => {\n    if (settings?.unwritten && !link.down) syncSettings();\n" },
     {
         name: "after a write that was not made, none is tried again",
         own: true,
@@ -116,7 +103,7 @@ const OWN = [
     },
     { name: "the kept layout is not what a page starts from", own: true, file: MAIN, find: "        kept: settings?.get().launcher,", put: "        kept: undefined," },
     { name: "the layout another device kept is not taken here", own: true, file: TSX, find: "                    if (!dirty && next.kept) set({ base: next.kept });", put: "                    void dirty;" },
-    // ---- an app that comes by itself ----
+    // ---- an app that another device added ----
     {
         name: "the page is loaded again when an app comes",
         own: true,
@@ -125,9 +112,8 @@ const OWN = [
         put: "const listSaid = () => {\n    const had = listRead() ? apps.length : -1;\n    takeList();\n    if (had >= 12 && apps.length > had) return location.reload();",
     },
     { name: "an app that comes is handed to be kept", own: true, file: TSX, find: "                const now = layout();\n                // (What was in the air", put: "                const now = layout();\n                if (was.apps.length < next.apps.length) next.onKeep(now);\n                // (What was in the air" },
-    { name: "the store's list is asked for again whenever the account's list is said", own: true, file: MAIN, find: "const listSaid = () => {\n    takeList();", put: "const listSaid = () => {\n    takeList();\n    if (listRead()) readStore();" },
     // ---- whose it is ----
-    { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "        storeUp = false;\n        return launcher.clear();", put: "        storeUp = false;\n        return;" },
+    { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "    if (!as) return launcher.clear();", put: "    if (!as) return;" },
     { name: "signing out removes the device's copy of the settings", own: true, file: MAIN, find: "            return void account.signOut();", put: '            localStorage.removeItem(settingsStoreFor(who ?? "", rolePath));\n            return void account.signOut();' },
     { name: "the device keeps one copy of the settings for every account", own: true, file: MAIN, find: "    const copy = settingsCopy(localStorage, who, rolePath);", put: '    const copy = settingsCopy(localStorage, "everybody", rolePath);' },
     {

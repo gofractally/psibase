@@ -52,7 +52,7 @@ const inView = async (selector) => {
 };
 /**
  * THE PERSON'S PRESS ON AN APP: its icon on the dock's home screen. The home screen is brought to the front first
- * where it is not (the store's list is up: its "‹ Home"; an app is in front: the network's button, then "Home"). The
+ * where it is not (an app is in front: the network's button, then "Home"). The
  * icon is pressed where it is drawn and ONLY IN VIEW: one that is not (on another page of the home screen, in a
  * folder, not among the person's apps) stops the step with the reason; this walk's person has few apps and arranges
  * none. An app that is in front already, with its page in its frame, is not pressed for.
@@ -60,10 +60,9 @@ const inView = async (selector) => {
 const pressApp = async (app) => {
     if ((await page.evaluate(() => window.__home?.active)) === app && frameOf(page, app)) return;
     // (What the dock's own page shows is settled once it has read the person's apps and knows whether a welcome is theirs.)
-    await page.waitForFunction(() => window.__home?.store?.read === true && window.__home.welcomeKnown !== "undecided", null, { timeout: T });
+    await page.waitForFunction(() => window.__home?.grid?.read === true && window.__home.welcomeKnown !== "undecided", null, { timeout: T });
     const screen = page.locator("#launcher-root:not([hidden]) #track");
-    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible()) await page.click("#store-back");
-    else if (!(await screen.isVisible())) {
+    if (!(await screen.isVisible())) {
         await page.click("#net");
         await page.waitForSelector("#panel-net.open", { timeout: T });
         await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
@@ -76,26 +75,24 @@ const pressApp = async (app) => {
     await page.mouse.click(at.x, at.y);
 };
 /**
- * THE DOCK OPENS ONLY AN ACCOUNT'S OWN APPS: one that is not among them yet is added first, from the store's list
- * behind the App Store's icon on the dock's home screen ("Add"), as a person adds it (Bridge/ui/e2e/bridge.mjs, `addToDock`). Whether it was added.
+ * THE DOCK OPENS ONLY AN ACCOUNT'S OWN APPS: one that is not among them yet is added first, by its account's name
+ * under "Add an app" on the dock's home screen, as a person adds it (Bridge/ui/e2e/bridge.mjs, `addToDock`). Whether it was added.
  */
 const addToDock = async (app) => {
-    await page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
-    // (The account's apps, as the dock holds the store's word of them: the icons of its home screen, drawn or not.)
-    if (await page.evaluate((app) => window.__home.store.apps.includes(app), app)) return false;
+    await page.waitForFunction(() => window.__home?.grid?.read === true, null, { timeout: T });
+    // (The account's apps, as the dock holds them: the icons of its home screen, drawn or not.)
+    if (await page.evaluate((app) => window.__home.grid.apps.includes(app), app)) return false;
     await page.click("#net");
     await page.waitForSelector("#panel-net.open", { timeout: T });
     await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
-    // (The store's list stays up where it was left; where it is not, the App Store's icon brings it.)
-    if (!(await page.locator("#store-screen:not([hidden])").isVisible())) await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
-    await page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
-    const add = page.locator(`#store-screen [data-add="${app}"]`);
-    await page.waitForSelector(`#store-screen [data-store-app="${app}"]`, { timeout: T }).catch(() => {});
-    if (!(await add.count())) throw new Error(`${app} is neither among ${A}'s apps nor in the store's list behind the App Store's icon`);
-    await add.first().click();
-    // (Added: its row in the store's list says "Open" where it said "Add". Its icon stands on the home screen behind the list.)
-    await page.waitForSelector(`#store-screen [data-store-app="${app}"] a.app-open[data-open="${app}"]`, { timeout: T });
+    // (The row "Add an app" stands under the home screen: the account's name is typed into its field, and "Add" pressed.)
+    await page.waitForSelector("#add-app:not([hidden]) #add-app-field", { timeout: T });
+    await page.fill("#add-app-field", app);
+    await page.click("#add-app-go");
+    // (Added: it is one of the account's apps, and its icon stands on the home screen.)
+    await page.waitForFunction((app) => window.__home.grid.apps.includes(app), app, { timeout: T });
+    await page.waitForSelector(`#track .slot[data-key="${app}"]`, { state: "attached", timeout: T });
     return true;
 };
 const open = async (app, up) => {

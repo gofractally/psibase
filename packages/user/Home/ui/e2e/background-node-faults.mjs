@@ -66,7 +66,7 @@ const PROMPT = `void navigator.credentials.get({ publicKey: { challenge: new Uin
  */
 const OWN = [
     // ---- step 2: the app is added and opened from Home's grid; never asked, its plugin's own send is refused ----
-    { step: 2, name: "an icon of the home screen opens nothing", file: MAIN, find: `            tryAgain(app);\n            show(app, undefined, true, undefined, "pressed");\n        },\n        onRemove:`, put: `            tryAgain(app);\n        },\n        onRemove:` },
+    { step: 2, name: "an icon of the home screen opens nothing", file: MAIN, find: `            tryAgain(app);\n            show(app, undefined, true);\n        },\n        onRemove:`, put: `            tryAgain(app);\n        },\n        onRemove:` },
     { step: 2, name: "adding an app asks the passkey", file: MAIN, find: "    putSettings(added(list.names(), app));", put: `    ${PROMPT}\n    putSettings(added(list.names(), app));` },
     {
         // (THE WALK'S PREMISE: what the app sends by itself has no call of its page at its root. Planted away, the

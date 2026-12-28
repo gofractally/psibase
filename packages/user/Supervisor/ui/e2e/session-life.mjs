@@ -13,9 +13,10 @@
 //      30 days. Held exactly: the token says when it runs out (`exp`), the browser says when the frame was answered
 //      and when it sent the request, and maxAge is a whole number of seconds between what was left at those two
 //      moments. (What the same frame asks of that host afterwards is said in a note: see THE OTHER REQUEST.)
-//   3  THE DIRECT READER ANSWERED, with a live token: Home's menu shows the account's fuel and money, which the dock
-//      reads through the supervisor's host frame as the account (its token), and that frame neither said "the token
-//      is read the legacy way" nor loaded any file of the legacy supervisor (the slow way loads it)
+//   3  THE DIRECT READER ANSWERED, the token being live (2 says what it had left): the Roles section of Home's menu
+//      is ANSWERED and not failed (the dock asks the registry's plugin for it through the supervisor's host frame
+//      under it, and draws the section's word only from an answer), and that frame neither said "the token is read
+//      the legacy way" nor loaded any file of the legacy supervisor (the slow way loads it)
 //   4  "Sign out": Home is nobody's, and so is its host; nothing signed, the passkey not asked
 //   5  "Sign in", "Log in as <account>": ONE passkey prompt, at the vault; Home is the account's again, and the direct
 //      reader answers in the new document as in 3
@@ -38,10 +39,19 @@
 //      session (`visitorOnly`), whose maxAge is that token's life
 //  11  every press was made where the thing is drawn; no request left for a name that is not the chain's
 //
+// 3 AND THE LAST PART OF 5 ARE WRITTEN FROM HOME'S SOURCE AS IT STANDS AND HAVE BEEN RUN ON NO CHAIN, with no fault
+// planted either: their labels end "(NOT RUN (written by reading))". 7 to 10 take the menu at rest by the same wait
+// (`menuOf`), and press what they pressed before.
+//
 // NOT WALKED, AND WHY: a stored session that HAS RUN OUT (or is within 30 s of it). The node gives every session 30
 // days (RTransact::login) and nothing a person or an operator can press shortens one: it could be reached only by
 // waiting the 30 days out, by moving the machine's clock, or by writing into the browser's storage. The walk says
 // the life the node gave, as it measured it. host/start-reader.ts is not walked either: no page loads it.
+//
+// NOT HELD AT 3 AND 5, AND WHY: THAT THE READ CARRIED THE ACCOUNT'S TOKEN. At 3 and 5 the account has no shared
+// account, and "none" is also what the registry's plugin answers a host with no user (it asks its service nothing
+// then). So these two steps hold that the section is answered and not failed, and the reader's own negative holds,
+// and not that the read carried the account's token.
 //
 // THE OTHER REQUEST (a note of the walk, not a failure of it): after arrive.ts's request the same frame starts the
 // legacy supervisor to record who the app is entered as, and the Host plugin logs the account in once more and asks
@@ -58,7 +68,8 @@
 //   - arrive.ts asks for the cookie for a fixed 30 days again                  -> 2 and 7 fail, and no other step
 //   - host/token-reader.ts calls a LIVE token run out (`tokenOf`)              -> 3 and 5 fail, and no other step:
 //     the frame itself says "the token is read the legacy way (the token has expired)". Home still comes up as the
-//     account, by the legacy supervisor's own check: what a session that had really run out would be answered by
+//     account, by the legacy supervisor's own check: what a session that had really run out would be answered by.
+//     (Of 3 and 5 as they stand this is by reading: the holds that fail them are the ones they had.)
 //
 //   [ENGINE=webkit] [STOP=<step number>] [GO_ON=1: past a failed step] node session-life.mjs
 import { HOST, ROOT, handOff } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
@@ -209,28 +220,34 @@ const arrival = async (p, account, from) => {
 };
 
 /**
- * HOME'S ACCOUNT MENU, OPEN AND AT REST: headed by `account`, with the account's fuel and money read. Home draws the
- * menu again as each figure comes; a row is pressed when that is over, as a person presses what has stopped moving.
+ * HOME'S ACCOUNT MENU, OPEN AND AT REST: headed by `account`, with its Roles section ANSWERED: the registry's word
+ * that the account has no shared account (`#roles-none`), or its rows (`.role-row`); not the empty line of a section
+ * that waits (`#roles-waiting`), and not the line of one that failed (`#roles-failed`). Home draws the menu again
+ * when the answer comes; a row is pressed when that is over, as a person presses what has stopped moving. `roles`:
+ * what the section says.
  */
 const menuOf = async (p, account) => {
     const menu = await accountMenu(p);
-    const figures = await until(`Home's menu as ${account}, with the account's fuel and money`, async () => {
-        const drawn = await menu.evaluate((el) => ({ who: el.querySelector("#me-who")?.textContent ?? "", fuel: el.querySelector("#fuel-percent")?.textContent ?? "", money: el.querySelector("#me-money .name")?.textContent ?? "" }));
-        const [who, fuel, money] = [words(drawn.who), words(drawn.fuel), words(drawn.money)];
-        return who.includes(`@${account}`) && /^\d+%$/.test(fuel) && /\d/.test(money) ? { fuel, money } : undefined;
+    const roles = await until(`Home's menu as ${account}, with its Roles section answered`, async () => {
+        const drawn = await menu.evaluate((el) => ({ who: el.querySelector("#me-who")?.textContent ?? "", none: el.querySelector("#roles-none")?.textContent ?? "", rows: el.querySelectorAll(".role-row").length, waiting: !!el.querySelector("#roles-waiting"), failed: el.querySelector("#roles-failed")?.textContent ?? "" }));
+        const [who, none, failed] = [words(drawn.who), words(drawn.none), words(drawn.failed)];
+        if (who.includes(`@${account}`) && !drawn.waiting && !failed && (drawn.rows || none)) return drawn.rows ? `${drawn.rows} account${drawn.rows === 1 ? "" : "s"} listed` : `"${none}"`;
+        // (Said when the wait ends unanswered: `until` keeps the last of these.)
+        throw new Error(`the menu is headed "${who}"; its Roles section ${failed ? `says "${failed}"` : drawn.waiting ? "is not answered yet" : "has no word"}`);
     });
-    return { menu, figures };
+    return { menu, roles };
 };
 
 /**
- * 3 and 5. THE DIRECT READER ANSWERED, since `from`. What needs the account's token: the fuel and the money in Home's
- * menu, which the dock reads through the supervisor's host frame under it, as the account. What the slow way leaves
- * behind, and did not: the frame's own line ("the token is read the legacy way (why)", host-entry.ts) and the legacy
- * supervisor's files, which that frame fetches only when it starts the legacy supervisor.
+ * 3 and 5. THE DIRECT READER ANSWERED, since `from`. What the dock asks through the supervisor's host frame under it,
+ * and draws only from an answer: the Roles section of Home's menu (`menuOf`). What the slow way leaves behind, and
+ * did not: the frame's own line ("the token is read the legacy way (why)", host-entry.ts) and the legacy
+ * supervisor's files, which that frame fetches only when it starts the legacy supervisor. (What the section does
+ * not say at these steps: the top of this file, NOT HELD AT 3 AND 5.)
  */
 const readDirectly = async (p, account, from) => {
     const { page } = p;
-    const { figures } = await menuOf(p, account);
+    const { roles } = await menuOf(p, account);
     const hosts = page.frames().filter((f) => f.parentFrame() === page.mainFrame() && at(f.url()) === "supervisor/host.html");
     check(hosts.length === 1, `Home has ${hosts.length} host frame(s) of the supervisor's`);
     const slow = p.said.filter((l) => l.seen >= from && /read the legacy way/.test(l.text));
@@ -240,7 +257,7 @@ const readDirectly = async (p, account, from) => {
     const legacy = p.loaded.filter((a) => a.seen >= from && a.frame === "supervisor/host.html" && a.top.startsWith(`${HOME_APP}/`));
     check(legacy.length === 0, `Home's host frame loaded the legacy supervisor with nothing to sign (${legacy.map((a) => a.file).join(", ")}): the token was not read directly`);
     const others = [...new Set(p.loaded.filter((a) => a.seen >= from).map((a) => `${a.frame} under ${a.top}`))];
-    return `Home's menu: fuel ${figures.fuel}, ${figures.money}, read as ${account} through the supervisor's host frame under Home; that frame said no "read the legacy way" and fetched no file of the legacy supervisor (fetched since, by other frames only: ${others.join("; ") || "none"})`;
+    return `Home's menu as ${account}: its Roles section is answered (${roles}); the supervisor's host frame under Home said no "read the legacy way" and fetched no file of the legacy supervisor (fetched since, by other frames only: ${others.join("; ") || "none"})`;
 };
 
 /**
@@ -335,7 +352,7 @@ try {
 
     if (stopAt >= 2) await step(one, `2. the account ARRIVED at Home's own address: its host's cookie is asked for with the life its token had left`, () => arrival(one, A, from));
 
-    if (stopAt >= 3) await step(one, "3. the direct reader answered with a live token: the account's figures are in Home's menu, and nothing went the slow way", () => readDirectly(one, A, from));
+    if (stopAt >= 3) await step(one, "3. the direct reader answered: the Roles section of Home's menu is answered and not failed, and nothing went the slow way (NOT RUN (written by reading))", () => readDirectly(one, A, from));
 
     let signedOut = Date.now();
     if (stopAt >= 4)
@@ -351,7 +368,7 @@ try {
         });
 
     if (stopAt >= 5)
-        await step(one, `5. "Sign in", "Log in as ${A}": ONE passkey prompt, at the vault; Home is ${A}'s again, and the direct reader answers in the new document`, async () => {
+        await step(one, `5. "Sign in", "Log in as ${A}": ONE passkey prompt, at the vault; Home is ${A}'s again, and the direct reader answers in the new document (that last part, by the menu's Roles section: NOT RUN (written by reading))`, async () => {
             const before = counted(one);
             await press(one, page(), page(), page().locator('#welcome [data-do="sign-in"]:visible').first(), "Home, signed out: Sign in");
             await page().waitForURL((u) => u.host === `supervisor.${ROOT}` && u.pathname === "/sign-in.html", { timeout: T });

@@ -28,8 +28,8 @@
 //
 // TWO THINGS THIS LEAVES TO THE WALK. A page that moves on from the address typed (an app whose `/` goes to a place
 // of the account's) is opened with `goto` and waited for with `shown()`: `open(path)` waits for that very place.
-// And a page that comes up INSTEAD of the app (the sign-in page, the store's "Add it to open the link") is the
-// walk's to answer, in the `between` that `open` and `shown` call while they wait.
+// And what comes up INSTEAD of the app (the sign-in page; the dock's line that says the app is not on the person's
+// Home) is the walk's to answer, in the `between` that `open` and `shown` call while they wait.
 //
 // A LOCATOR IS BOUND WHERE IT IS MADE: one made while the tab is Home is in Home's frame of the app and is found
 // again whenever Home makes that frame again; one made while the tab is anywhere else is in the tab. So make a

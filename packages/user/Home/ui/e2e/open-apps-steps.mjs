@@ -30,7 +30,6 @@
 //   moveOn(app)    the app in front goes on to another place of its own (the person's press in its page)
 //   firstPlace(app) the place the app's page is at when it is loaded anew
 //   homeShown()    the home screen is what the stage shows
-//   storeShown()   the store is what the stage shows (the dummy page: its list; Home itself: the store's own page)
 import { icon, pressOn, seen, toScreenOf, until } from "./launcher-steps.mjs";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -314,10 +313,9 @@ export const wide = async (t, start) => {
         await until(t.page, (app) => !document.querySelector(`#panel-net [data-close="${app}"]`), app);
     }
     p = await panelNow(t);
-    t.check(same(p.lines, ["⌂Home", "＋Get more apps"]) && p.closes.length === 0, `with no app open the panel is Home and "Get more apps", and not a word more (${p.lines.join(" | ")})`);
+    t.check(same(p.lines, ["⌂Home"]) && p.closes.length === 0, `with no app open the panel is Home, and not a word more (${p.lines.join(" | ")})`);
     await t.picture("panel-no-app-open");
-    await pressOn(t, "#net-store", `"Get more apps"`);
-    t.check(await t.storeShown(), `"Get more apps" opens the store`);
+    await putAway(t);
     t.check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
 };
 

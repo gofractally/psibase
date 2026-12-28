@@ -68,10 +68,12 @@
 //      item of what was billed (16 bytes and more), as hex in either case, as bytes, as a list of numbers or as a
 //      string of characters; and for anything as long as the packed proof. The search is first seen to find each of
 //      those forms where this program puts them.
-//  14. AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION. Activity's own address takes the tab to Home, at Activity's page
-//      in the App Store (an app is used in Home, and Home opens only an app the person has added). "Add app" there is
-//      a transaction of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as
-//      the page that showed it (not Home as the app). Activity then opens in Home and reads the log. It has no line
+//  14. AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION. Activity's own address takes the tab to Home (an app is used in
+//      Home). HOW ACTIVITY COMES INTO HOME THERE IS ONE OF TWO, by where the chain says its account stands, and the
+//      step's line says which it met; NEITHER IS HELD AS THE RIGHT ONE. Home frames Activity's page at once (a page
+//      of the network's own); or Home frames nothing and says in its own line that the account is not on the
+//      person's Home, and the app is added as a person adds one: its account's name typed under "Add an app", that
+//      row's "Add", then its icon on the home screen. Activity then reads the log. It has no line
 //      yet, so HOME ASKS THE PERSON, in its own frame and its own words ("Let @activity see your activity?"), and
 //      says where the switch is (Home / Settings / Apps). "Not now" is pressed, once Home draws its two answers whole
 //      (it takes neither before). Activity then says it has not been given leave, and shows nothing of the log.
@@ -89,8 +91,8 @@
 //      waited". HELD: that the landing page stands at the end, and nothing else of the welcome.
 //  16. THE SWITCH, WHERE THE QUESTION SAID IT IS. Home's account menu, "Settings", "Apps": Activity's switch "Can see
 //      your activity" is off; pressed, it is on. By Home's bar (the network button, and Activity's row among the open
-//      apps) Activity is in front again and lists what was sent: the "Add app" row and the transfer, each by what a
-//      person reads of it (the service and the method, the block). Where its page still says it has no leave (it
+//      apps) Activity is in front again and lists what was sent: the transfer, by what a person reads of it (the
+//      service and the method, the block). Where its page still says it has no leave (it
 //      reads again when its tab is shown again, or by a press), its own "Ask me again" is pressed, and the step's
 //      line says so. OF WHAT IS PROVEN ACTIVITY'S PAGE SHOWS NOTHING YET (its rows say the node's word): nothing is
 //      held of it here.
@@ -101,7 +103,15 @@
 // walks press by (packages/system/MultiAuth/ui/e2e/press.mjs); a thing that is not in the window, or has something
 // drawn over it, fails the step.
 //
+// A STEP WHOSE LABEL ENDS "(NOT RUN (written by reading))" (14 and 16) is written from Home's source as it stands and
+// has been run on no chain.
+//
 // NOT COVERED HERE (unit tests hold them; ../../SIGNED-LOG.md says what each is):
+//   - THE ROW OF A TRANSACTION THAT AN APP SHOWN INSIDE HOME SENT (the row names that app, and Home as the page that
+//     showed it, not Home as the app): no step here has such an app send one. Given what the signer says the
+//     transaction is for, the note and the row are held by signed-push.test.ts ("A PAGE SHOWN INSIDE HOME") and
+//     signed-log.test.ts ("a push for an app shown inside Home"). THE WHOLE WAY ON A NODE (a page Home shows sends a
+//     transaction, and its row says so) is held by neither of the two, and by no step here;
 //   - of the question Home puts: "Allow", a question closed with nothing pressed, an answer pressed too soon, and its
 //     one-a-minute bound; of the switch: a press that comes too soon, and the switch turned off again
 //     (signed-ask.test.ts, frame-signed-ask.test.ts, and Home's own walks). Steps 14 and 16 press "Not now" once and
@@ -1001,43 +1011,47 @@ const stoodFor = (selector, ms, most = 20000) =>
         [selector, ms, most],
     );
 
-/** The row of "Add app", as the supervisor's frame reads it: the step after looks for it in Activity's list. */
-let addedRow;
-await step("AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity then reads the log, Home asks the person in its own frame, and after \"Not now\" Activity shows nothing of the log", async () => {
+await step("AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION: Activity's address takes the tab to Home, where Activity's page comes up at once or after the app is added by its name under \"Add an app\" and opened by its icon (the line says which); Activity then reads the log, Home asks the person in its own frame, and after \"Not now\" Activity shows nothing of the log (NOT RUN (written by reading))", async () => {
     const consoleFrom = log.length;
     await page.goto(`${origin("activity")}/`);
     await page.waitForURL((u) => u.host === `home.${root}`, { timeout: 60000 });
-    const store = await (async () => {
-        for (const end = Date.now() + 60000; Date.now() < end; await page.waitForTimeout(200)) if (frameAt("appstore")) return frameAt("appstore");
-        throw new Error(`Home did not show the App Store for Activity's address; it is at ${page.url()} (is the Activity package installed on this chain?)`);
-    })();
-    const add = store.locator('button:has-text("Add app")').first();
-    await add.waitFor({ state: "visible", timeout: 60000 });
-    const made = await pushedBy(async () => {
-        await add.click();
+    // HOW ACTIVITY COMES INTO HOME: ONE OF TWO, waited for as states of Home's page, and NEITHER IS HELD AS THE RIGHT
+    // ONE (it goes by where the chain says Activity's account stands). Home frames its page at its address at once; or
+    // Home frames nothing and says so in its own line over the home screen, under which "Add an app" stands.
+    const lineSays = async () => ((await page.locator("#stray").isVisible().catch(() => false)) ? wordsOf(page, "#stray").catch(() => "") : "");
+    const rowSays = () => wordsOf(page, "#add-app-said").catch(() => "");
+    let line = "";
+    for (const end = Date.now() + 60000; !frameAt("activity") && !(line = await lineSays()); await page.waitForTimeout(200)) {
+        if (Date.now() >= end) throw new Error(`in 60 s Home showed neither Activity's page nor a line of its own about Activity's address; it is at ${page.url()} (is the Activity package installed on this chain?)`);
+    }
+    let came = "Home framed Activity's page at its address, with nothing added";
+    if (!frameAt("activity")) {
+        // ADDED AS A PERSON ADDS AN APP: its account's name typed under "Add an app", that row's "Add" (Home asks the
+        // chain about the name, and writes the account's own list), and then its icon on the home screen. (A new
+        // account's apps are one screen of icons, and the one added stands at its end.)
+        await pressSeen(page, "#add-app:not([hidden]) #add-app-field", 'Home: the field under "Add an app"');
+        await page.keyboard.type("activity", { delay: 10 });
+        await pressSeen(page, "#add-app-go", '"Add an app": "Add", with "activity" typed');
+        const ICON = '#track .slot[data-key="activity"] .launch';
+        await page
+            .locator(ICON)
+            .waitFor({ state: "visible", timeout: 60000 })
+            .catch(async () => {
+                throw new Error(`Home said "${line}"; "activity" was typed under "Add an app" and "Add" pressed, and 60 s later Activity has no icon on the home screen: the row says "${await rowSays()}" (is the Activity package installed on this chain?)`);
+            });
+        await pressSeen(page, ICON, "Home's home screen: Activity's icon");
         for (const end = Date.now() + 60000; Date.now() < end && !frameAt("activity"); ) await page.waitForTimeout(200);
-    });
-    check(made.sent.length === 1, `${made.sent.length} transactions were pushed for "Add app"`);
-    const added = made.sent[0];
-    check(added.status === 200 && added.reply?.outcome === "ok", `the node answered ${added.status} ${JSON.stringify(added.reply)?.slice(0, 300)}`);
-    check(added.from === origin("supervisor"), `"Add app" was pushed by ${added.from}`);
-    const r = (await rowsOf(A)).find((each) => each.id === low(added.reply.id));
-    check(r, `the push of "Add app" (${low(added.reply.id).slice(0, 12)}) has no row`);
-    const acts = r.actions.map((a) => `${a.service}/${a.method}`);
-    check(acts.includes("appstore/add"), `the row's actions are ${acts.join(", ")}`);
-    check(r.app === "appstore" && r.shell === "home", `the row says it was sent for the app "${r.app}", shown in "${r.shell}"`);
-    check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === low(added.reply.block.id), `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
-    addedRow = r;
+        came = `Home said "${line}"; "activity" was typed under "Add an app", and "Add" and then its icon were pressed`;
+    }
     const activity = frameAt("activity");
-    check(activity, `Activity did not open in Home after it was added; Home is at ${page.url()}`);
+    check(activity, `Activity's page did not come up in Home (${came}); Home is at ${page.url()}`);
     // HOME'S QUESTION, in Home's own document (the app's frame has no part in it) and in Home's own words.
     await page.locator("#signed-ask-title").waitFor({ state: "visible", timeout: 30000 });
     const asked = { title: await wordsOf(page, "#signed-ask-title"), body: await wordsOf(page, "#signed-ask-body") };
     check(asked.title === "Let @activity see your activity?", `Home's question is titled "${asked.title}"`);
     check(asked.body.includes("Home / Settings / Apps"), `Home's question does not say where its switch is: "${asked.body.slice(0, 400)}"`);
-    // (Something of the log: the first letters of the id of either transaction, or the name of an app that sent one.)
-    const ids = [low(added.reply.id), sent.id];
-    const ofTheLog = (text) => ids.some((id) => text.toLowerCase().includes(id.slice(0, 8))) || /appstore|tokens/.test(text);
+    // (Something of the log: the first letters of the transfer's id, or the name of the app that sent it.)
+    const ofTheLog = (text) => text.toLowerCase().includes(sent.id.slice(0, 8)) || /tokens/.test(text);
     const meanwhile = await wordsOf(activity);
     check(!ofTheLog(meanwhile), `while Home asks, Activity shows something of the log: "${meanwhile.slice(0, 200)}"`);
     // HOME TAKES NEITHER ANSWER UNTIL IT DRAWS BOTH WHOLE (they are dim for the moment it takes no press: Home's
@@ -1060,7 +1074,7 @@ await step("AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION: Activity's address op
     // (What the browser's console said was not loaded while this step ran, and from where: said, and nothing is held of it.)
     const unloaded = log.slice(consoleFrom).filter((line) => line.includes("Failed to load resource"));
     const notLoaded = unloaded.length ? `; the browser's console in this step: ${unloaded.length} resource(s) not loaded (${unloaded.map((line) => line.replace(/^.*Failed to load resource: (the server responded with a status of )?/, "")).join("; ")})` : "";
-    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Home asked "${asked.title}" and said where the switch is (Home / Settings / Apps); while it asked, Activity said "${meanwhile.slice(0, 120)}"; after "Not now", Activity: "${says.slice(0, 240)}"${notLoaded}`;
+    return `${came}; Home asked "${asked.title}" and said where the switch is (Home / Settings / Apps); while it asked, Activity said "${meanwhile.slice(0, 120)}"; after "Not now", Activity: "${says.slice(0, 240)}"${notLoaded}`;
 });
 
 /** What Home has, in its own words (`window.__home`) and as its page is drawn: for a line that says why a wait ran out. */
@@ -1131,7 +1145,7 @@ await step('HOME\'S FIRST PAGE, BEFORE SETTINGS (gofractally/psibase#3293): the 
     return `pressed: "${home}"; ${skipped.length ? `a welcome had waited: ${skipped.length} step${skipped.length === 1 ? "" : "s"} skipped (${skipped.join(", ")})` : "no welcome waited"}; the landing page stands`;
 });
 
-await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): Activity's \"Can see your activity\" is off; pressed, it is on; back in Activity, its page lists what was sent: the \"Add app\" row and the transfer, each by what a person reads of it", async () => {
+await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): Activity's \"Can see your activity\" is off; pressed, it is on; back in Activity, its page lists what was sent: the transfer, by what a person reads of it (NOT RUN (written by reading))", async () => {
     // HOME'S ACCOUNT MENU, drawn for good (Home draws its rows anew whenever what they say changes), then "Settings".
     if (!(await page.locator("#panel-me.open").count())) await pressSeen(page, "#me", "Home's bar: the account's button");
     await page.waitForSelector("#panel-me.open", { timeout: 30000 });
@@ -1200,13 +1214,11 @@ await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): 
     });
     const lineOf = (of) => shown.lines.find((each) => new RegExp(`^${of.actions[0].service}\\W+${of.actions[0].method}(\\W|$)`).test(each.title) && new RegExp(`^block ${counted(of.answer.block.number)}(\\D|$)`).test(each.under));
     const reads = (of) => `${of.actions[0].service} · ${of.actions[0].method}, block ${counted(of.answer.block.number)}`;
-    const addLine = lineOf(addedRow);
-    check(addLine, `Activity's list has no line that reads ${reads(addedRow)} (the "Add app" row); its lines: ${JSON.stringify(shown.lines).slice(0, 800)}`);
     const sentLine = lineOf(row);
     check(sentLine, `Activity's list has no line that reads ${reads(row)} (the transfer); its lines: ${JSON.stringify(shown.lines).slice(0, 800)}`);
     if (shots) await page.screenshot({ path: `${shots}/activity-with-leave.png` });
     const line = (each) => `"${each.title}, ${each.under}, ${each.right}"`;
-    return `pressed: ${way.map((each) => `"${each}"`).join(", ")}; the switch said "${off.says}", off; pressed, on; brought to the front again by the bar's "${back}", Activity ${again ? 'still said it had no leave, and its "Ask me again" was pressed' : "listed what was sent with nothing pressed"}; its page: "${shown.head}", "${shown.as}", ${shown.lines.length} lines, among them ${line(addLine)} and ${line(sentLine)}; of what is proven its lines say ${/proven/i.test(JSON.stringify(shown.lines)) ? "something" : "nothing"}; ${inHome.presses} presses in Home, each where the thing was drawn`;
+    return `pressed: ${way.map((each) => `"${each}"`).join(", ")}; the switch said "${off.says}", off; pressed, on; brought to the front again by the bar's "${back}", Activity ${again ? 'still said it had no leave, and its "Ask me again" was pressed' : "listed what was sent with nothing pressed"}; its page: "${shown.head}", "${shown.as}", ${shown.lines.length} lines, among them ${line(sentLine)}; of what is proven its lines say ${/proven/i.test(JSON.stringify(shown.lines)) ? "something" : "nothing"}; ${inHome.presses} presses in Home, each where the thing was drawn`;
 });
 
 await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page is refused, and the rows are all there for the account", async () => {

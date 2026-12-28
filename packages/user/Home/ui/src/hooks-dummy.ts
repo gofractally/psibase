@@ -40,7 +40,7 @@ type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" | "s
  */
 export type Shown = "answered" | "pending" | "not-followed" | "waiting" | { error: string };
 
-const role =(account: string, level: Role["level"], more: Partial<Role> = {}): Role => ({ account, authService: "auth-multi", level, public: false, owned: false, deeper: false, waiting: 0, ready: 0, ...more });
+const role = (account: string, level: Role["level"], more: Partial<Role> = {}): Role => ({ account, authService: "auth-multi", level, public: false, owned: false, deeper: false, waiting: 0, ready: 0, ...more });
 
 /** The sample: one person's dock on a small network. */
 const sample = () => ({

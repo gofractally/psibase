@@ -27,7 +27,7 @@
 //   d  SOMEBODY SIGNED OUT WHOSE PASSKEY IS ON THE DEVICE (the walk's footing makes the account first, from the front
 //      page as a person does, and signs out by Home's own menu), at the same address: one press, the sign-in page,
 //      signed in there by passkey as that account, and BACK AT THE SAME PLACE AS THAT ACCOUNT. What is in front then
-//      is said as it is: the app's page, or the store's page of the app with the dock's line that keeps the place
+//      is said as it is: the app's page, or (the app is not on that account's Home) no page and the dock's line
 //   e  SIGNED IN, the same address opened again: never taken anywhere
 //
 // d and e are walked by two people: one whose name is readable and one whose name is stored hashed
@@ -260,7 +260,7 @@ const frontOf = (page) =>
             const frame = active ? document.querySelector(`#stage > iframe[data-app="${active}"]`) : null;
             const note = document.getElementById("note");
             const cover = document.getElementById("cover");
-            const no = document.querySelector('button[data-do="carried-no"]');
+            const line = document.getElementById("stray");
             const text = (el) => (el?.innerText ?? "").replace(/\s+/g, " ").trim();
             return {
                 account: h.account === undefined ? "not yet" : h.account,
@@ -268,9 +268,8 @@ const frontOf = (page) =>
                 greeted: active ? (h.slots?.[active]?.greeted ?? null) : null,
                 drawn: !!frame && getComputedStyle(frame).visibility !== "hidden" && getComputedStyle(frame).display !== "none",
                 covered: !!cover && !cover.hidden,
-                carried: h.carried ?? null,
-                carriedLine: no && no.getClientRects().length ? text(no.parentElement) : "",
                 stray: h.stray ?? null,
+                strayLine: line && line.getClientRects().length ? text(line) : "",
                 note: !note || note.hidden ? "" : text(note),
                 kept: sessionStorage.getItem(key),
                 at: `${location.pathname}${location.search}`,
@@ -278,26 +277,31 @@ const frontOf = (page) =>
         }, SENT_KEY)
         .catch(() => null);
 /**
- * THE DOCK HAS SETTLED FOR `name` AT THE PLACE: it has that account, an app is in front whose page said hello, and
- * that is the app itself, or another with the dock keeping the place, or the dock's line about the app. `done`:
- * whether it did; `st`: what the dock had last, either way.
+ * THE DOCK HAS SETTLED FOR `name` AT THE PLACE: it has that account, and in front is the app itself, its page having
+ * said hello, or no app and the dock's line about the app (it is not on that account's Home). `done`: whether it
+ * did; `st`: what the dock had last, either way.
  */
 const settled = async (p, name) => {
     let last = null;
     const st = await soon(async () => {
         last = await frontOf(p.page);
-        if (!last || !same(last.account, name) || !last.active || last.greeted !== true) return undefined;
-        return last.active === APP || last.carried?.app === APP || last.stray === APP ? last : undefined;
+        if (!last || !same(last.account, name)) return undefined;
+        return (last.active === APP && last.greeted === true) || (!last.active && last.stray === APP && last.strayLine !== "") ? last : undefined;
     }, 90000);
     return { st: st ?? last, done: !!st };
 };
-/** THE SAME PLACE: the app's page in front at the place's own address; or another page in front and the dock keeping the place. */
-const atThePlace = (st) => !!st && ((st.active === APP && st.at === PLACE) || (st.active !== APP && st.carried?.app === APP && st.carried.path === ROUTE));
+/**
+ * What a label says of the half of its hold that was written from the dock's source and run on no chain: the tab's
+ * address, and what is in front, where the app is NOT on the account's Home.
+ */
+const NOT_ON_HOME = " (where the app is not on the account's Home: NOT RUN (written by reading))";
+/** THE SAME PLACE: the tab at the place's own address, with the app's page in front, or no app and the dock's line about the app. */
+const atThePlace = (st) => !!st && st.at === PLACE && (st.active === APP || (!st.active && st.stray === APP));
 const inFrontSaid = (st) => {
     if (!st) return `the tab is not the dock's`;
     const who = `the dock's account: ${st.account === null ? "nobody" : st.account}`;
     if (st.active === APP) return `${who}; IN FRONT: the page of @${APP}, the tab at ${st.at}${st.note ? `; the dock's line "${st.note}"` : ""}`;
-    if (st.carried?.app === APP) return `${who}; IN FRONT: the page of @${st.active}, the tab at ${st.at}, and over it the dock's own line "${st.carriedLine}": the dock keeps where they were going (@${st.carried.app}${st.carried.path})`;
+    if (!st.active && st.stray === APP) return `${who}; IN FRONT: no app, the tab at ${st.at}, and the dock's own line "${st.strayLine}"`;
     return `${who}; IN FRONT: ${st.active ? `the page of @${st.active}` : "no app"}, the tab at ${st.at}${st.stray ? `; the dock's line is about @${st.stray}` : ""}${st.note ? `; "${st.note}"` : ""}`;
 };
 
@@ -534,14 +538,14 @@ const accountPart = async (p, name) => {
     );
     const after = await settled(p, name);
     const st = after.st;
-    hold(p, "d3", after.done && same(st?.account, name) && atThePlace(st), `BACK AT THE SAME PLACE AS THAT ACCOUNT (${name}, by its number)`, inFrontSaid(st));
+    hold(p, "d3", after.done && same(st?.account, name) && atThePlace(st), `BACK AT THE SAME PLACE AS THAT ACCOUNT (${name}, by its number)${NOT_ON_HOME}`, inFrontSaid(st));
     if (st?.active === APP) {
         const mine = await slotFrame({ page: p.page }, APP);
         const told = await toldTo(mine).catch((e) => `(not asked: ${e?.message ?? e})`);
         const screen = await soon(() => mine.evaluate(() => ["signed-out", "new", "ready"].find((id) => document.getElementById(id) && !document.getElementById(id).hidden)), 30000);
         hold(p, "d4", st.drawn && !st.covered && st.note === "" && same(told, name) && !!screen && screen !== "signed-out", "what is in front is the app's own page, drawn, with nothing of the dock's over it: it is told the account (by number) and no longer says to sign in", `the page is told ${told}; its screen: ${screen ?? "none"}`);
     } else {
-        hold(p, "d4", st?.carried?.app === APP && st.carriedLine !== "" && st.drawn, "what is in front is the dock's own question: another page, with the dock's line over it that keeps where they were going", st ? `the dock's line: "${st.carriedLine}"; the page of @${st.active} ${st.drawn ? "drawn" : "NOT DRAWN"}` : "the tab is not the dock's");
+        hold(p, "d4", !!st && !st.active && st.stray === APP && st.strayLine !== "", "what is in front is the dock's own line and no app's page: the app is not on the account's Home, and the line says how it is added (NOT RUN (written by reading))", st ? `the dock's line: "${st.strayLine}"; in front: ${st.active ? `the page of @${st.active}` : "no app"}` : "the tab is not the dock's");
     }
     const visitors = p.heard.slice(from.heard).filter((h) => h.note !== undefined && h.known === "somebody" && (GOING.test(h.note) || LINE.test(h.note)));
     hold(p, "d5", !!st && st.kept === null && visitors.length === 0 && !GOING.test(st.note) && !LINE.test(st.note), "signed in, the dock keeps nothing of having taken them, and none of its words for a visitor is over the place", st ? `kept: ${st.kept ?? "nothing"}; the dock's words for a visitor since they are known: ${visitors.length ? JSON.stringify(visitors.map((n) => n.note)) : "none"}` : "the tab is not the dock's");
@@ -560,7 +564,7 @@ const accountPart = async (p, name) => {
         `signed in as ${name}, the same address opened again: NEVER TAKEN ANYWHERE: the tab stays in the dock, the sign-in page is asked for by nothing, the dock says none of its words for a visitor and keeps no place for a round`,
         `the tab was sent to ${sent.map(short).join(", ") || "nothing"}; the dock's words for a visitor: ${said.length ? JSON.stringify(said.map((n) => n.note)) : "none"}; kept: ${then.st?.kept ?? "nothing"}`,
     );
-    hold(p, "e2", same(then.st?.account, name) && atThePlace(then.st) && then.st.active === st?.active, `still ${name} (by its number), at the same place, with the same in front as after signing in`, inFrontSaid(then.st));
+    hold(p, "e2", same(then.st?.account, name) && atThePlace(then.st) && then.st.active === st?.active, `still ${name} (by its number), at the same place, with the same in front as after signing in${NOT_ON_HOME}`, inFrontSaid(then.st));
     cost = await costOf(p, from);
     hold(p, "e3", cost.presses === 0 && cost.top.length === 0 && cost.prompts.length === 0 && cost.pushes === 0, "what it took: no press, no passkey prompt, no transaction", costSaid(cost));
     await picture(p, "e-signed-in-again");

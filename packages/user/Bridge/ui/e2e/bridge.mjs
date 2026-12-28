@@ -1540,8 +1540,8 @@ const enterDock = async (p) => {
         }
         return false;
     }, 120000);
-    // (The dock has read what the store says of the account's apps: its list, and the store's on the front page.)
-    await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
+    // (The dock has read the account's apps: its list.)
+    await p.page.waitForFunction(() => window.__home?.grid?.read === true, null, { timeout: 60000 });
     await p.page.waitForSelector("#net", { timeout: 60000 });
     return pressed;
 };
@@ -1563,21 +1563,18 @@ const dockApps = async (p) => {
     return p.page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#track .slot")].map((slot) => [slot.dataset.key, slot.querySelector(".name")?.textContent ?? ""])));
 };
 /**
- * An app that is not among the account's apps is added as a person adds one: "Add", in the store's list behind the
- * App Store's icon on the dock's home screen. Whether it was added now. (The Bridge is not among a new account's apps.)
+ * An app that is not among the account's apps is added as a person adds one: its account's name, typed under
+ * "Add an app" on the dock's home screen, and "Add". Whether it was added now. (The Bridge is not among a new account's apps.)
  */
 const addToDock = async (p, app) => {
-    await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
+    await p.page.waitForFunction(() => window.__home?.grid?.read === true, null, { timeout: 60000 });
     if (app in (await dockApps(p))) return false;
     await dockHome(p);
-    // (The store's list stays up where it was left; where it is not, the App Store's icon brings it.)
-    if (!(await p.page.locator("#store-screen:not([hidden])").isVisible())) await p.page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
-    await p.page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
-    await p.page.waitForSelector(`#store-screen [data-store-app="${app}"]`, { timeout: T }).catch(() => {});
-    const add = p.page.locator(`#store-screen [data-add="${app}"]`);
-    if (!(await add.count())) throw new Error(`${app} is neither among ${p.name}'s apps (${Object.keys(await dockApps(p)).join(", ")}) nor in the store's list behind the App Store's icon`);
-    await add.first().click();
-    // (Added: its icon is on the home screen, behind the list.)
+    // (The row "Add an app" stands under the home screen: the account's name is typed into its field, and "Add" pressed.)
+    await p.page.waitForSelector("#add-app:not([hidden]) #add-app-field", { timeout: T });
+    await p.page.fill("#add-app-field", app);
+    await p.page.click("#add-app-go");
+    // (Added: its icon is on the home screen.)
     await p.page.waitForSelector(`#track .slot[data-key="${app}"]`, { state: "attached", timeout: 60000 });
     return true;
 };
@@ -1608,20 +1605,19 @@ const inView = async (page, selector) => {
 };
 /**
  * Opens `app` as a person does: by its icon on the dock's home screen, and waits for `up` in its frame. An app that is
- * not among the account's apps is added from the store's list first (which then is left by its "‹ Home"). The icon is
+ * not among the account's apps is added by its account's name first (under "Add an app"). The icon is
  * pressed where it is drawn and ONLY IN VIEW: one that is not (on another page of the home screen, in a folder) stops
  * the walk with the reason; these people have few apps and arrange none. The dock's own "Open <app> as <account>",
  * where it still shows, is pressed once.
  */
 const openInDock = async (p, app, up) => {
     const added = await addToDock(p, app);
-    // (`addToDock` leaves the dock's own page in front: the home screen, or the store's list over it.)
-    if (await p.page.locator("#store-screen:not([hidden]) #store-back").isVisible()) await p.page.click("#store-back");
+    // (`addToDock` leaves the dock's own page in front: the home screen.)
     await p.page.locator("#launcher-root:not([hidden]) #track").waitFor({ state: "visible", timeout: T });
     const at = await inView(p.page, `#track .slot[data-key="${app}"] .launch`);
     if (at.why !== undefined) throw new Error(`the icon of ${app} is not in view on ${p.name}'s home screen: ${at.why}`);
     await p.page.mouse.click(at.x, at.y);
-    let asked = added ? "added from the store's list first; nothing was asked" : "nothing was asked";
+    let asked = added ? "added by its name first; nothing was asked" : "nothing was asked";
     await until(p, `${app} did not come up in its frame of the dock`, async () => {
         const f = dockFrame(p, app);
         if (f && (await inDock(p)) && (await f.evaluate(up).catch(() => false))) return true;
@@ -1674,7 +1670,7 @@ const DOCK_AMOUNT = process.env.DOCK_AMOUNT ?? "3";
 
 if (process.env.DOCK !== "0") {
     let tabA = [];
-    await step("D1", `the dock of chain A opens as ${NAME.A} and lists the Wallet among the account's apps; the Bridge is in the store's list behind the App Store's icon, and “Add” puts it among them as Token Bridge; the Wallet, opened from the bar, runs in a frame and shows the account's tokens`, a, async (page) => {
+    await step("D1", `the dock of chain A opens as ${NAME.A} and lists the Wallet among the account's apps; the Bridge, where it is not among them yet, is added by its account's name under “Add an app”, and stands among them as Token Bridge; the Wallet, opened from the bar, runs in a frame and shows the account's tokens`, a, async (page) => {
         tabA = watchTab(a);
         const pressed = await enterDock(a);
         const before = Object.values(await dockApps(a));
@@ -1958,7 +1954,7 @@ if (process.env.DOCK !== "0") {
         p.authenticatorId = visitor.authenticatorId;
         if (p.page !== tab) listen(c, p.page);
         await until(p, `sign-up did not end in the dock as ${p.name}`, () => inDock(p), 60000);
-        await p.page.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: 60000 });
+        await p.page.waitForFunction(() => window.__home?.grid?.read === true, null, { timeout: 60000 });
     };
     /** An app opened from the dock for the first time as the account. */
     const firstOpen = async (p, app, up) => {

@@ -69,7 +69,7 @@ const FAULTS = [
     { name: "a row's press names the app by its name, not its account", file: PANEL, find: `"data-open": app.app, title: app.about`, put: `"data-open": app.name, title: app.about` },
     { name: "every close closes the first open app", file: PANEL, find: "[NET_CLOSE]: app.app,", put: "[NET_CLOSE]: panel.open[0].app," },
     { name: "the close says which app by its name, not its account", file: PANEL, find: "[NET_CLOSE]: app.app,", put: "[NET_CLOSE]: app.name," },
-    { name: "\"Get more apps\" is a press the page does not know", file: PANEL, find: `id: "net-store", "data-do": "net-store"`, put: `id: "net-store", "data-do": "net-shop"` },
+    { name: "a row of another kind stands after Home", file: PANEL, find: "return [...panel.first, ...apps];", put: `return [...panel.first, ...apps, el("button", { class: "item", type: "button", "data-do": "other" }, "Other")];` },
     { name: "a close puts the panel away (the dummy-hooks page's own)", file: MOCK, find: "        open.close(closes.getAttribute(NET_CLOSE) ?? \"\");\n", put: "        open.close(closes.getAttribute(NET_CLOSE) ?? \"\");\n        closePanel();\n" },
 
     // ---- what is under the open panel: no key, and not read aloud; and it answers again when the panel is put away ----

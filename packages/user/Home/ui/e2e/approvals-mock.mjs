@@ -210,20 +210,6 @@ const together = (line) => async ({ page, check }) => {
     check(!!bar && bar.inside && !!overBar && overBar.length === 0, "nothing lies over the bar: at its middle and in its four corners it is the bar that is drawn", { bar: bar && [bar.left, bar.top, bar.right, bar.bottom], over: overBar });
     check(!!bar && !!head && Math.abs(bar.left - head.left) < 0.5 && Math.abs(bar.right - head.right) < 0.5, "the bar is as wide as the window: its edges are the head's", { bar: bar && [bar.left, bar.right], head: head && [head.left, head.right] });
 };
-/**
- * ON A SHORT PHONE, the line of a refused approval WITH ITS PRESS TO THE STORE (issue 3421): beside its two answers
- * the sentence had a column a few words wide, and the bar was taller than the phone; the window's head stands under
- * the bar, and was out of sight. (The bar's padding and its edge: 15 on each side.)
- */
-const shortPhone = async ({ page, check }) => {
-    const [bar, said, store, ok, head] = [await drawn(page, "#bar"), await drawn(page, "#bar #refused"), await drawn(page, "#bar [data-open]"), await drawn(page, '#bar [data-do="refused-ok"]'), await drawn(page, "#ask > header")];
-    const overHead = await over(page, "#ask > header");
-    const wide = !!bar && !!said && said.left - bar.left <= 15.5 && bar.right - said.right <= 15.5;
-    // (Side by side: the one beside the other on one row. The press to the store runs to two lines at this width, and "OK" stands at its middle.)
-    const under = !!said && !!store && !!ok && store.top >= said.bottom - 0.5 && ok.top >= said.bottom - 0.5 && ok.left >= store.right && ok.top < store.bottom && store.top < ok.bottom;
-    const whole = !!head && head.shown && head.inside && !!overHead && overHead.length === 0;
-    check(wide && under && whole, "on a short phone the sentence has the bar's width to itself, its two answers stand under it side by side, and the window's head is whole in view under the bar", { bar: bar && [bar.left, bar.top, bar.right, bar.bottom], said: said && [said.left, said.right, said.bottom], store: store && [store.left, store.top, store.right, store.bottom], ok: ok && [ok.left, ok.top, ok.right, ok.bottom], head: head && [head.top, head.bottom, head.inside], over: overHead });
-};
 
 let browser;
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
@@ -246,8 +232,6 @@ try {
         await part(browser, `1280, ${name}, long words`, { ...desk, state: `${state}-long` }, steps);
         await part(browser, `390 dark, ${name}, long words`, { ...phone, state: `${state}-long` }, steps);
     }
-    // (A SHORT PHONE, 390 by 664: what a phone of 390 by 844 leaves a page between its browser's own bars.)
-    await part(browser, "390 by 664 dark, the bar with a request window, an approval refused with its press to the store", { ...phone, height: 664, state: "#bar-refused" }, shortPhone);
 } catch (error) {
     bad++;
     console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);

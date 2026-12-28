@@ -64,7 +64,6 @@ const FAULTS = [
     { name: "the window's head is drawn over the bar's foot", file: DOCK, find: "#ask > header { position: relative; z-index: 1; flex: none;", put: "#ask > header { position: relative; z-index: 30; flex: none; margin-top: -20px;" },
     { name: "on a wide window the bar keeps a width of its own in the window's column", file: DOCK, find: "#ask > #bar { position: static; flex: none; width: min(var(--ask-w), 100%);", put: "#ask > #bar { position: static; flex: none;" },
     { name: "on a phone the bar is narrower than the window", file: DOCK, find: `body[data-width="narrow"] #ask > #bar { width: 100%;`, put: `body[data-width="narrow"] #ask > #bar { width: 80%;` },
-    { name: "on a phone the line of a refused approval is squeezed beside its two answers", file: DOCK, find: `body[data-width="narrow"] #bar #refused:has(~ [data-open]) { flex: 1 0 100%; }`, put: `body[data-width="narrow"] #bar #refused:has(~ [data-open]) { flex: 1; }` },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

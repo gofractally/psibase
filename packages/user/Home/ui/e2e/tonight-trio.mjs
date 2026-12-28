@@ -145,7 +145,7 @@ await context.addInitScript(() => {
             view: body.dataset.view ?? "",
             // THE LANDING PAGE, or any piece of it, drawn.
             landing: drawn(document.getElementById("desktop")),
-            // (The account's apps are the home screen's icons, `#track .slot`; `#tiles` holds the store's reason where it has none to show.)
+            // (The account's apps are the home screen's icons, `#track .slot`; `#tiles` holds the reason where the dock has none to show.)
             tiles: (drawn(tiles) ? tiles.childElementCount : 0) + [...document.querySelectorAll("#track .slot")].filter(drawn).length,
             lead: drawn(lead) ? (lead.textContent ?? "") : "",
             find: drawn(document.getElementById("find")),
@@ -472,8 +472,8 @@ const row = () =>
     });
 
 await step(`2a. two of ${NAME}'s apps; the person opens the first by themselves, from the home screen: NO row under the bar`, async () => {
-    // (The account's apps are the home screen's icons; a folder's key holds a colon, and the store is not one of the two.)
-    const mine = await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":") && key !== "appstore"));
+    // (The account's apps are the home screen's icons; a folder's key holds a colon.)
+    const mine = await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":")));
     A = process.env.TRIO_A ?? mine[0];
     B = process.env.TRIO_B ?? mine.find((app) => app !== A);
     check(A && B && A !== B && mine.includes(A) && mine.includes(B), `two apps of the account's are needed: it has ${JSON.stringify(mine)} (TRIO_A=${A}, TRIO_B=${B})`);

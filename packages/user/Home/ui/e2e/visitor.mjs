@@ -17,10 +17,11 @@
 // Silence alone starts no round. The bar's account control is, with nobody signed in, THE CALL TO SIGN IN, in the
 // same place, and the only one.
 //
-//   the welcome            its way to the apps: the store's page, framed, greeted, told nobody; the store draws
-//                          its own cards; Home asks nothing through its own host (/proxy/) for a visitor
+//   the welcome            "Sign in", and no other press
+//   a public app's address its page (the App Store's own, by default), framed, greeted, told nobody; it draws its
+//                          own cards; Home asks nothing through its own host (/proxy/) for a visitor
 //   a card                 the app's page of the store, in the store's slot, at the address that names it
-//   that address, loaded   the same, with no welcome first
+//   that address, loaded   the same, loaded by itself
 //   a page with no hello   not drawn, takes no press, told nothing; a hello with no word or a made-up one lifts
 //                          nothing; the dock's line, which points to the bar's call and has no press of its own, AND
 //                          NO ROUND: not from silence, not from the sign-in page's words said by the app's own page
@@ -42,6 +43,9 @@
 // THE CHAIN must have the store public (`http.setPublic` as `appstore`: the package's install does it from
 // claude/appstore-public on) and the apps named below listed in it. PUBLIC_APP (default `appstore`) and its
 // PUBLIC_PAGE are the public app and a page of it; GATED_APP (default `tokens`) is one that is not public.
+// FOR THE ACCOUNT THE WALK MAKES, PUBLIC_APP must be an account the producers speak for (the dock frames such a
+// page for an account that has not added it: the steps after the sign-up open it by its address), and GATED_APP
+// one of the apps a new account starts with.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node visitor.mjs <port>
 //
@@ -282,12 +286,13 @@ const nobody = async (where) => {
     return sessions;
 };
 
-await step(p, `A VISITOR, WITH NO COOKIE, AT THE DOCK: the welcome, with "Sign in" and a way to the apps; the bar's account control is the call "${CALL}" and not a menu; no app is framed and nothing was asked through the dock's own host`, async () => {
+await step(p, `A VISITOR, WITH NO COOKIE, AT THE DOCK: the welcome, with "Sign in" and no other press (NOT RUN (written by reading)); the bar's account control is the call "${CALL}" and not a menu; no app is framed and nothing was asked through the dock's own host`, async () => {
     check((await context.cookies()).length === 0, `the browser holds cookies: ${(await context.cookies()).map((c) => c.name).join(", ")}`);
     await page.goto(`${HOME}/`);
     await page.waitForFunction(() => window.__home && window.__home.account === null && !document.getElementById("welcome").hidden, null, { timeout: T });
     await nobody("at the welcome");
-    check((await page.locator('#welcome [data-do="sign-in"]:visible').count()) === 1 && (await page.locator('#welcome [data-do="welcome-store"]:visible').count()) === 1, "the welcome does not offer Sign in and the way to the apps");
+    const offered = await page.locator("#welcome button:visible, #welcome a:visible").allInnerTexts();
+    check((await page.locator('#welcome [data-do="sign-in"]:visible').count()) === 1 && offered.length === 1, `the welcome does not offer Sign in alone: ${offered.join(" | ")}`);
     const c = await control();
     // FAULT CAUGHT: a visitor is shown the account's menu.
     check(c.visible && c.text === CALL && c.label === CALL && !c.menu, `a visitor's account control is not the call to sign in: ${JSON.stringify(c)}`);
@@ -297,8 +302,31 @@ await step(p, `A VISITOR, WITH NO COOKIE, AT THE DOCK: the welcome, with "Sign i
     return `the welcome's presses: ${(await page.locator("#welcome button:visible").allInnerTexts()).join(" | ")}; the bar: "${c.text}"`;
 });
 
-await step(p, `THE WELCOME'S WAY TO THE APPS FRAMES THE STORE: @${PUBLIC_APP}'s page comes up in a slot, shown only when it has said hello with the word of its load; it is TOLD THAT NOBODY IS SIGNED IN and that no supervisor carries its calls; it draws its own cards; the node turned the visitor away from nothing of it and the dock asked nothing through its own host`, async () => {
-    await page.click('#welcome [data-do="welcome-store"]');
+await step(p, `NOBODY SIGNED IN, AT AN APP'S ADDRESS WITH NO PATH (/@${PUBLIC_APP}): the page that comes up is the app's first page, "/", and the tab's address still names the app alone; and at /@constructor, a name every object carries by itself, what the dock asks of that host is its first page, "/" (NOT RUN (written by reading))`, async () => {
+    await page.goto(`${HOME}/@${PUBLIC_APP}`);
+    await page.waitForFunction(() => window.__home && window.__home.account === null, null, { timeout: T });
+    await shown(PUBLIC_APP, "/");
+    const src = new URL(await page.locator(`#stage > iframe[data-app="${PUBLIC_APP}"]`).getAttribute("src"));
+    check(src.host === `${PUBLIC_APP}.${root}` && src.pathname === "/" && src.search === "" && src.hash === "", `the frame was started at ${src.href}`);
+    const at = new URL(page.url()).pathname;
+    check(at === `/@${PUBLIC_APP}` || at === `/@${PUBLIC_APP}/`, `the tab is at ${page.url()}`);
+    // (In a tab of its own, closed after: whatever the node answers at that host, and wherever the dock then takes
+    // the tab, is nothing of the steps that follow. What is looked at is the first thing asked of the host.)
+    const own = await context.newPage();
+    const refusedBefore = refusals.length;
+    const [first] = await Promise.all([own.waitForRequest((r) => new URL(r.url()).host === `constructor.${root}`, { timeout: T }), own.goto(`${HOME}/@constructor`)]);
+    const asked = new URL(first.url());
+    await own.close();
+    // (What the node refused that tab at that host is this step's own: not counted against the steps that follow.)
+    for (let i = refusals.length - 1; i >= refusedBefore; i--) if (refusals[i].host === `constructor.${root}`) refusals.splice(i, 1);
+    check(asked.pathname === "/" && asked.search === "", `the first thing asked of constructor.${root} was ${asked.pathname}${asked.search}`);
+    return `the frame of @${PUBLIC_APP} was started at ${src.pathname}, the tab at ${at}; of constructor.${root}: ${asked.pathname}`;
+});
+
+await step(p, `A PUBLIC APP'S OWN ADDRESS FRAMES ITS PAGE: @${PUBLIC_APP}'s page comes up in a slot, shown only when it has said hello with the word of its load; it is TOLD THAT NOBODY IS SIGNED IN and that no supervisor carries its calls; it draws its own cards; the node turned the visitor away from nothing of it and the dock asked nothing through its own host`, async () => {
+    // (The address, as a person types it into the address bar: the welcome has no press that leads to an app.)
+    await page.goto(`${HOME}/@${PUBLIC_APP}/`);
+    await page.waitForFunction(() => window.__home && window.__home.account === null, null, { timeout: T });
     await shown(PUBLIC_APP, "/");
     check(new URL(page.url()).pathname === `/@${PUBLIC_APP}/`, `the tab is at ${page.url()}`);
     const slot = await slotOf(PUBLIC_APP);

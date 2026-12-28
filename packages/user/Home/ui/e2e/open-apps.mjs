@@ -5,8 +5,8 @@
 //   1. a person signs up by passkey from the network's front page and is in Home (walk-lib `signUp`). The name is
 //      drawn on purpose (Tokens e2e/names.mjs): a READABLE one, or with HASHED_USER=1 one that is stored hashed;
 //   2. the home screen, by the bar's network button and its "Home" where the sign-up left a page in front;
-//   3. the App Store's icon: Home's own list of the store, and "Add" beside TWO apps the person does not have; each
-//      is an icon on the home screen;
+//   3. TWO accounts that are not on the person's Home (WALK_ADD names them) are added as a person adds one: the
+//      account's name typed under "Add an app", then "Add"; each is an icon on the home screen;
 //   4. the two are opened by their icons, and one the person had. In a wide window the walk looks, in each one's own
 //      page, for a way to another place of the same app (the steps leave an app at another place), and the one that
 //      has it is made the second of the list, by its icon;
@@ -27,15 +27,18 @@
 // no test flag); this walk boots none and stops none. Chromium has its own virtual passkey device; WebKit is
 // Playwright's WebKit with a software passkey (walk-lib.mjs says both): NOT Safari.
 //
-//   [ENGINE=webkit] [VIEW=1280x900|390x844] [HASHED_USER=1] [SHOTS=<a folder for pictures>] [WALK_STOP=1]
+//   WALK_ADD=<two accounts, with a comma> [ENGINE=webkit] [VIEW=1280x900|390x844] [HASHED_USER=1]
+//   [SHOTS=<a folder for pictures>] [WALK_STOP=1]
 //       node open-apps.mjs
+// WALK_ADD: TWO ACCOUNTS OF THE CHAIN THAT ARE NOT AMONG THE APPS A NEW ACCOUNT STARTS WITH, each with a page of its
+// own (they are opened). Nothing lists the apps of a network, so the walk is told which accounts there are.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
-import { icon, intoSight, pressOn, toScreenOf } from "./launcher-steps.mjs";
+import { icon, pressOn, toScreenOf } from "./launcher-steps.mjs";
 import { phone, placed, wide } from "./open-apps-steps.mjs";
 
 const VIEWS = ["1280x900", "390x844"];
@@ -55,8 +58,12 @@ const NARROW = W <= 700;
 const SHOTS = process.env.SHOTS ? path.resolve(process.env.SHOTS) : null;
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 const STOP = process.env.WALK_STOP === "1";
-/** The App Store's account: its icon on the home screen is the way to Home's own list of the store. */
-const STORE_APP = "appstore";
+/** The two accounts the walk adds by name (see the top of this file). */
+const ADDS = (process.env.WALK_ADD ?? "").split(",").map((name) => name.trim()).filter(Boolean);
+if (ADDS.length !== 2) {
+    console.error(`not started: WALK_ADD names ${ADDS.length} account(s), not two (see the top of this file)`);
+    process.exit(2);
+}
 
 // (The keeper's chain is asked for as this is loaded: with none up there is nothing to walk.)
 const lib = await import("../../../../system/MultiAuth/ui/e2e/walk-lib.mjs").catch((e) => {
@@ -136,21 +143,6 @@ const homeScreenUp = () =>
             return !!track && track.getClientRects().length > 0 && !!track.querySelector(".slot") && !document.querySelector("#stage iframe.on");
         })
         .catch(() => false);
-const storeListUp = () =>
-    p.page
-        .evaluate(() => {
-            const screen = document.getElementById("store-screen");
-            return !!screen && !screen.hidden && screen.getClientRects().length > 0 && !!screen.querySelector(".store-row");
-        })
-        .catch(() => false);
-/** THE STORE'S OWN PAGE IS IN FRONT, come up in its frame: what the panel's "Get more apps" brings in Home itself (the store's icon brings Home's own list of it). */
-const storePageUp = () =>
-    p.page
-        .evaluate((store) => {
-            const slot = window.__home?.slots?.[store];
-            return window.__home?.active === store && !!slot && slot.greeted === true && slot.cover === "";
-        }, STORE_APP)
-        .catch(() => false);
 /** Asked again until it is so, five seconds at the most: whether it came to be. */
 const comes = async (ask) => {
     for (const end = Date.now() + 5000; ; ) {
@@ -207,8 +199,6 @@ const t = {
     firstPlace: (app) => firsts[app],
     moveOn: (app) => moveOn(app),
     homeShown: () => comes(homeScreenUp),
-    // (A page is loaded for it: waited on as an app's page is, not five seconds.)
-    storeShown: () => until("the store's own page in front", storePageUp, 20000).then(() => true, () => false), // prettier-ignore
 };
 
 /** A press of this runner's own in Home's own document, under the steps' rule; one that cannot be made ends the step. */
@@ -235,19 +225,16 @@ const countPresses = () => {
 };
 
 /**
- * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app in front by
- * the network's button and the panel's "Home". Where it is in front already nothing is pressed. `look`: asked while
- * the panel is open (it is open for this press anyway).
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there: with an app in front by the network's button and the panel's
+ * "Home". Where it is in front already nothing is pressed. `look`: asked while the panel is open (it is open for this
+ * press anyway).
  */
 const homeScreen = async (look) => {
     if (await homeScreenUp()) return;
-    if (await storeListUp()) await pressed("#store-back", 'the store\'s list: "‹ Home"');
-    else {
-        if (!(await p.page.locator("#panel-net.open").count())) await pressed("#net", "the bar's network button");
-        await until("the network's panel to be open", async () => (await p.page.locator("#panel-net.open").count()) === 1);
-        if (look) await look();
-        await pressed('#panel-net [data-do="desktop"]', 'the network\'s panel: "Home"');
-    }
+    if (!(await p.page.locator("#panel-net.open").count())) await pressed("#net", "the bar's network button");
+    await until("the network's panel to be open", async () => (await p.page.locator("#panel-net.open").count()) === 1);
+    if (look) await look();
+    await pressed('#panel-net [data-do="desktop"]', 'the network\'s panel: "Home"');
     await until("Home's home screen in front", homeScreenUp);
 };
 /** An app is opened as a person opens one: by its icon on the home screen (on the screen it stands on: that screen's dot first). Its page has come up. */
@@ -339,39 +326,35 @@ try {
     });
 
     let added = [];
-    await step('3. the App Store\'s icon brings Home\'s own list of the store; "Add" beside two apps the person does not have makes each an icon on the home screen', async () => {
-        need(await toScreenOf(t, STORE_APP), "the App Store has no icon on a screen of the home screen");
-        await pressed(icon(STORE_APP), "the home screen: the App Store's icon");
-        await until("Home's own list of the store", storeListUp);
-        const offered = await until("the store's list to offer two apps the person does not have", () =>
-            p.page.evaluate(() => {
-                const found = new Map();
-                for (const row of document.querySelectorAll("#store-screen [data-store-app]")) if (row.querySelector(".app-add") && !found.has(row.dataset.storeApp)) found.set(row.dataset.storeApp, (row.querySelector(".app-words b")?.textContent ?? "").trim());
-                return found.size >= 2 ? [...found].slice(0, 2).map(([app, name]) => ({ app, name })) : null;
-            }),
-        );
-        const said = await primaries("#store-screen");
-        need(new Set(said).size === 1, `the store's list draws ${new Set(said).size} primary actions (${[...new Set(said)].join(", ") || "none"}), not the one beside each app`);
+    await step('3. two accounts that are not on the person\'s Home are added by their names under "Add an app": each is an icon on the home screen', async () => {
+        const had = await p.page.evaluate(() => [...window.__home.grid.apps]);
+        need(!ADDS.some((app) => had.includes(app)), `WALK_ADD names ${ADDS.filter((app) => had.includes(app)).join(", ")}, which a new person has already: ${had.join(", ")}`);
         const costsSaid = [];
-        for (const { app, name } of offered) {
-            const row = `#store-screen [data-store-app="${app}"]`;
+        for (const app of ADDS) {
             const from = counted(p);
-            need(await intoSight(t, `${row} .app-add`), `"Add" beside ${name} could not be brought into sight`);
-            await pressed(`${row} .app-add`, `the store's list: "Add" beside ${name}`);
-            await until(`${name} to be one of the person's apps, with "Open" beside it`, () => p.page.evaluate(([row, app]) => document.querySelector(`${row} .app-open`)?.textContent === "Open" && window.__home.store.apps.includes(app), [row, app]));
-            costsSaid.push(`${name}: ${await costs(p, from, { pushes: 1, prompts: 0 }, `"Add" beside ${name}`)}`);
+            await pressed("#add-app:not([hidden]) #add-app-field", 'the home screen: the field under "Add an app"');
+            await p.page.keyboard.type(app, { delay: 10 });
+            await pressed("#add-app-go", `"Add an app": "Add", with "${app}" typed`);
+            await until(`${app} to be one of the person's apps`, async () => {
+                if (await p.page.evaluate((app) => window.__home.grid.apps.includes(app), app)) return true;
+                // (Said with the wait, should it run out: what the row's own line says of the name.)
+                throw new Error(`"Add an app" says "${words(await p.page.locator("#add-app-said").innerText().catch(() => ""))}"`);
+            });
+            // (THE ADD IS A WRITE OF THE ACCOUNT'S OWN SETTINGS: nobody is asked for it. What it pushed is said, not held.)
+            const cost = since(p, from);
+            need(cost.prompts.length === 0, `adding ${app} asked the passkey: ${cost.prompts.join(", ")}`);
+            costsSaid.push(`${app}: ${cost.pushes.length} transaction(s) pushed, no prompt`);
         }
-        await picture("store-list");
-        await homeScreen();
-        added = offered.map((one) => one.app);
+        await picture("added");
+        added = [...ADDS];
         await until("an icon of each on the home screen", () => p.page.evaluate((apps) => apps.every((app) => document.querySelector(`#track .slot[data-key="${app}"] .launch`)), added));
-        return `added ${offered.map((one) => `"${one.name}" (${one.app})`).join(" and ")}; ${costsSaid.join("; ")}; the list's one primary action: "${said[0]}"`;
+        return `added ${added.join(" and ")}; ${costsSaid.join("; ")}`;
     });
 
     await step(`4. the two are opened by their icons, and one the person had: three apps are open behind the home screen${NARROW ? "" : ", the second of them one whose page has a way to another place of its own"}`, async () => {
         const from = counted(p);
         const [x, y] = added;
-        const own = (await placed(t)).find((key) => !key.includes(":") && key !== STORE_APP && !added.includes(key));
+        const own = (await placed(t)).find((key) => !key.includes(":") && !added.includes(key));
         need(own, "the person has no app of their own on the home screen beside the two that were added");
         /** The open apps as this walk brought them to the front, the last one first. */
         let recent = [];

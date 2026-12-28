@@ -24,8 +24,8 @@
 //
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"):
 //   1  ONE signs up by passkey from the front page and is in Home
-//   2  ONE adds the app in the App Store's list ("Add": one transaction, no passkey prompt) and opens it by its icon
-//      in Home's grid: its page is under Home's bar. NEVER ASKED: the page says the switch is off, its plugin's own
+//   2  ONE adds the app by its account's name under "Add an app" ("Add": one transaction, no passkey prompt) and
+//      opens it by its icon in Home's grid: its page is under Home's bar. NEVER ASKED: the page says the switch is off, its plugin's own
 //      send was refused in the host's words for the switch, and the chain has no stamp
 //   3  the page's button has the plugin ask: Home draws the question. The app's reason came out as the characters
 //      the app wrote (it carries markup's); the sheet's body is Home's own fixed sentences with the app's reason set
@@ -76,10 +76,9 @@ import {
 } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 import { icon, screensOf } from "./launcher-steps.mjs";
 
-/** The app, the App Store, and the app as every sentence of Home's names one: the account, then what its listing calls it. */
+/** The app, and the app as every sentence of Home's names one: the account alone, for an app the network's list of names has no row of. */
 const APP = "stampcard1";
-const STORE = "appstore";
-const NAMED = `@${APP} ("Stamp Card")`;
+const NAMED = `@${APP}`;
 /** The app's own words, WRITTEN HERE ON THEIR OWN (background-app/site/page.js): why it asks, and what each transaction is. */
 const REASON = "Add a stamp to your card <b>each time</b> you come to this page";
 const WORDS = "add one stamp to your card";
@@ -207,30 +206,27 @@ try {
             await page.waitForSelector("#panel-net.open", { timeout: T });
             await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', "the network's menu: Home's own page");
         }
-        await page.waitForFunction(() => window.__home?.store?.read === true && !document.getElementById("desktop").hidden && !document.getElementById("launcher-root").hidden && !!document.querySelector("#track .slot"), null, { timeout: T });
+        await page.waitForFunction(() => window.__home?.grid?.read === true && !document.getElementById("desktop").hidden && !document.getElementById("launcher-root").hidden && !!document.querySelector("#track .slot"), null, { timeout: T });
     };
     /**
-     * THE PERSON ADDS THE APP AND OPENS IT FROM HOME'S GRID: the App Store's icon, "Add" beside the app in the
-     * store's list (scrolled to, as a person scrolls a list), the way back, and the app's icon (on the screen of the
-     * grid it stands on). The app's frame, once Home says it is in front and its page offers its button. `added`:
-     * called when the store's list says the app is the person's, with what was counted before "Add" (before the
-     * app's page is opened: what that page's plugin does is not the cost of adding).
+     * THE PERSON ADDS THE APP AND OPENS IT FROM HOME'S GRID: the app's account typed under "Add an app", that row's
+     * "Add", and the app's icon (on the screen of the grid it stands on). The app's frame, once Home says it is in
+     * front and its page offers its button. `added`: called when the app is one of the person's and the transaction
+     * that writes their list has left the browser, with what was counted before "Add" (before the app's page is
+     * opened: what that page's plugin does is not the cost of adding).
      */
     const addAndOpen = async (p, added = async () => "") => {
         const { page } = p;
         await toGrid(p);
-        await press(p, page, page, icon(STORE), "Home's grid: the App Store's icon");
-        await page.waitForFunction(() => !document.getElementById("store-screen").hidden, null, { timeout: T });
-        const add = `[data-store-app="${APP}"] .app-add`;
-        await until(`the store's list offers "Add" beside ${APP}`, () => page.locator(add).count(), SOON);
-        await intoSight(page, add);
+        await press(p, page, page, "#add-app:not([hidden]) #add-app-field", 'Home\'s front page: the field under "Add an app"');
+        await page.keyboard.type(APP, { delay: 10 });
         const before = counted(p);
-        await press(p, page, page, add, `the store's list: "Add" beside ${NAMED}`);
-        await page.waitForFunction((app) => document.querySelector(`[data-store-app="${app}"] .app-open`)?.textContent === "Open", APP, { timeout: T });
+        await press(p, page, page, "#add-app-go", `"Add an app": "Add", with "${APP}" typed`);
+        await page.waitForFunction((app) => window.__home.grid.apps.includes(app), APP, { timeout: T });
+        // (THE ADD IS ONE WRITE OF THE ACCOUNT'S OWN LIST, which follows the press: counted once it has left the browser.)
+        await until("the transaction that writes the account's list", async () => since(p, before).pushes.length > 0, SOON);
         const cost = await added(before);
-        await intoSight(page, "#store-back");
-        await press(p, page, page, "#store-back", 'the store\'s list: the way back ("Home")');
-        await page.waitForFunction((selector) => document.getElementById("store-screen").hidden && !document.getElementById("launcher-root").hidden && !!document.querySelector(selector), icon(APP), { timeout: T });
+        await page.waitForFunction((selector) => !document.getElementById("launcher-root").hidden && !!document.querySelector(selector), icon(APP), { timeout: T });
         // (The screen of the grid the icon stands on, by its dot, where that is not the one in front.)
         const screen = (await screensOf(page)).findIndex((keys) => keys.includes(APP));
         const pager = () => page.evaluate(() => ({ at: document.getElementById("pager").scrollLeft, wide: document.getElementById("pager").clientWidth }));
@@ -295,7 +291,7 @@ try {
     await step(one, `1. ${ONE} signs up by passkey from the front page and is in Home`, () => signUp(one, ONE));
 
     if (runs(2))
-        await step(one, `2. ${ONE} adds the app in the App Store's list and opens it by its icon in Home's grid: its page is under Home's bar; NEVER ASKED, its plugin's own send is refused`, async () => {
+        await step(one, `2. ${ONE} adds the app by its account's name under "Add an app" and opens it by its icon in Home's grid: its page is under Home's bar; NEVER ASKED, its plugin's own send is refused (what "Add" costs, one transaction and no passkey prompt: NOT RUN (written by reading))`, async () => {
             const { frame, cost } = await addAndOpen(one, (before) => costs(one, before, { pushes: 1, prompts: 0 }, '"Add"'));
             const first = await visitAfter(one, { load: "", turn: 0 }, "the page's first visit");
             const onChain = await stamps(ONE);
@@ -308,7 +304,7 @@ try {
         });
 
     if (runs(3))
-        await step(one, "3. the page's button has the plugin ask: HOME DRAWS THE QUESTION, in its own fixed sentences, the app's reason set apart as text", async () => {
+        await step(one, "3. the page's button has the plugin ask: HOME DRAWS THE QUESTION, in its own fixed sentences, the app's reason set apart as text (the app named by its account alone: NOT RUN (written by reading))", async () => {
             await ask(one, "the app's page: its button");
             await until("Home's question", () => sheetUp(one.page), SOON);
             const now = await sheetNow(one.page);
@@ -343,7 +339,7 @@ try {
         });
 
     if (runs(5))
-        await step(one, "5. the switch turned ON in Settings, and Back: the host says on; the plugin's own send is APPLIED (read from the chain), with NO passkey prompt; Home's notice", async () => {
+        await step(one, "5. the switch turned ON in Settings, and Back: the host says on; the plugin's own send is APPLIED (read from the chain), with NO passkey prompt; Home's notice (the app named by its account alone: NOT RUN (written by reading))", async () => {
             const was = await pageNow(appFrame(one));
             const before = counted(one);
             await press(one, one.page, one.page, ROW, "Settings: the app's switch");
@@ -365,7 +361,7 @@ try {
         });
 
     if (runs(6))
-        await step(one, "6. the switch turned OFF in Settings, and Back: the plugin's own send is REFUSED in the host's words, and nothing reaches the chain", async () => {
+        await step(one, "6. the switch turned OFF in Settings, and Back: the plugin's own send is REFUSED in the host's words, and nothing reaches the chain (Home's notice names the app by its account alone: NOT RUN (written by reading))", async () => {
             const was = await pageNow(appFrame(one));
             const had = await stamps(ONE);
             await toSwitches(one);

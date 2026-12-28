@@ -25,9 +25,9 @@
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
 //   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   ROLES_WALLET_APP=<an account whose site is a page that loads /common/common-lib.js and whose
-//   /client/client-plugin.wasm is the Bitcoin app's client plugin (apps/bitcoin/client-plugin); pre-added in the store
-//   (appstore `setPreAdded`) so that the dock frames it. Nothing of the Bitcoin app's service is needed, or called.>
-//   ROLES_KEYS_APP=<an account, listed and pre-added likewise, whose /client/client-plugin.wasm is this folder's
+//   /client/client-plugin.wasm is the Bitcoin app's client plugin (apps/bitcoin/client-plugin). The walk adds it to
+//   the Home in use by its name, so that the dock frames it. Nothing of the Bitcoin app's service is needed, or called.>
+//   ROLES_KEYS_APP=<an account, added by the walk likewise, whose /client/client-plugin.wasm is this folder's
 //   role-keys-plugin (built: `cargo build --offline -r --target wasm32-unknown-unknown` in e2e/role-keys-plugin). It
 //   passes app_pub, app_xpub, app_sign, app_decap, app_publish, app_seal and app_open through to the host. FOR
 //   key_ask, key_answer AND key_answer_open, which the host lets only the key directory's plugin make, THE SAME
@@ -168,13 +168,28 @@ const keyCalls = [
     ["directory_key_answer", { from: mate, app: KEYS_APP, ask: ASK }, "key_answer"],
     ["directory_key_answer_open", { from: mate, app: KEYS_APP, ask: ASK, answer: "00".repeat(66) }, "key_answer_open"],
 ];
+/**
+ * `app` IS ON THE HOME IN USE (the person's; in a role, the role's own): the dock frames an app's page only where it
+ * is. Where it is not there yet, it is added as a person adds one: on the home screen, the account's name typed under
+ * "Add an app", then "Add".
+ */
+const onHome = async (app) => {
+    await page.goto(`${HOME}/`);
+    await page.waitForFunction(() => window.__home?.account && window.__home.grid?.read === true, null, { timeout: T });
+    if (await page.evaluate((a) => window.__home.grid.apps.includes(a), app)) return;
+    await page.click("#add-app:not([hidden]) #add-app-field", { timeout: T });
+    await page.keyboard.type(app);
+    await page.click("#add-app-go", { timeout: T });
+    await page.waitForFunction((a) => window.__home.grid.apps.includes(a), app, { timeout: T });
+};
 /** The page of an app, framed by the dock; each call is made by the page to its own app's client plugin, as the account the page is told. */
 const pluginAnswers = async (WALLET, walletCalls) => {
+    await onHome(WALLET);
     await page.goto(`${HOME}/@${WALLET}/`);
     await page.waitForFunction((a) => window.__home?.account && window.__home.active === a, WALLET, { timeout: T });
     let f;
     for (let i = 0; i < 60 && !(f = frameOf(page, WALLET)); i++) await page.waitForTimeout(500);
-    if (!f) throw new Error(`the dock made no frame for ${WALLET}: is it pre-added in the store? (see the top of this file)`);
+    if (!f) throw new Error(`the dock made no frame for ${WALLET}: it is on the Home in use, and its page did not come up (see the top of this file)`);
     const told = await Promise.race([f.evaluate(async () => (await import("/common/common-lib.js")).account.ready), new Promise((r) => setTimeout(() => r("(no answer in 30 s)"), 30000))]);
     const out = [];
     for (const [method, args, hostCall] of walletCalls) {
@@ -192,6 +207,7 @@ const pluginAnswers = async (WALLET, walletCalls) => {
 };
 /** The page of the app, framed by the dock; each call is made by the page's own supervisor, as any page's is. */
 const answers = async (as, more = []) => {
+    await onHome(APP);
     await page.goto(`${HOME}/@${APP}/`);
     await page.waitForFunction((a) => window.__home?.account && window.__home.active === a, APP, { timeout: T });
     let f;

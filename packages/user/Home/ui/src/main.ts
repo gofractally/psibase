@@ -1912,8 +1912,8 @@ const homeAsked = (app: string) => {
 // picture is drawn, the button has its notice dot and the words as its
 // short reason (`accountReason`).
 //
-// THE NETWORK'S PANEL: the open apps, each with its close (net-panel.ts), then Home and
-// "Get more apps". THE ACCOUNT'S PANEL: who it is; the other accounts of this device; the rows that make an account
+// THE NETWORK'S PANEL: the open apps, each with its close (net-panel.ts), then Home.
+// THE ACCOUNT'S PANEL: who it is; the other accounts of this device; the rows that make an account
 // under an auth service and "Log in to another account"; Profile, Account & keys, Settings, Sign out.
 
 /**
@@ -2373,7 +2373,7 @@ const closePanel = () => {
 
 /**
  * THE NETWORK'S PANEL (net-panel.ts draws it): THE OPEN APPS, the one most recently in front first, each with its
- * close; then Home and "Get more apps". With no app open the list is not there.
+ * close; then Home. With no app open the list is not there.
  */
 const netPanel = (): (Node | string)[] => {
     return netPanelOf(el, mark, {
@@ -3960,8 +3960,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             // A link in the app in front that opens a tab of its own: the frame may open no window, so the dock
             // does, for an ordinary web address, and the browser allows it only while the person's press is fresh.
             // ONE THAT NAMES ANOTHER APP THE DOCK SHOWS IS SHOWN HERE, whatever window the link asked for: a window
-            // of its own is, for an installed dock, the person handed to their browser (the owner met exactly that
-            // at the store's "Open", 2026-12-11). AN APP'S OWN ADDRESS IS NEVER OPENED (desk.ts `linkWay`): a place of
+            // of its own is, for an installed dock, the person handed to their browser, out of the dock they
+            // installed. AN APP'S OWN ADDRESS IS NEVER OPENED (desk.ts `linkWay`): a place of
             // another app is asked for as any app is (`openFor`); a place of THIS app, which asked for a second tab,
             // gets a tab AT THE DOCK'S ADDRESS for it. Only an ordinary web address, or a host that keeps its own
             // address, gets a tab as it is.

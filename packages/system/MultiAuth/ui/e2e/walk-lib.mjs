@@ -377,7 +377,7 @@ export const fromAccountMenu = async (p, row, app, what) => {
 };
 
 // ------------------------------------------------------------------ Home's home screen
-/** Whether Home's home screen is what the window shows: Home's own page in front, with the person's icons (not an app, not the store's list). */
+/** Whether Home's home screen is what the window shows: Home's own page in front, with the person's icons (not an app). */
 const homeScreenUp = (page) =>
     page
         .evaluate(() => {
@@ -386,18 +386,15 @@ const homeScreenUp = (page) =>
         })
         .catch(() => false);
 /**
- * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app in front
- * by the network's button (the bar's first) and its row "Home". Where it is in front already nothing is pressed.
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there: with an app in front by the network's button (the bar's
+ * first) and its row "Home". Where it is in front already nothing is pressed.
  */
 export const homeScreen = async (p) => {
     const { page } = p;
     if (await homeScreenUp(page)) return;
-    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page, page, "#store-back", 'the store\'s list: "‹ Home"');
-    else {
-        if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's button");
-        await page.waitForSelector("#panel-net.open", { timeout: T });
-        await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', 'the network\'s panel: "Home"');
-    }
+    if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's button");
+    await page.waitForSelector("#panel-net.open", { timeout: T });
+    await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', 'the network\'s panel: "Home"');
     await until("Home's home screen in front", () => homeScreenUp(page));
 };
 /**
@@ -466,20 +463,18 @@ export const fromHomeScreen = async (p, app, what) => {
 };
 
 /**
- * AN APP THE PERSON HAS NOT ADDED: asked for, Home shows its page in the App Store with the dock's line over it, and
- * goes on to where the person was going once it is added. The store's page has one "Add app": pressed here, once.
- * The app's frame, when Home says it is in front. What the dock's line said is noted (it names the account).
+ * AN APP THAT IS NOT ON THE PERSON'S HOME, added as a person adds one and then opened: on Home's home screen
+ * (`homeScreen` brings that to the front) the account's name is typed under "Add an app" and that row's "Add"
+ * pressed, once. Home then opens nothing by itself: the app is opened as a person opens one, by its icon on the
+ * home screen (`fromHomeScreen`). The app's frame, when Home says it is in front. That it was added first is noted.
  */
 export const addApp = async (p, app, what) => {
     const { page } = p;
-    const store = await until(`the App Store's page of ${app}`, async () => ((await homeState(page)).active === "appstore" ? frameOf(page, "appstore") : undefined));
-    const add = store.locator("button", { hasText: /^Add app$/ });
-    await add.first().waitFor({ state: "visible", timeout: T });
-    check((await add.count()) === 1, `the App Store's page of ${app} has ${await add.count()} "Add app"`);
-    const line = words(await page.locator('p:has(+ button[data-do="carried-no"]) b').innerText().catch(() => ""));
-    if (line) note(p.tag, `BEFORE ${what}, THE DOCK SAYS "${line}" over the App Store's page of it: the person adds the app first (one more press, one transaction)`);
-    await press(p, page, store, add, `the App Store's page of ${app}: Add app`);
-    return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
+    await homeScreen(p);
+    note(p.tag, `BEFORE ${what}, ${app} IS NOT ON THE PERSON'S HOME: the person adds it first (its name typed under "Add an app", and one more press)`);
+    await type(p, page, page, "#add-app:not([hidden]) #add-app-field", app, '"Add an app": the field');
+    await press(p, page, page, "#add-app-go", '"Add an app": "Add"');
+    return fromHomeScreen(p, app, what);
 };
 
 // ------------------------------------------------------------------ the app's own client plugin, asked beside the page

@@ -1,64 +1,48 @@
-// live.mjs: WHAT HOME SHOWS OF THE APP STORE AND OF THE NETWORK, AS A PERSON SEES IT, AND SEES IT CHANGE. The
-// account's apps, the store's list and its featured apps are each the answer of ONE LIVE QUERY of the App Store's
-// plugin (hooks-live.ts): Home asks once, the plugin answers again when the thing changes, and nothing is asked by
-// a call (`my_apps`, `apps`, `featured`, `app`, `categories`; Contacts' `contact`) or read again on a clock.
+// live.mjs: WHAT HOME SHOWS OF THE NETWORK, AS A PERSON SEES IT, AND SEES IT CHANGE. THE ACCOUNT'S APPS ARE NO PLUGIN'S
+// ANSWER: they are the account's own list, one of its settings (launcher.mjs and arrive.mjs walk how an app comes onto
+// it and leaves it). THAT THE PAGE'S OWN HOST IS NOT CONNECTED IS SAID IN WORDS, "No network", and only while it is
+// not (src/host-link.ts): under the account's name on the bar where the name is drawn, as the account button's tip
+// and label with its dot, and as the first line of the account's menu. The dock shows no figure of the account's
+// (no fuel, no balance), and none of the calls a dock made for one, or for a contact, is made (Resources' `fuel`;
+// the wallet's `token`, `balances`; Contacts' `contact`).
 //
 //   1. a person signs up by the host's invitation and is in Home;
-//   2. ONE APP'S PLUGIN CANNOT START (WALK_BLOCK: the App Store's host is refused from before the browser first asked
-//      for it, so its plugin's file cannot be had): the place of the account's apps (there is nothing to show: the
-//      home screen is not drawn, and the store's list is behind an icon of it) says "Can't reach the App Store" with
-//      "Try again", AND THE REST OF HOME SHOWS (Home's own page, the bar,
-//      the account's button and its menu): the page is not blank. The host is let through again, "Try again" is
-//      pressed once, and the account's apps come, and with them the account's figures. (ON A FIRST VISIT the store
-//      alone says that Resources and the Wallet are apps here: until it answers there is no fuel mark and no balance.) (Resources' and the wallet's plugins cannot be the
-//      one: a sign-up does not end without them, and once fetched a plugin is kept.)
-//   3. Home's front page: the account's apps are the icons of its home screen, and BEHIND THE APP STORE'S ICON the
-//      store's categories and list ARE WHAT THE STORE'S OWN SERVICE SAYS (asked by the walk, apart from the browser);
-//      it all came by live queries: none of the old calls;
-//   4. AN APP ADDED IN A SECOND TAB (the store's "Add" there) is one of the first tab's icons BY ITSELF, and
-//      its row in the store's list says "Open": the first tab asked nothing and was not loaded again;
-//   5. THE STORE'S LIST FOLLOWS A CATEGORY PRESS AND A SEARCH with no reload: each is the service's own list for
-//      that category, for that search; by a live query each, and no call;
-//   6. NO NETWORK: every connection of the browser's is cut and refused at the walk's proxy, the host's connection to
-//      the node with them. The fuel bar LOSES ITS GREEN on the account's button and in the menu, its tip says "No
-//      network", and EVERY FIGURE STAYS AS LAST SEEN; no other mark and no reason anywhere. Let through again: the
-//      bar is green again WITH NO PRESS, and the figures are live (the treasury refills the tank and the bar moves
-//      by itself). (WALK_OFFLINE=switch: by the context's own offline switch instead; see `OFFLINE_BY`.)
+//   2. Home's front page: the account's apps are the icons of its home screen, and nothing is marked;
+//   3. NO NETWORK: every connection of the browser's is cut and refused at the walk's proxy, the host's connection to
+//      the node with them. The dock says "No network" in those places, and NOTHING ELSE CHANGES: the icons of the home
+//      screen and the menu's Roles section stay as last seen, and no reason stands in any value's place. Let through
+//      again: the words are gone WITH NO PRESS, and the page was not loaded again. (WALK_OFFLINE=switch: by the
+//      context's own offline switch instead; see `OFFLINE_BY`.) THIS STEP IS WRITTEN FROM THE DOCK'S SOURCE AND HAS
+//      BEEN RUN ON NO CHAIN: its label says "NOT RUN (written by reading)".
 //
 // "BY ITSELF": the walk waits on what is drawn, with a limit, and presses nothing meanwhile. THE DOCK'S REQUESTS ARE
-// COUNTED WHERE THE SUPERVISOR'S FRAME HEARS THEM (every message of a `dock/<app>` channel from the dock's page).
+// HEARD WHERE THE SUPERVISOR'S FRAME HEARS THEM (every message of a `dock/<app>` channel from the dock's page).
 //
 // One engine and one size a run. Presses are made where the thing is drawn: one that is not in the window, or that
-// something is drawn over, is a RED. WebKit is Playwright's WebKit with a software passkey: NOT Safari. Run on an
-// lvh.me-shaped name (figures.mjs says why).
+// something is drawn over, is a RED. WebKit is Playwright's WebKit with a software passkey: NOT Safari. IT IS RUN ON
+// AN lvh.me-SHAPED NAME, NEVER *.localhost: to WebKit every *.localhost host is a site of its own, and the sign-up's
+// last step (from the vault's window into Home) does not end there.
 //
-// FAULTS IT IS KNOWN TO CATCH, each planted in the package installed on the chain (2026-12-18, Chromium):
-//   Home, the account's apps asked by the old call `my_apps` (hooks-live.ts `myApps`)                   -> 2
-//   Home, a store that failed leaves the stage plain (main.ts `draw`: `storeFailed`, `storeSilent` false) -> 1
-//   Home, the fuel bar keeps its green and its tip while the host is not connected (main.ts `fuelLine`)   -> 6
-//   Home, the menu's Roles section read while there is no network, and its failure said (as it was before)  -> 6
-//
-//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSIBASE=<the psibase command line> CHAIN_DIR=<the chain's
-//   directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>]
+//   [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
 //       node with-proxy.mjs live.mjs <https-port>
 // ./with-proxy.mjs brings up the walks' proxy (./walk-proxy.mjs) for the run, stops it when the walk has ended, and
 // sets what the walk reads of it:
 //   WALK_BLOCK=<the file the proxy reads: the hosts it refuses, a line each; "*": all> and, WebKit:
-//   WALK_PROXY=http://127.0.0.1:<port>; Chromium: WALK_RELAYS="*=<port>,appstore.<host>=<port>" (the proxy's relays)
+//   WALK_PROXY=http://127.0.0.1:<port>; Chromium: WALK_RELAYS="*=<port>,..." (the proxy's relays; this walk uses the
+//   one for every host)
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import https from "node:https";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { atRest, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
-import { chainTool } from "./chain-tool.mjs";
 
 const port = process.argv[2];
-const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "PSIBASE", "CHAIN_DIR"].filter((name) => !process.env[name]);
+const lacking = ["PSIBASE_HOST", "PSIBASE_CA"].filter((name) => !process.env[name]);
 if (!/^\d+$/.test(port ?? "") || lacking.length) {
     console.error(`not started: ${lacking.length ? `not set: ${lacking.join(", ")}` : "the first argument is the chain's https port"} (see the top of this file)`);
     process.exit(2);
@@ -71,21 +55,18 @@ const host = process.env.PSIBASE_HOST;
 const ca = process.env.PSIBASE_CA;
 const root = `${host}:${port}`;
 const T = 60000;
-/** How long a figure is waited for once what moves it is on the chain. */
+/** How long the dock's own words of the network are waited for once the connections are cut. */
 const MOVES_IN = 30000;
 const shots = process.env.SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const HOME = `https://home.${root}`;
-const FUEL_APP = "vserver", WALLET_APP = "tokens", STORE_APP = "appstore", CONTACTS_APP = "contacts";
+const FUEL_APP = "vserver", WALLET_APP = "tokens", CONTACTS_APP = "contacts";
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // (Free names: four characters or more, with a digit.)
 const A = `la${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const tag = `[${ENGINE} ${VIEW}]`;
-const { fuel: refill } = chainTool({ cli: process.env.PSIBASE, chainDir: process.env.CHAIN_DIR, host });
 const BLOCK = process.env.WALK_BLOCK;
-/** The one app whose host the walk refuses for a while: the App Store's (nothing of a sign-up asks its plugin; Resources' is asked by the sign-in itself, which does not end without it). */
-const ONE_HOST = `${STORE_APP}.${host}`;
 
 let failed = 0, passed = 0;
 // (The reds are kept in the walks' library's list, `reds`: what its press says of a panel's row is among this walk's.)
@@ -124,11 +105,10 @@ const step = async (label, fn) => {
 
 
 // ------------------------------------------------------------------ the browser
-// (THE WALK CAN TAKE THE NETWORK, OR ONE APP'S HOST, AWAY FROM THE BROWSER: a line in WALK_BLOCK. WebKit goes through
-// the walks' proxy (./walk-proxy.mjs), which is told each name. Chromium uses no proxy (through one it asks for its
-// maker's hosts): it is told the chain's names itself, as ports of this machine where the proxy's relays pass each
-// connection to the node as it is, the one app's host by a port of its own (WALK_RELAYS), and no other name is any
-// address.)
+// (THE WALK CAN TAKE THE NETWORK AWAY FROM THE BROWSER: a line in WALK_BLOCK. WebKit goes through the walks' proxy
+// (./walk-proxy.mjs), which is told each name. Chromium uses no proxy (through one it asks for its maker's hosts):
+// it is told the chain's names itself, as ports of this machine where the proxy's relays pass each connection to
+// the node as it is (WALK_RELAYS), and no other name is any address.)
 check(BLOCK, "WALK_BLOCK is not set");
 fs.writeFileSync(BLOCK, "");
 if (ENGINE === "webkit") {
@@ -138,9 +118,9 @@ if (ENGINE === "webkit") {
     await firstContact(context, "webkit");
 } else {
     const relays = Object.fromEntries((process.env.WALK_RELAYS ?? "").split(",").filter(Boolean).map((one) => one.split("=")));
-    check(relays["*"] && relays[`${STORE_APP}.${host}`], `WALK_RELAYS does not name a relay for every host ("*") and one for ${STORE_APP}.${host}: "${process.env.WALK_RELAYS ?? ""}"`);
+    check(relays["*"], `WALK_RELAYS does not name a relay for every host ("*"): "${process.env.WALK_RELAYS ?? ""}"`);
     const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    const only = `--host-resolver-rules=MAP ${STORE_APP}.${host} 127.0.0.1:${relays[`${STORE_APP}.${host}`]}, MAP ${host} 127.0.0.1:${relays["*"]}, MAP *.${host} 127.0.0.1:${relays["*"]}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`;
+    const only = `--host-resolver-rules=MAP ${host} 127.0.0.1:${relays["*"]}, MAP *.${host} 127.0.0.1:${relays["*"]}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`;
     // (The node's own certificate is pinned: the leaf the CA signed.)
     const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
     const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
@@ -167,23 +147,10 @@ await context.addInitScript(() => {
         true,
     );
 });
-/** The calls the dock made for these before they were live queries: none is made now, by any tab, ever. (`add` stays a call.) */
-const OLD_CALLS = { [STORE_APP]: new Set(["my_apps", "apps", "featured", "app", "categories"]), [CONTACTS_APP]: new Set(["contact"]), [FUEL_APP]: new Set(["fuel"]), [WALLET_APP]: new Set(["token", "balances"]) };
+/** The calls a dock made for an account's figures and for a contact: none is made, by any tab, ever. */
+const OLD_CALLS = { [CONTACTS_APP]: new Set(["contact"]), [FUEL_APP]: new Set(["fuel"]), [WALLET_APP]: new Set(["token", "balances"]) };
 const oldCalls = (from = 0) => heard.slice(from).filter((m) => m.action === "call" && OLD_CALLS[m.app]?.has(m.method));
 const noOldCalls = () => check(oldCalls().length === 0, `the dock made the old calls: ${said(oldCalls())}`);
-/** What a tab's dock asked of an app's plugin from the `from`-th request heard: its calls and the live queries it opened. */
-const askedOf = (app, tab, from = 0) => heard.slice(from).filter((m) => m.tab === tab && m.app === app && (m.action === "live" || m.action === "call"));
-/** The live queries a tab's dock opened of an app's plugin, from the `from`-th request heard. */
-const opened = (app, tab, from = 0) => heard.slice(from).filter((m) => m.tab === tab && m.app === app && m.action === "live").length;
-/**
- * How many live queries of an app's plugin a tab's dock has OPEN, of those it opened from the `from`-th request heard:
- * each `live` is one more, each `live-stop` one fewer, and a channel that is closed has none (the account changed).
- */
-const openNow = (app, tab, from = 0) =>
-    heard
-        .slice(from)
-        .filter((m) => m.tab === tab && m.app === app)
-        .reduce((n, m) => (m.action === "live" ? n + 1 : m.action === "live-stop" ? Math.max(0, n - 1) : m.action === "close" ? 0 : n), 0);
 const said = (list) => list.map((m) => `${m.action} ${m.app}${m.method ? `.${m.method}` : ""}`).join(", ") || "none";
 
 /** The window that was opened last (the vault's, in a sign-up). */
@@ -283,59 +250,29 @@ const until = async (what, fn, ms = T) => {
     }
 };
 /**
- * THE FIGURES AS THE DOCK DRAWS THEM NOW: the bar's mark (the one that is drawn: its title and how far it is filled),
- * what the account's button says of the fuel to somebody who cannot see it, the menu's two lines where the menu is
- * open, and what the dock holds (`window.__home`). `doc`: this document's own number, the same until it is loaded again.
+ * WHAT THE DOCK SAYS OF THE NETWORK NOW, as it is drawn: the words under the account's name (`named`: whether the
+ * name is drawn at all; a narrow window draws the picture alone), the account button's dot, its tip and its label,
+ * and, where the account's menu is open, the menu's first line (`first`) and its line of the network (`line`).
  */
-const figures = (p = page) =>
+const saysOfNetwork = (p = page) =>
     p.evaluate(() => {
         const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
         const seen = (node) => !!node && node.getClientRects().length > 0;
-        const marks = [...document.querySelectorAll("#me .fuel")].filter(seen);
-        const menu = seen(document.querySelector("#panel-me.open"));
+        const me = document.getElementById("me");
+        const menu = document.querySelector("#panel-me.open");
         return {
-            account: window.__home?.account ?? null,
-            fuel: window.__home?.fuel ?? null,
-            money: window.__home?.money ?? null,
-            marks: marks.length,
-            mark: marks[0]?.title ?? null,
-            filled: marks[0]?.querySelector("i")?.style.width ?? null,
-            label: document.getElementById("me")?.getAttribute("aria-label") ?? null,
-            menu,
-            fuelLine: menu && seen(document.getElementById("me-fuel")) ? text(document.getElementById("fuel-percent")) : null,
-            moneyLine: menu && seen(document.getElementById("me-money")) ? text(document.querySelector("#me-money .name")) : null,
-            doc: (window.__walkDoc ??= `${performance.timeOrigin}/${Math.random()}`),
+            named: seen(me?.querySelector(".who")),
+            under: seen(document.getElementById("me-off")) ? text(document.getElementById("me-off")) : "",
+            dot: [...document.querySelectorAll("#me .dot.notice")].filter(seen).length,
+            tip: me?.title ?? "",
+            label: me?.getAttribute("aria-label") ?? "",
+            first: seen(menu) ? { id: menu.firstElementChild?.id ?? "", says: text(menu.firstElementChild) } : null,
+            line: seen(document.getElementById("panel-off")) ? text(document.getElementById("panel-off")) : "",
         };
     });
-/** The dock shows `percent` as the fuel everywhere it shows it (the menu's line where the menu is open). */
-const showsFuel = (f, percent) => f.fuel === percent && f.marks === 1 && f.mark === `Fuel: ${percent}%` && f.filled === `${percent}%` && (f.label ?? "").includes(`fuel ${percent}%`) && (!f.menu || f.fuelLine === `${percent}%`);
 const openMe = async () => {
     if (!(await page.locator("#panel-me.open").isVisible().catch(() => false))) await press(page, "#me", "the bar's account button", "end");
     await page.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
-};
-/**
- * A balance as the dock says it, "<amount> <the token's label>", taken apart: the amount in the token's smallest unit
- * (the digits, with the decimal places it is written with) and the label. Undefined: it is not said that way.
- */
-/** The tank as the Resources plugin answers it now: whole numbers of the billing token's smallest unit. (A query of the walk's own: asked outside what is counted.) */
-const tank = async () => {
-    const before = heard.filter((m) => m.tab === page && m.app === FUEL_APP && m.action === "live-stop").length;
-    const now = await page.evaluate(() => window.__home.fuelNow());
-    check(now && now.enabled === true && Number.isInteger(now.token) && now.token > 0 && /^\d+$/.test(now.balance ?? "") && /^\d+$/.test(now.capacity ?? ""), `fuelNow() answered ${JSON.stringify(now)}: not { enabled: true, token, balance, capacity } with whole numbers`);
-    // (Its own query is over, and heard to be, before anything is counted again.)
-    await until("the walk's own query of the fuel is stopped", async () => heard.filter((m) => m.tab === page && m.app === FUEL_APP && m.action === "live-stop").length > before, 10000);
-    const [have, full] = [BigInt(now.balance), BigInt(now.capacity)];
-    check(full > 0n, `the tank has no top-up level (capacity ${now.capacity})`);
-    return { have, full, percent: Number(have >= full ? 100n : (have * 100n) / full), token: now.token };
-};
-/** What the treasury must add for the tank to stand EXACTLY at the next whole percent above (0: it stands at one, or is full). */
-const toNextPercent = ({ have, full }) => {
-    if (have >= full) return 0n;
-    const percent = (have * 100n) / full;
-    // (At a whole percent already: one unit less would show one percent less.)
-    if (percent > 0n && ((have - 1n) * 100n) / full < percent) return 0n;
-    const level = ((percent + 1n) * full + 99n) / 100n;
-    return level - have;
 };
 
 /**
@@ -345,7 +282,7 @@ const toNextPercent = ({ have, full }) => {
  * the sign-up service, the invite's page where the name is chosen, and the vault's window, to its end: Home as the
  * new account. The page that is Home as `name` (`not`: a tab that is not it, whoever it comes to be).
  */
-const signUp = async (tab, name, toSignIn, not, arrived) => {
+const signUp = async (tab, name, toSignIn, not) => {
     lastOpened = undefined;
     await toSignIn();
     await tab.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
@@ -371,11 +308,6 @@ const signUp = async (tab, name, toSignIn, not, arrived) => {
             if (p.isClosed() || p === not || hostOf(p) !== `home.${root}`) continue;
             const st = await homeState(p);
             if (st.account !== name) continue;
-            // (`arrived`: the walk's own word for "in Home", where the welcome cannot be decided: the store is out of reach.)
-            if (arrived) {
-                if (await arrived(p)) home = p;
-                continue;
-            }
             if (st.known === "decided") decidedAt ||= Date.now();
             if (st.active || (decidedAt && Date.now() - decidedAt > 15000)) home = p;
         }
@@ -397,30 +329,7 @@ const signUp = async (tab, name, toSignIn, not, arrived) => {
     return home;
 };
 
-// ------------------------------------------------------------------ what the store's own service says, asked apart from the browser
-/** A query of the App Store's service, by the walk itself (straight to the node, as the chain's CA vouches for it): what the store says to anybody. */
-const storeSays = (query) =>
-    new Promise((resolve, reject) => {
-        const asking = https.request({ method: "POST", host: "127.0.0.1", port: Number(port), servername: `${STORE_APP}.${host}`, path: "/graphql", ca: fs.readFileSync(path.join(ca, "ca.pem")), headers: { Host: `${STORE_APP}.${root}`, "Content-Type": "application/graphql" } }, (reply) => {
-            let text = "";
-            reply.on("data", (chunk) => (text += chunk));
-            reply.on("end", () => {
-                try {
-                    const said = JSON.parse(text);
-                    if (!said.data || said.errors) throw new Error("no data");
-                    resolve(said.data);
-                } catch {
-                    reject(new Error(`the store's service answered ${reply.statusCode}: ${text.slice(0, 200)}`));
-                }
-            });
-        });
-        asking.on("error", (e) => reject(new Error(`the store's service could not be asked: ${e.message}`)));
-        asking.end(query);
-    });
-/** The accounts of the store's list as its service says it: all, of one category, or for a search (Home asks for the first 24). */
-const listSays = async ({ category = "", search = "" } = {}) => (await storeSays(`{ apps(first: 24, category: ${JSON.stringify(category)}, search: ${JSON.stringify(search)}) { edges { node { account } } } }`)).apps.edges.map((edge) => edge.node.account);
-
-/** HOME'S FRONT PAGE AS IT IS DRAWN NOW: the account's apps, the store's categories (and the one chosen), its featured apps and its list, every reason shown in a value's place, and the notice dot of the account's button. */
+/** HOME'S FRONT PAGE AS IT IS DRAWN NOW: the account's apps, every reason shown in a value's place, and the notice dot of the account's button. */
 const front = (p = page) =>
     p.evaluate(() => {
         const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -429,19 +338,8 @@ const front = (p = page) =>
         return {
             account: window.__home?.account ?? null,
             shown: seen(document.getElementById("desktop")),
-            // (The account's apps: the icons of the home screen, launcher.tsx. Drawn, or behind the store's list where that is up. Not the way to the store, and not a folder.)
-            mine:
-                seen(document.getElementById("desktop")) && (!document.getElementById("launcher-root").hidden || !document.getElementById("store-screen").hidden)
-                    ? [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":") && key !== "appstore")
-                    : [],
-            // (The store's list is up: the screen behind the store's icon.)
-            store: seen(document.getElementById("store-screen")),
-            cats: all("#store-cats [data-cat]", "data-cat"),
-            on: document.querySelector("#store-cats .chip.on")?.getAttribute("data-cat") ?? null,
-            featured: all("#store-featured [data-store-app]", "data-store-app"),
-            list: all("#store-list [data-store-app]", "data-store-app"),
-            opens: all("#store a.app-open[data-open]", "data-open"),
-            said: all("#store-said"),
+            // (The account's apps: the icons of the home screen, launcher.tsx. Not a folder.)
+            mine: seen(document.getElementById("desktop")) && !document.getElementById("launcher-root").hidden ? [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":")) : [],
             // (Each reason shown in a value's place, as its two parts: the reason, and what its press says.)
             cant: [...document.querySelectorAll(".item.cant")].filter(seen).map((node) => `${text(node.querySelector(".why"))} | ${text(node.querySelector(".again"))}`),
             dot: all("#me .dot.notice").length,
@@ -449,13 +347,6 @@ const front = (p = page) =>
             doc: (window.__walkDoc ??= `${performance.timeOrigin}/${Math.random()}`),
         };
     });
-/** The fuel marks that are drawn, in the account's button and (open) its menu: whether each has lost its green, its tip, how far it is filled, and the colour it is filled with. */
-const marks = (p = page) =>
-    p.evaluate(() =>
-        [...document.querySelectorAll("#me .fuel, #panel-me.open .fuel")]
-            .filter((node) => node.getClientRects().length > 0)
-            .map((node) => ({ where: node.closest("#me") ? "button" : "menu", off: node.classList.contains("off"), tip: node.title, filled: node.querySelector("i")?.style.width ?? null, colour: getComputedStyle(node.querySelector("i")).backgroundColor })),
-    );
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** What the Roles section of the open account's menu says: each role's row, or that there are none, that it waits, or that it could not be read. */
 const rolesSay = (p = page) =>
@@ -472,222 +363,36 @@ const toFront = async (p = page) => {
         await pressRow(p, p.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
     }
     await p.locator("#desktop:not([hidden])").waitFor({ state: "visible", timeout: T });
-    await p.waitForFunction(() => window.__home?.store?.read === true, null, { timeout: T });
-};
-/** The store's list, the screen behind the App Store's icon on Home's home screen: up, by a press on that icon where it is not. */
-const toStore = async (p = page) => {
-    await toFront(p);
-    if (!(await p.locator("#store-screen:not([hidden])").isVisible().catch(() => false))) await press(p, '#track .slot[data-key="appstore"] .launch', "the home screen, the App Store's icon");
-    await p.locator("#store-screen:not([hidden])").waitFor({ state: "visible", timeout: T });
-};
-/** A thing of Home's front page that may be below the window's edge is brought into it as a person does (the page is scrolled), then pressed where it is drawn. */
-const pressOnFront = async (p, loc, what) => {
-    await loc.waitFor({ state: "visible", timeout: T });
-    if (!inWindow(await loc.boundingBox(), p.viewportSize())) await loc.scrollIntoViewIfNeeded();
-    return press(p, loc, what);
-};
-/**
- * A balance as the dock says it, "<amount> <the token's label>", taken apart: the amount in the token's smallest unit
- * (the digits, with the decimal places it is written with) and the label. Undefined: it is not said that way.
- */
-const balanceOf = (shown) => {
-    const m = /^(\d+)(?:\.(\d+))? (\S.*)$/.exec(shown ?? "");
-    return m ? { units: BigInt(`${m[1]}${m[2] ?? ""}`), places: (m[2] ?? "").length, label: m[3] } : undefined;
+    await p.waitForFunction(() => window.__home?.grid?.read === true, null, { timeout: T });
 };
 /** What the dock's page said where somebody looking can read it (its console), kept for the reasons it gives. */
 const consoleSaid = [];
 context.on("console", (line) => void (/^(dock|home):/.test(line.text()) && consoleSaid.push(line.text().slice(0, 300))));
 
 // ------------------------------------------------------------------ 1: a new person
-await step(`1. ${A} signs up by the host's invitation with the App Store's host refused from the start, and is in Home`, async () => {
-    fs.writeFileSync(BLOCK, `${ONE_HOST}\n`);
+await step(`1. ${A} signs up by the host's invitation and is in Home`, async () => {
     await page.goto(`${HOME}/`);
     const first = page;
-    // (In Home: as the account, with Home's own page drawn. The welcome is not decided while the store cannot say the account's apps.)
-    page = await signUp(first, A, () => press(first, first.getByText("Sign in", { exact: true }).first(), "Home, signed out"), undefined, (p) => front(p).then((now) => now.shown, () => false));
+    page = await signUp(first, A, () => press(first, first.getByText("Sign in", { exact: true }).first(), "Home, signed out"));
     return `in Home as ${A}`;
 });
 
-// ------------------------------------------------------------------ 2: one app's plugin cannot start
-await step("2. ONE APP'S PLUGIN CANNOT START (the App Store's host is refused from before the browser first asked for it): the place of the account's apps says \"Can't reach the App Store\" with \"Try again\", and THE REST OF HOME SHOWS (its own page, the bar, the account's menu); let through again, one press brings the account's apps, and the figures with them", async () => {
-    // THE PAGE IS NOT BLANK: Home's own page, with the store's reason in the place of the account's apps. (Nothing is known of them, so no home screen is drawn; the store's list is the screen behind an icon of it, and is not reached.)
-    const f = await until("\"Can't reach the App Store\" with \"Try again\" in the place of the account's apps", async () => {
-        const now = await front();
-        return now.shown && now.cant.length === 1 && now.cant.every((says) => says === "Can't reach the App Store | Try again") ? now : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; drawn: ${JSON.stringify(await front())}; the dock said: ${JSON.stringify(consoleSaid.slice(-6))}`);
-    });
-    check(f.mine.length === 0 && f.list.length === 0 && !f.store && !(await page.locator("#launcher-root").isVisible()), `apps are shown with the store out of reach: ${JSON.stringify({ mine: f.mine, list: f.list, store: f.store })}`);
-    await inView(page, "#tiles .item.cant", "the reason in the place of the account's apps");
-    await inView(page, "#tiles .item.cant .dot.notice", "the notice dot in the place of the account's apps");
-    // THE REST OF HOME: the bar, with the network's button and the account's own, which says who is signed in; its menu opens.
-    await inView(page, "#net", "the bar's network button");
-    await inView(page, "#me", "the bar's account button");
-    check(f.title === `Signed in as ${A}` && f.dot === 0, `the account's button says "${f.title}" with ${f.dot} notice dot(s): no row of its menu failed`);
-    check((await marks()).every((m) => !m.off), `the fuel bar is grey with the network there: ${JSON.stringify(await marks())}`);
-    await openMe();
-    await inView(page, "#panel-me.open #me-who", "the account's menu, who is signed in");
-    // (ON A FIRST VISIT THE STORE ALONE SAYS THAT RESOURCES AND THE WALLET ARE APPS HERE: what the menu shows of them before it answers is said, not held.)
-    const first = await figures();
-    await shot("cannot-start");
-    await press(page, "#me", "the bar's account button", "end");
-    await page.locator("#panel-me.open").waitFor({ state: "hidden", timeout: T });
-    const why = consoleSaid.filter((line) => line.includes("the app store")).at(-1) ?? "(the dock's console said nothing of the store)";
-    // LET THROUGH AGAIN, and the one press, in the place of the account's apps.
-    fs.writeFileSync(BLOCK, "");
-    const pressed = heard.length;
-    await press(page, "#tiles .item.cant", "the place of the account's apps: Try again");
-    const list = await listSays();
-    // (The store's word also decides the welcome: its page may come to the front. Then the dock holds the apps, and step 3 looks at Home's own page.)
-    const got = await until("the account's apps, after the one press, and no reason left", async () => {
-        const [now, store] = [await front(), await page.evaluate(() => window.__home?.store ?? null)];
-        return store?.read === true && store.apps.length > 0 && now.cant.length === 0 && (!now.shown || now.mine.length > 0) ? { ...now, mine: store.apps } : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; drawn: ${JSON.stringify(await front())}; the dock said: ${JSON.stringify(consoleSaid.slice(-4))}`);
-    });
-    const asked = askedOf(STORE_APP, page, pressed);
-    check(asked.length > 0 && asked.every((m) => m.action === "live"), `after the press the dock asked the store: ${said(asked)}; live queries only were expected`);
-    // (And with the apps named, the account's figures come by themselves.)
-    const figs = await until("the bar's fuel mark and the dock's balance, once the store named the apps", async () => {
-        const now = await figures();
-        return typeof now.fuel === "number" && now.marks > 0 && now.money ? now : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; the dock holds ${JSON.stringify(await figures())}; it said: ${JSON.stringify(consoleSaid.slice(-6))}`);
-    });
-    noOldCalls();
-    await shot("try-again");
-    return `"Can't reach the App Store" + "Try again" in the place of the account's apps, the bar and the account's menu shown, no dot on the account's button (${why}); before the store answered the dock held fuel ${JSON.stringify(first.fuel)} and balance ${JSON.stringify(first.money)}; after one press: ${got.mine.length} of the account's apps (the store's service lists ${list.length}), fuel ${figs.fuel}%, "${figs.money}"; the dock asked the store: ${said(asked)}`;
-});
-
-// ------------------------------------------------------------------ 3: the front page is the store's own word, by live queries
-let all;
-await step("3. Home's front page (by the bar, where the welcome's page came to the front): the account's apps are the icons of its home screen; behind the App Store's icon the store's categories and list are what the store's own service says; by live queries, and none of the old calls", async () => {
+// ------------------------------------------------------------------ 2: the front page
+await step("2. Home's front page (by the bar, where the welcome's page came to the front): the account's apps are the icons of its home screen, and nothing is marked; none of the old calls", async () => {
     await toFront();
     // (Where the welcome's page was in front, Home's own page came to the front this moment: its icons stand once
     // the screen has its size, a frame later. Waited for as a press waits for what it presses, then looked at.)
     await page.locator("#track .slot .launch").first().waitFor({ state: "visible", timeout: T });
     await inView(page, "#track .slot .launch", "the first of the account's apps, an icon of the home screen");
-    await toStore();
-    const says = await storeSays("{ categories featured { account } }");
-    all = await listSays();
-    check(all.length > 1, `the store's service lists ${all.length} app(s): the walk needs more than one`);
-    const f = await until("the store's list and categories behind the App Store's icon, as the service says them", async () => {
-        const now = await front();
-        return same(now.list, all.filter((account) => !now.featured.includes(account))) && same(now.cats, ["", ...says.categories]) ? now : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; drawn: ${JSON.stringify(await front())}; the service: ${JSON.stringify({ all, categories: says.categories })}`);
-    });
-    check(same(f.featured, says.featured.map((card) => card.account)), `the featured apps drawn are ${JSON.stringify(f.featured)}; the service says ${JSON.stringify(says.featured)}`);
+    const f = await front();
     check(f.mine.length > 0, "no app of the account's is an icon of the home screen");
     check(f.cant.length === 0 && f.dot === 0, `a reason is shown with nothing wrong: ${JSON.stringify(f.cant)}, ${f.dot} notice dot(s) on the account's button`);
-    // (The account's apps, the list and the featured apps: three queries stay open. The categories' is let go of at its answer.)
-    const open = openNow(STORE_APP, page);
-    check(open === 3, `the dock has ${open} live queries of ${STORE_APP} open: 3 were expected (heard: ${said(heard.filter((m) => m.tab === page && m.app === STORE_APP))})`);
-    const calls = heard.filter((m) => m.tab === page && m.app === STORE_APP && m.action === "call");
-    check(calls.length === 0, `the dock asked the store by a call: ${said(calls)}`);
     noOldCalls();
     await shot("front");
-    return `${f.mine.length} of the account's apps, ${f.list.length} in the store's list, ${says.categories.length} categories; 3 live queries of ${STORE_APP} open, no call`;
+    return `${f.mine.length} of the account's apps, nothing marked, no old call`;
 });
 
-// ------------------------------------------------------------------ 4: an app added in a second tab
-let added;
-await step(`4. ${A} adds an app in a SECOND TAB (the store's "Add", behind the App Store's icon there): it is one of the FIRST tab's icons by itself, and its row in the store's list says Open`, async () => {
-    const before = await front();
-    const second = await context.newPage();
-    await second.goto(`${HOME}/`);
-    await second.waitForFunction((who) => window.__home?.account === who, A, { timeout: T });
-    await toStore(second);
-    const adds = second.locator("#store-screen [data-add]:visible");
-    await adds.first().waitFor({ state: "visible", timeout: T });
-    let pick;
-    for (let i = 0; i < (await adds.count()) && !pick; i++) if (inWindow(await adds.nth(i).boundingBox(), second.viewportSize())) pick = adds.nth(i);
-    pick ??= adds.first();
-    added = await pick.getAttribute("data-add");
-    check(!before.mine.includes(added), `${added} is one of the account's apps already`);
-    const from = heard.length;
-    await pressOnFront(second, pick, `the second tab: the store's list behind the App Store's icon, ${added}`);
-    // (THE FIRST TAB: nothing is pressed in it.)
-    const f = await until(`${added} among the first tab's icons, by itself, and "Open" in its row of the store's list`, async () => {
-        const now = await front();
-        return now.mine.includes(added) && now.opens.includes(added) ? now : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; the first tab draws ${JSON.stringify(await front())}; the second ${JSON.stringify(await front(second))}`);
-    });
-    check(f.doc === before.doc, "the first tab was loaded again");
-    check(same(f.mine.filter((app) => app !== added), before.mine), `the first tab's other apps changed: ${JSON.stringify(before.mine)} then ${JSON.stringify(f.mine)}`);
-    const again = askedOf(STORE_APP, page, from);
-    check(again.length === 0, `the first tab's dock asked the store again meanwhile: ${said(again)}`);
-    // (The tab the press was in shows it too, having asked nothing but the adding itself.)
-    await until(`${added} among the second tab's icons`, async () => (await front(second)).mine.includes(added), MOVES_IN);
-    const there = askedOf(STORE_APP, second, from);
-    check(there.length === 1 && there[0].action === "call" && there[0].method === "add", `the second tab's dock asked the store: ${said(there)}; only the adding was expected`);
-    noOldCalls();
-    await shot("added");
-    await second.close();
-    return `${added}: in the first tab by itself (it asked nothing: same document), the second tab asked only \`add\``;
-});
-
-// ------------------------------------------------------------------ 5: a category, a search
-await step("5. the store's list follows a category press and a search with no reload: each is the service's own list, by a live query, no call", async () => {
-    const before = await front();
-    const cards = (await storeSays("{ categories apps(first: 24, category: \"\", search: \"\") { edges { node { account name category } } } }"));
-    const of = (category) => cards.apps.edges.filter((edge) => edge.node.category === category).length;
-    // (A category that has some of the apps and not all, so that the list is seen to change.)
-    const category = cards.categories.find((c) => of(c) > 1 && of(c) < all.length) ?? cards.categories.find((c) => of(c) > 0 && of(c) < all.length);
-    check(category, `no category of the store has some of its apps and not all: ${JSON.stringify(cards.categories.map((c) => [c, of(c)]))}`);
-    const wanted = await listSays({ category });
-    let from = heard.length;
-    const chip = await pressOnFront(page, page.locator(`#store-cats [data-cat="${category}"]`), `the store's category ${category}`);
-    const inCat = await until(`the store's list of ${category}, as the service says it`, async () => {
-        const now = await front();
-        return now.on === category && same(now.list, wanted) ? now : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; drawn: ${JSON.stringify((await front()).list)} (chosen: ${(await front()).on}); the service: ${JSON.stringify(wanted)}`);
-    });
-    check(inCat.doc === before.doc, "the page was loaded again");
-    let asked = askedOf(STORE_APP, page, from);
-    check(asked.length === 1 && asked[0].action === "live", `for the category the dock asked the store: ${said(asked)}; one live query was expected`);
-    await shot("category");
-    // Back to all, by the first chip.
-    await pressOnFront(page, page.locator('#store-cats [data-cat=""]'), "the store's category All");
-    await until("the whole list again", async () => same((await front()).list, all.filter((account) => !before.featured.includes(account))), MOVES_IN);
-    // A SEARCH: the first letters of an app's name that some of the apps begin with and not all.
-    let search, found;
-    for (const edge of cards.apps.edges) {
-        const start = edge.node.name.toLowerCase().slice(0, 3);
-        if (!/^[a-z]{3}$/.test(start)) continue;
-        const list = await listSays({ search: start });
-        if (list.length > 0 && list.length < all.length) [search, found] = [start, list];
-        if (search) break;
-    }
-    check(search, "no app's name gives a search that finds some of the apps and not all");
-    from = heard.length;
-    const field = page.locator("#store-find");
-    if (!inWindow(await field.boundingBox(), page.viewportSize())) await field.scrollIntoViewIfNeeded();
-    await press(page, field, "the search field of the store's list");
-    await page.keyboard.type(search, { delay: 30 });
-    const sought = await until(`the store's list for "${search}", as the service says it`, async () => {
-        const now = await front();
-        return same([...now.featured, ...now.list], found) ? now : undefined;
-    }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; drawn: ${JSON.stringify((await front()).list)}; the service: ${JSON.stringify(found)}`);
-    });
-    check(sought.doc === before.doc, "the page was loaded again");
-    asked = askedOf(STORE_APP, page, from);
-    check(asked.length >= 1 && asked.every((m) => m.action === "live"), `for the search the dock asked the store: ${said(asked)}; live queries only were expected`);
-    await shot("search");
-    // (The field is emptied as a person does, and the whole list is back.)
-    for (let i = 0; i < search.length; i++) await page.keyboard.press("Backspace");
-    await until("the whole list again, the search emptied", async () => {
-        const now = await front();
-        return same(now.list, all.filter((account) => !now.featured.includes(account))) && same(now.mine, before.mine);
-    }, MOVES_IN);
-    noOldCalls();
-    return `"${chip}": ${wanted.length} of ${all.length} apps; "${search}": ${found.length}; one live query for the category, ${asked.length} for the search, no call, same document`;
-});
-
-// ------------------------------------------------------------------ 6: no network
+// ------------------------------------------------------------------ 3: no network
 /**
  * HOW THE BROWSER LOSES THE NETWORK: every connection of the browser's is cut and refused at the walk's proxy, the
  * host's connection to the node with them (the host says "stale"; the browser's own `navigator.onLine` stays true:
@@ -699,15 +404,13 @@ const network = async (on) => {
     if (OFFLINE_BY === "switch") return context.setOffline(!on);
     fs.writeFileSync(BLOCK, on ? "" : "*\n");
 };
-await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline switch" : "the walk's proxy cuts and refuses every connection"}): the fuel bar loses its green, its tip says "No network", every figure stays as last seen and nothing else is marked; online again it is green with no press, and the figures are live`, async () => {
+await step(`3. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline switch" : "the walk's proxy cuts and refuses every connection"}): the dock says "No network" in words (under the account's name where the name is drawn; as the account button's tip and label, with its dot; as the first line of the account's menu); the icons and the menu's Roles section stay as last seen and no reason stands anywhere; online again the words are gone with no press, the page not loaded again (NOT RUN (written by reading))`, async () => {
     await page.mouse.wheel(0, -20000);
-    const was = await until("the bar's fuel mark and the dock's balance", async () => {
-        const f = await figures();
-        return typeof f.fuel === "number" && f.marks > 0 && f.money ? f : undefined;
-    }, MOVES_IN);
-    check(showsFuel(was, was.fuel), `before, the bar does not say the fuel in one way: ${JSON.stringify(was)}`);
-    const [frontWas, green] = [await front(), await marks()];
-    check(green.length > 0 && green.every((m) => !m.off && m.tip === `Fuel: ${was.fuel}%`), `before, the fuel marks are ${JSON.stringify(green)}`);
+    const NO = "No network";
+    // CONNECTED: nothing is said of the network, anywhere.
+    const was = await saysOfNetwork();
+    check(was.under === "" && was.dot === 0 && was.tip === `Signed in as ${A}` && was.label === `Your account: ${A}`, `connected, the account's button says ${JSON.stringify(was)}`);
+    const frontWas = await front();
     // (The menu is opened and closed by its button once, connected: what its Roles section says is what was last seen.)
     await openMe();
     const rolesWas = await until("the menu's Roles section, read", async () => {
@@ -715,67 +418,56 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
         return now.length > 0 && !now.some((line) => line.startsWith("waiting")) ? now : undefined;
     }, MOVES_IN);
     check(!rolesWas.some((line) => line.startsWith("failed")), `connected, the Roles section says ${JSON.stringify(rolesWas)}`);
+    const menuWas = await saysOfNetwork();
+    check(menuWas.first?.id === "me-who" && menuWas.line === "", `connected, the account's menu begins with ${JSON.stringify(menuWas.first)} and says "${menuWas.line}" of the network`);
     await press(page, "#me", "the bar's account button", "end");
     await page.locator("#panel-me.open").waitFor({ state: "hidden", timeout: T });
-    let from = heard.length;
     await network(false);
-    const grey = await until(`the bar's fuel mark without its green, its tip "No network" (the marks are ${JSON.stringify(await marks())})`, async () => {
-        const now = await marks();
-        return now.length > 0 && now.every((m) => m.off && m.tip === "No network") ? now : undefined;
+    // NOT CONNECTED: the words, on the account's button. (Waited for by the button's tip, which every width has.)
+    const off = await until(`the account button's tip "${NO}"`, async () => {
+        const now = await saysOfNetwork();
+        return now.tip === NO ? now : undefined;
     }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; now ${JSON.stringify(await marks())}; the dock said: ${JSON.stringify(consoleSaid.slice(-4))}`);
+        throw new Error(`${e.message}; now ${JSON.stringify(await saysOfNetwork())}; the dock said: ${JSON.stringify(consoleSaid.slice(-4))}`);
     });
-    await inView(page, "#me .fuel:visible", "the bar's fuel mark");
-    check(grey.every((m) => m.filled === `${was.fuel}%`), `the bar is filled ${JSON.stringify(grey.map((m) => m.filled))}; it was ${was.fuel}%`);
-    check(grey.every((m) => m.colour !== green[0].colour), `the bar is filled with ${grey[0].colour}, as it was while connected`);
+    check(off.dot === 1 && off.label === `Your account: ${A}. ${NO}`, `not connected, the account's button has ${off.dot} dot(s) and its label is "${off.label}"`);
+    // (UNDER THE NAME where the name is drawn; where the picture alone is drawn, the dot, the tip and the label say it.)
+    check(off.under === (off.named ? NO : ""), `not connected, under the account's name (${off.named ? "drawn" : "not drawn at this width"}) the bar says "${off.under}"`);
+    if (off.named) await inView(page, "#me-off", `"${NO}" under the account's name`);
+    await inView(page, "#me .dot.notice", "the account button's dot");
     await shot("no-network");
-    // The menu, by its button: the same figures, the bar grey there too, and no reason in any row.
+    // The menu, by its button: its first line says it, before who is signed in; and no reason in any row.
     await openMe();
-    const menu = await until("the menu's two lines", async () => {
-        const now = await figures();
-        return now.fuelLine && now.moneyLine ? now : undefined;
+    const menu = await until("the account's menu, drawn", async () => {
+        const now = await saysOfNetwork();
+        return now.first ? now : undefined;
     }, 10000);
-    check(menu.fuel === was.fuel && menu.fuelLine === `${was.fuel}%` && menu.money === was.money && menu.moneyLine === was.money, `the figures did not stay as last seen: fuel ${was.fuel}% and "${was.money}" before, now ${JSON.stringify(menu)}`);
-    const inMenu = await marks();
-    check(inMenu.some((m) => m.where === "menu") && inMenu.every((m) => m.off && m.tip === "No network" && m.filled === `${was.fuel}%`), `with the menu open the fuel marks are ${JSON.stringify(inMenu)}`);
+    check(menu.first.id === "panel-off" && menu.line === NO, `not connected, the account's menu begins with ${JSON.stringify(menu.first)} and says "${menu.line}" of the network`);
+    await inView(page, "#panel-off", `"${NO}", the first line of the account's menu`);
     const dark = await front();
-    check(dark.cant.length === 0 && dark.dot === 0, `something else is marked while there is no network: ${JSON.stringify(dark.cant)}, ${dark.dot} notice dot(s) on the account's button`);
+    check(dark.cant.length === 0, `a reason stands in a value's place while there is no network: ${JSON.stringify(dark.cant)}`);
     // (Nor does any other row of the menu say that it could not be read: the Roles section is as last seen.)
     check(same(await rolesSay(), rolesWas), `the menu's Roles section says ${JSON.stringify(await rolesSay())} while there is no network; it said ${JSON.stringify(rolesWas)}`);
     await page.waitForFunction(() => getComputedStyle(document.querySelector("#panel-me.open")).opacity === "1", null, { timeout: T });
-    check(same(dark.mine, frontWas.mine) && same(dark.list, frontWas.list) && same(dark.said, frontWas.said), `Home's front page changed: ${JSON.stringify({ mine: frontWas.mine, list: frontWas.list, said: frontWas.said })} before, now ${JSON.stringify({ mine: dark.mine, list: dark.list, said: dark.said })}`);
-    let asked = [FUEL_APP, WALLET_APP, STORE_APP].flatMap((app) => askedOf(app, page, from));
-    check(asked.length === 0, `while there was no network the dock asked: ${said(asked)}`);
+    check(same(dark.mine, frontWas.mine), `Home's front page changed: ${JSON.stringify(frontWas.mine)} before, now ${JSON.stringify(dark.mine)}`);
     await shot("no-network-menu");
-    // ONLINE AGAIN: nothing is pressed.
-    from = heard.length;
+    // ONLINE AGAIN: nothing is pressed (the menu is still open: its first line goes too).
     await network(true);
-    const back = await until(`the fuel marks green again, by themselves (they are ${JSON.stringify(await marks())})`, async () => {
-        const now = await marks();
-        return now.length > 0 && now.every((m) => !m.off && /^Fuel: \d+%$/.test(m.tip) && m.colour === green[0].colour) ? now : undefined;
+    await until(`the words gone again, by themselves (the dock says ${JSON.stringify(await saysOfNetwork())})`, async () => {
+        const now = await saysOfNetwork();
+        return now.tip === `Signed in as ${A}` && now.label === `Your account: ${A}` && now.under === "" && now.dot === 0 && now.line === "" && now.first?.id === "me-who";
     }, 90000);
-    const after = await until("the figures and Home's front page as they were, with nothing marked", async () => {
-        const [f, now] = [await figures(), await front()];
-        return showsFuel(f, f.fuel) && f.money === was.money && now.cant.length === 0 && now.dot === 0 && same(now.mine, frontWas.mine) && same(now.list, frontWas.list) ? f : undefined;
+    const after = await until("Home's front page as it was, with no reason anywhere", async () => {
+        const now = await front();
+        return now.cant.length === 0 && same(now.mine, frontWas.mine) ? now : undefined;
     }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; now ${JSON.stringify(await figures())}, ${JSON.stringify(await front())}`);
+        throw new Error(`${e.message}; now ${JSON.stringify(await front())}`);
     });
-    check(after.doc === was.doc, "the page was loaded again");
+    check(after.doc === frontWas.doc, "the page was loaded again");
     await until(`the menu's Roles section as it was (it says ${JSON.stringify(await rolesSay())})`, async () => same(await rolesSay(), rolesWas), MOVES_IN);
-    asked = [FUEL_APP, WALLET_APP, STORE_APP].flatMap((app) => askedOf(app, page, from));
-    check(asked.every((m) => m.action === "live"), `connected again the dock asked by a call: ${said(asked)}`);
     noOldCalls();
-    // AND THEY ARE LIVE: the treasury fills the tank to the next whole percent, and the bar moves by itself.
-    const tankWas = await tank();
-    const add = toNextPercent(tankWas);
-    let moved = "the tank stands at a whole percent or is full: no refill would show";
-    if (add > 0n) {
-        refill(A, Number(add));
-        await until(`the fuel at ${tankWas.percent + 1}%, by itself, after the treasury added ${add}`, async () => showsFuel(await figures(), tankWas.percent + 1), MOVES_IN);
-        moved = `a refill then moved the bar from ${tankWas.percent}% to ${tankWas.percent + 1}% by itself`;
-    }
     await shot("online-again");
-    return `grey (${grey[0].colour}, was ${green[0].colour}) with "No network", fuel ${was.fuel}% and "${was.money}" unchanged on the button and in the menu, nothing else marked; green again with no press (${back.length} marks; the dock opened again: ${said(asked)}); ${moved}`;
+    return `"${NO}" ${off.named ? "under the account's name, " : ""}as the account button's tip and in its label, with its dot, and as the first line of the account's menu; ${frontWas.mine.length} icons and the Roles section as last seen, no reason anywhere; gone again with no press, the same document`;
 });
 
 noOldCalls();

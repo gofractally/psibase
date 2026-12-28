@@ -4,14 +4,15 @@
 //   page, engine                 the page with the launcher in front, and "chromium" | "webkit"
 //   check(ok, what)              says one line; a check that fails is counted and the walk goes on
 //   picture(name)                takes a picture (or not)
-//   store                        the account of the App Store's icon
 //   names, lines                 account -> the name a person reads, its one line: WRITTEN BY THE RUNNER, not read
 //                                from the page that is being checked
 //   start                        the keys expected on the screens at the start, in order (or undefined: not known)
 //   keeps()                      how many times a layout has been handed to be kept so far
 //   isOpen(app), back()          the app is open in front; the person's way back to the launcher
-//   storeOpen(), addInStore(app), storeBack()     the store's list is in front; "Add" beside an app in it; the way back
-//   addable                      an app of the store's list that is not the person's
+//   add(app)                     the person adds `app` to their home screen, and it is one of their apps (in Home: its
+//                                account's name under "Add an app"; on the mock: the strip's "Adds")
+//   addable                      the app that `add` is asked for: one that is not the person's yet
+//   removed(app)                 `app` is no longer one of the person's apps
 //   offline(on)                  the network cannot / can be asked (or undefined: this runner cannot do that)
 //   reload()                     the page is loaded again and the launcher is in front
 //   errors                       what went wrong in the page so far (a list the runner fills)
@@ -169,21 +170,6 @@ export const seen = async (t, selector, what, pressed = true) => {
     }
     return found;
 };
-/** A list is scrolled, as a person scrolls it (a wheel over it), until the thing is in sight. */
-export const intoSight = async (t, selector) => {
-    for (let n = 0; n < 12; n++) {
-        const at = await t.page.evaluate((selector) => {
-            const box = document.querySelector(selector)?.getBoundingClientRect();
-            return box ? { y: box.top + box.height / 2, tall: innerHeight, wide: innerWidth } : null;
-        }, selector);
-        if (!at) return false;
-        if (at.y > 120 && at.y < at.tall - 120) return true;
-        await t.page.mouse.move(at.wide / 2, at.tall / 2);
-        await t.page.mouse.wheel(0, at.y - at.tall / 2);
-        await t.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    }
-    return false;
-};
 /** A press with the mouse on something that is in sight. */
 export const pressOn = async (t, selector, what) => {
     const at = await seen(t, selector, what);
@@ -318,7 +304,7 @@ const toNextScreen = async (t, to, key) => {
 
 // ---------------------------------------------------------------------------------------------------------
 // THE WIDE WALK: a mouse and a keyboard, 1280 wide. It starts from a new person's launcher: every app on one page,
-// in the store's order, no folder.
+// in their list's order, no folder.
 // ---------------------------------------------------------------------------------------------------------
 export async function wide(t) {
     const { page, check } = t;
@@ -330,9 +316,9 @@ export async function wide(t) {
         lost = had - (await t.keeps());
     };
     const first = await order(page);
-    const plain = (keys) => keys.filter((key) => !isFolderKey(key) && key !== t.store);
-    if (t.start) check(same(first, t.start), `the person's apps are on the screen in the store's order (${first.join(" ")})`);
-    check(first.includes(t.store) && first.every((key) => !isFolderKey(key)) && same(await screensOf(page), [first]), "a new person's apps are one page of icons, the App Store among them");
+    const plain = (keys) => keys.filter((key) => !isFolderKey(key));
+    if (t.start) check(same(first, t.start), `the person's apps are on the screen in their list's order (${first.join(" ")})`);
+    check(first.every((key) => !isFolderKey(key)) && same(await screensOf(page), [first]), "a new person's apps are one page of icons");
     const names = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#track .slot")].map((slot) => [slot.dataset.key, slot.querySelector(".name").textContent])));
     check(first.every((key) => names[key] === t.names[key]), `each icon is called by its app's name (${JSON.stringify(first.filter((key) => names[key] !== t.names[key]).map((key) => [key, names[key]]))})`);
     let cut = await nothingCut(page);
@@ -405,7 +391,7 @@ export async function wide(t) {
         check(turns.moves, "the icons wiggle (an icon's turn changes from one moment to the next, and goes on)");
         check(turns.apart, "neighbours wiggle out of step");
         const badges = await badgesShown(page);
-        check(same(badges, first.filter((key) => key !== t.store)), `each app has its badge, and the App Store has none (${badges.length} of ${first.length})`);
+        check(same(badges, first), `each app has its badge (${badges.length} of ${first.length})`);
         check(Boolean(await seen(t, `#track .slot[data-key="${opened}"] .badge`, `${t.names[opened]}'s badge`)), "a badge is in sight and can be pressed");
         if (await pressOn(t, icon(opened), `${t.names[opened]}'s icon, in edit mode`)) check(!(await t.anyOpen()), "a press on an app in edit mode opens nothing");
         const presses = await page.evaluate(() => [...document.querySelectorAll("#launcher .press")].filter((node) => !node.closest("[hidden]")).map((node) => node.textContent));
@@ -632,11 +618,10 @@ export async function wide(t) {
         check(found && (await page.evaluate(() => document.getElementById("find").value === "" && document.getElementById("found").hidden)) && Boolean(await seen(t, icon(now[0]), "the first icon, back on its page")), "Escape clears what was typed, and the pages are back");
     }
 
-    // ---- the App Store: an icon like any other; "Add" there puts an app at the end of the last page ----
-    if ((await toScreenOf(t, t.store)) && (await pressOn(t, icon(t.store), "the App Store's icon"))) {
-        check(await t.storeOpen(), "the App Store's icon opens the store's list");
-        check(await t.addInStore(t.addable), `"Add" beside ${t.names[t.addable]} is pressed, and it is one of the person's apps`);
-        await t.storeBack();
+    // ---- an app the person adds comes at the end of the last page ----
+    const came = await t.add(t.addable);
+    check(came, `${t.names[t.addable]} is added, and it is one of the person's apps`);
+    if (came) {
         check(same(await screensOf(page), [now, [x, y, t.addable]]), `${t.names[t.addable]} is at the end of the last page`);
         check((await labelOf(page, t.addable)) === t.names[t.addable], "under its own name");
         await pressOn(t, "#dots .dot:nth-child(2)", "the second dot");
@@ -652,8 +637,8 @@ export async function wide(t) {
             check(Boolean(await seen(t, "#confirm-go", `"Remove"`)) && same(asked, ["Remove"]) && (await order(page)).includes(t.addable), `the badge asks at the icon, with one press, "Remove"; nothing is removed yet`);
             await t.picture("remove");
             await pressOn(t, "#confirm-go", `"Remove"`);
-            // (Looked at as soon as the press is made: the store has not answered yet, here or on a network.)
-            check(await page.evaluate((key) => !document.querySelector(`#track .slot[data-key="${key}"]`), t.addable), `"Remove" takes ${t.names[t.addable]}'s icon away at once: it does not wait for the store's word`);
+            // (Looked at as soon as the press is made: the list has not changed yet, here or on a network.)
+            check(await page.evaluate((key) => !document.querySelector(`#track .slot[data-key="${key}"]`), t.addable), `"Remove" takes ${t.names[t.addable]}'s icon away at once: it does not wait for the list to change`);
             check((await until(page, (key) => !document.querySelector(`#track .slot[data-key="${key}"]`), t.addable)) && same(await screensOf(page), [now, [x, y]]), `"Remove" takes ${t.names[t.addable]} off the screens`);
             check(await t.removed(t.addable), "and out of the person's apps");
             await page.keyboard.press("Escape");
@@ -694,7 +679,7 @@ export async function wide(t) {
         }
         check((await focused(page)) === now[2], "and the up arrow back");
         const key = now[2];
-        if (!isFolderKey(key) && key !== t.store) {
+        if (!isFolderKey(key)) {
             await page.keyboard.press("Enter");
             check(await t.isOpen(key), `Enter opens the icon in focus (${t.names[key]})`);
             await t.back();
@@ -858,7 +843,7 @@ export async function phone(t) {
     // ---- a folder, made here where there is none; it opens whole on the phone's screen ----
     let folder = (await order(page)).find(isFolderKey);
     if (!folder) {
-        const plain = (await screensOf(page))[0].filter((key) => !isFolderKey(key) && key !== t.store);
+        const plain = (await screensOf(page))[0].filter((key) => !isFolderKey(key));
         const down = await holdDown(t, icon(plain[0]), `${t.names[plain[0]]}'s icon`);
         if (down) {
             const shows = await holdOver(t, plain[1]);

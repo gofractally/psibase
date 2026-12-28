@@ -19,7 +19,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, until, wide } from "./launcher-steps.mjs";
+import { calm, icon, look, order, phone, pressOn, screensOf, seen, until, wide } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -37,12 +37,11 @@ const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLA
 const address = pathToFileURL(path.resolve(file)).href;
 const STOP = process.env.WALK_STOP === "1";
 
-/** The sample as the walk expects it, written here on its own (src/hooks-dummy.ts and src/launcher-mock.tsx). */
-const STORE = "appstore";
-const NAMES = { tokens: "Wallet", mail: "Mail", chat: "Chat", ipfs: "Files", forum: "Forum", exchange: "Exchange", appstore: "App Store", profiles: "Profile", contacts: "Contacts", psitube: "PsiTube", vserver: "Resources", accounts: "Accounts", config: "Config", teams: "Teams", invite: "Invite", activity: "Activity", names: "Names" };
+/** The sample as the walk expects it, written here on its own (src/launcher-mock.tsx; rust/psibase_client_plugin/apps.txt for the apps that file names). */
+const NAMES = { tokens: "Wallet", mail: "Mail", chat: "Chat", ipfs: "Files", forum: "Forum", exchange: "Exchange", profiles: "Profile", contacts: "Contacts", psitube: "PsiTube", vserver: "Resources", accounts: "Accounts", config: "Config", teams: "Teams", invite: "Invite", activity: "Activity", notes: "Notes" };
 const LINES = { mail: "Letters to people on this network, sealed so that only the two of you can read them.", tokens: "Your tokens: send, receive, and what is waiting for you.", chat: "Private messages and small groups, sealed end to end." };
-const PLAIN = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "vserver", "accounts", "config", "teams", "invite", "activity"];
-const KEPT_START = [["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "f:1"], ["teams", "invite", "activity"]];
+const PLAIN = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "profiles", "contacts", "psitube", "vserver", "accounts", "config", "teams", "invite", "activity"];
+const KEPT_START = [["tokens", "mail", "chat", "ipfs", "forum", "exchange", "profiles", "contacts", "psitube", "f:1"], ["teams", "invite", "activity"]];
 
 let bad = 0;
 let where = "";
@@ -73,23 +72,22 @@ const open = async (browser, { width, height, scheme = "light", touch = false, r
         engine,
         check,
         errors,
-        store: STORE,
         names: NAMES,
         lines: LINES,
         start: PLAIN,
-        addable: "names",
+        // (The first app the strip's "Adds" brings.)
+        addable: "notes",
         picture: async (name) => {
             if (shots) await page.screenshot({ path: path.join(shots, `${tag}-${name}.png`) });
         },
         keeps: () => page.evaluate(() => Number(document.documentElement.dataset.keeps)),
         isOpen: (app) => until(page, (name) => !document.getElementById("mock-app").hidden && document.querySelector("#mock-app-body h1")?.textContent === name, NAMES[app]),
-        anyOpen: () => page.evaluate(() => !document.getElementById("mock-app").hidden || !document.getElementById("store-screen").hidden),
+        anyOpen: () => page.evaluate(() => !document.getElementById("mock-app").hidden),
         back: () => pressOn(t, "#mock-app-back", `the way back ("Home")`),
-        storeOpen: async () => (await until(page, () => !document.getElementById("store-screen").hidden)) && Boolean(await seen(t, "#store-list .store-row", "the store's first row")) && (await page.evaluate(() => document.getElementById("here").textContent)) === "AApp Store",
-        addInStore: async (app) => (await intoSight(t, `[data-store-app="${app}"] .app-add`)) && (await pressOn(t, `[data-store-app="${app}"] .app-add`, `"Add" beside ${NAMES[app]}`)) && (await until(page, (app) => document.querySelector(`[data-store-app="${app}"] .app-open`)?.textContent === "Open", app)),
-        storeBack: async () => (await pressOn(t, "#store-back", `the way back ("Home")`)) && (await until(page, () => !document.getElementById("launcher-root").hidden)),
-        // (The store's list says so: "Add" stands beside it again.)
-        removed: (app) => until(page, (app) => document.querySelector(`[data-store-app="${app}"] .app-add`)?.textContent === "Add", app),
+        // (The mock's page has no field for an account's name: its strip's "Adds" brings the app, and the page notes its list, `data-home`.)
+        add: async (app) => Boolean(await pressOn(t, "#mock-add", `the mock's "Adds"`)) && (await until(page, (app) => JSON.parse(document.documentElement.dataset.home).includes(app) && !!document.querySelector(`#track .slot[data-key="${app}"]`), app)),
+        // (The page's own list says so.)
+        removed: (app) => until(page, (app) => !JSON.parse(document.documentElement.dataset.home).includes(app), app),
         offline: async (on) => {
             if ((await page.evaluate(() => document.getElementById("mock-net").getAttribute("aria-pressed"))) === String(on)) await pressOn(t, "#mock-net", `the mock's "Network"`);
         },

@@ -1,8 +1,8 @@
 // ONLY AN APP THE PERSON HAS ADDED IS OPENED IN THE DOCK (README,
-// decision 45; the owner, 2026-12-12: an outside link "may only open your
-// installed app or direct you to the app store, after install it can
-// redirect you to the link's destination"). Nothing here touches the page,
-// so that it is tested without a browser. Who calls it: main.ts, `show`.
+// decision 45): a link from outside opens an app that is on the person's
+// Home, and for any other account the dock says how that account is added.
+// Nothing here touches the page, so that it is tested without a browser.
+// Who calls it: main.ts, `show`.
 //
 // WHY. Opening an app in the dock lets it run as the person (decision 2;
 // Supervisor `seedFromDock`): its page is framed at once, entered as the

@@ -2,7 +2,9 @@
 // a sample of the mock's own (enough apps for two pages and a folder). What the page around the launcher does here
 // is what Home's page does with the live hooks: hands it the person's apps as they are listed, opens what is
 // pressed, removes from that list, and keeps the layout when the person is done arranging (here: on this device
-// only). The strip at the foot is the mock's own.
+// only). The strip at the foot is the mock's own. ITS "Adds" PUTS THE NEXT OF THREE SAMPLE APPS AT THE END OF THE
+// LIST, as an app the person adds comes onto Home's page (there by the account's name, typed under "Add an app";
+// the mock has no such field).
 //
 // THE NETWORK'S BUTTON OPENS HOME'S OWN PANEL (net-panel.ts): THE OPEN APPS, the one most recently in front first, each
 // with its close, as Home's page draws and keeps them (open-apps.ts). An app is open here from the first press on it
@@ -78,7 +80,7 @@ import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from 
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { type Named, appsOf, widthClass } from "./desk";
 import "./dock.css";
-import { listWithout } from "./grid";
+import { listWith, listWithout } from "./grid";
 import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
@@ -134,6 +136,8 @@ const CALLED: readonly Named[] = [
     called("names", "Names", "Buy an account name, or sell one of yours."),
     called("explorer", "Explorer", "Blocks and transactions as the network makes them."),
     called("polls", "Polls", "Ask a question and count the answers."),
+    called("notes", "Notes", "Short notes of your own."),
+    called("recipes", "Recipes", "The recipes you keep, and the ones a friend sent you."),
 ];
 const calledBy = (app: string) => CALLED.find((one) => one.app === app);
 const START: L.Layout = {
@@ -200,6 +204,8 @@ const OPEN_AT_START = ["mail", "forum", "tokens"];
 /** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the list's order. */
 const STARS = ["psitube", "activity", "forum"];
 const GOT_SINCE = ["names", "polls"];
+/** The apps the strip's "Adds" brings, one a press: the next of them that is not on the home screen. */
+const ADDS = ["notes", "polls", "recipes"];
 const STARS_ARRANGED = ["polls", ...STARS];
 const seed = () => {
     onHome = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
@@ -229,7 +235,7 @@ let kept = read();
 /** How many times the launcher handed its layout back to be kept (shown on the page, for whoever counts). */
 let keeps = 0;
 let apps: LauncherApp[] = [];
-/** The apps on the person's home screen, in their order. In Home this is one of the account's own settings (grid.ts); here, the page's own list. */
+/** The apps on the person's home screen, in their order. In Home this is one of the account's own settings (grid.ts); here, the page's own list (noted on the page for whoever reads it: `data-home`). */
 let onHome: string[] = [];
 /** The launcher's apps, from that list: each as the sample calls it. */
 const listApps = () => {
@@ -510,12 +516,14 @@ const draw = () => {
     });
     drawPanel();
     $("mock-net").setAttribute("aria-pressed", String(net));
+    $<HTMLButtonElement>("mock-add").disabled = ADDS.every((app) => onHome.includes(app));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
     $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length && !dummy.signedAsking.length;
     $<HTMLButtonElement>("mock-acts").disabled = !actors().length;
     document.documentElement.dataset.acted = JSON.stringify(acted);
     document.documentElement.dataset.keeps = String(keeps);
+    document.documentElement.dataset.home = JSON.stringify(onHome);
     noteSent();
     readsSeen();
     settingsUi.draw();
@@ -604,6 +612,15 @@ document.addEventListener("click", (event) => {
     if (target.closest("#mock-app-back")) return home();
     if (target.closest("#mock-net")) {
         net = !net;
+        return draw();
+    }
+    if (target.closest("#mock-add")) {
+        // (At the end of the list, as an app the person adds on Home's page comes.)
+        const next = ADDS.find((app) => !onHome.includes(app));
+        if (next) {
+            onHome = listWith(onHome, next);
+            listApps();
+        }
         return draw();
     }
     // (A switch of Settings: the supervisor is asked, and the row is drawn again when its list is another.)

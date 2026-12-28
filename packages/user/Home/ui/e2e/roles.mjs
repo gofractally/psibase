@@ -17,9 +17,9 @@
 //      shared account"): for each, one press of "Accept", one transaction, no passkey prompt, each thing pressed in
 //      the window with nothing over it (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs)
 //   a  as the person, one Save on the Profile page is ONE transaction of both actions
-//   b  as the person, an auth service the store lists (union-vote) that is in no list of theirs, and that no row
-//      of the dock's own menu offers a page of, is NOT framed
-//   b1 as the person, AN ARRIVAL BY ADDRESS at their OWN auth service (in no list, and not in the store by design), on
+//   b  as the person, an account that is in no list of theirs and that the producers do not speak for (the team's
+//      own account) is NOT framed: the dock's line says how it is added
+//   b1 as the person, AN ARRIVAL BY ADDRESS at their OWN auth service (in no list of theirs), on
 //      a fresh load: its page is framed and told the person; the dock does not say it is not one of the apps here
 //   c1 in the team: the same arrival, at the auth service of the rung below (the person's own), is framed too
 //   c2 in the team, THE STACK CANNOT BE READ for a while (the walk fails every query to the team's auth service in
@@ -408,14 +408,16 @@ try {
     say(mine.length === 1 && mine[0].slice(0, 2).join() === "profiles::setprofile,profiles::setprovider", `a. AS THE PERSON, ONE SAVE IS ONE TRANSACTION OF BOTH ACTIONS: ${JSON.stringify(mine)}; the page: ${await f.locator("#save-status").innerText()}`);
     await shot("a-person-saved");
 
-    // b. AS THE PERSON: union-vote is not their auth service, they have not added it, and THE STORE LISTS IT (its
-    // package lists itself where it is installed: UnionVote/service/Cargo.toml, `appstore.listIfReady`), so it is
-    // theirs to add: its page in the store, and no frame of it.
-    // (NOT auth-multi: a row of the dock's own menu offers a page of it, and such an app is framed where the
-    // producers speak for its account, listed or not. Home ui/src/arrive.ts `isNetworksOwn`, `offered`.)
-    await loadAt("union-vote", 12);
-    let at = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames }));
-    say(!at.frames.includes("union-vote") && !frameOf(page, "union-vote"), `b. AS THE PERSON, AN AUTH SERVICE THE STORE LISTS (union-vote), IN NO LIST OF THEIRS AND OFFERED BY NO ROW OF THE DOCK'S MENU, IS NOT FRAMED: ${JSON.stringify(at)}`);
+    // b. AS THE PERSON: the team's own account is not their auth service, they have not added it, and the producers
+    // do not speak for it (its members do): no frame of it, and the dock's line, which says how it is added.
+    // (NOT union-vote, and not auth-multi: the producers speak for the account of a service the network installed,
+    // and such an account's page is framed in anybody's dock, in their list or not. Home ui/src/arrive.ts
+    // `isNetworksOwn`.)
+    await loadAt(team, 12);
+    // (The line is drawn once the chain has said where the account stands: waited for, and said as it is if it does not come.)
+    await page.locator("#stray").waitFor({ state: "visible", timeout: T }).catch(() => {});
+    let at = await page.evaluate(() => ({ active: window.__home.active ?? null, frames: window.__home.frames, line: document.getElementById("stray")?.textContent ?? null }));
+    say(!at.frames.includes(team) && !frameOf(page, team) && at.line === `@${team} is not on your Home. To add it, type ${team} under "Add an app".`, `b. AS THE PERSON, AN ACCOUNT IN NO LIST OF THEIRS THAT THE PRODUCERS DO NOT SPEAK FOR (${team}) IS NOT FRAMED, and the dock says how it is added (NOT RUN (written by reading)): ${JSON.stringify(at)}`);
 
     // b1. AS THE PERSON, AN ARRIVAL BY ADDRESS AT THEIR OWN AUTH SERVICE (whichever the accounts service says it is).
     const ownService = await page.evaluate(async (who) => (await (await fetch("/proxy/accounts/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ getAccount(accountName: "${who}") { authService } }` })).json()).data?.getAccount?.authService ?? null, name);
@@ -492,15 +494,14 @@ try {
     await page.locator('[data-do="role-note-close"]').click({ timeout: 2000 }).catch(() => undefined);
 
     // e. TWO DEEP: the union in use (its service: union-vote); auth-multi is the service of the rung below.
-    // (WHAT e NO LONGER CATCHES: "`mayFrame` without the stack's auth services". A row of the dock's own menu offers
-    // a page of auth-multi, so a load at its address is framed where the producers speak for its account, whatever
-    // the stack says: Home ui/src/arrive.ts `isNetworksOwn`, `offered`. e still holds that the page is framed and
-    // TOLD THE PERSON. That fault is held by the unit test "the auth service of EVERY account on the stack in use is
-    // framed, listed in the store or not" (ui/src/arrive.test.ts), and by no step on a chain: f and g put a
-    // layer's page up through the relay, which does not ask `mayFrame` (main.ts `runRelay`, `mayHandWhole`);
-    // roles-x.mjs is one deep, where auth-multi is the account in use's own. What would catch it here: a load, two
-    // deep, at the service of a rung below that THE STORE LISTS and no row offers, which this stack does not have
-    // (union-vote is the service of the top rung).)
+    // (WHAT e DOES NOT CATCH: "`mayFrame` without the stack's auth services". The producers speak for auth-multi's
+    // account, so a load at its address is framed in anybody's dock, whatever the stack says: Home ui/src/arrive.ts
+    // `isNetworksOwn`. e still holds that the page is framed and TOLD THE PERSON. That fault is held by the unit
+    // test "the auth service of EVERY account on the stack in use is framed, in her list or not"
+    // (ui/src/arrive.test.ts), and by no step on a chain: f and g put a layer's page up through the relay, which
+    // does not ask `mayFrame` (main.ts `runRelay`, `mayHandWhole`); roles-x.mjs is one deep, where auth-multi is
+    // the account in use's own. What would catch it here: a load, two deep, at the service of a rung below THAT THE
+    // PRODUCERS DO NOT SPEAK FOR, which this stack does not have.)
     await enter(union, 3);
     await shot("e-entered-union");
     const below = await loadAt("auth-multi");

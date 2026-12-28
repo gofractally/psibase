@@ -108,9 +108,8 @@ const FAULTS = [
     { name: "a badge stands under its icon, where no press reaches it", file: CSS, find: "#launcher .badge { position: absolute; z-index: 1; top: 0;", put: "#launcher .badge { position: absolute; z-index: -1; top: 0;" },
     { name: "the tip is put at its icon's middle, however near the screen's edge the icon is", file: TSX, find: "        const own = els.tip.getBoundingClientRect();\n        const left = within(at.left + at.width / 2 - own.width / 2, box.left + 8, box.right - own.width - 8);", put: "        const own = els.tip.getBoundingClientRect();\n        const left = at.left + at.width / 2 - own.width / 2;" },
     { name: "a folder that is opened does not take the keyboard", file: TSX, find: `        } else els.grid.querySelector<HTMLElement>(".launch")?.focus({ preventScroll: true });`, put: "        }" },
-    { name: "the way to every other app has a badge", file: TSX, find: "hidden={folder || key === props.store || !props.offer}", put: "hidden={folder || !props.offer}" },
-    { name: "a folder has a badge", file: TSX, find: "hidden={folder || key === props.store || !props.offer}", put: "hidden={key === props.store || !props.offer}" },
-    { name: `"Remove" is offered with no network`, file: TSX, find: "hidden={folder || key === props.store || !props.offer}", put: "hidden={folder || key === props.store}" },
+    { name: "a folder has a badge", file: TSX, find: "hidden={folder || !props.offer}", put: "hidden={!props.offer}" },
+    { name: `"Remove" is offered with no network`, file: TSX, find: "hidden={folder || !props.offer}", put: "hidden={folder}" },
     { name: "a badge removes the app without asking", file: TSX, find: "        set({ ask: key });\n        const box = els.root.getBoundingClientRect();", put: "        set({ ask: key });\n        if (key) return removeAsked();\n        const box = els.root.getBoundingClientRect();" },
     { name: `a press elsewhere leaves "Remove" asked`, file: TSX, find: `        if (view.ask && !target.closest("#confirm")) set({ ask: null });`, put: "" },
     { name: `"Remove" takes the icon away and asks nobody`, file: TSX, find: "        void props.onRemove(app).then((removed) => (removed ? undefined : back()), back);", put: "        void back;" },
@@ -128,7 +127,7 @@ const FAULTS = [
     { name: "a cell is moved by a transform", file: TSX, find: "style={at ? { left: `${at.x}px`, top: `${at.y}px` } : undefined}", put: "style={at ? { transform: `translate3d(${at.x}px, ${at.y}px, 0)` } : undefined}" },
     { name: "a cell jumps to its new place", file: CSS, find: " transition: left .24s cubic-bezier(.2, .7, .2, 1), top .24s cubic-bezier(.2, .7, .2, 1); }", put: " }" },
     // ---- the dummy-hooks page's own, around the launcher ----
-    { name: "the page's way back from an app leaves the app open", file: MOCK, find: `if (target.closest("#store-back, #mock-app-back")) return home();`, put: `if (target.closest("#store-back")) return home();` },
+    { name: "the page's way back from an app leaves the app open", file: MOCK, find: `if (target.closest("#mock-app-back")) return home();`, put: `if (target.closest("#mock-app-back")) return draw();` },
     { name: "the page's bar does not say Home where the launcher is in front", file: MOCK, find: `el("b", {}, "Home")];`, put: `el("b", {}, "Apps")];` },
     { name: "a name runs over two lines", file: CSS, find: "overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }", put: "white-space: normal; overflow-wrap: anywhere; width: 40px; }" },
 ];

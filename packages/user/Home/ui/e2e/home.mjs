@@ -21,9 +21,10 @@
 // the account's panel is `#me` / `#panel-me`. An app in the account's dock
 // opens as the account at once: no round per app, no note to press.
 //
-// THE CHAIN IS CHANGED WHILE IT RUNS, and put back: the apps the walk
-// opens that a new account does not have are put on the store's pre-added
-// list (see NEEDED below), and the list is set back when the walk ends.
+// THE APPS THE WALK OPENS THAT A NEW ACCOUNT DOES NOT START WITH are put
+// on the person's Home by the person: each by its account's name, under
+// "Add an app" (see NEEDED below). The walk makes the test's asking app
+// on the chain, and leaves it there.
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> \
 //   PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> SHOP_PLUGIN=<echo_plugin.wasm> \
@@ -51,6 +52,7 @@
 // `clientPlugin()` and `dock` from the node's common-lib, as any app's page.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { chainTool } from "./chain-tool.mjs";
 import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
@@ -81,15 +83,28 @@ const E = readableName("do");
 const sameAccount = (one, other) => typeof one === "string" && typeof other === "string" && accountNumberFromString(one) !== 0n && accountNumberFromString(one) === accountNumberFromString(other);
 // THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
 // has): the walk makes the account, puts a service that takes any action there, stores its site in the account's
-// files as an app folder (a front page, the test plugin (clpsi's), and a listing), LISTS IT IN THE APP STORE as the
-// account itself, and puts it on the store's pre-added list. The dock shows an account only if a listing names it
-// (Home ui/src/store.ts `dockOf`), which is why it is listed and not only pre-added. (It stood at `bridge` until
-// 2026-12-16, which a chain with the Bridge package cannot give it: the walk's service could not be deployed over
-// the real one.)
+// files as an app folder (a front page, the test plugin (clpsi's), and a listing) and lists it in the App Store as
+// the account itself. THE PERSON PUTS IT ON THEIR HOME BY ITS NAME ("Add an app"), and the dock calls it by its
+// account: the network's list of names (rust/psibase_client_plugin/apps.txt) has no row of it. (It stood at `bridge`
+// until 2026-12-16, which a chain with the Bridge package cannot give it: the walk's service could not be deployed
+// over the real one.)
 const SHOP = "shop7walk";
 const SHOP_NAME = "Walk Shop";
-/** The asking app as the dock's sentences name it: its account, and its listing's name. */
-const SHOP_SAID = `@${SHOP} ("${SHOP_NAME}")`;
+/** The asking app as the dock's sentences name it: its account alone (the list of names has no row of it). */
+const SHOP_SAID = `@${SHOP}`;
+/**
+ * THE NETWORK'S OWN LIST OF NAMES (rust/psibase_client_plugin/apps.txt: an app's account, the name a person reads, one
+ * line), read here by the walk itself. The dock calls an app by its row there, and an account that has no row by its
+ * account's name (src/grid.ts `gridOf`).
+ */
+const ROWS = fs
+    .readFileSync(fileURLToPath(new URL("../../../../../rust/psibase_client_plugin/apps.txt", import.meta.url)), "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => line.split("|").map((part) => part.trim()))
+    .map(([account, name]) => ({ account, name }));
+const calledOf = (app) => ROWS.find((row) => row.account === app)?.name ?? app;
 const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
@@ -220,7 +235,7 @@ if (lacking.length) {
     process.exit(2);
 }
 /** The chain's command line and what a walk prepares its chain with (chain-tool.mjs, beside this). */
-const { P, fuel, setPreAdded } = chainTool({ cli, chainDir: process.env.CHAIN_DIR, host: process.env.PSIBASE_HOST ?? "psibase.localhost" });
+const { P, fuel } = chainTool({ cli, chainDir: process.env.CHAIN_DIR, host: process.env.PSIBASE_HOST ?? "psibase.localhost" });
 
 const atHome = (who) => async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === who;
 
@@ -257,15 +272,15 @@ const seen = (tab) =>
                 frames: h.frames,
                 routes: h.routes,
                 welcome: h.welcome,
-                apps: h.store.apps,
+                apps: h.grid.apps,
                 desktop: shown("desktop"),
                 // (Every frame in the stage, as the document has it: an app's page, whatever the dock says it holds.)
                 staged: [...document.querySelectorAll("#stage iframe")].map((f) => f.getAttribute("src") ?? ""),
                 here: words("here"),
                 me: document.getElementById("me").getAttribute("aria-label") ?? "",
                 lead: words("lead"),
-                // (The home screen's icons of the account's apps, by the names under them: launcher.tsx. The way to the store is an icon too, counted only where the store is one of the account's apps.)
-                tiles: [...document.querySelectorAll("#track .slot")].filter((slot) => h.store.apps.includes(slot.dataset.key)).map((slot) => slot.querySelector(".name")?.textContent ?? ""),
+                // (The home screen's icons of the account's apps, by the names under them: launcher.tsx.)
+                tiles: [...document.querySelectorAll("#track .slot")].filter((slot) => h.grid.apps.includes(slot.dataset.key)).map((slot) => slot.querySelector(".name")?.textContent ?? ""),
                 address: location.pathname + location.search,
                 kept: localStorage.getItem("home.desk.v1"),
             }),
@@ -337,11 +352,41 @@ const pressHome = async (tab) => {
     await tab.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     await tab.waitForSelector("#desktop:not([hidden])", { timeout: T });
 };
-/** The dock's own page loaded anew, as `who`, with the store's answer for the account read. */
+/** The dock's own page loaded anew, as `who`, with the account's own list of apps read. */
 const reloadHome = async (q, who, at = "/") => {
     await q.page.goto(`${HOME}${at}`);
     await carryOn(q, who, async () => new URL(q.page.url()).host === `home.${root}` && (await q.page.evaluate(() => window.__home?.account)) === who, 60000);
-    await q.page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+    await q.page.waitForFunction(() => window.__home.grid.read === true, null, { timeout: T });
+};
+/**
+ * THE PERSON PUTS AN APP ON THEIR HOME: on the dock's own page, its account's name typed under "Add an app", and
+ * "Add". The icon is on the home screen then, and nothing is opened. Nothing where it is on their Home already.
+ */
+const addByName = async (tab, app) => {
+    if (await tab.evaluate((app) => window.__home.grid.apps.includes(app), app)) return;
+    await pressHome(tab);
+    await tab.locator("#add-app:not([hidden]) #add-app-field").click({ timeout: T });
+    await tab.keyboard.type(app, { delay: 10 });
+    await tab.locator("#add-app-go").click({ timeout: T });
+    await tab.waitForFunction((app) => window.__home.grid.apps.includes(app) && !!document.querySelector(`#track .slot[data-key="${app}"]`), app, { timeout: T });
+};
+/**
+ * THE PERSON TAKES AN APP OFF THEIR HOME: on the dock's own page a press held still on its icon (the icons can be
+ * changed then), the badge at the icon's corner, "Remove", and "Done".
+ */
+const removeFromHome = async (tab, app) => {
+    await pressHome(tab);
+    const slot = `#track .slot[data-key="${app}"]`;
+    await tab.locator(`${slot} .launch`).scrollIntoViewIfNeeded({ timeout: T });
+    const box = await tab.locator(`${slot} .launch`).boundingBox();
+    await tab.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await tab.mouse.down();
+    await tab.waitForFunction(() => document.getElementById("launcher").dataset.mode === "edit", null, { timeout: T });
+    await tab.mouse.up();
+    await tab.locator(`${slot} .badge`).click({ timeout: T });
+    await tab.locator("#confirm-go").click({ timeout: T });
+    await tab.waitForFunction((app) => !window.__home.grid.apps.includes(app), app, { timeout: T });
+    await tab.locator("#done").click({ timeout: T });
 };
 
 /**
@@ -473,12 +518,10 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     return `the invite's page: "${gives}"; arrived at ${arrived.pathname}${arrived.search}; "${title}", and nothing of the invite (the chain: invite ${invite}, used, paid by ${record.inviter}; which account it made, told to ${A}: "${record.account}"; whether it made ${A}, told to a request with no session: ${record.mine})`;
 });
 
-await step(p, `THE WELCOME IS PROFILE'S PAGE ALONE (no Contacts step, and NO FAVOR STEP though Favor is in ${A}'s apps); "Not now" on each page of the welcome goes on to the next and takes that page away; after the last the itinerary is OVER: the landing page with ${A}'s apps and no frame, nothing was signed, nothing of it is kept, a reload starts none, and Profile then opens at its own first page`, async () => {
+await step(p, `THE WELCOME IS PROFILE'S PAGE ALONE (no Contacts step, and no Favor step); "Not now" on each page of the welcome goes on to the next and takes that page away; after the last the itinerary is OVER: the landing page with ${A}'s apps and no frame, nothing was signed, nothing of it is kept, a reload starts none, and Profile then opens at its own first page`, async () => {
     const mine = (await seen(page)).apps;
     const steps = WELCOME.filter((app) => mine.includes(app));
     check(steps[0] === "profiles", `the welcome's steps on this network: ${steps.join(", ")}`);
-    // (Favor IS one of ${A}'s apps: that it has no step is not for want of the app.)
-    check(mine.includes("favor") && mine.includes("contacts"), `${A}'s apps have no Favor or no Contacts: ${mine.join(", ")}`);
     const from = pushes.length;
     const said = [];
     for (const [i, app] of steps.entries()) {
@@ -542,36 +585,34 @@ await step(p, `NO WELCOME WHERE NONE IS ASKED FOR: a device that holds no desk o
     return "no desk kept: the landing page";
 }, false);
 
-// "YOUR APPS" OF A NEW PERSON, WHO ADDED NOTHING: the standard apps are there. Favor (a favor is recorded for
-// every new person at sign-up), the App Store itself and Invite (bringing someone in), each under its own name, with the wallet. They come from
-// the store's own answer: the network's pre-added list (the AppStore package's `initPreAdded`) and each app's
-// listing, which its package makes at the boot.
-// (The faults: an app the chain uses for a person that the person cannot open, because it is not on the pre-added
-// list, or is on it with no listing and no name in the dock's list; a chain whose list was set before the app was
-// added to the package's.)
-await step(p, `"Your apps" of ${A}, who added nothing, has Favor, the App Store and Invite, each by its name`, async () => {
+// "YOUR APPS" OF A NEW PERSON, WHO ADDED NOTHING: the apps the network starts an account with. They are rows of the
+// network's own list of names (`ROWS`, above: those whose account the producers speak for, as the chain answers),
+// in that list's order, each under its name there. Nothing else is on a new person's Home.
+// (The faults: an app on a new person's Home that the list of names has no row of; one under another name than
+// its row's; the rows in another order.)
+await step(p, `"Your apps" of ${A}, who added nothing, are apps of the network's own list of names, in its order, each by its name there (NOT RUN (written by reading))`, async () => {
     await reloadHome(p, A);
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
     await page.waitForSelector('#track .slot[data-key="tokens"]', { timeout: T });
     check(await page.locator('#launcher[aria-label="Your apps"]').isVisible(), "the home screen of the account's apps is not shown");
-    const mine = Object.fromEntries(await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => [slot.dataset.key, slot.querySelector(".name")?.textContent ?? ""])));
-    check(mine.favor === "Favor", `"Your apps" has ${JSON.stringify(mine)}: Favor is not there by its name`);
-    check(mine.appstore === "App Store", `"Your apps" has ${JSON.stringify(mine)}: the App Store is not there by its name`);
-    check(mine.invite === "Invite", `"Your apps" has ${JSON.stringify(mine)}: Invite is not there by its name`);
+    const mine = await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => [slot.dataset.key, slot.querySelector(".name")?.textContent ?? ""]));
+    const rows = ROWS.map((row) => row.account);
+    const strangers = mine.filter(([app]) => !rows.includes(app));
+    check(strangers.length === 0, `"Your apps" has ${JSON.stringify(strangers)}, of which the list of names has no row`);
+    check(JSON.stringify(mine.map(([app]) => app)) === JSON.stringify(rows.filter((app) => mine.some(([has]) => has === app))), `"Your apps" is not in the order of the list of names: ${mine.map(([app]) => app).join(", ")}`);
+    const misnamed = mine.filter(([app, name]) => name !== calledOf(app));
+    check(misnamed.length === 0, `"Your apps" names ${JSON.stringify(misnamed)} otherwise than the list of names does`);
     await shot("your-apps-new-person");
-    return Object.entries(mine).map(([app, name]) => `${app} "${name}"`).join(", ");
+    return mine.map(([app, name]) => `${app} "${name}"`).join(", ");
 }, false);
 
-// THE APPS THIS WALK OPENS, IN THE DOCK. The dock shows and frames only what the App Store says is the account's
-// (README, decision 45): the network's pre-added apps and what the account added from the store's list. A chain
-// booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
-// the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
-// packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
-// test's asking app is in no package (the walk lists it itself), and a new account has not added Invite. The
-// walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
-// runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
-const NEEDED = [SHOP, "favor", "invite"];
-await step(p, `the apps this walk opens are put on the chain's pre-added list (${NEEDED.join(", ")}; the test's asking app is made first), and ${A}'s dock has them the next time it is loaded, with no welcome started by it`, async () => {
+// THE APPS THIS WALK OPENS, IN THE DOCK. The dock shows and frames only what is on the account's own Home
+// (README, decision 45): the apps the network starts an account with, and what the person added by name. The
+// test's asking app is in no package (the walk makes it), and Contacts, Favor and Invite are no rows of the list
+// of names. THE PERSON THEREFORE ADDS WHAT THE WALK OPENS, each by its account's name under "Add an app": one
+// transaction of their own for each (the write of their list), and nothing is put back when the walk ends.
+const NEEDED = [SHOP, "contacts", "favor", "invite"];
+await step(p, `${A} adds the apps this walk opens by their names under "Add an app" (${NEEDED.join(", ")}; the test's asking app is made first): each comes at the end of their Home, with no welcome started by it (NOT RUN (written by reading))`, async () => {
     try {
         P(["create", "-i", SHOP]);
     } catch {
@@ -599,27 +640,16 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     P(["files", "list", "-S", SHOP, folder]);
     // (So that the shop's own action is applied: a service that takes any action.)
     P(["deploy", SHOP, verify[0], verify[1]]);
-    const before = await page.evaluate(async () => {
-        const r = await fetch("/proxy/appstore/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ preAdded }", cache: "no-store" });
-        return r.ok ? (await r.json()).data?.preAdded : undefined;
-    });
-    check(Array.isArray(before) && before.includes("tokens"), `the store's pre-added list could not be read: ${JSON.stringify(before)}`);
-    const had = (await seen(page)).apps;
-    check(!had.includes(SHOP), `${SHOP} is in ${A}'s dock before the walk put it there: an earlier run did not put the list back`);
-    const wanted = [...before, ...NEEDED.filter((app) => !before.includes(app))];
-    // (The store's account pays for its own action.)
-    fuel("appstore");
-    setPreAdded(wanted);
-    // (Put back however the walk ends: a failed step ends the process.)
-    process.on("exit", () => {
-        try {
-            setPreAdded(before);
-        } catch (e) {
-            console.log(`THE CHAIN'S PRE-ADDED LIST WAS NOT PUT BACK (${String(e.message).split("\n")[0]}); it was: ${JSON.stringify(before)}`);
-        }
-    });
     await reloadHome(p, A);
-    await page.waitForFunction((need) => need.every((app) => window.__home.store.apps.includes(app)), NEEDED, { timeout: T });
+    const had = (await seen(page)).apps;
+    check(!NEEDED.some((app) => had.includes(app)), `${NEEDED.filter((app) => had.includes(app)).join(", ")} on ${A}'s Home before ${A} added anything`);
+    for (const app of NEEDED) {
+        await addByName(page, app);
+        const now = (await seen(page)).apps;
+        check(now[now.length - 1] === app, `"${app}" typed and "Add" pressed: the last of ${A}'s apps is ${now[now.length - 1]}`);
+    }
+    // (Each "Add" is one write of the account's own list, which follows the press: the last has left the browser.)
+    await page.waitForFunction(() => window.__home.settings.unwritten === false, null, { timeout: T });
     const s = await seen(page);
     check(s.tiles.length === s.apps.length && NEEDED.every((app) => s.apps.includes(app)), `the landing page lists ${s.tiles.join(", ")}; the dock's apps: ${s.apps.join(", ")}`);
     // (Favor is one of the welcome's apps, and is in the dock only now: an itinerary that is over does not start again for it.)
@@ -628,16 +658,14 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     return `before: ${had.join(", ")}; now: ${s.tiles.join(", ")}`;
 });
 
-await step(p, `an address that names an account that is NOT one of the dock's apps (home/@${A}/, the person's own account's site): a plain line saying where the link leads and one press, "Open it", to a tab of its own; no frame, nothing told, nothing kept`, async () => {
+await step(p, `an address that names an account that is NOT on the person's Home (home/@${A}/, the person's own account's site): one plain line that says so and how it is added, NO press and no link; no frame, nothing told, nothing kept (NOT RUN (written by reading))`, async () => {
     await page.goto(`${HOME}/@${A}/some/page?x=1`);
     await carryOn(p, A, atHome(A), 60000);
     await page.waitForSelector("#stray", { timeout: T });
-    const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ");
-    check(words.includes(`You were sent a link to ${new URL(originOf(A)).hostname}.`), `the dock says: ${words}`);
-    const link = page.locator("#stray-open");
-    check((await link.innerText()).trim() === "Open it", `the press says: ${await link.innerText()}`);
-    check((await link.getAttribute("href")) === `${originOf(A)}/some/page?x=1` && (await link.getAttribute("target")) === "_blank", `the link: ${await link.getAttribute("href")}`);
-    check((await page.locator("#lead a, #lead button").count()) === 1, `the line has more than its one press: ${await page.locator("#lead").evaluate((n) => n.innerHTML)}`);
+    const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ").trim();
+    check(words === `@${A} is not on your Home. To add it, type ${A} under "Add an app".`, `the dock says: ${words}`);
+    check((await page.locator("#lead a, #lead button").count()) === 0, `the line has a press: ${await page.locator("#lead").evaluate((n) => n.innerHTML)}`);
+    check((await page.locator(`a[href*="${new URL(originOf(A)).host}"]`).count()) === 0, `the dock's page links to ${originOf(A)}`);
     // Looked at for longer than a frame would take to come: none was made, for any host.
     await page.waitForTimeout(1500);
     check((await page.locator("#stage iframe").count()) === 0, "a frame was made for an account that is not in the list");
@@ -788,7 +816,7 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
     // THE WINDOW'S TITLE BAR IS THE DOCK'S, AND SAYS A GRANT: who wants to act through whom, both by their accounts
-    // first (the asking app is named as the dock names the account it stands at: its account and its listing's name).
+    // first (the asking app is named as the dock names the account it stands at: by its account alone, `SHOP_SAID`).
     // The words are the dock's own from the two accounts it knows; the framed page has no say in them.
     check(said.includes(`${SHOP_SAID} wants to act through @tokens ("Wallet")`) && said.includes("@tokens's own page"), `the window's title bar says: ${said}`);
     // A WINDOW, NOT THE WHOLE SCREEN (on a desktop): narrower than the stage, hanging from the dock's bar (dock.css
@@ -1329,8 +1357,7 @@ await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a go to a folder o
 });
 
 await step(p, `A PAGE THAT REWRITES ITS OWN ADDRESS AS IT STARTS IS GREETED: a page of ${SHOP}'s that the dock starts at /page/rewrite?funds=back and that turns its address into /page/rewritten as soon as its library is loaded (as an app's page does that drops a mark from its address on mount); its hello says the path it LOADED with, the one the dock started, and the slot is shown`, async () => {
-    // (NOT THE EXPLORER, whose page does this at /producers: it has no listing in the store, cannot have one (the
-    // store lists only apps whose site is in Files) and is not in the one list of apps' names, so no dock holds it.)
+    // (NOT THE EXPLORER, whose page does this at /producers: the walk's own page does it, on the app it made.)
     let f = await slotFrame(SHOP);
     await askGo(f, { path: "/page/rewrite?funds=back" });
     await page.waitForFunction((a) => window.__home.slots[a]?.path === "/page/rewrite?funds=back" && window.__home.slots[a]?.loads === 1, SHOP, { timeout: T }).catch(() => undefined);
@@ -1675,7 +1702,7 @@ await step(p, `ALLOW AGAIN, in the account's panel: the row names @${SHOP} and s
     return text;
 });
 
-await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE THE APP'S REMOVAL: ${SHOP} is blocked again and the dock loaded anew still shows nothing for it; then it leaves the account's list (the chain's pre-added list, here) and the dock reads its list: the setting no longer names it; put back, its request brings the wallet's page up`, async () => {
+await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE THE APP'S REMOVAL: ${SHOP} is blocked again and the dock loaded anew still shows nothing for it; then ${A} takes it off their Home (the home screen's "Remove": ONE transaction, and the block goes in it); added again by its name, its request brings the wallet's page up (NOT RUN (written by reading))`, async () => {
     await startBuying("removal: asked again at once");
     await windowUp();
     await page.waitForSelector("#block-offer", { timeout: T });
@@ -1689,32 +1716,27 @@ await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE 
     check(pushes.length === start + 1, `Block pushed ${pushes.length - start} transaction(s)`);
     // KEPT WITH THE ACCOUNT'S SETTINGS: the dock loaded anew still has it, and still shows nothing.
     await harnessIn(SHOP);
-    await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+    await page.waitForFunction(() => window.__home.grid.read === true, null, { timeout: T });
     check(JSON.stringify(await blockedNow()) === JSON.stringify({ [SHOP]: false }), `loaded anew, the setting is ${JSON.stringify(await blockedNow())}`);
     const anew = await watch("block: blocked, the dock loaded anew");
     check(!anew.answer.ok && /needs-user: tokens [0-9a-f]{32}/.test(anew.answer.error) && anew.saw === 0 && anew.frames.length === 0, `loaded anew, a blocked app asked: ${JSON.stringify(anew)}`);
-    const list = await page.evaluate(async () => {
-        const r = await fetch("/proxy/appstore/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ preAdded }", cache: "no-store" });
-        return (await r.json()).data.preAdded;
-    });
-    check(list.includes(SHOP), `the pre-added list is ${JSON.stringify(list)}`);
-    setPreAdded(list.filter((app) => app !== SHOP));
-    try {
-        await reloadHome(p, A);
-        check(!(await seen(page)).apps.includes(SHOP), `${SHOP} is still one of ${A}'s apps`);
-        await page.waitForFunction(() => Object.keys(window.__home.asks).length === 0, null, { timeout: 5000 }).catch(() => undefined);
-        check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} gone from the account's list the dock still holds ${JSON.stringify(await blockedNow())} blocked`);
-        // DROPPING IT SIGNED NOTHING: the person pressed nothing, so no transaction is theirs to sign. (The account's
-        // settings file still names the app; the drop is this device's until a write the person causes.)
-        await page.waitForTimeout(3000);
-        check(pushes.length === start + 1, `${pushes.length - start - 1} transaction(s) were signed with no press, when ${SHOP} left the account's list`);
-        check(JSON.stringify(await blockedStored()) === JSON.stringify({ [SHOP]: false }), `the settings record, with nothing written: ${JSON.stringify(await blockedStored())}`);
-    } finally {
-        setPreAdded(list);
-    }
+    // THE PERSON TAKES THE APP OFF THEIR HOME: one write of the account's settings, which holds the list without the
+    // app AND nothing the account gave that app, its block among it.
+    await removeFromHome(page, SHOP);
+    check(!(await seen(page)).apps.includes(SHOP), `${SHOP} is still one of ${A}'s apps`);
+    check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} off ${A}'s Home the dock still holds ${JSON.stringify(await blockedNow())} blocked`);
+    for (const end = Date.now() + 15000; pushes.length === start + 1 && Date.now() < end; ) await page.waitForTimeout(200);
+    await page.waitForTimeout(1500);
+    check(pushes.length === start + 2, `"Remove" pushed ${pushes.length - start - 1} transaction(s)`);
+    check(JSON.stringify(await blockedStored()) === "{}", `after "Remove" the settings record still names ${JSON.stringify(await blockedStored())}`);
+    // ADDED AGAIN, by its name: one more write of the list, and nothing of the block comes back with the app.
+    await addByName(page, SHOP);
+    for (const end = Date.now() + 15000; pushes.length === start + 2 && Date.now() < end; ) await page.waitForTimeout(200);
+    await page.waitForTimeout(1500);
+    check(pushes.length === start + 3, `"Add" pushed ${pushes.length - start - 2} transaction(s)`);
     await harnessIn(SHOP);
-    await page.waitForFunction((shop) => window.__home.store.read === true && window.__home.store.apps.includes(shop), SHOP, { timeout: T });
-    // (Loaded anew with the app back in the list: the drop was kept on this device, not only in the page that saw it gone.)
+    await page.waitForFunction((shop) => window.__home.grid.read === true && window.__home.grid.apps.includes(shop), SHOP, { timeout: T });
+    // (Loaded anew with the app back on their Home: the block is not in the account's settings, and not on this device.)
     check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} back and the dock loaded anew, the dock holds ${JSON.stringify(await blockedNow())} blocked`);
     // (The frame the dock made for the harness's address is the app's, in front: its request is one for the app in front.)
     await pressApp(page, "tokens");
@@ -1724,19 +1746,8 @@ await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE 
     await startBuying("removal: back, and asks");
     await windowUp();
     await declineIt();
-    check(pushes.length === start + 1, `${pushes.length - start - 1} transaction(s) were signed with no press by now`);
-    // THE DROP RIDES THE NEXT SETTINGS WRITE THE PERSON CAUSES: they choose Dark, ONE transaction, and the record no
-    // longer names the app. (Then Auto again, as the walk found it.)
-    await openSettingsAt(page, "general");
-    await page.click('#settings [data-do="look-dark"]');
-    for (const end = Date.now() + 15000; pushes.length === start + 1 && Date.now() < end; ) await page.waitForTimeout(200);
-    await page.waitForTimeout(1500);
-    check(pushes.length === start + 2, `choosing Dark pushed ${pushes.length - start - 1} transaction(s)`);
-    check(JSON.stringify(await blockedStored()) === "{}" && JSON.stringify(await blockedNow()) === "{}", `after a settings write of the person's own the record still names ${JSON.stringify(await blockedStored())}`);
-    await page.click('#settings [data-do="look-auto"]');
-    for (const end = Date.now() + 15000; pushes.length === start + 2 && Date.now() < end; ) await page.waitForTimeout(200);
-    await leaveSettings(page);
-    return "the block went with the app, and nothing was signed for it";
+    check(pushes.length === start + 3, `${pushes.length - start - 3} transaction(s) were signed with no press of ${A}'s by now`);
+    return `the block went with the app, in the one transaction of "Remove"; "Add" brought the app back without it`;
 });
 
 await step(p, "a WINDOW of another network: the app asks, the dock asks the person in its own bar naming the host, nothing opens before Open; the window is told which app asks, messages pass both ways, and it cannot send the dock's tab away", async () => {
@@ -1927,7 +1938,7 @@ const LISTED = [
 // own question up, which the dock puts on top naming both.
 const FAVOR_ASKS = { press: '[data-testid="profiles-show"]', owner: "profiles", says: '@favor wants to act through @profiles ("Profile")', why: "@profiles's own page" };
 for (const each of LISTED)
-    await step(p, `${each.name}, from the dock: its page comes up in its frame as ${A} and shows its first screen`, async () => {
+    await step(p, `${each.name}, from the dock: its page comes up in its frame as ${A} and shows its first screen${calledOf(each.app) === each.name ? "" : `; the bar names it by its account, "${calledOf(each.app)}" (NOT RUN (written by reading))`}`, async () => {
         let asked;
         try {
             asked = await open(each.app, () => (document.body?.innerText ?? "").trim().length > 40);
@@ -1946,7 +1957,7 @@ for (const each of LISTED)
             text = (await f.evaluate(() => document.body?.innerText ?? "").catch(() => "")).replace(/\s+/g, " ");
         }
         const named = await page.locator("#here b").innerText();
-        check(named === each.name, `the bar names it "${named}"`);
+        check(named === calledOf(each.app), `the bar names it "${named}"`);
         check(!(await page.locator("#note:not([hidden])").isVisible()), "the dock's note is still over it");
         // WHAT COMES UP ON TOP OF IT, UNASKED: NOTHING, for every app: a question appears when the person does
         // something that needs it, not when a page opens. (Looked at for longer than a question took to come.)
@@ -2026,7 +2037,7 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
     check((await dockState(page)).account === C, "the dock is not the second account's: the step before did not get there");
     await toAccounts();
     await carryOn(p, A, atHome(A), 120000);
-    await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+    await page.waitForFunction(() => window.__home.grid.read === true, null, { timeout: T });
     // (Looked at for longer than a welcome's first page took to come up.)
     await page.waitForTimeout(2500);
     let s = await seen(page);
@@ -2078,8 +2089,8 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
     const tab = q.page;
     await signUp(q, D);
     await saidByAHost(q.context, q.inviteSaid, D);
-    // ITS WELCOME FIRST: Profile's page alone (Favor and Contacts are in the dock by now, and have no step). Profile
-    // asks who the account is (a name, a picture) and says nothing of the invite.
+    // ITS WELCOME FIRST: Profile's page alone. Profile asks who the account is (a name, a picture) and says nothing
+    // of the invite.
     const pages = [];
     {
         await tab.waitForFunction(() => window.__home.welcome?.step?.app === "profiles" && window.__home.active === "profiles" && window.__home.frames.includes("profiles"), null, { timeout: T });
@@ -2090,12 +2101,13 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
         await w.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
         check((await w.locator("#title").innerText()) === `Welcome, ${D}`, `Profile's welcome page says: ${text.slice(0, 200)}`);
         await asksOnlyWhoYouAre(w, `of ${D}`);
-        const mine = (await seen(tab)).apps;
-        check(mine.includes("favor") && mine.includes("contacts"), `${D}'s apps have no Favor or no Contacts: ${mine.join(", ")}`);
         await w.locator("#skip").click();
         await tab.waitForFunction(() => !window.__home.welcome && !window.__home.frames.includes("profiles"), null, { timeout: T });
     }
     await tab.waitForSelector("#desktop:not([hidden])", { timeout: T });
+    // (Invite is not one of the apps a new account starts with: ${D} puts it on their Home by its name, then opens it.)
+    await tab.waitForFunction(() => window.__home.grid.read === true, null, { timeout: T });
+    await addByName(tab, "invite");
     await pressApp(tab, "invite");
     await tab.waitForFunction(() => window.__home.active === "invite" && window.__home.frames.includes("invite"), null, { timeout: T });
     let f = await framed(tab, "invite");
@@ -2175,7 +2187,7 @@ await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the
     let s = await seen(tab);
     // THE DOCK'S WELCOME NAMES NOBODY, after a person's invite as after a host's sign-up.
     check(s.account === E && s.welcome && !("inviter" in s.welcome) && !("invite" in s.welcome) && s.welcome.at === 0, `the dock's welcome: ${JSON.stringify(s.welcome)}`);
-    // THE ONE PAGE: Profile's. Contacts and Favor are in the account's apps and have no step.
+    // THE ONE PAGE: Profile's.
     const pages = [];
     for (const app of WELCOME) {
         await tab.waitForFunction((a) => window.__home.welcome?.step?.app === a && window.__home.active === a && window.__home.frames.includes(a), app, { timeout: T });
@@ -2194,7 +2206,9 @@ await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the
     await tab.screenshot({ path: `${shots}/9-person-invite.png` }).catch(() => {});
     // FAVOR, OPENED BY ${E}, HAS SOMEBODY TO SHOW (@${D}, who invited them). Opening it asks nothing; THE PRESS THAT
     // NEEDS ANOTHER APP'S ANSWER brings that app's own question up, named as its own. It is left with the bar's
-    // "Not now", and is gone.
+    // "Not now", and is gone. (Favor is not one of the apps a new account starts with: ${E} adds it by its name first.)
+    await tab.waitForFunction(() => window.__home.grid.read === true, null, { timeout: T });
+    await addByName(tab, "favor");
     await openFor(q, E, "favor", () => /Extend good will/.test(document.body?.innerText ?? ""));
     const f = frameOf(tab, "favor");
     const question = tab.locator("#ask:not([hidden])");

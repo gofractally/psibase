@@ -407,18 +407,23 @@ ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a ru
 PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<the certificate of the chain's CA> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
 ```
 
-It has 17 steps; the head of the file says each. A new account sends a transfer from the
+The head of the file says each of its steps. A new account sends a transfer from the
 wallet's page; the row's id is the id the node answered and the SHA-256 the walk takes of the
 bytes as they left the browser; the row holds those bytes and the node's level, outcome and
 block. Then: every push the browser made has a row if a document of this origin sent it; a
 refused push is a row; the log outlives the tab; no app reads it without leave; with leave the
 page library's call gives the rows (for that page, which is at its own address, the leave is
 written by the walk in this origin's frame, standing in for Home); Activity, shown inside
-Home, is the reason for Home's own question, "Not now" is pressed and Activity shows nothing
-of the log; after Home's own switch in Settings is pressed, Activity lists what was sent; a
-transaction from the App Store's page inside Home names the App Store, shown in Home; signed
-out, nothing is read and the rows are kept. It was seen to fail on a supervisor with no log
-and on one that does not note the node's answer.
+Home (framed at its address at once, or added by its name under "Add an app" and opened by
+its icon: the walk says which it met and holds neither), is the reason for Home's own
+question, "Not now" is pressed and Activity shows nothing of the log; after Home's own switch
+in Settings is pressed, Activity lists what was sent; signed out, nothing is read and the
+rows are kept. It was seen to fail on a supervisor with no log and on one that does not note
+the node's answer. The two steps in Home that stand on how an app comes into it (the question,
+and the switch) are written from Home's source and have been run on no chain: their labels
+say so. No step has an app shown inside Home send a transaction: that such a row names the
+app, and Home as the page that showed it, is held by `signed-push.test.ts` and
+`signed-log.test.ts` given what the signer says, and by no walk on a node.
 
 THE PROOF, in the same walk, by its step:
 

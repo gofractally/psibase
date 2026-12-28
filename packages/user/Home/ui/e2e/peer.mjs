@@ -18,6 +18,9 @@
 // left as it was, as the record of what the two docks do for contacts. WHAT WOULD LET IT PASS AGAIN: the dock
 // learning from the account's own settings which of its apps answers for its contacts (not built).
 //
+// WHAT AN ACCOUNT PAID IS NOT READ HERE: this Home keeps no figure of an account's fuel. That the messages cost no
+// transaction is held by the blocks alone: every block made while they went is an empty one.
+//
 //   CHAT_LIB=<…/notes/e2e/chat-lib.mjs> node packages/user/Home/ui/e2e/peer.mjs [out-dir]
 //
 // The node must have the introducer (`psibase install --local XIntro`) and this tree's CommonApi, Supervisor, Home
@@ -56,7 +59,6 @@ const explorer = async (query) => (await (await fetch(`${originOf("explorer")}/g
 // `EMPTY_BODY` bytes holds none. (A packed transaction alone is more than the difference.)
 const EMPTY_BODY = 106;
 const blocks = async (n) => (await explorer(`{ blocks(last: ${n}) { edges { node { size headerSize header { blockNum } } } } }`)).blocks.edges.map((e) => ({ num: e.node.header.blockNum, body: e.node.size - e.node.headerSize }));
-const fuel = (device) => device.page.evaluate(() => window.__home.fuelNow());
 const peerOfDock = (device) => device.page.evaluate(() => window.__home.peer);
 
 /** In an app's frame: the page library's introducer, what it hears kept on the window, and everything the dock says to this frame about it. */
@@ -167,7 +169,6 @@ try {
     // blocks in a row with nothing in them.)
     await until("six empty blocks in a row", async () => (await blocks(6)).every((x) => x.body <= EMPTY_BODY), 90000, 1000);
     const head0 = (await blocks(1))[0].num;
-    const fuel0 = [await fuel(a), await fuel(b)];
     const cost0 = [await peerOfDock(a), await peerOfDock(b)];
 
     const seen = await isPresent(fa, B);
@@ -186,15 +187,13 @@ try {
     const there = await isPresent(fa, B);
     must(there.here === true, "and presence still says yes");
 
-    // ---- ZERO TRANSACTIONS: every block made while that went on is an empty one, and nobody paid anything.
+    // ---- ZERO TRANSACTIONS: every block made while that went on is an empty one.
     await sleep(3000);
     const head1 = (await blocks(1))[0].num;
     const made = (await blocks(head1 - head0 + 2)).filter((x) => x.num > head0 && x.num <= head1);
     const notEmpty = made.filter((x) => x.body > EMPTY_BODY);
     const busiest = (await blocks(400)).filter((x) => x.body > EMPTY_BODY).map((x) => x.body).sort((p, q) => p - q)[0];
     must(made.length === head1 - head0 && made.length >= 3 && notEmpty.length === 0, `ZERO TRANSACTIONS: blocks ${head0 + 1} to ${head1}, every block made from before the first question to after the answer (${made.length} of them), hold none`, notEmpty.length ? JSON.stringify(notEmpty) : `bodies ${[...new Set(made.map((x) => x.body))].sort().join("/")} bytes; the smallest block WITH a transaction in the last 400 has ${busiest ?? "?"}`);
-    const fuel1 = [await fuel(a), await fuel(b)];
-    must(JSON.stringify(fuel0) === JSON.stringify(fuel1), "both accounts' fuel is what it was", JSON.stringify(fuel1.map((f) => f && f.balance)));
     const cost1 = [await peerOfDock(a), await peerOfDock(b)];
     const spent = (i) => Object.fromEntries(Object.keys(cost1[i].cost).map((k) => [k, cost1[i].cost[k] - cost0[i].cost[k]]));
     console.log(`cost on the sockets for: 2 presence questions and their answers, 1 envelope with a body of 1207 bytes, 1 with a body of 6 bytes\n     ${A}: ${JSON.stringify(spent(0))}\n     ${B}: ${JSON.stringify(spent(1))}`);

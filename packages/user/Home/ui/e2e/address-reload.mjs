@@ -9,8 +9,8 @@
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"):
 //   1  ONE signs up by passkey from the front page and is in Home
 //   2  ONE opens "New shared account" from Home's account menu, by ONE press of its row (the row is Home's own: the
-//      app is not added, and no page of the App Store comes up; Home's README, decision 46): a page of an app whose
-//      place ENDS LIKE A FILE. THE DOCK'S ADDRESS IS READ: the app, then its place as the app has it
+//      app is not added, and the dock says no line of its own about it; Home's README, decision 46): a page of an
+//      app whose place ENDS LIKE A FILE. THE DOCK'S ADDRESS IS READ: the app, then its place as the app has it
 //      (/@auth-multi/new.html). FROM HERE ON THE PAGE IS ONE OF AN APP THAT IS NOT IN THE PERSON'S LIST: at each load
 //      of the address (steps 3 to 5) Home asks the chain where the app's account stands before it frames the page
 //   3  (i) RELOAD: the same page under Home's bar, at the same address, and not the node's "Not found". THE NODE
@@ -19,8 +19,8 @@
 //      the dock's worker) is said; in Chromium a reload past the worker (a hard reload) is made too: the node's page
 //   4  (ii) THE SAME ADDRESS IN A NEW TAB of the same profile: the same page under Home's bar
 //   5  (iii) BACK AND FORWARD: Back is the place before, under Home's bar; Forward is the page again
-//   6  (iv) A PLACE WITH NO ENDING has the address it always had: the Wallet from the account menu, the app and
-//      then its place as the app has it
+//   6  (iv) A PLACE WITH NO ENDING has the address it always had: the Wallet, opened by its icon on the home screen
+//      (added first, by its name, where it is not on the person's Home): the app and then its place as the app has it
 //   7  (v) A FILE'S NAME THAT NAMES NOTHING, under no path the dock's site lists, is still not found:
 //      /assets/nothing.js, as a visit and as a fetch
 //   8  (vi) ANOTHER SINGLE-PAGE SITE of the chain, which lists no routes (OTHER): a place with no ending is its
@@ -38,14 +38,16 @@
 // left out.)
 import { keeper } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
 import {
-    ENGINE, HOME, T, accountMenu, addApp, check, closeBrowser, costs, counted, counts, frameOf, freeName, homeState, inView, notes, person, press, red, reds, refusedNames, shot, signUp, step, tally, until,
-    words,
+    ENGINE, HOME, T, accountMenu, addApp, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromHomeScreen, homeScreen, homeState, inView, notes, person, press, red, reds, refusedNames, shot, signUp,
+    step, tally, until, words,
 } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
 
 /** A page whose place ends like a file: "New shared account" (/new.html), its app, the account menu's row for it, and the page's own mark. */
 const APP = "auth-multi";
 const ROW = "#me-make-shared";
 const FORM = "#new-shared #handle";
+/** An app whose places have no ending: the Wallet, by its account. */
+const WALLET = "tokens";
 /** Another single-page site of the chain (its package carries `_spa` and no `_routes`), with no server of its own. */
 const OTHER = "config";
 const from = Date.now();
@@ -104,12 +106,13 @@ try {
             const before = counted(one);
             await press(one, one.page, one.page, `#panel-me.open ${ROW}:visible`, 'the account menu: "＋ New shared account"');
             // (A new person has not added the app, and is not asked to: the row is Home's own, and its page comes up
-            // at the press. The App Store's page of the app in front instead is the fault of gofractally/psibase#2765.)
-            const front = await until(`"New shared account" in front, or the App Store's page of ${APP}`, async () => {
+            // at the press. The dock's line about the app in its place, which tells the person to add the app first,
+            // is the fault of gofractally/psibase#2765.)
+            const front = await until(`"New shared account" in front, or the dock's line about ${APP}`, async () => {
                 const active = (await homeState(one.page)).active;
-                return active === APP || active === "appstore" ? active : undefined;
+                return active === APP ? active : (await one.page.locator("#stray").isVisible().catch(() => false)) ? "the dock's line" : undefined;
             });
-            check(front === APP, `the press on Home's own row brought up the App Store's page of ${APP}, not the page it offers`);
+            check(front === APP, `the press on Home's own row brought up the dock's line about ${APP}, not the page it offers`);
             const frame = await until(`${APP} under the dock`, async () => frameOf(one.page, APP));
             await frame.locator(FORM).waitFor({ state: "visible", timeout: T });
             place = placeOf(frame);
@@ -180,18 +183,14 @@ try {
         });
 
     if (runs(6))
-        await step(one, "6. (iv) A PLACE WITH NO ENDING has the address it always had: the Wallet from the account menu", async () => {
-            const menu = await accountMenu(one);
-            const row = menu.locator("#me-money");
-            await inView(one.page, row, 'the menu\'s row "Wallet"');
-            const wallet = await row.getAttribute("data-open");
-            await press(one, one.page, one.page, "#panel-me.open #me-money:visible", 'the account menu: "Wallet"');
-            // (An app the person has not added is added first, in its page of the App Store, ONE "Add app": Home says which it is.)
-            const shown = await until("the Wallet, or its page in the App Store", async () => {
-                const active = (await homeState(one.page)).active;
-                return active === wallet || active === "appstore" ? active : undefined;
-            });
-            const frame = shown === wallet ? await until("the Wallet under the dock", async () => frameOf(one.page, wallet)) : await addApp(one, wallet, '"Wallet"');
+        await step(one, "6. (iv) A PLACE WITH NO ENDING has the address it always had: the Wallet, opened by its icon on the home screen (NOT RUN (written by reading))", async () => {
+            // (AS A PERSON OPENS AN APP: by its icon on the home screen. Where the Wallet is not on the person's Home
+            // it is added first, by its name under "Add an app", and then opened by its icon.)
+            const wallet = WALLET;
+            await homeScreen(one);
+            await one.page.waitForFunction(() => window.__home?.grid?.read === true, null, { timeout: T });
+            const has = await one.page.evaluate((app) => window.__home.grid.apps.includes(app), wallet);
+            const frame = has ? await fromHomeScreen(one, wallet, "the home screen: the Wallet's icon") : await addApp(one, wallet, "the Wallet");
             await frame.locator("body").waitFor({ state: "visible", timeout: T });
             const here = await until("the dock's address names the Wallet's place", async () => {
                 const its = await frame.evaluate(() => `${location.pathname}${location.search}${location.hash}`);

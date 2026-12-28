@@ -202,12 +202,12 @@ const shown = (f) =>
             controls: [...document.querySelectorAll("button, input, select, textarea, a[href], [role=button], [tabindex], summary")].filter(seen).map((e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ""} "${(e.innerText || e.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 40)}"`),
         };
     });
-/** The dock's page is up as `A`, wherever the tab came from, with the store's answer for the account read. */
+/** The dock's page is up as `A`, wherever the tab came from, with the account's own list of apps known. */
 const dockUp = async () => {
     await carryOn(p, A, async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === A, 60000);
-    await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
+    await page.waitForFunction(() => window.__home.grid.read === true, null, { timeout: T });
 };
-/** The dock's page loaded anew at `place`, as `A`, with the store's answer for the account read. */
+/** The dock's page loaded anew at `place`, as `A`, with the account's own list of apps known. */
 const dockAt = async (place) => {
     await page.goto(`${HOME}${place}`);
     await dockUp();
@@ -281,7 +281,7 @@ const pressSeen = async (selector, what) => {
 await step(p, `${A} signs up; the test app's page (${APP}${at("plain")}) is opened in the dock and comes up in its slot, greeted: no note of the dock's over it`, async () => {
     await signUpAtWww(p, A);
     await dockAt(`/@${APP}${at("plain")}`);
-    check((await page.evaluate(() => window.__home.store.apps)).includes(APP), `${APP} is not in ${A}'s dock: name an app that is with SLOT_APP`);
+    check((await page.evaluate(() => window.__home.grid.apps)).includes(APP), `${APP} is not in ${A}'s dock: name an app that is with SLOT_APP`);
     const f = await slotAt(APP, ready("plain"));
     check(await f.evaluate(() => window.lib.dock.framed === true && window.slot.hello?.account), "the test app's page was not told the dock's account");
     await page.waitForTimeout(3500);

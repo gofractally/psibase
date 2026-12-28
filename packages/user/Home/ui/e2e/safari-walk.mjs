@@ -44,10 +44,10 @@
 //   2. the node refused nothing on the way (no 4xx to the two posts a sign-in ends with), and Home does not hold
 //      up its note for an account this browser cannot act as. THAT NOTE IS KNOWN BY ITS OWN ELEMENT (`noteUp`: the
 //      dock's note with a press that carries `data-continue`), never by its words, which are Home's to change.
-//   3. going to the wallet, which a new account does not have yet: the App Store's page for it, in Home's dock,
-//      adds it as them (their first transaction), and the wallet opens with their balance (a read the network
-//      answers only to them).
-//      THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION (the App Store's add; the Send of 4 where the wallet is one of a
+//   3. going to the wallet: it opens with their balance (a read the network answers only to them). Where it is not
+//      one of a new account's apps, Home's line says so, and they add it by its name under "Add an app" (their
+//      first transaction) and open it by its icon.
+//      THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION (that add; the Send of 4 where the wallet is one of a
 //      new account's apps and nothing is added): the chain's directory then has the account's key roots and its
 //      first-contact key, where it had neither when they arrived; and Home says nothing of keys not published. In
 //      WebKit too (the vault's frame under Home makes them from the dock's grant).
@@ -477,8 +477,8 @@ const walk = async (view) => {
          * THE ACCOUNT'S KEYS RIDE ITS FIRST TRANSACTION: once that one is taken the chain has the account's key roots
          * (key-roots `set`) and its first-contact key (`publishAccount`), and had neither when they arrived. In
          * WebKit too, where the vault's frame under Home makes them from the dock's grant. Which transaction is the
-         * first depends on the network: the App Store's add where the wallet is not one of a new account's apps,
-         * the wallet's Send where it is. (WHAT THIS DOES NOT READ: a transaction's own list of actions. The chain
+         * first depends on the network: the add of the wallet to their Home where it is not one of a new account's
+         * apps, the wallet's Send where it is. (WHAT THIS DOES NOT READ: a transaction's own list of actions. The chain
          * serves no block's body, and the host's pushes are a shared worker's, which the walk does not see. That
          * they are appended to the person's transaction, and never sent as one of their own, is held by
          * Supervisor's publications tests.)
@@ -491,11 +491,11 @@ const walk = async (view) => {
             firstTaken = true;
             return `their first transaction (${which}) published the account's key roots and its first-contact key`;
         };
-        await step(`${A} goes to the wallet: it opens with their own balance (where it is not one of their apps yet, the App Store's page, in Home, adds it AS THEM)`, async () => {
+        await step(`${A} goes to the wallet: it opens with their own balance (where it is not one of their apps yet, Home's line says so and they add it by its name under "Add an app": NOT RUN (written by reading))`, async () => {
             await page.goto(`${HOME}/@tokens/`);
-            // The wallet is not one of a new account's apps: Home shows the App Store's page for it, and its button
-            // adds it. That is the App Store, an app in the dock, sending a transaction as the person.
-            // BEFORE IT the chain has none of the account's keys.
+            // Where the wallet is not one of a new account's apps, Home frames nothing and its line says how it is
+            // added: its name typed under "Add an app", and "Add". That is one transaction of the person's own (the
+            // write of their list). BEFORE IT the chain has none of the account's keys.
             // THE ACCOUNT'S TOKEN, for the walk's own question to the chain's directory of keys. No request of a page
             // carries it until Home's account panel is opened: the supervisor's frame under Home then reads the
             // account's published keys from that directory, with the token (a read: nothing is pushed). The panel is
@@ -513,24 +513,30 @@ const walk = async (view) => {
             check(before.roots === "no-roots" && before.account !== "first-contact", `before its first transaction the chain already has keys of ${A}: ${JSON.stringify(before)}`);
             const end = Date.now() + 60000;
             let added = false;
+            let opened = false;
             for (;;) {
-                const store = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("appstore")));
-                const add = store?.locator('[data-testid="add-app"]');
-                if (add && (await add.isVisible().catch(() => false))) {
-                    await press(add);
-                    added = true;
-                    break;
-                }
                 if (page.frames().some((f) => f.url().startsWith(originOf("tokens")))) break;
-                if (Date.now() > end) throw new Error(`neither the wallet nor the App Store's page for it came up: Home says "${(await text(page)).slice(0, 240)}"`);
+                if (!added && (await page.locator("#stray").isVisible().catch(() => false))) {
+                    // (Typed once: a name typed again while the first is looked for ends that asking.)
+                    await press(page.locator("#add-app:not([hidden]) #add-app-field"));
+                    await page.keyboard.type("tokens", { delay: 10 });
+                    await press(page.locator("#add-app-go"));
+                    added = true;
+                }
+                // (Added, nothing is opened by itself: the person opens the wallet by its icon on their Home, once.)
+                const icon = page.locator('#track .slot[data-key="tokens"] .launch');
+                if (added && !opened && (await icon.isVisible().catch(() => false))) {
+                    await press(icon);
+                    opened = true;
+                }
+                if (Date.now() > end) throw new Error(`neither the wallet nor Home's line about it came up: Home says "${(await text(page)).slice(0, 240)}"`);
                 await page.waitForTimeout(300);
             }
-            // (Home goes on to the wallet by itself when the chain's news of the new app reaches it, over the host's socket.)
             const { row } = await wallet(A);
             had = await amountOf(row);
             check(Number.isFinite(had) && had >= 1, `the balance reads ${had}: the invitation's gift is not there`);
             if (!added) return `${had}; the wallet is one of a new account's apps on this network: nothing was added, and no transaction was made`;
-            return `${had}; the App Store's page added it and Home went on to the wallet by itself; ${await keysRode("the App Store's add")}`;
+            return `${had}; they added the wallet by its name and opened it by its icon; ${await keysRode("the add of the wallet to their Home")}`;
         });
 
         const send = async (memo) => {
@@ -668,21 +674,20 @@ const walk = async (view) => {
             return await send(`safari walk again ${rand()}`);
         });
 
-        // A LINK TO SOMETHING THAT IS NOT AN APP (the person's own account's site, which the App Store does not list).
-        await step(`a link to @${A}, which is not an app: Home says where the link leads, with ONE press, "Open it", to that very address for a tab of its own, and frames nothing of it`, async () => {
+        // A LINK TO AN ACCOUNT THAT IS NOT ON THE PERSON'S HOME (their own account's site).
+        await step(`a link to @${A}, which is not on their Home: Home says so in one plain line, with how it is added, NO press and no link, and frames nothing of it (NOT RUN (written by reading))`, async () => {
             const host = `${A}.${root}`;
             await page.goto(`${HOME}/@${A}/some/page?x=1`);
             const line = page.locator("#stray");
             await line.waitFor({ state: "visible", timeout: 60000 });
             const words = (await page.locator("#lead").innerText()).replace(/\s+/g, " ").trim();
-            check(words === `You were sent a link to ${host.replace(/:\d+$/, "")}. Open it`, `Home says: "${words}"`);
+            check(words === `@${A} is not on your Home. To add it, type ${A} under "Add an app".`, `Home says: "${words}"`);
             const drawn = await page.evaluate((host) => ({
                 links: [...document.querySelectorAll("a[href]")].filter((a) => { try { return new URL(a.href).host === host; } catch { return false; } }).map((a) => a.outerHTML.slice(0, 160)),
-                presses: [...document.querySelectorAll("#lead a, #lead button")].map((b) => ({ id: b.id, says: b.textContent.trim(), href: b.getAttribute("href"), target: b.getAttribute("target"), seen: (() => { const r = b.getBoundingClientRect(); return r.width > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; })() })),
+                presses: [...document.querySelectorAll("#lead a, #lead button")].map((b) => ({ id: b.id, says: b.textContent.trim() })),
             }), host);
-            check(drawn.presses.length === 1 && drawn.presses[0].id === "stray-open" && drawn.presses[0].says === "Open it" && drawn.presses[0].seen, `the line's presses: ${JSON.stringify(drawn.presses)}`);
-            check(drawn.presses[0].href === `https://${host}/some/page?x=1` && drawn.presses[0].target === "_blank", `the press leads to ${drawn.presses[0].href} (${drawn.presses[0].target})`);
-            check(drawn.links.length === 1, `Home draws ${drawn.links.length} links to ${host}: ${drawn.links.join(" ")}`);
+            check(drawn.presses.length === 0, `the line has a press: ${JSON.stringify(drawn.presses)}`);
+            check(drawn.links.length === 0, `Home draws ${drawn.links.length} links to ${host}: ${drawn.links.join(" ")}`);
             check(page.frames().every((f) => f === page.mainFrame() || !f.url().startsWith(`https://${host}`)), `a frame of Home's page is at ${host}`);
             check((await account(page)) === A && hostOf(page) === `home.${root}`, `the tab is at ${page.url().slice(0, 120)}`);
             return `"${words}"`;
@@ -693,10 +698,22 @@ const walk = async (view) => {
         const makeInvite = async () => {
             await page.goto(`${HOME}/@invite/`);
             let frame;
+            let typed = false;
+            let opened = false;
             for (const end = Date.now() + 60000; !(frame = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("invite")))); ) {
-                // (Not one of their apps yet: the App Store's page, in Home, adds it.)
-                const add = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("appstore")))?.locator('[data-testid="add-app"]');
-                if (add && (await add.isVisible().catch(() => false))) await press(add).catch(() => {});
+                // (Not on their Home, where Home's line says so: its name typed under "Add an app", once, and "Add";
+                // then its icon on their Home, once. Nothing is opened by itself.)
+                if (!typed && (await page.locator("#stray").isVisible().catch(() => false))) {
+                    typed = true;
+                    await press(page.locator("#add-app:not([hidden]) #add-app-field"));
+                    await page.keyboard.type("invite", { delay: 10 });
+                    await press(page.locator("#add-app-go"));
+                }
+                const icon = page.locator('#track .slot[data-key="invite"] .launch');
+                if (typed && !opened && (await icon.isVisible().catch(() => false))) {
+                    opened = true;
+                    await press(icon);
+                }
                 check(Date.now() < end, `the Invite app did not come up in Home: "${(await text(page)).slice(0, 200)}"`);
                 await page.waitForTimeout(400);
             }

@@ -96,7 +96,7 @@ const inView = async (selector) => {
 };
 /**
  * THE PERSON'S PRESS ON AN APP: its icon on Home's home screen. The home screen is brought to the front first where
- * it is not (the store's list is up: its "‹ Home"; an app is in front: the network's button, then "Home"). The icon
+ * it is not (an app is in front: the network's button, then "Home"). The icon
  * is pressed where it is drawn and ONLY IN VIEW: one that is not (on another page of the home screen, in a folder,
  * not among the person's apps) stops the step with the reason; this walk's person has few apps and arranges none.
  * An app that is in front already is not pressed for.
@@ -104,8 +104,7 @@ const inView = async (selector) => {
 const open = async (app) => {
     if ((await page.evaluate(() => window.__home?.active)) === app) return;
     const screen = page.locator("#launcher-root:not([hidden]) #track");
-    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible()) await page.click("#store-back");
-    else if (!(await screen.isVisible())) await toDesktop();
+    if (!(await screen.isVisible())) await toDesktop();
     await screen.waitFor({ state: "visible", timeout: T });
     const icon = `#track .slot[data-key="${app}"] .launch`;
     await page.waitForSelector(icon, { state: "attached", timeout: T });
@@ -120,14 +119,13 @@ const toDesktop = async () => {
     await page.locator('#panel-net.open [data-do="desktop"]:visible').first().click({ timeout: T });
     await page.waitForSelector("#desktop:not([hidden])", { timeout: T });
 };
-const addFromStore = async (app) => {
+const addByName = async (app) => {
     await toDesktop();
-    // (The store's list is behind the App Store's icon on the home screen.)
-    await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
-    await page.waitForSelector("#store-screen:not([hidden])", { timeout: T });
-    await page.locator(`#store [data-store-app="${app}"]`).first().waitFor({ timeout: T });
-    await page.locator(`#store [data-add="${app}"]`).first().click({ timeout: T });
-    await page.waitForFunction((app) => window.__home?.store.apps.includes(app), app, { timeout: 90000 });
+    // (The row "Add an app" stands under the home screen: the account's name is typed into its field, and "Add" pressed.)
+    await page.waitForSelector("#add-app:not([hidden]) #add-app-field", { timeout: T });
+    await page.fill("#add-app-field", app);
+    await page.click("#add-app-go");
+    await page.waitForFunction((app) => window.__home?.grid.apps.includes(app), app, { timeout: 90000 });
 };
 const frameWords = async (app, selector) => {
     let frame;
@@ -142,8 +140,8 @@ await step(p, `a person (${name}) signs up, adds Mining and opens it in the dock
     await page.goto(handOff.signup.url);
     await page.waitForSelector("#providers button", { timeout: T });
     await carryOn(p, name, async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account).catch(() => undefined)) === name, 150000);
-    await page.waitForFunction((name) => window.__home?.account === name && window.__home?.store.read === true, name, { timeout: T });
-    await addFromStore("mining");
+    await page.waitForFunction((name) => window.__home?.account === name && window.__home?.grid.read === true, name, { timeout: T });
+    await addByName("mining");
     await open("mining");
     const what = await frameWords("mining", "#what");
     check(!what.includes("(Upgraded.)"), `the page already says: ${what}`);
@@ -229,8 +227,8 @@ await step(p, "A PACKAGE THAT IS NOT ON THE CHAIN, Forum, is installed the same 
     const card = apps.find((a) => a.account === "forum");
     check(card?.name === "Forum", `the store lists: ${apps.map((a) => `${a.account} "${a.name}"`).join(", ")}`);
     await page.reload();
-    await page.waitForFunction((name) => window.__home?.account === name && window.__home?.store.read === true, name, { timeout: T });
-    await addFromStore("forum");
+    await page.waitForFunction((name) => window.__home?.account === name && window.__home?.grid.read === true, name, { timeout: T });
+    await addByName("forum");
     await open("forum");
     const words = await frameWords("forum", "body");
     check(words.length > 0, "Forum's page in the dock is empty");

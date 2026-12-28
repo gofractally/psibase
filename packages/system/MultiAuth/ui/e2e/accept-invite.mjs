@@ -162,12 +162,12 @@ export const acceptInvitation = async (p, page, account, { prompts } = {}) => {
             await page.waitForSelector("#panel-me.open", { timeout: T });
             await menuDrawnForGood(page, "#panel-me.open", "Home's account menu");
             await pressAt(page, "#panel-me.open #me-make-shared:visible", 'the account menu: "＋ New shared account"');
-            // (What Home puts in front at the press is the page itself, not the App Store's page of the app: ./shared-account.mjs, step 2.)
-            const front = await until(`"New shared account" in front, or the App Store's page of ${APP}`, async () => {
+            // (What Home puts in front at the press is the page itself, not the dock's line about the app: ./shared-account.mjs, step 2.)
+            const front = await until(`"New shared account" in front, or the dock's line about ${APP}`, async () => {
                 const { active } = await home();
-                return active === APP || active === "appstore" ? active : undefined;
+                return active === APP ? active : (await page.locator("#stray").isVisible().catch(() => false)) ? "the dock's line" : undefined;
             });
-            check(front === APP, `the press on the menu's row brought up the App Store's page of ${APP}, not "New shared account"`);
+            check(front === APP, `the press on the menu's row brought up the dock's line about ${APP}, not "New shared account"`);
             frame = await until('"New shared account" under the dock', async () => framed());
         }
 

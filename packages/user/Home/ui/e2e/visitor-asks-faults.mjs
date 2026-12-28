@@ -68,6 +68,8 @@ const PANEL = 'return void (gets === "panel" && app === active && openPanel("me"
 const GETS = '(who === undefined ? "nothing" : who ? "panel" : "round")';
 const ASKED = "if (frames.get(app) !== frame || left.has(app) || atSignIn.has(frame)) return;";
 const FRONT = "    // (Its frame was sent to sign in while it was not in front: now that it is, as when that page asks in front.)\n    sendVisitor(app);";
+/** Why the walk sees nothing of what an ACCOUNT's page gets when it asks. (What turns red under such a fault is a test: `t` in the lists.) */
+const NO_ACCOUNTS_PAGE = "the walk frames no app's page for an account: a frame waits for the account's own settings, read through the Supervisor, and the made-up network has none";
 /** Each `{ name, file, find, put }`: `find` stands exactly once in `file`. `also`: further lines of the same fault. */
 const OWN = [
     // ---- the listener: who is heard, and what the asking gets ----
@@ -76,9 +78,9 @@ const OWN = [
     { name: "visitor-gets-nothing: a visitor's asking is dropped", file: MAIN, find: ROUND, put: 'if (gets === "round") return;' },
     { name: "front-only: a visitor's asking from an app that is not in front is dropped", file: MAIN, find: ROUND, put: 'if (gets === "round") return void (app === active && signInAsked(app, page.frame));' },
     { name: "front-first: the case is left for an app that is not in front before the asking is read", file: MAIN, find: "            if (pageAsksSignIn(m.want)) {", put: "            if (app !== active) return;\n            if (pageAsksSignIn(m.want)) {" },
-    { name: "account-no-panel: an account's asking opens nothing", file: MAIN, find: PANEL, put: "return;" },
-    { name: "account-starts-round: an account's asking starts the round", file: MAIN, find: PANEL, put: 'return void (gets === "panel" && app === active && account.signIn({ path: placeForRound() }));' },
-    { name: "panel-from-behind: an account's app that is not in front opens the panel", file: MAIN, find: PANEL, put: 'return void (gets === "panel" && openPanel("me"));', unseen: "the walk has one app framed for an account (there is no store on the made-up network), so none asks from behind" },
+    { name: "account-no-panel: an account's asking opens nothing", file: MAIN, find: PANEL, put: "return;", unseen: NO_ACCOUNTS_PAGE },
+    { name: "account-starts-round: an account's asking starts the round", file: MAIN, find: PANEL, put: 'return void (gets === "panel" && app === active && account.signIn({ path: placeForRound() }));', unseen: NO_ACCOUNTS_PAGE },
+    { name: "panel-from-behind: an account's app that is not in front opens the panel", file: MAIN, find: PANEL, put: 'return void (gets === "panel" && openPanel("me"));', unseen: NO_ACCOUNTS_PAGE },
     { name: "origin-not-held: any origin in the slot's own frame is taken", file: MAIN, find: "if (!page || event.origin !== originOf(page.app, here)) return;", put: "if (!page) return;" },
     {
         name: "window-not-held: a window of the app's origin that is no slot's is taken",
@@ -96,7 +98,7 @@ const OWN = [
     { name: "left-has-say: a page the dock did not load is taken", file: MAIN, find: 'if (left.has(app) && m.type !== "go") return;', put: 'if (left.has(app) && m.type !== "go" && m.type !== "account") return;', also: [{ file: MAIN, find: ASKED, put: "if (frames.get(app) !== frame || atSignIn.has(frame)) return;" }] },
     { name: "href-used: a visitor's asking that names an address sends the tab there", file: MAIN, find: ROUND, put: 'if (gets === "round") return typeof m.href === "string" ? void location.assign(m.href) : signInAsked(app, page.frame);' },
     { name: "path-used: the place to come back to is the path the asking names", file: MAIN, find: ROUND, put: 'if (gets === "round") return void (typeof m.path === "string" && history.replaceState(null, "", m.path), signInAsked(app, page.frame));' },
-    { name: "account-href-used: an account's asking that names an address sends the tab there", file: MAIN, find: PANEL, put: 'return void (gets === "panel" && app === active && (typeof m.href === "string" ? location.assign(m.href) : openPanel("me")));' },
+    { name: "account-href-used: an account's asking that names an address sends the tab there", file: MAIN, find: PANEL, put: 'return void (gets === "panel" && app === active && (typeof m.href === "string" ? location.assign(m.href) : openPanel("me")));', unseen: NO_ACCOUNTS_PAGE },
     { name: "app-go-taken: the sign-in page's own words from an app's page send the tab to their address", file: MAIN, find: 'if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));', put: 'if (m.want === "go") return void (typeof m.href === "string" && location.assign(m.href));' },
     { name: "throws-for-nobody: the dock's page throws at an asking while it has nobody", file: MAIN, find: "const gets = pageAskGets(knownWho(answered, who));", put: "const gets = pageAskGets(knownWho(answered, who!.toString()));" },
     // ---- what takes the asking: once for a frame, once for a place, the app in front ----
@@ -125,7 +127,7 @@ const OWN = [
     { name: "go-is-asking: the sign-in page's own word is taken for the library's asking", file: RULE, find: 'want === "sign-in" || want === "switch";', put: 'want === "sign-in" || want === "switch" || want === "go";' },
     { name: "unknown-gets-round: not known yet is ruled as nobody", file: RULE, find: GETS, put: '(who ? "panel" : "round")' },
     { name: "visitor-gets-panel: a visitor's asking opens the bar's panel", file: RULE, find: GETS, put: '(who === undefined ? "nothing" : "panel")' },
-    { name: "account-gets-round: an account's asking is ruled as a visitor's", file: RULE, find: GETS, put: '(who === undefined ? "nothing" : "round")' },
+    { name: "account-gets-round: an account's asking is ruled as a visitor's", file: RULE, find: GETS, put: '(who === undefined ? "nothing" : "round")', unseen: NO_ACCOUNTS_PAGE },
     { name: "record-outlives-line: the record of having taken them is kept when the line is shown", file: RULE, find: '            keeper.removeItem(SENT_KEY);\n            return "line";', put: '            return "line";' },
     // (The planted words must not be the call's own: with the call named "Sign in", "Sign in to open it as you." would hold them.)
     { name: "line-names-no-call: the dock's line does not point to the bar's call", file: RULE, find: 'hint: `"${SIGN_CALL}", at the top, opens it as you.`,', put: "hint: `Log in to open it as you.`," },

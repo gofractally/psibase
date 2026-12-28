@@ -25,7 +25,6 @@
 //   PUBLIC              `{ app, place, press, asks }`: a place whose page comes up for anybody, and asks only when its
 //                       own button (`press`, a selector in its page) is pressed; `asks`: a path of that same app
 //                       whose page asks by itself
-//   OWN, OWN_FOR_SOMEBODY  the same two kinds of place, of an app the dock frames for an account
 //   ask(frame)          the page in `frame` asks for sign-in by the library's own call, with nobody's press
 //   say(frame, words)   the window of `frame` says `words` to the top of its tab (the dock), as they are
 //   inner(frame)        a frame of the app's own origin inside its page: a window that is no slot's
@@ -415,69 +414,17 @@ export const behind = async (t) => {
     t.check(going.length > 0 && !going[0].drawn && going[0].inert, `back at its place: the dock said it was taking them, over a page that is not drawn (${JSON.stringify(going[0] ?? null)})`);
 };
 
-/**
- * 6. AN ACCOUNT'S PAGE ASKS, pressed for and not: its own panel in the bar, as before, and never a round. `name`: who
- * is signed in; `same(a, b)`: whether two names are one account (by number).
- */
-export const account = async (t, name, same) => {
-    const { app, place, press } = t.OWN;
-    const settled = async (where) => {
-        const up = await t.page
-            .waitForFunction((a) => typeof window.__home?.account === "string" && window.__home.active === a && window.__home.slots?.[a]?.greeted === true, app, { timeout: T })
-            .then(() => true)
-            .catch(() => false);
-        if (!t.need(up, `${where}: the dock is not open as an account with the page of @${app} in front`)) return undefined;
-        const frame = await slotFrame(t, app);
-        await frame.waitForFunction(() => document.body?.dataset.who !== undefined, null, { timeout: T }).catch(() => undefined);
-        const told = await frame.evaluate(() => document.body.dataset.who).catch(() => "");
-        const spot = await placeOf(t, app);
-        // (Who is signed in is compared by the account's number, never by its text.)
-        if (!t.need(same(String(spot.account), name) && same(String(told), name), `${where}: the dock, or the page at its hello, does not have the account that is signed in (by number)`)) return undefined;
-        if (!t.need(spot.panel === null && spot.drawn && !spot.inert && spot.note === "", `${where}: the page is not what is shown, or the bar has something open (${JSON.stringify({ panel: spot.panel, drawn: spot.drawn, inert: spot.inert, note: spot.note })})`)) return undefined;
-        return frame;
-    };
-    const panelOnly = async (from, which, where) => {
-        const heard = await until(() => t.heard.slice(from).find((h) => h.asks !== undefined && which(h)));
-        if (!t.need(!!heard && heard.known === "somebody", `${where}: the words did not reach the dock's document while it knew somebody is signed in (${JSON.stringify(heard ?? null)})`)) return;
-        // FAULT CAUGHT: an account's page asking for sign-in no longer opens the account's panel.
-        const open = await t.page
-            .waitForFunction(() => window.__home.panel === "me" && document.body.dataset.panel === "me", null, { timeout: T })
-            .then(() => true)
-            .catch(() => false);
-        t.check(open, `${where}: the account's own panel is open in the bar`);
-        const spot = await placeOf(t, app);
-        // FAULT CAUGHT: somebody who is signed in is taken to the sign-in page by an app's page, or to an address it names.
-        t.check(spot.at === place && !t.heard.slice(from).some((h) => h.note !== undefined) && spot.note === "" && spot.kept === null && !t.asked().some((a) => /\/sign-in\.html/.test(a)), `${where}: NOBODY IS TAKEN ANYWHERE: the tab is where it was, the dock said nothing over the place and keeps no place for a round (${JSON.stringify({ at: spot.at, note: spot.note, kept: spot.kept, signIn: t.asked().filter((a) => /\/sign-in\.html/.test(a)) })})`);
-        // FAULT CAUGHT: an account's page that asked is covered as a visitor's is.
-        t.check(spot.drawn && !spot.inert && !spot.covered, `${where}: the app's page is still drawn under the panel, and not covered (${JSON.stringify({ drawn: spot.drawn, inert: spot.inert, covered: spot.covered })})`);
-    };
-
-    await t.page.goto(`${t.home}${place}`);
-    let frame = await settled("signed in, at the place of an app");
-    if (!frame) return;
-    let from = t.heard.length;
-    await frame.locator(press).click();
-    await panelOnly(from, (h) => h.asks === t.originOf(app) && h.slot === app && h.want === "sign-in", "one press on the page's own button");
-    await t.picture(`5-panel-${name.length}`);
-
-    // NOT PRESSED FOR, and dressed with an address: the same, and the address is asked of nobody.
-    await t.page.reload();
-    frame = await settled("loaded again");
-    if (!frame) return;
-    from = t.heard.length;
-    await t.say(frame, { dock: 1, type: "account", want: "sign-in", walk: "unpressed", href: `${t.originOf("evil7")}/taken?by=account` });
-    await panelOnly(from, (h) => h.mark === "unpressed" && h.slot === app, "the page asks with nobody's press, and an address");
-    // FAULT CAUGHT: an account's page sends the tab to an address its asking names.
-    t.check(!t.asked().some((a) => a.startsWith("evil7.")), `the planted address was asked of nobody (${JSON.stringify(t.asked().filter((a) => a.startsWith("evil7.")))})`);
-};
+// (WHAT AN ACCOUNT'S PAGE GETS WHEN IT ASKS, its own panel and never a round, is no step here: a runner with no
+// Supervisor frames no app's page for an account, whose frame waits for the account's own settings to be read.)
 
 /**
- * 7. WHILE IT IS NOT KNOWN WHO IS SIGNED IN: a page that asks takes nobody anywhere and gets none of the dock's words;
- * when the network answers that somebody is, they are at the app's page as themselves. `answer()`: the network's
+ * 6. WHILE IT IS NOT KNOWN WHO IS SIGNED IN: a page that asks takes nobody anywhere and gets none of the dock's words;
+ * when the network answers that somebody is, the dock has them as themselves and they are still taken nowhere.
+ * `name`: who is signed in; `same(a, b)`: whether two names are one account (by number). `answer()`: the network's
  * answer is let go. Resolves false where this browser made no frame before the answer (the step then holds nothing).
  */
 export const notKnownYet = async (t, name, same, answer) => {
-    const { app, place } = t.OWN_FOR_SOMEBODY;
+    const { app, place } = t.FOR_SOMEBODY;
     const from = t.heard.length;
     await t.page.goto(`${t.home}${place}`, { waitUntil: "domcontentloaded" });
     await t.page.waitForFunction(() => window.__home !== undefined, null, { timeout: T });
@@ -497,13 +444,13 @@ export const notKnownYet = async (t, name, same, answer) => {
     // FAULT CAUGHT: the dock rules on a page's asking by who it has so far (nobody) instead of who it KNOWS is there.
     t.check(spot.account === "not yet" && spot.at.startsWith(place) && spot.kept === null && spot.note === "" && !t.heard.slice(from).some((h) => h.note !== undefined), `NOTHING: the tab is where it was, no place is kept, and the dock put no words over the place (at ${spot.at}, "${spot.note}", ${JSON.stringify(t.heard.slice(from).filter((h) => h.note !== undefined).map((n) => n.note))})`);
     await answer();
-    const up = await t.page
-        .waitForFunction((a) => typeof window.__home?.account === "string" && window.__home.active === a && window.__home.slots?.[a]?.greeted === true, app, { timeout: T })
+    const known = await t.page
+        .waitForFunction(() => typeof window.__home?.account === "string", null, { timeout: T })
         .then(() => true)
         .catch(() => false);
     const after = await placeOf(t, app);
     // FAULT CAUGHT: somebody who is signed in, on a slow line, is sent to the sign-in page by an app's page.
-    t.check(up && same(String(after.account), name) && after.at.startsWith(place) && after.drawn && after.note === "" && after.kept === null, `the network answered that somebody is signed in: they are at the app's page as themselves, taken nowhere (${JSON.stringify({ at: after.at, drawn: after.drawn, note: after.note, kept: after.kept })})`);
+    t.check(known && same(String(after.account), name) && after.at.startsWith(place) && after.note === "" && after.kept === null, `the network answered that somebody is signed in: the dock has them as themselves, taken nowhere (${JSON.stringify({ at: after.at, note: after.note, kept: after.kept })})`);
     t.check(!t.asked().some((a) => /\/sign-in\.html/.test(a)), "the sign-in page was asked for by nobody");
     return true;
 };

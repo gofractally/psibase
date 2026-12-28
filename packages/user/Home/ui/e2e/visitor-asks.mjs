@@ -15,8 +15,8 @@
 //                                 but for the vault's `/enter.html`, which answers a round's request as the vault does
 //
 // SO WHAT IS WALKED IS HOME'S PAGE AND THE LIBRARY, AS BUILT, and nothing else is real: who is signed in is this
-// walk's word, an account's list of apps is a copy the walk leaves on the device (empty), and the one app framed for an
-// account is the store's own name, which the dock frames before the store has answered (there is no store here).
+// walk's word. NO APP'S PAGE IS FRAMED FOR AN ACCOUNT HERE: such a frame waits for the account's own settings, which
+// the dock reads through the Supervisor, and this network has none.
 //
 //   node e2e/visitor-asks.mjs <chromium|webkit> [the built page's folder] [a folder for pictures | none]
 //
@@ -30,8 +30,10 @@
 // EVERY CHECK HERE IS TURNED RED BY A FAULT PLANTED IN THE DOCK'S PAGE: visitor-asks-faults.mjs plants them and says
 // which fault turns which check red. What the walk only stands on is no check (the steps' `need`).
 //
-// WHAT THIS CANNOT SHOW: the network's own sign-in page, signing in and coming back to the place as the account, and
-// an app's real page asking (visitor-asks-node.mjs, on a chain: there the asking is one press on Invite's own
+// WHAT THIS CANNOT SHOW: what an ACCOUNT's page gets when it asks (its own panel, never a round: no page is framed
+// for an account here; src/arrive.test.ts and src/visitor-asks-wiring.test.ts hold it); the network's own sign-in
+// page, signing in and coming back to the place as the account, and an app's real page asking
+// (visitor-asks-node.mjs, on a chain: there the asking is one press on Invite's own
 // "Sign in", because no app on head asks by itself; an asking with nobody's press is shown only here); the node
 // sending a frame to the sign-in page (visitor-taken.mjs, on a chain); a browser that shows the dock's page again as
 // it was after Back (a browser whose every request the walk answers keeps no page: here the page is always loaded
@@ -44,7 +46,7 @@ import { fileURLToPath } from "node:url";
 
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
-import { account, behind, ears, notKnownYet, planted, pressed, startsNothing, unpressed } from "./visitor-asks-steps.mjs";
+import { behind, ears, notKnownYet, planted, pressed, startsNothing, unpressed } from "./visitor-asks-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, distArg = path.join(here, "..", "dist"), shotsArg = "none"] = process.argv.slice(2);
@@ -75,13 +77,10 @@ const NETWORK = "walk.test";
 const originOf = (app) => `https://${app}.${NETWORK}`;
 const HOME = originOf("home");
 const signIn = (url) => url.host === `supervisor.${NETWORK}` && url.pathname === "/sign-in.html";
-/** A made-up app, which no network has: the dock names no app for a visitor. And the store's own name, for an account. */
+/** A made-up app, which no network has: the dock names no app for a visitor. */
 const APP = "asks7";
-const STORE = "appstore";
 const FOR_SOMEBODY = { app: APP, place: `/@${APP}/` };
 const PUBLIC = { app: APP, place: `/@${APP}/read`, press: "#in", asks: "/" };
-const OWN = { app: STORE, place: `/@${STORE}/read`, press: "#in" };
-const OWN_FOR_SOMEBODY = { app: STORE, place: `/@${STORE}/` };
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".txt": "text/plain" };
 const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="color-scheme" content="dark light" /><title>${title}</title></head><body>${body}</body></html>`;
@@ -152,8 +151,6 @@ const open = async (browser, { width, height, who = null, unanswered = false, ta
     const answer = unanswered ? hold("whoami") : undefined;
     let said = null;
     await ears(context, heard);
-    // (An account's list of apps, as this device kept it from a visit before: empty. There is no store to ask.)
-    if (who) await context.addInitScript((name) => void (window.location.host.startsWith("home.") && window.top === window && localStorage.setItem("home.dock.v1", JSON.stringify({ [name]: [] }))), who);
     await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         const name = url.host.split(".")[0];
@@ -209,8 +206,6 @@ const open = async (browser, { width, height, who = null, unanswered = false, ta
         asked: () => [...asked],
         FOR_SOMEBODY,
         PUBLIC,
-        OWN,
-        OWN_FOR_SOMEBODY,
         ask: (frame) => frame.evaluate(() => void window.__ask()),
         say: (frame, words) => frame.evaluate((w) => window.top.postMessage(w, "*"), words),
         inner: async (frame) => (await frame.locator("#inner").elementHandle()).contentFrame(),
@@ -254,8 +249,6 @@ const parts = [
     part("words that start nothing", {}, startsNothing),
     part("an asking dressed with an address", {}, planted),
     part("a page that asks behind the welcome", {}, behind),
-    part("an account (readable name)", { who: READABLE }, (t) => account(t, READABLE, same)),
-    part("an account (hashed name)", { who: HASHED }, (t) => account(t, HASHED, same)),
     ...[READABLE, HASHED].map((name, n) =>
         part(`not known yet who is signed in (${n ? "hashed" : "readable"} name)`, { who: name, unanswered: true }, async (t) => {
             const walked = await notKnownYet(t, name, same, t.answer);

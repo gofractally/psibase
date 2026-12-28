@@ -541,7 +541,7 @@ async function actsOnce(t) {
     let lines = await noticesNow(page);
     let did = await submitted(page);
     check(lines.length === 1 && lines[0].what === ACTED("Mail") && lines[0].mark === "M", `an app that may submitted a transaction in the background: Home's notice says so in Home's own words, with the app's mark and its name as Home names it (${lines[0]?.what})`);
-    check(did.length === 1 && lines[0]?.facts === `${did[0].time} · 0.4% of your fuel`, `under it Home's facts: when, and the fuel it used (${lines[0]?.facts})`);
+    check(did.length === 1 && lines[0]?.facts === did[0].time, `under it Home's fact: when (${lines[0]?.facts})`);
     check(lines[0]?.said === DID.Mail && lines[0].apart && same(lines[0].homes, ["M", ACTED("Mail"), lines[0].facts, "×"]), `the app's words for what it did are set apart as the app's own, and nothing else in the notice is the app's (${JSON.stringify(lines[0]?.homes)})`);
     const place = await page.evaluate(() => ({ bar: document.getElementById("top").getBoundingClientRect().bottom, stage: document.getElementById("stage").getBoundingClientRect(), inBar: Boolean(document.querySelector("#top #bg-notices")), keys: document.activeElement?.closest("#bg-notices") ? "in the notice" : "elsewhere" }));
     const whole = await seen(t, "#bg-notices .bg-notice", "the notice", false);
@@ -563,7 +563,7 @@ async function actsOnce(t) {
     await linesAre(page, 1);
     lines = await noticesNow(page);
     did = await submitted(page);
-    check(did.length === 2 && lines[0]?.what === ACTED("Mail") && lines[0].facts === `${did[1].time} · 0.4% of your fuel`, `closed, the notice comes again when the app submits again, counting from one (${lines[0]?.what})`);
+    check(did.length === 2 && lines[0]?.what === ACTED("Mail") && lines[0].facts === did[1].time, `closed, the notice comes again when the app submits again, counting from one (${lines[0]?.what})`);
     await pressOn(t, "#bg-notices .bg-notice .ask-x", "the notice's ×");
     check(await linesAre(page, 0), "a press on the × closes the notice");
     check(t.errors.length === 0, `no error in the page ${t.errors.join(" | ")}`);
@@ -575,7 +575,7 @@ async function actsMany(t) {
     let lines = await noticesNow(page);
     const did = await submitted(page);
     check(same(lines.map((line) => line.what), [ACTED("Mail", 3), ACTED("Wallet")]), `one app submitted three and another one: each app has one line, the first with its count (${JSON.stringify(lines.map((line) => line.what))})`);
-    check(did.length === 4 && lines[0]?.facts === `${did[2].time} · 1.2% of your fuel · 1 was refused` && lines[1]?.facts === `${did[3].time} · 0.4% of your fuel`, `the facts of a line that stands for several: when the last was, the fuel they used together, and that one was refused (${lines[0]?.facts})`);
+    check(did.length === 4 && lines[0]?.facts === `${did[2].time} · 1 was refused` && lines[1]?.facts === did[3].time, `the facts of a line that stands for several: when the last was, and that one was refused (${lines[0]?.facts})`);
     check(lines[0]?.said === DID.Mail && lines[1]?.said === DID.Wallet && lines.every((line) => line.apart), "each line has its own app's words, set apart");
     const sideways = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
     const first = await seen(t, '#bg-notices .bg-notice[data-app="mail"]', "the first notice", false);

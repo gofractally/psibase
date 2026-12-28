@@ -60,6 +60,8 @@ const walk = async (view) => {
         (await p.page.locator("#note:not([hidden]) [data-continue]").first().isVisible().catch(() => false)) ? (await p.page.locator("#note").innerText().catch(() => "")).replace(/\s+/g, " ").trim() || "(a note with no words)" : "";
     const none = (when) => check(asked.prompts().length === 0, `${when}, a passkey was asked for: ${asked.prompts().map((a) => `${a.op} at ${a.at} under ${a.top}`).join("; ")}`);
 
+    /** Whether the walk has typed the wallet's name under "Add an app" (once: a name typed again while the first is looked for ends that asking). */
+    let typed = false;
     /** The wallet in Home's dock, as `A`: its frame, with the row of the first token it lists. */
     const wallet = async () => {
         const end = Date.now() + 90000;
@@ -67,9 +69,16 @@ const walk = async (view) => {
             const frame = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(originOf("tokens")));
             const row = frame?.locator('main [data-testid="token-row"]').first();
             if (row && (await row.isVisible().catch(() => false))) return { frame, row };
-            // (Not one of a new account's apps on this network: the App Store's page, in Home, adds it.)
-            const add = p.page.frames().find((f) => f.parentFrame() === p.page.mainFrame() && f.url().startsWith(originOf("appstore")))?.locator('[data-testid="add-app"]');
-            if (add && (await add.isVisible().catch(() => false))) await press(add).catch(() => {});
+            // (Not one of a new account's apps on this network: the dock's line says so, and frames nothing. Its name
+            // typed under "Add an app", then "Add", puts it on the person's Home; its icon there opens it.)
+            if (!frame && !typed && (await p.page.locator("#stray").isVisible().catch(() => false))) {
+                typed = true;
+                await press(p.page.locator("#add-app-field")).catch(() => {});
+                await p.page.keyboard.type("tokens", { delay: 10 }).catch(() => {});
+                await press(p.page.locator("#add-app-go")).catch(() => {});
+            }
+            const icon = p.page.locator('#track .slot[data-key="tokens"] .launch');
+            if (!frame && typed && (await icon.isVisible().catch(() => false))) await press(icon).catch(() => {});
             // (On one token's own page, where a tap on its row leads: back to the wallet's first screen, by its own link.)
             const back = frame?.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true });
             if (frame && new URL(frame.url()).pathname !== "/" && (await back.isVisible().catch(() => false))) await press(back).catch(() => {});
