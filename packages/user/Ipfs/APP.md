@@ -596,8 +596,10 @@ named `service`, `query`, `validate` or `index7` is built into
   names and touches no other account: the code of a sub-account that a
   later folder no longer names keeps running, and `+1` stays registered
   as the account's server.
-- **The verify flag of a validator, and the install of
-  `server/nodelocal.wasm`.** No deploy does either.
+- **Setting a flag, and the install of `server/nodelocal.wasm`.** No
+  deploy does either: a validator needs no flag (`isVerify` is for the
+  chain's own verify services), and a node's operator installs the
+  node-local service ("A validator, and a node-local service", below).
 - **A file the format does not name.** It is carried, stored, and part
   of the folder's id, and nothing refuses it (but a `.wasm` under
   `server/` that `code` does not name). At the folder's top it is not
@@ -734,32 +736,45 @@ sub-accounts of one primary share read access.
 
 ### A validator, and a node-local service
 
-The validator (the file `code` gives `"+255"`: `server/todo-validate.wasm`)
-is deployed like other code: its code is set on the
-account's sub-account `+255` (the last, so the index services never reach
-it). **That does not make it a validator.** What does, today:
+The validator is the code of the account's sub-account `+255` (the last,
+so the index services never reach it): code that a claim of a transaction
+can name as the code that checks it (doc/consensus/claims.md). In the
+folder it is the file `code` gives `"+255"` (`server/todo-validate.wasm`),
+and a deploy sets it as it sets any other code.
 
-- A claim of a transaction is checked by calling the service it names in
-  verify mode, and a service is run in verify mode only if its code row
-  has the flag `isVerify` ("service account … cannot be used in verify
-  mode" otherwise: `ExecutionContext`, both nodes). So an ordinary
-  transaction cannot name a service without the flag.
-- The flag is set by `setcode.setFlags`, which takes only `setcode` itself
-  as its sender: the network's own authority (a package install sets it
-  for the `verify-*` services), not the account.
-- A block signing key's service must have the flag (`producers`). The code
-  of every flagged service is part of what a block header says of the
-  chain's auth services, and a change of a flagged service's code or flags
-  is refused while a change of consensus is pending (`verifySeq`).
-- A service in verify mode cannot read the database, and runs under the
-  chain's proof limits (`PROOF_WASM_CONFIG_TABLE`). Whether the flag exists
-  only because verification is not metered is not established here.
-
-So a deploy prints one line saying that the code is set and what is still
-needed (the flag, set by the network's authority). Deploying a usable
-validator from a folder would need the flag to be settable for a
-sub-account by its primary, which is a decision about who may add work to
-every node's verification of every transaction that names it.
+- **A claim names it by the hash of its code.** A claim holds the 32 bytes
+  of that hash as its `verifier`, and names no account (claims.md, sections
+  2 and 5). The hash is the one the deploy consents to: of the code as
+  `setCode` is given it, not of the file ("How a code file becomes the hash
+  that is authorised", above). The deploy prints it in one line:
+  "server/todo-validate.wasm is now the code of mytodoapp+255. A claim
+  names it by the hash of its code (the claim's verifier): " and the hash,
+  its 32 bytes as 64 hex digits in lower case. (`psibase code-hash`
+  compresses the module as `psibase deploy` does, and so prints another
+  hash for a module that compresses.)
+- **From the block after the one that stored it, for as long as the code
+  stays stored**: while some account runs it, has staged it or holds it
+  (claims.md, "Uploading verify code"). A claim names code, not an account.
+  When a later deploy gives `+255` other code, the account lets go of the
+  code it ran, and a claim that still names the earlier hash is refused
+  once no other holder keeps that code stored ("the claim names code this
+  chain does not hold"). A claim that the new code is to check names the
+  new hash.
+- **No flag is needed, and a deploy sets none.** Any stored code may be
+  named, with nobody's approval. The flag `isVerify` of an account's code
+  row is for the chain's own verify services: the code a PRODUCER's claim
+  names has to be held by one of them, an account that the chain's
+  consensus lists and whose code row carries the flag (claims.md, "Code
+  under a producer's claim stays"). It is set by `setcode.setFlags`, which
+  takes only `setcode` itself as its sender, and it is no part of an app's
+  deploy.
+- **What that code is given, what it may do and what a proof costs** is in
+  claims.md, sections 6 and 7, and is not repeated here.
+- **Which code an app's plugin may hand in evidence for** (a claim and its
+  proof, sent with a transaction) is the page host's rule
+  (`packages/user/Supervisor/ui/src/host/verifiers.ts`): the code of the
+  app's own account, of a service its package installs with it, and of its
+  own `+255`, with no flag asked.
 
 `server/nodelocal.wasm` is carried and uploaded with the folder, and never
 installed by a deploy: a node's operator installs it. The deploy says so
