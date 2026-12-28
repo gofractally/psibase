@@ -593,8 +593,18 @@ pub fn no_answer_about_the_file(error: &anyhow::Error) -> bool {
                 || matches!(refused.status.as_u16(), 401 | 403)
                 || refused.status.is_server_error()
         }
-        None => error.downcast_ref::<reqwest::Error>().is_some(),
+        None => the_request_itself_failed(error),
     }
+}
+
+/// WHETHER A REQUEST OF THE NODE'S CLIENT FAILED AS A REQUEST: no answer of
+/// the node was read. The node was not reached; the connection was lost
+/// before or while its answer came; the answer was a redirect, which this
+/// client does not follow ([`no_redirect`]). TOLD BY THE ERROR'S TYPE, the
+/// http client's own, never read out of a sentence. An answer of the node
+/// is not one, whatever its status ([`QueryRefused`], [`FileRefused`]).
+pub fn the_request_itself_failed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some()
 }
 
 impl std::fmt::Display for QueryRefused {

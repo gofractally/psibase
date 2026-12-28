@@ -336,6 +336,12 @@ pub(crate) struct Naming {
     /// The block the read is made at or after ([`Driver::floor`]).
     pub(crate) at_least: u32,
     what: NamingOf,
+    /// The plugin's call as it was made, and the token the request went
+    /// with: where the node says that the sign-in is not taken, the
+    /// sign-in is renewed and THE CALL IS MADE AGAIN, as a plugin's read
+    /// of its own service is ([`Driver::read_answered`]).
+    call: HostCall,
+    carried: Option<String>,
 }
 
 enum NamingOf {
@@ -1106,17 +1112,30 @@ async fn read_at_least(
 }
 
 /// Why a plugin's read of its own service came to nothing, AS THE PLUGIN IS
-/// TOLD IT. Where the node answered with a status that is no success, or
-/// with its sign that the token the read went with was passed over
-/// ([`crate::node::QueryRefused`]): a failure with its kind, in the words
+/// TOLD IT; and so the host's read of what accounts are called, made for a
+/// plugin's `account_of` or `account_names` ([`Driver::read_names`]): one
+/// road, one set of words. Where the node answered with a status that is no
+/// success, or with its sign that the token the read went with was passed
+/// over ([`crate::node::QueryRefused`]): a failure with its kind, in the words
 /// the browser's host and a subscription's refusal have
 /// ([`crate::node::QueryRefused::told_plugin`]), and not the node client's
 /// own sentence: that begins with the service's name, which is no kind, so
-/// a plugin would take it for a failure of its own module. Anything else
-/// (the node was not reached) as it is.
+/// a plugin would take it for a failure of its own module.
+///
+/// WHERE THE REQUEST ITSELF FAILED and no answer of the node was read
+/// ([`crate::node::the_request_itself_failed`]: the node was not reached,
+/// the connection was lost while the answer came, the answer was a
+/// redirect): a failure OF THE KIND `host`, and after the kind the node
+/// client's sentence, whole, as it was told before with no kind. The host
+/// could not do what was asked of it; the plugin's own module said nothing.
+///
+/// Anything else as it is.
 fn told_the_plugin(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<crate::node::QueryRefused>() {
         Some(refused) => anyhow!("{}", refused.told_plugin()),
+        None if crate::node::the_request_itself_failed(&error) => {
+            anyhow!("{}", failure(kind::HOST, format!("{error:#}")))
+        }
         None => error,
     }
 }
@@ -2948,11 +2967,15 @@ impl Driver {
             }
             // The node's answer to a plugin's `account_names` or
             // `account_of`. (None waits: the answer of a lookup that is
-            // over, which nobody is told.)
+            // over, which nobody is told.) IT IS A READ'S ANSWER: what
+            // becomes of one that says the sign-in is not taken, and how
+            // any other failure is told the plugin, is as for a plugin's
+            // read of its own service ([`Driver::read_answered`]).
             Msg::Names { id, said } => {
                 if let Some(naming) = self.naming.remove(&id) {
+                    let (call, carried) = (naming.call.clone(), naming.carried.clone());
                     let result = said.and_then(|said| self.named(naming, &said));
-                    self.handle(Msg::Done { id, result });
+                    self.read_answered(call, carried, result)
                 }
             }
             Msg::Pushed {
@@ -3944,13 +3967,7 @@ impl Driver {
                         .map_err(|why| anyhow!("{why}"))?;
                     self.broker.host_reply(id, OK, psio::to_pssz(&names));
                 } else {
-                    let naming = Naming {
-                        app: call.app.clone(),
-                        numbers: asked.unknown().to_vec(),
-                        at_least: self.floor(self.whose(call.root)),
-                        what: NamingOf::Names(asked),
-                    };
-                    self.read_names(id, naming);
+                    self.read_names(call, asked.unknown().to_vec(), NamingOf::Names(asked));
                 }
             }
             // The account a person means by a name they typed: its number
@@ -3965,13 +3982,7 @@ impl Driver {
                 match names::typed_number(&a.spelling) {
                     None => self.broker.host_reply(id, OK, psio::to_pssz(&None::<u64>)),
                     Some(number) => {
-                        let naming = Naming {
-                            app: call.app.clone(),
-                            numbers: vec![number],
-                            at_least: self.floor(self.whose(call.root)),
-                            what: NamingOf::Spelling(a.spelling),
-                        };
-                        self.read_names(id, naming);
+                        self.read_names(call, vec![number], NamingOf::Spelling(a.spelling));
                     }
                 }
             }
@@ -4260,14 +4271,31 @@ impl Driver {
         Ok(())
     }
 
-    /// Asks the Accounts service for the stored spellings `naming` waits
-    /// for: one request, as the signed-in user, whose answer comes as
-    /// [`Msg::Names`] for the host call `id`. The query's text goes to the
-    /// service as it is ([`Node::read_text_as_is`]): what the session
-    /// knows of services' doors, which all apps share, is neither used nor
-    /// added to, so the request is the same whichever app it is for.
-    fn read_names(&mut self, id: u64, naming: Naming) {
-        let (node, tx) = (self.node.clone(), self.tx.clone());
+    /// Asks the Accounts service for the stored spellings of `numbers`,
+    /// which a plugin's `account_names` or `account_of` (`call`) waits
+    /// for: one request, whose answer comes as [`Msg::Names`] for that
+    /// call. The query's text goes to the service as it is
+    /// ([`Node::read_text_as_is`]): what the session knows of services'
+    /// doors, which all apps share, is neither used nor added to, so the
+    /// request is the same whichever app it is for.
+    ///
+    /// IT IS A READ MADE FOR A PLUGIN, AND GOES THE ROAD OF A PLUGIN'S
+    /// READ (gofractally/psibase#3499): at the session's floor, with a
+    /// read's own client ([`Driver::a_reads_client`]: the token as it is
+    /// now, and whether nobody is signed in), and kept with the call as it
+    /// was made and the token it went with ([`Naming`]). An answer that
+    /// says the sign-in is not taken is then renewed for, and the call
+    /// made again ([`Driver::read_answered`]).
+    fn read_names(&mut self, call: HostCall, numbers: Vec<u64>, what: NamingOf) {
+        let (node, tx, id) = (self.a_reads_client(), self.tx.clone(), call.id);
+        let naming = Naming {
+            app: call.app.clone(),
+            numbers,
+            at_least: self.floor(self.whose(call.root)),
+            what,
+            carried: node.token.get(),
+            call,
+        };
         let (query, at_least) = (names::names_query(&naming.numbers), naming.at_least);
         self.naming.insert(id, naming);
         tokio::spawn(async move {
@@ -13049,6 +13077,156 @@ pub(crate) mod tests {
                 not_signed_in("query-401-no-token", false),
                 refused("query-403-no-token", 403, false)
             ]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A read of a plugin's own service THAT FAILED AS A REQUEST: the node
+    // was not reached, the connection was lost while its answer came, or
+    // the answer was a redirect (that one is with the renewals, where its
+    // node is: `renewal`, a read sent on to a host outside). No answer of
+    // the node was read. The plugin is told a failure of the kind `host`,
+    // and after the kind the sentence the node's client says it in.
+
+    /// What the node's client says of shop's query where it is asked as a
+    /// plugin's read asks it and comes to nothing: the whole of its error
+    /// (`{:#}`). Where the node answers: that it did.
+    async fn as_the_client_says(driver: &Driver) -> String {
+        let query = a_query();
+        match driver
+            .node
+            .read("shop", &query.content_type, query.body)
+            .await
+        {
+            Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    /// THE NODE WAS NOT REACHED (nothing listens where this driver's node
+    /// is): by each of the three calls a plugin reads its own service with
+    /// it is told a failure OF THE KIND `host`, and after the kind the
+    /// node client's own sentence, whole. THE FAULT: that sentence handed
+    /// on alone. It names no kind, so the plugin takes the failure for its
+    /// own module's (`plugin`) and cannot tell a network that is away from
+    /// a sentence of its own.
+    #[tokio::test]
+    async fn a_read_of_a_node_that_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made;
+        // what follows it is the system's word for why.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://shop.psibase.localhost:1/pql-schema)";
+        let (mut driver, plugin, _home) = a_driver("read-not-reached", false);
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        let sentence = as_the_client_says(&driver).await;
+        let told = format!("host: {sentence}");
+        assert_eq!(
+            (
+                by_query,
+                by_read,
+                by_read_at,
+                sentence.starts_with(NO_CONNECTION)
+            ),
+            (told.clone(), told.clone(), told, true)
+        );
+    }
+
+    /// THE CONNECTION WAS LOST WHILE THE ANSWER CAME: the node answers
+    /// shop's query 200, says that its body comes in pieces and that the
+    /// first has 64 bytes, sends seven of them and ends the connection.
+    /// By each of the three calls the plugin is told a failure OF THE KIND
+    /// `host`, and after the kind the node client's own sentence, whole.
+    /// THE FAULT: that sentence handed on alone, which a plugin takes for
+    /// its own module's failure.
+    #[tokio::test]
+    async fn a_read_whose_connection_was_lost_while_the_answer_came_is_told_as_the_hosts_failure() {
+        const READ: &str = "POST /graphql HTTP/1.1";
+        // How the client's sentence begins where an answer's body ended early.
+        const ENDED_EARLY: &str = "error decoding response body";
+        let (mut driver, plugin, _home, _, _) = a_driver_on("read-cut", |line, _| match line {
+            READ => (
+                "200 OK",
+                "Transfer-Encoding: chunked\r\n".to_string(),
+                b"40\r\n{\"data\"".to_vec(),
+            ),
+            // (Shop publishes no schema: its queries are posted as text.)
+            _ => ("404 Not Found", String::new(), Vec::new()),
+        })
+        .await;
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        let sentence = as_the_client_says(&driver).await;
+        let told = format!("host: {sentence}");
+        assert_eq!(
+            (
+                by_query,
+                by_read,
+                by_read_at,
+                sentence.starts_with(ENDED_EARLY)
+            ),
+            (told.clone(), told.clone(), told, true)
+        );
+    }
+
+    /// AN ANSWER OF THE NODE IS NO FAILURE OF THE REQUEST, WHATEVER ITS
+    /// STATUS: shop's own 403 and the node's own 503 are told `refused`,
+    /// with the status and the answer's words, as they were. THE FAULT:
+    /// every read that came to nothing told as the host's failure: a
+    /// plugin could no longer tell its service's refusal from a network
+    /// that is away.
+    #[tokio::test]
+    async fn an_answer_of_the_node_keeps_its_kind_whatever_its_status() {
+        let mut told = Vec::new();
+        for (name, status, words) in [
+            ("read-own-403", "403 Forbidden", "not yours"),
+            (
+                "read-503",
+                "503 Service Unavailable",
+                "the node is stopping",
+            ),
+        ] {
+            let (mut driver, plugin, _home, _, _) = a_driver_on(name, move |_, _| {
+                (status, String::new(), words.as_bytes().to_vec())
+            })
+            .await;
+            told.push(a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await);
+        }
+        assert_eq!(
+            told,
+            [
+                "refused: the node refused the query (403): not yours",
+                "refused: the node refused the query (503): the node is stopping"
+            ]
+        );
+    }
+
+    /// AND SO THE HOST'S OWN READ OF WHAT ACCOUNTS ARE CALLED
+    /// (gofractally/psibase#3499): a plugin asks which account a typed
+    /// name is, and nothing listens where the node is. It is told a
+    /// failure OF THE KIND `host`, and after the kind the node client's own
+    /// sentence, whole. THE FAULT: that sentence handed on alone, as this
+    /// read's failures were.
+    #[tokio::test]
+    async fn a_names_read_of_a_node_that_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://accounts.psibase.localhost:1/graphql)";
+        let (mut driver, plugin, _home) = a_driver("names-not-reached", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let asked = names::names_query(&[names::typed_number(&spelling).unwrap()]);
+        let told = a_read_fails_as(&mut driver, &plugin, 1, "account_of", &(spelling,)).await;
+        let sentence = match driver.node.read_text_as_is(names::ACCOUNTS, &asked).await {
+            Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (told, sentence.starts_with(NO_CONNECTION)),
+            (format!("host: {sentence}"), true)
         );
     }
 }
