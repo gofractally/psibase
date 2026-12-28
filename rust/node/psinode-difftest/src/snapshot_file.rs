@@ -244,15 +244,15 @@ mod tests {
                     bytes.clone(),
                 ),
                 kept[0].clone(),
-                row(DbId::Native as u32, vec![0, 2, 0], vec![9; 33]),
+                row(DbId::Native as u32, vec![0, 2, 0], vec![9; 65]),
                 kept[1].clone(),
                 kept[2].clone(),
             ],
         };
         // The bytes are under the limit: it is not their length that takes
         // them out.
-        assert!(bytes.len() <= 32);
-        file.reduce(32);
+        assert!(bytes.len() <= 64);
+        file.reduce(64);
         assert_eq!(
             file.db(DbId::WriteOnly).count(),
             0,
