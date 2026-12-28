@@ -4553,7 +4553,9 @@ fn no_two_seats_have_one_key(chain: psibase::Chain) -> Result<(), psibase::Error
 /// `the_writes_of_a_service_that_would_change_both`
 /// (rust/node/psinode-native/tests/replaced_change.rs:673), which goes
 /// red with the node's check taken out. The step stays here as what
-/// the chain does.
+/// the chain does, and with it what the client is told: that what it
+/// sent is refused, which the service's own refusal used to say and
+/// the node's now does (its cause, read below).
 ///
 /// Faults it catches: the service no longer looking for the checker's
 /// code, or for its mark. (The node refuses such a set too, in its one
@@ -4593,8 +4595,18 @@ fn a_seats_key_is_of_a_checker_the_chain_has(chain: psibase::Chain) -> Result<()
     in_block(vec![code(&module), marks(CodeRow::IS_VERIFY)]).ok()?;
     in_block(vec![registering(X, &address(X), &claim, &proof)]).ok()?;
     assert!(candidate_row(&chain, X).expect("registered").proven);
-    Proposed(in_block(vec![proposing(A, &Change::Admit(X))]))
+    let refused = in_block(vec![proposing(A, &Change::Admit(X))])
         .match_error("a producer's claim names a verify service the chain does not have yet")?;
+    // WHAT THE CLIENT IS TOLD: that what it sent is refused, and not
+    // that the node failed. The node says who refused by a cause, and
+    // the client library reads it (rust/psibase/src/rpc.rs,
+    // `CAUSES_NOT_OF_WHAT_WAS_SENT`): with 1 (`timeout`) or 12 (`node`,
+    // which is also what a refusal with no cause is handed as) it
+    // reports the node's words and no refusal (`Error::Message`); with
+    // any other, a refusal (`Error::ExecutionFailed`). This one is the
+    // node's `argument` (8 in doc/consensus/host-api.json), as its
+    // other refusals of a set that is asked for are.
+    assert_eq!(refused.cause, Some(8), "the cause of the refusal");
     chain.start_block();
     settle(&chain);
 

@@ -188,6 +188,18 @@ impl Producing {
 
     /// The same; a script that fails gives its error and writes nothing.
     fn try_run(&self, bc: &Rc<BlockContext>, data: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.run_or_refusal(bc, data).map_err(|(words, _)| words)
+    }
+
+    /// The same; a script that fails gives what a pusher is handed for
+    /// it: the words, and the cause as the node writes it into the trace
+    /// of a transaction that failed (`error::fail_trace`: 0 a service's
+    /// abort, otherwise the node's cause code).
+    fn run_or_refusal(
+        &self,
+        bc: &Rc<BlockContext>,
+        data: Vec<u8>,
+    ) -> Result<Vec<u8>, (String, u8)> {
         let tc = TransactionContext::new(
             bc,
             Rc::new(SignedTransaction::default()),
@@ -203,11 +215,13 @@ impl Producing {
                 rawData: data,
             },
         );
-        let trace = tc.take_trace();
+        let mut trace = tc.take_trace();
         if let Err(e) = result {
             tc.set_failed();
             drop(session);
-            return Err(e.what().to_string());
+            psinode_native::error::fail_trace(&mut trace, &e);
+            let cause = trace.cause.expect("a trace that failed has a cause");
+            return Err((e.what().to_string(), cause));
         }
         session.commit().unwrap();
         Ok(trace.action_traces[0].raw_retval.clone())
@@ -242,6 +256,20 @@ impl Producing {
     /// The same; the error of a write that fails (none of the rows is
     /// then written).
     fn try_put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> Result<(), String> {
+        let script = self.put_script(bc, rows);
+        self.try_run(bc, script).map(|_| ())
+    }
+
+    /// A write that fails, as a pusher is handed it: the words and the
+    /// cause (`run_or_refusal`).
+    fn refused_put(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> (String, u8) {
+        let script = self.put_script(bc, rows);
+        self.run_or_refusal(bc, script)
+            .expect_err("the put is refused")
+    }
+
+    /// The script of `put` and `try_put`.
+    fn put_script(&mut self, bc: &Rc<BlockContext>, rows: &[Put]) -> Vec<u8> {
         let u32le = |v: u32| v.to_le_bytes();
         let bytes = |data: &mut Vec<u8>, b: &[u8]| {
             data.extend_from_slice(&(b.len() as u32).to_le_bytes());
@@ -272,7 +300,7 @@ impl Producing {
             bytes(&mut data, &value);
             data.extend_from_slice(&u32le(0));
         }
-        self.try_run(bc, data).map(|_| ())
+        data
     }
 
     /// `kvRemoveRange` on the native database from inside the block being
@@ -786,6 +814,46 @@ fn the_writes_of_a_service_that_would_change_both() {
     let (header7, _) = node.finish(bc);
     assert_eq!(services(&header7), [account("verify-x")]);
     assert_eq!(code_hashes(&header7), Some(vec![stored_hash(&other)]));
+}
+
+/// WHO REFUSED, as a pusher is told it. A claim under a service the
+/// consensus does not have is refused for what was sent, as everything
+/// else is that a put of the status row may not ask: with the node's
+/// cause `argument`. With no cause a pusher is handed 12, "this node
+/// failed", which says nothing of what was sent, and a client does not
+/// take that for a refusal. The words of these refusals are held by
+/// `the_writes_of_a_service_that_would_change_both`; this reads the
+/// cause.
+#[test]
+fn a_claim_without_its_service_is_refused_for_what_was_sent() {
+    use psinode_native::error::Cause;
+    use psinode_native::header_validation::{CLAIM_WITHOUT_SERVICE, SERVICES_NOT_WRITTEN};
+    let argument = Cause::Argument as u32 as u8;
+    let x = verify_code(1);
+    let mut node = Producing::new("cause");
+
+    let bc = node.start();
+    // (a neighbour at the same put, which has always said its cause)
+    let with_service = Producing::ask(&bc, |consensus| {
+        consensus.services.push(psibase::BlockHeaderAuthAccount {
+            codeNum: account("verify-x"),
+            codeHash: stored_hash(&x),
+            vmType: 0,
+            vmVersion: 1,
+        })
+    });
+    assert_eq!(
+        node.refused_put(&bc, &[with_service]),
+        (SERVICES_NOT_WRITTEN.to_string(), argument)
+    );
+    let keyed = Producing::ask(&bc, |consensus| {
+        consensus.data = producers(&["a"], Some("verify-x"))
+    });
+    assert_eq!(
+        node.refused_put(&bc, &[keyed]),
+        (CLAIM_WITHOUT_SERVICE.to_string(), argument)
+    );
+    assert!(node.finish(bc).1.is_some());
 }
 
 /// A SERVICE'S WRITE OF THE STATUS ROW LEAVES THE CONSENSUS IN OFFICE AS
