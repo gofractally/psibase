@@ -110,6 +110,13 @@ if(PSIBASE_TESTER STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     message(FATAL_ERROR "PSIBASE_TESTER=cpp asks for the tester written in C++, which is built only with -DPSIBASE_BUILD_CPP_NODE=ON.")
 endif()
 
+# One form per service (gofractally/psibase#3523): the services that are
+# written in C++ and in Rust, the form of each that a build packs, and the
+# option that chooses the other (-DPSIBASE_FORM_<Name>=rust|cpp). The list,
+# and what it holds a build to, is cmake/ServiceForms.cmake. The options are
+# passed to the wasm project as PSIBASE_TESTER is.
+include(cmake/ServiceForms.cmake)
+
 # The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
 # built by one cargo command into one target directory. The ctest entry
 # rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
@@ -670,6 +677,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DPSIBASE_TESTER=${PSIBASE_TESTER}
             -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
             -DPSIBASE_BUILD_CPP_NODE=${PSIBASE_BUILD_CPP_NODE}
+            ${PSIBASE_SERVICE_FORM_ARGS}
             -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             # (the directory or OFF, as cmake/WasmDeps.cmake left it: the wasm

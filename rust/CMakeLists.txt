@@ -373,6 +373,38 @@ add_test(
 )
 set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
 
+# A build packs one form of each service that is written in C++ and in
+# Rust, and compiles no other (gofractally/psibase#3523). The list of those
+# services and the option of each is cmake/ServiceForms.cmake;
+# tools/build-time/check-service-forms.py says what a configured build is
+# held to. It reads the list and the options this build folder holds and
+# asks the build as the entry above does: nothing is built, the first build
+# has to have configured the wasm project, and only ninja can be asked.
+# -unit is the rules' own cases, on a build made up there. -option is the
+# option itself, on a made-up project that includes the list: what the
+# defaults are, and that a refused form or a value that is no form stops a
+# configure. It configures in a temporary folder and compiles nothing.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME one-form-per-service
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-service-forms.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM}
+    )
+    set_tests_properties(one-form-per-service PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME one-form-per-service-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-service-forms.py
+            --self-test
+)
+set_tests_properties(one-form-per-service-unit PROPERTIES TIMEOUT 300)
+add_test(
+    NAME one-form-per-service-option
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/test/test_service_forms.py
+            --cmake ${CMAKE_COMMAND} --generator ${CMAKE_GENERATOR}
+)
+set_tests_properties(one-form-per-service-option PROPERTIES TIMEOUT 300)
+
 # The directory the wasm libraries are kept in for every build directory of
 # a machine (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake): which directory
 # it is for each value and environment; that two build directories

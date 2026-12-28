@@ -63,6 +63,11 @@ if(PSIBASE_TESTER STREQUAL "rust")
     set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${ROOT_BINARY_DIR}/share/psibase)
 endif()
 
+# The services that are written in C++ and in Rust, and the form of each
+# that this build packs (PSIBASE_FORM_<Name>, with the main project's
+# values): ../cmake/ServiceForms.cmake.
+include(${ROOT_SOURCE_DIR}/cmake/ServiceForms.cmake)
+
 function(native_test N)
 endfunction()
 
