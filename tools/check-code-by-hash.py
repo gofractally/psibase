@@ -523,7 +523,6 @@ LISTED = together(
     listed(SET, 'Hc', FORMS, '''
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
-        packages/system/AuthSig/test/vectors/record-pql.json
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
     '''),
@@ -593,6 +592,7 @@ LISTED = together(
         doc/migrations/2026-11-fracpack-to-pssz/pssz-conversion.md  8 bytes or 16 hex beside code=1
         doc/rust-node-port-plan.md  8 bytes or 16 hex beside code=2
         doc/src/specifications/app-architecture/client-plugins/handoff.md  8 bytes or 16 hex beside code=1
+        packages/system/AuthSig/test/vectors/record-pql.json  8 bytes or 16 hex beside code=1
         packages/system/SetCode/include/services/system/SetCode.hpp  8 bytes or 16 hex beside code=1
         packages/user/Ipfs/APP.md  8 bytes or 16 hex beside code=1
         packages/user/Ipfs/service/src/tests/deploy.rs  8 bytes or 16 hex beside code=1
