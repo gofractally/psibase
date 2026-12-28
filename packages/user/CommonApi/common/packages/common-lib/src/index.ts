@@ -12,7 +12,6 @@ export * from "./webauthn-recover";
 export * from "./messaging";
 export * from "./utils";
 export * from "./prompts";
-export * from "./websocket";
 export { type Progress } from "./progress-strip";
 
 export {

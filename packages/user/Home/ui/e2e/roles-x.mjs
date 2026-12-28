@@ -111,7 +111,6 @@ const calls = (as) => [
     ["host", "client", "api", "getReceiver", []],
     ["host", "client", "api", "getActiveApp", []],
     ["host", "client", "api", "getAppUrl", [APP]],
-    ["host", "http", "api", "getWsTicket", [APP, "/"]],
     ["host", "http", "api", "getJson", ["/common/rootdomain"]],
     ["host", "vault", "keys", "status", []],
     ["host", "vault", "keys", "listImported", []],
