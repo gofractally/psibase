@@ -169,7 +169,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     });
     const post = pql.post;
     /**
-     * THE SIGN-IN IS NOT TAKEN (`notTaken`), AT A FILE OF AN APP'S SITE (its client plugin, its terminal view): the
+     * THE SIGN-IN IS NOT TAKEN (`notTaken`), AT A FILE OF AN APP'S SITE (its client plugin): the
      * answer is NO ANSWER ABOUT THE FILE, WHATEVER ITS STATUS. It is not the file (a 2xx), and it is not "the app has
      * none" (a 404). A site's stored file is the same for everyone and never carries the node's sign; an answer at a
      * file's path that does came from a server that is told who asks, and it was told "nobody". So this is read
