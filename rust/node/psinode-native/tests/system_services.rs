@@ -11820,6 +11820,67 @@ fn auth_delg_makes_no_numbered_name_of_its_own() {
     assert_eq!(owner_of(&mut chain, "ownedone"), Some(account("alice")));
 }
 
+// auth-multi. FAULT (before this change): any account had `auth-multi`
+// make a numbered name of `auth-multi` as a shared account whose only
+// member is the asker. (Its query service, `auth-multi+1`, is an account
+// of `auth-delg` that is made with the service's package: not through
+// this action. So the rule is auth-sig's: refused first, whoever asks.)
+#[test]
+fn auth_multi_makes_no_numbered_name_of_its_own() {
+    const WORDS: &str = "Subaccounts can only be created by the primary account";
+    let (mut chain, mut now) = multi_chain("auth-multi-numbered", Vec::new());
+    for name in ["alice", "bob"] {
+        plain_account(&mut chain, &mut now, name);
+    }
+    // (one approval needed, of the one member the asker is; nobody invited)
+    let asked = |chain: &mut Chain, now: &mut i64, sender: &str, name: &str| {
+        let invited: Vec<(AccountNumber, u8)> = Vec::new();
+        let arguments = psio::to_pssz(&(account(name), 1u8, 1u8, invited));
+        by_itself(
+            chain,
+            now,
+            action(sender, "auth-multi", "newAccount", arguments),
+        )
+    };
+    for name in ["auth-multi+1", "auth-multi+2", "auth-multi+255"] {
+        assert_eq!(account(name).base(), account("auth-multi"));
+        assert!(account(name).is_subaccount());
+        for sender in ["alice", "bob"] {
+            // THE FAULT
+            refused_by(
+                "auth-multi",
+                asked(&mut chain, &mut now, sender, name),
+                WORDS,
+            );
+        }
+        assert_eq!(made_on(&mut chain, name), None, "{name}");
+        assert_eq!(multi_record(&chain, name), None, "{name}");
+    }
+
+    // A numbered name of ANOTHER account: refused by `accounts` in the
+    // same words, whoever asks, the base itself included (who asks
+    // `accounts` here is `auth-multi`, not the base). No record stays.
+    for sender in ["bob", "alice"] {
+        refused_by(
+            "accounts",
+            asked(&mut chain, &mut now, sender, "alice+1"),
+            WORDS,
+        );
+        assert_eq!(made_on(&mut chain, "alice+1"), None);
+        assert_eq!(multi_record(&chain, "alice+1"), None);
+    }
+
+    // (and a name that is no numbered name is made as before: a shared
+    // account whose one member is who asked)
+    const NEW: &str = "sharedone";
+    assert!(!account(NEW).is_hashed());
+    assert_eq!(asked(&mut chain, &mut now, "alice", NEW), Ok(Vec::new()));
+    assert_eq!(made_on(&mut chain, NEW), Some(account("auth-multi")));
+    let members: Option<Vec<Option<AccountNumber>>> = multi_record(&chain, NEW)
+        .map(|record| record.members.iter().map(|one| one.account).collect());
+    assert_eq!(members, Some(vec![Some(account("alice"))]));
+}
+
 // ---------------------------------------------------------------------
 // verify-bls: one key, several keys' sum, and the proof of possession.
 
