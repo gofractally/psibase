@@ -511,6 +511,10 @@ RECORD_OF_TIPS = ('the text is the record of this line tip by tip: it says what 
                   'hash is (its first 8 bytes), names the two files of the key service that hold answers '
                   'of that width as what is red until they are written again, and keeps one dated record '
                   'of a run made at that tip')
+BUILD_TEXT = ('the text of the build itself. Its sections 3 to 5 stand as they were written before the '
+              'whole hash: they tell the id of 8 bytes, the table that bound it and the names that went '
+              'with it as the step which the section of the whole hash replaces; and that section names '
+              'each of them to say what left and what it became')
 RECORDED = ('the bytes are answers a node gave, recorded as they came, with a claim in the form that node '
             'spoke: no code makes them, and they stay until answers are recorded anew on a node that '
             'speaks the whole hash')
@@ -524,7 +528,6 @@ LISTED = together(
         rust/node/psinode-prover/fixtures/prover-check.json
     '''),
     listed(SET, 'Hc', TEXT, '''
-        doc/consensus/claims-build.md
     '''),
     listed(SET, 'none', STAYS, '''
         rust/node/psinode-options/capture/config_check.py  service, then rawData=1
@@ -650,6 +653,9 @@ LISTED = together(
     listed(SET, 'none', STAYS, '''
         NEXT.md  8 bytes or 16 hex beside code=2  code id=1
     ''', why=RECORD_OF_TIPS),
+    listed(SET, 'none', STAYS, '''
+        doc/consensus/claims-build.md  8 bytes or 16 hex beside code=58  CODE_BY_ID_HAS_TAIL_CALL=3  CODE_ID_TABLE=2  ClaimIds=3  CodeId=14  CodeIdRefusal=3  CodeIdRow=7  ZERO_ID=3  an id is=15  bindCodeId=2  bind_code_id=3  by its id=14  checkerId=10  checker_id=8  claimIds=1  claim_ids=5  claimedCodeId=4  claimed_code_id=3  code id=14  code's id=11  code-id=4  code-id.json=17  codeId=21  codeIdTable=3  codeOfId=1  code_id=11  code_of_id=5  id of the code=19  id_as_account=3  named by its id=21  not_an_id=3  verify_by_id=2  whose id=9
+    ''', why=BUILD_TEXT),
     listed(SET, 'Hc', FORMS, '''
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''

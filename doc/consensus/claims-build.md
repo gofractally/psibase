@@ -9124,6 +9124,19 @@ texts that say "8 bytes" of a claim's checker (H.10 lists them). The names are o
 check of H.10 fails while any of the old ones is left, name or phrase: its patterns hold
 every name of this section and of H.4, and the phrases that say "id" of code.
 
+BUILT AT Hc, BESIDE THE TABLE. The rows above are as built, and the third text of the
+admin page's wasm is gone. Each text below came with Hc and is no rule of a node: a
+signer, a reader or a page says it, of what it will not form or read.
+
+| Words | Said in | Pinned by |
+|---|---|---|
+| `a claim names its checker by the 32 bytes of a hash, and was given N` | `programs/psinode/tests/psibase.py`, where a claim is made | `test_psibase_types.py`, `test_transaction`, which holds the refusal and not its words |
+| `a code's hash is 32 bytes that are not all zero` (the row above said "nowhere") | the same file, `key_claim` | `test_psibase_types.py`, `test_checkers` |
+| `this chain has no checker for that type of key (its node lists no code for X): no producer can have such a key here` | `programs/psinode/tests/psinode.py`, `producer_claim` | `test_signer_claims.py`, `test_no_claim_without_the_hash` |
+| `a key's checker is not the 32 bytes of a hash` | `packages/system/AuthSig/record/src/lib.rs`: a checker handed in at another width than 32. IT GOES when the record's one maker of a key takes `[u8; 32]`, after the key service's schema file is written again (H.10) | that crate's own tests, in the same file |
+| `a key came without the 32 bytes that name its checker` | `packages/system/AuthSig/cli-view/src/lib.rs`; the view writes a checker as its 64 hex digits, in sixteen groups of four | `cli-view/tests/screen.rs` |
+| `The node did not answer its block-signing key.` | `packages/local/XAdmin/ui/src/lib/vault-key.ts`: what the node's call for its keys answers is a key, and the page names it one | `ui/test/create-flow.test.mjs` |
+
 ### H.8 Tests, failing first
 
 WHERE: (V) a vector file and its maker; (L) the library, `rust/psibase`; (N) the node's own
@@ -10023,6 +10036,51 @@ or a record and made by a test of a node or of a library when it is told to writ
 `state-delta-reference.json`. Which of them hold a claim's bytes and which only a block
 id that moves was not read: each maker is run, and what differs is read before it is
 stored. `vectors/README.md` names the reader of each on both sides.
+
+THE LIST AS IT STANDS AT THE END OF Hc, by the check (`tools/check-code-by-hash.py`, which
+holds every file with its keeper and its kind, and for a file that may stay the count of
+each pattern and the reason). Of this set's files, what still FORMS OR SIGNS a claim in
+the form that left is five files, and each waits for a program this set cannot run where
+it was built:
+
+- `packages/system/AuthSig/test/vectors/record-pql.json`, with `schema.bin`: the one write
+  run of the C++ test on the running service (above);
+- `rust/node/psinode-prover/fixtures/keys.json` and `prover-check.json`, with the
+  recording: taken again by `capture/prover_check.py` on a chain the Rust node program
+  boots (above). The script is turned: it forms each claim with the hash it reads on that
+  chain. The two tests that read the files turn with the files;
+- `doc/consensus/vectors/peer-messages.json`: the capture taken again on a Rust node whose
+  packages name code by the hash. Its tests wait under a mark that expects them to fail;
+- `doc/consensus/vectors/join-fallback.json`: written again by the test of the node program
+  written in C++ (`cpp-follows.md`).
+
+READ AT Hc, AND WHAT EACH IS:
+
+- `doc/consensus/vectors/delta-attest-rules.json` and its maker: the ten members `claim`
+  of its keys hold a KEY BY ITS TYPE, `service` beside `rawData`, and no claim of the
+  chain. No test reads the name: the test of the Rust node reads `public`, and the test
+  written in C++ reads `claim.rawData`. RULED on 28 December 2026: the file and its maker
+  keep their bytes. A hash written there would be read by nothing, and no test would see
+  it go stale. The member's name is turned to say a key the next time the maker is run,
+  together with the C++ reader.
+- `rust/node/psinode-native/tests/data/index-block-vectors.txt`: of the present form. The
+  test that makes it holds it to what the node writes; what a pattern finds in it is a
+  producer named 0 before a claim of 32 bytes.
+- The scripts that form a claim (the five capture and live scripts under `rust/node`, the
+  two `two-chains.sh`, `tools/roles-demo/roles-demo.sh`, and the admin page's
+  `e2e/production-walk.mjs`) read the hash from `GET /common/checkers` where they form it.
+  NONE WAS RUN ON A CHAIN at Hc: each needs a chain booted from this set's packages. The
+  roles demo takes the hash as the one line `clpsi checkers <account>` prints, which is its
+  keeper's to turn.
+- A key as the node's call for its keys takes and answers it (`/native/admin/keys`:
+  `service` beside `rawData`) STAYS wherever it is that and no claim: in the Python
+  library of the node's tests and its callers, in the capture scripts, in the admin page.
+  The check lists each such file with that reason.
+- The texts. `claims.md`, `tail-calls.md`, `cpp-follows.md` and `NEXT.md` say the hash
+  wherever they state a rule. THIS TEXT keeps its sections 3 to 5 as they were written,
+  before the whole hash: they tell the id of 8 bytes, the table that bound it and the names
+  that went with it as the step this section replaces, and this section names them to say
+  what left. It is read with H.1 to H.11 over it, and it is not rewritten.
 
 ### H.11 Open points
 
