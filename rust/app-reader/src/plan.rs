@@ -86,17 +86,17 @@ pub fn plan(app: &App) -> String {
                 format!("{}: the project's own, in {folder}/", library.name),
             ),
             Origin::Outside {
-                git,
-                commit,
-                sha256,
+                handle,
+                locations,
                 include,
                 include_as,
                 sources,
                 defines,
             } => {
-                say("library", format!("{}: {git}", library.name));
-                say("", format!("commit {commit}"));
-                say("", format!("sha256 {sha256} (of that commit's archive)"));
+                say("library", format!("{}: the archive {handle}", library.name));
+                for location in locations {
+                    say("", format!("to be had from {location}"));
+                }
                 let asked = match include_as {
                     Some(name) => format!(", asked for as <{name}/...>"),
                     None => String::new(),

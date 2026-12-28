@@ -229,8 +229,8 @@ impl std::fmt::Display for Made {
 /// not one or is too old, a part this build does not build yet, a part
 /// that asks for the interface of a service outside the base, and an
 /// outside library whose archive is not in a folder that is named or is
-/// of other bytes than its table pins (every archive is held to its
-/// hash before any is unpacked: [`outside::held`]). Then each outside
+/// of other bytes than its table names (every archive is held to its
+/// handle before any is unpacked: [`outside::held`]). Then each outside
 /// library is taken from its archive ([`outside::take`]); the library
 /// is made, or found in the cache; and each part's commands are run in
 /// order. Every command is said (`say`) before it is run, and what a
@@ -265,8 +265,8 @@ pub fn build(
     cpp::built_so_far(app)?;
     cpp::asks_for_the_base_only(project, app, &description, &places.psibase)?;
     // The outside libraries the C++ parts use (no other part names one):
-    // every archive is found, and then every one is held to its hash,
-    // before any is unpacked.
+    // every archive is found, and then every one is held to its
+    // handle, before any is unpacked.
     let pinned: Vec<&crate::Library> = app
         .libraries
         .iter()

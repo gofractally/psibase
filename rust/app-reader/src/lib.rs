@@ -49,8 +49,20 @@
 //!
 //! A library named in `uses` is a folder `libraries/<name>/` of the
 //! project, which needs no entry, or an outside one, which gets one table
-//! `[lib.<name>]`: `git`, `commit`, `sha256`, and only where it departs
+//! `[lib.<name>]`: `handle`, `locations`, and only where it departs
 //! from the usual layout `include`, `include-as`, `sources`, `defines`.
+//!
+//! AN OUTSIDE LIBRARY IS NAMED BY THE HANDLE OF ITS ARCHIVE. `handle` is
+//! the handle the file store gives the library's archive (a gzipped tar
+//! with one top folder), as `psibase files id <archive>` prints it: 59
+//! characters that begin with `bafkrei` (a file of one chunk) or
+//! `bafybei` (a larger one). The handle names the bytes and holds an
+//! archive to them, wherever it was had from. `locations` is optional:
+//! the addresses the archive's bytes may be had from, in the order
+//! written. A repository's commit is not named: the archive of a commit
+//! is a file like any other, and its address is one location. The keys
+//! `git`, `commit` and `sha256`, which named a commit and the hash of
+//! its archive, are refused by name.
 //!
 //! `[pages]`: the pages are BUNDLED from one file or are a folder TAKEN
 //! AS IT IS, one or the other. `entry` is the file they are bundled
@@ -260,11 +272,13 @@ pub struct Library {
 pub enum Origin {
     /// A folder of the project: `libraries/<name>/`.
     Project { folder: String },
-    /// One commit of a repository, and the hash of that commit's archive.
+    /// An archive, named by the handle the file store gives its bytes.
     Outside {
-        git: String,
-        commit: String,
-        sha256: String,
+        /// The archive's handle: the text of a content id, 59 characters.
+        handle: String,
+        /// Where the archive's bytes may be had, in the order written.
+        /// None is named: whoever builds has them otherwise.
+        locations: Vec<String>,
         /// Its headers, in its own tree (`include` unless it says).
         include: String,
         /// The name its headers are asked for under (`<name/...>`).
@@ -433,6 +447,10 @@ struct Reader<'a> {
 /// What is written in place of the pages' own command, as a fault says
 /// it of each of the two keys that left.
 const PAGES_INSTEAD: &str = "Write the file the pages are bundled from (entry = \"ui/src/main.ts\"), which the toolkit bundles, or name a folder of pages that are taken as they are (source = \"...\")";
+
+/// What is written in place of a repository's commit and the hash of its
+/// archive, as a fault says it of each of the three keys that left.
+const LIBRARY_INSTEAD: &str = "Write the handle of the library's archive, as `psibase files id` prints it (handle = \"bafy...\"), and where the archive's bytes are to be had (locations = [\"https://...\"])";
 
 /// The tables and keys of a description, as a fault names them.
 const SAYS: &str = "account, name, [service], [query], [index.N], [validate], [nodelocal], \
@@ -791,45 +809,43 @@ impl Reader<'_> {
             return fault(line, format!("an outside library is a table: write [lib.{name}] on a line of its own, and its keys under it"));
         };
         let what = |key: &str| format!("[lib.{name}] {key}");
-        let (mut git, mut commit, mut sha256) = (None, None, None);
+        let (mut handle, mut locations) = (None, None);
         let (mut include, mut include_as, mut sources, mut defines) = (None, None, None, None);
         for (key, value) in table.iter() {
             let line = self.line_of(table, key).or(line);
             match key {
-                "git" => git = Some(string(value, line, &what(key))?),
-                "commit" => {
+                "handle" => {
                     let text = string(value, line, &what(key))?;
-                    if !hex(&text, 40) {
-                        return fault(line, format!("[lib.{name}] commit is a whole commit id, 40 characters of 0-9 and a-f, not a branch or a tag; `{text}` is not one"));
+                    if !a_handle(&text) {
+                        return fault(line, format!("[lib.{name}] handle is a handle of the file store, as `psibase files id` prints one: 59 characters that begin with bafkrei or bafybei; `{text}` is not one"));
                     }
-                    commit = Some(text);
+                    handle = Some(text);
                 }
-                "sha256" => {
-                    let text = string(value, line, &what(key))?;
-                    if !hex(&text, 64) {
-                        return fault(line, format!("[lib.{name}] sha256 is 64 characters of 0-9 and a-f; `{text}` is not"));
-                    }
-                    sha256 = Some(text);
+                "locations" => locations = Some(strings(value, line, &what(key))?),
+                "git" | "commit" | "sha256" => {
+                    let why = match key {
+                        "git" => "a library is named by the handle of its archive, and where the bytes are kept is a location",
+                        "commit" => "the handle names the archive's bytes, whichever commit they are of",
+                        _ => "the handle holds the archive to its bytes, as the hash did",
+                    };
+                    return fault(line, format!("[lib.{name}] has the key `{key}`, which is no longer one: {why}. {LIBRARY_INSTEAD}"));
                 }
                 "include" => include = Some(self.place(value, line, &what(key))?),
                 "include-as" => include_as = Some(string(value, line, &what(key))?),
                 "sources" => sources = Some(strings(value, line, &what(key))?),
                 "defines" => defines = Some(strings(value, line, &what(key))?),
-                other => return fault(line, format!("[lib.{name}] has no key `{other}`. A library's keys are: git, commit, sha256, and where it departs from the usual layout include, include-as, sources, defines")),
+                other => return fault(line, format!("[lib.{name}] has no key `{other}`. A library's keys are: handle, locations, and where it departs from the usual layout include, include-as, sources, defines")),
             }
         }
-        for (key, value) in [("git", &git), ("commit", &commit), ("sha256", &sha256)] {
-            if value.is_none() {
-                return fault(line, format!("[lib.{name}] has no `{key}`. An outside library says where it is (git), the exact commit, and the hash of that commit's archive (sha256)"));
-            }
-        }
+        let Some(handle) = handle else {
+            return fault(line, format!("[lib.{name}] has no `handle`. An outside library is named by the handle of its archive in the file store (handle = \"bafy...\"); where the archive's bytes are to be had is said beside it (locations)"));
+        };
         Ok(Table {
             name: name.to_string(),
             line,
             origin: Origin::Outside {
-                git: git.unwrap_or_default(),
-                commit: commit.unwrap_or_default(),
-                sha256: sha256.unwrap_or_default(),
+                handle,
+                locations: locations.unwrap_or_default(),
                 include: include.unwrap_or_else(|| "include".to_string()),
                 include_as,
                 sources,
@@ -859,7 +875,7 @@ impl Reader<'_> {
                     (Some(table), true) => return fault(table.line, format!("`{name}` is both a folder ({folder}/) and a table [lib.{name}]: a library is one or the other")),
                     (Some(table), false) => table.origin.clone(),
                     (None, true) => Origin::Project { folder },
-                    (None, false) => return fault(*line, format!("[{}] uses `{name}`, and there is no folder `{folder}/` and no table [lib.{name}]. A library of your own goes in that folder; an outside one gets the table, with git, commit and sha256", role.table())),
+                    (None, false) => return fault(*line, format!("[{}] uses `{name}`, and there is no folder `{folder}/` and no table [lib.{name}]. A library of your own goes in that folder; an outside one gets the table, with the handle of its archive", role.table())),
                 };
                 libraries.push(Library {
                     name: name.clone(),
@@ -1028,8 +1044,44 @@ fn by_build(app: &App) -> Vec<Dependency> {
     out
 }
 
-fn hex(text: &str, length: usize) -> bool {
-    text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// Whether `text` is a handle of the file store: the text of a content
+/// id of version 1 with a sha2-256 digest, of a raw leaf or of a node.
+/// It is `b`, then 58 characters of base32 in small letters, which are
+/// 36 bytes: 1, the kind (0x55 or 0x70), 0x12, 0x20, and the digest.
+///
+/// This is the file store's own rule (`ipfs_core::Cid::parse`), which a
+/// crate that reaches nothing of the machine does not link; a test of
+/// the build (`rust/app-build/tests/handles.rs`) holds the two to say
+/// the same of every text.
+fn a_handle(text: &str) -> bool {
+    let text = text.as_bytes();
+    if text.len() != 59 || text[0] != b'b' {
+        return false;
+    }
+    let mut bytes = [0u8; 36];
+    let (mut held, mut bits, mut at) = (0u32, 0u32, 0usize);
+    for letter in &text[1..] {
+        let value = match letter {
+            b'a'..=b'z' => letter - b'a',
+            b'2'..=b'7' => letter - b'2' + 26,
+            _ => return false,
+        };
+        held = (held << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes[at] = (held >> bits) as u8;
+            at += 1;
+            held &= (1 << bits) - 1;
+        }
+    }
+    // (58 characters carry 290 bits: the last two are zero)
+    held == 0
+        && at == 36
+        && bytes[0] == 1
+        && matches!(bytes[1], 0x55 | 0x70)
+        && bytes[2] == 0x12
+        && bytes[3] == 0x20
 }
 
 fn string(item: &Item, line: Option<usize>, what: &str) -> Result<String, Fault> {

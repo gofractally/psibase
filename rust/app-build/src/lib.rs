@@ -19,8 +19,8 @@
 //! [`kit`] reads what a psibase source tree gives that build;
 //! [`library`] compiles psibase's own library from that tree's sources,
 //! into a cache that is named; [`outside`] takes an outside library from
-//! its archive, in a folder that is named, held to the hash its table
-//! pins; [`cpp_build`] is the whole build of an
+//! its archive, in a folder that is named, held to the handle its table
+//! names it by; [`cpp_build`] is the whole build of an
 //! app's C++ parts, from places that are each named, to the optimised
 //! module; [`layout`] makes the folder to deploy
 //! from parts that are built.

@@ -1,27 +1,30 @@
 //! An outside library a C++ part uses: its archive is taken from a place
-//! that is named, held to the hash the description pins, and unpacked by
-//! this build.
+//! that is named, held to the handle the description names it by, and
+//! unpacked by this build.
 //!
-//! A description names an outside library by where it is (`git`), one
-//! commit, and the hash of that commit's archive (`sha256`), which is the
-//! bytes of `<git>/archive/<commit>.tar.gz`. NOTHING IS FETCHED HERE AND
-//! NOTHING IS LOOKED FOR: whoever builds puts those bytes into a folder,
-//! as the file `<name>-<commit>.tar.gz`, and names the folder
+//! A description names an outside library by the handle the file store
+//! gives its archive (`handle`), and may say where the archive's bytes
+//! are to be had (`locations`). NOTHING IS FETCHED HERE AND NOTHING IS
+//! LOOKED FOR: whoever builds puts those bytes into a folder, as the
+//! file `<name>-<handle>.tar.gz`, and names the folder
 //! ([`ARCHIVES_VARIABLE`], or the command's `--archives`). Where no
 //! folder is named, or the file is not in it, the build refuses and says
-//! which file it is and where its bytes are ([`archive`]).
+//! which file it is and every location the description names
+//! ([`archive`]).
 //!
-//! THE BYTES ARE HELD TO THE HASH BEFORE THEY ARE READ AS AN ARCHIVE
-//! ([`take`]): an archive of other bytes is refused, and nothing of it is
-//! unpacked. Then the archive is unpacked by this build itself, into
-//! `<built>/outside/<name>-<commit>/`, anew each time: what is there from
-//! a build before is removed, so a file that was changed there is not
-//! compiled. It is written under another name and gets its own when it
-//! is whole. The archive's one top folder is left off.
+//! THE BYTES ARE HELD TO THE HANDLE BEFORE THEY ARE READ AS AN ARCHIVE
+//! ([`take`]): the handle of the file's bytes is worked out by the file
+//! store's own function (`ipfs_core::handle_of`), an archive of other
+//! bytes is refused, and nothing of it is unpacked. Then the archive is
+//! unpacked by this build itself, into
+//! `<built>/outside/<name>-<handle>/`, anew each time: what is there
+//! from a build before is removed, so a file that was changed there is
+//! not compiled. It is written under another name and gets its own when
+//! it is whole. The archive's one top folder is left off.
 //!
 //! WHAT THIS BUILD REMOVES is that one folder, and one it was making
 //! itself: each one name below `<built>/outside`, a path this build makes
-//! from the library's name and its commit. A name or a commit that is
+//! from the library's name and its handle. A name or a handle that is
 //! more than one name of a path is refused before anything is made or
 //! removed ([`take`]).
 //!
@@ -32,7 +35,6 @@
 //! steps up, an entry beside the top folder.
 
 use crate::{Library, Origin};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -50,7 +52,7 @@ pub const USUAL_SOURCES: &str = "src";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taken {
     pub name: String,
-    /// Its tree, unpacked: `<built>/outside/<name>-<commit>`.
+    /// Its tree, unpacked: `<built>/outside/<name>-<handle>`.
     pub folder: PathBuf,
     /// Its header folder, in that tree: what a part that uses it, and
     /// its own sources, are given.
@@ -63,25 +65,18 @@ pub struct Taken {
 }
 
 /// The name of a library's archive in the folder of the archives.
-pub fn file_name(name: &str, commit: &str) -> String {
-    format!("{name}-{commit}.tar.gz")
+pub fn file_name(name: &str, handle: &str) -> String {
+    format!("{name}-{handle}.tar.gz")
 }
 
-/// Where the bytes of a commit's archive are.
-pub fn address(git: &str, commit: &str) -> String {
-    format!("{}/archive/{commit}.tar.gz", git.trim_end_matches('/'))
-}
-
-/// What the table of an outside library says, or the refusal for one
-/// that is a folder of the project.
-fn pinned(library: &Library) -> Result<(&str, &str, &str), String> {
+/// What the table of an outside library names its archive by, and where
+/// it says the bytes are to be had; or the refusal for a library that is
+/// a folder of the project.
+fn named(library: &Library) -> Result<(&str, &[String]), String> {
     match &library.origin {
         Origin::Outside {
-            git,
-            commit,
-            sha256,
-            ..
-        } => Ok((git, commit, sha256)),
+            handle, locations, ..
+        } => Ok((handle, locations)),
         Origin::Project { folder } => Err(format!(
             "`{}` is a folder of the project ({folder}/), not an outside library: it has no \
              archive",
@@ -93,15 +88,22 @@ fn pinned(library: &Library) -> Result<(&str, &str, &str), String> {
 /// The archive of the outside library `library`: the file of the folder
 /// `archives` that is named for it. Where no folder is named, or the
 /// file is not there, the build stops and says which file it is and
-/// where its bytes are. Nothing is fetched, and no other place is tried.
+/// where the description says its bytes are to be had. Nothing is
+/// fetched, and no other place is tried.
 pub fn archive(library: &Library, archives: Option<&Path>) -> Result<PathBuf, String> {
-    let (git, commit, _) = pinned(library)?;
+    let (handle, locations) = named(library)?;
     let name = &library.name;
-    let file = file_name(name, commit);
+    let file = file_name(name, handle);
+    let had = match locations {
+        [] => "The description names no place they are to be had from".to_string(),
+        locations => format!(
+            "The description says where they are to be had: {}",
+            locations.join(", ")
+        ),
+    };
     let how = format!(
-        "This build fetches nothing: put the bytes of {} into a folder, as the file {file}, and \
-         name that folder with --archives or in {ARCHIVES_VARIABLE}",
-        address(git, commit)
+        "This build fetches nothing: put the archive's bytes into a folder, as the file {file}, \
+         and name that folder with --archives or in {ARCHIVES_VARIABLE}. {had}"
     );
     let Some(archives) = archives else {
         return Err(format!(
@@ -119,22 +121,20 @@ pub fn archive(library: &Library, archives: Option<&Path>) -> Result<PathBuf, St
     Ok(at)
 }
 
-/// The bytes of the file `archive`, held to the hash the table of the
-/// outside library `library` pins: bytes of another hash are refused,
-/// and the refusal names both. Nothing is read as an archive here, and
-/// nothing is written.
+/// The bytes of the file `archive`, held to the handle the table of the
+/// outside library `library` names: the handle of the bytes is worked
+/// out by the file store's own function, bytes of another handle are
+/// refused, and the refusal names both. Nothing is read as an archive
+/// here, and nothing is written.
 pub fn held(library: &Library, archive: &Path) -> Result<Vec<u8>, String> {
-    let (_, _, sha256) = pinned(library)?;
+    let (handle, _) = named(library)?;
     let name = &library.name;
     let bytes = fs::read(archive).map_err(|why| format!("{}: {why}", archive.display()))?;
-    let have: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if have != *sha256 {
+    let have = ipfs_core::handle_of(&bytes).to_string();
+    if have != handle {
         return Err(format!(
-            "{} is not the archive [lib.{name}] pins: its sha256 is {have}, and the description \
-             says {sha256}. Nothing of it was unpacked",
+            "{} is not the archive [lib.{name}] names: its handle is {have}, and the description \
+             says {handle}. Nothing of it was unpacked",
             archive.display()
         ));
     }
@@ -142,24 +142,26 @@ pub fn held(library: &Library, archive: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Takes the outside library `library` from its archive, the file
-/// `archive` ([`archive`]): holds the file's bytes to the hash the table
-/// pins ([`held`]), unpacks them into `<built>/outside/<name>-<commit>`,
-/// and holds the table's `include` and `sources` to the tree that was
-/// unpacked. Where the table lists no sources they are every `.c` and
-/// `.cpp` file under [`USUAL_SOURCES`], in order.
+/// `archive` ([`archive`]): holds the file's bytes to the handle the
+/// table names ([`held`]), unpacks them into
+/// `<built>/outside/<name>-<handle>`, and holds the table's `include`
+/// and `sources` to the tree that was unpacked. Where the table lists no
+/// sources they are every `.c` and `.cpp` file under [`USUAL_SOURCES`],
+/// in order.
 ///
 /// The folder is one name below `<built>/outside`, and it is the one
 /// thing a build before left that is removed here. A library whose name
-/// or commit is more than one name of a path is refused before anything
+/// or handle is more than one name of a path is refused before anything
 /// is read, made or removed. (A description that is read holds no such
-/// name; this holds for a library however it was made.)
+/// name and no such handle; this holds for a library however it was
+/// made.)
 pub fn take(library: &Library, archive: &Path, built: &Path) -> Result<Taken, String> {
-    let (_, commit, _) = pinned(library)?;
+    let (handle, _) = named(library)?;
     let one_name =
         |text: &str| !text.is_empty() && !text.contains(['/', '\\']) && text != "." && text != "..";
-    if !one_name(&library.name) || !one_name(commit) {
+    if !one_name(&library.name) || !one_name(handle) {
         return Err(format!(
-            "[lib.{}] at the commit `{commit}`: a library's name and its commit are each one \
+            "[lib.{}] with the handle `{handle}`: a library's name and its handle are each one \
              name of a path, since they name the folder its archive is unpacked into, which is \
              removed before it is unpacked anew. Nothing was made or removed",
             library.name
@@ -173,11 +175,11 @@ pub fn take(library: &Library, archive: &Path, built: &Path) -> Result<Taken, St
         ..
     } = &library.origin
     else {
-        unreachable!("`pinned` took an outside library")
+        unreachable!("`named` took an outside library")
     };
     let name = &library.name;
 
-    let folder = built.join("outside").join(format!("{name}-{commit}"));
+    let folder = built.join("outside").join(format!("{name}-{handle}"));
     // (a folder a stopped build left under the same name is not written
     // into, and not removed: another name is taken)
     let written = loop {
@@ -365,7 +367,7 @@ fn unpack(bytes: &[u8], into: &Path) -> Result<(), String> {
         let top = top.get_or_insert_with(|| names[0].to_string());
         if names[0] != top.as_str() || (!folder && names.len() == 1) {
             return Err(format!(
-                "it holds `{path}` beside its top folder `{top}`: a commit's archive has one \
+                "it holds `{path}` beside its top folder `{top}`: a library's archive has one \
                  top folder and everything below it"
             ));
         }
