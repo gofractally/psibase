@@ -12269,6 +12269,131 @@ fn transact_asks_an_auth_service_in_a_block_as_it_asked_before() {
     );
 }
 
+// AN OWNED ACCOUNT FOLLOWS ITS OWNER AT A GATEWAY. An account of
+// `auth-delg` is sent as by whoever its owner's auth service lets through:
+// the service passes the question on to the owner's. It passes both of
+// the gateway's facts on unchanged, the bit of `flags` and whose sign-in
+// the request carries. So where the owner is left to its host, the owned
+// account is sent as, at a node's gateway, under the OWNER's sign-in and
+// no other: not with none, not under another account's, and not under the
+// owned account's own (the owner decides, and the owner is not signed in).
+// In a block the answer is the yes it was.
+// The stored Rust module of auth-delg is asked directly: no road sets the
+// bit yet.
+
+/// A chain past its boot with alice and bob, who need no key, and two
+/// accounts of `auth-delg`: `carolina`, who is alice's, and `davidson`,
+/// who is carolina's.
+fn chain_of_owned_accounts(name: &str) -> Chain {
+    Chain::with_transact(name, transact_wasm(), true, |bc| {
+        let boot = Tapos {
+            expiration: TimePointSec::from_ticks(3),
+            ..Default::default()
+        };
+        let new = |name: &str| {
+            let mode = NewAccountMode::RequireNew;
+            let arguments = psio::to_pssz(&(account(name), account("auth-any"), mode));
+            action("accounts", "accounts", "newAccount", arguments)
+        };
+        let owned = |name: &str, owner: &str| {
+            let mode = NewAccountMode::RequireNew;
+            let arguments = psio::to_pssz(&(account(name), account(owner), mode));
+            action("alice", "auth-delg", "newAccount", arguments)
+        };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                new("alice"),
+                new("bob"),
+                owned("carolina", "alice"),
+                owned("davidson", "carolina"),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    })
+}
+
+/// What `auth-delg` answers bob for `sender`, whose owner at the end of
+/// the line is alice, against what it is to answer: asked as before; with
+/// the bit by a caller that names no sign-in; with the bit and nobody
+/// signed in; with the bit and alice's sign-in; with the bit and
+/// `sender`'s own; with the bit and that of `other`. Each with the bit
+/// `flags` had before, and without. `when`: said of a difference.
+fn auth_delg_answers(
+    chain: &mut Chain,
+    sender: &str,
+    other: &str,
+    expected: [bool; 6],
+    when: &str,
+) {
+    use psibase::services::transact::auth_interface::FIRST_AUTH_FLAG;
+    for flags in [0, FIRST_AUTH_FLAG] {
+        let gateway = flags | GATEWAY_FLAG;
+        let ask = |flags, signed_in| auth_question(flags, sender, NO_ACTION, &[], signed_in);
+        let ways = vec![
+            ("as before", ask(flags, None)),
+            ("the bit, four arguments", ask(gateway, None)),
+            ("the bit, nobody signed in", ask(gateway, Some(None))),
+            (
+                "the bit, the owner's sign-in",
+                ask(gateway, Some(Some("alice"))),
+            ),
+            ("the bit, its own sign-in", ask(gateway, Some(Some(sender)))),
+            (
+                "the bit, another's sign-in",
+                ask(gateway, Some(Some(other))),
+            ),
+        ];
+        let answers = asked_each_way(chain, "auth-delg", ways);
+        for ((way, answer), expected) in answers.into_iter().zip(expected) {
+            assert_eq!(
+                answer,
+                Ok(psio::to_pssz(&expected)),
+                "{sender} {when}, flags {flags:#x}, asked {way}"
+            );
+        }
+    }
+}
+
+#[test]
+fn auth_delg_passes_the_gateway_facts_on_to_the_owners_service() {
+    let mut chain = chain_of_owned_accounts("gateway-auth-delg");
+
+    // alice is open: so is what she owns, and what that owns
+    auth_delg_answers(&mut chain, "carolina", "bob", [true; 6], "of an open owner");
+    auth_delg_answers(
+        &mut chain,
+        "davidson",
+        "carolina",
+        [true; 6],
+        "of an open owner, at two steps",
+    );
+
+    // alice is left to her host
+    assert_eq!(set_host(&mut chain, "alice", &[1, 2, 3]), Ok(Vec::new()));
+    // yes as before; at a gateway, alice's sign-in and no other
+    const THE_OWNERS: [bool; 6] = [true, false, false, true, false, false];
+    auth_delg_answers(
+        &mut chain,
+        "carolina",
+        "bob",
+        THE_OWNERS,
+        "of an owner with host data",
+    );
+    // ... and through two services that pass the question on: carolina,
+    // who stands between, cannot send as davidson either
+    auth_delg_answers(
+        &mut chain,
+        "davidson",
+        "carolina",
+        THE_OWNERS,
+        "of an owner with host data, at two steps",
+    );
+}
+
 // ---------------------------------------------------------------------
 // auth-multi: A MEMBER'S KEY IS A CLAIM BY THE ID OF ITS CHECKER'S CODE
 // (doc/consensus/claims-build.md, 3.3; gofractally/psibase#3275). The
