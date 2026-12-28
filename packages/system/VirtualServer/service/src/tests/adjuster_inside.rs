@@ -386,8 +386,10 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     own().net_rates(24, 3).get()?;
     own().net_thresholds(1, 2).get()?;
     // (Lowering the thresholds under the use already counted is one step
-    // up at once, and the block of the transaction that lowered them is
-    // congestion: this is the price in the block after it.)
+    // up at once, to 2, and the block of the transaction that lowered
+    // them is congestion, which is one more: this is the price in the
+    // block after it, where a page is told now of the rise that follows
+    // a busy block.)
     let after_thresholds = prices(&chain).0;
     println!("BANDWIDTH after its thresholds were lowered: {after_thresholds}");
 
@@ -482,7 +484,10 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     // BANDWIDTH: up after each busy block, and down again when the blocks
     // are empty. THE FIGURES THE OLD SERVICE GAVE FOR THIS RUN, as a page
     // was told them.
-    assert_eq!(after_thresholds, 2);
+    // (The page after the thresholds were lowered follows a busy block:
+    // it was told 2 then, and the rise of that block one block later. By
+    // the relation above the test it is told that rise now.)
+    assert_eq!(after_thresholds, 3);
     const NET_TOLD_THEN: [u64; BLOCKS] = [
         1, 1, 2, 3, 4, 5, 7, 9, 6, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ];
