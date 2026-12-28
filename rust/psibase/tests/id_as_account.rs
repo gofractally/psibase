@@ -4,8 +4,9 @@
 //!
 //! A claim's 8 bytes WERE the id of code, while a claim named its code by
 //! an id: the first 8 bytes of the SHA-256 of the stored code. (A claim
-//! names its code by all 32 bytes now; the id, `code_id`, stays in the
-//! library until the table that binds ids leaves, and this test with it.)
+//! names its code by all 32 bytes now, and the table that bound ids is
+//! gone; the id, `code_id`, stays in the library until its last callers
+//! are turned, and this test with it.)
 //! A reader that still took the 8 bytes for an account's number asked
 //! whatever account has that number. This test says, from the
 //! name coding (`psibase_names`) and the rule of the accounts service

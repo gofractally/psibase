@@ -708,14 +708,14 @@ Changed and compiled, NOT run by those tests: the checkers `verify-384`, `verify
 (Falcon) and `verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a
 credential (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which
 moves with the other node's half. The tests of `verify-384` and of `auth-recover` that
-sign a transaction form its claim with the id of the checker's code (`Chain::key_claim`
-of the tester library, which reads the id from the test's chain); those of
+sign a transaction form its claim with the hash of the checker's code (`Chain::key_claim`
+of the tester library, which reads the hash from the test's chain); those of
 `auth-recover` are not run yet, those of `verify-384` are (below).
 The tests of `verify-384`, `verify-fn5` and `verify-mld` that run `verifySys` by itself
-name the id of the checker's code too, in the action and in the claim they hand it
-(`Chain::code_id_of`, `psibase::key_claim`): the tester runs such an action as the node
-runs a claim's code, by id, and an account's number there is refused (V2) before any
-code runs. THE TESTER COUNTS THAT RUN AS A NODE COUNTS ITS OWN PRE-CHECK OF A CLAIM
+name the hash of the checker's code too, in the action and in the claim they hand it
+(`Chain::code_hash_of`, `psibase::key_claim`): the tester runs such an action as the node
+runs a claim's code, by hash, and 32 bytes that are the hash of no code the chain holds
+are refused (V3 of H.3) before any code runs. THE TESTER COUNTS THAT RUN AS A NODE COUNTS ITS OWN PRE-CHECK OF A CLAIM
 (4.5), in the tester program written in Rust: a claim's action by itself has no
 transaction, so no budget and no pair, and the run is given one more than the larger
 limit of the record's two pairs, with nothing drawn for a code or a page
@@ -8656,9 +8656,12 @@ written there and in 3.2 with the width landing, and 5.3 has it for a producer's
 - **Five texts**: `the code's id is zero, which names no code`; `the code's id is bound to
   other code`; `CodeIdRow has invalid format`; `CodeIdRow has incorrect key`; `CodeIdRow
   has incorrect codeId`.
-- **In the library** (`rust/psibase/src/claims.rs`, `native_tables.rs`): `CodeId`,
-  `code_id`, `claimed_code_id`, `bind_code_id`, `CodeIdRefusal`, `CodeIdRow`,
-  `code_id_key`, `CODE_ID_TABLE`. `key_claim` stays and takes a hash. **In the node**:
+- **In the library** (`rust/psibase/src/claims.rs`, `native_tables.rs`):
+  `claimed_code_id`, `bind_code_id`, `CodeIdRefusal`, `CodeIdRow`, `code_id_key`,
+  `CODE_ID_TABLE`. `CodeId` and `code_id` LEAVE LAST, with the signers, the testers, the
+  tools and the scripts of Hc (H.9): they stay until the plugins and the tests that
+  still call them are turned, and find no code for a node meanwhile. `key_claim` stays
+  and takes a hash. **In the node**:
   `code_of_id` becomes the lookup of H.3; `code_id_of_number` goes (H.5); `bind_code` and
   its two callers go.
 - **Of the node's shortcut** (3.2; 4.5; read: `claim_memory.rs`, which keeps each called
@@ -9479,7 +9482,7 @@ changed or does not compile. So Hc holds, of each:
   `makeVerifyByHash` (`libraries/psibase/common/include/psibase/serviceEntry.hpp`), and
   the line does not compile until it is moved to enter the code the hash names. The
   same call is in a test of that program,
-  `libraries/psibase/native/tests/PsizamTests.cpp` (:1462, the action a token is made
+  `libraries/psibase/native/tests/PsizamTests.cpp` (:1522, the action a token is made
   over), which stops compiling with it. Both are left so on purpose.
   A LINE THE COMPILER FORCES IS NOT THE WHOLE OF WHAT A FILE OWES: the entry by hash,
   the lookup of H.3 and a block's claim run from the list are whole features of that
@@ -9517,8 +9520,10 @@ changed or does not compile. So Hc holds, of each:
   lines, `AuthSig`'s link line and one test case. TAKEN OUT, to come back with the other
   half. (DONE FOR `AuthSig`: its build line and its link line, and its name off the list
   `SERVICES` of the top build file, which only names the files the services' build
-  leaves behind and which no rule installs, packs, cleans or copies by. `Producers`
-  follows with the merge of the producers' app, which changes that folder whole.) No
+  leaves behind and which no rule installs, packs, cleans or copies by. DONE FOR
+  `Producers` TOO, after the merge of the producers' app: its C++ build,
+  `src/Producers.cpp`, is out of the build
+  (`packages/system/Producers/CMakeLists.txt`).) No
   package carries either: the package `Producers` carries the Rust service, and
   no package names `AuthSig.wasm` (by a search). ONE FILE OF A TEST NAMES BOTH MODULES:
   `rust/node/psizam/tests/engine-data/recorded/services.txt`, the recorded list of the
@@ -10632,7 +10637,8 @@ verifiers. With this step:
 | `regCandidate(endpoint, claim, proof)` | the claim's hash is listed: `listed` of the status row's record, the pending one where a change is pending | `a producer's claim names code the consensus does not list` |
 | | that code accepts the proof of the key: the library's `checker_accepts` (3.5), which asks by hash in the run mode `verify` and takes `true` only | `the claim's code did not accept the proof` |
 | `regFinality` | the same two, by the action `verifyPop`: a second function of the library beside `checker_accepts`, for that action | the same two |
-| `setProducers` (a chain's first block), `takeKey`, and the vote that decides a change of the set (`Admit`, `Remove`, `Set`, by `propose` or `vote`) | nothing of a claim's code, by the service. The node asks the claims rule of the record the action would write, at the service's put of the status row (5.2; `verify_status_change`) | refused by the node, in its words (`a producer's claim names a verify service the chain does not have yet`), cause `argument`; the service writes no second check |
+| `takeKey`, and the vote that decides a change of the set (`Admit`, `Remove`, `Set`, by `propose` or `vote`) | nothing of a claim's code, by the service. The node asks the claims rule of the record the action would write, at the service's put of the status row (5.2; `verify_status_change`) | refused by the node, in its words (`a producer's claim names a verify service the chain does not have yet`), cause `argument`; the service writes no second check |
+| `setProducers` (a chain's first block) | nothing of a claim's code, by the service; and nothing by the node either, which asks nothing of a first block's claims yet (the row `setProducers` of the table below: NONE YET) | nothing refuses it yet |
 
 (The service has no `setConsensus`, `addProducer`, `removeProducer` or `setFinality` any
 more: the producers decide a change of their set by the votes of their accounts, and
@@ -11184,11 +11190,14 @@ The list and a producer's claim:
     (`system_services.rs`): two keys registered while the record lists their code; the
     code's account loses its flag and the record lists it no more; `takeKey`, and the
     vote that decides an admission, are each refused BY THE NODE in L5's words, cause
-    `argument`, and the set in force is what it was. Fails with the claims rule taken
-    out of the node's check of the put. The service writes no check at these actions
-    (5.5), so there is no test of one: `a_set_names_listed_code`, a refusal by the
-    service, is STRUCK. `setProducers` is a first block's: 17. (No action sets a sum's
-    code any more: 5.5.)
+    `argument`, and the set in force is what it was. Fails with BOTH of the node's
+    calls taken out of its check of the put (`check_claims_are_listed` and
+    `claims_are_held`, in `verify_status_change`), and only so: code that is held is
+    listed, and both calls refuse in the same words with the same cause, so with the
+    first call alone taken out no test turns red and none can. The service writes no
+    check at these actions (5.5), so there is no test of one: `a_set_names_listed_code`,
+    a refusal by the service, is STRUCK. `setProducers` is a first block's: 17. (No
+    action sets a sum's code any more: 5.5.)
 22. (P) the tests of the producers' authority that are there, unchanged and green.
 
 What a signer is told:
@@ -11433,6 +11442,20 @@ they go green with 5f, while the lists still compare A's entries with B's own, i
 INFERRED: the test chains are booted from one set of packages, so the two lists are
 equal. Where that does not hold they go green with 5g, and the landing of 5f says so.
 That they fit the budget stated by count is likely and not shown (5.7).
+
+OWED AT 5f, AND NOT IN THE TREE BEFORE IT. Three tests, named here so that the landing
+of 5f is held to each:
+- test 34, `a_checker_that_answers_false_fails_the_proof`: until it is written, place
+  4's refusal `the claim's code did not accept the proof` has no test;
+- test 35, `the_relays_checker_replaced_since_the_claim_was_formed`: until it is
+  written, place 2 at the service (the code of `verify-rly` replaced, or its flag lost,
+  after the claim was formed) is held by the core's test of `is_among` alone
+  (`a_relay_claim_names_the_code_it_is_given`, `packages/user/Relay/core/src/tests.rs`);
+- a test of the carrier's read of the relay's checker (`relay_checker`,
+  `packages/user/Relay/carrier/src/main.rs`): it refuses an account with no code row,
+  without the verify flag, with a hash of 32 zero bytes or with a `vmType` that is not
+  0, and reads the hash as hex text from `setcode`'s query. It was compiled for the
+  host and never run, and no test holds it.
 
 `verify-rly` loses its flag (5.11, 10), a descent is taken in parts (5.11, 11) and the
 point that is open (5.11, 17) come after this order, each as a step written out when it
