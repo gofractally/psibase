@@ -7835,3 +7835,90 @@ TEST_CASE("Transact: a gateway that is not well formed")
    // no gateway, written as an absent argument
    CHECK(TraceResult(asked(bob, std::vector<char>{})).failed(words));
 }
+
+// THE SIGN-IN DOOR ASKS AS A GATEWAY (r-transact, POST /login). The door
+// lets a request in as an account on the answer of the account's auth
+// service. It is a node's gateway that asks, and nobody is signed in yet:
+// the question carries `AuthInterface::gatewayFlag` and no sign-in. So an
+// account that is left to its host (auth-any, with host data) is not signed
+// in at this door, whoever asks and with whatever claims: its sign-in is
+// its host's to give. Every other account is answered as before: an open
+// account signs in with no key (below), an account with a key under its
+// key (the cases further up).
+namespace
+{
+   // A sign-in as `account` with no claim and no proof: all that an account
+   // which asks for no key signs in with. `number` tells one from the next.
+   HttpReply signInWithoutKey(TestChain&    t,
+                              AccountNumber account,
+                              AccountNumber anyService,
+                              std::uint32_t number)
+   {
+      const Tapos tapos{.expiration = std::chrono::time_point_cast<std::chrono::seconds>(
+                                          std::chrono::system_clock::now()) +
+                                      std::chrono::seconds(10),
+                        .flags = Tapos::do_not_broadcast_flag};
+      transactor<LoginInterface> login{account, anyService};
+      return t.post(
+          Transact::service, "/login",
+          RawBody{"application/octet-stream",
+                  psio::to_pssz(signInWith(tapos, login.loginSys("psibase.io", number), {}))});
+   }
+}  // namespace
+
+// FAULT this keeps out: the door asks with `firstAuthFlag` alone. auth-any
+// then answers as it answers a block (yes, and nothing is read), and
+// whoever names an account that is left to its host is signed in as it.
+// FAULT: the door refuses every account on auth-any, so an open account,
+// which asks for nothing, cannot sign in.
+TEST_CASE("Nobody signs in at /login as an account that is left to its host")
+{
+   SignIns       f;
+   auto&         t      = f.t;
+   std::uint32_t number = 0;
+   auto          signIn = [&](AccountNumber account)
+   { return signInWithoutKey(t, account, f.getUser, ++number); };
+   // Signed in, and the token is the account's
+   auto taken = [&](AccountNumber account)
+   {
+      INFO("as " << account.str());
+      const auto token = tokenOfSignIn(signIn(account));
+      CHECK(f.who({bearer(token)}) == "200 \"" + account.str() + "\"");
+   };
+   // Refused by the account's auth service: no token
+   auto refused = [&](AccountNumber account)
+   {
+      auto reply = signIn(account);
+      INFO("as " << account.str() << ": " << replyText(reply));
+      CHECK(static_cast<int>(reply.status) == 400);
+      CHECK(replyText(reply).find("Login failed") != std::string::npos);
+      CHECK(replyText(reply).find("access_token") == std::string::npos);
+   };
+
+   // Both are open: each signs in with no key
+   taken(f.alice);
+   taken(f.bob);
+
+   // alice is left to her host. Nobody signs in as her here; bob is open
+   // as before.
+   REQUIRE(t.from(f.alice).to<AuthAny>().setHost(std::vector<char>{1, 2, 3}).succeeded());
+   refused(f.alice);
+   taken(f.bob);
+
+   // AN OWNED ACCOUNT IS ITS OWNER'S (auth-delg): the question goes on to
+   // the owner's service as it came. carol is alice's and is refused as
+   // alice is; dave is bob's and signs in as bob does.
+   auto carol = t.addAccount("carol"_a);
+   REQUIRE(t.from(carol).to<AuthDelegate>().setOwner(f.alice).succeeded());
+   REQUIRE(t.from(carol).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   auto dave = t.addAccount("dave"_a);
+   REQUIRE(t.from(dave).to<AuthDelegate>().setOwner(f.bob).succeeded());
+   REQUIRE(t.from(dave).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   refused(carol);
+   taken(dave);
+
+   // The host data removed: alice is open again, and carol with her
+   REQUIRE(t.from(f.alice).to<AuthAny>().setHost(std::vector<char>{}).succeeded());
+   taken(f.alice);
+   taken(carol);
+}
