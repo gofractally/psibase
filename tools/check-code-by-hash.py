@@ -673,8 +673,6 @@ LISTED = together(
         packages/system/VerifyP384/listing/signer-vectors.json  verifier given an account=1
     ''', why=MODULE_OF),
     listed(SET, 'Hc', FORMS, '''
-        packages/local/XAdmin/src/Handover.cpp
-        packages/local/XSignup/src/XSignup.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
         doc/verify-sig/diff/gen_cases.cpp
@@ -703,7 +701,6 @@ LISTED = together(
     listed(CPP, CPP_FOLLOWS, TEXT, '''
         doc/verify-sig/lean/VerifySig.cpp
         libraries/net/test/test_snapshot_tools.cpp
-        packages/local/XSignup/test/XSignup-test.cpp
         packages/system/AuthSig/test/src/AuthSig-control-test.cpp
         packages/system/Transact/test/VerifyFlagsService.cpp
     '''),
