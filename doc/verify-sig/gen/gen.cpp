@@ -1,6 +1,6 @@
 // Generates packed verifySys actions (the exact bytes the node hands to
 // VerifySig via getCurrentAction) for secp256k1 and secp256r1, valid and
-// invalid, built the same way as psibase::makeVerify.
+// invalid, built by psibase::makeVerify.
 #include <botan/auto_rng.h>
 #include <botan/ec_group.h>
 #include <botan/ecdsa.h>
@@ -34,16 +34,17 @@ int main(int argc, char** argv)
       Botan::PK_Signer signer(key, rng, "Raw", Botan::Signature_Format::Standard);
       auto             sig = signer.sign_message(hash, rng);
 
-      Claim             claim{AccountNumber{"verify-sig"}, {spki.begin(), spki.end()}};
+      // A claim names its code by the code's hash, and no verifier reads
+      // that member: these 32 bytes are made up.
+      Checksum256 code;
+      code.fill(0xc5);
+      Claim             claim{code, {spki.begin(), spki.end()}};
       std::vector<char> proof(sig.begin(), sig.end());
       std::cout << curve << ": spki " << spki.size() << " bytes, signature " << sig.size()
                 << " bytes\n";
-      auto make = [&](const std::vector<char>& p)
-      {
-         return Action{.service = claim.service,
-                       .method  = MethodNumber{"verifySys"},
-                       .rawData = psio::to_frac(std::tie(hash, claim, p))};
-      };
+      // The entry of a claim's code, formed in the library's one place
+      // (psibase/serviceEntry.hpp)
+      auto make = [&](const std::vector<char>& p) { return makeVerify(hash, claim, p); };
       write(dir + "/" + curve + "_valid.bin", make(proof));
       auto bad = proof;
       bad[40] ^= 1;

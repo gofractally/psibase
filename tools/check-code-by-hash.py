@@ -674,8 +674,6 @@ LISTED = together(
     listed(SET, 'Hc', FORMS, '''
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
-        doc/verify-sig/diff/gen_cases.cpp
-        doc/verify-sig/gen/gen.cpp
         libraries/net/test/test_exact_bytes.cpp
         libraries/psibase/native/src/TransactionContext.cpp
         libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
@@ -687,7 +685,6 @@ LISTED = together(
         programs/snapshot/load-snapshot.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, TEXT, '''
-        doc/verify-sig/lean/VerifySig.cpp
         libraries/net/test/test_snapshot_tools.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
