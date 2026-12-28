@@ -68,16 +68,18 @@ fn an_account_that_is_a_sub_account_is_refused() {
 #[test]
 fn a_description_says_nothing_of_tests() {
     let says = "account, name, [service], [query], [index.N], [validate], [nodelocal], [plugin], [cli], [pages], [lib.NAME], [dependencies]";
-    for written in [
-        "[tests]\nentry = \"tests/web.ts\"\n",
-        "tests = \"tests/web.ts\"\n",
-        "[tests.browser]\n",
-    ] {
+    let said = format!("`tests` is not something an app.toml says. What it can say: {says}. An app's tests are the file tests/web.ts; nothing here describes them");
+    for written in ["[tests]\nentry = \"tests/web.ts\"\n", "[tests.browser]\n"] {
         assert_eq!(
             refused(&format!("account = \"x\"\n[service]\n{written}")),
-            format!("app.toml line 3: `tests` is not something an app.toml says. What it can say: {says}. An app's tests are the file tests/web.ts; nothing here describes them")
+            format!("app.toml line 3: {said}")
         );
     }
+    // (a key of that name, which is written above the first table)
+    assert_eq!(
+        refused("account = \"x\"\ntests = \"tests/web.ts\"\n[service]\n"),
+        format!("app.toml line 2: {said}")
+    );
     // (another unknown table is told the list, and no more)
     assert_eq!(
         refused("account = \"x\"\n[service]\n[test]\n"),

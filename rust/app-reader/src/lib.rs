@@ -96,6 +96,9 @@
 //! where the build writes it.
 //!
 //! A key or table that is not known is refused, never passed over.
+//! Nothing here is about tests: an app has tests when its folder has the
+//! file `tests/web.ts`, and a `tests` table or key is refused like any
+//! other that is not known.
 //!
 //! WHAT THE READER IS GIVEN. It has no folder to look into. [`read`] is
 //! given the bytes of `app.toml`, the names of the project's files, and
@@ -557,12 +560,12 @@ impl Reader<'_> {
                 }
                 "dependencies" => written = self.dependencies(item, line)?,
                 other => {
-                    return fault(
-                        line,
-                        format!(
-                        "`{other}` is not something an {DESCRIPTION} says. What it can say: {SAYS}"
-                    ),
-                    )
+                    // (what is often looked for here, and where it is)
+                    let besides = match other {
+                        "tests" => ". An app's tests are the file tests/web.ts; nothing here describes them",
+                        _ => "",
+                    };
+                    return fault(line, format!("`{other}` is not something an {DESCRIPTION} says. What it can say: {SAYS}{besides}"));
                 }
             }
         }
