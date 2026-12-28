@@ -510,8 +510,6 @@ LISTED = together(
         doc/consensus/vectors/peer-messages.json
         packages/local/XAdmin/ui/e2e/production-walk.mjs
         packages/system/AuthSig/test/vectors/record-pql.json
-        packages/user/Bridge/live/two-chains.sh
-        packages/user/Relay/live/two-chains.sh
         rust/node/psinode-prover/fixtures/keys.json
         rust/node/psinode-prover/fixtures/prover-check.json
         tools/roles-demo/roles-demo-check.sh
