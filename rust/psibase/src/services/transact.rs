@@ -66,6 +66,20 @@ pub mod auth_interface {
     /// sender of the first action of a transaction.
     pub const FIRST_AUTH_FLAG: u32 = 0x4000_0000;
 
+    /// A node's own gateway asks.
+    ///
+    /// This flag says that the question is asked for a transaction
+    /// that came to this node over HTTP and is in no block yet. It is
+    /// never set while a block is applied, nor for a transaction
+    /// received from another node: the answer a block gets does not
+    /// depend on it.
+    ///
+    /// Most auth services take no notice of it: a key decides
+    /// everywhere. A service that leaves an account to the node that
+    /// hosts it answers by it. A service that passes the question on
+    /// to another account's service passes the flag on unchanged.
+    pub const GATEWAY_FLAG: u32 = 0x2000_0000;
+
     /// Authenticate a top-level action or a `runAs` action
     ///
     /// * `flags`:          0 or more of the flag constants or'ed

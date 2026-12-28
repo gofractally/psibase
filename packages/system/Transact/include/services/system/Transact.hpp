@@ -57,6 +57,22 @@ namespace SystemService
       /// sender of the first action of a transaction.
       static constexpr uint32_t firstAuthFlag = 0x4000'0000;
 
+      /// See header
+      ///
+      /// A node's own gateway asks.
+      ///
+      /// This flag says that the question is asked for a transaction
+      /// that came to this node over HTTP and is in no block yet. It is
+      /// never set while a block is applied, nor for a transaction
+      /// received from another node: the answer a block gets does not
+      /// depend on it.
+      ///
+      /// Most auth services take no notice of it: a key decides
+      /// everywhere. A service that leaves an account to the node that
+      /// hosts it answers by it. A service that passes the question on
+      /// to another account's service passes the flag on unchanged.
+      static constexpr uint32_t gatewayFlag = 0x2000'0000;
+
       /// Authenticate a top-level action or a `runAs` action
       ///
       /// * `flags`:          0 or more of the flag constants or'ed together

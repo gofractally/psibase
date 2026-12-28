@@ -11795,8 +11795,12 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
 // that leaves an account to its host answers by them; every other auth
 // service answers as it did and is not taught the argument.
 
-/// The bit of `flags` that says a node's own gateway asks
-const GATEWAY_FLAG: u32 = 0x2000_0000;
+use psibase::services::transact::auth_interface::GATEWAY_FLAG;
+
+// The bit is one value in both languages (C++ `AuthInterface::gatewayFlag`,
+// packages/system/Transact/include/services/system/Transact.hpp) and is
+// none of the two bits `flags` had.
+const _: () = assert!(GATEWAY_FLAG == 0x2000_0000);
 
 /// No action: what a sign-in asks about
 const NO_ACTION: (AccountNumber, MethodNumber) = (AccountNumber::new(0), MethodNumber::new(0));
