@@ -4,8 +4,9 @@
 // THE CHECK VALUE (store.ts `VaultRecord.check`). A locked vault's record holds nothing that a secret handed in from
 // outside can be checked against: its wrappers open only under a passkey's key, and a state is kept only once there
 // is something to keep. The check value tells whether a secret is this vault's own while the vault is locked (store.ts
-// `opensCheck`). It is written by the opening that has the secret at hand (session.ts `openWith`): at the making, and
-// at the next opening of a record that has none. Once, and never replaced. It stays in this browser's record.
+// `opensCheck`). It is written by the write that makes the vault (store.ts `create`; session.ts `openWith` seals it with
+// the secret at hand), so a record has it from its first write; a record from before, which has none, is given it at
+// its next opening. Once, and never replaced. It stays in this browser's record.
 //
 // THE ROAD. The file and its password are given where the account has a vault (session.ts `restoreVault`): a file
 // whose secret opens the record's check is this vault's own and its secret is held for a few minutes; any other is
@@ -108,7 +109,7 @@ const keyOfOpenVault = async () => {
 };
 /** A check's bytes, to compare. */
 const bytesOf = (check: VaultRecord["check"]) => check && { nonce: bytesToHex(check.nonce), tag: bytesToHex(check.tag) };
-/** THE RECORD HAS NO CHECK: taken out of the stored row by hand. (A record that no opening has written one for.) */
+/** THE RECORD HAS NO CHECK: taken out of the stored row by hand. (A record from before the making wrote one, which no opening has given one since.) */
 const checkTakenOut = () => {
     const { check: _none, ...rest } = record()!;
     rows.set(ID, rest);
@@ -178,7 +179,7 @@ const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> |
     }
 };
 
-describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the opening that has the secret at hand", () => {
+describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the write that makes the vault, and for a record from before by its next opening", () => {
     it("A VAULT THAT IS MADE has it from its making: the vault's own secret opens it, another secret does not, and it opens for no other vault's id", async () => {
         expect(await opened(OWN)).toBe("created");
         const check = record()!.check;
@@ -186,6 +187,21 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the ope
         const own = await keyOfOpenVault();
         const another = stateKey(new Uint8Array(32).fill(9), { chainId: CHAIN, account: "alice" });
         expect([await store.opensCheck(ID, own, check), await store.opensCheck(ID, another, check), await store.opensCheck(`${bytesToHex(CHAIN)}:bob`, own, check)]).toEqual([true, false, false]);
+    });
+
+    it("IT IS IN THE RECORD FROM THE WRITE THAT MAKES THE VAULT (store.ts `create`): the record as that write left it, before any other write of the making touched it, has a check that the vault's own secret opens and another secret does not", async () => {
+        /** Alice's record as each making's own write left it. */
+        const left: (VaultRecord | undefined)[] = [];
+        const create = store.create;
+        vi.spyOn(store, "create").mockImplementation(async (...handed: Parameters<typeof create>) => {
+            const count = await create(...handed);
+            left.push(record());
+            return count;
+        });
+        expect(await opened(OWN)).toBe("created");
+        const own = await keyOfOpenVault();
+        const another = stateKey(new Uint8Array(32).fill(9), { chainId: CHAIN, account: "alice" });
+        expect([left.length, await store.opensCheck(ID, own, left[0]?.check), await store.opensCheck(ID, another, left[0]?.check)]).toEqual([1, true, false]);
     });
 
     it("A VAULT RESTORED FROM ITS BACKUP FILE IN ANOTHER BROWSER has it from its making there: the secret of the vault the file was saved from opens it", async () => {
@@ -212,9 +228,12 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the ope
         expect(await store.opensCheck(ID, own, check)).toBe(true);
     });
 
-    it("WHERE IT CANNOT BE KEPT THE VAULT OPENS ALL THE SAME, and the next opening keeps it", async () => {
+    it("A RECORD THAT HAS NONE, AND IT CANNOT BE KEPT AT ITS NEXT OPENING: THE VAULT OPENS ALL THE SAME, and the opening after that keeps it", async () => {
+        await opened(OWN);
+        checkTakenOut();
+        await store.lock(ID);
         const keeping = vi.spyOn(store, "keepCheck").mockRejectedValueOnce(new Error("the store failed"));
-        expect(await opened(OWN)).toBe("created");
+        expect(await opened(OWN)).toBe("unlocked");
         expect([keeping.mock.calls.length, record()!.check, record()!.cache !== undefined]).toEqual([1, undefined, true]);
         await store.lock(ID);
         expect(await opened(OWN)).toBe("unlocked");
@@ -236,7 +255,8 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the ope
         const second = bytesOf(record()!.check);
         // (The vault is open: the later passkey, found to be alice's, opens no wrapper and is given one.)
         await opened(LATER, { foundOwn: true });
-        expect([record()!.wrappers.length, second, bytesOf(record()!.check), keeping.mock.calls.length]).toEqual([2, first, first, 1]);
+        // (Nor is one kept by a later write of the making: its check is in the write that made the record.)
+        expect([record()!.wrappers.length, second, bytesOf(record()!.check), keeping.mock.calls.length]).toEqual([2, first, first, 0]);
     });
 
     it("ANOTHER TAB'S OPENING WROTE ONE MEANWHILE: this opening leaves that one, whichever of its reads the other came before", async () => {
@@ -472,6 +492,62 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
             wrappers.push(record()!.wrappers.map((w) => w.credentialId[0]));
         }
         expect(wrappers).toEqual(Array.from({ length: n }, () => [ELSEWHERE]));
+    });
+});
+
+describe("A VAULT WHOSE MAKING WAS CUT SHORT right after the write that made its record (store.ts `create`) IS A LOCKED VAULT LIKE ANY OTHER: its record has its check value, and its backup file opens it", () => {
+    /**
+     * What ended the making there. (The maker is told the vault's count right after that write, store.ts `Begun.made`:
+     * what is done then comes before every other write of the making.)
+     */
+    const CUT = ["the tab was closed", "the account was signed out in another tab"] as const;
+    /** What an opening ends with where a lock landed since it began. */
+    const LOCKED_MEANWHILE = "The vault was locked while it was being opened. Use the passkey again.";
+
+    it("for each way it was cut: THE VAULT IS LOCKED AND ITS RECORD HAS ITS CHECK. A file of another vault of hers is refused in the words of that, nothing is held and the record is as it was. A file that holds this vault's own secret is taken and its secret held, and a new passkey of hers then opens the vault, with its wrapper beside the first and an app's key as that secret makes it", async () => {
+        const said: unknown[] = [];
+        const expected: unknown[] = [];
+        for (const cut of CUT) {
+            // (Another vault of hers, made in another browser with another passkey: its file.)
+            await anotherBrowser();
+            await opened(ELSEWHERE, { fresh: true });
+            const anothers = await session.backupFile("alice", PASSWORD);
+            // (The vault her own passkey makes in another browser: its file holds the secret that passkey makes wherever
+            // it makes her vault. One of an app's keys under it.)
+            await anotherBrowser();
+            await opened(OWN, { fresh: true });
+            const itsOwn = await session.backupFile("alice", PASSWORD);
+            const key = await appKey();
+            // HERE THE SAME PASSKEY MAKES HER VAULT, AND THE MAKING IS CUT SHORT.
+            await anotherBrowser();
+            const ended = await ending(
+                opened(OWN, {
+                    begun: {
+                        locks: 0,
+                        made: () => {
+                            if (cut === CUT[0]) throw new Error(CUT[0]);
+                            void store.lock(ID, false);
+                        },
+                    },
+                }),
+            );
+            const v = await store.recall(ID);
+            v?.fill(0);
+            const left = { ended, open: v !== undefined, hasCheck: store.hasCheck(record()) };
+            const before = copied();
+            const ofAnother = { said: await given(anothers), held: await held(), record: record() };
+            const ofItsOwn = { said: await given(itsOwn), held: await held() };
+            const then = { opened: await ending(opened(LATER, { takesHeld: true })), wrappers: record()!.wrappers.map((w) => w.credentialId[0]), key: await ending(appKey()), held: await held() };
+            said.push({ cut, left, ofAnother, ofItsOwn, then });
+            expected.push({
+                cut,
+                left: { ended: cut === CUT[0] ? CUT[0] : LOCKED_MEANWHILE, open: false, hasCheck: true },
+                ofAnother: { said: ANOTHER_VAULT, held: false, record: before },
+                ofItsOwn: { said: undefined, held: true },
+                then: { opened: "unlocked", wrappers: [OWN, LATER], key, held: false },
+            });
+        }
+        expect(said).toEqual(expected);
     });
 });
 

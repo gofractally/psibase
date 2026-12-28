@@ -209,7 +209,12 @@ export const openWith = async (
             v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
             // (Wrapped BEFORE the vault is made: the making reads and writes in one transaction, which waits for
             // nothing. It makes nothing where what this unlock read as it began no longer stands.)
-            since = await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived), began);
+            // THE CHECK VALUE OF V (gofractally/psibase#3461; store.ts `VaultRecord.check`) IS WRITTEN BY THE MAKING
+            // ITSELF: sealed here, while V is at hand, and handed to the one write that makes the record. A vault's
+            // record is never without it, however the making ends after that write.
+            const checkKey = stateKey(v, { chainId: await chainId(), account });
+            const check = await store.sealCheck(id, checkKey).finally(() => checkKey.fill(0));
+            since = await store.create(id, await store.wrap(id, key, credentialId, v), check, restoring?.state, forNewAccount, !!derived && same(v, derived), began);
             began.made?.(since);
             outcome = restoring ? "restored" : "created";
         } else {
@@ -283,11 +288,11 @@ export const openWith = async (
                 // Not kept this time.
             }
         }
-        // THE CHECK VALUE OF V (gofractally/psibase#3461; store.ts `VaultRecord.check`) is kept while V is at hand: at
-        // the making, and at the next opening of a record that has none. Once, and never replaced: the write looks at
-        // the record as it is then, and what this opening read of it is looked at here only to spare the sealing. (As
+        // A RECORD FROM BEFORE THE MAKING WROTE THE CHECK VALUE OF V (above) is given it at its next opening, while V
+        // is at hand. Not a vault made just now: its record has it. Once, and never replaced: the write looks at the
+        // record as it is then, and what this opening read of it is looked at here only to spare the sealing. (As
         // with P: keeping it never stops a vault from opening.)
-        if (!record?.check) {
+        if (record && !record.check) {
             const checkKey = stateKey(v, { chainId: await chainId(), account });
             try {
                 await store.keepCheck(id, checkKey, since);

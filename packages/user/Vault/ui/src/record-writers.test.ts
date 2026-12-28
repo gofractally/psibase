@@ -141,6 +141,8 @@ const readsOf = async (fresh: () => Promise<unknown>, step: () => Promise<unknow
 
 /** A wrapper as the store keeps one (the store does not open it). */
 const wrapper = (n: number): Wrapper => ({ credentialId: new Uint8Array(16).fill(n), nonce: new Uint8Array(12).fill(n), wrapped: new Uint8Array(48).fill(n) });
+/** The check value of the secret that the passkey `secret` makes for alice's vault, made by what the vault's making makes it with (store.ts `sealCheck`). */
+const checkOf = (secret: number) => store.sealCheck(ID, stateKey(passkey(secret).p, { chainId: CHAIN, account: "alice" }));
 
 /**
  * ALICE'S VAULT AS A SIGN-UP LEAVES IT, in storage that is emptied first: made for a new account (so not yet the
@@ -249,12 +251,13 @@ describe("TWO WRITERS OF ONE RECORD LOSE NEITHER WRITE: the second is started as
             rows.clear();
         };
         const make = () => throughDoor(k);
+        const check = await checkOf(0x2c);
         const said: unknown[] = [];
         const n = await readsOf(empty, make);
         expect(n).toBeGreaterThan(1);
         for (let nth = 1; nth <= n; ++nth) {
             await empty();
-            const other = asItIsRead(nth, () => store.create(ID, wrapper(0x2c)));
+            const other = asItIsRead(nth, () => store.create(ID, wrapper(0x2c), check));
             const first = await ending(make());
             const second = await other();
             // (Which of the two was answered that it made the vault, and whose wrapper the vault keeps.)
@@ -470,7 +473,7 @@ describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK
     const theirsOver = async (done: (typeof NEW)[number]): Promise<VaultRecord> => {
         const left = record()!;
         const k = passkey(LATER);
-        if (done === NEW[0]) await store.create(ID, wrapper(LATER), undefined, true, false, { locks: locks() });
+        if (done === NEW[0]) await store.create(ID, wrapper(LATER), await checkOf(LATER), undefined, true, false, { locks: locks() });
         else await throughDoor(k, { forNewAccount: true, derived: k.p });
         const theirs = record()!;
         rows.set(ID, left);
@@ -554,6 +557,135 @@ describe("A SIGN-UP THAT STARTS A VAULT AGAIN MOVES THE VAULT'S COUNT, AS A LOCK
         }).toEqual({ ended: "created", moved: 1, told: [was + 1], madeFor: [LATER], checkOfItsSecret: true, openWithItsSecret: true });
         expect([await ending(store.confirm(ID, was)), record()!.provisional]).toEqual([LOCKED_MEANWHILE, true]);
         expect([await ending(store.confirm(ID, told[0])), record()!.provisional]).toEqual([undefined, undefined]);
+    });
+
+    it("A CHANGE TO THE STATE OF THE VAULT THAT WAS LEFT, OPEN (a sub-seed is made: `createErasable`), AND THE VAULT IS MADE ANEW BY A NEW SIGN-UP OF THE NAME RIGHT BEFORE EACH READ THE CHANGE MAKES OF THE RECORD: NOTHING SEALED UNDER THE SECRET OF THE VAULT THAT IS GONE IS WRITTEN TO THE NEW ONE, whose state its own secret opens afterwards. The change is the new vault's own where it read that vault's secret, is refused with the sentence a lock has where it read the old one's and had not written yet, and where it had written, what it wrote went with the vault that was left", async () => {
+        const at = `notes\n${ERASABLE}one`;
+        const make = () => session.createErasable("alice", "notes", `${ERASABLE}one`);
+        const later = passkey(LATER);
+        /** The record of the new sign-up, through and open with its own secret, made by the store over the vault that was left (which is put back here). */
+        const theirsOpen = async (): Promise<VaultRecord> => {
+            const left = record()!;
+            await throughDoor(later, { forNewAccount: true, derived: later.p });
+            const theirs = record()!;
+            rows.set(ID, left);
+            return theirs;
+        };
+        /** The sub-seeds the vault that is there holds, read with the new sign-up's secret; or that this secret does not open the state. */
+        const heldByTheirs = async (): Promise<string> => {
+            try {
+                return Object.keys((await store.readContents(ID, stateKey(later.p, { chainId: CHAIN, account: "alice" }))).erasable ?? {}).join(", ") || "no sub-seed";
+            } catch {
+                return "ITS OWN SECRET DOES NOT OPEN ITS STATE";
+            }
+        };
+        const OWN_CHANGE = `done; written to the new vault: revision, state; the new vault holds: ${at}`;
+        const REFUSED = `${LOCKED_MEANWHILE}; written to the new vault: nothing; the new vault holds: no sub-seed`;
+        const WENT_WITH_THE_OLD = "done; written to the new vault: nothing; the new vault holds: no sub-seed";
+        const n = await readsOf(signedUp, make);
+        expect(n).toBeGreaterThan(2);
+        const said: { nth: number; what: string }[] = [];
+        for (let nth = 1; nth <= n; ++nth) {
+            await signedUp();
+            const theirs = await theirsOpen();
+            let seen = 0;
+            reads = (id) => {
+                if (id === ID && ++seen === nth) rows.set(ID, theirs);
+            };
+            const ended = await ending(make());
+            reads = undefined;
+            said.push({ nth, what: `${ended === undefined ? "done" : String(ended)}; written to the new vault: ${writtenTo(theirs)}; the new vault holds: ${await heldByTheirs()}` });
+        }
+        // (Each ending is one of the three, and nothing else.)
+        expect(said.filter((s) => ![OWN_CHANGE, REFUSED, WENT_WITH_THE_OLD].includes(s.what))).toEqual([]);
+        // (And each was seen: the vault made anew before the change read any secret; between that reading and the write; after the write.)
+        expect(new Set(said.map((s) => s.what))).toEqual(new Set([OWN_CHANGE, REFUSED, WENT_WITH_THE_OLD]));
+    });
+
+    /**
+     * ALICE'S VAULT AS `signedUp` LEAVES IT, EXCEPT THAT ITS RECORD KEEPS NO CHECK VALUE: a record from before the making
+     * wrote one, open, which no opening has given one since. The check value that was taken out of it.
+     */
+    const signedUpNoCheck = async (): Promise<VaultRecord["check"]> => {
+        await signedUp();
+        const { check, ...lies } = record()!;
+        rows.set(ID, lies);
+        return check;
+    };
+
+    it("THE SAME CHANGE, WITH THE TWO RECORDS AS THEY CAN ALSO LIE: the vault that was left keeps no check value (its record is from before a making wrote one), or the new sign-up has made the vault anew and written nothing more yet (the record as the making's own write leaves it, not open), or both. NOTHING SEALED UNDER THE SECRET OF THE VAULT THAT IS GONE IS WRITTEN TO THE NEW ONE, at whichever read the vault was made anew: the new vault's record stays byte for byte the new sign-up's, but where the change read that vault's own secret and is its own", async () => {
+        const at = `notes\n${ERASABLE}one`;
+        const make = () => session.createErasable("alice", "notes", `${ERASABLE}one`);
+        /** Whether the record of the vault that was left keeps a check value. */
+        const KEEPS = ["the vault that was left keeps its check value", "the vault that was left keeps no check value"] as const;
+        const leftOpen = (keeps: (typeof KEEPS)[number]): Promise<unknown> => (keeps === KEEPS[0] ? signedUp() : signedUpNoCheck());
+        /** The sub-seeds the vault that is there holds, read with the new sign-up's secret; or that this secret does not open the state. */
+        const heldByTheirs = async (): Promise<string> => {
+            try {
+                return Object.keys((await store.readContents(ID, stateKey(passkey(LATER).p, { chainId: CHAIN, account: "alice" }))).erasable ?? {}).join(", ") || "no sub-seed";
+            } catch {
+                return "ITS OWN SECRET DOES NOT OPEN ITS STATE";
+            }
+        };
+        /** How many of the change's reads of the record come before its write is made: the one that reads the vault's secret, the one that reads the state, and the one inside the transaction that writes. */
+        const UP_TO_ITS_WRITE = 3;
+        const said: unknown[] = [];
+        const expected: unknown[] = [];
+        for (const keeps of KEEPS)
+            for (const done of NEW) {
+                // (Both records as a making that went through leaves them: the row above.)
+                if (keeps === KEEPS[0] && done === NEW[1]) continue;
+                const n = await readsOf(() => leftOpen(keeps), make);
+                expect(n).toBeGreaterThan(UP_TO_ITS_WRITE);
+                for (let nth = 1; nth <= n; ++nth) {
+                    await leftOpen(keeps);
+                    const theirs = await theirsOver(done);
+                    let seen = 0;
+                    reads = (id) => {
+                        if (id === ID && ++seen === nth) rows.set(ID, theirs);
+                    };
+                    const ended = await ending(make());
+                    reads = undefined;
+                    const row = { keeps, done, nth };
+                    said.push({ ...row, ended: ended === undefined ? "done" : ended, written: writtenTo(theirs), holds: await heldByTheirs() });
+                    // (Made anew before the change read any secret: it reads the new vault's, which is the new vault's
+                    // own change where that vault is open, and where it is not yet there is no secret to read.)
+                    if (nth === 1) expected.push(done === NEW[1] ? { ...row, ended: "done", written: "revision, state", holds: at } : { ...row, ended: "the vault is locked", written: "nothing", holds: "no sub-seed" });
+                    else expected.push({ ...row, ended: nth <= UP_TO_ITS_WRITE ? LOCKED_MEANWHILE : "done", written: "nothing", holds: "no sub-seed" });
+                }
+            }
+        expect(said).toEqual(expected);
+    });
+
+    it("A RECORD FROM BEFORE, WITH NO CHECK VALUE, IS GIVEN ONE BY ANOTHER TAB'S OPENING OF THE SAME VAULT right before each read that a change to its state makes of it (a sub-seed is made: `createErasable`). Where that came between the change's reading of the state and its write, THE CHANGE IS REFUSED ONCE with the sentence a lock has and nothing of it is written, and ASKED AGAIN IT IS MADE; at every other read it is made at once. The vault's own secret opens the state afterwards, and the sub-seed is in it", async () => {
+        const at = `notes\n${ERASABLE}one`;
+        const make = () => session.createErasable("alice", "notes", `${ERASABLE}one`);
+        /** The sub-seeds alice's state holds, read with the secret of her vault, which is open. */
+        const heldByOwn = async () => {
+            const v = (await store.recall(ID))!;
+            return Object.keys((await store.readContents(ID, stateKey(v, { chainId: CHAIN, account: "alice" }))).erasable ?? {});
+        };
+        /** Which of the change's reads of the record is the one inside the transaction that writes: after the one that reads the vault's secret and the one that reads the state. */
+        const INSIDE_ITS_WRITE = 3;
+        const n = await readsOf(signedUpNoCheck, make);
+        expect(n).toBeGreaterThan(INSIDE_ITS_WRITE);
+        const said: unknown[] = [];
+        for (let nth = 1; nth <= n; ++nth) {
+            const check = await signedUpNoCheck();
+            let seen = 0;
+            // (The other tab's write: the record as it is then, and the check value beside it.)
+            reads = (id) => {
+                if (id === ID && ++seen === nth) rows.set(ID, { ...record()!, check });
+            };
+            const first = await ending(make());
+            reads = undefined;
+            const written = record()!.state !== undefined;
+            const again = first === undefined ? "not asked" : ((await ending(make())) ?? "done");
+            said.push({ nth, first: first ?? "done", written, again, held: await heldByOwn() });
+        }
+        expect(said).toEqual(
+            said.map((_, i) => (i + 1 === INSIDE_ITS_WRITE ? { nth: i + 1, first: LOCKED_MEANWHILE, written: false, again: "done", held: [at] } : { nth: i + 1, first: "done", written: true, again: "not asked", held: [at] })),
+        );
     });
 });
 
