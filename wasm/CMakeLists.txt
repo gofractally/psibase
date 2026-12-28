@@ -107,6 +107,35 @@ function(wasm_test_only_service service)
     endif()
 endfunction()
 
+# One form per service (gofractally/psibase#3523): a service that is
+# written in C++ and in Rust is packed in one form, and the default build
+# compiles no other. ../cmake/ServiceForms.cmake lists those services.
+#
+# psibase_cpp_form(<target> <Name>): call it for the C++ form of a service
+# where psibase_schema(<target> ...) would be called (<target> is <Name>,
+# or <Name>-debug). For a service that has no Rust form, and for one this
+# build packs in its C++ form, it is psibase_schema: the module is part of
+# the default build, and so is its schema, at the top of the build folder.
+# Where the build packs the Rust form, no schema is generated (nothing
+# would read it) and the module leaves `all` for wasm-tests: tests give a
+# chain the C++ module by its name (VerifyK1.wasm, Producers.wasm, ...),
+# and the C++ form is then still compiled by some build.
+#
+# With PSIBASE_BUILD_CPP_NODE, the module of a service the list marks
+# CPP_NODE_TESTS stays in the default build whatever form is packed, as
+# MockTransact does (../packages/CMakeLists.txt): the tests of the node
+# program written in C++ read it by name, and their entries have no
+# fixture. Its schema is still not generated.
+function(psibase_cpp_form target name)
+    if(NOT name IN_LIST PSIBASE_SERVICE_FORMS OR PSIBASE_FORM_${name} STREQUAL "cpp")
+        psibase_schema(${target} OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    elseif(PSIBASE_BUILD_CPP_NODE AND name IN_LIST PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS)
+        # (the module stays where it is, in the default build)
+    else()
+        wasm_test_only(${target})
+    endif()
+endfunction()
+
 # wasm_test_only_directory(<directory>): every target of a directory that
 # holds nothing but tests, and of the directories below it. Call it after
 # the add_subdirectory of that directory.

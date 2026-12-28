@@ -10,8 +10,12 @@ which other forms are refused, changes this file too); that a form which can be
 chosen is taken, and the configure then says so in one line, as long as the
 folder holds it; that a refused form, a value that is neither form and an
 option for a service the list does not have each stop the configure and say
-the service, the value and the reason; and that
-tools/build-time/check-service-forms.py reads the list as CMake does.
+the service, the value and the reason; that
+tools/build-time/check-service-forms.py reads the list as CMake does; and that
+a package is given the module and the schema of the form the build packs, and
+the Rust form of a service is declared only where it is that form
+(psibase_service_form_module, with a made-up cargo_psibase_service that says
+what it was asked to declare).
 
     python3 -I tools/build-time/test/test_service_forms.py
         [--cmake CMAKE] [--generator GENERATOR]
@@ -51,6 +55,25 @@ message(STATUS "cpp=${PSIBASE_CPP_FORM_SERVICES}")
 message(STATUS "rust=${PSIBASE_RUST_FORM_SERVICES}")
 message(STATUS "args=${PSIBASE_SERVICE_FORM_ARGS}")
 message(STATUS "node-tests=${PSIBASE_SERVICE_FORMS_CPP_NODE_TESTS}")
+if(WITH_MODULES)
+    function(cargo_psibase_service target)
+        cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MANIFEST;CRATE;WASM;SCHEMA;UI_EVENTS" "")
+        message(STATUS "declared ${target}=${ARG_MANIFEST}|${ARG_CRATE}")
+        set(${ARG_WASM} made/${ARG_CRATE}.wasm PARENT_SCOPE)
+        set(${ARG_SCHEMA} made/${ARG_CRATE}.schema.json PARENT_SCOPE)
+        if(ARG_UI_EVENTS)
+            set(${ARG_UI_EVENTS} made/${ARG_CRATE}.ui-events.json PARENT_SCOPE)
+        endif()
+    endfunction()
+    foreach(name IN LISTS PSIBASE_SERVICE_FORMS)
+        set(events)
+        if(name STREQUAL "${UI_EVENTS_OF}")
+            set(events UI_EVENTS ui_events)
+        endif()
+        psibase_service_form_module(${name} WASM wasm SCHEMA schema TARGET target ${events})
+        message(STATUS "module ${name}=${wasm}|${schema}|${target}|${ui_events}")
+    endforeach()
+endif()
 '''
 
 
@@ -88,6 +111,12 @@ class Configured:
                                                              'node-tests=')))}
         self.not_default = [line[len(NOT_DEFAULT):] for line in said
                             if line.startswith(NOT_DEFAULT)]
+        # (with -DWITH_MODULES=ON) what each package was given: the module, the schema, the
+        # target and the document of UI events; and what the made-up cargo_psibase_service
+        # was asked to declare: the manifest and the crate, by target
+        self.modules = {name: value.split('|') for name, value in (
+            line[len('module '):].split('=', 1) for line in said if line.startswith('module '))}
+        self.declared = [line[len('declared '):] for line in said if line.startswith('declared ')]
 
 
 class ServiceForms(unittest.TestCase):
@@ -212,6 +241,58 @@ class ServiceForms(unittest.TestCase):
             self.stopped(f"PSIBASE_FORM_{name} is 'rust': {name} is no service with two forms "
                          '(cmake/ServiceForms.cmake lists them: Accounts AuthAny ', ' VerifyR1)',
                          f'-DPSIBASE_FORM_{name}=rust', build=f'build-{at}')
+
+    def given(self, *options, build='build'):
+        """What every package is given and what was declared, held to the forms of that
+        configure: (the configure, the crate of each service)."""
+        with open(LIST, encoding='utf-8') as file:
+            crates = {entry['name']: entry['crate']
+                      for entry in the_check().read_list(file.read())[0]}
+        done = self.chosen('-DWITH_MODULES=ON', *options, build=build)
+        top = os.path.realpath(os.path.join(self.folder.name, build))
+        self.assertEqual(sorted(done.modules), sorted(RUST + CPP))
+        declared = []
+        for name, (wasm, schema, target, _) in done.modules.items():
+            if done.forms[name] == 'cpp':
+                self.assertEqual((os.path.realpath(wasm), os.path.realpath(schema), target),
+                                 (os.path.join(top, name + '.wasm'),
+                                  os.path.join(top, name + '-schema.json'), ''), name)
+            else:
+                crate = crates[name]
+                self.assertEqual((wasm, schema, target),
+                                 (f'made/{crate}.wasm', f'made/{crate}.schema.json',
+                                  name + 'Rust'), name)
+                declared.append(f'{name}Rust=packages/system/{name}/service-rs/Cargo.toml|{crate}')
+        self.assertEqual(sorted(done.declared), sorted(declared),
+                         'the Rust form is declared where the build packs it, once, and '
+                         'nowhere else')
+        return done, crates
+
+    def test_a_package_is_given_the_module_of_the_form_the_build_packs(self):
+        done, _ = self.given()
+        self.assertEqual(len(done.declared), len(RUST))
+
+    def test_a_chosen_cpp_form_is_given_and_its_rust_form_is_not_declared(self):
+        done, _ = self.given('-DPSIBASE_FORM_VerifyK1=cpp')
+        self.assertEqual(done.modules['VerifyK1'][2], '')
+        self.assertEqual([line for line in done.declared if 'VerifyK1' in line], [])
+        self.assertEqual(len(done.declared), len(RUST) - 1)
+
+    def test_a_chosen_rust_form_is_declared_and_given(self):
+        done, crates = self.given('-DPSIBASE_FORM_Db=rust')
+        self.assertEqual(done.modules['Db'][:3],
+                         [f"made/{crates['Db']}.wasm", f"made/{crates['Db']}.schema.json",
+                          'DbRust'])
+        self.assertEqual(len(done.declared), len(RUST) + 1)
+
+    def test_the_document_of_ui_events_is_the_rust_forms(self):
+        done, crates = self.given('-DUI_EVENTS_OF=Producers')
+        self.assertEqual(done.modules['Producers'][3],
+                         f"made/{crates['Producers']}.ui-events.json")
+        asked = self.configure('-DWITH_MODULES=ON', '-DUI_EVENTS_OF=Db', build='build-cpp')
+        self.assertNotEqual(asked.code, 0, asked.text)
+        self.assertIn('Db: its package carries a document of UI events', asked.text)
+        self.assertNotIn('module Db=', asked.text)
 
 
 if __name__ == '__main__':

@@ -108,6 +108,19 @@ and still have all of `wasm-tests` built: `rust-node-ui-events`, `rust-node-bloc
 `rust-node-vault-ask` and `rust-node-send-files`. They are candidates for a small target of their
 own.
 
+Thirteen system services are written in C++ and in Rust. A build packs one form of each and
+compiles no other. `cmake/ServiceForms.cmake` lists them with the form each has by default, and
+`-DPSIBASE_FORM_<Name>=rust` or `=cpp` chooses the other one (`-DPSIBASE_FORM_VerifyK1=cpp`)
+where the list does not refuse it. A refused form, and a value that is neither, stop the configure
+with one line that says why. While a build folder holds a form that is not the default, every
+configure of it says so in one line: the gas figures, sizes, hashes and stored modules in the tree
+are those of the defaults, and the tests that hold to them are expected to fail with another form.
+The C++ module of a service that is packed in its Rust form (`VerifyK1.wasm`, `Producers.wasm`)
+is built by `wasm-tests`, for the tests that give a chain that module by name. So
+`ctest -R rust-node-cpp-verify-k1`, which runs the C++ form of verify-k1 in the Rust node, has
+`wasm-tests` built first. `tools/build-time/check-service-forms.py <build-dir>` holds a configured
+build to the list (the entry `one-form-per-service`).
+
 On a machine that is handed its test packages instead of building them (no `cargo component`, no
 `yarn`), `wasm-tests` cannot be built whole: `build-wasm-tests` fails, and ctest reports every
 entry that requires it as not run. With the delivered test packages in place,

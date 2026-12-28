@@ -1225,15 +1225,19 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
     TIMEOUT 3600
 )
 
-# The C++ verify-k1 that this build's wasm project makes (VerifyK1.wasm, in
-# the build directory; it is built by default) is code the Rust node admits
+# The C++ form of verify-k1 that this build's wasm project makes
+# (VerifyK1.wasm, in the build directory) is code the Rust node admits
 # for a claim, and a K1 check on it answers: the ignored test
 # the_verify_k1_that_is_named_is_admitted_and_answers of
 # psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
 # admitted (a module that holds a float is refused in the rule's words), an
 # accepted check answers the byte 01, and every refusal is the one the
 # stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
-# THE FILE IS NOT THERE: the test reads it and says so.
+# THE FILE IS NOT THERE: the test reads it and says so. The default build
+# makes the module only where it packs that form of verify-k1
+# (-DPSIBASE_FORM_VerifyK1=cpp, cmake/ServiceForms.cmake) or builds the
+# node program written in C++, whose tests read it. Everywhere else the
+# target wasm-tests makes it, and the entry requires that fixture.
 add_test(
     NAME rust-node-cpp-verify-k1
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} CLAIM_GAS_VERIFY_K1=${CMAKE_BINARY_DIR}/VerifyK1.wasm
@@ -1246,6 +1250,9 @@ set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
     LABELS rust-node
     TIMEOUT 3600
 )
+if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
+    set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
 
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.

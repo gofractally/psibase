@@ -42,6 +42,15 @@
 # while one of them is not the default, every configure prints one line
 # that names each such service.
 #
+# WHAT A BUILD DOES WITH THE OTHER FORM. The form that is not packed is
+# not part of the default build: no object, no module, no schema of it.
+# The C++ module of such a form is built with the tests (the wasm
+# project's target wasm-tests; psibase_cpp_form in wasm/CMakeLists.txt):
+# tests give a chain that module by its name, and the form is then still
+# compiled by some build. No schema is generated for it, since nothing
+# would read one. The Rust module of such a form is not declared at all
+# (psibase_service_form_module, below).
+#
 # A FORM THAT IS NOT THE DEFAULT IS ANOTHER PROGRAM. The figures and the
 # modules kept in the tree (gas, sizes, hashes, the modules stored beside
 # the node's tests) are those of the defaults, and so are the tests that
@@ -194,3 +203,56 @@ function(_psibase_read_service_forms)
     set(PSIBASE_SERVICE_FORM_ARGS ${arguments} PARENT_SCOPE)
 endfunction()
 _psibase_read_service_forms()
+
+# psibase_service_form_module(<Name> WASM <variable> SCHEMA <variable>
+#                             TARGET <variable> [UI_EVENTS <variable>])
+#
+# For the main project, where a package names the module of a service of
+# the list: sets the variables to the module and the schema of the form
+# this build packs, and to the target that builds them besides `wasm`
+# (nothing for the C++ form, which the wasm project builds: its package
+# names `wasm` in DEPENDS). The package gives the two files as WASM and
+# SCHEMA and adds the third to DEPENDS.
+#
+# The Rust form is declared here and only here, by cargo_psibase_service
+# (the top CMakeLists.txt; the target <Name>Rust, the crate of the list,
+# the manifest packages/system/<Name>/service-rs/Cargo.toml): where the
+# build packs the C++ form, nothing of the Rust form is in the build.
+# UI_EVENTS is for a service whose Rust form declares UI events
+# (cargo_psibase_service says what the document is); a C++ form has none.
+function(psibase_service_form_module name)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "WASM;SCHEMA;TARGET;UI_EVENTS" "")
+    if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_WASM OR NOT ARG_SCHEMA OR NOT ARG_TARGET
+       OR NOT name IN_LIST PSIBASE_SERVICE_FORMS)
+        message(FATAL_ERROR
+            "psibase_service_form_module(<a service of cmake/ServiceForms.cmake> WASM <variable> "
+            "SCHEMA <variable> TARGET <variable> [UI_EVENTS <variable>]), and not: ${name} ${ARGN}")
+    endif()
+    if(PSIBASE_FORM_${name} STREQUAL "cpp")
+        if(ARG_UI_EVENTS)
+            message(FATAL_ERROR
+                "${name}: its package carries a document of UI events, and a C++ form has none")
+        endif()
+        set(${ARG_WASM} ${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm PARENT_SCOPE)
+        set(${ARG_SCHEMA} ${CMAKE_CURRENT_BINARY_DIR}/${name}-schema.json PARENT_SCOPE)
+        set(${ARG_TARGET} "" PARENT_SCOPE)
+        return()
+    endif()
+    set(documents)
+    if(ARG_UI_EVENTS)
+        set(documents UI_EVENTS form_ui_events)
+    endif()
+    cargo_psibase_service(${name}Rust
+        MANIFEST packages/system/${name}/service-rs/Cargo.toml
+        CRATE ${PSIBASE_FORM_CRATE_${name}}
+        WASM form_wasm
+        SCHEMA form_schema
+        ${documents}
+    )
+    set(${ARG_WASM} ${form_wasm} PARENT_SCOPE)
+    set(${ARG_SCHEMA} ${form_schema} PARENT_SCOPE)
+    set(${ARG_TARGET} ${name}Rust PARENT_SCOPE)
+    if(ARG_UI_EVENTS)
+        set(${ARG_UI_EVENTS} ${form_ui_events} PARENT_SCOPE)
+    endif()
+endfunction()
