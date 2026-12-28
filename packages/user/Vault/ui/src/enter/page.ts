@@ -18,6 +18,11 @@
 //    signed in to the vault on a browser, and not after. THE PAGE ASKS
 //    BEFORE IT SENDS ANYONE TO THEIR PASSKEY, unless the visitor chose this
 //    account for this app on the sign-in page a moment ago: see `beforePasskey`.
+//    A VAULT THAT IS NOT KEPT HERE IS MADE, and the signing key kept, ONLY
+//    WITH A PASSKEY THAT MAKES THE KEY THE CHAIN NAMES FOR THE ACCOUNT, as
+//    this page reads it through this host. Where the node refuses that read
+//    the page says so before the visitor is sent to a passkey; where the
+//    record is not read, or names no key or another key, nothing is made.
 //
 // 2. THE GRANT, when `enter` carries a request of the vault's frame in the
 //    entering page of the app (enter/frame.ts) that does not say storage is
@@ -89,7 +94,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readEnded, readRecord } from "../cli-login/chain-record";
 import { accountKeyPublicId, forgetAccountKey, forgetStaleKeys, keepsAccountKey } from "../keystore";
-import { didNotWorkTitle, enterNotOpened, enterNotRead, notOpenedTitle, unlockWords } from "../opened-with-words";
+import { didNotWorkTitle, enterNotOpened, enterNotRead, notOpenedTitle, notThisPasskeysKeyWords, unlockWords } from "../opened-with-words";
 import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
@@ -292,6 +297,29 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         const said = enterNotRead(account, failed, rootName);
         return stop(said.title, said.detail, said.again ? { label: "Try again", run: () => location.reload() } : undefined);
     }
+    // AN ACCOUNT SIGNED IN FROM A KEY FILE IS ENTERED WITHOUT A PASSKEY BEING JUDGED: nothing of a passkey is judged,
+    // adopted or kept for it on this page, whatever the address carries beside the word. (So this stands before the
+    // stop for a refused read of its record, and before what a passkey unlocked is read from where it is held.)
+    // An account that is signed in from a KEY FILE has no passkey and
+    // no vault (Supervisor's sign-in page says so: `keyfile`). There is
+    // nothing of it to place: its key was handed to the vault's frame
+    // where the file was read, and is kept there. (Where that frame
+    // shares this page's storage, the mark this page has just left is
+    // all that was wanted. Where it does not, the key is under the
+    // sign-in page only and an app's pages have none: such an account
+    // cannot sign under an app there. That is not built.)
+    if (!record && query.get("keyfile") === "1") return { v: undefined, whole: false };
+    // WHERE NO VAULT OF THE ACCOUNT IS KEPT HERE, ONE IS MADE ONLY WITH A PASSKEY THAT MAKES THE KEY THE CHAIN NAMES
+    // (passkey/ops.ts `adopt`; session.ts `openWith`). So where the node refused the read, not knowing this browser,
+    // no passkey can make anything here, and nothing on this page mends that: THE PAGE SAYS SO AT ONCE, before the
+    // visitor is asked for a passkey and also where what one unlocked is at hand, with no retry (`enterNotRead`). Its
+    // way back is the way on. (A read that could not be made is no refusal: the visit goes on as before, and the read
+    // may be answered by the time it is back from the passkey. An account that signs in from a key file never comes
+    // here: it left just above.)
+    if (!record && failed === "refused") {
+        const said = enterNotRead(account, failed, rootName);
+        return stop(said.title, said.detail);
+    }
     if (record && v && (await keepsAccountKey(account, epochs()))) {
         if (!record.provisional) return { v, whole: true };
         // A vault made with a new account's passkey, whose keys went to the
@@ -314,18 +342,6 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         }
     }
     v?.fill(0);
-    // AN ACCOUNT SIGNED IN FROM A KEY FILE IS ENTERED WITHOUT A PASSKEY BEING JUDGED: nothing of a passkey is judged,
-    // adopted or kept for it on this page, whatever the address carries beside the word. (So this stands before what
-    // a passkey unlocked is read from where it is held.)
-    // An account that is signed in from a KEY FILE has no passkey and
-    // no vault (Supervisor's sign-in page says so: `keyfile`). There is
-    // nothing of it to place: its key was handed to the vault's frame
-    // where the file was read, and is kept there. (Where that frame
-    // shares this page's storage, the mark this page has just left is
-    // all that was wanted. Where it does not, the key is under the
-    // sign-in page only and an app's pages have none: such an account
-    // cannot sign under an app there. That is not built.)
-    if (!record && query.get("keyfile") === "1") return { v: undefined, whole: false };
     // Not here, or not whole: from what the account's passkey unlocked.
     const handle = query.get("pk");
     // WHAT THE OPENING BELOW HOLDS ITSELF TO, READ BEFORE WHAT THE PASSKEY UNLOCKED IS READ FROM WHERE IT IS HELD
@@ -354,20 +370,17 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
     try {
         // WHOSE THE PASSKEY IS (passkey/whose.ts), before anything of it is kept here. Where the chain's record was
         // read, the key decides: the passkey is the account's if it makes the signing key the chain names, whatever
-        // name it was made for. Where it was not read and there is no vault here to test the passkey against, what
-        // the passkey says of itself is all there is. (A vault kept here, the chain unread: its own passkey opens it,
-        // and one that opens none of its wrappers is given nothing: `adopt` is told below what was found.)
-        const whose = chain || !record ? whoseIs(kept, account, chain) : undefined;
+        // name it was made for. WHERE IT WAS NOT READ, NOTHING IS KNOWN OF WHOSE THE PASSKEY IS, AND NOTHING IS SAID
+        // OF IT: what the passkey says of itself decides nothing on this page. (A vault kept here: its own passkey
+        // opens it, and one that opens none of its wrappers is given nothing. None kept here: none is made. `adopt`
+        // is told below what was found, and the screen then goes by what the chain said: `notTaken`.)
+        const whose = chain ? whoseIs(kept, account, chain) : undefined;
         if (whose && !whose.its) {
-            if (whose.why === "key") {
-                await forgetAccountKey(account);
-                return await stop(
-                    "Not a key this passkey makes",
-                    `The signing key ${account} has on the network is not one this passkey makes. Its keys were set another way; sign in to ${account} the way it was set up.`,
-                    { label: "Use another passkey", run: toPasskey },
-                );
-            }
-            return await stop("Not this account's passkey", `That passkey is not ${account}'s.`, { label: "Use another passkey", run: toPasskey });
+            // (The chain names a signing key that this passkey does not make. Only that is said: the page cannot
+            // tell another account's passkey from an account whose keys no passkey makes. opened-with-words.ts.)
+            await forgetAccountKey(account);
+            const said = notThisPasskeysKeyWords(account);
+            return await stop(said.title, said.detail, { label: "Use another passkey", run: toPasskey });
         }
         // Which of the account's keys: the sign-in page says the numbers
         // the chain has (it read them a moment ago); else the chain is
@@ -378,14 +391,16 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         /**
          * THE SCREEN WHERE NOTHING OF THE PASSKEY IS TAKEN HERE (opened-with-words.ts `enterNotOpened`), by what the
          * chain said of the account (its record unread; the read refused; read, with its keys; read, and no key
-         * record for the name) and by this page's look at the vault NOW. The vault's backup file is the way on where
-         * that says so (`file`: to the vault's own page, where the file is given, with this page's way back); else
-         * this page's retry where that says so (`again`); else nothing but the way back. Never returns.
+         * record for the name) and by this page's look at the vault NOW: whether one is kept here, and whether it is
+         * open. The vault's backup file is the way on where that says so (`file`: to the vault's own page, where the
+         * file is given, with this page's way back); else this page's retry where that says so (`again`); else
+         * nothing but the way back. Never returns.
          */
         const notTaken = async (): Promise<never> => {
             const still = await store.recall(id);
             still?.fill(0);
-            const said = enterNotOpened(account, chain ? "keys" : (failed ?? "none"), still !== undefined, store.hasCheck(await store.load(id)), rootName);
+            const now = await store.load(id);
+            const said = enterNotOpened(account, chain ? "keys" : (failed ?? "none"), still !== undefined, store.hasCheck(now), rootName, now !== undefined);
             const withFile = () => toVaultPage(unlockWords(false).openWithFile, account, back, location.origin);
             return stop(said.title, said.detail, said.file ? withFile() : said.again ? tryAgain : undefined);
         };
@@ -402,15 +417,17 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
             activeSeq = chain.active.seq;
         }
         // (FOUND TO BE THE ACCOUNT'S BY THE KEY: the test above passed it against the record read from the chain. Only
-        // then does an open vault give a passkey that opens none of its wrappers one. What the passkey says of itself,
-        // which is all the test has where the chain was not read, is not that: passkey/ops.ts `adopt`.)
+        // then does an open vault give a passkey that opens none of its wrappers one, AND ONLY THEN IS A VAULT MADE
+        // WHERE NONE IS KEPT HERE. Where the chain was not read, or names no key, nobody found it: passkey/ops.ts
+        // `adopt`.)
         const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun, whose?.its === true && whose.by === "key");
         // (What is said: opened-with-words.ts `enterNotOpened`, by this page's look AFTER the answer. An open vault
-        // that took nothing: the account could not be checked where the chain is unread (where the node refused the
-        // read: that this browser is not signed in, and no retry), and where it is read with its keys the screen is
-        // the one this page gives a failure it does not know; no file either way. A locked vault that the passkey
-        // does not open: its backup file is offered where the record has what a file is checked against. And where
-        // the chain was read and has no key record for the name: the passkey is not this account's, at either.)
+        // that took nothing, or no vault kept and none made: the account could not be checked where the chain is
+        // unread (where the node refused the read: that this browser is not signed in, and no retry), and where it
+        // is read with its keys the screen is the one this page gives a failure it does not know; no file either
+        // way. A locked vault that the passkey does not open: its backup file is offered where the record has what a
+        // file is checked against. And where the chain was read and has no key record for the name: that no key
+        // controls the name, at each.)
         if (adopted.vault === "wrong-passkey") return await notTaken();
     } finally {
         kept.wipe();

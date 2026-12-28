@@ -33,11 +33,14 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-/** A vault of `account` here, made by the account's secret key (`byKey`) or by a passkey, under the id `credentialId`. */
+/**
+ * A vault of `account` here, made by the account's secret key (`byKey`) or by a passkey, either found to be the
+ * account's, under the id `credentialId`.
+ */
 const vaultOf = async (account: string, byKey: boolean, credentialId: Uint8Array) => {
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(0x11));
     const n = accountNumber(account);
-    await openVault(session, store, account, vaultWrapKey(CHAIN, root, n), credentialId, { derived: vaultSecretOf(CHAIN, root, n), byKey });
+    await openVault(session, store, account, vaultWrapKey(CHAIN, root, n), credentialId, { derived: vaultSecretOf(CHAIN, root, n), byKey, foundOwn: true });
     return (await store.load(`${bytesToHex(CHAIN)}:${account}`))!;
 };
 const ID = new Uint8Array(16).fill(0x5c);

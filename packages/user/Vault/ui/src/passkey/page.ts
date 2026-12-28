@@ -44,6 +44,10 @@
 //        page or an app that found it locked. `fresh`: the passkey is used
 //        anew for one action on the vault's page, which asks by its own
 //        note (../go-mark.ts); in an address alone it says nothing.
+//        WHERE THIS BROWSER KEEPS NO VAULT OF THE ACCOUNT, one is made only
+//        with what makes the key the chain names for the account (or from
+//        what is held from the vault's backup file), and where the node
+//        refuses to be asked, nothing is asked of the visitor (`openVault`).
 //
 //   `other=1` on any of them: whoever sent the visitor says they chose "Other options" there. The account's secret
 //        key is asked for at once, in place of the passkey, and no passkey is asked for unless they go back to it
@@ -63,14 +67,13 @@ import { bytesToHex, signText } from "./account-keys";
 import { fromB64Url, userIdFor } from "./labels";
 import { exportedKeyPem } from "./account-keys";
 import { wifEncode } from "./common-lib";
-import { readEnded, readRecord } from "../cli-login/chain-record";
+import { readRecord } from "../cli-login/chain-record";
 import { noteChosen } from "../enter/chosen";
 import { epochs } from "../enter/epoch";
 import { takeAsked } from "../go-mark";
 import { decodeRequest, sealFor } from "../enter/transport";
 import { NOTED, takeIntent } from "./intent";
 import { toSignIn, toVaultPage, wayOn } from "./way-on";
-import { mayMakeVault } from "./whose";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { ownPageStarts } from "../own-page";
 import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
@@ -81,7 +84,7 @@ import { askCheckers, askHead, cannotSignHere, noNewPasskey } from "./signing";
 import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { namedPasskey } from "./named-passkey";
-import { type OwnOutcome, activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, notItsPasskey, openVaultWith, publicKeys, unlockBegins } from "./ops";
+import { activeKeyOf, beginUnlock, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys, unlockBegins } from "./ops";
 import { ownLoginText } from "./own-login";
 import {
     Cancelled,
@@ -97,7 +100,7 @@ import {
     unlockWith,
 } from "./passkey";
 import { WORDS as KEY_WORDS, keyScreenWords, passkeyOrKey, secretKeyForm } from "./secret-key";
-import { notOpenedTitle, ownUnlockSays, signUpWords, unlockWords } from "../opened-with-words";
+import { notOpenedTitle, ownUnlockNotAsked, ownUnlockSays, signUpWords, unlockWords } from "../opened-with-words";
 import { type Asked, wayAsked } from "./way-asked";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -870,8 +873,8 @@ const openVault = async () => {
         screen(title, detail);
         if (signIn) {
             // THE NODE REFUSED TO BE ASKED ABOUT THE ACCOUNT, NOT KNOWING THIS BROWSER (`signIn`: opened-with-words.ts
-            // `ownUnlockSays`). The one way on is signing in (way-on.ts `toSignIn`), and nothing is beside it: another
-            // try here would be refused the same.
+            // `ownUnlockSays`; and before anything was used, `attempt` below). The one way on is signing in (way-on.ts
+            // `toSignIn`), and nothing is beside it: another try here would be refused the same.
             const on = toSignIn(account, rootHost(), location.protocol);
             await button(on.label);
             location.replace(on.href);
@@ -907,6 +910,17 @@ const openVault = async () => {
             // is open, and the answer opens nothing: this page then says so, and the passkey is asked for again.
             const begun = await beginUnlock(account);
             const record = begun.record;
+            // THE NODE IS ASKED ONCE BEFORE ANYTHING IS ASKED OF THE VISITOR, where this browser keeps no vault of the
+            // account and holds nothing from its backup file (ops.ts `beginUnlock`, `refusedFirst`): a vault is then
+            // made only by the chain's word, and where the node refuses the read, not knowing this browser, nothing
+            // here mends that. The page says so at once, with the way to signing in, and asks for no passkey and no
+            // key. NOTHING WAS USED YET, so the title names neither, the same whichever this visit asks for first
+            // (opened-with-words.ts `ownUnlockNotAsked`). Whatever else the node answers decides nothing here: the
+            // record is read again once what is used is in hand, and that read decides.
+            if (await begun.refusedFirst(() => readRecord(account))) {
+                const said = ownUnlockNotAsked(account, rootName);
+                return await stop(said.title, said.detail, false, false, true);
+            }
             // The passkeys this vault is wrapped for, where there is one.
             // (And none where the key is asked for, nor where the vault's record says key: named-passkey.ts.)
             const known = namedPasskey(record, asked);
@@ -922,29 +936,16 @@ const openVault = async () => {
                     }),
                 )
             ).unlock();
-            /** No vault is kept here, and what was used is not taken for the account's: what the opening would answer of it (ops.ts `notItsPasskey`). */
-            let notMade: OwnOutcome | undefined;
-            if (!record) {
-                // No vault here yet (a new browser, or one being restored
-                // from its file): it is made for the account's passkey.
-                // (A vault that is kept here: the passkey that opens one of its wrappers needs no test unless the
-                // vault carries the mark of a new account's making, and what one that opens none is given, and after
-                // which test, is the opening's own to decide: ops.ts `openOwnWith`.)
-                // WHOSE IT IS (whose.ts `mayMakeVault`): the passkey makes the account's key on the chain, where its
-                // record can be read, or it says the account. Refused only where neither holds.
-                // (A typed key whose account's keys could not be read is not said to be another account's: that is
-                // not known; and where the node refused the read, that is what it is told. opened-with-words.ts.)
-                const { chain, failed } = await readEnded(readRecord(account));
-                if (!mayMakeVault(unlocked, account, chain)) notMade = notItsPasskey(failed);
-            }
             // THE VAULT'S OWN UNLOCK (ops.ts `openOwnWith`). Where what was used opens no wrapper of a vault that has
             // something to give it (the vault is open; or its secret is held from its backup file), the opening reads
             // the account's record from the chain to tell whose it is, and gives nothing to one that is not the
             // account's. At a vault that carries the mark of a new account's making it reads that record before it
-            // opens anything. What is said where the vault was not opened, and whether the vault's backup file is
-            // offered (only where the record has what a file is checked against and the vault is locked at the look
-            // below): opened-with-words.ts `ownUnlockSays`.
-            const opened = notMade ?? (await begun.openOwn(unlocked, fresh, () => readRecord(account)));
+            // opens anything. AND WHERE NO VAULT IS KEPT HERE (a new browser, or one being restored from its file) it
+            // reads that record before it makes anything: a vault is made only with what makes the key the record
+            // names, or from what is held from the vault's backup file. What is said where the vault was not opened
+            // or made, and whether the vault's backup file is offered (only where the record has what a file is
+            // checked against and the vault is locked at the look below): opened-with-words.ts `ownUnlockSays`.
+            const opened = await begun.openOwn(unlocked, fresh, () => readRecord(account));
             // THE LOOK AFTER THE ANSWER, where the vault took nothing: whether it is open here now. The answer alone
             // does not say (another tab may open the vault after it), and a vault that is open is offered no file and
             // told nothing of an earlier passkey. (What is read to tell is wiped.)

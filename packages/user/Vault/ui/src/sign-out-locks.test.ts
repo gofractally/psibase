@@ -217,7 +217,8 @@ const vaultOfOtherChain = async (own: Place): Promise<Place> => {
     const moved = await open("own", own.kept);
     const n = accountNumber(ACCOUNT);
     const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
-    await openVault(moved.session, moved.store, ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(OTHER_CHAIN, root, n) });
+    // (A first vault: its passkey was found to be the account's.)
+    await openVault(moved.session, moved.store, ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(OTHER_CHAIN, root, n), foundOwn: true });
     node = CHAIN;
     return moved;
 };
@@ -519,16 +520,22 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
     /**
      * AN UNLOCK OF THE ACCOUNT'S VAULT, BEGUN in `own`: what it holds itself to is read here (passkey/ops.ts
      * `unlockBegins`, which is what `beginUnlock` reads for the vault's passkey page), and `open` is the opening held
-     * to it, with what the passkey unlocked (`openVaultWith`, which asks nobody whose the passkey is).
+     * to it, with what the passkey unlocked (`openVaultWith`, which asks nobody whose the passkey is: it is told, here
+     * `found`, whether the passkey was found to be the account's).
      */
     const unlockBegun = async (own: Place) => {
         const begun = await own.ops.unlockBegins(ACCOUNT);
-        return { open: (kept: Awaited<ReturnType<Place["passkey"]["unlockWith"]>>, fresh: boolean) => own.ops.openVaultWith(kept, ACCOUNT, fresh, begun) };
+        return {
+            open: (kept: Awaited<ReturnType<Place["passkey"]["unlockWith"]>>, fresh: boolean, found = true) => own.ops.openVaultWith(kept, ACCOUNT, fresh, begun, false, false, false, found),
+        };
     };
-    /** The vault's own unlock, as the vault's passkey page first tries it (begun, then the opening, the chain unasked): the vault is opened or made, and no key is kept. */
+    /**
+     * The vault's own unlock (begun, then the opening): the vault is opened or made, and no key is kept. THE ACCOUNT'S
+     * PASSKEY was found to be the account's; of another nothing was found.
+     */
     const opensOnly = async (own: Place, secret = PASSKEY) => {
         at(own);
-        return (await unlockBegun(own)).open(await own.passkey.unlockWith(usedOf(secret)), true);
+        return (await unlockBegun(own)).open(await own.passkey.unlockWith(usedOf(secret)), true, secret === PASSKEY);
     };
     /** How many signing keys `place` keeps. */
     const keys = (place: Place) => [...rows(place).keys()].filter((id) => id.startsWith("key:")).length;
@@ -604,7 +611,7 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         const own = await open("own");
         const n = accountNumber(ACCOUNT);
         const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
-        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n) });
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
         stampTakenOut(own);
         // (The account's epoch reads 1, as its first reader makes it.)
         own.epoch.presentEpoch(ACCOUNT);
@@ -632,7 +639,7 @@ describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH IT
         const own = await open("own");
         const n = accountNumber(ACCOUNT);
         const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
-        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { fresh: true, derived: vaultSecretOf(CHAIN, root, n) });
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { fresh: true, derived: vaultSecretOf(CHAIN, root, n), foundOwn: true });
         stampTakenOut(own);
         /** The opening as the record keeps it: its nonce and its sealed bytes (a new sealing has a new nonce), and its stamp. */
         const opening = () => {

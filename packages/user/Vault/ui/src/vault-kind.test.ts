@@ -41,7 +41,10 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 const id = (account: string) => `${bytesToHex(CHAIN)}:${account}`;
-const open = (o: ReturnType<typeof opener>, account: string, byKey: boolean) => openVault(session, store, account, o.key, o.credentialId, { derived: o.p, byKey });
+/** The account's vault is made, or opened again, with what was found to be the account's: where none is kept it is made; a locked vault that it does not open stays as it is. */
+const open = (o: ReturnType<typeof opener>, account: string, byKey: boolean) => openVault(session, store, account, o.key, o.credentialId, { derived: o.p, byKey, foundOwn: true });
+/** As the unlock's own road says it of what makes the key the chain names: not for a new account, nothing taken that is held, found to be the account's. */
+const FOUND = [false, false, false, true] as const;
 const marked = async (account: string) => store.opensByKey(await store.load(id(account)));
 
 describe("the vault's record of what opens it, written where the vault is made and at every unlock (session.ts `openWith`)", () => {
@@ -87,11 +90,11 @@ describe("the vault's record of what opens it, written where the vault is made a
 describe("what was just used says which kind it is (passkey/ops.ts `openVaultWith`)", () => {
     it("the account's secret key, typed: the vault is marked", async () => {
         // (What the unlock reads where it begins, as a page reads it before it asks: `unlockBegins`.)
-        await ops.openVaultWith(await passkey.unlockWith(inPlaceOfPasskey(new Uint8Array(64).fill(0x11))), "kay", false, await ops.unlockBegins("kay"));
+        await ops.openVaultWith(await passkey.unlockWith(inPlaceOfPasskey(new Uint8Array(64).fill(0x11))), "kay", false, await ops.unlockBegins("kay"), ...FOUND);
         expect(await marked("kay")).toBe(true);
     });
     it("a passkey: no mark", async () => {
-        await ops.openVaultWith(await passkey.unlockWith({ credentialId: new Uint8Array(32).fill(0x5c), secret: new Uint8Array(64).fill(0x22), secretIs: "passkey" }), "pat", false, await ops.unlockBegins("pat"));
+        await ops.openVaultWith(await passkey.unlockWith({ credentialId: new Uint8Array(32).fill(0x5c), secret: new Uint8Array(64).fill(0x22), secretIs: "passkey" }), "pat", false, await ops.unlockBegins("pat"), ...FOUND);
         expect(await marked("pat")).toBe(false);
     });
 });

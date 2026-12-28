@@ -50,7 +50,8 @@ const load = async (own: boolean) => {
 };
 beforeEach(() => load(true));
 
-const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p });
+/** The account's vault is made in the browser in use, which keeps none of it yet, with a passkey that was found to be the account's. */
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p, foundOwn: true });
 const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => answer(as, account, request as never) as Promise<T>;
 const scope = (account: string, app: string): AppScope => ({ chainId: CHAIN, account: accountNumber(account), app: appNumber(app) });
 const whose = (account: string) => ({ chainId: CHAIN, account: accountNumber(account) });

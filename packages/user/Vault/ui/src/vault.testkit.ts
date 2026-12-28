@@ -26,9 +26,13 @@ export interface OpenedHow {
     stamp?: number;
     /** What the unlock read where it began, where the test read that itself. */
     begun?: Store.Begun;
-    /** This is the vault's own unlock, and the passkey passed the test a vault is made under: a secret held from the vault's backup file is taken. */
+    /** This is the vault's own unlock, and the passkey passed the test what is held is taken under: a secret held from the vault's backup file is taken. */
     takesHeld?: boolean;
-    /** The caller found the passkey to be the account's by the key the chain names: an open vault gives it a wrapper where it opens none. */
+    /**
+     * The caller found the passkey to be the account's by the key the chain names: an open vault gives it a wrapper
+     * where it opens none, AND WHERE NO VAULT IS KEPT ONE IS MADE WITH IT. A setup that makes an account's first vault
+     * says so: an opening that says nothing makes none.
+     */
     foundOwn?: boolean;
 }
 

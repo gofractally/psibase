@@ -119,13 +119,13 @@ const keyBroughtIn = async () => {
     // (It IS kept, and no vault with it: what the row that begins here leans on.)
     expect([ofAlice().length, record()]).toEqual([1, undefined]);
 };
-/** Alice's own vault in this storage, made by what the passkey `HERS` makes for her and open, and no signing key of hers beside it. */
+/** Alice's own vault in this storage, made by what the passkey `HERS` makes for her (as one is made for a passkey that was found to be hers by the key the chain names) and open, and no signing key of hers beside it. */
 const ownVault = async () => {
     const session = await import("../session");
     const store = await import("../store");
     const { presentEpoch } = await import("./epoch");
     const root = rootOf(HERS);
-    await openVault(session, store, "alice", vaultWrapKey(CHAIN, root, N), new Uint8Array(16).fill(HERS), { derived: vaultSecretOf(CHAIN, root, N), stamp: presentEpoch("alice") });
+    await openVault(session, store, "alice", vaultWrapKey(CHAIN, root, N), new Uint8Array(16).fill(HERS), { derived: vaultSecretOf(CHAIN, root, N), stamp: presentEpoch("alice"), foundOwn: true });
     // (Her vault IS here, and carries no mark: what the row that begins here leans on.)
     expect([record() !== undefined, record()?.provisional]).toEqual([true, undefined]);
 };

@@ -79,7 +79,10 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-/** In this browser's own storage of the vault: `alice`'s vault, as her passkey opened it; `forNew`: as a sign-up that made no account left it. */
+/**
+ * In this browser's own storage of the vault: `alice`'s vault, as her passkey, found to be hers, opened it; `forNew`: as
+ * a sign-up that made no account left it.
+ */
 const vaultHere = async (forNew: boolean) => {
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(0x2a));
     const n = accountNumber("alice");
@@ -87,6 +90,7 @@ const vaultHere = async (forNew: boolean) => {
         forNewAccount: forNew,
         startAgain: false,
         derived: vaultSecretOf(CHAIN, root, n),
+        foundOwn: !forNew,
     });
 };
 /** And `alice`'s signing key, kept at her present epoch, with no vault of hers beside it. */

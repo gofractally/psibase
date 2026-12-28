@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex, publicKeyPem } from "./account-keys";
 import { userIdFor } from "./labels";
-import { mayMakeVault, whoseIs } from "./whose";
+import { mayTakeHeld, whoseIs } from "./whose";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const rootOf = (n: number) => new Uint8Array(64).fill(n);
@@ -59,28 +59,28 @@ describe("whose a passkey is where no vault of the account is kept here", () => 
     });
 });
 
-describe("whether an account's vault may be made here with a passkey (the vault's own unlock)", () => {
+describe("whether a passkey passes the test a secret held from the vault's backup file is taken under (the vault's own unlock)", () => {
     // (prod's keys on the chain are another passkey's, or the node's own: not what rootOf(1) makes.)
     const others = chainWith(rootOf(9), "prod", 0n, 0n);
 
-    it("is made for a passkey that says the account though the chain's key is not one it makes", () => {
-        expect(mayMakeVault(passkey(rootOf(1), "prod"), "prod", others)).toBe(true);
+    it("is passed by a passkey that says the account though the chain's key is not one it makes", () => {
+        expect(mayTakeHeld(passkey(rootOf(1), "prod"), "prod", others)).toBe(true);
     });
 
-    it("is made for a passkey that makes the chain's key though it says another name, or nothing", () => {
+    it("is passed by a passkey that makes the chain's key though it says another name, or nothing", () => {
         const chain = chainWith(rootOf(1), "prod", 3n, 5n);
-        expect(mayMakeVault(passkey(rootOf(1), "alice"), "prod", chain)).toBe(true);
-        expect(mayMakeVault(passkey(rootOf(1), undefined), "prod", chain)).toBe(true);
+        expect(mayTakeHeld(passkey(rootOf(1), "alice"), "prod", chain)).toBe(true);
+        expect(mayTakeHeld(passkey(rootOf(1), undefined), "prod", chain)).toBe(true);
     });
 
     it("is refused where the passkey neither makes the chain's key nor says the account", () => {
-        expect(mayMakeVault(passkey(rootOf(1), "alice"), "prod", others)).toBe(false);
-        expect(mayMakeVault(passkey(rootOf(1), undefined), "prod", others)).toBe(false);
+        expect(mayTakeHeld(passkey(rootOf(1), "alice"), "prod", others)).toBe(false);
+        expect(mayTakeHeld(passkey(rootOf(1), undefined), "prod", others)).toBe(false);
     });
 
     it("goes by what the passkey says where the chain could not be asked", () => {
-        expect(mayMakeVault(passkey(rootOf(1), "prod"), "prod", undefined)).toBe(true);
-        expect(mayMakeVault(passkey(rootOf(1), "alice"), "prod", undefined)).toBe(false);
-        expect(mayMakeVault(passkey(rootOf(1), undefined), "prod", undefined)).toBe(false);
+        expect(mayTakeHeld(passkey(rootOf(1), "prod"), "prod", undefined)).toBe(true);
+        expect(mayTakeHeld(passkey(rootOf(1), "alice"), "prod", undefined)).toBe(false);
+        expect(mayTakeHeld(passkey(rootOf(1), undefined), "prod", undefined)).toBe(false);
     });
 });

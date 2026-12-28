@@ -136,7 +136,7 @@ const given = (file: string, password = PASSWORD) => ending(session.restoreVault
 const copied = () => structuredClone(record());
 /** ALICE'S VAULT AS IT IS WHEN ITS PASSKEY IS LOST: made with her first passkey, a backup file of it saved, locked. The file. */
 const lockedWithItsFile = async () => {
-    await opened(OWN, { fresh: true });
+    await opened(OWN, { fresh: true, foundOwn: true });
     const file = await session.backupFile("alice", PASSWORD);
     await store.lock(ID);
     return file;
@@ -160,14 +160,19 @@ const chainNaming = (secret: number) => {
     const n = accountNumber("alice");
     return { owner: { key: publicKeyHex(ownerSecret(CHAIN, root, n, 0n)), seq: 0n }, active: { key: publicKeyHex(activeSecret(CHAIN, root, n, 0n, 0n)), seq: 0n } };
 };
-/** The chain's record of alice cannot be read: the node does not answer. And the node refuses the read: it does not know this browser. */
+/**
+ * The chain's record of alice cannot be read: the node does not answer. The node refuses the read: it does not know
+ * this browser. And the chain answers that it has no account alice.
+ */
 const UNREAD = "unread";
 const REFUSED = "refused";
+const NO_ACCOUNT = "no such account";
 /**
  * THE VAULT'S OWN UNLOCK with what the passkey `secret` unlocked (passkey/ops.ts `beginUnlock`): what became of it.
- * `chain`: alice's record as the chain has it, `UNREAD` or `REFUSED`. `says`: the account the passkey says it is for.
+ * `chain`: alice's record as the chain has it, `UNREAD`, `REFUSED` or `NO_ACCOUNT`. `says`: the account the passkey
+ * says it is for.
  */
-const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> | typeof UNREAD | typeof REFUSED, says?: string) => {
+const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> | typeof UNREAD | typeof REFUSED | typeof NO_ACCOUNT, says?: string) => {
     const begun = await ops.beginUnlock("alice");
     const kept = await used(secret, says);
     // (The refusal as the read itself throws it, of the modules this test loaded.)
@@ -176,7 +181,7 @@ const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> |
         return await begun.openOwn(kept, false, async () => {
             if (chain === REFUSED) throw new NotSignedIn();
             if (chain === UNREAD) throw new Error("the node did not answer");
-            return chain;
+            return chain === NO_ACCOUNT ? undefined : chain;
         });
     } finally {
         kept.wipe();
@@ -185,7 +190,7 @@ const ownUnlock = async (secret: number, chain: ReturnType<typeof chainNaming> |
 
 describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the write that makes the vault, and for a record from before by its next opening", () => {
     it("A VAULT THAT IS MADE has it from its making: the vault's own secret opens it, another secret does not, and it opens for no other vault's id", async () => {
-        expect(await opened(OWN)).toBe("created");
+        expect(await opened(OWN, { foundOwn: true })).toBe("created");
         const check = record()!.check;
         expect([check?.nonce.length, check?.tag.length]).toEqual([12, 16]);
         const own = await keyOfOpenVault();
@@ -202,26 +207,26 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
             left.push(record());
             return count;
         });
-        expect(await opened(OWN)).toBe("created");
+        expect(await opened(OWN, { foundOwn: true })).toBe("created");
         const own = await keyOfOpenVault();
         const another = stateKey(new Uint8Array(32).fill(9), { chainId: CHAIN, account: "alice" });
         expect([left.length, await store.opensCheck(ID, own, left[0]?.check), await store.opensCheck(ID, another, left[0]?.check)]).toEqual([1, true, false]);
     });
 
     it("A VAULT RESTORED FROM ITS BACKUP FILE IN ANOTHER BROWSER has it from its making there: the secret of the vault the file was saved from opens it", async () => {
-        await opened(OWN, { fresh: true });
+        await opened(OWN, { fresh: true, foundOwn: true });
         const own = await keyOfOpenVault();
         const file = await session.backupFile("alice", PASSWORD);
         await anotherBrowser();
         await session.restoreVault("alice", file, PASSWORD);
-        expect(await opened(LATER)).toBe("restored");
+        expect(await opened(LATER, { takesHeld: true })).toBe("restored");
         const check = record()!.check;
         expect([check?.nonce.length, check?.tag.length]).toEqual([12, 16]);
         expect(await store.opensCheck(ID, own, check)).toBe(true);
     });
 
     it("A RECORD THAT HAS NONE gets it at its next opening: the vault's own secret opens it", async () => {
-        await opened(OWN);
+        await opened(OWN, { foundOwn: true });
         const own = await keyOfOpenVault();
         checkTakenOut();
         await store.lock(ID);
@@ -233,7 +238,7 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
     });
 
     it("A RECORD THAT HAS NONE, AND IT CANNOT BE KEPT AT ITS NEXT OPENING: THE VAULT OPENS ALL THE SAME, and the opening after that keeps it", async () => {
-        await opened(OWN);
+        await opened(OWN, { foundOwn: true });
         checkTakenOut();
         await store.lock(ID);
         const keeping = vi.spyOn(store, "keepCheck").mockRejectedValueOnce(new Error("the store failed"));
@@ -245,13 +250,13 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
     });
 
     it("A RECORD WITH NO CHECK TELLS NOTHING: no secret opens it, the vault's own neither", async () => {
-        await opened(OWN);
+        await opened(OWN, { foundOwn: true });
         expect(await store.opensCheck(ID, await keyOfOpenVault(), undefined)).toBe(false);
     });
 
     it("ONCE: the next opening leaves its bytes, and so does the unlock that gives a later passkey its wrapper; neither seals one", async () => {
         const keeping = vi.spyOn(store, "keepCheck");
-        await opened(OWN);
+        await opened(OWN, { foundOwn: true });
         const first = bytesOf(record()!.check);
         expect(first).toBeDefined();
         await store.lock(ID);
@@ -267,7 +272,7 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
         /** A record with no check, locked, and the check an opening wrote for it before. */
         const lockedWithNone = async () => {
             rows.clear();
-            await opened(OWN);
+            await opened(OWN, { foundOwn: true });
             const written = record()!.check;
             expect(written).toBeDefined();
             checkTakenOut();
@@ -298,7 +303,7 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
     });
 
     it("A LOCK LEAVES IT, its holder's and a sign-out's: a locked vault is where it is needed", async () => {
-        await opened(OWN);
+        await opened(OWN, { foundOwn: true });
         const first = bytesOf(record()!.check);
         expect(first).toBeDefined();
         await store.lock(ID);
@@ -319,7 +324,7 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
     });
 
     it("IT STAYS IN THIS BROWSER'S RECORD: a backup file carries none, and a wrapper handed out as a unit carries none", async () => {
-        await opened(OWN, { fresh: true });
+        await opened(OWN, { fresh: true, foundOwn: true });
         expect(record()!.check).toBeDefined();
         const file = JSON.parse(await session.backupFile("alice", PASSWORD)) as Record<string, unknown>;
         const unit = await store.wrapperUnit(ID, passkey(OWN).credentialId);
@@ -332,7 +337,7 @@ describe("A VAULT'S RECORD KEEPS A CHECK VALUE OF ITS SECRET, written by the wri
 
 describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's password, then a new passkey of the account", () => {
     it("HER OWN FILE AND A NEW PASSKEY OF HERS: the vault opens, the new passkey's wrapper stands beside the old one, and an app's key is the one it was", async () => {
-        await opened(OWN, { fresh: true });
+        await opened(OWN, { fresh: true, foundOwn: true });
         const before = await appKey();
         const file = await session.backupFile("alice", PASSWORD);
         await store.lock(ID);
@@ -344,7 +349,7 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
     });
 
     it("AFTERWARDS, LOCKED AGAIN: the new passkey alone opens it, to the app's key it had, and so does the old one", async () => {
-        await opened(OWN, { fresh: true });
+        await opened(OWN, { fresh: true, foundOwn: true });
         const before = await appKey();
         const file = await session.backupFile("alice", PASSWORD);
         await store.lock(ID);
@@ -357,7 +362,7 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
     });
 
     it("A SUB-SEED DESTROYED AFTER THE FILE WAS SAVED STAYS DESTROYED: what is held carries no state, and the record's own state is as it was", async () => {
-        await opened(OWN, { fresh: true });
+        await opened(OWN, { fresh: true, foundOwn: true });
         await session.createErasable("alice", "notes", "erasable/diary");
         const file = await session.backupFile("alice", PASSWORD);
         expect(Object.keys(JSON.parse(file) as object)).toContain("state");
@@ -385,7 +390,7 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
                 v.fill(0);
             }
         };
-        await opened(OWN, { fresh: true });
+        await opened(OWN, { fresh: true, foundOwn: true });
         const before = await fromP();
         const box = await session.sealBytes(before.settings, "alice", "home", "note", new TextEncoder().encode("kept"));
         const file = await session.backupFile("alice", PASSWORD);
@@ -399,7 +404,7 @@ describe("A LOCKED VAULT WHOSE PASSKEY IS LOST: its backup file and the file's p
 
     it("A FILE OF ANOTHER VAULT OF HERS (the same network and account, the right password): refused at the form in words, nothing is held, the record is as it was, and the passkey still opens nothing", async () => {
         // (Made in another browser, with another passkey of hers.)
-        await opened(ELSEWHERE, { fresh: true });
+        await opened(ELSEWHERE, { fresh: true, foundOwn: true });
         const theirs = await session.backupFile("alice", PASSWORD);
         await anotherBrowser();
         await lockedWithItsFile();
@@ -514,18 +519,19 @@ describe("A VAULT WHOSE MAKING WAS CUT SHORT right after the write that made its
         for (const cut of CUT) {
             // (Another vault of hers, made in another browser with another passkey: its file.)
             await anotherBrowser();
-            await opened(ELSEWHERE, { fresh: true });
+            await opened(ELSEWHERE, { fresh: true, foundOwn: true });
             const anothers = await session.backupFile("alice", PASSWORD);
             // (The vault her own passkey makes in another browser: its file holds the secret that passkey makes wherever
             // it makes her vault. One of an app's keys under it.)
             await anotherBrowser();
-            await opened(OWN, { fresh: true });
+            await opened(OWN, { fresh: true, foundOwn: true });
             const itsOwn = await session.backupFile("alice", PASSWORD);
             const key = await appKey();
             // HERE THE SAME PASSKEY MAKES HER VAULT, AND THE MAKING IS CUT SHORT.
             await anotherBrowser();
             const ended = await ending(
                 opened(OWN, {
+                    foundOwn: true,
                     begun: {
                         locks: 0,
                         made: () => {
@@ -587,6 +593,13 @@ describe("WHO TAKES WHAT IS HELD, AND WHAT ENDS IT", () => {
         expect([await ownUnlock(LATER, REFUSED, "alice"), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, 2]);
     });
 
+    it("THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE: a passkey that does not say alice adds nothing, and THE ANSWER SAYS THAT THE RECORD WAS READ AND NAMES NO KEY; one that says alice opens the vault that is kept here, as where the record is not read", async () => {
+        expect(await given(await lockedWithItsFile())).toBeUndefined();
+        const before = copied();
+        expect([await ownUnlock(STRANGER, NO_ACCOUNT), record(), await held()]).toEqual([{ outcome: "not-its-passkey", read: true, none: true }, before, true]);
+        expect([await ownUnlock(LATER, NO_ACCOUNT, "alice"), record()!.wrappers.length]).toEqual([{ outcome: "unlocked" }, 2]);
+    });
+
     it("THE VAULT'S OWN UNLOCK WITH NOTHING HELD: a passkey that opens no wrapper opens nothing, as ever, whoever's it is; and the passkey that opens a wrapper opens the vault", async () => {
         await lockedWithItsFile();
         const before = copied();
@@ -622,6 +635,87 @@ describe("WHO TAKES WHAT IS HELD, AND WHAT ENDS IT", () => {
         expect(await given(file)).toBeUndefined();
         const waited = await held();
         await keystore.signedOutHere("alice");
-        expect([waited, await held(), await opened(LATER)]).toEqual([true, false, "created"]);
+        expect([waited, await held(), await opened(LATER, { foundOwn: true })]).toEqual([true, false, "created"]);
+    });
+});
+
+describe("NO VAULT OF THE ACCOUNT IS KEPT IN THIS BROWSER, AND THE SECRET OF HER VAULT IS HELD FROM ITS BACKUP FILE: who takes it and makes the vault with it", () => {
+    /** What the chain says of alice, as the vault's own unlock is handed it. */
+    type Chain = Parameters<typeof ownUnlock>[1];
+    /**
+     * ALICE'S VAULT, MADE IN ANOTHER BROWSER, AND ITS BACKUP FILE READ IN THIS ONE, which keeps no vault of hers: the
+     * file's secret is held here. One of an app's keys under the vault the file was saved from.
+     */
+    const heldAlone = async () => {
+        await opened(OWN, { fresh: true, foundOwn: true });
+        const key = await appKey();
+        const file = await session.backupFile("alice", PASSWORD);
+        await anotherBrowser();
+        expect([await given(file), await held(), record()]).toEqual([undefined, true, undefined]);
+        return key;
+    };
+    /** What is here now: whether a vault of hers is kept, whether the file's secret is still held, and the app's key under the vault where one is kept (it is open). */
+    const left = async () => ({ kept: record() !== undefined, held: await held(), key: record() ? await appKey() : undefined });
+    const NOTHING_MADE = { kept: false, held: true, key: undefined };
+    /** How many signing keys the vault's key store keeps. */
+    const keysKept = () => [...rows.keys()].filter((id) => id.startsWith("key:")).length;
+
+    it("THE OPENING OF THE VAULT'S OWN UNLOCK, WHICH TAKES WHAT IS HELD (session.ts `openWith`): the vault is made with the file's secret, and nothing is held any more", async () => {
+        const key = await heldAlone();
+        expect([await opened(LATER, { takesHeld: true }), await left()]).toEqual(["restored", { kept: true, held: false, key }]);
+    });
+
+    it("AN OPENING THAT IS TOLD NOTHING: the key opens nothing, no record is made, AND WHAT IS HELD STAYS HELD: the vault's own unlock's opening then makes the vault with it", async () => {
+        const key = await heldAlone();
+        expect([await ending(opened(LATER)), await left()]).toEqual(["wrong-passkey", NOTHING_MADE]);
+        expect([await opened(LATER, { takesHeld: true }), await left()]).toEqual(["restored", { kept: true, held: false, key }]);
+    });
+
+    it("AN OPENING THAT IS TOLD THE PASSKEY WAS FOUND TO BE ALICE'S: the vault is made with the file's secret", async () => {
+        const key = await heldAlone();
+        expect([await opened(LATER, { foundOwn: true }), await left()]).toEqual(["restored", { kept: true, held: false, key }]);
+    });
+
+    it("THE OPENING OF A SIGN-IN AND OF THE PAGE ON THE WAY INTO AN APP (`adopt`), ITS CALLER NOT HAVING FOUND THE PASSKEY TO BE ALICE'S, whatever the passkey says of itself: nothing is made, what is held stays held, and no key is kept", async () => {
+        await heldAlone();
+        const kept = await used(LATER, "alice");
+        const adopted = await ops.adopt(kept, "alice", 0n, 0n, await ops.unlockBegins("alice"), false).finally(() => kept.wipe());
+        expect([adopted.vault, await left(), keysKept()]).toEqual(["wrong-passkey", NOTHING_MADE, 0]);
+    });
+
+    it("THE SAME OPENING, ITS CALLER HAVING FOUND THE PASSKEY TO MAKE THE KEY THE CHAIN NAMES: the vault is made with the file's secret, and her key is kept", async () => {
+        const key = await heldAlone();
+        const kept = await used(LATER);
+        const adopted = await ops.adopt(kept, "alice", 0n, 0n, await ops.unlockBegins("alice"), true).finally(() => kept.wipe());
+        expect([adopted.vault, await left(), keysKept()]).toEqual(["restored", { kept: true, held: false, key }, 1]);
+    });
+
+    it("THE VAULT'S OWN UNLOCK, THE CHAIN NAMES THE KEY THE PASSKEY MAKES: the vault is made with the file's secret, whatever the passkey says of itself", async () => {
+        const key = await heldAlone();
+        expect([await ownUnlock(LATER, chainNaming(LATER)), await left()]).toEqual([{ outcome: "restored" }, { kept: true, held: false, key }]);
+    });
+
+    it.each<[string, () => Chain]>([
+        ["THE CHAIN STILL NAMES THE LOST PASSKEY'S KEYS", () => chainNaming(OWN)],
+        ["THE CHAIN'S RECORD OF ALICE CANNOT BE READ", () => UNREAD],
+        ["THE NODE REFUSES THE READ OF ALICE'S RECORD", () => REFUSED],
+    ])("THE VAULT'S OWN UNLOCK, %s, AND THE PASSKEY SAYS ALICE: the vault is made with the file's secret. Whoever brought the file and its password has the vault's secret already, and the test keeps another account's passkey off it", async (_what, chain) => {
+        const key = await heldAlone();
+        expect([await ownUnlock(LATER, chain(), "alice"), await left()]).toEqual([{ outcome: "restored" }, { kept: true, held: false, key }]);
+    });
+
+    it("THE VAULT'S OWN UNLOCK, THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE, AND THE PASSKEY SAYS ALICE: no vault is made for a name that no key controls. The answer says that the record was read and names no key, and what is held stays held", async () => {
+        await heldAlone();
+        expect([await ownUnlock(LATER, NO_ACCOUNT, "alice"), await left()]).toEqual([{ outcome: "not-its-passkey", read: true, none: true }, NOTHING_MADE]);
+    });
+
+    it.each<[string, () => Chain, object]>([
+        ["THE CHAIN NAMES ANOTHER KEY", () => chainNaming(OWN), { outcome: "not-its-passkey", read: true }],
+        ["THE CHAIN'S RECORD OF ALICE CANNOT BE READ", () => UNREAD, { outcome: "not-its-passkey", read: false }],
+        ["THE NODE REFUSES THE READ OF ALICE'S RECORD", () => REFUSED, { outcome: "not-its-passkey", read: false, refused: true }],
+        ["THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE", () => NO_ACCOUNT, { outcome: "not-its-passkey", read: true, none: true }],
+    ])("THE VAULT'S OWN UNLOCK, %s, AND THE PASSKEY IS NOT ALICE'S (it does not make the key the chain names, and says bob): nothing is made, what is held stays held, and the answer says how the read ended", async (_what, chain, outcome) => {
+        await heldAlone();
+        expect([await ownUnlock(STRANGER, chain(), "bob"), await left()]).toEqual([outcome, NOTHING_MADE]);
     });
 });

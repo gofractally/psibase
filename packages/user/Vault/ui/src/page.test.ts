@@ -110,9 +110,9 @@ const made = async (how: OpenedHow, locked: boolean) => {
     expect(await openVault(session, store, "alice", vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(0x2a), { ...how, derived: vaultSecretOf(CHAIN, root, n), stamp })).toBe("created");
     if (locked) await store.lock(ID, false);
 };
-/** The account's own vault, from its making. */
+/** The account's own vault, from its making: by a passkey that was found to be the account's. */
 const own = async (locked: boolean) => {
-    await made({}, locked);
+    await made({ foundOwn: true }, locked);
     expect(record()?.provisional).toBeUndefined();
 };
 /** A vault as a new account's making leaves it: the mark standing. */

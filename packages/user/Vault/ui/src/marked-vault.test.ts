@@ -92,10 +92,10 @@ const markedLocked = async (account = "alice") => {
     await markedOpen(account);
     await store.lock(idOf(account), false);
 };
-/** A vault that is the account's own from its making, open. */
+/** A vault that is the account's own from its making (by a passkey that was found to be the account's), open. */
 const ownOpen = async (account = "alice") => {
     const k = passkey(OTHER, account);
-    expect(await openVault(session, store, account, k.key, k.credentialId, { derived: k.p })).toBe("created");
+    expect(await openVault(session, store, account, k.key, k.credentialId, { derived: k.p, foundOwn: true })).toBe("created");
 };
 
 /** How a request ended: what was answered, or what it was refused with. */
@@ -441,22 +441,28 @@ describe("THE VAULT'S OWN UNLOCK AT A VAULT THAT CARRIES THE MARK ASKS THE CHAIN
         expect({ mark: record()!.provisional, served: await served() }).toEqual({ mark: undefined, served: SERVED });
     });
 
+    /** What the vault's own unlock answers, and what the page then says, where the chain names a signing key the passkey does not make; and where it names no key for the name. */
+    const ANOTHER_KEY = {
+        outcome: { outcome: "not-its-passkey", read: true },
+        said: { title: "Not a key this passkey makes", detail: "The signing key alice has on the network is not one this passkey makes. Sign in to alice the way it was set up.", again: true, file: false },
+    };
+    const NO_KEY_RECORD = {
+        outcome: { outcome: "not-its-passkey", read: true, none: true },
+        said: { title: "No key controls alice", detail: "There is no account named alice that a key controls.", again: false, file: false },
+    };
     it.each(
-        MARKED.flatMap(([state, kept]): [string, string, () => ChainSays, () => Promise<void>][] => [
-            [state, "THE CHAIN NAMES ANOTHER KEY", () => chainNaming(OTHER), kept],
-            [state, "THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE", () => NO_ACCOUNT, kept],
+        MARKED.flatMap(([state, kept]): [string, string, () => ChainSays, () => Promise<void>, typeof ANOTHER_KEY | typeof NO_KEY_RECORD][] => [
+            [state, "THE CHAIN NAMES ANOTHER KEY: the page says that the account's signing key is not one this passkey makes", () => chainNaming(OTHER), kept, ANOTHER_KEY],
+            [state, "THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE: the answer says that the record was read and names no key, and the page says that, with no other try", () => NO_ACCOUNT, kept, NO_KEY_RECORD],
         ]),
-    )(
-        "the marked vault %s, %s, and the passkey the vault was made with says alice: nothing is opened, the record is as it was, nothing is written, and the page says it is not the account's passkey",
-        async (_state, _what, chain, kept) => {
-            await kept();
-            const before = new Map(rows);
-            const was = copied();
-            const outcome = await ownUnlock(SIGN_UP, chain(), "alice");
-            expect([outcome, chainAsked, record(), writtenSince(before), await told()]).toEqual([{ outcome: "not-its-passkey", read: true }, 1, was, [], "none"]);
-            expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false, NET)).toEqual({ title: "Not this account's passkey", detail: "That passkey is not alice's.", again: true, file: false });
-        },
-    );
+    )("the marked vault %s, and the passkey the vault was made with says alice. Nothing is opened, the record is as it was, and nothing is written. %s", async (_state, _what, chain, kept, answered) => {
+        await kept();
+        const before = new Map(rows);
+        const was = copied();
+        const outcome = await ownUnlock(SIGN_UP, chain(), "alice");
+        expect([outcome, chainAsked, record(), writtenSince(before), await told()]).toEqual([answered.outcome, 1, was, [], "none"]);
+        expect(ownUnlockSays(outcome, false, "alice", store.hasCheck(record()), false, NET)).toEqual(answered.said);
+    });
 
 });
 
@@ -482,7 +488,7 @@ describe("A VAULT THAT CARRIES THE MARK IS STARTED AGAIN BY A PASSKEY THAT IS FO
         MARKED.flatMap(([state, kept]): [string, string, () => ChainSays, unknown, () => Promise<void>][] => [
             [state, "THE CHAIN'S RECORD OF ALICE CANNOT BE READ", () => UNREAD, { outcome: "not-checked" }, kept],
             [state, "THE CHAIN NAMES THE KEY OF ANOTHER PASSKEY", () => chainNaming(SIGN_UP), { outcome: "not-its-passkey", read: true }, kept],
-            [state, "THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE", () => NO_ACCOUNT, { outcome: "not-its-passkey", read: true }, kept],
+            [state, "THE CHAIN ANSWERS THAT IT HAS NO ACCOUNT ALICE", () => NO_ACCOUNT, { outcome: "not-its-passkey", read: true, none: true }, kept],
         ]),
     )(
         "THE VAULT'S OWN UNLOCK, the marked vault %s, %s, and a passkey that opens none of its wrappers and says alice: THE VAULT IS NOT STARTED AGAIN. Nothing is opened, the record is as it was, and nothing is written",

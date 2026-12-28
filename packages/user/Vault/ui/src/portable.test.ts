@@ -45,8 +45,9 @@ const settingsOf = async (account: string, app: string) => {
     const key = await session.settingsKeyOf(account, app, v);
     return key && bytesToHex(key);
 };
+/** The vault is made or opened by `k`, which was found to be the account's unless the row says it was not (`foundOwn: false`). */
 const open = (k: ReturnType<typeof passkey>, account: string, more: { forNewAccount?: boolean; startAgain?: boolean; legacy?: boolean; foundOwn?: boolean } = {}) =>
-    openVault(session, store, account, k.key, k.credentialId, { forNewAccount: more.forNewAccount, startAgain: more.startAgain, derived: more.legacy ? undefined : k.p, foundOwn: more.foundOwn });
+    openVault(session, store, account, k.key, k.credentialId, { forNewAccount: more.forNewAccount, startAgain: more.startAgain, derived: more.legacy ? undefined : k.p, foundOwn: more.foundOwn ?? true });
 
 describe("the vault secret from the passkey", () => {
     it("has this value (passkey secret = 2a x64, chain = 07 x32, account alice): 32 bytes, worked out apart from this code", () => {
@@ -174,7 +175,7 @@ describe("more than one passkey", () => {
         await open(passkey(0x2a, "alice"), "alice");
         await store.lock(idOf("alice"));
         const before = JSON.stringify([...b.rows.keys()]);
-        await expect(open(passkey(0x2b, "alice"), "alice")).rejects.toThrow("wrong-passkey");
+        await expect(open(passkey(0x2b, "alice"), "alice", { foundOwn: false })).rejects.toThrow("wrong-passkey");
         expect(JSON.stringify([...b.rows.keys()])).toBe(before);
     });
     it("a second passkey on a device that never saw the account: ANOTHER V and another settings key (what the wrapper kept with the passkeys is for)", async () => {

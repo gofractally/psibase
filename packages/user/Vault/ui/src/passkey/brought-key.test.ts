@@ -137,14 +137,17 @@ const failure = (run: Promise<unknown>): Promise<{ code: unknown; message: strin
         () => undefined,
         (e) => ({ code: (e as { code?: unknown }).code, message: (e as Error).message }),
     );
-/** In the vault's own storage: `account`'s vault, opened with its passkey, and `key` kept as its own signing key at its present epoch. */
+/**
+ * In the vault's own storage: `account`'s vault, opened with its passkey (found to be the account's), and `key` kept as
+ * its own signing key at its present epoch.
+ */
 const ownKey = async (place: Place, account: string, secret: number, key: PrivateKey) => {
     at(place);
     const root = rootFrom(CHAIN, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
     // (Both at the account's present epoch, as the unlock that signs an account in stamps both.)
     const epoch = place.epoch.presentEpoch(account);
-    await openVault(place.session, place.store, account, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(CHAIN, root, n), stamp: epoch });
+    await openVault(place.session, place.store, account, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(CHAIN, root, n), stamp: epoch, foundOwn: true });
     await place.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, epoch);
 };
 

@@ -69,7 +69,8 @@ afterEach(() => {
  */
 const signedIn = async (account: string, secret: number, epoch?: number) => {
     const k = passkey(secret, account);
-    await openVault(session, store, account, k.key, k.credentialId, { derived: k.p, ...(epoch === undefined ? {} : { stamp: epoch }) });
+    // (The passkey was found to be the account's: where no vault is kept, one is made.)
+    await openVault(session, store, account, k.key, k.credentialId, { derived: k.p, foundOwn: true, ...(epoch === undefined ? {} : { stamp: epoch }) });
     await keystore.keepAccountKey(account, signing(), epoch);
 };
 /** The names of the signing-key records in the storage, by the account each is kept for ("": none named). */
@@ -212,7 +213,7 @@ describe("what a page of the vault forgets as it starts (`forgetStaleKeys`)", ()
 
     it("THE RECORD IS ANOTHER ACCOUNT'S OWN KEY TOO (derived from that account's passkey): it goes with the account it was brought in for, and NO VAULT IS LOCKED FOR THAT: the owner's vault is as it was", async () => {
         const k = passkey(0x2a, "alice");
-        await openVault(session, store, "alice", k.key, k.credentialId, { derived: k.p, stamp: 3 });
+        await openVault(session, store, "alice", k.key, k.credentialId, { derived: k.p, stamp: 3, foundOwn: true });
         const key = signing();
         await keystore.keepAccountKey("alice", { curve: key.curve, secret: key.secret.slice() }, 3);
         await brought("bob", 5, key);

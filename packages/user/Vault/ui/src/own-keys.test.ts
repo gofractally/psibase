@@ -50,7 +50,8 @@ beforeEach(async () => {
     answer = (await import("./answer")).answer;
     browser().use();
     const k = passkey(0x2a, "bob");
-    await openVault(session, await import("./store"), "bob", k.key, k.credentialId, { derived: k.p });
+    // (A first vault: its passkey was found to be the account's.)
+    await openVault(session, await import("./store"), "bob", k.key, k.credentialId, { derived: k.p, foundOwn: true });
 });
 
 /** What the vault answers the APP ITSELF (the way before this one: Supervisor says `service` is calling). */

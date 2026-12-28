@@ -104,14 +104,17 @@ afterEach(() => {
 
 const signing = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
 
-/** In the vault's own storage: `account`'s vault, opened with its passkey, and its signing key kept at its present epoch. The key. */
+/**
+ * In the vault's own storage: `account`'s vault, opened with its passkey (found to be the account's), and its signing
+ * key kept at its present epoch. The key.
+ */
 const signedIn = async (own: Place, account: string, secret: number): Promise<PrivateKey> => {
     at(own);
     const root = rootFrom(own.chain, new Uint8Array(64).fill(secret));
     const n = accountNumber(account);
     // (Both at the account's present epoch, as the unlock that signs an account in stamps both.)
     const epoch = own.epoch.presentEpoch(account);
-    await openVault(own.session, own.store, account, vaultWrapKey(own.chain, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(own.chain, root, n), stamp: epoch });
+    await openVault(own.session, own.store, account, vaultWrapKey(own.chain, root, n), new Uint8Array(16).fill(secret), { derived: vaultSecretOf(own.chain, root, n), stamp: epoch, foundOwn: true });
     const key = signing();
     await own.keystore.keepAccountKey(account, { curve: key.curve, secret: key.secret.slice() }, epoch);
     return key;

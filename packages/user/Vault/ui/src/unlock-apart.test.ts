@@ -231,12 +231,13 @@ const stepsOf = async (place: Place, run: () => Promise<unknown>): Promise<Step[
 /**
  * AN UNLOCK OF ALICE'S VAULT, BEGUN ON THE VAULT'S OWN PAGE: what it holds itself to is read here (passkey/ops.ts
  * `unlockBegins`, which is what `beginUnlock` reads for the vault's passkey page), and `open` is the opening held to
- * it, with what the passkey unlocked (`openVaultWith`, which asks nobody whose the passkey is).
+ * it, with what the passkey unlocked (`openVaultWith`, which asks nobody whose the passkey is: it is told here that the
+ * passkey was found to be hers, so where she has no vault one is made).
  */
 const unlockBegun = async () => {
     const { ops } = own;
     const begun = await ops.unlockBegins("alice");
-    return { open: (kept: Awaited<ReturnType<typeof used>>, fresh: boolean) => ops.openVaultWith(kept, "alice", fresh, begun) };
+    return { open: (kept: Awaited<ReturnType<typeof used>>, fresh: boolean) => ops.openVaultWith(kept, "alice", fresh, begun, false, false, false, true) };
 };
 
 /** Alice's vault in the vault's own storage, made by her passkey on the vault's page and then locked. */

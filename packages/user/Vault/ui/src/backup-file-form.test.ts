@@ -71,10 +71,10 @@ const opener = (account: string) => {
     const n = accountNumber(account);
     return { key: vaultWrapKey(CHAIN, root, n), p: vaultSecretOf(CHAIN, root, n), credentialId: new Uint8Array(16).fill(0x11) };
 };
-/** The account's passkey is used: its vault is made or opened, just now. What became of it. */
+/** The account's passkey, found to be the account's, is used: its vault is made or opened, just now. What became of it. */
 const passkeyUsed = (account: string) => {
     const o = opener(account);
-    return openVault(session, store, account, o.key, o.credentialId, { fresh: true, derived: o.p });
+    return openVault(session, store, account, o.key, o.credentialId, { fresh: true, derived: o.p, foundOwn: true });
 };
 
 type Fields = Record<string, unknown>;

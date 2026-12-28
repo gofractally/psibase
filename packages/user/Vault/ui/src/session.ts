@@ -128,7 +128,11 @@ export class NeedsPasskey extends Error {
  * other.
  *
  * - No vault yet: one is made, with a new secret (or the one just read
- *   from a backup file), wrapped under this key.
+ *   from a backup file), wrapped under this key. For an account that
+ *   exists, only where the caller found the passkey to be the account's
+ *   (`foundOwn`), or, at the vault's own unlock, from what is held from the
+ *   vault's backup file (`takesHeld`); for a new account, with the mark.
+ *   An opening that says none of these makes no vault.
  * - A vault: it is unlocked if the key opens one of its wrappers. If it
  *   opens none the vault is left exactly as it is: it is never replaced
  *   because it would not open.
@@ -182,10 +186,13 @@ export const openWith = async (
      */
     began: store.Opens,
     /**
-     * THIS IS THE VAULT'S OWN UNLOCK, AND THE PASSKEY PASSED THE TEST A VAULT IS MADE UNDER (passkey/ops.ts
-     * `openOwnWith`; passkey/whose.ts `mayMakeVault`): where the key opens no wrapper of a LOCKED vault, the vault's
+     * THIS IS THE VAULT'S OWN UNLOCK, AND THE PASSKEY PASSED THE TEST WHAT IS HELD IS TAKEN UNDER (passkey/ops.ts
+     * `openOwnWith`; passkey/whose.ts `mayTakeHeld`): where the key opens no wrapper of a LOCKED vault, the vault's
      * secret that is held from its backup file (`restoreVault`) is taken. For every other caller it is not: what is
      * held stays where it is.
+     *
+     * AND WHERE NO VAULT IS KEPT, the vault is made from what is held; where nothing is held, nothing is made, unless
+     * the passkey was found to be the account's (`foundOwn`).
      */
     takesHeld: boolean,
     /**
@@ -194,6 +201,10 @@ export const openWith = async (
      * wrapper of an OPEN vault given one, and its use taken for the proof (`fresh`). For every other caller it is
      * not: at an open vault such a key opens nothing, as at a locked one, and the vault is left exactly as it is. A
      * key that opens a wrapper is the vault's own, whatever is said here.
+     *
+     * AND ONLY THEN IS A VAULT MADE WHERE NONE IS KEPT, for an account that exists (what is held from the vault's
+     * backup file is taken into it, where something is held). What a passkey says of itself makes no vault: for
+     * every other caller the key opens nothing there, but see `takesHeld`.
      *
      * AND ONLY THEN DOES A VAULT THAT CARRIES THE MARK BECOME THE ACCOUNT'S OWN (store.ts `VaultRecord.provisional`):
      * the mark goes in that opening, and no other opening that is not for a new account opens such a vault at all,
@@ -239,9 +250,17 @@ export const openWith = async (
         // made, over the record that is there, open or locked. A vault without the mark is never replaced.
         const again = !!record?.provisional && !forNewAccount && !v;
         if (!record || again) {
-            // (Nothing that is held from a backup file is taken where a vault is started again, and nothing of it is
-            // ended: it stays where it is for its minutes.)
-            const restoring = forNewAccount || again ? undefined : await store.takeRestore(id);
+            // WHERE THIS BROWSER KEEPS NO VAULT OF THE ACCOUNT, ONE IS MADE FOR AN ACCOUNT THAT EXISTS ONLY WITH A
+            // PASSKEY THAT WAS FOUND TO BE THE ACCOUNT'S (`foundOwn`), or, at the vault's own unlock, from what is held
+            // from the vault's backup file (`takesHeld`). An opening that says neither makes nothing, AND LOOKS AT
+            // NOTHING THAT IS HELD, so that it stays where it is for its minutes.
+            // (A new account's vault is made with the mark, and is nobody's until the key says so.)
+            const first = !record && !forNewAccount;
+            // (Nor is anything that is held from a backup file taken where a vault is started again, and nothing of
+            // it is ended: it stays where it is for its minutes.)
+            const restoring = forNewAccount || again || (first && !foundOwn && !takesHeld) ? undefined : await store.takeRestore(id);
+            // (Not found to be the account's, and nothing was taken: the key opens nothing, and nothing is made.)
+            if (first && !foundOwn && !restoring) throw new Error("wrong-passkey");
             // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
             // made that one.
             v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));

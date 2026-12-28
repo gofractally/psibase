@@ -164,7 +164,8 @@ const ownVault = async () => {
     reads = undefined;
     rows.clear();
     const k = passkey(OWN);
-    await throughDoor(k, { fresh: true });
+    // (Found to be the account's: where no vault is kept, one is made.)
+    await throughDoor(k, { fresh: true, foundOwn: true });
 };
 /**
  * What was written to alice's record since `theirs` was put there. Nothing: it is the very row (the storage copies a
@@ -281,7 +282,7 @@ describe("TWO WRITERS OF ONE RECORD LOSE NEITHER WRITE: the second is started as
             reads = undefined;
             rows.clear();
         };
-        const make = () => throughDoor(k);
+        const make = () => throughDoor(k, { foundOwn: true });
         const check = await checkOf(0x2c);
         const said: unknown[] = [];
         const n = await readsOf(empty, make);
@@ -360,12 +361,12 @@ describe("A LOCK THAT LANDS WHILE A WRITER IS AT WORK LEAVES THE VAULT LOCKED, a
 });
 
 describe("AN UNLOCK THAT BEGAN BEFORE A LOCK DOES NOT LAND AFTER IT: every lock raises the vault's count, and an unlock writes only where the count is the one it read as it began", () => {
-    /** Alice's vault, made by her passkey, the account's own, and locked by a sign-out. */
+    /** Alice's vault, made by her passkey (found to be hers), the account's own, and locked by a sign-out. */
     const lockedVault = async () => {
         reads = undefined;
         rows.clear();
         const k = passkey(OWN);
-        await throughDoor(k, { derived: k.p });
+        await throughDoor(k, { derived: k.p, foundOwn: true });
         await store.lock(ID, false);
         expect(await isOpen()).toBe(false);
         return k;
@@ -687,7 +688,7 @@ describe("A STATE SEALED UNDER A SECRET IS WRITTEN ONLY INTO THE RECORD OF THE V
         const k = passkey(LATER);
         rows.delete(ID);
         if (done === AGAIN[0]) await store.create(ID, wrapper(LATER), await checkOf(LATER));
-        else await throughDoor(k, { derived: k.p });
+        else await throughDoor(k, { derived: k.p, foundOwn: true });
         const theirs = record()!;
         rows.set(ID, first);
         return theirs;
@@ -810,11 +811,12 @@ describe("THE UNLOCK BEGINS WHERE THE PERSON IS ASKED FOR THE PASSKEY (passkey/o
     /**
      * AN UNLOCK OF ALICE'S VAULT, BEGUN: what it holds itself to is read here (`unlockBegins`, which is what
      * `beginUnlock` reads for the vault's passkey page), and `open` is the opening held to it, with what the passkey
-     * unlocked (`openVaultWith`, which asks nobody whose the passkey is).
+     * unlocked (`openVaultWith`, which asks nobody whose the passkey is: it is told here that the passkey was found to
+     * be hers, so where she has no vault one is made).
      */
     const unlockBegun = async () => {
         const begun = await ops.unlockBegins("alice");
-        return { open: (kept: Awaited<ReturnType<typeof used>>, fresh: boolean) => ops.openVaultWith(kept, "alice", fresh, begun) };
+        return { open: (kept: Awaited<ReturnType<typeof used>>, fresh: boolean) => ops.openVaultWith(kept, "alice", fresh, begun, false, false, false, true) };
     };
     /** Alice's vault made by her passkey (an unlock begun, then its opening), then locked by a sign-out of hers. */
     const vaultThenSignedOut = async () => {
@@ -878,7 +880,7 @@ describe("WHERE THE PASSKEY WAS ANSWERED ON ANOTHER PAGE and what it unlocked is
     /** Alice's vault, made by her passkey, locked; and what a later use of that passkey unlocked, held under a handle. */
     const lockedAndHeld = async () => {
         const k = passkey(OWN);
-        await throughDoor(k, { derived: k.p });
+        await throughDoor(k, { derived: k.p, foundOwn: true });
         await store.lock(ID, false);
         return held.hold(await used(OWN));
     };
@@ -934,7 +936,7 @@ describe("AN OPENING'S STAMP IS READ INSIDE THE RECORD'S OWN TRANSACTION, where 
         reads = undefined;
         rows.clear();
         const k = passkey(OWN);
-        await throughDoor(k, { fresh, derived: k.p, stamp: at });
+        await throughDoor(k, { fresh, derived: k.p, stamp: at, foundOwn: true });
     };
     /** The stamp of the opening as the storage keeps it; none for a vault that is locked. */
     const stamp = () => {
@@ -984,7 +986,7 @@ describe("AN OPENING'S STAMP IS READ INSIDE THE RECORD'S OWN TRANSACTION, where 
 describe("AN OPENING IS WRITTEN WITH A STAMP OR NOT AT ALL (store.ts `remember`; gofractally/psibase#3475)", () => {
     it("THE WRITE OF AN OPENING IS HANDED NO STAMP (no caller's type allows that: the hand is forced here): NOTHING IS WRITTEN. The vault stays locked, its record as it was, and the passkey is not said to have been just used. Handed a stamp, the same write opens the vault with it", async () => {
         const k = passkey(OWN);
-        await throughDoor(k, { derived: k.p });
+        await throughDoor(k, { derived: k.p, foundOwn: true });
         await store.lock(ID, false);
         const before = structuredClone(record());
         const v = () => new Uint8Array(32).fill(9);

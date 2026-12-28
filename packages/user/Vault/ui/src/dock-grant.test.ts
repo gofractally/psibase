@@ -70,7 +70,8 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p });
+/** The account's vault is made in the browser in use (or opened again there by the passkey it was made with), with a passkey that was found to be the account's. */
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p, foundOwn: true });
 /** The clock, in seconds since 1970. */
 const at = (seconds: number) => vi.spyOn(Date, "now").mockReturnValue(seconds * 1000);
 const T0 = 1_800_000_000;
