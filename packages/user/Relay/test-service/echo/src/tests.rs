@@ -2232,90 +2232,84 @@ fn a_proof_is_beside_the_transaction_not_in_it(
     Ok(())
 }
 
-/// WHICH CODE CHECKED A PROOF. A claim proof is checked against the chain
-/// as it was at the start of the block. So in the block in which this
-/// chain's verify service is given other code, a proof was still checked
-/// by the code the sending chain's consensus names, and is accepted; from
-/// the next block that service is no longer that code, and relay refuses
-/// a checkpoint rather than take a proof checked by something else.
+/// WHICH CODE CHECKED A PROOF. A transaction's claim names the code that
+/// checks it by the hash of that code, and the node runs that code and no
+/// other. Relay counts a claim as its own only under the code its checker
+/// `verify-rly` holds: the same 32 bytes under other code were checked by
+/// that other code, whatever it answers, and prove nothing to relay.
+///
+/// The other code is stored here by an account that is no verify service
+/// and whose code no claim of this chain's producers names. (A verify
+/// service of this chain's own producers cannot be the stage: the node
+/// refuses a put of code under an account whose code a producer's claim
+/// names, in the words "a producer's claim names this verify service".)
 #[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
 fn a_proof_counts_as_checked_by_the_code_that_checked_it(
     _chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let (a, mut b) = two_chains();
+    let (a, b) = two_chains();
     let channel = heard(&b, &a);
     let first = sent_and_provable(&a, &b, b"one");
     let second = sent_and_provable(&a, &b, b"two");
-    let verify_k1 = account!("verify-k1");
-    // A service that accepts every call: as a verify service it would
-    // pass any signature. The entry point of doc/consensus/host-api.md,
+
+    // Code that accepts every claim: it answers the one byte 01 to
+    // whatever it is called with, which is what the node takes for a yes
+    // and nothing else is. The entry point of doc/consensus/host-api.md,
     // section 9 (wat2wasm):
-    // (module (memory (export "memory") 1)
+    // (module (import "env" "setRetval" (func $setRetval (param i32 i32)))
+    //         (memory (export "memory") 1)
+    //         (data (i32.const 0) "\01")
     //         (func (export "start") (param i64))
-    //         (func (export "called") (param i64 i64 i64 i32 i32))
+    //         (func (export "called") (param i64 i64 i64 i32 i32)
+    //           (call $setRetval (i32.const 0) (i32.const 1)))
     //         (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024))
-    let other_code: Vec<u8> = vec![
-        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7e, 0x00,
-        0x60, 0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x04,
-        0x03, 0x00, 0x01, 0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x2b, 0x04, 0x06, 0x6d, 0x65,
-        0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x06,
-        0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x01, 0x0d, 0x70, 0x73, 0x69, 0x62, 0x61, 0x73,
-        0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x0a, 0x0d, 0x03, 0x02, 0x00, 0x0b,
-        0x02, 0x00, 0x0b, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b,
+    let accepts_everything: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x17, 0x04, 0x60, 0x02, 0x7f, 0x7f,
+        0x00, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x60, 0x01,
+        0x7f, 0x01, 0x7f, 0x02, 0x11, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73, 0x65, 0x74, 0x52,
+        0x65, 0x74, 0x76, 0x61, 0x6c, 0x00, 0x00, 0x03, 0x04, 0x03, 0x01, 0x02, 0x03, 0x05, 0x03,
+        0x01, 0x00, 0x01, 0x07, 0x2b, 0x04, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00,
+        0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x01, 0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64,
+        0x00, 0x02, 0x0d, 0x70, 0x73, 0x69, 0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f,
+        0x63, 0x00, 0x03, 0x0a, 0x13, 0x03, 0x02, 0x00, 0x0b, 0x08, 0x00, 0x41, 0x00, 0x41, 0x01,
+        0x10, 0x00, 0x0b, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x0b, 0x07, 0x01, 0x00, 0x41, 0x00,
+        0x0b, 0x01, 0x01,
     ];
-
-    b.chain.set_auto_block_start(false);
-    b.chain.start_block();
-    b.as_producers_in_block(vec![services::setcode::Wrapper::pack_from(verify_k1)
+    let holder = account!("says-yes");
+    b.new_account(holder).unwrap();
+    services::setcode::Wrapper::push_from(&b.chain, holder)
         .setCode(
-            verify_k1,
+            holder,
             0,
             0,
-            other_code.len() as u32,
-            psibase::code_not_compressed(&other_code).into(),
-        )])
-    .ok()
-    .unwrap();
-    // The same block: the proof was checked by the code as it was when
-    // the block began.
-    let one = got(&a, &b, channel, first);
-    b.post_in_block(&one.proofs, vec![receiving(&a, channel, &one)])
-        .ok()?;
-    b.chain.start_block();
-    b.chain.set_auto_block_start(true);
-    assert_eq!(received(&b).len(), 1);
-
-    // A later block: this chain's verify-k1 is other code.
-    let two = got(&a, &b, channel, second);
-    let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
-    // The proof itself would pass: the verify service now says yes to
-    // anything. What refuses it is relay: this chain's verify-k1 is not
-    // the code the sending chain's consensus names.
-    refused(
-        b.post(&proofs, actions),
-        "does not have the verify service verify-k1 with the code that chain's consensus names",
-    );
-    // And with a signature that is no signature at all.
-    let (mut proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
-    if let RelayProof::Checkpoint(proof) = &mut proofs[0].1 {
-        proof.confirm.commits[0].signature = vec![0; 64];
-    }
-    refused(
-        b.post(&proofs, actions),
-        "does not have the verify service verify-k1 with the code that chain's consensus names",
-    );
-    assert_eq!(received(&b).len(), 1);
-
-    // THE SAME 32 BYTES UNDER OTHER VERIFY CODE PROVE NOTHING. This
-    // chain's verify-k1 now accepts anything, so a claim that names its
-    // code passes the node's check whatever its bytes and its proof are.
-    // Relay looks for its claim under the code verify-rly holds, and does
-    // not find it.
-    let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
+            accepts_everything.len() as u32,
+            psibase::code_not_compressed(&accepts_everything).into(),
+        )
+        .get()
+        .unwrap();
     let other_code = b
         .chain
-        .code_hash_of(verify_k1)
-        .expect("verify-k1 holds code on this chain");
+        .code_hash_of(holder)
+        .expect("the account holds the code it stored");
+    assert_ne!(
+        Some(other_code),
+        b.chain.code_hash_of(account!("verify-rly")),
+        "the other code is not relay's checker"
+    );
+
+    // UNDER RELAY'S OWN CHECKER a proven message is taken.
+    let one = got(&a, &b, channel, first);
+    b.post(&one.proofs, vec![receiving(&a, channel, &one)])
+        .ok()?;
+    assert_eq!(received(&b).len(), 1);
+
+    // THE SAME 32 BYTES UNDER THE OTHER CODE PROVE NOTHING. The node runs
+    // the code each claim names: that code answers 01 to anything, to a
+    // proof that is no proof too, so the node takes the transaction.
+    // Relay looks for its claim under the code verify-rly holds, and does
+    // not find it.
+    let two = got(&a, &b, channel, second);
+    let (proofs, actions) = (two.proofs.clone(), vec![receiving(&a, channel, &two)]);
     let under_another = |claim: &RelayClaim| Claim {
         verifier: other_code,
         rawData: claim.digest().to_vec().into(),
@@ -2328,6 +2322,13 @@ fn a_proof_counts_as_checked_by_the_code_that_checked_it(
         ),
         "carries no checkpoint claim that is the one given",
     );
+    assert_eq!(received(&b).len(), 1);
+
+    // The refusal was for the code and not for the message: under relay's
+    // own checker the same message is taken.
+    b.post(&two.proofs, vec![receiving(&a, channel, &two)])
+        .ok()?;
+    assert_eq!(received(&b).len(), 2);
     Ok(())
 }
 
