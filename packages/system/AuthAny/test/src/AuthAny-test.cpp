@@ -267,14 +267,22 @@ TEST_CASE("auth-any: setHost keeps the sender's bytes and no more than the bound
    CHECK(alice.to<AuthAny>().setHost(std::vector<char>{}).succeeded());
 }
 
-// WHAT THE HOST KEEPS CHANGED: the sign-ins made before it end. A sign-in
-// token is the account only while the `authSequence` of the account's row
-// in `accounts` is what it was when the token was made
-// (gofractally/psibase#2817), so setHost moves that number, as a replaced
-// key does at auth-sig.
-// FAULT: setHost leaves the number, so a token given under the old
-// password goes on being the account after the password is changed.
-TEST_CASE("auth-any: setHost ends the account's sign-ins")
+// setHost MOVES THE ACCOUNT'S NUMBER. A sign-in token is the account only
+// while the `authSequence` of the account's row in `accounts` is what it
+// was when the token was made (gofractally/psibase#2817), so setHost
+// moves that number, as a replaced key does at auth-sig: on every call
+// that is not refused, also one that changes nothing.
+// That the number moves is all that is shown here: no token is made and
+// none is refused. Until `/login` asks with the flag, a new sign-in as an
+// account with host data is anybody's at once.
+// (What is kept in a row is no secret: `getHost` answers anybody, and the
+// row lies in every node's state and in the block that carried setHost. A
+// value kept there must stand guessing by anybody.)
+// FAULT: setHost leaves the number, so a token made before what the host
+// keeps was changed goes on being the account.
+// FAULT: the number moves only where a row is written or removed, so a
+// host that sets the same bytes again to end the sign-ins ends none.
+TEST_CASE("auth-any: setHost moves the account's authSequence")
 {
    DefaultTestChain t;
    auto             alice = t.from(t.addAccount("alice"_a));
@@ -291,7 +299,18 @@ TEST_CASE("auth-any: setHost ends the account's sign-ins")
    auto changed = authSequence(t, bob, alice.id);
    CHECK(changed != set);
    REQUIRE(alice.to<AuthAny>().setHost(std::vector<char>{}).succeeded());
-   CHECK(authSequence(t, bob, alice.id) != changed);
+   auto removed = authSequence(t, bob, alice.id);
+   CHECK(removed != changed);
+   // A call that changes nothing moves it too: no bytes where there is no
+   // row, and the bytes that are kept already
+   REQUIRE(alice.to<AuthAny>().setHost(std::vector<char>{}).succeeded());
+   auto nothing = authSequence(t, bob, alice.id);
+   CHECK(nothing != removed);
+   CHECK(!t.from(bob).to<AuthAny>().getHost(alice.id).returnVal());
+   REQUIRE(alice.to<AuthAny>().setHost(bytes("third")).succeeded());
+   auto third = authSequence(t, bob, alice.id);
+   REQUIRE(alice.to<AuthAny>().setHost(bytes("third")).succeeded());
+   CHECK(authSequence(t, bob, alice.id) != third);
    // bob's number is his own: nothing of alice's moved it
    CHECK(authSequence(t, bob, bob) == bobs);
 

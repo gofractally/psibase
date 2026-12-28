@@ -11826,7 +11826,9 @@ fn auth_question(
 /// before the gateway's facts; with the bit by a caller that was not
 /// taught the argument and passes `flags` on; with the bit and nobody
 /// signed in; with the bit and `sender`'s own sign-in; with the bit and
-/// the sign-in of `other`.
+/// the sign-in of `other`; and with a sign-in named but no bit, `sender`'s
+/// own and that of `other` (Transact never asks so, but anybody may send
+/// an auth service this call as an action).
 fn the_ways_to_ask(
     flags: u32,
     sender: &str,
@@ -11845,6 +11847,8 @@ fn the_ways_to_ask(
             "the bit, another's sign-in",
             ask(gateway, Some(Some(other))),
         ),
+        ("no bit, its own sign-in", ask(flags, Some(Some(sender)))),
+        ("no bit, another's sign-in", ask(flags, Some(Some(other)))),
     ]
 }
 
@@ -12042,7 +12046,7 @@ fn set_host(chain: &mut Chain, sender: &str, data: &[u8]) -> Result<Vec<u8>, Str
 /// [`the_ways_to_ask`] and with each of the bits `flags` had before, against
 /// what it is to answer, in the order of the ways. `when`: said of a
 /// difference.
-fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [bool; 5], when: &str) {
+fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [bool; 7], when: &str) {
     use psibase::services::transact::auth_interface::{FIRST_AUTH_FLAG, READ_ONLY_FLAG};
     // (an action and a claim are not looked at: the answers are the same
     // with them)
@@ -12058,6 +12062,7 @@ fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [boo
     ] {
         let ways = the_ways_to_ask(flags, sender, action, &claims, other);
         let answers = asked_each_way(chain, "auth-any", ways);
+        assert_eq!(answers.len(), expected.len(), "an answer for each way");
         for ((way, answer), expected) in answers.into_iter().zip(expected) {
             assert_eq!(
                 answer,
@@ -12069,17 +12074,20 @@ fn auth_any_answers(chain: &mut Chain, sender: &str, other: &str, expected: [boo
 }
 
 /// An account with no host data is open: yes, however it is asked
-const OPEN: [bool; 5] = [true; 5];
+const OPEN: [bool; 7] = [true; 7];
 
 /// An account with host data, in the order of [`the_ways_to_ask`]: yes as
 /// before (a block, a transaction received from another node); where a
 /// node's gateway asks, no from a caller that names no sign-in, no with
-/// nobody signed in, yes with the account's own sign-in, no with another's.
-const LEFT_TO_ITS_HOST: [bool; 5] = [true, false, false, true, false];
+/// nobody signed in, yes with the account's own sign-in, no with another's;
+/// and where the bit is absent, yes whichever sign-in the call names: the
+/// sign-in is not looked at before the bit.
+const LEFT_TO_ITS_HOST: [bool; 7] = [true, false, false, true, false, true, true];
 
-// THE RULE. Where no gateway asks, yes, and nothing is read. Where one
-// asks: an account with no host data is open as it was, and an account
-// with host data is its own sign-in's alone.
+// THE RULE. Where no gateway asks, yes, whatever sign-in the call names,
+// and nothing is read. Where one asks: an account with no host data is
+// open as it was, and an account with host data is its own sign-in's
+// alone.
 // The row is put in the database by hand first, as the service is to
 // write it, so that the rule is shown apart from `setHost`; then through
 // `setHost`, which is to write that same row.
@@ -12133,28 +12141,38 @@ fn auth_any_leaves_an_account_with_host_data_to_its_own_sign_in_at_a_gateway() {
     auth_any_answers(&mut chain, "bob", "alice", OPEN, "beside alice's data");
 }
 
+/// What `auth-any` answers bob for the host data of `name` (`getHost`)
+fn host_data_of(chain: &mut Chain, name: &str) -> Option<Vec<u8>> {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "auth-any", "getHost", arguments);
+    psio::from_pssz(&answer.unwrap()).unwrap()
+}
+
+/// The number of `name` in the accounts service that a sign-in's token is
+/// held to (`authSequence`), as the service answers bob
+fn auth_sequence_of(chain: &mut Chain, name: &str) -> u64 {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
+    psio::from_pssz::<Option<Account>>(&answer.unwrap())
+        .unwrap()
+        .unwrap()
+        .authSequence
+}
+
 // `setHost` AND `getHost`. The sender's own row and no other; the bytes
 // as they were given, whatever they are; at most 2,048 of them, and more
 // is refused in words that name the bound; no bytes removes the row. Each
-// change ends the sign-ins the account had (the number a sign-in's token
-// is held to in the accounts service moves), as a replaced key does: what
-// the host keeps for the account is what it signs the account in by.
+// call that is not refused moves the account's number in the accounts
+// service (`authSequence`), the number a sign-in's token is held to, as a
+// replaced key does.
+// THAT THE NUMBER MOVES IS ALL THAT IS SHOWN HERE: no token is made and
+// none is refused. And until `/login` asks with the bit, a new sign-in as
+// an account with host data is anybody's at once, so by itself this
+// protects no account.
 #[test]
-fn set_host_keeps_the_senders_bytes_and_ends_the_accounts_sign_ins() {
+fn set_host_keeps_the_senders_bytes_and_moves_the_accounts_number() {
     let mut chain = auth_sig_chain_of_one_keyholder("gateway-set-host", &k1_key(47), &k1_key(48));
-    let get = |chain: &mut Chain, name: &str| -> Option<Vec<u8>> {
-        let arguments = psio::to_pssz(&(account(name),));
-        let answer = chain.call_started("bob", "auth-any", "getHost", arguments);
-        psio::from_pssz(&answer.unwrap()).unwrap()
-    };
-    let sequence = |chain: &mut Chain, name: &str| -> u64 {
-        let arguments = psio::to_pssz(&(account(name),));
-        let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
-        psio::from_pssz::<Option<Account>>(&answer.unwrap())
-            .unwrap()
-            .unwrap()
-            .authSequence
-    };
+    let (get, sequence) = (host_data_of, auth_sequence_of);
     let ok: Result<Vec<u8>, String> = Ok(Vec::new());
     let kept = |name: &str, data: &[u8]| {
         Some(HostRecord {
@@ -12184,7 +12202,7 @@ fn set_host_keeps_the_senders_bytes_and_ends_the_accounts_sign_ins() {
     // her row and no other
     assert_eq!(get(&mut chain, "bob"), None);
     assert_eq!(host_row(&chain, "bob"), None);
-    // her sign-ins ended, and nobody else's
+    // her number moved, and nobody else's
     assert_eq!(sequence(&mut chain, "alice"), alice_before + 1);
     assert_eq!(sequence(&mut chain, "bob"), bob_before);
 
@@ -12220,12 +12238,44 @@ fn set_host_keeps_the_senders_bytes_and_ends_the_accounts_sign_ins() {
     assert_eq!(host_row(&chain, "bob"), kept("bob", &[9]));
 
     // An account of another auth service: its bytes are kept (they decide
-    // nothing: `auth-any` is not asked about it), and its sign-ins stay,
-    // which are its own service's to end.
+    // nothing: `auth-any` is not asked about it), and its number stays,
+    // which is its own service's to move.
     let keyholder_before = sequence(&mut chain, "keyholder");
     assert_eq!(set_host(&mut chain, "keyholder", &[1]), ok);
     assert_eq!(get(&mut chain, "keyholder"), Some(vec![1]));
     assert_eq!(sequence(&mut chain, "keyholder"), keyholder_before);
+}
+
+// A CALL OF `setHost` THAT CHANGES NOTHING MOVES THE NUMBER TOO. The
+// account's number moves on every call that is not refused: with no bytes
+// where there is no row (and there is no row after), and with the bytes
+// that are kept already (and the row is as it was).
+#[test]
+fn set_host_moves_the_accounts_number_also_where_it_changes_nothing() {
+    let mut chain =
+        auth_sig_chain_of_one_keyholder("gateway-set-host-again", &k1_key(53), &k1_key(54));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let before = auth_sequence_of(&mut chain, "alice");
+
+    // no bytes where there is no row: no row after, and the number moved
+    assert_eq!(host_row(&chain, "alice"), None);
+    assert_eq!(set_host(&mut chain, "alice", &[]), ok);
+    assert_eq!(host_row(&chain, "alice"), None);
+    assert_eq!(host_data_of(&mut chain, "alice"), None);
+    assert_eq!(auth_sequence_of(&mut chain, "alice"), before + 1);
+
+    // the bytes that are kept already: the row as it was, and the number
+    // moved
+    let kept = Some(HostRecord {
+        account: account("alice"),
+        data: vec![5, 6],
+    });
+    assert_eq!(set_host(&mut chain, "alice", &[5, 6]), ok);
+    assert_eq!(host_row(&chain, "alice"), kept);
+    assert_eq!(auth_sequence_of(&mut chain, "alice"), before + 2);
+    assert_eq!(set_host(&mut chain, "alice", &[5, 6]), ok);
+    assert_eq!(host_row(&chain, "alice"), kept);
+    assert_eq!(auth_sequence_of(&mut chain, "alice"), before + 3);
 }
 
 /// The arguments of every call of `checkAuthSys` of `service` that a
