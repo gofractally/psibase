@@ -214,7 +214,9 @@ fn the_producers_set_the_call_limits_with_billing_on(
                 names.contains(&CPU_LIMIT),
                 "{what}: {CPU_LIMIT} is not in the trace"
             );
-            let asked = BTreeSet::from(["getCpuTime".to_string()]);
+            // (a method's own text, as `actions_of` reads it from the
+            // trace: a method number says its name in lower case)
+            let asked = BTreeSet::from([method!("getCpuTime").to_string()]);
             assert_eq!(
                 actions_of(trace, CPU_LIMIT),
                 asked,
