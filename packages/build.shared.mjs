@@ -70,6 +70,11 @@ function rustSources(depInfo, projectDir, rootDir) {
 // every output is there and no source differs, by content, from the
 // sources of the last build that succeeded.
 //
+// `buildDirs` are the sources, each { source, output }: a file or a
+// directory the build is made from, and, where one is named, the folder
+// the build writes. A folder named as an output is left out where a source
+// directory holds it, as the folders of NOT_SOURCE are.
+//
 // Returns:
 //   skip     - true when there is nothing to build
 //   inputs() - every file read and every directory listed to decide, as
@@ -117,6 +122,12 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
     }
   }
 
+  // The folders this call names as outputs. What a build writes into one
+  // is no source of it, whatever the folder is called and wherever a source
+  // holds it: read as one, it would differ after every build that writes
+  // it anew, and the next run would build again for nothing.
+  const outputs = new Set(buildDirs.map(({ output }) => output).filter(Boolean));
+
   // The marks of `implied` found so far, looked for in the listed sources
   // only (not in an implied source's own files).
   const found = new Set();
@@ -148,7 +159,7 @@ export function checkBuild(projectDir, buildDirs = [], implied = [], rust) {
     for (const item of fs.readdirSync(dir)) {
       const filePath = path.join(dir, item);
       if (fs.statSync(filePath).isDirectory()) {
-        if (NOT_SOURCE.has(item)) continue;
+        if (NOT_SOURCE.has(item) || outputs.has(filePath)) continue;
         calculateFileHashes(filePath, into);
       } else {
         hashFile(filePath, into);
