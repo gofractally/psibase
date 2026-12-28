@@ -173,6 +173,12 @@ pub mod service {
     // - the account exists and uses a different auth service
     // - the account exists and uses a different auth service but there is
     //   a record in auth delegate
+    //
+    // A NUMBERED NAME OF THIS SERVICE'S OWN (`auth-delg+1` to
+    // `auth-delg+255`) IS NOT MADE HERE: refused in the words `accounts`
+    // has for a numbered name. One that is an account already is met as
+    // any account that exists (an install of this service's package asks
+    // for its query service, `auth-delg+1`, each time).
     #[action]
     fn newAccount(name: AccountNumber, owner: AccountNumber, mode: NewAccountMode) -> bool {
         let _entered = enter();
@@ -211,6 +217,16 @@ pub mod service {
             None => accounts::Wrapper::call().newAccount(name, get_service(), mode),
         };
         if created {
+            // A numbered name is its base's to make: `accounts` asks that
+            // the sender be the base (or that the base approved the name
+            // before), and the sender it saw just now is this service. So
+            // a numbered name of this service's own was made for whoever
+            // asked. It is nobody's to make here: the account is undone
+            // with everything else. (This service cannot see an approval,
+            // so an approved one is refused too.)
+            if name.is_subaccount() && name.base() == get_service() {
+                abort_message("Subaccounts can only be created by the primary account");
+            }
             // No ring of owners (an account may have named `name` its
             // owner before it existed).
             let mut next = Some(owner);

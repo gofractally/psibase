@@ -107,6 +107,12 @@ namespace SystemService
       ///
       /// The behavior if the account already exists is determined by `mode`
       ///
+      /// A numbered name of this service's own (`auth-delg+1` to `auth-delg+255`) is
+      /// not made here: refused in the words `accounts` has for a numbered name
+      /// (`accounts` lets a base make its numbered names, and the base it would see
+      /// is this service, whoever asked). One that is an account already is met as
+      /// any account that exists.
+      ///
       /// Returns true if an account was created
       bool newAccount(psibase::AccountNumber name,
                       psibase::AccountNumber owner,

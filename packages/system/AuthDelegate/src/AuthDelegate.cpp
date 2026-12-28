@@ -146,6 +146,15 @@ namespace SystemService
                               : to<Accounts>().newAccount(name, AuthDelegate::service, mode);
       if (created)
       {
+         // A numbered name is its base's to make: Accounts asks that the
+         // sender be the base (or that the base approved the name before),
+         // and the sender it saw just now is this service. So a numbered
+         // name of this service's own was made for whoever asked. It is
+         // nobody's to make here: the account is undone with everything
+         // else. (This service cannot see an approval, so an approved one
+         // is refused too.)
+         if (name.subaccount() && name.base() == AuthDelegate::service)
+            abortMessage("Subaccounts can only be created by the primary account");
          // No ring of owners (an account may have named `name` its owner
          // before it existed).
          for (auto next = std::optional{owner}; next;)
