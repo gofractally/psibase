@@ -1,8 +1,8 @@
 // HOME · THE LAUNCHER ON THE DUMMY HOOKS (launcher-mock.html; `yarn mock`). Home's own launcher and style sheet, with
-// the sample of hooks-dummy.ts made a little larger (enough apps for two pages and a folder). What the page around
-// the launcher does here is what Home's page does with the live hooks: hands it the person's apps as they are
-// listed, opens what is pressed, adds to that list and removes from it, and keeps the layout when the person is done
-// arranging (here: on this device only). The strip at the foot is the mock's own.
+// a sample of the mock's own (enough apps for two pages and a folder). What the page around the launcher does here
+// is what Home's page does with the live hooks: hands it the person's apps as they are listed, opens what is
+// pressed, removes from that list, and keeps the layout when the person is done arranging (here: on this device
+// only). The strip at the foot is the mock's own.
 //
 // THE NETWORK'S BUTTON OPENS HOME'S OWN PANEL (net-panel.ts): THE OPEN APPS, the one most recently in front first, each
 // with its close, as Home's page draws and keeps them (open-apps.ts). An app is open here from the first press on it
@@ -30,7 +30,7 @@
 //   #starred               a person who had starred apps before the home screen could be arranged, and never arranged
 //                          it: their starred apps first, in their starred order (starred.ts); no app open
 //   #starred-arranged      the same person once they arranged it: their layout rules, and the two apps they got since
-//                          stand at its end in the store's order, whatever was starred
+//                          stand at its end in the list's order, whatever was starred
 //                          (these three are read when the page is loaded, not when the fragment changes)
 //   #ask                   an app asks
 //   #ask-long              an app with a long name asks, with the longest reason an app can give
@@ -70,14 +70,15 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-added, #role-layer, #role-refused (each also with -long): what the dock itself
 //                          asks a person to approve, as pictures (approvals-mock.ts)
+import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
-import { widthClass } from "./desk";
+import { type Named, appsOf, widthClass } from "./desk";
 import "./dock.css";
-import { listWith, listWithout } from "./grid";
+import { listWithout } from "./grid";
 import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
@@ -95,7 +96,6 @@ import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 import { seeded } from "./starred";
-import { STORE_APP, type StoreCard } from "./store";
 
 const hooks = dummy.hooks;
 /** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
@@ -116,31 +116,34 @@ const mark = (account: string, label: string, cls = "mark") => {
 };
 
 // ---------------------------------------------------------------------------------------------------------
-// THE SAMPLE, made larger: more apps in the store, more of them the person's.
-const card = (account: string, name: string, line: string, category: string): StoreCard => ({ account, name, line, category, icon: "", preAdded: false });
-const MORE = [
-    card(STORE_APP, "App Store", "Find apps on this network and add them to your Home.", "network"),
-    card("psitube", "PsiTube", "Watch videos and share your own.", "media"),
-    card("accounts", "Accounts", "Who owns and who manages each of your accounts.", "network"),
-    card("config", "Config", "How this network is set up, for the people who run it.", "network"),
-    card("teams", "Teams", "Channels and calls for a group that works together.", "social"),
-    card("invite", "Invite", "Bring someone onto the network with a link.", "social"),
-    card("activity", "Activity", "Every transaction you signed, the newest first.", "network"),
-    card("names", "Names", "Buy an account name, or sell one of yours.", "money"),
-    card("hosts", "Hosts", "The providers that keep your files and carry your mail.", "network"),
-    card("explorer", "Explorer", "Blocks and transactions as the network makes them.", "developer"),
-    card("polls", "Polls", "Ask a question and count the answers.", "social"),
-    card("notes", "Notes", "Short notes of your own, sealed with your passkey.", "productivity"),
-    card("calendar", "Calendar", "Days, times, and who is coming.", "productivity"),
+// THE SAMPLE: what each app is called. As on Home's page, an app is called as the one list of names calls it
+// (rust/psibase_client_plugin/apps.txt); the apps that list has no row of are the sample's own, named here.
+const called = (app: string, name: string, about: string): Named => ({ app, name, about });
+const CALLED: readonly Named[] = [
+    ...appsOf(names),
+    called("chat", "Chat", "Private messages and small groups, sealed end to end."),
+    called("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device."),
+    called("forum", "Forum", "Communities: topics, replies, likes, and the people who keep them."),
+    called("exchange", "Exchange", "Trade with other accounts, at prices you set."),
+    called("mail", "Mail", "Letters to people on this network, sealed so that only the two of you can read them."),
+    called("psitube", "PsiTube", "Watch videos and share your own."),
+    called("config", "Config", "How this network is set up, for the people who run it."),
+    called("teams", "Teams", "Channels and calls for a group that works together."),
+    called("invite", "Invite", "Bring someone onto the network with a link."),
+    called("activity", "Activity", "Every transaction you signed, the newest first."),
+    called("names", "Names", "Buy an account name, or sell one of yours."),
+    called("explorer", "Explorer", "Blocks and transactions as the network makes them."),
+    called("polls", "Polls", "Ask a question and count the answers."),
 ];
+const calledBy = (app: string) => CALLED.find((one) => one.app === app);
 const START: L.Layout = {
     pages: [
-        ["tokens", "mail", "chat", "ipfs", "forum", "exchange", STORE_APP, "profiles", "contacts", "psitube", { id: "f:1", name: "Network", apps: ["vserver", "accounts", "config"] }],
+        ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "profiles", "contacts", "psitube", { id: "f:1", name: "Network", apps: ["vserver", "accounts", "config"] }],
         ["teams", "invite", "activity"],
     ],
 };
 // (Acting in the background: three apps that asked before, and the apps whose pages ask here, each with its reason
-// in its own words. The last is no app of the store's list: it is named here.)
+// in its own words. The last is no app of the sample's list: it is named here.)
 const ASKED = (): BackgroundRow[] => [
     { app: "mail", on: true, reason: "Fetch new mail while you are away", at: 1 },
     { app: "psitube", on: false, reason: "Finish uploading your videos after you leave the page", at: 2 },
@@ -194,23 +197,21 @@ const ACT_FUEL = "40000";
 const NETWORK = "Psibase";
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN_AT_START = ["mail", "forum", "tokens"];
-/** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the store's order. */
+/** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the list's order. */
 const STARS = ["psitube", "activity", "forum"];
 const GOT_SINCE = ["names", "polls"];
 const STARS_ARRANGED = ["polls", ...STARS];
 const seed = () => {
-    for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
     onHome = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
     listApps();
     dummy.data.background = ASKED();
-    dummy.said("apps");
     dummy.said("backgroundList");
 };
 
 // ---------------------------------------------------------------------------------------------------------
 // WHAT IS KEPT. In Home the layout is the person's setting; here, this browser's store.
 const KEPT = "home.launcher.mock.v1";
-/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). `#starred`: the same, for a person who had starred apps before. */
+/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the list's order). `#starred`: the same, for a person who had starred apps before. */
 const PLAIN = location.hash === "#plain" || location.hash === "#starred";
 /** The stars of before, as the person's settings would still hold them (starred.ts): only in the two states that say so. */
 const starred: readonly string[] | undefined = location.hash === "#starred" ? STARS : ARRANGED_SINCE ? STARS_ARRANGED : undefined;
@@ -228,16 +229,15 @@ let kept = read();
 /** How many times the launcher handed its layout back to be kept (shown on the page, for whoever counts). */
 let keeps = 0;
 let apps: LauncherApp[] = [];
-let listed: StoreCard[] = [];
 /** The apps on the person's home screen, in their order. In Home this is one of the account's own settings (grid.ts); here, the page's own list. */
 let onHome: string[] = [];
-/** The launcher's apps, from that list: each as the sample's store names it. */
+/** The launcher's apps, from that list: each as the sample calls it. */
 const listApps = () => {
-    apps = onHome.flatMap((account) => dummy.data.listing.find((c) => c.account === account) ?? []).map((c) => ({ app: c.account, name: c.name, about: c.line }));
+    apps = onHome.flatMap((app) => calledBy(app) ?? []);
 };
-/** What the stage shows: the launcher, the store's list, Settings, or an open app (its account). */
+/** What the stage shows: the launcher, Settings, or an open app (its account). */
 let view = "home";
-const OWN = ["home", "store", "settings"];
+const OWN = ["home", "settings"];
 /** The app in front; undefined: one of Home's own pages. */
 const front = () => (OWN.includes(view) ? undefined : view);
 /** The section of Settings the address or the person chose ("": none yet). */
@@ -249,14 +249,14 @@ let asking = false;
 const SHEET_ROOTS = ["bg-root", "signed-root"];
 /** The network can be asked (the mock's own switch). */
 let net = true;
-/** How long the sample's store takes to answer "Remove". */
-const STORE_TAKES_MS = 1000;
+/** How long the sample takes to answer "Remove". */
+const REMOVE_TAKES_MS = 1000;
 /** A launcher is one account's; "Reset" makes it another. */
 let turn = 0;
 
 const launcher = mountLauncher($("launcher-root"));
-const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? OTHER_NAMES[app] ?? app;
-const lineOf = (app: string) => apps.find((one) => one.app === app)?.about ?? listed.find((c) => c.account === app)?.line ?? "";
+const nameOf = (app: string) => calledBy(app)?.name ?? OTHER_NAMES[app] ?? app;
+const lineOf = (app: string) => calledBy(app)?.about ?? "";
 
 // ---------------------------------------------------------------------------------------------------------
 // THE OPEN APPS, held as Home's page holds them (open-apps.ts `Books`): for each a frame, and what the dock keeps of a
@@ -296,11 +296,8 @@ const open = openApps<HTMLElement, { path: string }>({
 });
 /** The app is brought to the front: loaded if it is not open, as it was left if it is. */
 const show = (app: string) => {
-    if (app === STORE_APP) view = "store";
-    else {
-        if (!books.frames.has(app)) load(app);
-        view = app;
-    }
+    if (!books.frames.has(app)) load(app);
+    view = app;
     draw();
 };
 /** The apps that are open when the sample is first shown (and again after "Reset"): loaded behind Home. */
@@ -481,27 +478,6 @@ const fillTop = () => {
     );
 };
 
-const drawStore = () => {
-    const mine = new Set(apps.map((app) => app.app));
-    $("store-list").replaceChildren(
-        ...listed
-            .filter((c) => c.account !== STORE_APP)
-            .map((c) =>
-                el(
-                    "div",
-                    { class: "app-row store-row", "data-store-app": c.account },
-                    el("span", { class: "store-about" }, mark(c.account, c.name), el("span", { class: "app-words" }, el("b", {}, c.name), el("small", {}, c.line))),
-                    ...(mine.has(c.account)
-                        ? [el("button", { class: "app-open", type: "button", "data-open": c.account, "aria-label": `Open ${c.name}` }, "Open")]
-                        : // (With no network nothing can be added: the press is not offered.)
-                          net
-                          ? [el("button", { class: "app-open app-add", type: "button", "data-add": c.account, "aria-label": `Add ${c.name} to your apps` }, "Add")]
-                          : []),
-                ),
-            ),
-    );
-};
-
 const HERE_SETTINGS = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("b", {}, "Settings")];
 /** A sheet is up, or is no more: what is under the sheets takes no press and no key while either is. */
 const under = (which: keyof typeof sheetUp) => (up: boolean) => {
@@ -514,11 +490,10 @@ const draw = () => {
     document.body.dataset.width = widthClass(window.innerWidth);
     document.body.dataset.view = OWN.includes(view) ? "desktop" : "app";
     $("launcher-root").hidden = view !== "home";
-    $("store-screen").hidden = view !== "store";
-    $("desktop").hidden = view !== "home" && view !== "store";
+    $("desktop").hidden = view !== "home";
     $("settings").hidden = view !== "settings";
     $("mock-app").hidden = OWN.includes(view);
-    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
+    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(view, nameOf(view)), el("b", {}, nameOf(view))]));
     if (!OWN.includes(view)) $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
     // (Of the open apps' pages the one in front is shown; each is as it was left. And the panel says which are open.)
     open.seen(front());
@@ -542,7 +517,6 @@ const draw = () => {
     document.documentElement.dataset.acted = JSON.stringify(acted);
     document.documentElement.dataset.keeps = String(keeps);
     noteSent();
-    drawStore();
     readsSeen();
     settingsUi.draw();
     sheet.draw(`${dummy.data.account} ${turn}`, background, { app: (app) => ({ name: nameOf(app) }), under: under("background") });
@@ -562,17 +536,16 @@ const draw = () => {
         // (Never arranged, by a person who had starred apps before: those first. starred.ts.)
         apps: seeded(apps, { ...(kept ? { launcher: kept } : {}), ...(starred ? { favourites: starred } : {}) }),
         kept,
-        store: STORE_APP,
         offer: net,
         shown: view === "home",
         hasKeys: () => view === "home" && !asking && !panelUp,
         onOpen: (app) => {
             show(app);
-            $(view === "store" ? "store-back" : "mock-app-back").focus({ preventScroll: true });
+            $("mock-app-back").focus({ preventScroll: true });
         },
         // (Here the list takes a moment to change, so that the icon is seen to leave before the list says so.)
         onRemove: (app) =>
-            new Promise((moment) => setTimeout(moment, STORE_TAKES_MS)).then(() => {
+            new Promise((moment) => setTimeout(moment, REMOVE_TAKES_MS)).then(() => {
                 onHome = listWithout(onHome, app);
                 listApps();
                 draw();
@@ -620,7 +593,6 @@ document.addEventListener("click", (event) => {
             show(row.dataset.open);
             return $("mock-app-back").focus({ preventScroll: true });
         }
-        if (row.dataset.do === "net-store") return show(STORE_APP);
         return home();
     }
     // (An open app's page, the mock's stand-in: "Next page" turns it, and it stays so while the app is open.)
@@ -629,22 +601,7 @@ document.addEventListener("click", (event) => {
         turnTo(next, pageOf(next) + 1);
         return draw();
     }
-    if (target.closest("#store-back, #mock-app-back")) return home();
-    const add = target.closest<HTMLElement>("[data-add]");
-    if (add?.dataset.add) {
-        const app = add.dataset.add;
-        // (The list has it from here on; the launcher puts the new one at the end of the last page.)
-        onHome = listWith(onHome, app);
-        listApps();
-        draw();
-        $("store-list").querySelector<HTMLElement>(`[data-open="${app}"]`)?.focus({ preventScroll: true });
-        return;
-    }
-    const opens = target.closest<HTMLElement>("#store-list [data-open]");
-    if (opens?.dataset.open) {
-        show(opens.dataset.open);
-        return $("mock-app-back").focus({ preventScroll: true });
-    }
+    if (target.closest("#mock-app-back")) return home();
     if (target.closest("#mock-net")) {
         net = !net;
         return draw();
@@ -805,14 +762,6 @@ window.addEventListener("hashchange", toState);
 seed();
 fillTop();
 openAtStart();
-hooks.apps(
-    "",
-    "",
-)((now) => {
-    if (!now.data) return;
-    listed = now.data.cards;
-    draw();
-});
 settingsUi.mount($("settings"));
 draw();
 toState();

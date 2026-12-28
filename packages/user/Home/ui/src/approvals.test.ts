@@ -41,7 +41,7 @@ describe("a host for an app's files: the dock's question", () => {
             ],
         });
     });
-    it("a listing's name that would stand as another's account is not shown: the account alone", () => {
+    it("a name that would stand as another's account is not shown: the account alone", () => {
         expect(read(question({ ...asked, name: "@home" })[0])).toMatch(/^Let @psitube keep and read your files at files\.example\.org\?/);
     });
     it("a host under the network's own root is not said to be outside", () => {
@@ -197,8 +197,7 @@ describe("a send in a role that was refused", () => {
 
 // THE BAR'S OTHER LINES (issue 3421): what the page's bar is filled with where it is not the question about a host.
 // The page and the dummy-hooks page's pictures both make them by these builders, so that a picture is never a copy
-// of its own. What a press does is known by what it is pressed by (`data-do`: the page's one listener reads it;
-// `data-open` and `data-path`: an app's page is opened as any is).
+// of its own. What a press does is known by what it is pressed by (`data-do`: the page's one listener reads it).
 describe("the dock's bar, its other lines: who asks by the account first, and each answer by what it does", () => {
     const asker = { app: "psitube", name: "PsiTube Video" };
     const made = (nodes: Node[]) => nodes as unknown as Made[];
@@ -223,18 +222,13 @@ describe("the dock's bar, its other lines: who asks by the account first, and ea
             { tag: "button", attrs: { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": "Not now", title: "Not now" }, kids: ["×"] },
         ]);
     });
-    it("an approval that was refused: the dock's two sentences and OK; the press to the app's page in the store ONLY where the words have one", () => {
+    it("an approval that was refused: the dock's two sentences and OK, its one press", () => {
         const at = { app: "wallet", name: "Token Wallet", asker };
         const said = (then: string) => ({ tag: "span", attrs: { class: "grow", id: "refused" }, kids: [{ tag: "b", attrs: {}, kids: ['@psitube ("PsiTube Video") asked @wallet ("Token Wallet") for something that needs your answer.'] }, " ", then] });
         const ok = { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "refused-ok" }, kids: ["OK"] };
-        const store = { app: "the-store", path: "/app/wallet" };
-        expect(made(refusedLine(el, refusedWords({ ...at, listed: true }), store))).toEqual([
-            said("@wallet is not one of your apps, so it was not asked and nothing was done."),
-            { tag: "button", attrs: { class: "press", type: "button", "data-open": "the-store", "data-path": "/app/wallet" }, kids: ["See it in the App Store"] },
-            ok,
-        ]);
-        // (HOME COULD NOT CHECK: nothing was concluded, and there is no press to the store, also for an app it lists.)
-        expect(made(refusedLine(el, refusedWords({ ...at, listed: true, unchecked: true }), store))).toEqual([said("Home could not check @wallet just now, so it was not asked and nothing was done."), ok]);
+        expect(made(refusedLine(el, refusedWords(at)))).toEqual([said("@wallet is not on your Home, so it was not asked and nothing was done."), ok]);
+        // (HOME COULD NOT CHECK: nothing was concluded.)
+        expect(made(refusedLine(el, refusedWords({ ...at, unchecked: true })))).toEqual([said("Home could not check @wallet just now, so it was not asked and nothing was done."), ok]);
     });
 });
 

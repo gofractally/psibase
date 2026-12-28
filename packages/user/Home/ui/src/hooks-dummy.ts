@@ -22,12 +22,11 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, ErasedSaid, HomeHooks, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
-import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
-export type Watched = "changedKeys" | "rolesOf" | "apps" | "featured" | "app" | "settingsFile" | "provider" | "backgroundList" | "signedList";
+export type Watched = "changedKeys" | "rolesOf" | "settingsFile" | "provider" | "backgroundList" | "signedList";
 /** What is read once. */
-export type ReadOnce = "categories" | "claimants" | "myHosts";
+export type ReadOnce = "claimants" | "myHosts";
 /** What the person does. */
 export type Done = "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "eraseKept";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
@@ -41,28 +40,12 @@ type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" | "s
  */
 export type Shown = "answered" | "pending" | "not-followed" | "waiting" | { error: string };
 
-const card = (account: string, name: string, line: string, category: string): StoreCard => ({ account, name, line, category, icon: "", preAdded: false });
-const role = (account: string, level: Role["level"], more: Partial<Role> = {}): Role => ({ account, authService: "auth-multi", level, public: false, owned: false, deeper: false, waiting: 0, ready: 0, ...more });
+const role =(account: string, level: Role["level"], more: Partial<Role> = {}): Role => ({ account, authService: "auth-multi", level, public: false, owned: false, deeper: false, waiting: 0, ready: 0, ...more });
 
 /** The sample: one person's dock on a small network. */
 const sample = () => ({
     account: "alice1",
-    /** Every app the store lists. */
-    listing: [
-        card("tokens", "Wallet", "Your tokens: send, receive, and what is waiting for you.", "money"),
-        card("chat", "Chat", "Private messages and small groups, sealed end to end.", "social"),
-        card("ipfs", "Files", "Keep files and folders on the network, and share them by a link.", "productivity"),
-        card("contacts", "Contacts", "Accounts you gave a name of your own, kept on this device.", "social"),
-        card("profiles", "Profile", "Your name and picture, as other accounts see them.", "social"),
-        card("vserver", "Resources", "Your fuel, and what the network charges for it.", "network"),
-        card("forum", "Forum", "Communities: topics, replies, likes, and the people who keep them.", "social"),
-        card("exchange", "Exchange", "Trade tokens with other accounts, at prices you set.", "money"),
-        card("mail", "Mail", "Letters to people on this network, sealed so that only the two of you can read them.", "social"),
-        card("mining", "Mining", "Mine in this browser and be paid in the network's token.", "money"),
-    ],
-    /** The accounts of the featured apps. (Which apps are on the person's home screen is no hook's to say: it is one of the account's own settings, grid.ts.) */
-    featured: ["forum", "exchange"],
-    categories: ["money", "social", "productivity", "network"],
+    // (Which apps are on the person's home screen is no hook's to say: it is one of the account's own settings, grid.ts.)
     changedKeys: { keys: [{ account: "bob22", app: "chat", was: "3f9a 11c0 7e52 a8d4", now: "b071 5c2e 9d10 44fa", answer: true }] as ChangedKey[], more: false, full: [] as string[] },
     settingsFile: null as Uint8Array | null,
     /** The accounts each account may act as. */
@@ -188,7 +171,6 @@ export const hooksDummy = () => {
         if (state === "waiting") return new Promise<T>(() => undefined);
         return typeof state === "object" ? Promise.reject(new Error(state.error)) : Promise.resolve(answer());
     };
-    const cards = (accounts: readonly string[]) => accounts.flatMap((account) => data.listing.find((c) => c.account === account) ?? []);
     /** What the person did: kept in `done`; applied to the sample unless another answer was set for it (`answer`). */
     const did = (what: Done, args: unknown, apply: () => void): Promise<Receipt> => {
         done.push({ did: what, with: args });
@@ -217,14 +199,6 @@ export const hooksDummy = () => {
             of.add(tell);
             return () => void of.delete(tell);
         },
-        apps: (category, search) =>
-            watch("apps", () => {
-                const fit = data.listing.filter((c) => (!category || c.category === category) && c.name.toLowerCase().startsWith(search.toLowerCase()));
-                return { cards: fit.slice(0, 24), more: fit.length > 24 };
-            }),
-        featured: watch("featured", () => cards(data.featured)),
-        app: (account) => watch("app", () => data.listing.find((c) => c.account === account) ?? null),
-        categories: () => once("categories", () => [...data.categories]),
         settingsFile: watch("settingsFile", () => data.settingsFile),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),

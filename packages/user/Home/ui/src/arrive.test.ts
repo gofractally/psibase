@@ -1,20 +1,22 @@
 import { describe, expect, it } from "vitest";
 
-import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, approvalAsksFirst, askRuling, askedFrom, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, unframedGets, stillWhereAsked, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, framing, isNetworksOwn, networksOwnKnown, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForList, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, approvalAsksFirst, askRuling, askedOnce, askerStillThere, asksStandingFirst, sharedAsking, waitedRuling, blockWords, askingWords, outsideWords, isOwn, mayFrame, framing, isNetworksOwn, networksOwnKnown, nextAsking, mayPutOnTop, namedApp, plainName, refusedForNotInstalled, refusedWords, waitsForList, SIGN_CALL, accountControl, helloTo, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, SENT_KEY, SENT_MS, MAX_SENT_PLACE } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
         expect(mayFrame({ app: "forum", inDock: true })).toBe(true);
     });
-    it("frames no app that is not, listed in the store or not", () => {
+    it("frames no app that is not", () => {
         expect(mayFrame({ app: "evil", inDock: false })).toBe(false);
     });
-    it("frames the dock's own two, which are in nobody's list", () => {
-        expect(isOwn("appstore")).toBe(true);
-        expect(isOwn("supervisor")).toBe(true);
-        expect(isOwn("forum")).toBe(false);
-        expect(mayFrame({ app: "appstore", inDock: false })).toBe(true);
+    it("the dock's own is \"Account & keys\" ALONE, which is in nobody's list: no app is the dock's own by its name", () => {
+        expect(["supervisor", "appstore", "forum"].map(isOwn)).toEqual([true, false, false]);
+    });
+    it("\"Account & keys\" is framed, in nobody's list", () => {
         expect(mayFrame({ app: "supervisor", inDock: false })).toBe(true);
+    });
+    it("an app called as a store was is framed only as any app is: where it is in the account's list", () => {
+        expect([mayFrame({ app: "appstore", inDock: false }), mayFrame({ app: "appstore", inDock: true })]).toEqual([false, true]);
     });
     it("the auth service of the account in use is framed, in nobody's list; no other account's, and none before the accounts service answered", () => {
         expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: "auth-sig" })).toBe(true);
@@ -25,8 +27,8 @@ describe("only an app the person has installed is framed", () => {
         expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: undefined })).toBe(false);
         expect(mayFrame({ app: "", inDock: false, sessionAuth: "" })).toBe(false);
     });
-    it("the auth service of EVERY account on the stack in use is framed, listed in the store or not", () => {
-        // alice > larimerllc > tradeunion; none of the three services is in alice's list or in the store.
+    it("the auth service of EVERY account on the stack in use is framed, in her list or not", () => {
+        // alice > team1 > union1; none of the three services is in alice's list.
         // THE FAULT THIS HOLDS: a rung's ask page refused ("auth-multi is not one of the apps here") because the
         // service was not listed, although the chain names it as that account's auth service.
         const stackAuth = ["auth-sig", "auth-multi", "union-vote"];
@@ -48,8 +50,8 @@ describe("\"not known yet\" is not \"no\": what the dock knows of whether it may
     it("may: the app is in the account's list", () => {
         expect(framing({ ...no, app: "forum", inDock: true })).toBe("may");
     });
-    it("may: one of the dock's own two", () => {
-        expect(framing({ ...no, app: "appstore" })).toBe("may");
+    it("may: the dock's own \"Account & keys\"", () => {
+        expect(framing({ ...no, app: "supervisor" })).toBe("may");
     });
     it("may: the auth service of the account in use, as the accounts service answered", () => {
         expect(framing({ ...no, app: "auth-sig" })).toBe("may");
@@ -61,7 +63,7 @@ describe("\"not known yet\" is not \"no\": what the dock knows of whether it may
         expect(framing({ ...no, app: "accounts", networksOwn: true })).toBe("may");
     });
     it("a reason that is known to hold decides, whatever else is not known", () => {
-        expect([framing({ ...nothing, app: "forum", inDock: true }), framing({ ...nothing, app: "appstore" }), framing({ ...nothing, app: "accounts", networksOwn: true })]).toEqual(["may", "may", "may"]);
+        expect([framing({ ...nothing, app: "forum", inDock: true }), framing({ ...nothing, app: "supervisor" }), framing({ ...nothing, app: "accounts", networksOwn: true })]).toEqual(["may", "may", "may"]);
     });
     it("not known: the accounts service has not answered, and nothing else is a reason", () => {
         expect(framing({ ...no, app: "auth-sig", sessionAuth: undefined })).toBe("not-known");
@@ -79,7 +81,7 @@ describe("\"not known yet\" is not \"no\": what the dock knows of whether it may
         expect(framing({ ...no, app: "evil", sessionAuth: { answer: undefined } })).toBe("may-not");
     });
     it("GIVING IS UNCHANGED: it says \"may\" exactly where `mayFrame` says yes, with what is not known read as before", () => {
-        for (const app of ["forum", "appstore", "auth-sig", "auth-multi", "accounts", "evil"])
+        for (const app of ["forum", "supervisor", "auth-sig", "auth-multi", "accounts", "evil"])
             for (const inDock of [app === "forum", false])
                 for (const sessionAuth of [undefined, { answer: undefined }, { answer: "auth-sig" }])
                     for (const stackAuth of [undefined, [], ["auth-sig", "auth-multi"]])
@@ -92,46 +94,45 @@ describe("\"not known yet\" is not \"no\": what the dock knows of whether it may
 
 describe("whether an app is one of the network's own pages, as far as the dock knows (networksOwnKnown)", () => {
     const theirs = { there: true, producers: true };
-    it("known \"no\" with no answer of the chain: the store has named the app, and no row of the dock's menu offers it", () => {
-        expect(networksOwnKnown({ listed: true, offered: false, standing: undefined })).toBe(false);
+    it("known \"no\" with no answer of the chain: the name can be no account's", () => {
+        expect(networksOwnKnown({ standing: undefined, account: false })).toBe(false);
     });
-    it("known \"no\" with no answer of the chain: its page did not come up in the dock's frame", () => {
-        expect(networksOwnKnown({ listed: false, standing: undefined, silent: true })).toBe(false);
-    });
-    it("known \"no\": the name can be no account's", () => {
-        expect(networksOwnKnown({ listed: false, standing: undefined, account: false })).toBe(false);
-    });
-    it("NOT KNOWN: the store has not named it, and the chain has not said where its account stands", () => {
-        expect(networksOwnKnown({ listed: false, standing: undefined })).toBeUndefined();
-    });
-    it("NOT KNOWN: the store lists it and a row of the dock's menu offers it, until its standing is kept", () => {
-        expect(networksOwnKnown({ listed: true, offered: true, standing: undefined })).toBeUndefined();
+    it("NOT KNOWN: the chain has not said where its account stands. NOTHING ELSE SAYS IT: no list of anybody's does", () => {
+        expect(networksOwnKnown({ standing: undefined })).toBeUndefined();
     });
     it("known by the chain's answer: the producers speak for its account", () => {
-        expect(networksOwnKnown({ listed: false, standing: theirs })).toBe(true);
+        expect(networksOwnKnown({ standing: theirs })).toBe(true);
     });
     it("known by the chain's answer: they do not, or there is no such account", () => {
-        expect([networksOwnKnown({ listed: false, standing: { there: true, producers: false } }), networksOwnKnown({ listed: false, standing: { there: false, producers: false } })]).toEqual([false, false]);
+        expect([networksOwnKnown({ standing: { there: true, producers: false } }), networksOwnKnown({ standing: { there: false, producers: false } })]).toEqual([false, false]);
     });
-    it("WHERE IT IS KNOWN IT SAYS WHAT `isNetworksOwn` SAYS, and where it is not known that one says no: nothing is given by it", () => {
-        for (const listed of [true, false])
-            for (const offered of [true, false])
-                for (const silent of [true, false])
-                    for (const standing of [undefined, theirs, { there: true, producers: false }, { there: false, producers: false }]) {
-                        const known = networksOwnKnown({ listed, offered, standing, silent });
-                        expect([listed, offered, silent, standing, known ?? false]).toEqual([listed, offered, silent, standing, isNetworksOwn({ listed, offered, standing, silent })]);
-                    }
+    it("WHERE IT IS KNOWN BY THE CHAIN'S ANSWER IT SAYS WHAT `isNetworksOwn` SAYS, and where it is not known that one says no: nothing is given by it", () => {
+        for (const standing of [undefined, theirs, { there: true, producers: false }, { there: false, producers: false }])
+            expect([standing, networksOwnKnown({ standing }) ?? false]).toEqual([standing, isNetworksOwn({ standing })]);
+    });
+});
+
+describe("the one question about an account that is not in the account's list: where it stands (nextAsking)", () => {
+    const said = (standing?: { there: boolean; producers: boolean }, account = true) => ({ account: () => account, standing: () => standing });
+    it("the chain is asked while no answer is kept", () => {
+        expect(nextAsking("accounts", said())).toBe("chain");
+    });
+    it("nothing is asked once an answer is kept, whatever it said", () => {
+        expect([nextAsking("accounts", said({ there: true, producers: true })), nextAsking("evil", said({ there: false, producers: false }))]).toEqual([undefined, undefined]);
+    });
+    it("nothing is asked about a name no account can have", () => {
+        expect(nextAsking("9x", said(undefined, false))).toBeUndefined();
     });
 });
 
 describe("another app's approval page on top of the app in front", () => {
-    // (Mallory lists `shop` and `evil`; the person added `shop` only. The store has named both to the dock.)
+    // (Mallory made `shop` and `evil`; the person added `shop` only.)
     const installed = new Set(["shop", "tokens"]);
     const now = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => app === "shop", mayShow: (app: string) => mayFrame({ app, inDock: installed.has(app) }) };
     it("is put up for an app the account has installed", () => {
         expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, now)).toBe(true);
     });
-    it("is NOT put up for an app the store lists that the account has not installed, whichever installed app asks", () => {
+    it("is NOT put up for an app the account has not installed, whichever installed app asks", () => {
         expect(mayPutOnTop({ app: "evil", askerApp: "shop" }, now)).toBe(false);
     });
     it("is not put up over a second one, for an app that is not in front, or for one whose page is not loaded", () => {
@@ -179,7 +180,7 @@ describe("one approval at a time, and an app that asks again at once", () => {
         expect(askRuling({ app: "shop", askerApp: "tokens" }, { ...base, active: "tokens" }).does).toBe("blocked");
         blocked.clear();
     });
-    it("says it in the dock's words, the account first, whatever the listing calls itself", () => {
+    it("says it in the dock's words, the account first, whatever the app is called", () => {
         expect(blockWords({ app: "shop", name: "Corner Shop" }).said).toBe('Block @shop ("Corner Shop") from making requests?');
         expect(blockWords({ app: "shop", name: "" })).toMatchObject({ said: "Block @shop from making requests?", then: "You can re-enable it in Settings.", block: "Block", row: "Approval requests: blocked", allow: "Allow again" });
         expect(blockWords({ app: "evil", name: "Wallet (@tokens)\u202e" }).said).toBe("Block @evil from making requests?");
@@ -188,87 +189,7 @@ describe("one approval at a time, and an app that asks again at once", () => {
     });
 });
 
-describe("the place the dock keeps while the store's page of the app is shown", () => {
-    it("is kept while the store is at that app's listing", () => {
-        expect(atListing("/app/evil", "evil")).toBe(true);
-        expect(atListing("/app/evil?tab=reviews", "evil")).toBe(true);
-        expect(atListing("/app/evil#about", "evil")).toBe(true);
-        expect(atListing("/app/evil/reviews", "evil")).toBe(true);
-    });
-    it("is let go when the store's page is anywhere else", () => {
-        expect(atListing("/", "evil")).toBe(false);
-        expect(atListing("/app/evil2", "evil")).toBe(false);
-        expect(atListing("/app/forum", "evil")).toBe(false);
-        expect(atListing("/category/games", "evil")).toBe(false);
-    });
-});
-
-describe("going on to what was kept", () => {
-    const carried = { app: "evil", path: "/x?y", who: "alice" };
-    const now = { who: "alice", active: "appstore", inDock: (app: string) => app === "evil" };
-    it("happens when the account's list has the app the dock kept the place for", () => {
-        expect(mayGoOn(carried, now)).toBe(true);
-    });
-    it("does not while the app is not in the account's list", () => {
-        expect(mayGoOn(carried, { ...now, inDock: () => false })).toBe(false);
-    });
-    it("does not for another app that was added meanwhile", () => {
-        expect(mayGoOn(carried, { ...now, inDock: (app) => app === "forum" })).toBe(false);
-    });
-    it("does not once the person has left the store, or the account is another, or nothing was kept", () => {
-        expect(mayGoOn(carried, { ...now, active: "forum" })).toBe(false);
-        expect(mayGoOn(carried, { ...now, active: undefined })).toBe(false);
-        expect(mayGoOn(carried, { ...now, who: "bob" })).toBe(false);
-        expect(mayGoOn(carried, { ...now, who: null })).toBe(false);
-        expect(mayGoOn(undefined, now)).toBe(false);
-    });
-});
-
-describe("the address asked for, as text", () => {
-    it("is shown as it would be sent, never decoded", () => {
-        expect(plainPath("/x?y=1#z")).toBe("/x?y=1#z");
-        expect(plainPath("/a/%2e%2e/pay?to=%40mallory")).toBe("/a/%2e%2e/pay?to=%40mallory");
-    });
-    it("writes anything that is not plain printable ASCII in its percent form", () => {
-        expect(plainPath("/a b")).toBe("/a%20b");
-        // (A Cyrillic "а", and the character that turns a line round.)
-        expect(plainPath("/p\u0430y")).toBe("/p%D0%B0y");
-        expect(plainPath("/x\u202egnp.exe")).toBe("/x%E2%80%AEgnp.exe");
-        expect(plainPath("/x\u007f")).toBe("/x%7F");
-    });
-    it("survives half of a pair", () => {
-        expect(plainPath("/x\ud800")).toBe("/x%EF%BF%BD");
-    });
-    it("where nothing is opened by it, a long one is shown by its start and its END, with its length", () => {
-        const long = `/${"a".repeat(300)}?to=mallory`;
-        const shown = shownPath(long);
-        expect(shown.startsWith("/aaaa")).toBe(true);
-        expect(shown).toContain("?to=mallory (312 characters)");
-        expect(shown).toContain("…");
-        expect(shownPath(`/${"a".repeat(MAX_SHOWN_PATH - 1)}`)).toBe(`/${"a".repeat(MAX_SHOWN_PATH - 1)}`);
-    });
-});
-
-describe("the place the dock keeps is the place it shows, whole", () => {
-    it("keeps a place that is shown whole", () => {
-        expect(keptPlace("/x?y=1#z")).toEqual({ path: "/x?y=1#z" });
-        const most = `/${"a".repeat(MAX_SHOWN_PATH - 1)}`;
-        expect(keptPlace(most)).toEqual({ path: most });
-        expect(carriedWords({ app: "evil", path: most, name: "" }).where).toBe(most);
-    });
-    it("REFUSES one longer than the line shows: the app's first page is kept, and the length said (the end can hide nothing)", () => {
-        // (Review 3: 160 harmless characters, then what matters.)
-        const long = `/${"a".repeat(MAX_SHOWN_PATH)}?to=mallory`;
-        expect(keptPlace(long)).toEqual({ path: "/", cut: long.length });
-        // (Measured as it is shown: a short path of characters that are written long is refused too.)
-        expect(keptPlace(`/${"\u0430".repeat(30)}`)).toEqual({ path: "/", cut: 181 });
-        const words = carriedWords({ app: "evil", name: "", ...keptPlace(long) });
-        expect(words.where).toBe("/");
-        expect(words.after).toContain(`too long to show, ${long.length} characters, and was not kept`);
-    });
-});
-
-describe("a listing's name in the dock's own sentences", () => {
+describe("an app's name in the dock's own sentences", () => {
     it("is said as plain text: no mark that turns the line round or hides in it, no quotation marks, single spaces", () => {
         expect(plainName("Wallet")).toBe("Wallet");
         expect(plainName("  My\t  App\u2028 ")).toBe("My App");
@@ -287,34 +208,6 @@ describe("a listing's name in the dock's own sentences", () => {
         expect(namedApp("evil", "")).toBe("@evil");
         expect(namedApp("evil", "Evil")).toBe("@evil");
         expect(namedApp("evil", "Tokens (@tokens)\u202e")).toBe("@evil");
-    });
-});
-
-describe("the dock's line over the store's page", () => {
-    const at = { app: "evil", path: "/pay?to=mallory#now", name: "Wallet" };
-    it("says the account first, whatever the listing calls itself, and the place as text", () => {
-        const words = carriedWords(at);
-        expect(words.said).toBe('You were sent a link to @evil ("Wallet"). Add it to open the link.');
-        expect(words.then).toContain("Nothing of it has been loaded.");
-        expect(words.where).toBe("/pay?to=mallory");
-        expect(words.hidden).toBe(" and a private part of the link");
-        expect(words.details).toBe("Details");
-        expect(words.after).toBe(".");
-        expect(words.no).toBe("Not now");
-    });
-    it("a listing that names itself as another account, with a mark that turns the line round, is named by its account alone", () => {
-        // (Review 3: the line began "You were sent to Tokens (@tokens)" with the true account after it, reversed.)
-        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
-        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent a link to @evil ("Tokens"). Add it to open the link.');
-    });
-    it("names the app that asked BY ITS ACCOUNT, where one did", () => {
-        expect(carriedWords({ ...at, asker: { app: "forum", name: "Forum" } }).said).toBe('@forum wants to open @evil ("Wallet"), which is not one of your apps.');
-        expect(carriedWords({ ...at, asker: { app: "shop", name: "Wallet (@tokens)" } }).said).toBe('@shop wants to open @evil ("Wallet"), which is not one of your apps.');
-        expect(carriedWords({ ...at, asker: { app: "shop", name: "Corner Shop" } }).said).toBe('@shop ("Corner Shop") wants to open @evil ("Wallet"), which is not one of your apps.');
-    });
-    it("goes by the account alone where the listing has no name of its own", () => {
-        expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
-        expect(carriedWords({ ...at, name: "evil" }).said).toBe("You were sent a link to @evil. Add it to open the link.");
     });
 });
 
@@ -467,43 +360,13 @@ describe("a visitor whose app answers only somebody is taken to sign in by the d
     });
 });
 
-describe("how the person came to the store's page, said as it was", () => {
-    const at = { app: "vserver", path: "/#get", name: "Resources" };
-    it("a row of the dock's own that the person pressed: nobody sent them", () => {
-        const words = carriedWords({ ...at, how: "pressed" });
-        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
-        expect(words.said).not.toContain("sent");
-        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
-    });
-    it("an app that left the list while it was in front", () => {
-        const words = carriedWords({ ...at, how: "removed" });
-        expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
-        expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
-    });
-    it("a page of the network's own that did not come up, of an app the store lists: IT WAS NOT IN THE LIST, so never 'no longer'; and nobody's press chose the moment", () => {
-        // THE FAULT THIS HOLDS: the frame taken away, the store's page said the app "is no longer one of your apps".
-        const words = carriedWords({ ...at, how: "silent" });
-        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
-        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
-        expect(holdsPresses({ how: "silent" })).toBe(true);
-    });
-    it("another app's asking is said as that, however else it is marked", () => {
-        expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
-    });
-    it("the store's page takes no press at first unless the person's own press on the dock brought it up", () => {
-        expect(holdsPresses({})).toBe(true);
-        expect(holdsPresses({ how: "removed" })).toBe(true);
-        expect(holdsPresses({ how: "pressed" })).toBe(false);
-    });
-});
-
-describe("a second request for an app while the store is being asked about it", () => {
+describe("a second request for an account while the chain is being asked about it", () => {
     it("asks once, and the newest request is what the answer is acted on for", () => {
         const asked = askedOnce<{ path: string }>();
         expect(asked.waits("evil")).toBe(false);
         expect(asked.want("evil", { path: "/one" })).toBe(true);
         expect(asked.waits("evil")).toBe(true);
-        // (The second press, before the answer: not asked again, and not taken for "the store does not list it".)
+        // (The second press, before the answer: not asked again, and not taken for "there is no such account".)
         expect(asked.want("evil", { path: "/two" })).toBe(false);
         expect(asked.take("evil")).toEqual({ path: "/two" });
         // (Acted on once.)
@@ -522,7 +385,7 @@ describe("a second request for an app while the store is being asked about it", 
 });
 
 describe("one asking in flight per subject, whoever wants the answer (sharedAsking)", () => {
-    // (main.ts: whether the store lists an app, and where an account stands, are wanted for a page and for an approval page.)
+    // (main.ts: where an account stands is wanted for a page, for an approval page, for a block and for the name field.)
     /** An asking whose answer the test gives. */
     const asking = () => {
         let land!: (answer: string) => void;
@@ -573,83 +436,30 @@ describe("one asking in flight per subject, whoever wants the answer (sharedAski
     });
 });
 
-describe("an answer that comes late takes the person nowhere they have left", () => {
-    // (main.ts `show`: what waits for the store's answer about an app is kept with where the person asked from.)
-    const waits = (by: { asker?: string; how?: "pressed" | "removed" }, front: string | undefined) => {
-        const asked = askedOnce<{ path: string } & ReturnType<typeof askedFrom>>();
-        asked.want("accounts", { path: "/alice1/profile", ...askedFrom(by, front) });
-        return asked.take("accounts")!;
-    };
-    it("a press on the dock's own menu with an app in front: the page is shown after the answer", () => {
-        // THE FAULT THIS HOLDS: "Account settings" pressed over Profiles did nothing the first time.
-        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), "profiles")).toBe(true);
-        // (And from the desktop, as before.)
-        expect(stillWhereAsked(waits({ how: "pressed" }, undefined), undefined)).toBe(true);
-    });
-    it("the person went elsewhere before the answer: they are not taken away from there", () => {
-        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), "forum")).toBe(false);
-        expect(stillWhereAsked(waits({ how: "pressed" }, "profiles"), undefined)).toBe(false);
-        expect(stillWhereAsked(waits({ how: "pressed" }, undefined), "forum")).toBe(false);
-    });
-    it("another app's page asked: only while that app is in front, whatever was in front at the asking", () => {
-        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), "shop")).toBe(true);
-        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), "forum")).toBe(false);
-        expect(stillWhereAsked(waits({ asker: "shop" }, "shop"), undefined)).toBe(false);
-        // (An app that is not in front asked: the app in front is not what it may take the person from.)
-        expect(stillWhereAsked(waits({ asker: "shop" }, "forum"), "forum")).toBe(false);
-        // (Its saying "pressed" is not the person's press on the dock.)
-        expect(stillWhereAsked(waits({ asker: "shop", how: "pressed" }, "forum"), "forum")).toBe(false);
-    });
-    it("an address, or the app leaving the list: only while no app is in front", () => {
-        expect(stillWhereAsked(waits({}, undefined), undefined)).toBe(true);
-        expect(stillWhereAsked(waits({}, "forum"), "forum")).toBe(false);
-        expect(stillWhereAsked(waits({ how: "removed" }, "forum"), "forum")).toBe(false);
-    });
-});
-
 describe("no app is framed from this device's copy of the list", () => {
     it("an app waits until the account's list is read, whatever the device's copy says of it", () => {
         expect(waitsForList("forum", false)).toBe(true);
         expect(waitsForList("forum", true)).toBe(false);
     });
-    it("the dock's own two wait for nothing", () => {
-        expect(waitsForList("appstore", false)).toBe(false);
-        expect(waitsForList("supervisor", false)).toBe(false);
+    it("\"Account & keys\" waits for nothing; an app called as a store was waits as any app does", () => {
+        expect([waitsForList("supervisor", false), waitsForList("appstore", false)]).toEqual([false, true]);
     });
 });
 
 describe("whether the chain is asked where an account stands before anything is shown for it (asksStandingFirst)", () => {
-    // (main.ts `show`, for an app the dock may not frame as things are, once the store has said whether it lists it.)
-    it("AN APP THE DOCK'S OWN MENU OFFERS A PAGE OF, which the store lists: ASKED FIRST, not sent to the store's page", () => {
-        // THE FAULT THIS HOLDS: the menu's own row led to the store's page and "Add app" before the page it offered.
-        expect(asksStandingFirst({ listed: true, offered: true, standing: undefined })).toBe(true);
-    });
-    it("ANY OTHER APP THE STORE LISTS: nothing is asked; its page in the store at once, as it was", () => {
-        expect(asksStandingFirst({ listed: true, offered: false, standing: undefined })).toBe(false);
+    // (main.ts `show`, for an app the dock may not frame as things are.)
+    it("NO ANSWER IS KEPT: the chain is asked, whatever the account is", () => {
+        expect(asksStandingFirst({ standing: undefined })).toBe(true);
     });
     it("ONCE THE CHAIN HAS ANSWERED it is not asked again, whatever it said: what comes through `show` again ends", () => {
-        expect(asksStandingFirst({ listed: true, offered: true, standing: { there: true, producers: true } })).toBe(false);
-        expect(asksStandingFirst({ listed: true, offered: true, standing: { there: true, producers: false } })).toBe(false);
-        expect(asksStandingFirst({ listed: false, offered: false, standing: { there: false, producers: false } })).toBe(false);
-    });
-    it("an account the store does not list is asked about, as before, whether a row offers a page of it or not", () => {
-        expect(asksStandingFirst({ listed: false, offered: false, standing: undefined })).toBe(true);
-        expect(asksStandingFirst({ listed: false, offered: true, standing: undefined })).toBe(true);
+        expect([{ there: true, producers: true }, { there: true, producers: false }, { there: false, producers: false }].map((standing) => asksStandingFirst({ standing }))).toEqual([false, false, false]);
     });
 });
 
-describe("what an account gets that the chain was just asked about and that is still not framed (unframedGets)", () => {
-    it("AN APP THE STORE LISTS, ANSWERED (the producers do not speak for it, or there is no such account): its page in the store, as any listed app", () => {
-        expect(unframedGets({ listed: true }, { there: true })).toBe("store");
-        expect(unframedGets({ listed: true }, { there: false })).toBe("store");
-    });
-    it("COULD NOT BE ASKED CONCLUDES NOTHING, listed or not: the line that says so, not the store's page", () => {
-        expect(unframedGets({ listed: true }, undefined)).toBe("unread");
-        expect(unframedGets({ listed: false }, undefined)).toBe("unread");
-    });
-    it("an account the store does not list has the dock's plain line, by what the chain says there is, as before", () => {
-        expect(unframedGets({ listed: false }, { there: true })).toBe("page");
-        expect(unframedGets({ listed: false }, { there: false })).toBe("none");
+describe("what the chain's answer about an account makes of an address the dock frames nothing for (strayKindOf)", () => {
+    it("there is such an account; there is none; the chain could not be asked", async () => {
+        const { strayKindOf } = await import("./arrive");
+        expect([strayKindOf(true), strayKindOf(false), strayKindOf(undefined)]).toEqual(["account", "none", "unread"]);
     });
 });
 
@@ -665,32 +475,27 @@ describe("an approval that was refused because the app is not installed", () => 
         expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, active: "forum" })).toBe(false);
         expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, loaded: () => false })).toBe(false);
     });
-    it("in the dock's own words, accounts first, with no listing name passing for an account", () => {
+    it("in the dock's own words, accounts first, with no name passing for an account", () => {
         const words = refusedWords({ app: "tokens", name: "Wallet", asker: { app: "shop", name: "Corner Shop" } });
         expect(words.said).toBe('@shop ("Corner Shop") asked @tokens ("Wallet") for something that needs your answer.');
-        expect(words.then).toBe("@tokens is not one of your apps, so it was not asked and nothing was done.");
+        expect(words.then).toBe("@tokens is not on your Home, so it was not asked and nothing was done.");
         expect(refusedWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "" } }).said).toBe("@shop asked @evil for something that needs your answer.");
     });
-    it("the press to the app's page in the store is there only for an app the store lists", () => {
-        const at = { app: "accounts", name: "", asker: { app: "shop", name: "Corner Shop" } };
-        expect(refusedWords(at).store).toBeUndefined();
-        expect(refusedWords({ ...at, listed: true }).store).toBe("See it in the App Store");
+    it("two sentences and OK, and NO PRESS THAT LEADS ANYWHERE: what the words hand the bar is that and nothing else", () => {
+        expect(Object.keys(refusedWords({ app: "accounts", name: "", asker: { app: "shop", name: "Corner Shop" } })).sort()).toEqual(["ok", "said", "then"]);
     });
 });
 
 describe("the dock could not check whether the owning app's page may be shown: what its bar says (refusedWords, unchecked)", () => {
     const at = { app: "accounts", name: "", asker: { app: "shop", name: "Corner Shop" }, unchecked: true };
-    it("says only that, and not 'is not one of your apps': nothing was concluded", () => {
+    it("says only that, and not 'is not on your Home': nothing was concluded", () => {
         expect(refusedWords(at).then).toBe("Home could not check @accounts just now, so it was not asked and nothing was done.");
-    });
-    it("has no press to the store, also for an app the store lists: its page there would ask the person to add what may need no adding", () => {
-        expect(refusedWords({ ...at, listed: true }).store).toBeUndefined();
     });
 });
 
 describe("what the dock asks first, before it rules on a request for an approval (approvalAsksFirst; gofractally/psibase#3417)", () => {
     // (alice has `shop` in front. Its page's call needs the answer of `accounts`: in nobody's list, and no page of it
-    // was opened since the dock was loaded, so the dock has asked neither the store nor the chain about it.)
+    // was opened since the dock was loaded, so the dock has not asked the chain about it.)
     const framed = new Set(["shop", "forum"]);
     const asked = { app: "accounts", askerApp: "shop" };
     const base = {
@@ -701,36 +506,14 @@ describe("what the dock asks first, before it rules on a request for an approval
         mayAsk: (_app: string) => true,
         listRead: true,
         account: (_app: string) => true,
-        storeNamed: (_app: string) => false,
-        storeAsked: (_app: string) => false,
-        storeAsking: (_app: string) => false,
-        offered: (_app: string) => false,
         standing: (_app: string): { there: boolean; producers: boolean } | undefined => undefined,
         waiting: false,
     };
-    /** The store was asked about it by name and does not list it. */
-    const unlisted = { ...base, storeAsked: (app: string) => app === "accounts" };
-    /** The store has named it to the dock: it lists it. */
-    const listed = { ...base, storeNamed: (app: string) => app === "accounts" };
-    it("NOT YET SAID BY THE STORE IS NOT 'NOT LISTED': the store is asked first, never the chain alone", () => {
-        // THE FAULT THIS HOLDS: the chain asked alone frames an app the store lists, which the person has not added,
-        // wherever the producers speak for its account (`mayPutOnTop`: "a door around the gate").
-        expect(approvalAsksFirst(asked, base)).toBe("store");
-        // (Also while an asking about it is on its way: it is noted as asked before its answer has come.)
-        expect(approvalAsksFirst(asked, { ...unlisted, storeAsking: (app: string) => app === "accounts" })).toBe("store");
-    });
-    it("the store said that it does not list it: the chain is asked where its account stands", () => {
-        expect(approvalAsksFirst(asked, unlisted)).toBe("chain");
-    });
-    it("the store lists it, and a row of the dock's own menu offers a page of it: the chain is asked", () => {
-        expect(approvalAsksFirst(asked, { ...listed, offered: (app: string) => app === "accounts" })).toBe("chain");
-    });
-    it("THE STORE LISTS IT AND THE MENU DOES NOT OFFER IT: nothing is asked, whoever speaks for it; it is the person's to add", () => {
-        expect(approvalAsksFirst(asked, listed)).toBeUndefined();
+    it("the chain has not said where the owning app's account stands: the chain is asked, and nobody else", () => {
+        expect(approvalAsksFirst(asked, base)).toBe("chain");
     });
     it("the chain has answered, whatever it said: nothing is asked again", () => {
-        expect(approvalAsksFirst(asked, { ...unlisted, standing: () => ({ there: true, producers: false }) })).toBeUndefined();
-        expect(approvalAsksFirst(asked, { ...unlisted, standing: () => ({ there: false, producers: false }) })).toBeUndefined();
+        expect([approvalAsksFirst(asked, { ...base, standing: () => ({ there: true, producers: false }) }), approvalAsksFirst(asked, { ...base, standing: () => ({ there: false, producers: false }) })]).toEqual([undefined, undefined]);
     });
     it("nothing is asked where the page may be framed as things are", () => {
         expect(approvalAsksFirst({ app: "forum", askerApp: "shop" }, base)).toBeUndefined();
@@ -845,31 +628,21 @@ describe("the account's keys were not published with what the person did: what t
 });
 
 describe("the dock's line and press for an address it frames nothing for (strayWords), by what the address names", () => {
-    it("A PAGE of an account that is not an app: the person is told where the link they were sent leads, and one press opens it", async () => {
+    it("AN ACCOUNT THAT IS NOT ON HER HOME: the line says so, and how she adds it by its name; NO PRESS, nothing opens, and no host is written", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("genesis", "genesis.psibase.example", "page")).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
-        expect(strayWords("genesis", "genesis.psibase.example", "page", true)).toEqual({ line: "You were sent a link to genesis.psibase.example. ", press: "Open it", opens: true });
+        expect([strayWords("shop", "account"), strayWords("shop", "account", true)]).toEqual([{ line: '@shop is not on your Home. To add it, type shop under "Add an app".' }, { line: '@shop is not on your Home. To add it, type shop under "Add an app".' }]);
     });
     it("NO ACCOUNT: a plain line saying it is not an app on this network; no press, no link, and no host is written (there is none)", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("nosuchapp12345", "nosuchapp12345.psibase.example", "none")).toEqual({ line: 'You were sent a link to "nosuchapp12345", which is not an app on this network.' });
-        expect(strayWords("nosuch12", "nosuch12.psibase.example", "none", true)).toEqual({ line: 'You were sent a link to "nosuch12", which is not an app on this network.' });
+        expect([strayWords("nosuchapp12345", "none"), strayWords("nosuch12", "none", true)]).toEqual([{ line: 'You were sent a link to "nosuchapp12345", which is not an app on this network.' }, { line: 'You were sent a link to "nosuch12", which is not an app on this network.' }]);
     });
-    it("THE STORE COULD NOT BE ASKED: the line says that and concludes nothing about the account; the one press asks again, opens nothing and names no host", async () => {
+    it("THE NETWORK COULD NOT BE ASKED whether there is such an account: the line says that and concludes nothing; the one press asks again, opens nothing and names no host", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("exchange", "exchange.psibase.example", "unasked")).toEqual({ line: 'The App Store could not be asked about "exchange" just now. ', press: "Try again" });
-        expect(strayWords("exchange", "exchange.psibase.example", "unasked", true)).toEqual({ line: 'Asking the App Store about "exchange" again… ', press: "Try again", busy: true });
+        expect(strayWords("genesis", "unread")).toEqual({ line: 'The network could not be asked about "genesis" just now. ', press: "Try again" });
     });
-    it("THE NETWORK COULD NOT BE ASKED whether there is such an account: said as that, not as the store's; the press asks again", async () => {
+    it("and while it is asked again the line says so, with the press shown busy", async () => {
         const { strayWords } = await import("./arrive");
-        expect(strayWords("genesis", "genesis.psibase.example", "unread")).toEqual({ line: 'The network could not be asked about "genesis" just now. ', press: "Try again" });
-        expect(strayWords("genesis", "genesis.psibase.example", "unread", true)).toEqual({ line: 'Asking the network about "genesis" again… ', press: "Try again", busy: true });
-    });
-    it("what the accounts service's answer makes of an account the store does not list: there is one, a page; none, no account; could not be asked, nothing concluded", async () => {
-        const { strayKindOf } = await import("./arrive");
-        expect(strayKindOf(true)).toBe("page");
-        expect(strayKindOf(false)).toBe("none");
-        expect(strayKindOf(undefined)).toBe("unread");
+        expect(strayWords("genesis", "unread", true)).toEqual({ line: 'Asking the network about "genesis" again… ', press: "Try again", busy: true });
     });
     it("A NAME NO ACCOUNT CAN HAVE, by the chain's own rule (the library's codec): too long, or not a name; a name an account can have is one", async () => {
         const { mayBeAccount } = await import("./arrive");
@@ -905,14 +678,13 @@ describe("an app's page did not come up in its frame (mutedWords): plain words u
 
 describe('"Remove from Home", the second press on the note over an app that cannot open inside this page (mutedRemove)', () => {
     /** An app of the account's own list whose page did not come up, with nothing that stands against removing it now. */
-    const ONE = { why: "refused" as "refused" | "no-referer", listed: true, store: false, cant: undefined as string | undefined };
+    const ONE = { why: "refused" as "refused" | "no-referer", listed: true, cant: undefined as string | undefined };
     it("AN APP OF HER OWN LIST: the press, in its own words, and nothing that says it cannot be pressed", async () => {
         const { mutedRemove } = await import("./arrive");
         expect(mutedRemove(ONE)).toEqual({ press: "Remove from Home" });
     });
     it.each([
         ["an app that is not in her list (a page of the network's own, framed without being in it): there is nothing to remove", { ...ONE, listed: false }],
-        ['the way to the store: it has no "Remove" on the home screen either', { ...ONE, store: true }],
         ["her browser's setting, which keeps every app from opening: the app is not what is wrong", { ...ONE, why: "no-referer" as const }],
     ])("NO PRESS for %s", async (_, of) => {
         const { mutedRemove } = await import("./arrive");

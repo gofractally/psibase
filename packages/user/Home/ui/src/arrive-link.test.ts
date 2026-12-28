@@ -3,7 +3,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { MAX_HIDDEN_PART, MAX_SHOWN_PATH, carriedWords, keptPlace, partsOf } from "./arrive";
 import { arrivalWelcome, nextAsked, nextKept, read, welcomeEnds, welcomeLater } from "./desk";
 import { FRAGMENT_KEY, FRAGMENT_MS, MAX_FRAGMENT, forgetFragment, keptPlaceOf, placeForRound, takeFragment, withoutFragment } from "./kept-fragment";
 
@@ -171,39 +170,5 @@ describe("where the new account was going (the arrival's `next`)", () => {
         expect(main).toContain("const welcomeStep = () => (desk.welcome && !desk.welcome.later ? welcomeSteps(");
         expect(main).toMatch(/draw\(\);\s*(?:\/\/[^\n]*\n\s*)+if \(who && waitingWelcomeFires\(desk\.welcome, \{ settings: !!settingsAt\(location\.pathname, location\.hash\) \}\)\) stepWelcome\(\);\n\};/);
         expect(main).toMatch(/if \(desk\.welcome\.later\) \{\s*delete desk\.welcome\.later;\s*save\(\);/);
-    });
-});
-
-describe("the dock's line over the store's page, for a link with a private part", () => {
-    const at = { app: "forum", path: `/c/dev?from=mail${SECRET}`, name: "Forum" };
-    it("says who and what to do in plain words, and NO WORD OF IT HAS THE PRIVATE PART OR THE PLACE", () => {
-        const words = carriedWords(at);
-        expect(words.said).toBe("You were sent a link to @forum. Add it to open the link.");
-        expect(carriedWords({ ...at, name: "Town Square" }).said).toBe('You were sent a link to @forum ("Town Square"). Add it to open the link.');
-        expect(JSON.stringify(words)).not.toContain(SECRET.slice(1));
-        expect(JSON.stringify(words)).not.toContain("invite=");
-        expect(words.said).not.toContain("/c/dev");
-    });
-    it("behind Details: the place without the private part, and that there is one", () => {
-        const words = carriedWords(at);
-        expect(words.details).toBe("Details");
-        expect(words.where).toBe("/c/dev?from=mail");
-        expect(words.hidden).toBe(" and a private part of the link");
-        expect(carriedWords({ ...at, path: "/c/dev" }).hidden).toBe("");
-        expect(carriedWords({ ...at, path: "/c/dev#" }).hidden).toBe("");
-        expect(carriedWords({ ...at, how: "pressed" }).hidden).toBe(" and a part that is not shown");
-    });
-    it("is drawn so: the plain sentence, then a closed Details with the place", () => {
-        expect(main).toContain('const details = el("details", {}, el("summary", {}, words.details), el("span", {}, words.then, " ", el("code", { id: "carried-where" }, words.where), words.hidden, words.after));');
-        expect(main).toContain('line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", details), el("button"');
-        expect(main).not.toMatch(/el\("details", \{[^}]*open/);
-    });
-    it("a place is kept with its private part: the part that is shown is held to the line's length, the private part to a bound of its own", () => {
-        expect(partsOf(at.path)).toEqual({ shown: "/c/dev?from=mail", hidden: SECRET });
-        const shown = `/${"a".repeat(MAX_SHOWN_PATH - 1)}`;
-        expect(keptPlace(`${shown}${SECRET}`)).toEqual({ path: `${shown}${SECRET}` });
-        expect(keptPlace(`${shown}a${SECRET}`).path).toBe("/");
-        expect(keptPlace(`/x#${"s".repeat(MAX_HIDDEN_PART - 1)}`).path).toBe(`/x#${"s".repeat(MAX_HIDDEN_PART - 1)}`);
-        expect(keptPlace(`/x#${"s".repeat(MAX_HIDDEN_PART)}`)).toEqual({ path: "/", cut: MAX_HIDDEN_PART + 3 });
     });
 });

@@ -19,7 +19,7 @@ import { signedBeside, signedRows } from "./signed-settings";
 /** The text of the element with this id, or of the first with this class, as the markup has it (still escaped); undefined: there is none. */
 const inside = (html: string, mark: string) => new RegExp(`<([a-z]+)[^>]* (?:id|class)="${mark}"[^>]*>(.*?)</\\1>`).exec(html)?.[2];
 const count = (html: string, piece: string) => html.split(piece).length - 1;
-/** An app as the page names it: its account first, then what its listing calls it; the mark's letter is of the listing's name. */
+/** An app as the page names it: its account first, then what it is called; the mark's letter is of that name. */
 const NAMED = (app: string) => ({ name: `@${app} (the ${app.toUpperCase()} app)`, label: app.toUpperCase() });
 const turn = async () => {
     for (let i = 0; i < 4; ++i) await Promise.resolve();
@@ -72,7 +72,7 @@ describe("the question, as it is drawn", () => {
     it("nobody's page reads the record: nothing is drawn", () => {
         expect(sheet().html()).toBe("");
     });
-    it("the title asks about the app by its account; the mark's letter is of its listing's name", () => {
+    it("the title asks about the app by its account; the mark's letter is of the name it is called by", () => {
         const s = sheet({ app: (app) => ({ name: `@${app} (the Ledger app)`, label: "Ledger" }) });
         s.asks("activity");
         const html = s.html();

@@ -44,7 +44,7 @@ export const ADD_WORDS = {
     looking: (text: string) => `Looking for "${text}"…`,
     notOne: (text: string) => `"${text}" is not an account on this network.`,
     // (The dock's own words for it, where an address named the account: arrive.ts `strayWords`.)
-    unasked: (text: string) => strayWords(text, "", "unread").line.trim(),
+    unasked: (text: string) => strayWords(text, "unread").line.trim(),
     already: (text: string) => `@${text} is already on your Home.`,
     full: "Your home screen is full.",
     loading: "Loading your apps…",
@@ -77,11 +77,10 @@ export const whyNot = (may: May): { line: string; again?: true } | undefined =>
     may === "no-network" ? { line: networkWords(true) } : may === "loading" ? { line: ADD_WORDS.loading } : may === "cant" ? { line: CANT_APPS, again: true } : undefined;
 
 /**
- * WHETHER THE ROW IS SHOWN on the landing page: somebody is signed in; the home screen is what the page shows, not
- * the store's list; and the home screen's own place does not already say that the apps could not be loaded, with
- * its own "Try again" (nothing is said twice).
+ * WHETHER THE ROW IS SHOWN on the landing page: somebody is signed in, and the home screen's own place does not
+ * already say that the apps could not be loaded, with its own "Try again" (nothing is said twice).
  */
-export const addRowShown = (of: { signedIn: boolean; store: boolean; cantInPlace: boolean }): boolean => of.signedIn && !of.store && !of.cantInPlace;
+export const addRowShown = (of: { signedIn: boolean; cantInPlace: boolean }): boolean => of.signedIn && !of.cantInPlace;
 
 /**
  * WHETHER THE TAB'S ADDRESS IS LEFT FOR THE LANDING PAGE'S AFTER AN ADD: where it names the very account that was

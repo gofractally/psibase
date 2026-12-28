@@ -13,16 +13,12 @@ const watching = <T>(watch: Watch<T>) => {
 const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>][] = [
     ["changedKeys", (h) => h.changedKeys],
     ["rolesOf", (h) => h.rolesOf("alice1")],
-    ["apps", (h) => h.apps("", "")],
-    ["featured", (h) => h.featured],
-    ["app", (h) => h.app("chat")],
     ["settingsFile", (h) => h.settingsFile],
     ["provider", (h) => h.provider("dave4")],
     ["backgroundList", (h) => h.backgroundList],
     ["signedList", (h) => h.signedList],
 ];
 const ONCE: [ReadOnce, (hooks: HomeHooks) => Promise<unknown>][] = [
-    ["categories", (h) => h.categories()],
     ["claimants", (h) => h.claimants("files.example")],
     ["myHosts", (h) => h.myHosts()],
 ];
@@ -34,24 +30,11 @@ describe("the dummy's sample: one person's dock", () => {
         expect(got(hooks.changedKeys)).toEqual([{ pending: false, followed: true, data: data.changedKeys }]);
         expect(got(hooks.rolesOf("alice1"))[0].data).toEqual(data.roles.alice1);
         expect(got(hooks.rolesOf("bakery5"))[0].data).toEqual([]);
-        expect((got(hooks.featured)[0].data as { name: string }[]).map((card) => card.name)).toEqual(["Forum", "Exchange"]);
-        expect(got(hooks.app("chat"))[0].data).toMatchObject({ account: "chat", name: "Chat" });
-        expect(got(hooks.app("nosuch1"))[0].data).toBeNull();
         expect(got(hooks.settingsFile)[0].data).toBeNull();
         expect([got(hooks.provider("dave4"))[0].data, got(hooks.provider("bob22"))[0].data]).toEqual(["https://other.example", ""]);
     });
-    it("the store's list is the listing by category and by the start of a name, whatever the capitals", () => {
-        const { hooks } = hooksDummy();
-        const names = (category: string, search: string) => (watching(hooks.apps(category, search)).items[0].data?.cards ?? []).map((card) => card.name);
-        expect(names("money", "")).toEqual(["Wallet", "Exchange", "Mining"]);
-        expect(names("", "m")).toEqual(["Mail", "Mining"]);
-        expect(names("social", "CH")).toEqual(["Chat"]);
-        expect(names("games", "")).toEqual([]);
-        expect(watching(hooks.apps("", "")).items[0].data?.more).toBe(false);
-    });
     it("what is read once is answered from the sample too", async () => {
-        const { hooks, data } = hooksDummy();
-        expect(await hooks.categories()).toEqual(data.categories);
+        const { hooks } = hooksDummy();
         expect([await hooks.claimants("files.example"), await hooks.claimants("other.example"), await hooks.myHosts()]).toEqual([["files4"], [], ["files4"]]);
     });
     it("its people have names as free accounts have them: four characters or more, with a digit", () => {
@@ -92,10 +75,10 @@ describe("each value in each state a view must draw (put)", () => {
     it("a value put in a state says nothing to who watches another, or to a watch that was stopped", () => {
         const dummy = hooksDummy();
         const keys = watching(dummy.hooks.changedKeys);
-        const apps = watching(dummy.hooks.featured);
-        apps.stop();
-        dummy.put("featured", "pending");
-        expect([keys.items.length, apps.items.length]).toEqual([1, 1]);
+        const file = watching(dummy.hooks.settingsFile);
+        file.stop();
+        dummy.put("settingsFile", "pending");
+        expect([keys.items.length, file.items.length]).toEqual([1, 1]);
     });
     it.each(ONCE)("%s, read once: failed with its reason; not answered yet", async (name, read) => {
         const dummy = hooksDummy();

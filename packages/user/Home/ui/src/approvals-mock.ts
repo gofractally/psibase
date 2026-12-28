@@ -21,7 +21,6 @@
 import { type HostAsked, approvalBody, barPlace, blockOffer, hostQuestion, layerWords, putBar, refusalSaid, refusedBy, refusedLine } from "./approvals";
 import { askingWords, blockWords, namedApp, refusedWords } from "./arrive";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
-import { STORE_APP, storePage } from "./store";
 import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -29,7 +28,7 @@ type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string,
 const LONG_APP = { app: "a-very-long-acct1", name: "The Longest Name An App's Listing Can Have, Give Or Take" };
 const LONG_OWNER = { app: "another-long-acct2", name: "Another Name As Long As A Listing's Name Is Let To Be" };
 const LONG_ACCOUNT = "The Amalgamated Union of Longshore Workers, Local 2026";
-/** The app whose plugin added an action to a send (`#role-added`): its account, and its listing's name. */
+/** The app whose plugin added an action to a send (`#role-added`): its account, and what it is called. */
 const ADDER = { app: "accounts", name: "Accounts" };
 const LONG_ADDER = { app: "another-long-a2", name: "Another App Whose Listing Has A Very Long Name Indeed, More Or Less" };
 const LONG_REASON = "We do not send on a Sunday, nor on any day on which fewer than three of the five of us have read what is to be sent; ask again on Monday, and bring the minutes of the meeting with you. Thank you all the same.";
@@ -69,8 +68,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             el("div", { id: "ask-body" }, el("iframe", { title: words.title, srcdoc: OWNER_PAGE })),
         );
         document.getElementById("stage")?.append(ask);
-        // ... AND THE BAR'S LINE WITH IT. (An approval that was refused: of an app the store lists, with the press to its
-        // page there; with long words, the line where Home could not check, which has no such press.)
+        // ... AND THE BAR'S LINE WITH IT. (An approval that was refused: of an app that is not on the person's Home;
+        // with long words, the line where Home could not check.)
         const narrow = document.body.dataset.width === "narrow";
         const missing = long ? { app: "one-more-long-acct3", name: "One More Name Of That Length, For The App That Was Asked" } : { app: "chainmail", name: "Chain Mail" };
         const line =
@@ -78,7 +77,7 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
                 ? blockOffer(el, blockWords(asker, narrow), narrow)
                 : word === "bar-host"
                   ? hostQuestion(el, hostAsked, false)
-                  : refusedLine(el, refusedWords({ ...missing, asker, listed: true, ...(long ? { unchecked: true } : {}) }), { app: STORE_APP, path: storePage(missing.app) });
+                  : refusedLine(el, refusedWords({ ...missing, asker, ...(long ? { unchecked: true } : {}) }));
         // (WHERE THE BAR STANDS is asked as the page asks it, main.ts `fillBar`: a window is up.)
         return void putBar(el("div", { id: "bar" }, ...line), barPlace(true), { window: { in: ask, before: ask.querySelector<HTMLElement>("header") }, body: { in: document.body, before: null } });
     }

@@ -5,8 +5,8 @@
 // app's removal"), the offer to block it and the bar's line about it, that it was open and the place kept in it, its
 // frame, and what is on top of the stage for it. It used to ask `mayFrame` for that, which says "no" to what it does
 // not know yet; so a block on a page of the network's own went at every load of the dock (the chain's answer about
-// its account is never there when the store first says the list), and the same wherever the store's answer came
-// before the accounts service's or while the stack of roles was being confirmed again.
+// its account is never there when the list is first read), and the same wherever the list was read before the
+// accounts service answered or while the stack of roles was being confirmed again.
 //
 //   NOTHING IS TAKEN ON "NOT KNOWN". Only "may-not" takes, and what was not known is decided when its answer is
 //   kept: main.ts runs this again there (the accounts service answered; the stack is confirmed; an account's
@@ -15,9 +15,9 @@
 //   A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE (`frameGoes`): a loaded page does not wait
 //   for an answer it cannot owe its place to.
 //   WHERE AN ACCOUNT STANDS IS ASKED BY NOBODY unless its page is opened; so for a BLOCKED app outside the list the
-//   dock asks, once the store has said the list (`blockAsker`): the same two questions as for a page, once for an
-//   app and a load. An account with no block outside its list causes no request. Nothing is asked for a place that
-//   was kept: nobody sees it until the app is asked for, and then it is asked.
+//   dock asks, once the list is read (`blockAsker`): the same question as for a page, once for an app and a load.
+//   An account with no block outside its list causes no request. Nothing is asked for a place that was kept:
+//   nobody sees it until the app is asked for, and then it is asked.
 import { type AskedOf, type Framing, framing, nextAsking } from "./arrive";
 
 /** WHAT THE DOCK KNOWS NOW of the reasons a page may be framed by (arrive.ts `framing`), as main.ts hands it over. */
@@ -34,8 +34,8 @@ export type Known = {
 
 /** WHAT THE DOCK KEEPS that the rule can take away. */
 export type Holds = {
-    /** The store has said the account's list since the dock started as it. False: the list is this device's copy of its last answer. */
-    storeSaid: boolean;
+    /** The account's own list is read since the dock started as it (grid.ts). False: the list is this device's copy of the last reading. */
+    listRead: boolean;
     /** The apps whose requests the account blocked, as the blocks hold now. */
     blocked: readonly string[];
     /** The app the dock's bar offers to block. */
@@ -100,8 +100,8 @@ export type Carrying = "carried" | "answered" | "dropped";
 export const carrying = (app: string, served: boolean, known: Known): Carrying => (served ? "carried" : ofStackConfirmedAgain(app, known) ? "answered" : "dropped");
 
 /**
- * WHAT GOES, by what the dock knows now. A block, the offer and the bar's line go only once the store itself has said
- * the list (`storeSaid`: nothing of them is concluded from this device's copy, as before); the desk is held to the
+ * WHAT GOES, by what the dock knows now. A block, the offer and the bar's line go only once the account's list is
+ * read (`listRead`: nothing of them is concluded from this device's copy, as before); the desk is held to the
  * copy too, as before. THE BAR'S LINE also goes where the app it was refused for MAY be framed now (the person added
  * it: there is nothing to say), and "not known" is not that either.
  */
@@ -109,9 +109,9 @@ export const whatGoes = (holds: Holds, known: Known): Goes => {
     const gone = (app: string) => framingOf(app, known) === "may-not";
     const frameGone = (app: string) => frameGoes(app, known);
     return {
-        blocks: holds.storeSaid ? holds.blocked.filter(gone) : [],
-        offer: holds.storeSaid && holds.offer !== undefined && gone(holds.offer),
-        refused: holds.storeSaid && !!holds.refused && (framingOf(holds.refused.app, known) === "may" || gone(holds.refused.askerApp)),
+        blocks: holds.listRead ? holds.blocked.filter(gone) : [],
+        offer: holds.listRead && holds.offer !== undefined && gone(holds.offer),
+        refused: holds.listRead && !!holds.refused && (framingOf(holds.refused.app, known) === "may" || gone(holds.refused.askerApp)),
         desk: [...new Set([...holds.open, ...holds.places])].filter(gone),
         frames: [...new Set(holds.loaded)].filter(frameGone),
         front: holds.front !== undefined && frameGone(holds.front),
@@ -128,63 +128,49 @@ export const whatGoes = (holds: Holds, known: Known): Goes => {
 export const blockedToAsk = (blocked: readonly string[], known: Known, asked: (app: string) => boolean): string[] =>
     blocked.filter((app) => !asked(app) && known.networksOwn(app) === undefined && framingOf(app, known) === "not-known");
 
-/** What `blockAsker` is handed. `S`: the store's answer about one app; `C`: the chain's about one account. */
-export type BlockDoings<S, C> = {
+/** What `blockAsker` is handed. `C`: the chain's answer about one account. */
+export type BlockDoings<C> = {
     /** What the dock knows NOW. */
     known(): Known;
-    /** What the store and the chain have said of an app, as kept NOW (arrive.ts `nextAsking`). */
+    /** What the chain has said of an app, as kept NOW (arrive.ts `nextAsking`). */
     said(): AskedOf;
-    /** THE STORE IS ASKED whether it lists `app`. `{ answer }`, which may be "it does not"; undefined: it could not be asked. The one asking a page's would be (arrive.ts `sharedAsking`), with its time limit. */
-    askStore(app: string): Promise<{ answer: S } | undefined>;
-    /** The store's answer is kept, as a page's asking keeps it. */
-    keepStore(app: string, answer: S): void;
-    /** THE CHAIN IS ASKED where the account of `app` stands. Undefined: it could not be asked. */
+    /** THE CHAIN IS ASKED where the account of `app` stands. `{ answer }`; undefined: it could not be asked. The one asking a page's would be (arrive.ts `sharedAsking`). */
     askChain(app: string): Promise<{ answer: C } | undefined>;
+    /** The chain's answer is kept, as a page's asking keeps it. */
     keepChain(app: string, answer: C): void;
     /** An answer was kept: what waited for it is decided (main.ts `settle`). */
     settle(): void;
 };
 
 /**
- * THE ASKING FOR THE BLOCKS OUTSIDE THE LIST. `run(blocked)`: the store has said the account's list (its first answer
- * and every later one). Each app `blockedToAsk` names is asked about ONCE FOR A LOAD OF THE DOCK AS THE ACCOUNT,
- * whatever comes of it: the store first, then the chain, each answer kept as a page's asking keeps it, and then what
- * waited is settled. COULD NOT BE ASKED: nothing is kept and nothing concluded; the block stays, and the next load
- * asks again. `clear()`: another account, or nobody: an answer that comes late is kept for nobody.
+ * THE ASKING FOR THE BLOCKS OUTSIDE THE LIST. `run(blocked)`: the account's list is read (its first reading and
+ * every later one). Each app `blockedToAsk` names is asked about ONCE FOR A LOAD OF THE DOCK AS THE ACCOUNT,
+ * whatever comes of it: the chain is asked where its account stands, the answer is kept as a page's asking keeps
+ * it, and then what waited is settled. COULD NOT BE ASKED: nothing is kept and nothing concluded; the block stays,
+ * and the next load asks again. `clear()`: another account, or nobody: an answer that comes late is kept for nobody.
  */
-export const blockAsker = <S, C>(d: BlockDoings<S, C>) => {
+export const blockAsker = <C>(d: BlockDoings<C>) => {
     const asked = new Set<string>();
     /** The load of the dock the askings are for: another after `clear`. */
     let load = 0;
-    /** One question. Undefined: it could not be asked (an asking that fails is that), or the answer is for a load that is over. */
-    const put = async <A>(mine: number, question: () => Promise<{ answer: A } | undefined>): Promise<{ answer: A } | undefined> => {
-        let said: { answer: A } | undefined;
+    /** The question. Undefined: it could not be asked (an asking that fails is that), or the answer is for a load that is over. */
+    const put = async (app: string, mine: number): Promise<{ answer: C } | undefined> => {
+        let said: { answer: C } | undefined;
         try {
-            said = await question();
+            said = await d.askChain(app);
         } catch {
             said = undefined;
         }
         return mine === load ? said : undefined;
     };
     const ask = async (app: string, mine: number): Promise<void> => {
-        let kept = false;
-        // THE STORE, THEN THE CHAIN: at most the two questions. `next`: the one that is still open.
-        for (let turn = 0; turn < 2; turn++) {
-            const next = nextAsking(app, d.said());
-            if (!next) break;
-            if (next === "store") {
-                const said = await put(mine, () => d.askStore(app));
-                if (!said) break;
-                d.keepStore(app, said.answer);
-            } else {
-                const said = await put(mine, () => d.askChain(app));
-                if (!said) break;
-                d.keepChain(app, said.answer);
-            }
-            kept = true;
-        }
-        // (Nothing is settled for a load that is over: what was kept in it was kept before it ended.)
-        if (kept && mine === load) d.settle();
+        // ONE QUESTION, and only where it is still open (arrive.ts `nextAsking`).
+        if (!nextAsking(app, d.said())) return;
+        const said = await put(app, mine);
+        // (Could not be asked, or the load is over: nothing is kept, and nothing is settled.)
+        if (!said) return;
+        d.keepChain(app, said.answer);
+        d.settle();
     };
     return {
         run: (blocked: readonly string[]): Promise<void> => {

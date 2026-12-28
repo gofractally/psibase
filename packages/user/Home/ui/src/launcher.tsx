@@ -53,8 +53,6 @@ export type LauncherProps = {
     apps: readonly LauncherApp[];
     /** The person's layout as it is kept (their setting, the same on every device); undefined: none is yet. */
     kept: L.Layout | undefined;
-    /** The app that is the way to every other: it has no "Remove". */
-    store?: string;
     /** "Remove" is offered (the network can be asked). */
     offer: boolean;
     /** The launcher is what the stage shows. Where it is not, nothing of it is in the air and nothing is being arranged. */
@@ -298,7 +296,7 @@ function makeHands(first: LauncherProps) {
     // "REMOVE": asked at the icon. One press; a press anywhere else, or Escape, is "no".
     const askRemove = (slot: HTMLElement | null) => {
         const key = slot?.dataset.key;
-        if (!slot || !key || isFolderKey(key) || key === props.store || !props.offer) return;
+        if (!slot || !key || isFolderKey(key) || !props.offer) return;
         set({ ask: key });
         const box = els.root.getBoundingClientRect();
         const at = slot.getBoundingClientRect();
@@ -951,8 +949,8 @@ export function Launcher(props: LauncherProps) {
                         )}
                         <span className="name">{name}</span>
                     </button>
-                    {/* (A folder has no badge: it goes when its last app has left it. Nor has the way to every other app.) */}
-                    <button className="badge" type="button" hidden={folder || key === props.store || !props.offer} aria-label={`Remove ${name}`}>
+                    {/* (A folder has no badge: it goes when its last app has left it.) */}
+                    <button className="badge" type="button" hidden={folder || !props.offer} aria-label={`Remove ${name}`}>
                         <span aria-hidden="true">×</span>
                     </button>
                 </div>

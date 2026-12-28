@@ -7,9 +7,7 @@ import { describe, expect, it } from "vitest";
 import { dockMayAsk, mayAskApps, throughHome, whoOf } from "./asks";
 import { byId } from "./brand-core";
 import { listAddress } from "./downloads-core";
-import { type StoreCard, namedOf, pictureOf } from "./store";
 
-const WALLET: StoreCard = { account: "tokens", name: "Wallet", line: "Send and receive.", category: "money", icon: "/listing/tokens/icon?v=b1", preAdded: true };
 const VISITORS = [null, undefined, ""] as const;
 
 describe("a visitor's Home asks nothing of other apps", () => {
@@ -27,15 +25,6 @@ describe("a visitor's Home asks nothing of other apps", () => {
         for (const [app, path] of [["", "/x"], ["App", "/x"], ["a/b", "/x"], ["..", "/x"], ["tokens-", "/x"], ["tokens", "x"], ["tokens", ""], ["x".repeat(25), "/"]])
             expect(throughHome("alice", app, path), `${app} ${path}`).toBeUndefined();
         expect(throughHome("alice", "x-admin", "/")).toBe("/proxy/x-admin/");
-    });
-
-    it("the store's list gives a visitor no picture to ask for: the app keeps its letter (fault caught: a picture's address built for a visitor)", () => {
-        expect(pictureOf(WALLET.icon, "alice")).toBe("/proxy/appstore/listing/tokens/icon?v=b1");
-        for (const nobody of VISITORS) {
-            expect(pictureOf(WALLET.icon, nobody), String(nobody)).toBe("");
-            expect(namedOf(WALLET, nobody)).toEqual({ app: "tokens", name: "Wallet", about: "Send and receive." });
-        }
-        expect(namedOf(WALLET, "alice")?.icon).toBe("/proxy/appstore/listing/tokens/icon?v=b1");
     });
 
     it("the network's profile and the downloads have no address for a visitor either", () => {
@@ -74,21 +63,18 @@ describe("a visitor's Home asks nothing of other apps", () => {
 });
 
 describe("which apps' plugins the dock's own questions may go to (`dockMayAsk`, with what the dock's page knows of the app)", () => {
-    /** An app the store does not list, that is not the dock itself, and that is no auth service on the stack of roles in use. */
-    const unknown = { listed: false, dock: false, onStack: false };
-    it("an app the store lists", () => {
-        expect(dockMayAsk("forum-hub2", { ...unknown, listed: true })).toBe(true);
-    });
+    /** An app that is not the dock itself, and that is no auth service on the stack of roles in use. */
+    const unknown = { dock: false, onStack: false };
     it("the dock itself, whose own plugin keeps its settings file", () => {
         expect(dockMayAsk("home", { ...unknown, dock: true })).toBe(true);
     });
     it("an auth service on the stack of roles in use", () => {
         expect(dockMayAsk("auth-multi", { ...unknown, onStack: true })).toBe(true);
     });
-    it("LISTED OR NOT, the four of the network's own that the dock names: the hosts registry, the key directory, the role registry and profiles", () => {
+    it("the four of the network's own that the dock names: the hosts registry, the key directory, the role registry and profiles", () => {
         for (const app of ["hosts", "key-roots", "roles", "profiles"]) expect(dockMayAsk(app, unknown), app).toBe(true);
     });
-    it("NO OTHER APP THAT THE STORE DOES NOT LIST, WHATEVER IT IS CALLED: `invite`, `contacts`, `favor` and `www` are refused as any app is", () => {
+    it("NO OTHER APP, WHATEVER IT IS CALLED: `invite`, `contacts`, `favor` and `www` are refused as any app is", () => {
         for (const app of ["invite", "contacts", "favor", "www", "forum-hub2", "tokens", "vserver", ""]) expect(dockMayAsk(app, unknown), app).toBe(false);
     });
 });

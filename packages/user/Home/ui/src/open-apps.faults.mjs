@@ -63,7 +63,7 @@ const OPEN_FAULTS = [
 const ROWS = `...panel.open.map((app) => el("div", { class: "open-row" }, opens(app, "item", el("span", { class: "name" }, app.name)), close(app)))`;
 const CELLS = `...panel.open.map((app) => el("div", { class: "open-cell" }, opens(app, "cell", el("span", {}, app.name)), close(app)))`;
 const NONE = "const apps = !panel.open.length\n        ? [homeRow()]";
-const STORE_ROW = `        el("button", { class: "item", type: "button", id: "net-store", "data-do": "net-store", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps")),\n`;
+const ALL = "return [...panel.first, ...apps];";
 const PANEL_FAULTS = [
     ["wide: the open apps are drawn in the opposite order", ROWS, ROWS.replace("...panel.open.map(", "...[...panel.open].reverse().map(")],
     ["a phone: the open apps are drawn in the opposite order", CELLS, CELLS.replace("...panel.open.map(", "...[...panel.open].reverse().map(")],
@@ -94,11 +94,9 @@ const PANEL_FAULTS = [
     ["a phone: Home is not in the grid", `home("cell", el("span", {}, "Home")), ${CELLS})]`, `${CELLS})]`],
     ["wide: Home's row stands over the open apps", `, el("div", { class: "rule" }), homeRow()];`, `];\n    if (panel.open.length && !panel.narrow) apps.unshift(homeRow(), el("div", { class: "rule" }));`],
     ["wide: no rule between the open apps and Home", `, el("div", { class: "rule" }), homeRow()];`, `, homeRow()];`],
-    ["\"Get more apps\" is not there", STORE_ROW, ""],
-    ["\"Get more apps\" is there twice", STORE_ROW, STORE_ROW + STORE_ROW],
-    ["something is drawn after \"Get more apps\" (a rule: the store's row is not the panel's last)", STORE_ROW, STORE_ROW + `        el("div", { class: "rule" }),\n`],
-    ["the rows of the installed app come last", `        ...panel.first,\n        ...apps,`, `        ...apps,\n        ...panel.first,`],
-    ["the rows of the installed app are not drawn", `        ...panel.first,\n`, ""],
+    ["a press of another kind stands after Home (a row of the panel's own that opens no app)", ALL, `return [...panel.first, ...apps, el("button", { class: "item", type: "button", "data-do": "other" }, "Other")];`],
+    ["the rows of the installed app come last", ALL, "return [...apps, ...panel.first];"],
+    ["the rows of the installed app are not drawn", ALL, "return [...apps];"],
 ];
 
 const STARRED = "const starred = settings && settings.launcher === undefined ? settings.favourites : undefined;";
@@ -125,7 +123,7 @@ const STARRED_FAULTS = [
     ["the stars are taken out of what was handed in", `export const withoutStars = <T extends object>(values: T): Omit<T, "favourites"> =>\n    `, `export const withoutStars = <T extends object>(values: T): Omit<T, "favourites"> =>\n    (delete (values as { favourites?: unknown }).favourites, values) &&\n    `],
 ];
 
-const GO_HOME = "    storeUp = false;\n    drawDesktop();\n    showDesktop(true);\n";
+const GO_HOME = "    if (active) dropWelcomePage(active);\n    save();\n    drawDesktop();\n    showDesktop(true);\n";
 const WIRING_FAULTS = [
     ["the list is made of a copy of the dock's frames, taken once", "books: { frames, titles, heights, greeted, silent, slots, left },", "books: { frames: new Map(frames), titles, heights, greeted, silent, slots, left },"],
     ["a closed app's page keeps what it had open through the dock", "    forget: (frame) => forget(frame),\n", "    forget: () => undefined,\n"],
@@ -148,8 +146,7 @@ const WIRING_FAULTS = [
     ["the app's question about another site stays up when the app goes", "    if (hostWanted && gone(hostWanted.app)) dropHost();\n", ""],
     ["the desk keeps where a closed app was (it opens there again)", "    unkept: (app) => {\n        closed(desk, app);\n        save();", "    unkept: () => {\n        save();"],
     ["the app in front closed: the stage is left empty", "    home: () => goHome(),\n", "    home: () => draw(),\n"],
-    ["the way home leaves the app in front", GO_HOME, "    storeUp = false;\n    drawDesktop();\n"],
-    ["the way home leaves the store's list up", GO_HOME, "    drawDesktop();\n    showDesktop(true);\n"],
+    ["the way home leaves the app in front", GO_HOME, "    if (active) dropWelcomePage(active);\n    save();\n    drawDesktop();\n"],
     ["the panel's Home has a way of its own (not the one a close uses)", "            return goHome();", "            return showDesktop(true);"],
     ["an app behind closed: nothing is drawn again", "    draw: () => draw(),\n});", "    draw: () => undefined,\n});"],
     ["an app that left the list is taken away by a copy that forgets less", "    for (const app of gone) opens.drop(app);\n", "    for (const app of gone) {\n        frames.get(app)?.remove();\n        frames.delete(app);\n    }\n"],
@@ -157,7 +154,7 @@ const WIRING_FAULTS = [
     ["the stars a device kept are still moved into the settings", "    readAsksGone(as);\n    const now = mine.get();", "    if (desk.favs !== undefined) mine.set({ favourites: desk.favs });\n    readAsksGone(as);\n    const now = mine.get();"],
     ["a star is still written, by a write of its own", "    readAsksGone(as);\n    const now = mine.get();", "    mine.set({ appearance: mine.get().appearance });\n    readAsksGone(as);\n    const now = mine.get();"],
     ["the list of every app is still in the page", `        case "close-panel":\n            return closePanel();`, `        case "close-panel":\n            return closePanel();\n        case "net-all":\n            return openPanel("net");`],
-    ["the home screen is not seeded", "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),", "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),"],
+    ["the home screen is not seeded", "apps: seeded(apps.map(pictured), settings?.get()),", "apps: apps.map(pictured),"],
     ["the seeding is not told whether the home screen was arranged", ".map(pictured), settings?.get()),", ".map(pictured), { favourites: settings?.get().favourites }),"],
 ];
 

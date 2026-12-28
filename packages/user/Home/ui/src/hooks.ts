@@ -1,6 +1,6 @@
 // THE ONE CONTRACT between Home's page and whatever answers it for the apps' client plugins.
 //
-// Everything the dock shows of another app's state (the store's list, the keys that
+// Everything the dock shows of another app's state (the keys that
 // changed, the settings file, the roles, a caller's provider) and everything it does there for the person
 // (settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
 // are two: `hooks-live.ts` (the plugins, through the dock's one supervisor) and `hooks-dummy.ts` (sample data in
@@ -14,7 +14,6 @@
 // TYPES ONLY: nothing in this file runs.
 import type { Carrier } from "./carry";
 import type { Role } from "./roles-hooks";
-import type { StoreCard } from "./store";
 
 /** Why a watch has no answer, in words, and the person's way to ask again ("Try again"). Nothing asks again by itself. */
 export interface Failure {
@@ -46,8 +45,6 @@ export interface Receipt {
 /** Something watched: `onItem` is handed each answer; the function returned stops it (nothing is handed after). */
 export type Watch<T> = (onItem: (now: Live<T>) => void) => () => void;
 
-/** A page of the store's list, and whether the list goes on. */
-export type StoreList = { cards: StoreCard[]; more: boolean };
 /** Somebody's key that is no longer the one this device last used: both keys as their fingerprints; `answer`: it is the account's own answer (it may be dismissed). */
 export type ChangedKey = { account: string; app: string; was: string; now: string; answer: boolean };
 /** `more`: there are more than are listed; `full`: the apps past what one app makes this device remember. */
@@ -236,16 +233,7 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
     /** Each change of members the plugin of the auth service `service` tells of. Nothing is handed until one is heard. */
     members(service: string): Watch<MembersChange>;
 
-    // ---- the store (which apps are the account's is one of its own settings: `settingsFile`, grid.ts) ----
-    /** The store's list for a category ("": all) and the start of a name ("": any), its first page. */
-    apps(category: string, search: string): Watch<StoreList>;
-    featured: Watch<StoreCard[]>;
-    /** One app's card. Null: the store does not list it. */
-    app(account: string): Watch<StoreCard | null>;
-    /** The store's categories: the same for everybody, read once. */
-    categories(): Promise<string[]>;
-
-    // ---- the settings ----
+    // ---- the settings (which apps are the account's is one of them: grid.ts) ----
     /** The account's settings file as its bytes (sealed: nothing readable). Null: there is none. */
     settingsFile: Watch<Uint8Array | null>;
 

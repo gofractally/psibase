@@ -5,8 +5,8 @@
 //
 // WHO ASKS: a window of the supervisor's own origin that is
 //   - THE DOCK'S ONE SUPERVISOR FRAME (its parent is the dock's page). It carries the dock's channels: to the apps the
-//     dock shows, and for what the person does in the dock's own page (Add in the store's list), which is sent by the
-//     plugin of an app that need not have a frame under the dock; or
+//     dock shows, and for what the person does in the dock's own page, which is sent by the plugin of an app that
+//     need not have a frame under the dock; or
 //   - the frame of the page of an app the dock shows (its parent is that app's slot), for that app.
 // Anybody else is answered nothing.
 //

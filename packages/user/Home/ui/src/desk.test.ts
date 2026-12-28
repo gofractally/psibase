@@ -135,21 +135,16 @@ describe("an app's own icon, as its page told the dock", () => {
 });
 
 describe("which picture stands for an app in the bar (markPicture)", () => {
-    const listing = "/proxy/appstore/listing/shop/icon?v=b1";
     const told = { shop: "data:image/png;base64,iVBORw0KGgo=", bob: "data:image/png;base64,AAAA" };
-    it("a listed app's own listing picture, in place of the icon its page told", () => {
-        expect(markPicture({ icon: listing }, told, "shop")).toBe(listing);
+    it("the icon the app's own page told", () => {
+        expect(markPicture(told, "shop")).toBe(told.shop);
     });
-    it("the icon the app's own page told only where the listing has no picture, or the app is not listed", () => {
-        expect(markPicture({}, told, "shop")).toBe(told.shop);
-        expect(markPicture(undefined, told, "shop")).toBe(told.shop);
-    });
-    it("neither: none (the letter stands in), whatever other apps told", () => {
-        expect(markPicture({}, told, "alice")).toBeUndefined();
-        expect(markPicture(undefined, {}, "shop")).toBeUndefined();
+    it("it told none: none (the letter stands in), whatever other apps told", () => {
+        expect(markPicture(told, "alice")).toBeUndefined();
+        expect(markPicture({}, "shop")).toBeUndefined();
     });
     it("only what a page told for THAT app: none under a name every object carries by itself", () => {
-        expect(["constructor", "toString", "shop", "alice"].map((app) => markPicture(undefined, told, app))).toEqual([undefined, undefined, told.shop, undefined]);
+        expect(["constructor", "toString", "shop", "alice"].map((app) => markPicture(told, app))).toEqual([undefined, undefined, told.shop, undefined]);
     });
 });
 

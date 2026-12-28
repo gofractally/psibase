@@ -2,15 +2,12 @@
 // app's plugin (the questions the dock's page asked before it had hooks, word for word; for a value its plugin
 // answers live, the one query that is opened), what it makes of the answer, when it asks again (another account),
 // what it hands on of a plugin's event, and what the person's presses come back as.
-import fs from "fs";
-import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { loadSchema, prepareArtifact } from "../../../../../external/psio/js/src/index";
 import { type PqlResponse, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
 import type { LiveItem } from "./carry";
 import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, Door, ErasedSaid, HomeHooks, Live, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, Watch } from "./hooks";
-import { STORE_PAGE, type Queries, hooksLive } from "./hooks-live";
+import { type Queries, hooksLive } from "./hooks-live";
 import { PREPARED } from "./prepared";
 import providerQuery from "./queries/profiles/provider.graphql";
 import { COULD_NOT_ASK, SESSION_ENDED } from "./roles-core";
@@ -183,9 +180,6 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
         expect(pressed).toEqual([asks]);
         expect(asked).toEqual([]);
     });
-    it("the number in those questions is the one the page had: a store page of 24", () => {
-        expect(STORE_PAGE).toBe(24);
-    });
     it("a change of members is listened for at the auth service's own plugin: its channel is kept open, and nothing is asked", () => {
         const { hooks, asked, listened, heard } = made();
         watching(hooks.members("auth-multi"));
@@ -211,10 +205,6 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
 describe("the dock's hooks ask no app but the ones it names", () => {
     /** EVERYTHING ANSWERED LIVE BY A PLUGIN'S ONE QUERY, and the one channel kept open for a plugin's events: each used once. */
     const LIVELY: [name: string, use: (hooks: HomeHooks) => unknown][] = [
-        ["apps", (h) => watching(h.apps("", ""))],
-        ["featured", (h) => watching(h.featured)],
-        ["app", (h) => watching(h.app("chat"))],
-        ["categories", (h) => void h.categories()],
         ["provider", (h) => watching(h.provider("bob22"))],
         // (The auth service is the one handed in: the registry's rows name it, the dock does not.)
         ["members", (h) => watching(h.members("auth-multi"))],
@@ -242,14 +232,14 @@ describe("the dock's hooks ask no app but the ones it names", () => {
         const { hooks } = made();
         expect(Object.keys(hooks).sort()).toEqual([...WATCHED, ...CALLED, ...LIVELY, ...OF_THE_FRAME].map(([name]) => name).concat(TOLD).sort());
     });
-    it("WITH EVERY ONE OF THEM USED, the plugins that were asked, pressed, listened to or opened a live query of are the dock's own, the store's, profiles', the key directory's, the hosts registry's, the role registry's, and the auth service handed in; no other", async () => {
+    it("WITH EVERY ONE OF THEM USED, the plugins that were asked, pressed, listened to or opened a live query of are the dock's own, profiles', the key directory's, the hosts registry's, the role registry's, and the auth service handed in; no other", async () => {
         const { hooks, asked, pressed, listened, lives, heard } = made();
         for (const [, open] of WATCHED) watching(open(hooks));
         for (const [, use] of [...LIVELY, ...OF_THE_FRAME]) void use(hooks);
         for (const [, call] of CALLED) await call(hooks);
         await turn();
         const apps = [...asked, ...pressed].map(([app]) => app).concat(listened, lives.map((one) => one.app), [...heard.keys()].map((key) => key.split(" ")[0]));
-        expect([...new Set(apps)].sort()).toEqual(["appstore", "auth-multi", "home", "hosts", "key-roots", "profiles", "roles"]);
+        expect([...new Set(apps)].sort()).toEqual(["auth-multi", "home", "hosts", "key-roots", "profiles", "roles"]);
     });
 });
 
@@ -298,7 +288,7 @@ describe("what the live hooks make of a plugin's answer", () => {
         for (const none of [null, undefined, 7]) expect((await first((h) => h.settingsFile, none)).data).toBeNull();
         for (const not of ["0", "zz", "00 ff"]) expect((await first((h) => h.settingsFile, not)).error?.reason, not).toBe("not bytes");
     });
-    it("THE KEYS THAT CHANGED ARE ASKED WITHOUT THE DOCK'S LIVE QUERIES: none is fetched for them, and no live query is opened; the dock's live queries are these five", async () => {
+    it("THE KEYS THAT CHANGED ARE ASKED WITHOUT THE DOCK'S LIVE QUERIES: none is fetched for them, and no live query is opened; the dock's one live query is this", async () => {
         let fetched = 0;
         const plugins = door();
         plugins.answers(() => ({ keys: [], more: true, full: [] }));
@@ -307,7 +297,7 @@ describe("what the live hooks make of a plugin's answer", () => {
         hooks.began("alice1");
         const keys = watching(hooks.changedKeys);
         await turn();
-        expect([keys.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered({ keys: [], more: true, full: [] })], 0, 0, ["app", "apps", "categories", "featured", "provider"]]);
+        expect([keys.items, fetched, plugins.lives.length, Object.keys(PREPARED).sort()]).toEqual([[answered({ keys: [], more: true, full: [] })], 0, 0, ["provider"]]);
     });
     it("what is read once: the accounts of a host's registry", async () => {
         const { hooks, answers } = made();
@@ -680,121 +670,6 @@ describe("where an account is reached (its provider): ANSWERED LIVE by the profi
         waits.slice(1).forEach((wait) => wait.give(PREPARED));
         await turn();
         expect(lives.map((one) => [one.query, one.stopped])).toEqual([[daves(), false]]);
-    });
-});
-
-describe("the store: ANSWERED LIVE by the App Store's plugin, as that app's own view", () => {
-    const PUBLISHED = { appstore: "../../../AppStore/client-plugin/api/schema.bin" };
-    /** A query text prepared here, by psio's compiler, against the schema `app`'s plugin publishes: what the build's own preparing has to come to. */
-    const preparedHere = (app: keyof typeof PUBLISHED, text: string) => loadPrepared<object, unknown>(prepareArtifact(loadSchema(new Uint8Array(fs.readFileSync(path.resolve(__dirname, PUBLISHED[app])))), text));
-    const CARD = "account name line icon";
-    /**
-     * Live hooks whose queries make the build's own requests and whose answers are the test's: `answer` makes one
-     * answer of a plugin's (bytes that stand for what it said, with its marks), read back for THOSE bytes alone.
-     */
-    const store = () => {
-        const saidFor = new Map<Uint8Array, PqlResponse<unknown>>();
-        const reads = (bytes: Uint8Array) => {
-            const response = saidFor.get(bytes);
-            if (!response) throw new Error("not the bytes the plugin answered");
-            return response as never;
-        };
-        const answer = (response: PqlResponse<unknown>, marks = { pending: false, followed: true }): LiveItem => {
-            const bytes = new Uint8Array([saidFor.size]);
-            saidFor.set(bytes, response);
-            return { block: 41, ...marks, answer: bytes };
-        };
-        const queries = Object.fromEntries(Object.entries(PREPARED).map(([name, query]) => [name, { request: (values: never) => query.request(values), read: reads }])) as unknown as Queries;
-        return { ...made(queries), answer };
-    };
-    const card = (account: string, name: string) => ({ account, name, line: `${name}'s line`, icon: `/listing/${account}/icon?v=b1` });
-    const read = (account: string, name: string) => ({ ...card(account, name), category: "", preAdded: false });
-    const said = <T>(now: Live<T>) => [now.pending, now.followed, now.data, now.error?.reason];
-    const failure = (key: string, message: string) => ({ errors: [{ message, path: [key] }] });
-
-    it("EACH IS OPENED AS ONE LIVE QUERY of its app's plugin, in the bytes psio makes of the query against the schema that plugin publishes, with its values; NOTHING IS ASKED BY A CALL, and no plugin event is listened for", async () => {
-        const { hooks, asked, lives, heard, listened } = made();
-        watching(hooks.featured);
-        watching(hooks.apps("money", "wa"));
-        watching(hooks.app("chat"));
-        void hooks.categories();
-        await turn();
-        expect(lives.map((one) => [one.app, one.query])).toEqual([
-            ["appstore", preparedHere("appstore", `{ featured { ${CARD} } }`).request({})],
-            ["appstore", preparedHere("appstore", `query($first: Int!, $category: String!, $search: String!) { apps(first: $first, category: $category, search: $search) { edges { node { ${CARD} } } hasNextPage } }`).request({ first: 24, category: "money", search: "wa" })],
-            ["appstore", preparedHere("appstore", `query($account: String!) { app(account: $account) { card { ${CARD} } } }`).request({ account: "chat" })],
-            ["appstore", preparedHere("appstore", "{ categories }").request({})],
-        ]);
-        expect([asked, [...heard.keys()], listened]).toEqual([[], [], []]);
-    });
-    it("A LIST THAT FAILED IS A FAILURE in the plugin's words, never 'no apps' (an answer with no data at all: in its first reason's words); one that is null with no reason says nothing yet, and nothing is handed, unless a list was handed before: that holds no longer, and is said so", async () => {
-        const { hooks, lives, answer } = store();
-        const featured = watching(hooks.featured);
-        const list = watching(hooks.apps("", ""));
-        await turn();
-        lives[0].onItem(answer({ data: { featured: null } }));
-        lives[1].onItem(answer({ data: { apps: null } }));
-        expect([featured.items, list.items]).toEqual([[], []]);
-        lives[0].onItem(answer({ data: { featured: null }, ...failure("featured", "no featured") }));
-        lives[1].onItem(answer({ data: { apps: null }, ...failure("apps", "no list") }));
-        expect([featured.items.map(said), list.items.map(said)]).toEqual([[[false, true, undefined, "no featured"]], [[false, true, undefined, "no list"]]]);
-        // (No data at all: a failure in the answer's first words.)
-        lives[0].onItem(answer({ data: null, errors: [{ message: "the request was refused" }] }));
-        expect(featured.items.slice(1).map(said)).toEqual([[false, true, undefined, "the request was refused"]]);
-        // (A list, and then nothing of it again with nothing said to have failed: what was handed holds no longer, and that is said.)
-        lives[0].onItem(answer({ data: { featured: [card("forum", "Forum")] } }));
-        lives[0].onItem(answer({ data: { featured: null } }, { pending: false, followed: false }));
-        expect(featured.items.slice(2).map(said)).toEqual([[false, true, [read("forum", "Forum")], undefined], [false, false, undefined, undefined]]);
-    });
-    it("THE STORE'S LIST: a page's cards and whether it goes on; THE FEATURED APPS: cards; ONE APP: its card, NULL where the store does not list it, and a FAILURE (never 'not listed') where it could not say", async () => {
-        const { hooks, lives, answer } = store();
-        const featured = watching(hooks.featured);
-        const list = watching(hooks.apps("", ""));
-        const one = watching(hooks.app("chat"));
-        await turn();
-        lives[0].onItem(answer({ data: { featured: [card("forum", "Forum")] } }));
-        lives[1].onItem(answer({ data: { apps: { edges: [{ node: card("tokens", "Wallet") }, null, { node: card("chat", "Chat") }], hasNextPage: true } } }));
-        lives[1].onItem(answer({ data: { apps: { edges: [], hasNextPage: false } } }));
-        lives[2].onItem(answer({ data: { app: { card: card("chat", "Chat") } } }));
-        lives[2].onItem(answer({ data: { app: null } }));
-        lives[2].onItem(answer({ data: { app: null }, ...failure("app", "the store's service did not answer") }));
-        expect(featured.items.map(said)).toEqual([[false, true, [read("forum", "Forum")], undefined]]);
-        expect(list.items.map(said)).toEqual([
-            [false, true, { cards: [read("tokens", "Wallet"), read("chat", "Chat")], more: true }, undefined],
-            [false, true, { cards: [], more: false }, undefined],
-        ]);
-        expect(one.items.map(said)).toEqual([
-            [false, true, read("chat", "Chat"), undefined],
-            [false, true, null, undefined],
-            [false, true, undefined, "the store's service did not answer"],
-        ]);
-    });
-    it("THE STORE'S CATEGORIES ARE READ ONCE: the first answer is the answer, held to the store's own categories, and the query is let go; one that could not be read fails with the reason, and is let go as well", async () => {
-        const { hooks, asked, lives, answer } = store();
-        const once = hooks.categories();
-        await turn();
-        lives[0].onItem(answer({ data: { categories: null } }));
-        expect(lives[0].stopped).toBe(false);
-        // (Another account signs in before it is read: nothing was said yet, and the answer is the one that follows.)
-        hooks.began("carol3");
-        lives[1].onItem(answer({ data: { categories: ["money", "social", "money", "not a category", 7] } }));
-        expect([await once, lives.map((one) => one.stopped)]).toEqual([["money", "social"], [true, true]]);
-        const failed = hooks.categories();
-        await turn();
-        lives[2].onEnd("appstore has no client plugin");
-        await expect(failed).rejects.toThrow("appstore has no client plugin");
-        expect([asked, lives.length]).toEqual([[], 3]);
-    });
-    it("ANOTHER ACCOUNT: the featured apps are told at once that what they were handed holds no longer, the query of the account before is let go, and it is opened for the account now signed in", async () => {
-        const { hooks, lives, answer } = store();
-        const featured = watching(hooks.featured);
-        await turn();
-        lives[0].onItem(answer({ data: { featured: [card("tokens", "Wallet")] } }));
-        hooks.began("carol3");
-        expect(featured.items.at(-1)).toEqual({ pending: false, followed: false });
-        expect(lives.map((one) => [one.app, one.stopped])).toEqual([["appstore", true], ["appstore", false]]);
-        lives[1].onItem(answer({ data: { featured: [] } }));
-        expect(said(featured.items.at(-1)!)).toEqual([false, true, [], undefined]);
     });
 });
 

@@ -368,10 +368,9 @@ describe('"Add an app": whether an add can be made now, by what this device know
 
 describe('"Add an app": where the row is shown on the landing page (addRowShown)', () => {
     it.each([
-        ["signed in, the home screen up", { signedIn: true, store: false, cantInPlace: false }, true],
-        ["nobody signed in", { signedIn: false, store: false, cantInPlace: false }, false],
-        ["the store's list is up", { signedIn: true, store: true, cantInPlace: false }, false],
-        ["the home screen's own place says that her apps could not be loaded", { signedIn: true, store: false, cantInPlace: true }, false],
+        ["signed in, the home screen up", { signedIn: true, cantInPlace: false }, true],
+        ["nobody signed in", { signedIn: false, cantInPlace: false }, false],
+        ["the home screen's own place says that her apps could not be loaded", { signedIn: true, cantInPlace: true }, false],
     ])("%s", (_, of, shown) => {
         expect(addRowShown(of)).toBe(shown);
     });

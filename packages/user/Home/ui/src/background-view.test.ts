@@ -53,7 +53,7 @@ describe("the question, as it is drawn", () => {
         expect(inside(html, "bg-ask-app")).toBe("@exchange (“EXCHANGE”)");
         expect(inside(html, "bg-ask-what")).toBe(BACKGROUND_NAME);
         expect(inside(html, "bg-ask-asks")).toBe(BACKGROUND_WORDS.asks("@exchange (“EXCHANGE”)"));
-        // (The mark's letter is of the listing's name, not of the "@" Home's sentence starts with.)
+        // (The mark's letter is of the name the app is called by, not of the "@" Home's sentence starts with.)
         expect(inside(html, "mark")).toBe("E");
     });
     it("WHAT THE APP WROTE STANDS IN ITS OWN BLOCK AND NOWHERE ELSE: once in the markup, inside `.app-said`, and in none of Home's sentences", () => {

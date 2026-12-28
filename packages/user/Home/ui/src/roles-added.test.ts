@@ -14,7 +14,7 @@ const el = ((tag: string, attrs: Record<string, string> = {}, ...kids: (Made | s
 
 const shop: Entered = { account: "shop-2026", name: "shop-2026", level: "approve", ownedBy: "alice" };
 const name = (account: string) => (account === "shop-2026" ? "The Shop" : account);
-/** An app as the dock's sentences name it: its account, and what its listing calls it where that says more (arrive.ts `namedApp`). */
+/** An app as the dock's sentences name it: its account, and what it is called where that says more (arrive.ts `namedApp`). */
 const LISTED: Record<string, string> = { accounts: "Account Center" };
 const app = (account: string) => namedApp(account, LISTED[account] ?? "");
 const isApp = (given: unknown): given is string => typeof given === "string" && /^[a-z][a-z0-9-]*$/.test(given);

@@ -453,8 +453,8 @@ describe("what is in front once a role is entered or left (frontAfter)", () => {
     it("but not where that account's list has it no longer (removed meanwhile): the home screen", () => {
         expect(frontAfter(undefined, now(["notes"], "shop"))).toEqual({ front: undefined, put: undefined });
     });
-    it("a page that is not an app of a list (the store's own, the account's keys) stays in front whatever the list", () => {
-        expect(frontAfter({ app: "appstore", at: "/", listed: false }, now([]))).toEqual({ front: { app: "appstore", at: "/" }, put: undefined });
+    it("a page that is not an app of a list (the account's keys) stays in front whatever the list", () => {
+        expect(frontAfter({ app: "supervisor", at: "/", listed: false }, now([]))).toEqual({ front: { app: "supervisor", at: "/" }, put: undefined });
     });
     it("one app put down and another in front again in the same step: both are kept", () => {
         expect(frontAfter({ app: "forum", at: "/", listed: true }, now(["shop"], "shop"))).toEqual({ front: { app: "shop", at: "/cart" }, put: "forum" });

@@ -60,7 +60,7 @@ describe("a close, in the page", () => {
     });
     it("THE APP IN FRONT CLOSED: the home screen, as the panel's own Home shows it", () => {
         expect(handed).toContain("home: () => goHome(),");
-        expect(body("goHome")).toMatch(/storeUp = false;\s*drawDesktop\(\);\s*showDesktop\(true\);\s*$/);
+        expect(body("goHome")).toMatch(/save\(\);\s*drawDesktop\(\);\s*showDesktop\(true\);\s*$/);
         expect(main).toMatch(/case "desktop":\s*closePanel\(\);\s*(?:\/\/[^\n]*\s*)*return goHome\(\);/);
     });
     it("an app behind closed: what the dock shows is drawn again", () => {
@@ -89,6 +89,6 @@ describe("the stars of before, in the page", () => {
         expect(writes.filter((write) => !write.startsWith("withoutStars(") && !write.startsWith("{ hostsRefused: "))).toEqual([]);
     });
     it("the home screen is handed the person's apps through the seeding, with the settings as they are", () => {
-        expect(body("drawLauncher")).toMatch(/apps: seeded\(\[\.\.\.apps, [^\n]*\]\.map\(pictured\), settings\?\.get\(\)\),\s*kept: settings\?\.get\(\)\.launcher,/);
+        expect(body("drawLauncher")).toMatch(/apps: seeded\(apps\.map\(pictured\), settings\?\.get\(\)\),\s*kept: settings\?\.get\(\)\.launcher,/);
     });
 });

@@ -4,7 +4,7 @@
 // FIXED WORDS WHAT IS APPROVED. Whatever an app, a service or a page of one supplied (the name of an action, a
 // reason) is shown as text only, SET APART AS ITS OWN (`.app-said`, background.css), under a line of the dock's that
 // says whose it is, and never stands in a sentence or a title of the dock's. An app is named as every sentence of
-// the dock's names one (arrive.ts `namedApp`: the account first, what its listing calls it after, in the dock's
+// the dock's names one (arrive.ts `namedApp`: the account first, what it is called after, in the dock's
 // quotation marks).
 //
 //   - A HOST FOR FILES (`hostQuestion`): who asks, by its account; the host; who registered it; and WHAT ALLOWING
@@ -28,7 +28,7 @@ type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string,
 // ---------------------------------------------------------------------
 // A HOST FOR FILES
 
-/** What is asked: the app (its account, and its listing's name), the host's domain, the accounts that registered it, and the network's name where the host is outside it. */
+/** What is asked: the app (its account, and what it is called), the host's domain, the accounts that registered it, and the network's name where the host is outside it. */
 export interface HostAsked {
     app: string;
     name: string;
@@ -166,8 +166,7 @@ export const refusalSaid = (el: El, said: NonNullable<RoleRefusal["said"]>): Nod
 // What the bar is filled with where it is not the question about a host (main.ts `fillBar`), each as the bar's
 // children. The page and the dummy-hooks page's pictures (approvals-mock.ts) both make them here: a picture that put
 // one together itself would be a copy, and would go on showing what the page no longer draws. The words are the
-// dock's own (arrive.ts); what a press does is the page's (its one listener reads `data-do`, and `data-open` with
-// `data-path` opens an app's page as any is opened).
+// dock's own (arrive.ts); what a press does is the page's (its one listener reads `data-do`).
 
 /**
  * AN APP ASKS FOR A WINDOW OF ANOTHER NETWORK: who asks, by its account first (arrive.ts `outsideWords`), and which
@@ -190,14 +189,9 @@ export const blockOffer = (el: El, words: { said: string; then: string; block: s
     narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
 ];
 
-/**
- * AN APPROVAL THAT WAS REFUSED, or that the dock could not check (arrive.ts `refusedWords`). `store`: where the
- * press to the app's page in the store leads (the store's account, and the page's path), drawn ONLY where the words
- * have that press: the person's own press, for an app they may add.
- */
-export const refusedLine = (el: El, words: { said: string; then: string; store?: string; ok: string }, store: { app: string; path: string }): Node[] => [
+/** AN APPROVAL THAT WAS REFUSED, or that the dock could not check (arrive.ts `refusedWords`): the two sentences, and OK. */
+export const refusedLine = (el: El, words: { said: string; then: string; ok: string }): Node[] => [
     el("span", { class: "grow", id: "refused" }, el("b", {}, words.said), " ", words.then),
-    ...(words.store ? [el("button", { class: "press", type: "button", "data-open": store.app, "data-path": store.path }, words.store)] : []),
     el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
 ];
 

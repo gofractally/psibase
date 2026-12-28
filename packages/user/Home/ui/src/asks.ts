@@ -2,10 +2,9 @@ import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/ac
 // A VISITOR'S HOME ASKS NOTHING OF OTHER APPS.
 //
 // Home's page asks other apps through its own host (its content policy lets it ask nowhere else), and it does so
-// FOR THE PERSON WHO IS SIGNED IN: their apps, the pictures of those, the network's profile, a download. With
-// nobody signed in there is nobody to ask for, and Home asks nothing: it shows its welcome, with the call to sign
-// in, and frames an app's own page as it does for anybody. What a visitor sees of an app (the store's
-// list and its pictures, say) is that app's own page, asking its own host.
+// FOR THE PERSON WHO IS SIGNED IN: the network's profile, a download. With nobody signed in there is nobody to
+// ask for, and Home asks nothing: it shows its welcome, with the call to sign in, and frames an app's own page as
+// it does for anybody. What a visitor sees of an app is that app's own page, asking its own host.
 //
 // THIS FILE IS THE ONE PLACE AN ADDRESS OF THAT KIND IS MADE. Every request of Home's for something of another app
 // takes its address from `throughHome`, which has none for a visitor; and the test beside this file reads Home's
@@ -16,7 +15,7 @@ import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/ac
 export type Who = string | null | undefined;
 
 // THE APPS WHOSE CLIENT PLUGINS THE DOCK ASKS BY NAME, as each app's own view (hooks-live.ts asks; `dockMayAsk`, below,
-// says which apps the dock's own questions may go to). The store's is in store.ts (`STORE_APP`); the dock's own in carry.ts.
+// says which apps the dock's own questions may go to). The dock's own is in carry.ts.
 export const PROFILE_APP = "profiles";
 export const KEY_ROOTS_APP = "key-roots";
 export const HOSTS_APP = "hosts";
@@ -26,17 +25,15 @@ export const REGISTRY_APP = "roles";
 /**
  * WHICH APPS' PLUGINS THE DOCK'S OWN QUESTIONS MAY GO TO, with what the dock's page knows of `app` (main.ts hands
  * it; the dock's carrier holds every question, channel and live query of the dock's own to it: carry.ts `asks`):
- * - `listed`: an app the store lists (the store itself).
  * - `dock`: the dock itself, whose own plugin keeps its settings file.
  * - `onStack`: an auth service on the stack of roles in use, listened to for a change of members.
- * AND FOUR OF THE NETWORK'S OWN, LISTED IN THE STORE OR NOT, each made by a package of the base: the Hosts registry
- * (the question about a host is put only after the registry is read, and a network whose store does not list Hosts
- * must not thereby answer every such question "not registered"), the key directory (the account's own panel), the
- * role registry (the Roles section) and profiles (where an account that is sent to is reached).
- * NO OTHER APP BY ITS NAME: an app the store does not list is not asked, whatever it is called.
+ * AND FOUR OF THE NETWORK'S OWN, each made by a package of the base: the Hosts registry (the question about a host
+ * is put only after the registry is read), the key directory (the account's own panel), the role registry (the
+ * Roles section) and profiles (where an account that is sent to is reached).
+ * NO OTHER APP: which apps are on the account's Home lets none in, and no app is asked for what it is called.
  */
-export const dockMayAsk = (app: string, known: { listed: boolean; dock: boolean; onStack: boolean }): boolean =>
-    known.listed || known.dock || app === HOSTS_APP || app === KEY_ROOTS_APP || app === REGISTRY_APP || app === PROFILE_APP || known.onStack;
+export const dockMayAsk = (app: string, known: { dock: boolean; onStack: boolean }): boolean =>
+    known.dock || app === HOSTS_APP || app === KEY_ROOTS_APP || app === REGISTRY_APP || app === PROFILE_APP || known.onStack;
 
 /** Whether Home may ask anything of another app: only for an account that is signed in. Not for a visitor, and not before it is known. */
 export const mayAskApps = (who: Who): who is string => typeof who === "string" && who.length > 0;

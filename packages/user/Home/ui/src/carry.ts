@@ -502,9 +502,9 @@ export const carrier = (deps: {
      */
     carrying?(app: string): Carrying;
     /**
-     * Whether THE DOCK ITSELF may ask `app`'s plugin a question of its own (`ask`): an app this network's store lists,
-     * installed or not (the store is asked what it lists), and the few the dock names (asks.ts `dockMayAsk`). Wider
-     * than `serves`, and no page can reach it: these channels are the dock's own (`dock/<app>`).
+     * Whether THE DOCK ITSELF may ask `app`'s plugin a question of its own (`ask`): the dock's own plugin, an auth
+     * service on the stack of roles in use, and the few the dock names (asks.ts `dockMayAsk`). Apart from `serves`,
+     * and no page can reach it: these channels are the dock's own (`dock/<app>`).
      */
     asks(app: string): boolean;
     /** Whether the dock carries for no page now: this device's supervisor is not entered as the dock's account (main.ts `apart`). */

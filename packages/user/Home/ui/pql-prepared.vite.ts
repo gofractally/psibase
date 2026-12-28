@@ -15,7 +15,6 @@ import { loadSchema, prepareArtifact } from "../../../../external/psio/js/src/in
 
 /** The schema each app's client plugin publishes, by the app's account name. */
 const SCHEMAS: Record<string, string> = {
-    appstore: path.resolve(__dirname, "../../AppStore/client-plugin/api/schema.bin"),
     profiles: path.resolve(__dirname, "../../Profiles/client-plugin/api/schema.bin"),
 };
 

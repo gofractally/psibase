@@ -1,8 +1,8 @@
 // THE LIVE HOOKS (hooks.ts): each value answered by the client plugin of the app that owns it, through the dock's one
 // supervisor (carry.ts), as that app's own view.
 //
-// AS IT IS ANSWERED TODAY, behind a watch. The values a plugin answers live (the store's lists and cards, where an
-// account is reached: `lively`, below) are live queries of that app's
+// AS IT IS ANSWERED TODAY, behind a watch. The value a plugin answers live (where an
+// account is reached: `lively`, below) is a live query of that app's
 // own view. Each other value (the keys that changed, the accounts one may act as, the settings file) is a question
 // put when the watch is opened and put again when whoever watches opens it again, for who is signed in then: such an
 // answer does not say whose it is, and the session does (`read`). No plugin's event has one asked again: an event is
@@ -36,10 +36,6 @@ import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, C
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
-import { STORE_APP, type StoreCard, cardOf, cardsOf, categoriesOf } from "./store";
-
-/** How many cards of the store's list are asked for. */
-export const STORE_PAGE = 24;
 
 /** A live query as the build prepared it: the bytes of a request with its values, and the reader of its answers' bytes (psio's `loadPrepared`). */
 export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Data>, "request" | "read">;
@@ -49,11 +45,6 @@ export type Prepared<Values extends object, Data> = Pick<PqlPrepared<Values, Dat
  */
 export type Queries = {
     provider: Prepared<{ account: string }, { provider: string | null }>;
-    /** appstore's own view (queries/appstore/*.graphql). A card: its account, name, one line and picture. A member that is null failed (the reason is among the answer's errors), or is on its way; `app` null with no reason: the store does not list it. */
-    featured: Prepared<object, { featured: unknown[] | null }>;
-    categories: Prepared<object, { categories: unknown[] | null }>;
-    apps: Prepared<{ first: number; category: string; search: string }, { apps: { edges: ({ node?: unknown } | null)[]; hasNextPage: boolean } | null }>;
-    app: Prepared<{ account: string }, { app: { card?: unknown } | null }>;
 };
 /**
  * THEY ARE FETCHED WHEN THE FIRST OF THEM IS OPENED (prepared.ts, a part of the page by itself): psio's reader of
@@ -82,16 +73,9 @@ const changedOf = (said: unknown): ChangedKeys => {
     return { keys, more: answer?.more === true, full };
 };
 
-/**
- * WHAT ONE ANSWER OF A LIVE QUERY SAYS OF THE VALUE WATCHED: the value; why it could not be read (a failure, in the
- * words it came with); or `ON_ITS_WAY`: this answer says nothing of it yet (the plugin's read is on its way), and
- * nothing of it is shown.
- */
+/** WHAT ONE ANSWER OF A LIVE QUERY SAYS OF THE VALUE WATCHED: the value; or why it could not be read (a failure, in the words it came with). */
 type Said<T> = { data: T } | { reason: string };
-const ON_ITS_WAY = "on its way";
 const UNREAD = "it could not be read";
-/** Why the field `key` of an answer failed, in the plugin's words; undefined: it did not fail. */
-const failedAt = (answer: PqlResponse<unknown>, key: string): string | undefined => answer.errors?.find((error) => error.path?.[0] === key)?.message;
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 /** (A plugin's answer writes a file's bytes as hex in capitals: read either way.) */
@@ -199,9 +183,8 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
      * values, is opened when the watch is, and the plugin answers it now and again whenever what it selects changes.
      * Each answer's bytes go to the query's own reader as they came, and what `says` makes of what it reads is handed
      * on with the plugin's two marks. WHAT CANNOT BE READ (a field that failed, bytes that are no answer of this
-     * query) is a failure in the words it came with, and the query stays open. AN ANSWER THAT SAYS NOTHING OF THE
-     * VALUE YET (`ON_ITS_WAY`) hands nothing, unless something handed before stands: that holds no longer, and is
-     * said so. NOTHING HERE RUNS ON A CLOCK, and nothing is asked a second time: the plugin answers again by itself.
+     * query) is a failure in the words it came with, and the query stays open. NOTHING HERE RUNS ON A CLOCK, and
+     * nothing is asked a second time: the plugin answers again by itself.
      *   OVER (the plugin or the supervisor ended it, or it could not be opened): a failure in their words. Nothing
      *   opens it again by itself; its `retry` does.
      *   THE HOST BECAME ANOTHER SESSION'S (a role was entered or left): what was handed holds no longer, and the
@@ -210,18 +193,12 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
      *   ANOTHER ACCOUNT (`began`): what was handed holds no longer; opened again where somebody is signed in.
      */
     const lively =
-        <Values extends object, Data, T>(app: string, query: Prepared<Values, Data>, values: Values, says: (answer: PqlResponse<Data>) => Said<T> | typeof ON_ITS_WAY): Watch<T> =>
+        <Values extends object, Data, T>(app: string, query: Prepared<Values, Data>, values: Values, says: (answer: PqlResponse<Data>) => Said<T>): Watch<T> =>
         (onItem) => {
             let stopped = false;
             /** The way to let go of the query that is open, while one is. */
             let close: (() => void) | undefined;
-            /** Whether the last thing handed stands: a value or a failure, and not "it holds no longer". */
-            let stands = false;
-            const hand = (now: Live<T>) => {
-                stands = now.data !== undefined || !!now.error;
-                onItem(now);
-            };
-            const failed = (reason: string, marks = { pending: false, followed: false }) => hand({ ...marks, error: { reason, retry: open } });
+            const failed = (reason: string, marks = { pending: false, followed: false }) => onItem({ ...marks, error: { reason, retry: open } });
             const open = (): void => {
                 if (stopped) return;
                 close?.();
@@ -239,15 +216,14 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                         } catch (why) {
                             return failed(wordsOf(why), marks);
                         }
-                        if (said === ON_ITS_WAY) return void (stands && hand(marks));
                         if ("reason" in said) return failed(said.reason, marks);
                         answered = true;
-                        hand({ ...marks, data: said.data });
+                        onItem({ ...marks, data: said.data });
                     },
                     (why) => {
                         close = undefined;
                         if (why !== SESSION_ENDED || !answered) return failed(why ?? "it ended");
-                        hand({ pending: false, followed: false });
+                        onItem({ pending: false, followed: false });
                         open();
                     },
                 );
@@ -255,7 +231,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             const anew = () => {
                 close?.();
                 close = undefined;
-                hand({ pending: false, followed: false });
+                onItem({ pending: false, followed: false });
                 if (account !== null) open();
             };
             opened.add(anew);
@@ -266,22 +242,6 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 close?.();
                 close = undefined;
             };
-        };
-
-    /**
-     * AN ANSWER THAT IS THE SAME WHOEVER ASKS (the store's lists and cards), read for its one member `key`. A MEMBER
-     * THAT IS NULL IS NEVER A VALUE: it FAILED (a failure in the plugin's words), or the plugin's read of it is on its
-     * way. What could not be read is not shown as none. No data at all: a failure in the answer's first words.
-     */
-    const ofAll =
-        <Data extends object, Key extends keyof Data & string, T>(key: Key, reads: (member: NonNullable<Data[Key]>) => T) =>
-        (answer: PqlResponse<Data>): Said<T> | typeof ON_ITS_WAY => {
-            const data = answer.data;
-            if (!data) return { reason: answer.errors?.[0]?.message ?? UNREAD };
-            const member = data[key];
-            if (member !== null && member !== undefined) return { data: reads(member) };
-            const why = failedAt(answer, key);
-            return why !== undefined ? { reason: why } : ON_ITS_WAY;
         };
 
     /**
@@ -462,48 +422,6 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 unheard();
             };
         },
-
-        // LIVE, AND IT IS: appstore's own view, `apps` (queries/appstore/apps.graphql), its first page. Answered again when a listing changes.
-        apps: (category, search) =>
-            fetched((queries) =>
-                lively(
-                    STORE_APP,
-                    queries.apps,
-                    { first: STORE_PAGE, category, search },
-                    ofAll("apps", (apps) => ({ cards: cardsOf(Array.isArray(apps.edges) ? apps.edges.map((edge) => edge?.node) : []), more: apps.hasNextPage === true })),
-                ),
-            ),
-        // LIVE, AND IT IS: appstore's own view, `featured` (queries/appstore/featured.graphql).
-        featured: fetched((queries) => lively(STORE_APP, queries.featured, {}, ofAll("featured", (featured) => cardsOf(featured)))),
-        // LIVE, AND IT IS: appstore's own view, `app` (queries/appstore/app.graphql). Null with no reason among the
-        // answer's errors: the store does not list the account. Null with one: it failed, and nothing is concluded.
-        app: (of) =>
-            fetched((queries) =>
-                lively(STORE_APP, queries.app, { account: of }, (answer): Said<StoreCard | null> => {
-                    const data = answer.data;
-                    if (!data) return { reason: answer.errors?.[0]?.message ?? UNREAD };
-                    const why = data.app === null || data.app === undefined ? failedAt(answer, "app") : undefined;
-                    return why !== undefined ? { reason: why } : { data: cardOf(data.app?.card) ?? null };
-                }),
-            ),
-        // A CONSTANT OF THE STORE'S, READ ONCE: the same live query of its own view as the others
-        // (queries/appstore/categories.graphql), let go of at its first answer or failure.
-        categories: () =>
-            new Promise<string[]>((said, failed) => {
-                /** Over at the first answer or failure; `opened`: the call that opened the watch has returned, and there is a stop to call. */
-                let over = false;
-                let opened = false;
-                const stop = fetched((queries) => lively(STORE_APP, queries.categories, {}, ofAll("categories", (categories) => categoriesOf(categories))))((now) => {
-                    if (over || (!now.error && !now.data)) return;
-                    over = true;
-                    if (opened) stop();
-                    if (now.error) failed(new Error(now.error.reason));
-                    else said(now.data ?? []);
-                });
-                opened = true;
-                // (Answered inside the call that opened it: stopped now that there is a stop.)
-                if (over) stop();
-            }),
 
         // LIVE: home's own view, `settings { bytes }`, once its plugin follows the Files event (which must name the path).
         settingsFile: read(() => ask(DOCK, "settings_read").then((said) => (typeof said === "string" ? fromHex(said) : null))),

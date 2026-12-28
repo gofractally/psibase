@@ -6,7 +6,7 @@
 // THE RULES, all of them here and none in main.ts:
 //   - only when ANOTHER app than the one that asked is brought to the front, and the asker WAS the app in front;
 //   - a move inside the same app says nothing, and takes nothing down;
-//   - what the PERSON opens from the dock's own (a row, the store, the menu, the tab's Back and Forward) says
+//   - what the PERSON opens from the dock's own (a row, the home screen, the menu, the tab's Back and Forward) says
 //     nothing, and takes down what was up;
 //   - it stays until "Back", "×", or the person's next move in the dock's own; it is up only while B is in front.
 //     (NOT TIMED, and not taken down by what happens inside B: the dock does not see into an app's page, and a

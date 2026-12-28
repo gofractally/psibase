@@ -138,9 +138,7 @@ button.item:hover, a.item:hover { background: var(--hi); }
 .item.cant .again { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
 body[data-width="narrow"] .item.cant .again { font-size: 15px; }
 /* (In a list of the landing page: the first row of the list's own card.) */
-#tiles .item.cant, .rows-card .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
-#stray .dot.notice { margin-right: 8px; vertical-align: 1px; }
-#stray b { color: var(--text); font-weight: 600; }
+#tiles .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
 .item.dim { color: var(--dim); }
 .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 4px 2px 9px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; min-height: 28px; }
 .link { border: 0; background: none; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 4px 6px; border-radius: 6px; }
@@ -206,61 +204,27 @@ body[data-width="narrow"] #welcome { padding: 20px 16px; }
 #unreached { text-align: center; padding: 18vh 24px 0; margin: 0; color: var(--dim); }
 h1 { font-size: 26px; margin: 0 0 18px; }
 /* ---- the landing page: the dock's own page, when no app is in front. It fills the stage: the account's apps as a
-   home screen, or the App Store's list behind the store's icon (launcher.css); or, alone, the line of an address
-   that led nowhere (#lead) or the reason the apps could not be read (#tiles). ---- */
+   home screen (launcher.css); or the line of an address that led nowhere (#lead); or the reason the apps could
+   not be read (#tiles). ---- */
 #desktop { display: flex; flex-direction: column; height: 100%; }
-#find-row, #store-find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
-#find-row:focus-within, #store-find-row:focus-within { border-color: var(--acc); }
-#find, #store-find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
-#find::placeholder, #store-find::placeholder { color: var(--dim); }
+#find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
+#find-row:focus-within { border-color: var(--acc); }
+#find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+#find::placeholder { color: var(--dim); }
 #tiles { flex: none; display: flex; flex-direction: column; width: min(640px, calc(100% - 48px)); margin: 40px auto 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
 body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
 #tiles:empty { display: none; }
-.app-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; color: inherit; text-decoration: none; border-top: 1px solid var(--line); }
-.app-row:first-child { border-top: 0; }
-.app-row:hover { background: var(--hi); }
-.app-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-.app-row .mark { width: 40px; height: 40px; border-radius: 11px; font-size: 18px; }
-.app-words { flex: 1; min-width: 0; display: grid; }
-.app-words b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-words small { color: var(--dim); font-size: 12.5px; }
-.app-open { flex: none; padding: 5px 14px; border-radius: 999px; background: var(--hi); color: var(--acc); font-weight: 600; }
-.app-row:hover .app-open { background: var(--track); }
-/* The store's list (main.ts, "the store"). */
-.list-head { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); letter-spacing: 0.02em; text-transform: uppercase; }
-.list-sub { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
-.list-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-#store-all { color: var(--acc); text-decoration: none; font-weight: 600; padding: 4px 2px; }
-#store-cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
-#store-cats:empty { display: none; }
 .chip { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; }
 .chip:hover { background: var(--hi); }
 .chip.on { background: var(--acc); border-color: var(--acc); color: #fff; }
 .chip:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
-.rows-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; margin-bottom: 14px; }
-.rows-card:empty { display: none; }
-.store-row { padding: 0 12px 0 0; }
-.store-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0 8px 12px; color: inherit; text-decoration: none; }
-.store-about:focus-visible, .store-row .app-open:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-.store-row .app-open { border: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
-.app-add { background: var(--acc); color: #fff; }
-.store-row:hover .app-add { background: var(--acc); }
-.app-add[disabled] { opacity: 0.6; cursor: default; }
-#store-said { color: var(--dim); margin: 4px 2px 14px; }
-body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font-size: 13px; }
 body[data-width="narrow"] .chip { min-height: 44px; padding: 0 16px; font-size: 15px; }
-body[data-width="narrow"] .store-about { min-height: 64px; }
-body[data-width="narrow"] #store-all { min-height: 44px; display: inline-grid; place-items: center; }
-body[data-width="narrow"] #find-row, body[data-width="narrow"] #store-find-row { min-height: 44px; }
-body[data-width="narrow"] #find, body[data-width="narrow"] #store-find { height: 44px; font-size: 17px; }
+body[data-width="narrow"] #find-row { min-height: 44px; }
+body[data-width="narrow"] #find { height: 44px; font-size: 17px; }
 /* A touch screen wider than the narrow rule (a phone on its side): a phone's browser zooms the whole page in when a
-   field whose text is under 16 px takes the caret, so the two fields have the narrow rule's size there too. A desk
+   field whose text is under 16 px takes the caret, so the field has the narrow rule's size there too. A desk
    with a mouse keeps the body's size. */
-@media (pointer: coarse) { #find, #store-find { font-size: 17px; } }
-body[data-width="narrow"] .app-row { min-height: 64px; }
-body[data-width="narrow"] .app-words small { font-size: 14px; }
-/* (The whole row is the link, 64 pt high. Its "Open" marks where to press, itself 44 pt.) */
-body[data-width="narrow"] .app-open { min-width: 64px; min-height: 44px; display: grid; place-items: center; padding: 0 14px; }
+@media (pointer: coarse) { #find { font-size: 17px; } }
 .sub, .hint, small { color: var(--soft); }
 .sub { margin: 0; font-size: 12px; }
 #lead { flex: none; width: min(640px, calc(100% - 48px)); margin: 40px auto 18px; color: var(--soft); }
@@ -381,12 +345,6 @@ body[data-width="narrow"] #ask > #bar { width: 100%; border-left: 0; border-righ
 /* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */
 body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }
 body[data-width="narrow"] #bar #host-ask ~ .press { flex: 1; }
-/* (The same for the line of a refused approval WITH ITS PRESS TO THE STORE: beside two answers its sentence had a
-   column a few words wide, and the bar was taller than a short phone. The window's head stands under the bar
-   (issue 3421), and was pushed out of sight by it. The line with one answer, "Home could not check", is as it was.
-   `:has`: a browser that does not know it draws the line as before.) */
-body[data-width="narrow"] #bar #refused:has(~ [data-open]) { flex: 1 0 100%; }
-body[data-width="narrow"] #bar #refused:has(~ [data-open]) ~ .press { flex: 1; }
 #bar .bar-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 22px; line-height: 42px; }
 #bar .bar-x:hover, #bar .bar-x:focus-visible { background: var(--line); color: var(--text); }
 /* (Settings: an app the account blocked, and the press that lets it ask again.) */
@@ -426,11 +384,6 @@ body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16
 body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
 body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
-/* ---- "you were going to an app that is not installed": the dock's own line under the bar, over the store's page
-   of that app (main.ts `drawCarried`; README, decision 45). The stage starts under it, whatever its height. ---- */
-#carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));
-    background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--dim); }
-#carried p { margin: 0; min-width: 0; }
 #unpublished { position: fixed; z-index: 22; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: min(380px, calc(100% - 24px)); display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
     background: var(--bar); border: 1px solid var(--line); border-radius: 12px; font-size: 13px; color: var(--dim); }
 #unpublished[hidden] { display: none; }
@@ -440,15 +393,6 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 /* (On a phone an app's own tabs are at the foot of its page: the word is under the dock's bar there, and over none of them.) */
 body[data-width="narrow"] #unpublished { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
 body[data-width="narrow"] #unpublished .press { min-height: 44px; }
-#carried b { color: var(--text); font-weight: 600; }
-#carried details { display: inline; }
-#carried details[open] { display: block; margin-top: 4px; }
-#carried summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; list-style: none; }
-#carried summary::-webkit-details-marker { display: none; }
-#carried details[open] summary { display: block; margin-bottom: 2px; }
-#carried code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); background: var(--hi); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; word-break: break-all; }
-#carried .press { flex: none; min-height: 32px; padding: 5px 12px; white-space: nowrap; }
-body[data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px)); }
 /* ---- "<A> opened <B>": the dock's own row under the bar while an app that another app's page brought forward is in
    front (main.ts `drawOpened`, opened.ts). A row of its own: the stage starts under it, whatever its height. ---- */
 #opened { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 6px calc(8px + env(safe-area-inset-right, 0px)) 6px calc(14px + env(safe-area-inset-left, 0px));
@@ -459,19 +403,12 @@ body[data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px)); }
 #opened .opened-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--soft); font-size: 20px; line-height: 30px; }
 #opened .opened-x:hover, #opened .opened-x:focus-visible { background: var(--line); color: var(--text); }
 body[data-opened] #stage { top: calc(var(--top) + var(--opened-h, 0px)); }
-/* (Under the other rows that stand under the bar, where one is up too: the store's line; on a phone, the open window's.) */
-body[data-carried] #opened { top: calc(var(--top) + var(--carried-h, 0px)); }
-body[data-opened][data-carried] #stage { top: calc(var(--top) + var(--carried-h, 0px) + var(--opened-h, 0px)); }
+/* (Under the other row that stands under the bar, where it is up too: on a phone, the open window's.) */
 body[data-width="narrow"][data-win] #opened { top: calc(var(--top) + 44px); }
 body[data-width="narrow"][data-win][data-opened] #stage { top: calc(var(--top) + 44px + var(--opened-h, 0px)); }
 body[data-width="narrow"] #opened { font-size: 15px; }
 body[data-width="narrow"] #opened .press { min-height: 44px; min-width: 44px; }
 body[data-width="narrow"] #opened .opened-x { width: 44px; height: 44px; }
-/* (The store's page, brought up at a link's or another app's bidding, takes no press for a moment: main.ts `holdCarried`.) */
-body[data-carried-hold] #stage iframe { pointer-events: none; }
-body[data-width="narrow"] #carried { flex-direction: column; align-items: stretch; font-size: 15px; padding-top: 10px; padding-bottom: 10px; }
-body[data-width="narrow"] #carried code { font-size: 14px; }
-body[data-width="narrow"] #carried .press { min-height: 44px; }
 #welcome .row { justify-content: center; }
 
 /* ---- Settings: the dock's own page for the account's settings (settings.ts), where an app's page would be. Wide:

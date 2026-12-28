@@ -4,7 +4,7 @@
    and under, as wide as the screen. It is as tall as what it says, and never taller than the stage (then its body
    scrolls). Home's own colours, so the person's Dark / Auto / Light holds here as in the bar.
    ITS ROOT IS THE STAGE'S FIRST CHILD, takes no room, and sticks to the stage's top edge: the stage may be scrolled
-   (Settings, the store's list), and the sheet is over what is in sight all the same. The dimmed ground is as tall
+   (Settings), and the sheet is over what is in sight all the same. The dimmed ground is as tall
    as the stage (`--bg-stage-h`, told by background.tsx). */
 .bg-ask-root { position: sticky; z-index: 9; top: 0; height: 0; }
 #bg-ask { --bg-w: 520px; position: absolute; top: 0; left: 0; right: 0; height: var(--bg-stage-h, 100%); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }

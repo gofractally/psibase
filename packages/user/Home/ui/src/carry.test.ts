@@ -238,8 +238,8 @@ describe("CONTAINMENT: the dock speaks only for an app in its list", () => {
         expect(d.told).toEqual([]);
         expect(d.posted).toEqual([]);
     });
-    it("the two rules are apart: the dock's own question of an app the store lists is asked while a page of that app (not installed) is carried nothing, and the other way round", async () => {
-        // (The wallet on a network that does not pre-add it: the dock reads the balance of it, and frames no page of it.)
+    it("the two rules are apart: the dock's own question of an app it may ask is asked while a page of that app (not on Home) is carried nothing, and the other way round", async () => {
+        // (An app the dock itself asks that is not on the person's Home: the dock reads of it, and frames no page of it.)
         const d = made();
         d.unserved.add("tokens");
         void d.carry.ask("tokens", "balances").catch(() => undefined);

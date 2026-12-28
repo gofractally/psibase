@@ -4,8 +4,8 @@
 // draws them everywhere, and AT THE ROW'S END A CLOSE that is always drawn (a phone has no hover). A press on the row
 // brings the app to the front; a press on the close takes its frame away. The one in front is marked. WITH NO APP
 // OPEN THAT PART IS NOT THERE: no list, no rule, no sentence.
-// THEN, always: Home (the home screen, where the person's apps are and are arranged) and "Get more apps" (the
-// store), the panel's last row. Before all of it, where there are any, the rows of pwa.ts.
+// THEN, always: Home (the home screen, where the person's apps are, are arranged, and are added by name). Before
+// all of it, where there are any, the rows of pwa.ts.
 //
 // WIDE: a list. A PHONE: the same apps as a grid with Home first, and each cell carries its close in its corner; the
 // close is a control of 44 x 44 there, as every control of a phone's is (dock.css).
@@ -45,10 +45,5 @@ export const netPanel = (el: El, mark: (app: string, name: string) => Node, pane
         : panel.narrow
           ? [el("div", { class: "grid", id: "net-open" }, home("cell", el("span", {}, "Home")), ...panel.open.map((app) => el("div", { class: "open-cell" }, opens(app, "cell", el("span", {}, app.name)), close(app))))]
           : [el("div", { class: "rows", id: "net-open" }, ...panel.open.map((app) => el("div", { class: "open-row" }, opens(app, "item", el("span", { class: "name" }, app.name)), close(app)))), el("div", { class: "rule" }), homeRow()];
-    return [
-        ...panel.first,
-        ...apps,
-        // (More apps are in the store: its own page, like any app's. While that page is open it is one of the rows above, and marked there.)
-        el("button", { class: "item", type: "button", id: "net-store", "data-do": "net-store", title: "Find apps and add them" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "＋"), el("span", { class: "name" }, "Get more apps")),
-    ];
+    return [...panel.first, ...apps];
 };

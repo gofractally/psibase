@@ -14,8 +14,7 @@
 //
 // This file is what the dock makes of that list. Nothing in it asks anything, and nothing in it draws: who reads
 // and writes the settings, who asks the chain, and who is told, is main.ts.
-import { type HomeSettings, MAX_APPS, type Named, isApp } from "./desk";
-import type { DockApp } from "./store";
+import { type DockApp, type HomeSettings, MAX_APPS, type Named, isApp } from "./desk";
 
 /**
  * THE HOME SCREEN'S APPS, from the list's names, in the list's order, each once. An app is shown by what the dock

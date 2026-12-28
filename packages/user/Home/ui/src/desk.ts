@@ -347,11 +347,10 @@ export const readIcons = (text: string | null): Record<string, string> => {
 };
 
 /**
- * WHICH PICTURE STANDS FOR AN APP, in the bar and wherever the dock draws its mark: the listing's own, where the app
- * has one in the store (`listed.icon`); only where it has none, the icon the app's own page told the dock (`told`,
- * by the app's name). Neither: undefined, and the first letter of its name stands in.
+ * WHICH PICTURE STANDS FOR AN APP, in the bar and wherever the dock draws its mark: the icon the app's own page told
+ * the dock (`told`, by the app's name). None: undefined, and the first letter of its name stands in.
  */
-export const markPicture = (listed: { icon?: string } | undefined, told: Readonly<Record<string, string>>, app: string): string | undefined => listed?.icon ?? entryOf(told, app);
+export const markPicture = (told: Readonly<Record<string, string>>, app: string): string | undefined => entryOf(told, app);
 
 /**
  * The two layouts of the bar: narrow (a phone: the network's icon, the open app centred, the account's picture; a
@@ -365,6 +364,8 @@ export const widthClass = (width: number): "narrow" | "wide" => (width <= 700 ? 
  * remark). In the list's order, which is the dock's. A line that is not of that form is left out.
  */
 export type Named = { app: string; name: string; about: string };
+/** An app of the dock: what it is called, its one line, and (where it has one) its picture. */
+export type DockApp = Named & { icon?: string };
 export const appsOf = (text: string): Named[] => {
     const apps: Named[] = [];
     for (const raw of text.split("\n")) {

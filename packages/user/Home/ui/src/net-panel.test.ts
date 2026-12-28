@@ -67,17 +67,17 @@ for (const narrow of [false, true]) {
             expect(opens(nodes).map((node) => cls(node).includes("on") || node.attrs["aria-current"] !== undefined)).toEqual([false, false]);
             expect(home(nodes).map((node) => cls(node).includes("on"))).toEqual([true]);
         });
-        it("WITH NO APP OPEN that part is not there: Home and the store, and not a word more", () => {
+        it("WITH NO APP OPEN that part is not there: Home, and not a word more", () => {
             const nodes = drawn({ narrow });
-            expect(nodes.map((node) => (typeof node === "string" ? node : `${node.tag}${node.attrs.id ? `#${node.attrs.id}` : ""}.${cls(node).join(".")}`))).toEqual(["button.item.on", "button#net-store.item"]);
-            expect(nodes.map(text)).toEqual(["⌂Home", "＋Get more apps"]);
+            expect(nodes.map((node) => (typeof node === "string" ? node : `${node.tag}${node.attrs.id ? `#${node.attrs.id}` : ""}.${cls(node).join(".")}`))).toEqual(["button.item.on"]);
+            expect(nodes.map(text)).toEqual(["⌂Home"]);
             expect(all(nodes).filter((node) => node.attrs.id === "net-open" || node.tag === "p")).toEqual([]);
         });
-        it("Home and the store are there with apps open too, each once, the store last", () => {
+        it("Home is there with apps open too, once; the panel's presses are the open apps, their closes and Home, and no other", () => {
             const nodes = drawn({ narrow, open: [MAIL] });
             expect(home(nodes)).toHaveLength(1);
-            expect(all(nodes).filter((node) => node.attrs["data-do"] === "net-store").map((node) => [node.tag, node.attrs.id, text(node)])).toEqual([["button", "net-store", "＋Get more apps"]]);
-            expect((nodes.at(-1) as Made).attrs.id).toBe("net-store");
+            const presses = all(nodes).filter((node) => node.tag === "button").map((node) => node.attrs["data-do"] ?? node.attrs["data-open"] ?? `close ${node.attrs[NET_CLOSE]}`);
+            expect(presses).toEqual(narrow ? ["desktop", MAIL.app, `close ${MAIL.app}`] : [MAIL.app, `close ${MAIL.app}`, "desktop"]);
         });
         it("the rows of the installed app come before everything else", () => {
             const offer = { tag: "button", attrs: { id: "pwa-improve" }, kids: ["Improve your experience"] } as unknown as Node;

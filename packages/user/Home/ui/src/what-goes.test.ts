@@ -4,8 +4,8 @@ import { type AskedOf } from "./arrive";
 import { type Holds, type Known, blockAsker, blockedToAsk, carrying, whatGoes } from "./what-goes";
 
 // (alice has `forum` in her list. `auth-sig` is her account's own auth service, as the accounts service answered.
-// No role is in use. `accounts` is a page of the network's own: in nobody's list, and the store does not list it.
-// `evil` is an app she removed: the store lists it, so it is known not to be one of the network's own.)
+// No role is in use. `accounts` is a page of the network's own: in nobody's list. `evil` is an app she removed: the
+// chain has said that the producers do not speak for its account, so it is known not to be one of the network's own.)
 type Said = boolean | "not-known";
 const knows = (over: { list?: string[]; sessionAuth?: Known["sessionAuth"] | "not-kept"; stack?: Known["stack"]; own?: Record<string, Said> } = {}): Known => ({
     inDock: (app) => (over.list ?? ["forum"]).includes(app),
@@ -16,15 +16,15 @@ const knows = (over: { list?: string[]; sessionAuth?: Known["sessionAuth"] | "no
         return said === "not-known" ? undefined : said;
     },
 });
-const holds = (over: Partial<Holds> = {}): Holds => ({ storeSaid: true, blocked: [], offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [], ...over });
+const holds = (over: Partial<Holds> = {}): Holds => ({ listRead: true, blocked: [], offer: undefined, refused: undefined, open: [], places: [], loaded: [], front: undefined, onTop: [], ...over });
 /** Everything the desk and the settings keep of one app. */
 const keeps = (app: string): Partial<Holds> => ({ blocked: [app], open: [app], places: [app] });
 /** The block and the desk's part of what goes. */
 const kept = (goes: { blocks: string[]; desk: string[] }) => ({ blocks: goes.blocks, desk: goes.desk });
 
-describe("the chain has not said where an account stands (N): the store has said the list, and `accounts` is in nobody's list", () => {
+describe("the chain has not said where an account stands (N): the list is read, and `accounts` is in nobody's list", () => {
     // THE FAULT THIS HOLDS (gofractally/psibase#3428, the certain case): the chain's answer is kept for the life of
-    // the page, so at the store's first answer of every load it is not there, and a block the person had set on a
+    // the page, so when the list is first read in a load it is not there, and a block the person had set on a
     // page of the network's own was dropped there, every time.
     it("its block stays", () => {
         expect(whatGoes(holds(keeps("accounts")), knows({ own: { accounts: "not-known" } })).blocks).toEqual([]);
@@ -117,14 +117,13 @@ describe("A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE",
     const loaded = (app: string): Partial<Holds> => ({ open: [app], places: [app], loaded: [app], front: app, onTop: [app] });
     const again = { inUse: true, confirmed: false, auth: ["auth-sig", "auth-multi"] };
     it("an app that left the list loses its frame though the accounts service has not answered: no loaded frame can owe its place to that answer", () => {
-        // (The same for a page framed as the network's own that did not come up, main.ts `slotIs`: it is known not to be one.)
         expect(whatGoes(holds(loaded("evil")), knows({ sessionAuth: "not-kept" }))).toMatchObject({ frames: ["evil"], front: true, onTop: ["evil"] });
     });
     it("and the desk keeps its place until that answer: where it was in front it is asked for again, and that waits", () => {
         expect(whatGoes(holds(loaded("evil")), knows({ sessionAuth: "not-kept" })).desk).toEqual([]);
     });
     it("a loaded page of a service of the stack as last confirmed is kept while the stack is confirmed again, with what is on top for it", () => {
-        // THE FAULT THIS HOLDS: the store said the list during a reconfirm, and the page of an auth service that ONLY THE
+        // THE FAULT THIS HOLDS: the list was read during a reconfirm, and the page of an auth service that ONLY THE
         // STACK frames (a rung's below the one in use, or the person's own) was taken away, with the approval window it had up ended undecided.
         expect(whatGoes(holds(loaded("auth-multi")), knows({ stack: again }))).toMatchObject({ frames: [], front: false, onTop: [] });
     });
@@ -142,8 +141,8 @@ describe("A FRAME IS TAKEN WHERE THE REASON IT WAS MADE BY IS KNOWN TO BE GONE",
     });
 });
 
-describe("only this device's copy of the list is there: the store has not answered since the dock started", () => {
-    const all = { ...keeps("evil"), offer: "evil", refused: { app: "wallet", askerApp: "evil" }, storeSaid: false };
+describe("only this device's copy of the list is there: the list is not read since the dock started as the account", () => {
+    const all = { ...keeps("evil"), offer: "evil", refused: { app: "wallet", askerApp: "evil" }, listRead: false };
     it("no block is dropped from the copy", () => {
         expect(whatGoes(holds(all), knows()).blocks).toEqual([]);
     });
@@ -155,7 +154,7 @@ describe("only this device's copy of the list is there: the store has not answer
     });
 });
 
-describe("which blocked apps the network is asked about, once the store has said the list (blockedToAsk)", () => {
+describe("which blocked apps the network is asked about, once the list is read (blockedToAsk)", () => {
     it("AN ACCOUNT WITH NO BLOCK OUTSIDE ITS LIST CAUSES NO REQUEST", () => {
         expect(blockedToAsk(["forum", "chat"], knows({ list: ["forum", "chat"] }), () => false)).toEqual([]);
     });
@@ -176,36 +175,24 @@ describe("which blocked apps the network is asked about, once the store has said
     });
 });
 
-describe("the asking for a block outside the list: the store, then the chain, and what waited is settled (blockAsker)", () => {
+describe("the asking for a block outside the list: the chain is asked, and what waited is settled (blockAsker)", () => {
     type Standing = { there: boolean; producers: boolean };
     /** A dock that keeps what it is answered, and says what it was asked to do, in order. */
-    const dock = (answers: { store?: (app: string) => Promise<{ answer: string | null } | undefined>; chain?: (app: string) => Promise<{ answer: Standing } | undefined>; list?: string[]; account?: (app: string) => boolean; storeSaidNo?: string[] } = {}) => {
+    const dock = (answers: { chain?: (app: string) => Promise<{ answer: Standing } | undefined>; list?: string[]; account?: (app: string) => boolean } = {}) => {
         const did: string[] = [];
-        const named = new Set<string>();
-        const askedOf = new Set<string>(answers.storeSaidNo ?? []);
         const standings = new Map<string, Standing>();
         const said = (): AskedOf => ({
             account: answers.account ?? (() => true),
-            storeNamed: (app) => named.has(app),
-            storeAsked: (app) => askedOf.has(app),
-            storeAsking: () => false,
-            offered: () => false,
             standing: (app) => standings.get(app),
         });
-        const asker = blockAsker<string | null, Standing>({
+        const asker = blockAsker<Standing>({
             known: () => ({
                 inDock: (app) => (answers.list ?? ["forum"]).includes(app),
                 sessionAuth: { answer: "auth-sig" },
                 stack: { inUse: false, confirmed: true, auth: [] },
-                networksOwn: (app) => (named.has(app) ? false : standings.has(app) ? standings.get(app)!.there && standings.get(app)!.producers : undefined),
+                networksOwn: (app) => (standings.has(app) ? standings.get(app)!.there && standings.get(app)!.producers : undefined),
             }),
             said,
-            askStore: (app) => (did.push(`store ${app}`), (answers.store ?? (() => Promise.resolve({ answer: null })))(app)),
-            keepStore: (app, answer) => {
-                did.push(`keep store ${app}`);
-                askedOf.add(app);
-                if (answer) named.add(app);
-            },
             askChain: (app) => (did.push(`chain ${app}`), (answers.chain ?? (() => Promise.resolve({ answer: { there: true, producers: true } })))(app)),
             keepChain: (app, answer) => {
                 did.push(`keep chain ${app}`);
@@ -215,86 +202,59 @@ describe("the asking for a block outside the list: the store, then the chain, an
         });
         return { did, asker };
     };
-    it("AN ACCOUNT WITH NO BLOCK OUTSIDE ITS LIST CAUSES NO REQUEST: neither the store nor the chain is asked", async () => {
+    it("AN ACCOUNT WITH NO BLOCK OUTSIDE ITS LIST CAUSES NO REQUEST: the chain is not asked", async () => {
         const { did, asker } = dock({ list: ["forum", "chat"] });
         await asker.run(["forum", "chat"]);
         expect(did).toEqual([]);
     });
-    it("the store is asked first, then the chain; each answer is kept; then what waited is settled, once", async () => {
+    it("the chain is asked; its answer is kept; then what waited is settled, once", async () => {
         const { did, asker } = dock();
         await asker.run(["accounts"]);
-        expect(did).toEqual(["store accounts", "keep store accounts", "chain accounts", "keep chain accounts", "settle"]);
+        expect(did).toEqual(["chain accounts", "keep chain accounts", "settle"]);
     });
-    it("the store lists it: that is the answer, and the chain is not asked", async () => {
-        const { did, asker } = dock({ store: () => Promise.resolve({ answer: "Evil" }) });
-        await asker.run(["evil"]);
-        expect(did).toEqual(["store evil", "keep store evil", "settle"]);
-    });
-    it("ONCE FOR AN APP AND A LOAD: the store's next answer asks nothing again, though nothing was kept", async () => {
-        const { did, asker } = dock({ store: () => Promise.resolve(undefined) });
+    it("ONCE FOR AN APP AND A LOAD: the list's next reading asks nothing again, though nothing was kept", async () => {
+        const { did, asker } = dock({ chain: () => Promise.resolve(undefined) });
         await asker.run(["accounts"]);
         await asker.run(["accounts"]);
-        expect(did).toEqual(["store accounts"]);
+        expect(did).toEqual(["chain accounts"]);
     });
     it("nor while the first asking is on its way", async () => {
         const { did, asker } = dock();
         const first = asker.run(["accounts"]);
         await asker.run(["accounts"]);
         await first;
-        expect(did.filter((what) => what === "store accounts")).toHaveLength(1);
+        expect(did.filter((what) => what === "chain accounts")).toHaveLength(1);
     });
-    it("the store could not be asked: nothing is kept, the chain is not asked, nothing is settled", async () => {
-        const { did, asker } = dock({ store: () => Promise.resolve(undefined) });
-        await asker.run(["accounts"]);
-        expect(did).toEqual(["store accounts"]);
-    });
-    it("an asking that fails is one that could not be asked", async () => {
-        const { did, asker } = dock({ store: () => Promise.reject(new Error("the host is not live")) });
-        await asker.run(["accounts"]).catch(() => void did.push("the asking failed whoever ran it"));
-        expect(did).toEqual(["store accounts"]);
-    });
-    it("the chain could not be asked: the store's answer is kept and settled, and no standing is kept", async () => {
+    it("the chain could not be asked: nothing is kept and nothing is settled", async () => {
         const { did, asker } = dock({ chain: () => Promise.resolve(undefined) });
         await asker.run(["accounts"]);
-        expect(did).toEqual(["store accounts", "keep store accounts", "chain accounts", "settle"]);
+        expect(did).toEqual(["chain accounts"]);
+    });
+    it("an asking that fails is one that could not be asked", async () => {
+        const { did, asker } = dock({ chain: () => Promise.reject(new Error("the host is not live")) });
+        await asker.run(["accounts"]).catch(() => void did.push("the asking failed whoever ran it"));
+        expect(did).toEqual(["chain accounts"]);
     });
     it("another account meanwhile (`clear`): an answer that comes late is kept for nobody, and nothing is settled", async () => {
-        let answer: (said: { answer: string | null }) => void = () => undefined;
-        const { did, asker } = dock({ store: () => new Promise((go) => (answer = go)) });
+        let answer: (said: { answer: Standing }) => void = () => undefined;
+        const { did, asker } = dock({ chain: () => new Promise((go) => (answer = go)) });
         const asking = asker.run(["accounts"]);
         asker.clear();
-        answer({ answer: null });
+        answer({ answer: { there: true, producers: true } });
         await asking;
-        expect(did).toEqual(["store accounts"]);
+        expect(did).toEqual(["chain accounts"]);
     });
     it("and after it the app is asked about anew, for the account that is there now", async () => {
-        const { did, asker } = dock({ store: () => Promise.resolve(undefined) });
+        const { did, asker } = dock({ chain: () => Promise.resolve(undefined) });
         await asker.run(["accounts"]);
         asker.clear();
         await asker.run(["accounts"]);
-        expect(did).toEqual(["store accounts", "store accounts"]);
+        expect(did).toEqual(["chain accounts", "chain accounts"]);
     });
     it("nothing is asked about a name no account can have", async () => {
         const { did, asker } = dock({ account: () => false });
         await asker.run(["accounts"]);
         expect(did).toEqual([]);
-    });
-    it("the store had said before that it does not list it (a page asked): the chain alone is asked, and ONCE though it could not be asked", async () => {
-        const { did, asker } = dock({ storeSaidNo: ["accounts"], chain: () => Promise.resolve(undefined) });
-        await asker.run(["accounts"]);
-        expect(did).toEqual(["chain accounts"]);
-    });
-    it("another account while the CHAIN is asked: the store's answer was kept before; the chain's comes late, is kept for nobody, and nothing is settled for a load that is over", async () => {
-        let answer: (said: { answer: Standing }) => void = () => undefined;
-        let isAsked: () => void = () => undefined;
-        const chainAsked = new Promise<void>((go) => (isAsked = go));
-        const { did, asker } = dock({ chain: () => new Promise((go) => ((answer = go), isAsked())) });
-        const asking = asker.run(["accounts"]);
-        await chainAsked;
-        asker.clear();
-        answer({ answer: { there: true, producers: true } });
-        await asking;
-        expect(did).toEqual(["store accounts", "keep store accounts", "chain accounts"]);
     });
 });
 
@@ -331,8 +291,9 @@ describe("what a page asks of the supervisor through the dock: carried, answered
         for (const inUse of [true, false]) for (const confirmed of [true, false]) for (const auth of [[], ["auth-multi"]]) expect(carrying("auth-multi", true, knows({ stack: { inUse, confirmed, auth } }))).toBe("carried");
     });
     it("ONE READING OF THE STACK with the frame rule: what such a page asks is answered exactly where its loaded frame is kept, in every state of the stack", () => {
-        // (The accounts service has answered another service, and the store lists `auth-multi` in nobody's list: the
-        // stack is the one reason left, so the dock speaks for the page only where the stack is confirmed with it.)
+        // (The accounts service has answered another service, and `auth-multi`, in nobody's list, is known not to be one
+        // of the network's own: the stack is the one reason left, so the dock speaks for the page only where the stack
+        // is confirmed with it.)
         for (const inUse of [true, false])
             for (const confirmed of [true, false])
                 for (const auth of [[], ["auth-multi"]]) {
