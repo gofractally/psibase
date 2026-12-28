@@ -3,6 +3,8 @@ if(BUILD_STATIC)
     set(ZLIB_USE_STATIC_LIBS)
 endif()
 find_package(OpenSSL REQUIRED Crypto)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/PsibaseOpenSSLVersion.cmake")
+psibase_check_openssl_version()
 find_package(ZLIB REQUIRED)
 
 function(add suffix)
