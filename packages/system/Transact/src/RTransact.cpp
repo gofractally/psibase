@@ -4,12 +4,12 @@
 #include <services/local/XTimer.hpp>
 #include <services/local/XTransact.hpp>
 #include <services/system/Accounts.hpp>
+#include <services/system/BillingInterface.hpp>
 #include <services/system/BlockProofRow.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
-#include <services/system/VirtualServer.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -432,7 +432,15 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
    }
    if (auto billing = billingService())
    {
-      if (!to<VirtualServer>(*billing).can_push_tx())
+      // THE QUESTION CARRIES THE BLOCK that is being produced
+      // (`QueueQuestion`): a billing service is told of no block's start,
+      // and one whose figures are of an earlier block answers for this
+      // one, as if it had moved them. The row is read here and not taken
+      // from a reading kept in this instance.
+      const auto stat = Native::tables(KvMode::read).open<StatusTable>().get({});
+      check(stat.has_value(), "missing status record");
+      if (!to<BillingInterface>(*billing).canPushTransaction(
+              QueueQuestion{.blockNum = stat->current.blockNum, .blockTime = stat->current.time}))
       {
          return {};
       }

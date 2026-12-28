@@ -81,24 +81,31 @@ mod tx_cache;
 ///
 /// ## How a transaction is billed (gofractally/psibase#2437)
 ///
-/// `Transact` calls this service at fixed points of every transaction, and nowhere else:
+/// `Transact` calls this service TWICE in every transaction, and nowhere else (the
+/// billing interface, `psibase::services::billing`):
 ///
-/// 1. `setBillableAcc`, before the first action's authority is checked: who pays. The
-///    payer's credit is read and its CPU limit set.
-/// 2. `useNetSys`, after that check: the transaction's size is charged.
-/// 3. (The transaction's actions run. THIS SERVICE IS NOT CALLED WHEN A SERVICE WRITES.)
-/// 4. `useCpuSys`: the time the transaction ran is charged, and with it the time the gas
-///    it states for the checks of its claims stands for (`cpu_proof_rate`).
-/// 5. `finishTx(storage, system)`: THE SETTLEMENT, with what the transaction stored.
-/// 6. `sysStored`, only when something was stored after settlement, net (below).
+/// 1. `startTransaction`, before the first action's authority is checked: who pays, the
+///    transaction's size, the gas it states for the checks of its claims. The payer's
+///    credit is read, and THE ANSWER IS ITS CPU LIMIT.
+/// 2. (The transaction's actions run. THIS SERVICE IS NOT CALLED WHEN A SERVICE WRITES.)
+/// 3. `endTransaction`: THE SETTLEMENT. The size is charged; the time the transaction
+///    ran, and with it the time its stated gas stands for (`cpu_proof_rate`); and what
+///    the transaction stored.
+/// 4. `settlementStored`, only when settlement itself stored something, net (below).
+///
+/// While the actions run this service may set another CPU limit, with the one call back
+/// of the interface (`transact::setTransactionLimits`): when the payer's fuel is
+/// refilled, or a reserve is named to pay.
 ///
 /// **Storage is settled root action by root action** (gofractally/psibase#2445).
 /// The node keeps counters of the bytes an execution's writes add to and remove
 /// from objective state (doc/consensus/storage-billing.md). `Transact` reads them
 /// before anything of the transaction has run and when each of its root actions
 /// has returned, leaves out the spans in which the system worked on its own
-/// account (1 and 2 above, and what this service brackets with
-/// `Transact::systemWrite`), and passes one figure per root action to `finishTx`.
+/// account (the record of the transaction, and 1 above), and passes one figure
+/// per root action in `endTransaction`. What this service stored itself inside
+/// an action (a row of fuel when an escrow is taken there) it measures and takes
+/// off that action's figure (`tx_cache/started.rs`).
 /// For each, in order, with `a` bytes added, `r` removed and `P` the payer's
 /// bytes paid for:
 ///
@@ -124,13 +131,13 @@ mod tx_cache;
 /// to compute with.
 ///
 /// **What nobody pays for takes capacity all the same**: what the system stored
-/// in the transaction (`system`: the payer's credit row when its escrow is first
-/// taken, the record of the transaction), what it stored after settlement
-/// (`sysStored`: a credit or disk account row settlement made, the block's event
-/// merkle tree), and everything a transaction without a payer stored (the boot's;
-/// the node's own transaction at the start of each block, which frees the records
-/// of expired transactions; any transaction while billing is off). Such bytes
-/// move the bytes left and not the collateral, and are counted (`unpaid`).
+/// in the transaction (`systemStored`: the payer's credit row when its escrow is
+/// first taken, the record of the transaction, and what was stored since the last
+/// end that no billing service was told of: blocks' starts, the block's event
+/// merkle tree), what settlement itself stored (`settlementStored`: a credit or
+/// disk account row it made), and everything a transaction without a payer stored
+/// (the boot's; any transaction while billing is off). Such bytes move the bytes
+/// left and not the collateral, and are counted (`unpaid`).
 ///
 /// A transaction that fails is not settled: no charge, no row, the curve where it was.
 ///
@@ -278,10 +285,13 @@ mod service {
     use crate::tx_cache;
     use crate::tx_cache::accrual;
     use crate::tx_cache::balance_cache;
+    use psibase::services::billing::{
+        BillingInit, QueueQuestion, SettlementStored, TransactionLimits, TransactionStart,
+        TransactionUsage,
+    };
     use psibase::services::events;
     use psibase::services::{
         accounts::Wrapper as Accounts,
-        cpu_limit::Wrapper as CpuLimit,
         token_types::Quantity,
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
@@ -385,11 +395,11 @@ mod service {
         first_settings();
     }
 
-    /// THE START ACTION of the billing interface (the list is at the head
-    /// of `psibase::services::virtual_server`): the first call `Transact`
-    /// makes of the service it is told bills, from inside
+    /// THE START ACTION of the billing interface
+    /// (`psibase::services::billing`): the first call `Transact` makes of
+    /// the service it is told bills, from inside
     /// `transact::setBillingService`, after it has written the row that
-    /// names this service.
+    /// names this service. `facts` is the block it is started in.
     ///
     /// THE COUNT IS TAKEN HERE. `Transact` reads what the execution has
     /// stored when this action has returned and tells this service of what
@@ -404,7 +414,7 @@ mod service {
     /// (a service that was set to none and is named again would have
     /// missed what was stored in between).
     #[action]
-    fn startBilling() {
+    fn startBilling(facts: BillingInit) {
         assert_eq!(
             get_sender(),
             Transact::SERVICE,
@@ -484,7 +494,7 @@ mod service {
         pricing.put();
         // (the surge figures in that row, and the index's first point:
         // the row added by hand above)
-        DiskSurge::initialize(&disk_params, crate::db::current_block());
+        DiskSurge::initialize(&disk_params, facts.blockNum);
     }
 
     #[pre_action(exclude(init, startBilling))]
@@ -702,7 +712,7 @@ mod service {
             return;
         };
         balance_cache::take_escrow(config.token, &payer);
-        CpuLimit::rpc().setCpuLimit(Some(cpu_limit(&config, payer.0, payer.1)));
+        set_run_limit(Some(cpu_limit(&config, payer.0, payer.1)));
     }
 
     /// Empties the sender's named reserve `sub_account` into the sender's main
@@ -777,7 +787,7 @@ mod service {
         // calls into the tokens service, which is not re-entrant. Therefore
         // tokens may not use `bill_to_sub`.
         if sender == billable_account {
-            CpuLimit::rpc().setCpuLimit(get_cpu_limit(sender, Some(sub_account.clone())));
+            set_run_limit(get_cpu_limit(sender, Some(sub_account.clone())));
         }
     }
 
@@ -965,7 +975,7 @@ mod service {
     }
 
     /// Sets the processor time one unit of a transaction's stated proof gas
-    /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+    /// is billed as, in picoseconds (`endTransaction`). 0 bills nothing for
     /// proofs. The service itself sends this, as it sends the other
     /// settings of CPU pricing.
     ///
@@ -1113,38 +1123,32 @@ mod service {
         disk::set_params(&params);
     }
 
-    /// Called by the system to indicate that the specified user has consumed a
-    /// given amount of network bandwidth.
+    /// THE SETTLEMENT OF A TRANSACTION (`endTransaction` of the billing
+    /// interface), called by `Transact` once, at its end
+    /// (gofractally/psibase#2437): the transaction's size, the time it ran
+    /// and what it stored are charged, every payer's credit is lowered by
+    /// what the transaction cost it, and it is told.
     ///
-    /// If billing is enabled, the user will be billed for the consumption of
-    /// this resource.
-    #[action]
-    fn useNetSys(user: AccountNumber, amount_bytes: u64) {
-        assert_eq!(get_sender(), Transact::SERVICE, "[useNetSys] Unauthorized");
-        crate::figures::bring_up();
-
-        let amount_bits = amount_bytes.checked_mul(8).expect("network usage overflow");
-        let sub = tx_cache::billable::get_sub(user);
-        let raw_cost = RateLimitPricing::get_assert(Net).consume(amount_bits);
-        let amount = to_i64(amount_bytes, "Consumed network bandwidth");
-        bill_rate_limited(Net, user, sub, amount, raw_cost);
-    }
-
-    /// Called by the system to indicate that the specified user has consumed a
-    /// given amount of CPU.
+    /// THE SIZE AND THE TIME are charged where this service was started
+    /// in the transaction (`startTransaction`), to the payer it was
+    /// started with, or to the reserve of it that was named since
+    /// (`bill_to_sub`):
     ///
-    /// `amount_ns` is the time the transaction's own run took. `proof_gas`
-    /// is the gas the transaction STATES for the checks of its claims, in
-    /// the units a run is counted in, whatever the checks used; 0 for a
-    /// transaction with no claim (doc/consensus/claims-build.md, 4.7). The
-    /// node checks proofs outside the transaction's run, so their time is
-    /// in no `amount_ns`: the stated gas is billed for it, as processor
-    /// time at the rate of the CPU pricing row (`cpu_proof_rate`), ADDED
-    /// to `amount_ns` and priced with it (`claim_gas::billed_time`: the
-    /// product in 128 bits, up to a nanosecond). The sum counts as the
-    /// block's use of CPU and is what the payer's billing event says. No
-    /// row is read or written and no call made that a transaction with no
-    /// claim does not cause.
+    /// * the size is the length of the packed transaction, as the start
+    ///   was told it;
+    /// * `usage.cpuNs` is the time the transaction's own run took. The
+    ///   gas the transaction STATES for the checks of its claims (told
+    ///   at the start, in the units a run is counted in, whatever the
+    ///   checks used; 0 for a transaction with no claim:
+    ///   doc/consensus/claims-build.md, 4.7) is billed with it. The node
+    ///   checks proofs outside the transaction's run, so their time is
+    ///   in no `cpuNs`: the stated gas is billed for it, as processor
+    ///   time at the rate of the CPU pricing row (`cpu_proof_rate`),
+    ///   ADDED to `cpuNs` and priced with it (`claim_gas::billed_time`:
+    ///   the product in 128 bits, up to a nanosecond). The sum counts as
+    ///   the block's use of CPU and is what the payer's billing event
+    ///   says. No row is read or written and no call made that a
+    ///   transaction with no claim does not cause.
     ///
     /// NOTHING IS BILLED AT A CAP AND NO SUM WRAPS. This action fails, and
     /// the transaction with it:
@@ -1158,67 +1162,99 @@ mod service {
     /// Only a chain's own settings reach any of the three: no stated gas
     /// does at the default rate.
     ///
-    /// If billing is enabled, the user will be billed for the consumption of
-    /// this resource.
+    /// `usage.storedByAction` is what each of the transaction's root
+    /// actions stored, as the node counted it between two readings
+    /// `Transact` took: the bytes its writes added to objective state and
+    /// the bytes they removed. What this service stored itself inside an
+    /// action is taken off that action's figure first
+    /// (`tx_cache/started.rs`). The payer (the billable account, or the
+    /// reserve of it the transaction is billed to) is charged ONCE, on
+    /// the capacity curve, for the net of the two, or refunded once for a
+    /// net decrease, less the refund fee. The order of the writes does
+    /// not matter, and a transaction that removes a row and adds another
+    /// of the same cost pays nothing. The write-only bytes are recorded in
+    /// the payer's billing event and not charged.
+    ///
+    /// `usage.systemStored` is what the system's own bookkeeping stored (a
+    /// credit row made when an escrow was taken at the start, the record
+    /// of the transaction, what blocks' starts stored since the last
+    /// end): accounted on the capacity curve, charged to nobody.
+    ///
+    /// `usage.calledServices` (the services that ran in the transaction)
+    /// IS TAKEN AND NOTHING IS DONE WITH IT (the owner, 2026-12-28:
+    /// "psibase will do nothing with it"; a network's own billing
+    /// service may).
+    ///
+    /// A transaction with no billable account (the boot's, and one this
+    /// service was named in) is charged to nobody: all it stored is
+    /// accounted on the curve alone. A transaction that fails is not
+    /// settled and leaves nothing.
     #[action]
-    fn useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64) {
-        assert_eq!(get_sender(), Transact::SERVICE, "[useCpuSys] Unauthorized");
+    fn endTransaction(usage: TransactionUsage) {
+        assert_eq!(
+            get_sender(),
+            Transact::SERVICE,
+            "[endTransaction] Unauthorized"
+        );
+        // (The stretch of the call back is over: before anything else.)
+        let started = tx_cache::started::end();
         crate::figures::bring_up();
 
-        let sub = tx_cache::billable::get_sub(user);
-        let mut pricing = RateLimitPricing::get_assert(Cpu);
-        let billed_ns =
-            psibase::claim_gas::billed_time(amount_ns, proof_gas, pricing.proof_ps_per_unit);
-        let raw_cost = pricing.consume(billed_ns);
-        let amount = to_i64(billed_ns, "Consumed CPU");
-        bill_rate_limited(Cpu, user, sub, amount, raw_cost);
-    }
+        let TransactionUsage {
+            cpuNs: cpu_ns,
+            systemStored: mut system,
+            storedByAction: mut storage,
+            calledServices: _,
+        } = usage;
 
-    /// THE SETTLEMENT OF A TRANSACTION, called by `Transact` once, at its
-    /// end (gofractally/psibase#2437): storage is charged or refunded,
-    /// every payer's credit is lowered by what the transaction cost it,
-    /// and it is told.
-    ///
-    /// `storage` is what the transaction's own actions stored, as the node
-    /// counted it between two readings `Transact` took: the bytes its
-    /// writes added to objective state and the bytes they removed. The
-    /// payer (the billable account, or the reserve of it the transaction
-    /// is billed to) is charged ONCE, on the capacity curve, for the net
-    /// of the two, or refunded once for a net decrease, less the refund
-    /// fee. The order of the writes does not matter, and a transaction
-    /// that removes a row and adds another of the same cost pays nothing.
-    /// The write-only bytes are recorded in the payer's billing event and
-    /// not charged.
-    ///
-    /// `system` is what the system's own bookkeeping stored in the same
-    /// transaction (a credit row made when an escrow was taken, the
-    /// record of the transaction): accounted on the capacity curve,
-    /// charged to nobody.
-    ///
-    /// A transaction with no billable account (the boot's) is charged to
-    /// nobody: all it stored is accounted on the curve alone. A
-    /// transaction that fails is not settled and leaves nothing.
-    #[action]
-    fn finishTx(storage: Vec<StorageUsage>, system: StorageUsage) {
-        assert_eq!(get_sender(), Transact::SERVICE, "[finishTx] Unauthorized");
-        crate::figures::bring_up();
+        if let Some(started) = &started {
+            let user = started.payer;
+            let sub = tx_cache::billable::get_sub(user);
+
+            // The size: charged to the payer's own fuel, as it always
+            // was (while it had a call of its own, that came before the
+            // first action, where no reserve is named yet). A reserve an
+            // action names pays for the time.
+            let amount_bytes = started.net_bytes as u64;
+            let amount_bits = amount_bytes.checked_mul(8).expect("network usage overflow");
+            let raw_cost = RateLimitPricing::get_assert(Net).consume(amount_bits);
+            let amount = to_i64(amount_bytes, "Consumed network bandwidth");
+            bill_rate_limited(Net, user, None, amount, raw_cost);
+
+            // The time, and the stated gas with it
+            let mut pricing = RateLimitPricing::get_assert(Cpu);
+            let billed_ns = psibase::claim_gas::billed_time(
+                cpu_ns,
+                started.claim_gas,
+                pricing.proof_ps_per_unit,
+            );
+            let raw_cost = pricing.consume(billed_ns);
+            let amount = to_i64(billed_ns, "Consumed CPU");
+            bill_rate_limited(Cpu, user, sub, amount, raw_cost);
+
+            (storage, system) = tx_cache::started::taken_off(started, storage, system);
+        }
 
         billing::settle_storage(&storage, &system);
         billing::reconcile();
     }
 
-    /// What the system stored after a transaction was settled: `Transact`
-    /// reads the node's counters once more at the transaction's very end
-    /// and tells the difference when there is a net (a credit row
-    /// settlement made, the block's event merkle tree). Accounted on the
-    /// capacity curve, charged to nobody. The write this makes is of a row
-    /// that exists and keeps its size, so nothing follows it.
+    /// What settlement itself stored (`settlementStored` of the billing
+    /// interface): `Transact` reads the node's counters once more when
+    /// `endTransaction` has returned and tells the difference when there
+    /// is a net (a credit row settlement made). Accounted on the capacity
+    /// curve, charged to nobody. The write this makes is of a row that
+    /// exists and keeps its size, so nothing follows it.
     #[action]
-    fn sysStored(storage: StorageUsage) {
-        assert_eq!(get_sender(), Transact::SERVICE, "[sysStored] Unauthorized");
+    fn settlementStored(stored: SettlementStored) {
+        assert_eq!(
+            get_sender(),
+            Transact::SERVICE,
+            "[settlementStored] Unauthorized"
+        );
         crate::figures::bring_up();
 
-        billing::account_system_storage(billing::objective_net(&storage));
+        billing::account_system_storage(billing::objective_net(&stored.stored));
     }
 
     /// The fuel `user` has, and what waits in its fuel escrow to be taken
@@ -1239,23 +1275,40 @@ mod service {
         }
     }
 
-    /// Whether the current block can hold another transaction: whether
-    /// the bandwidth used in it is under a block's capacity.
+    /// Whether the block `block` names can hold another transaction:
+    /// whether the bandwidth used in it is under a block's capacity
+    /// (`canPushTransaction` of the billing interface; the queue service
+    /// asks, outside consensus, with the block it is filling).
     ///
     /// BY THE ROW AS IT IS STORED, and it stores nothing. The use counted
     /// there is of the block the figures are of (`figures.rs`); where
-    /// that is an earlier block than this run is in, nothing has been
-    /// used in this one yet. Two reads beside the row's: the node's
-    /// status row and the disk pricing row, which names the block.
+    /// that is an earlier block than the one asked about, nothing has
+    /// been used in that one yet: nobody reports a block's start to this
+    /// service, and a full block followed by an empty one would else
+    /// answer "full" for good. One read beside the row's: the disk
+    /// pricing row, which names the block.
     #[action]
-    fn can_push_tx() -> bool {
+    fn canPushTransaction(block: QueueQuestion) -> bool {
         let Some(mut net) = RateLimitPricing::stored(Net) else {
             return true;
         };
-        if crate::figures::behind_the_block() {
+        if crate::figures::stored_before(block.blockNum) {
             net.current_usage = 0;
         }
         !net.is_full()
+    }
+
+    /// THE ONE CALL BACK of the billing interface: another CPU limit for
+    /// the transaction being run (`transact::setTransactionLimits`),
+    /// nothing named for `transact`'s default again. Only in the stretch
+    /// of a transaction this service was started with, where `transact`
+    /// takes it; anywhere else nothing is called (a boot's transaction
+    /// has no limit to set).
+    fn set_run_limit(run_ns: Option<u64>) {
+        if !tx_cache::started::in_stretch() {
+            return;
+        }
+        Transact::call().setTransactionLimits(TransactionLimits { runNs: run_ns });
     }
 
     // Gets the CPU limit (in ns) for the specified account
@@ -1280,7 +1333,7 @@ mod service {
         let limit = config
             .enabled
             .then(|| cpu_limit(config, account, sub_account));
-        CpuLimit::rpc().setCpuLimit(limit);
+        set_run_limit(limit);
     }
 
     fn get_cpu_limit(account: AccountNumber, sub_account: Option<String>) -> Option<u64> {
@@ -1346,22 +1399,32 @@ mod service {
         limit_ns
     }
 
-    /// A notification called before the start of a transaction that specifies the primary
-    /// actor responsible for the transaction.
+    /// THE START OF A TRANSACTION (`startTransaction` of the billing
+    /// interface), called by `Transact` once, before the first action's
+    /// authority is checked: who pays (`start.payer`), the length of the
+    /// packed transaction and the gas it states for the checks of its
+    /// claims, which are kept for the end, and the block.
+    ///
+    /// THE ANSWER IS THE TRANSACTION'S CPU LIMIT: what the payer's fuel
+    /// affords while billing is enabled, and none (`transact`'s default
+    /// stays) while it is not. The payer's credit is read for it, and its
+    /// escrow taken if the credit is low; what that writes is the
+    /// system's own, as everything is that this action stores.
     ///
     /// THE FIGURES OF A BLOCK ARE BROUGHT UP TO THE BLOCK BEING BUILT
     /// HERE, in the first call a billed transaction makes
-    /// (`figures::bring_up`; the five other calls of the interface begin
+    /// (`figures::bring_up`; the two other calls of the interface begin
     /// with the same, which then finds nothing to do). Nobody reports a
     /// block's start to this service (gofractally/psibase#3478).
     ///
     /// WHAT IT COSTS. Two reads, of the node's status row and of the disk
     /// pricing row; no write and no call when the figures are of the
-    /// block. (The five other calls, and each read and write of the
+    /// block. (The two other calls, and each read and write of the
     /// figures' rows, make the same look: nothing is remembered of it,
     /// `figures.rs`.) The first billed transaction after a block's
     /// start pays the roll and its writes, which `transact` tells as
-    /// the system's (`system` of `finishTx`): they are nobody's charge.
+    /// the system's (`systemStored` of `endTransaction`): they are
+    /// nobody's charge.
     /// The roll is
     /// bounded whatever the number of blocks passed and whatever the
     /// time: at most 10,028 single steps for each of the three figures
@@ -1372,29 +1435,18 @@ mod service {
     /// (`adjuster::MAX_FALL_ROUNDS`, which the setters of the halving
     /// times hold), a round for each single step, and three. ITS TIME IS
     /// PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED, and runs under
-    /// `transact`'s default run limit: no payer's limit is set yet.
-    ///
-    /// Nothing is done for the actor: its credit is read, and its escrow
-    /// taken if the credit is low, when it is named the billable account
-    /// (`setBillableAcc`), from where on what that writes is accounted like
-    /// the rest of the transaction.
+    /// `transact`'s default run limit: the payer's limit is this
+    /// action's answer.
     #[action]
-    #[allow(unused_variables)]
-    fn prestartTx(actor: AccountNumber) {
-        assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
-        crate::figures::bring_up();
-    }
-
-    /// This action specifies which `account` is primarily responsible for paying the
-    /// bill for any resources consumed by the current tx.
-    ///
-    /// A time limit for the execution of the current tx/query will be set based
-    /// on the resources available for the specified account.
-    #[action]
-    fn setBillableAcc(account: AccountNumber) {
-        assert_eq!(get_sender(), Transact::SERVICE, "Unauthorized");
+    fn startTransaction(start: TransactionStart) -> TransactionLimits {
+        assert_eq!(
+            get_sender(),
+            Transact::SERVICE,
+            "[startTransaction] Unauthorized"
+        );
         crate::figures::bring_up();
 
+        let account = start.payer;
         tx_cache::billable::set_billable_account(account);
 
         let config = BillingConfig::get_enabled();
@@ -1403,7 +1455,13 @@ mod service {
             // becomes its reserved disk, before anything is charged.
             disk::redeem_at_start(account);
         }
-        CpuLimit::rpc().setCpuLimit(config.map(|config| cpu_limit(&config, account, None)));
+        let limits = TransactionLimits {
+            runNs: config.map(|config| cpu_limit(&config, account, None)),
+        };
+        // THE STRETCH BEGINS, last of all: what this action stored is the
+        // system's by `transact`'s own count, and is not measured.
+        tx_cache::started::begin(account, start.netBytes, start.claimGas);
+        limits
     }
 
     /// The settings of billing events, in the billing token's smallest

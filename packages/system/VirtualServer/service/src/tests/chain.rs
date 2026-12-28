@@ -14,9 +14,9 @@ use crate::Wrapper;
 use super::utils::{fmt_mb, fmt_num, fmt_sys};
 
 use super::helpers::{
-    account_row, assert_error, buy_fuel, check_balance, credit_of,
+    account_row, assert_error, billed_by_hand, buy_fuel, check_balance, credit_of,
     enable_billing as setup_enable_billing, escrow_balance, fees_held, initial_setup, own_balance,
-    reserve_row, send, system_writes, Tokens, FEES,
+    reserve_row, send, system_writes, transact_names_nobody, Tokens, FEES,
 };
 use super::query::{
     get_billing_config, get_disk_state, get_network_vars, get_server_specs, get_user_resources,
@@ -730,6 +730,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
         top_up(guess)?;
         let (tokens_rows, tokens_log) = (tokens_rows_bytes(), tokens_log_bytes());
         let before = super::helpers::records(&chain);
+        let paid_for = account_row(&chain, alice).map(|row| row.paid);
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
             assert_error(billed, "alice.games has insufficient resource balance");
@@ -743,8 +744,14 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
         assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
         let left = credit_of(&chain, alice, Some("games"));
         if left == 0 {
+            // (The rows below are written and freed inside her own
+            // action, `bill_to_sub`: `transact` tells their bytes with
+            // that action's, and the service, which measured its own
+            // writes, takes them off that figure. She has paid for no
+            // byte more or less than she had.)
+            assert_eq!(account_row(&chain, alice).map(|row| row.paid), paid_for);
             emptied = Some((
-                system_writes(&before, &chain, &billed.trace),
+                super::helpers::all_writes(&before, &chain, &billed.trace),
                 super::helpers::stored_after(&billed.trace),
                 tokens_rows - tokens_rows_bytes(),
                 tokens_log_bytes() - tokens_log,
@@ -767,7 +774,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     println!("system writes, reserve used up: {writes:?}, after settlement {after}; the reserve's row is {credit_row} billed bytes, its escrow's row in tokens {escrow_row}, the log rows of the transfer that took it {log_rows}");
     assert!(credit_row > 0 && escrow_row > 0 && log_rows > 0);
     // Its credit row written and its escrow's row freed by the transfer
-    // that took it, both on the system's account while the transaction
+    // that took it, both nobody's charge, while the transaction
     // ran: the net is the difference of the two rows' figures (they were
     // a row each of one least cost, and no net, before
     // gofractally/psibase#2509). And the credit row freed again at
@@ -807,13 +814,16 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
         }))
         .get()?;
     setup_enable_billing(&chain, token)?;
+    // From here on the service is called by hand alone (`billed_by_hand`).
+    transact_names_nobody(&chain);
 
-    // Charge exactly alice's fuel using the trusted CPU-usage notification,
-    // while the funded producer pays the transaction's ordinary CPU/network/disk
-    // costs. This avoids depending on a measured execution time to hit zero
-    // exactly. Her escrow is taken when the charge finds her credit short; a
-    // fuel escrow and an account's credit row are kept when they are empty, so
-    // settlement frees nothing, and the next purchase finds them.
+    // Charge exactly alice's fuel: the two calls of the billing interface
+    // sent by hand as `transact`, for a transaction of hers of no bytes
+    // that ran 1 ns. This avoids depending on a measured execution time to
+    // hit zero exactly. Her escrow is taken at the start, her credit being
+    // under what a block's CPU costs; a fuel escrow and an account's credit
+    // row are kept when they are empty, so settlement frees nothing, and
+    // the next purchase finds them.
     for _ in 0..2 {
         let cost = Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
             .get_cpu_cost(1)
@@ -821,26 +831,24 @@ fn settlement_exhausts_resource_buffer(chain: psibase::Chain) -> Result<(), psib
         assert!(cost.value > 0);
         buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, cost.value).get()?;
 
-        let charged = chain
-            .propose::<Wrapper>(PRODUCER_ACCOUNT, services::transact::Wrapper::SERVICE)
-            .useCpuSys(alice, 1, 0);
-        charged.get()?;
+        billed_by_hand(&chain, alice, 0, 1, 0).get()?;
         assert_eq!(fuel_of(&chain, alice).value, 0);
+        // (her row is kept, with no fuel, and nothing waits in her escrow)
+        assert_eq!(account_row(&chain, alice).map(|row| row.fuel), Some(0));
+        assert_eq!(escrow_balance(&chain, token, fuel_address(alice, None)), 0);
     }
 
     // One unit more than she has is refused.
     assert_error(
-        chain
-            .propose::<Wrapper>(PRODUCER_ACCOUNT, services::transact::Wrapper::SERVICE)
-            .useCpuSys(alice, 1, 0),
+        billed_by_hand(&chain, alice, 0, 1, 0),
         "alice has insufficient resource balance",
     );
 
+    // (THE BOOKS OF DISK ARE NOT LOOKED AT HERE, as they were while this
+    // charge could be sent beside `transact`'s own calls: on a chain whose
+    // `transact` names nobody, nobody tells the service what transactions
+    // store.)
     chain.finish_block();
-    assert!(check_disk_invariant(
-        "exhausted resource buffer settlement",
-        &chain
-    ));
     Ok(())
 }
 

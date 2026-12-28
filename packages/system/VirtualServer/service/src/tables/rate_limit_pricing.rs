@@ -204,7 +204,7 @@ impl RateLimitPricing {
     /// The row AS IT IS STORED: its figures are of the block the disk
     /// pricing row names (`DiskSurge::block`), which may be an earlier
     /// one than this run is in. For the roll, and for whoever wants the
-    /// use counted since they were written (`can_push_tx`).
+    /// use counted since they were written (`canPushTransaction`).
     pub(crate) fn stored(resource: ResourceType) -> Option<Self> {
         let id = resource.as_id();
         crate::db::read::<RateLimitPricingTable, _>()

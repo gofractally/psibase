@@ -165,8 +165,12 @@ namespace SystemService
       /// service was not called `startTransaction` in the transaction (the
       /// clock is then not read)
       std::uint64_t cpuNs = 0;
-      /// What the system's own bookkeeping stored in this transaction, and
-      /// what blocks' starts stored since a transaction was last ended
+      /// What the system's own bookkeeping stored in this transaction, up
+      /// to the reading taken before this call, and what was stored where
+      /// no billing service was told since a transaction was last ended:
+      /// by blocks' starts, and after the last reading of an earlier
+      /// transaction (the save of the event tree's root, which is the last
+      /// thing of a transaction)
       psibase::StorageUsage systemStored;
       /// What each root action stored, in order
       std::vector<psibase::StorageUsage> storedByAction;
@@ -174,7 +178,9 @@ namespace SystemService
       /// once, the lowest number first: the node's own count
       /// (`getCalledServices`), which is the same on every node. Transact
       /// and the billing service are among them like any other, where they
-      /// ran. At most maxCalledServices.
+      /// ran. At most maxCalledServices. (HANDED EMPTY TODAY: Transact does
+      /// not ask the node yet. The member is here from the first shape so
+      /// that asking changes no record.)
       std::vector<psibase::AccountNumber> calledServices;
 
       PSIO_REFLECT(TransactionUsage,

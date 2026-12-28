@@ -40,11 +40,11 @@ pub mod tables {
     // WHICH SERVICE BILLS (gofractally/psibase#3467). The one row names
     // the account of the service this one tells of every transaction (not
     // of a block's start: gofractally/psibase#3478), and which alone may
-    // mark a span of writes as the system's. NO ROW IS NO BILLING: no
-    // call is made, nothing is stored
-    // for it. The name of no billing service is written in this service's
-    // code: only `setBillingService` writes the row, and only this account
-    // sends it.
+    // set the limits of a transaction it was started with
+    // (`setTransactionLimits`). NO ROW IS NO BILLING: no call is made,
+    // nothing is stored for it. The name of no billing service is written
+    // in this service's code: only `setBillingService` writes the row, and
+    // only this account sends it.
     #[table(name = "BillingServiceTable", index = 1)]
     #[derive(
         Debug,
@@ -177,7 +177,9 @@ pub mod tables {
     // THE DEFAULT RUN LIMIT (gofractally/psibase#3471). The one row holds
     // the time, in nanoseconds, that this service gives the run of a
     // transaction whose authority it checks (`arm_run_limit`), until the
-    // billing service sets another for it. NO ROW IS THE STARTING VALUE of
+    // billing service sets another for it (its answer to
+    // `startTransaction`, or `setTransactionLimits`). NO ROW IS THE
+    // STARTING VALUE of
     // the code (`DEFAULT_RUN_LIMIT_NS`). Only `setRunLimit` writes the row,
     // and only this account sends it.
     #[table(name = "RunLimitTable", index = 7)]
@@ -199,22 +201,29 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    // THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478). A block's
-    // start is a transaction of the node's own, and no billing service is
-    // called in it. What it stored in the objective databases, added and
-    // removed as the node counted them, is kept in this one row until the
-    // next transaction that is settled, which hands it on with its own
-    // settlement (`finishTx`, in the system's bytes) and takes the row
-    // away. So a billing service's measure of what the chain holds does
-    // not drift, and nothing is called for it.
+    // THE BYTES NOBODY WAS TOLD OF YET (gofractally/psibase#3478). A
+    // block's start is a transaction of the node's own, and no billing
+    // service is called in it. What it stored in the objective databases,
+    // added and removed as the node counted them, is kept in this one row
+    // until the next transaction that is ended with the billing service,
+    // which hands it on with its own end (`endTransaction`, in the
+    // system's bytes) and takes the row away. So a billing service's
+    // measure of what the chain holds does not drift, and nothing is
+    // called for it.
+    //
+    // THE SAME ROW KEEPS WHAT A TRANSACTION STORED AFTER THE LAST READING
+    // ITS BILLING SERVICE WAS TOLD: the root of the event tree is saved
+    // after everything of the billing service has run, and what that
+    // save stores (in a transaction that emitted an event of the proven
+    // kind) is told with the next end.
     //
     // THE ROW IS THERE ONLY WHILE A BILLING SERVICE IS NAMED AND ONLY
-    // WHERE A START STORED SOMETHING NET. A chain that names no billing
-    // service writes none; a start that stored nothing net writes
-    // nothing; where the row is there, a start's bytes join what it holds;
-    // and it goes when another service is named or none is
-    // (`setBillingService`). Its own bytes are in what it holds, from when
-    // it is made.
+    // WHERE SOMETHING WAS STORED NET. A chain that names no billing
+    // service writes none; a start, or the tail of a transaction, that
+    // stored nothing net writes nothing; where the row is there, the
+    // bytes join what it holds; and it goes when another service is named
+    // or none is (`setBillingService`). Its own bytes are in what it
+    // holds, from when it is made.
     #[table(name = "StartBytesTable", index = 8)]
     #[derive(
         Debug,
@@ -376,10 +385,10 @@ pub mod service {
 
         // NO BILLING SERVICE IS CALLED HERE (gofractally/psibase#3478): a
         // call that fails here gives the block up, and a billing service
-        // is a network's own code. A billing service that wants a block's
-        // number or time reads them when it is next called; what this
-        // transaction stored is kept for it (`keep_start_bytes`, at the
-        // end of the transaction).
+        // is a network's own code. A billing service is handed the
+        // block's number and time when a transaction is next started
+        // with it; what this transaction stored is kept for it
+        // (`keep_untold`, at the end of the transaction).
     }
 
     fn config_to_change() -> (KvHandle, ConfigRow) {
@@ -754,9 +763,10 @@ pub mod service {
     // turns itself on.
     //
     // THE FIRST CALL: a service that is named is called here, once, after
-    // the row is written (`start_billing`). None calls nobody, and the
-    // service that billed is not told. What is set already is left as it
-    // is: nothing is written and nobody is called.
+    // the row is written (`start_billing`), with the block it is started
+    // in. None calls nobody, and the service that billed is not told. What
+    // is set already is left as it is: nothing is written and nobody is
+    // called.
     //
     // A TRANSACTION OF THIS ONE ACTION, SENT BY THIS ACCOUNT, MAKES NONE OF
     // A TRANSACTION'S CALLS TO A BILLING SERVICE (gofractally/psibase#3478;
@@ -771,10 +781,10 @@ pub mod service {
         if service == billing_service() {
             return;
         }
-        // What blocks' starts stored and the service that billed was not
-        // told yet goes with it: the service that comes counts what the
-        // chain holds at its own start, and none is told nothing.
-        drop_start_bytes();
+        // What the service that billed was not told yet goes with it: the
+        // service that comes counts what the chain holds at its own
+        // start, and none is told nothing.
+        drop_untold();
         let table = BillingServiceTable::read_write();
         match service {
             Some(service) => {
@@ -816,16 +826,22 @@ pub mod service {
         run_limit()
     }
 
+    // THE ONE CALL BACK OF A BILLING SERVICE: other limits for the
+    // transaction being run, in the place of those it answered
+    // `startTransaction` with. An absent `runNs` is the default run limit
+    // again. Taken from the service the transaction was started with, and
+    // from nobody else: not from a service `setBillingService` named in
+    // this transaction, and from nobody in a transaction no billing
+    // service was started in. Taken between the return of
+    // `startTransaction` and the call of `endTransaction` only. No value
+    // is refused; the answer is the limits in force after the call.
     #[action]
-    fn systemWrite(enable: bool) {
+    fn setTransactionLimits(
+        limits: psibase::services::billing::TransactionLimits,
+    ) -> psibase::services::billing::TransactionLimits {
         let _entered = enter();
-        // Only the service that bills, and nobody where none is set
-        check(billing_service() == Some(get_sender()), WRONG_SENDER);
-        if enable {
-            begin_system_storage();
-        } else {
-            end_system_storage();
-        }
+        check(started_with() == Some(get_sender()), WRONG_SENDER);
+        set_transaction_limits(&limits)
     }
 
     #[action]

@@ -3,11 +3,15 @@
 //! what it stored, its settlement.
 
 use crate::tables::*;
+use psibase::services::billing::interface::{BillingActions, BillingWrapper};
+use psibase::services::billing::{
+    BillingInit, SettlementStored, TransactionLimits, TransactionStart, TransactionUsage,
+};
 use psibase::services::transact::auth_interface::{
     AuthWrapper, FIRST_AUTH_FLAG, GATEWAY_FLAG, READ_ONLY_FLAG,
 };
 use psibase::services::transact::Gateway;
-use psibase::services::{accounts, cpu_limit, events, virtual_server};
+use psibase::services::{accounts, cpu_limit, events};
 use psibase::*;
 use std::collections::BTreeMap;
 
@@ -184,8 +188,8 @@ pub fn signing_head() -> SigningHead {
 // the row, and it sets this.
 //
 // The calls are the billing interface the library declares
-// (`psibase::services::virtual_server`), sent to the account of the row:
-// the same calls with the same arguments whichever account that is.
+// (`psibase::services::billing`), sent to the account of the row: the same
+// calls with the same records whichever account that is.
 
 static mut BILLING_SERVICE: Option<Option<AccountNumber>> = None;
 
@@ -214,11 +218,56 @@ static mut UNBILLED: bool = false;
 
 /// The billing service to call for the transaction being run: the one that
 /// is set, and none for a transaction that calls no billing service.
-pub fn billing() -> Option<virtual_server::Actions<ServiceCaller>> {
+pub fn billing() -> Option<BillingActions<ServiceCaller>> {
     if unsafe { UNBILLED } {
         return None;
     }
-    billing_service().map(virtual_server::Wrapper::call_to)
+    billing_service().map(BillingWrapper::call_to)
+}
+
+// ---------------------------------------------------------------------
+// THE ONE CALL BACK of a billing service: `setTransactionLimits`. It is
+// taken from the service the transaction being run was STARTED WITH, and
+// only in THE STRETCH between the return of that service's
+// `startTransaction` and the call of `endTransaction`.
+
+// The service `startTransaction` was sent to in this transaction, from
+// when the call is made. None before it; none in a transaction that makes
+// no such call (a boot's, a block's start, the one that names the billing
+// service); and none again once `setBillingService` has named another
+// service or none: nobody sets a limit for the rest of that transaction.
+static mut STARTED_WITH: Option<AccountNumber> = None;
+// From the return of `startTransaction` to the call of `endTransaction`
+static mut IN_STRETCH: bool = false;
+
+pub const NO_TRANSACTION_STARTED: &str = "no transaction was started";
+
+/// The service the transaction being run was started with, if any.
+pub fn started_with() -> Option<AccountNumber> {
+    unsafe { STARTED_WITH }
+}
+
+/// THE LIMITS OF THE TRANSACTION BEING RUN, set by the billing service it
+/// was started with (the caller has checked the sender): an absent `runNs`
+/// is the default run limit again. No value is refused, and the answer is
+/// what is in force after the call.
+pub fn set_transaction_limits(limits: &TransactionLimits) -> TransactionLimits {
+    check(unsafe { IN_STRETCH }, NO_TRANSACTION_STARTED);
+    let run_ns = limits.runNs.unwrap_or_else(run_limit);
+    unsafe { native_raw::setMaxCpuTime(run_ns) }
+    TransactionLimits {
+        runNs: Some(run_ns),
+    }
+}
+
+// The billing service is another one, or none, from here on
+// (`setBillingService`): the stretch of the one this transaction was
+// started with is over.
+fn end_stretch() {
+    unsafe {
+        STARTED_WITH = None;
+        IN_STRETCH = false;
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -259,8 +308,9 @@ pub fn run_limit() -> u64 {
 /// transactions of a chain's first block, where an install may be long,
 /// and NOT for the node's own transaction at the start of a block: the
 /// authority of neither is checked. The billing service, where one is
-/// set, may set another limit after this, for the transaction it is told
-/// the payer of; the limit set last holds.
+/// set, may set another limit after this: in its answer to
+/// `startTransaction`, and with `setTransactionLimits` while the
+/// transaction's actions run. The limit set last holds.
 fn arm_run_limit() {
     unsafe { native_raw::setMaxCpuTime(run_limit()) }
 }
@@ -268,6 +318,7 @@ fn arm_run_limit() {
 /// What `setBillingService` does once it has taken the row away.
 pub fn no_billing_service() {
     unsafe { BILLING_SERVICE = Some(None) }
+    end_stretch();
 }
 
 /// What `setBillingService` does once it has written the row that names
@@ -277,10 +328,15 @@ pub fn start_billing(service: AccountNumber) {
     // (before the call: asked from inside its start who bills, the
     // service is told its own account)
     unsafe { BILLING_SERVICE = Some(Some(service)) }
-    // The start action of the billing interface. If it aborts, this
-    // action does, and nothing of it is kept: no service is named that
-    // did not start.
-    virtual_server::Wrapper::call_to(service).startBilling();
+    end_stretch();
+    // The start action of the billing interface, with the block it is
+    // started in. If it aborts, this action does, and nothing of it is
+    // kept: no service is named that did not start.
+    let current = &status().current;
+    BillingWrapper::call_to(service).startBilling(BillingInit {
+        blockNum: current.blockNum,
+        blockTime: current.time,
+    });
     unsafe {
         // The service is told from HERE on, the return of its start
         // action: what the transaction stored up to here is not told at
@@ -313,10 +369,11 @@ pub fn start_billing(service: AccountNumber) {
 //   window   from the start of the transaction to the return of its last
 //            action;
 //   system   the spans inside the window in which the system works on its
-//            own account: every call made to the billing service there
-//            (`prestartTx`, `setBillableAcc`, `useNetSys`), the record of
-//            the transaction, and what the billing service brackets
-//            itself (`systemWrite`).
+//            own account: the record of the transaction, and the call
+//            that starts it with the billing service
+//            (`startTransaction`). Both are before the first action's
+//            authority is checked, and no span is open while an action
+//            runs: a billing service marks nothing as the system's.
 // The user's is the window less the system's, told root action by root
 // action. Everything after the window is the system's.
 
@@ -385,12 +442,6 @@ fn open_storage_window() -> StorageUsage {
 fn close_root_action() -> StorageUsage {
     unsafe {
         let now = kv_get_storage_usage();
-        if WINDOW.sections > 0 {
-            // A span the billing service has open is the system's up to
-            // here, and goes on.
-            add(&mut WINDOW.system, since(now, WINDOW.section_start));
-            WINDOW.section_start = now;
-        }
         let user = since(
             since(now, WINDOW.action_start),
             since(WINDOW.system, WINDOW.action_system),
@@ -401,7 +452,7 @@ fn close_root_action() -> StorageUsage {
     }
 }
 
-pub fn begin_system_storage() {
+fn begin_system_storage() {
     unsafe {
         let first = WINDOW.sections == 0;
         WINDOW.sections = WINDOW.sections.wrapping_add(1);
@@ -411,9 +462,8 @@ pub fn begin_system_storage() {
     }
 }
 
-pub fn end_system_storage() {
+fn end_system_storage() {
     unsafe {
-        check(WINDOW.sections > 0, "no system write is active");
         WINDOW.sections -= 1;
         if WINDOW.sections == 0 && WINDOW.open {
             add(
@@ -441,14 +491,10 @@ impl Drop for SystemStorage {
 }
 
 // Closes the window, at the return of the last action: what the system
-// stored in it, and the reading it closed at. A span the billing service
-// left open is closed with it.
+// stored in it, and the reading it closed at.
 fn close_storage_window() -> (StorageUsage, StorageUsage) {
     unsafe {
         let now = kv_get_storage_usage();
-        if WINDOW.sections > 0 {
-            add(&mut WINDOW.system, since(now, WINDOW.section_start));
-        }
         let system = WINDOW.system;
         WINDOW = CLOSED;
         (system, now)
@@ -456,27 +502,40 @@ fn close_storage_window() -> (StorageUsage, StorageUsage) {
 }
 
 // ---------------------------------------------------------------------
-// THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478; see
-// `StartBytesTable`). No billing service is called in the node's own
-// transaction at a block's start, so what that transaction stored is kept
-// in a row and handed on with the settlement of the next transaction that
-// is settled.
+// THE BYTES NOBODY WAS TOLD OF YET (gofractally/psibase#3478; see
+// `StartBytesTable`). Two things are stored where no billing service is
+// called, and are kept in one row and handed on with the end of the next
+// transaction that is ended with the billing service:
+//
+// * what the node's own transaction at a block's start stored: no billing
+//   service is called in it;
+// * what a transaction stored AFTER THE LAST READING ITS BILLING SERVICE
+//   WAS TOLD: the root of the event tree is saved last, after everything
+//   of the billing service has run, so that a billing service can emit an
+//   event of the proven kind while it settles. What the save stores (the
+//   tree's row grows in a transaction that emitted such an event, and a
+//   block's start empties it again) is told with the next end.
+//
+// An ordinary transaction stores nothing net after its last reading, and
+// writes no row for it.
 
-/// KEEPS what the node's own transaction stored, at its very end:
-/// `opened` is the reading the transaction began at. Only where a billing
-/// service is named, and only where something was stored net.
+/// KEEPS what was stored since the reading `from`, at the very end of a
+/// transaction: for the node's own transaction, the reading it began at;
+/// for a transaction that was ended with the billing service, the last
+/// reading that service was told. Only where a billing service is named,
+/// and only where something was stored net.
 ///
 /// THE ROW'S OWN BYTES ARE IN WHAT IT HOLDS. Where this makes the row, the
 /// row is counted like any other, and that is read and written into it
 /// (the second write is of a row that is there and keeps its size, so
-/// nothing follows it). The settlement that takes the row away counts its
-/// removal, so the two meet and the service is told what the starts
-/// stored, to the byte.
-fn keep_start_bytes(opened: StorageUsage) {
+/// nothing follows it). The end that takes the row away counts its
+/// removal, so the two meet and the service is told what was stored, to
+/// the byte.
+fn keep_untold(from: StorageUsage) {
     if billing_service().is_none() {
         return;
     }
-    let stored = since(kv_get_storage_usage(), opened);
+    let stored = since(kv_get_storage_usage(), from);
     if stored.objectiveAdded == stored.objectiveRemoved {
         return;
     }
@@ -497,11 +556,10 @@ fn keep_start_bytes(opened: StorageUsage) {
     }
 }
 
-/// HANDS ON what the row holds, and takes the row away: for the
-/// settlement of the transaction being run, before the reading that
-/// settlement is given (the removal of the row is in that reading).
-/// Nothing where no row is.
-fn take_start_bytes() -> StorageUsage {
+/// HANDS ON what the row holds, and takes the row away: for the end of
+/// the transaction being run, before the reading that end is given (the
+/// removal of the row is in that reading). Nothing where no row is.
+fn take_untold() -> StorageUsage {
     let table = StartBytesTable::read_write();
     let mut held = ZERO;
     if let Some(row) = table.get_index_pk().get(&()) {
@@ -514,7 +572,7 @@ fn take_start_bytes() -> StorageUsage {
 
 /// What `setBillingService` does with the row where the service that
 /// bills changes: nobody is told of it.
-pub fn drop_start_bytes() {
+pub fn drop_untold() {
     StartBytesTable::read_write().erase(&());
 }
 
@@ -832,13 +890,6 @@ pub fn check_auth(
     let mut flags = 0;
     if first && !read_only {
         flags |= FIRST_AUTH_FLAG;
-        if let Some(billing) = billing() {
-            // The system's own: the payer's fuel escrow may be taken here
-            // and its credit row made. The check of authority below is
-            // not: it runs code the account chose.
-            let _system = SystemStorage::begin();
-            billing.setBillableAcc(act.sender);
-        }
     }
     if read_only {
         flags |= READ_ONLY_FLAG;
@@ -865,8 +916,10 @@ pub fn check_auth(
 }
 
 // Asks the event indexer for the merkle root of the events and writes it
-// into the status row. THE SYSTEM'S OWN WRITE, after the transaction was
-// settled: nobody is charged for it.
+// into the status row. THE SYSTEM'S OWN WRITE, and the last thing of a
+// transaction: nothing of a billing service runs after it, so no code of
+// one can emit an event the saved root does not cover. Nobody is charged
+// for it (see `keep_untold`).
 #[inline(never)]
 fn save_event_merkle_root(indexer: AccountNumber) {
     let root = events::Wrapper::call_to(indexer).saveMerkle();
@@ -884,10 +937,10 @@ fn save_event_merkle_root(indexer: AccountNumber) {
 /// reading of the header's 16 bits (`claim_gas::gas`) under the pair the
 /// node held the transaction to, the one in force at the block it names
 /// (`claim_gas::in_force`, by that block's number: `psibase::named_block`,
-/// which reads no row). The record is read here, at the end of the
-/// transaction, and the node read it before the transaction ran: the two
-/// agree, because a transaction of the block that changes the pair names
-/// an earlier block and is held to the pair before by both (4.2).
+/// which reads no row). The record is read here BEFORE THE TRANSACTION'S
+/// ACTIONS RUN (the figure is handed in `startTransaction`), as the node
+/// read it before the transaction ran: the two agree, and an action of
+/// the transaction that changes the pair changes neither reading.
 ///
 /// A transaction with no claim states nothing: 0, and no row is read for
 /// it. (A node refuses one that states a budget: `claims.md`, section 7.)
@@ -934,6 +987,8 @@ pub fn process_transaction(
         TRX_DATA = Some(bytes.to_vec());
         // A reading kept from an earlier transaction is not this one's
         BILLING_SERVICE = None;
+        STARTED_WITH = None;
+        IN_STRETCH = false;
     }
     // FIRST READING of what the execution has stored: before anything of
     // this transaction has run or written.
@@ -972,12 +1027,36 @@ pub fn process_transaction(
     if enforce_auth {
         arm_run_limit();
         if let Some(billing) = billing() {
-            // The system's own, like every call of the interface made
-            // inside the window: what a billing service stores in one is
-            // no account's. (It may bring its figures up to the block
-            // being built here, in the first call a block makes of it.)
+            // THE START (`startTransaction`): who pays, the size, the gas
+            // stated for the claims, and the block. Under the default run
+            // limit, and before any code an account chose has run.
+            //
+            // The system's own: what a billing service stores in it is no
+            // account's. (It may take the payer's fuel escrow here, and
+            // bring its figures up to the block being built: it is told
+            // of no block's start, and learns the block from this call.)
             let _system = SystemStorage::begin();
-            billing.prestartTx(trx_sender);
+            let current = &status().current;
+            let start = TransactionStart {
+                payer: trx_sender,
+                actor: trx_sender,
+                netBytes: bytes.len() as u32,
+                claimGas: stated_proof_gas(&trx),
+                blockNum: current.blockNum,
+                blockTime: current.time,
+            };
+            unsafe { STARTED_WITH = billing_service() }
+            // An answer that cannot be read fails the transaction here,
+            // in the library's words: it is never taken for "no limit".
+            let limits = billing.startTransaction(start);
+            // THE ANSWER IS APPLIED AT ONCE: a limit it names replaces
+            // the default; none leaves the default armed.
+            if let Some(run_ns) = limits.runNs {
+                unsafe { native_raw::setMaxCpuTime(run_ns) }
+            }
+            // From here to the call of `endTransaction` the service may
+            // set other limits (`setTransactionLimits`).
+            unsafe { IN_STRETCH = true }
         }
     }
 
@@ -992,17 +1071,6 @@ pub fn process_transaction(
                 if first { first_auth_service } else { None },
                 gateway,
             );
-
-            // Anything that could be billed should be done after first
-            // auth, because first auth may set a billable subaccount on
-            // the billing service.
-            if first {
-                if let Some(billing) = billing() {
-                    // The system's own (an escrow may be taken here too)
-                    let _system = SystemStorage::begin();
-                    billing.useNetSys(act.sender, bytes.len() as u64);
-                }
-            }
         }
 
         let result = call_action(act);
@@ -1019,11 +1087,9 @@ pub fn process_transaction(
         results.resize(trx.actions.len(), Vec::new());
     }
 
-    // The last action has returned: the window is closed. The record of
-    // the transaction below, the callbacks and settlement are the
-    // system's.
+    // The last action has returned: the window is closed. The callbacks
+    // below and the end of the transaction are the system's.
     let (mut system_stored, closed_at) = close_storage_window();
-    let mut window_end = closed_at;
 
     // Who is told it was applied: see announce_applied
     unsafe {
@@ -1043,54 +1109,80 @@ pub fn process_transaction(
         }
     }
 
-    // (read here and not before: an action of the transaction may have
-    // set the service, or another, or none)
+    // THE END (`endTransaction`), with the billing service that is named
+    // NOW: an action of the transaction may have set the service, or
+    // another, or none. A boot's transaction is ended too, though it was
+    // never started. `told` is the last reading that service was told of.
+    let mut told: Option<StorageUsage> = None;
     if let Some(billing) = billing() {
-        // What blocks' starts stored since a transaction was last settled
-        // (`StartBytesTable`): handed on here, with the system's bytes.
-        // The row is taken away before the reading, which so holds its
-        // removal.
-        let of_starts = take_start_bytes();
-        // What the system stored after the window, up to here: on the
-        // capacity curve, and nobody's charge.
-        window_end = kv_get_storage_usage();
-        add(&mut system_stored, since(window_end, closed_at));
-        add(&mut system_stored, of_starts);
-        if enforce_auth {
-            // (worked out first: reading it is part of the time billed)
-            let proof_gas = stated_proof_gas(&trx);
-            let cpu = cpu_limit::Wrapper::rpc().getCpuTime();
-            billing.useCpuSys(trx.actions[0].sender, cpu.ticks() as u64, proof_gas);
+        // What nobody was told of yet (`StartBytesTable`): handed on
+        // here, with the system's bytes. The row is taken away before the
+        // reading, which so holds its removal.
+        let untold = take_untold();
+        // THE LAST READING BEFORE THE END. What the system stored after
+        // the window, up to here: on the capacity curve, and nobody's
+        // charge.
+        let reading = kv_get_storage_usage();
+        add(&mut system_stored, since(reading, closed_at));
+        add(&mut system_stored, untold);
+        // THE SERVICES THAT RAN are a member of the record
+        // (`calledServices`), and it is handed EMPTY: the node is not
+        // asked here yet. (It is asked from a later change on, which
+        // needs the host function in every node program that runs this
+        // service: gofractally/psibase#3275.)
+        let called: Vec<AccountNumber> = Vec::new();
+        // THE CLOCK, only where this same service was started in this
+        // transaction: where it was not, nobody is billed for the run,
+        // the clock is not read, and no answer of it is recorded in the
+        // block. (Read last: what is above is part of the time billed.)
+        let started = started_with().is_some() && started_with() == billing_service();
+        let cpu_ns = if started {
+            cpu_limit::Wrapper::rpc().getCpuTime().ticks() as u64
+        } else {
+            0
+        };
+        // The stretch of `setTransactionLimits` ends with this call.
+        unsafe { IN_STRETCH = false }
+        billing.endTransaction(TransactionUsage {
+            cpuNs: cpu_ns,
+            systemStored: system_stored,
+            storedByAction: unsafe { STORED_BY_ACTION.clone() },
+            calledServices: called,
+        });
+        // What the end itself stored: nobody's charge, and told only
+        // where there is a net. (An ordinary transaction has none.)
+        let ended = kv_get_storage_usage();
+        let stored = since(ended, reading);
+        if stored.objectiveAdded != stored.objectiveRemoved {
+            billing.settlementStored(SettlementStored { stored });
         }
-        // ONE settlement of the transaction, storage included.
-        let by_action = unsafe { STORED_BY_ACTION.clone() };
-        billing.finishTx(by_action, system_stored);
+        told = Some(ended);
     }
 
+    // THE ROOT OF THE EVENT TREE IS SAVED LAST: after the end, so that an
+    // event of the proven kind a billing service emitted while it settled
+    // is under the root, and after everything of the billing service, so
+    // that none of its code can run into the refusal of an event emitted
+    // after the save.
     if let Some(indexer) = EventIndexerTable::read_write().get_index_pk().get(&()) {
-        // One more sync of the event indexer, for the events settlement
-        // emitted.
         save_event_merkle_root(indexer.service);
     }
 
-    // What was stored after the reading settlement was given. Nobody's
-    // charge; told to the billing service only when there is a net.
-    if let Some(billing) = billing() {
-        let tail = since(kv_get_storage_usage(), window_end);
-        if tail.objectiveAdded != tail.objectiveRemoved {
-            billing.sysStored(tail);
-        }
-    }
-
-    // The node's own transaction at a block's start told no billing
-    // service anything: what it stored is kept for the next settlement.
-    if start_block {
-        keep_start_bytes(opened);
+    // What was stored after the last reading the billing service was
+    // told (the save, and what `settlementStored` stored itself): kept
+    // for the next end. And all of the node's own transaction at a
+    // block's start, which told no billing service anything.
+    if let Some(told) = told {
+        keep_untold(told);
+    } else if start_block {
+        keep_untold(opened);
     }
 
     unsafe {
         TRX_DATA = None;
         UNBILLED = false;
+        STARTED_WITH = None;
+        IN_STRETCH = false;
         if let Some(account) = REMAINING_WORK.first() {
             abort_message(&format!("Work not completed: {}", account));
         }

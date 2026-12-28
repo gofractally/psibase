@@ -4,10 +4,10 @@
 #include <psibase/dispatch.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/BillingInterface.hpp>
 #include <services/system/CpuLimit.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/system/Transact.hpp>
-#include <services/system/VirtualServer.hpp>
 
 #include <boost/container/flat_map.hpp>
 #include <cstdio>
@@ -29,9 +29,9 @@ namespace SystemService
       // table, which a traced transaction records. Only `setBillingService`
       // changes the row, and it sets this.
       //
-      // The calls are the billing interface `VirtualServer` declares, sent
-      // to the account of the row: the same calls with the same arguments
-      // whichever account that is.
+      // The calls are the billing interface the library declares
+      // (`BillingInterface.hpp`), sent to the account of the row: the same
+      // calls with the same records whichever account that is.
       std::optional<AccountNumber> billingServiceCache;
       bool                         billingServiceRead = false;
 
@@ -72,6 +72,31 @@ namespace SystemService
          return billingService();
       }
 
+      // THE ONE CALL BACK of a billing service: `setTransactionLimits`. It
+      // is taken from the service the transaction being run was STARTED
+      // WITH, and only in THE STRETCH between the return of that service's
+      // `startTransaction` and the call of `endTransaction`.
+
+      // The service `startTransaction` was sent to in this transaction,
+      // from when the call is made. None before it; none in a transaction
+      // that makes no such call (a boot's, a block's start, the one that
+      // names the billing service); and none again once
+      // `setBillingService` has named another service or none: nobody sets
+      // a limit for the rest of that transaction.
+      std::optional<AccountNumber> startedWith;
+      // From the return of `startTransaction` to the call of
+      // `endTransaction`
+      bool inStretch = false;
+
+      // The billing service is another one, or none, from here on
+      // (`setBillingService`): the stretch of the one this transaction was
+      // started with is over.
+      void endStretch()
+      {
+         startedWith.reset();
+         inStretch = false;
+      }
+
       // THE DEFAULT RUN LIMIT (gofractally/psibase#3471): the time the run
       // of a transaction is given, with or without a billing service. The
       // row's, or the starting value where there is none. One row read.
@@ -107,14 +132,15 @@ namespace SystemService
       //            before anything of it has run) to the return of its
       //            last action (`closeStorageWindow`);
       //   system   the spans inside the window in which the system works
-      //            on its own account (`SystemStorage`): every call made
-      //            to the billing service there (telling it that a
-      //            transaction starts, where it may bring its figures up
-      //            to the block being built; telling it who pays, which
-      //            may take the payer's fuel escrow and make its credit
-      //            row; the charge for bandwidth), and what the billing
-      //            service brackets itself (`systemWrite`), again the
-      //            taking of an escrow.
+      //            on its own account (`SystemStorage`): the record of the
+      //            transaction, and the call that starts it with the
+      //            billing service (`startTransaction`), where that
+      //            service may bring its figures up to the block being
+      //            built, take the payer's fuel escrow and make its
+      //            credit row. Both are before the first action's
+      //            authority is checked, and no span is open while an
+      //            action runs: a billing service marks nothing as the
+      //            system's.
       //
       // The user's is the window less the system's: every write of the
       // transaction's actions and of the checks of their authority, which
@@ -123,12 +149,10 @@ namespace SystemService
       // transaction has returned (`closeRootAction`), so one more reading
       // per action and no call of any service; what an action stored is
       // what the window gained since the action before it returned, less
-      // the system's spans in between. The resource service settles each
-      // action's net in order, as a use of disk or a free. Everything after the window (the
-      // record of the transaction, the callbacks, settlement, the event
-      // merkle root) is the system's: it is counted up to settlement and
-      // told to the resource service apart, which accounts it on the
-      // capacity curve and charges nobody.
+      // the system's spans in between. Everything after the window (the
+      // callbacks, the end of the transaction with the billing service)
+      // is the system's: it is counted up to the reading the end is given
+      // and told in the same record, apart from the actions' figures.
       // What was stored since `earlier`, an earlier reading of the same
       // execution (the counters only grow)
       StorageUsage since(const StorageUsage& now, const StorageUsage& earlier)
@@ -178,14 +202,7 @@ namespace SystemService
       // action begins at this reading.
       StorageUsage closeRootAction()
       {
-         auto now = getStorageUsage();
-         if (storageWindow.sections > 0)
-         {
-            // A span the resource service has open is the system's up to
-            // here, and goes on.
-            add(storageWindow.system, since(now, storageWindow.sectionStart));
-            storageWindow.sectionStart = now;
-         }
+         auto now    = getStorageUsage();
          auto user   = since(now, storageWindow.actionStart);
          auto system = since(storageWindow.system, storageWindow.actionSystem);
          user.objectiveAdded -= system.objectiveAdded;
@@ -205,7 +222,6 @@ namespace SystemService
 
       void endSystemStorage()
       {
-         check(storageWindow.sections > 0, "no system write is active");
          if (--storageWindow.sections == 0 && storageWindow.open)
             add(storageWindow.system, since(getStorageUsage(), storageWindow.sectionStart));
       }
@@ -219,7 +235,7 @@ namespace SystemService
          SystemStorage& operator=(const SystemStorage&) = delete;
       };
 
-      // What a settled transaction stored on the system's account (the
+      // What an ended transaction stored on the system's account (the
       // user's part is told action by action: `closeRootAction`)
       struct StoredByTransaction
       {
@@ -227,13 +243,11 @@ namespace SystemService
          StorageUsage windowEnd;
       };
 
-      // Closes the window, at the return of the last action. A span the
-      // resource service left open is closed with it.
+      // Closes the window, at the return of the last action: what the
+      // system stored in it, and the reading it closed at.
       StoredByTransaction closeStorageWindow()
       {
-         auto now = getStorageUsage();
-         if (storageWindow.sections > 0)
-            add(storageWindow.system, since(now, storageWindow.sectionStart));
+         auto                now = getStorageUsage();
          StoredByTransaction result;
          result.system    = storageWindow.system;
          result.windowEnd = now;
@@ -241,28 +255,42 @@ namespace SystemService
          return result;
       }
 
-      // THE BYTES OF BLOCKS' STARTS (gofractally/psibase#3478; see
-      // `StartBytesTable`). No billing service is called in the node's own
-      // transaction at a block's start, so what that transaction stored is
-      // kept in a row and handed on with the settlement of the next
-      // transaction that is settled.
+      // THE BYTES NOBODY WAS TOLD OF YET (gofractally/psibase#3478; see
+      // `StartBytesTable`). Two things are stored where no billing service
+      // is called, and are kept in one row and handed on with the end of
+      // the next transaction that is ended with the billing service:
+      //
+      // * what the node's own transaction at a block's start stored: no
+      //   billing service is called in it;
+      // * what a transaction stored AFTER THE LAST READING ITS BILLING
+      //   SERVICE WAS TOLD: the root of the event tree is saved last,
+      //   after everything of the billing service has run, so that a
+      //   billing service can emit an event of the proven kind while it
+      //   settles. What the save stores (the tree's row grows in a
+      //   transaction that emitted such an event, and a block's start
+      //   empties it again) is told with the next end.
+      //
+      // An ordinary transaction stores nothing net after its last
+      // reading, and writes no row for it.
 
-      // KEEPS what the node's own transaction stored, at its very end:
-      // `opened` is the reading the transaction began at. Only where a
+      // KEEPS what was stored since the reading `from`, at the very end
+      // of a transaction: for the node's own transaction, the reading it
+      // began at; for a transaction that was ended with the billing
+      // service, the last reading that service was told. Only where a
       // billing service is named, and only where something was stored
       // net.
       //
       // THE ROW'S OWN BYTES ARE IN WHAT IT HOLDS. Where this makes the
       // row, the row is counted like any other, and that is read and
       // written into it (the second write is of a row that is there and
-      // keeps its size, so nothing follows it). The settlement that takes
-      // the row away counts its removal, so the two meet and the service
-      // is told what the starts stored, to the byte.
-      void keepStartBytes(const StorageUsage& opened)
+      // keeps its size, so nothing follows it). The end that takes the
+      // row away counts its removal, so the two meet and the service is
+      // told what was stored, to the byte.
+      void keepUntold(const StorageUsage& from)
       {
          if (!billingService())
             return;
-         auto stored = since(getStorageUsage(), opened);
+         auto stored = since(getStorageUsage(), from);
          if (stored.objectiveAdded == stored.objectiveRemoved)
             return;
          auto table = Transact::Tables(Transact::service).open<StartBytesTable>();
@@ -280,11 +308,11 @@ namespace SystemService
          }
       }
 
-      // HANDS ON what the row holds, and takes the row away: for the
-      // settlement of the transaction being run, before the reading that
-      // settlement is given (the removal of the row is in that reading).
-      // Nothing where no row is.
-      StorageUsage takeStartBytes()
+      // HANDS ON what the row holds, and takes the row away: for the end
+      // of the transaction being run, before the reading that end is given
+      // (the removal of the row is in that reading). Nothing where no row
+      // is.
+      StorageUsage takeUntold()
       {
          auto         table = Transact::Tables(Transact::service).open<StartBytesTable>();
          StorageUsage held{};
@@ -299,7 +327,7 @@ namespace SystemService
 
       // What `setBillingService` does with the row where the service that
       // bills changes: nobody is told of it.
-      void dropStartBytes()
+      void dropUntold()
       {
          Transact::Tables(Transact::service).open<StartBytesTable>().erase({});
       }
@@ -417,8 +445,8 @@ namespace SystemService
       // call that fails here gives the block up, and a billing service is
       // a network's own code. A billing service that wants a block's
       // number or time reads them when it is next called; what this
-      // transaction stored is kept for it (`keepStartBytes`, at the end
-      // of the transaction).
+      // transaction stored is kept for it (`keepUntold`, at the end of
+      // the transaction).
    }
 
    void Transact::setMaxBlockSize(uint32_t bytes)
@@ -1251,23 +1279,10 @@ namespace SystemService
                         authService.str().c_str(), act.sender().unpack().str().c_str());
          Actor<AuthInterface> auth(Transact::service, authService);
          uint32_t             flags = 0;
+         // (No billing service is called here: it was told who pays
+         // when the transaction was started with it.)
          if (first && !readOnly)
-         {
             flags |= AuthInterface::firstAuthFlag;
-
-            if (auto service = billing())
-            {
-               // (Told the payer, the billing service may set another run
-               // limit for the transaction, in the place of the default
-               // armed for it: `runLimit`.)
-               //
-               // The system's own: the payer's fuel escrow may be taken
-               // here and its credit row made. The check of authority
-               // below is not: it runs code the account chose.
-               SystemStorage sys;
-               to<VirtualServer>(*service).setBillableAcc(act.sender());
-            }
-         }
          if (readOnly)
             flags |= AuthInterface::readOnlyFlag;
          if (gateway)
@@ -1328,9 +1343,14 @@ namespace SystemService
    // turns itself on.
    //
    // THE FIRST CALL: a service that is named is called here, once, after
-   // the row is written. None calls nobody, and the service that billed is
-   // not told. What is set already is left as it is: nothing is written
-   // and nobody is called.
+   // the row is written, with the block it is started in. None calls
+   // nobody, and the service that billed is not told. What is set already
+   // is left as it is: nothing is written and nobody is called.
+   //
+   // A TRANSACTION OF THIS ONE ACTION, SENT BY THIS ACCOUNT, MAKES NONE OF
+   // A TRANSACTION'S CALLS TO A BILLING SERVICE (gofractally/psibase#3478;
+   // `isSetBillingService`): a billing service that aborts in its calls
+   // cannot stop the transaction that takes it away.
    void Transact::setBillingService(psibase::AccountNumber service)
    {
       check(getSender() == getReceiver(), "Wrong sender");
@@ -1342,10 +1362,10 @@ namespace SystemService
       if (named == billingService())
          return;
 
-      // What blocks' starts stored and the service that billed was not
-      // told yet goes with it: the service that comes counts what the
-      // chain holds at its own start, and none is told nothing.
-      dropStartBytes();
+      // What the service that billed was not told yet goes with it: the
+      // service that comes counts what the chain holds at its own start,
+      // and none is told nothing.
+      dropUntold();
 
       auto table = Transact::Tables(Transact::service).open<BillingServiceTable>();
       if (named)
@@ -1356,17 +1376,22 @@ namespace SystemService
       // service is told its own account)
       billingServiceCache = named;
       billingServiceRead  = true;
+      // The transaction was started with another service, or with none:
+      // nobody sets a limit for the rest of it.
+      endStretch();
       if (!named)
          return;
 
-      // The start action of the billing interface. If it aborts, this
-      // action does, and nothing of it is kept: no service is named that
-      // did not start.
-      to<VirtualServer>(*named).startBilling();
+      // The start action of the billing interface, with the block it is
+      // started in. If it aborts, this action does, and nothing of it is
+      // kept: no service is named that did not start.
+      const auto& current = getStatus().current;
+      to<BillingInterface>(*named).startBilling(
+          BillingInit{.blockNum = current.blockNum, .blockTime = current.time});
 
       // The service is told from HERE on, the return of its start action:
       // what the transaction stored up to here is not told at its
-      // settlement. A service that counts what the chain holds counts it
+      // end. A service that counts what the chain holds counts it
       // in its start, with the row that names it and the rows it writes
       // there itself. So its count and what it is told meet at this
       // reading, wherever an installer cuts its list into transactions.
@@ -1407,15 +1432,22 @@ namespace SystemService
       return runLimit();
    }
 
-   void Transact::systemWrite(bool enable)
+   // THE ONE CALL BACK OF A BILLING SERVICE: other limits for the
+   // transaction being run, in the place of those it answered
+   // `startTransaction` with. An absent `runNs` is the default run limit
+   // again. Taken from the service the transaction was started with, and
+   // from nobody else: not from a service `setBillingService` named in
+   // this transaction, and from nobody in a transaction no billing service
+   // was started in. Taken between the return of `startTransaction` and
+   // the call of `endTransaction` only. No value is refused; the answer is
+   // the limits in force after the call.
+   TransactionLimits Transact::setTransactionLimits(TransactionLimits limits)
    {
-      // Only the service that bills, and nobody where none is set
-      auto named = billingService();
-      check(named && *named == getSender(), "Wrong sender");
-      if (enable)
-         beginSystemStorage();
-      else
-         endSystemStorage();
+      check(startedWith && *startedWith == getSender(), "Wrong sender");
+      check(inStretch, "no transaction was started");
+      auto runNs = limits.runNs ? *limits.runNs : runLimit();
+      raw::setMaxCpuTime(runNs);
+      return TransactionLimits{.runNs = runNs};
    }
 
    namespace
@@ -1505,11 +1537,14 @@ namespace SystemService
    // in processTransactionImpl's frame they would be on the stack under
    // everything that function calls, the check of authority among it.
    //
-   // THE SYSTEM'S OWN WRITE. The indexer stores the block's merkle tree,
-   // which has grown by the transaction's merkle events, and this runs
-   // after the transaction was settled (`finishTx`), so nobody is charged
-   // for it (gofractally/psibase#2437: the user's storage is what was
-   // counted up to the return of its last action). The tree is the
+   // THE SYSTEM'S OWN WRITE, and the last thing of a transaction: nothing
+   // of a billing service runs after it, so no code of one can emit an
+   // event the saved root does not cover. The indexer stores the block's
+   // merkle tree, which has grown by the transaction's merkle events, and
+   // this runs after the transaction was ended with the billing service
+   // (`endTransaction`), so nobody is charged for it
+   // (gofractally/psibase#2437: the user's storage is what was counted up
+   // to the return of its last action; see `keepUntold`). The tree is the
    // block's and is emptied at the next block's start; what a merkle
    // event should cost its sender is gofractally/psibase#2405's to say.
    [[gnu::noinline]] static void saveEventMerkleRoot(AccountNumber indexer)
@@ -1527,12 +1562,12 @@ namespace SystemService
    // the library's reading of the header's 16 bits (claim_gas::gas) under
    // the pair the node held the transaction to, the one in force at the
    // block it names (claim_gas::inForce, by that block's number:
-   // namedBlock, which reads no row). The record is read here, at the end
-   // of the transaction, and the node read it before the transaction ran:
-   // the two agree, because a transaction of the block that changes the
-   // pair names an earlier block and is held to the pair before by both
-   // (4.2). As the Rust build works it out (`stated_proof_gas`,
-   // service-rs/src/state.rs).
+   // namedBlock, which reads no row). The record is read here BEFORE THE
+   // TRANSACTION'S ACTIONS RUN (the figure is handed in
+   // `startTransaction`), as the node read it before the transaction ran:
+   // the two agree, and an action of the transaction that changes the pair
+   // changes neither reading. As the Rust build works it out
+   // (`stated_proof_gas`, service-rs/src/state.rs).
    //
    // A transaction with no claim states nothing: 0, and no row is read
    // for it.
@@ -1567,6 +1602,7 @@ namespace SystemService
       // node must read the row at the same point, whether or not it runs
       // transactions in one instance of this service.
       billingServiceRead = false;
+      endStretch();
       // FIRST READING of what the execution has stored
       // (gofractally/psibase#2437): before anything of this transaction
       // has run or written. See StorageWindow.
@@ -1634,17 +1670,40 @@ namespace SystemService
          // may be long, and NOT for the node's own transaction at the
          // start of a block: the authority of neither is checked. The
          // billing service, where one is set, may set another limit after
-         // this, for the transaction it is told the payer of; the limit
-         // set last holds.
+         // this: in its answer to `startTransaction`, and with
+         // `setTransactionLimits` while the transaction's actions run. The
+         // limit set last holds.
          psibase::raw::setMaxCpuTime(runLimit());
          if (auto service = billing())
          {
-            // The system's own, like every call of the interface made
-            // inside the window: what a billing service stores in one is
-            // no account's. (It may bring its figures up to the block
-            // being built here, in the first call a block makes of it.)
-            SystemStorage sys;
-            to<VirtualServer>(*service).prestartTx(trxSender.value());
+            // THE START (`startTransaction`): who pays, the size, the gas
+            // stated for the claims, and the block. Under the default run
+            // limit, and before any code an account chose has run.
+            //
+            // The system's own: what a billing service stores in it is no
+            // account's. (It may take the payer's fuel escrow here, and
+            // bring its figures up to the block being built: it is told
+            // of no block's start, and learns the block from this call.)
+            SystemStorage    sys;
+            const auto&      current = getStatus().current;
+            TransactionStart start{.payer     = trxSender.value(),
+                                   .actor     = trxSender.value(),
+                                   .netBytes  = static_cast<std::uint32_t>(t.size()),
+                                   .claimGas  = statedProofGas(tapos, claims),
+                                   .blockNum  = current.blockNum,
+                                   .blockTime = current.time};
+            startedWith = service;
+            // An answer that cannot be read fails the transaction here,
+            // in the library's words: it is never taken for "no limit".
+            TransactionLimits limits =
+                to<BillingInterface>(*service).startTransaction(std::move(start));
+            // THE ANSWER IS APPLIED AT ONCE: a limit it names replaces
+            // the default; none leaves the default armed.
+            if (limits.runNs)
+               psibase::raw::setMaxCpuTime(*limits.runNs);
+            // From here to the call of `endTransaction` the service may
+            // set other limits (`setTransactionLimits`).
+            inStretch = true;
          }
       }
 
@@ -1655,21 +1714,6 @@ namespace SystemService
             auto first = psio::bytes(act).data() == psio::bytes(trx.actions()[0]).data();
             checkAuth(act, claims, first, false, gateway,
                       first ? firstAuthService : std::optional<AccountNumber>{});
-
-            if (first)
-            {
-               // Anything that could be billed should be done after first auth, because first
-               //   auth may set a billable subaccount on the billing service.
-
-               if (auto service = billing())
-               {
-                  uint64_t      netUsage = t.size();
-                  AccountNumber sender   = act.sender();
-                  // The system's own (an escrow may be taken here too)
-                  SystemStorage sys;
-                  to<VirtualServer>(*service).useNetSys(sender, netUsage);
-               }
-            }
          }
          if constexpr (enable_print)
             std::printf("call action\n");
@@ -1693,8 +1737,7 @@ namespace SystemService
 
       // The last action has returned: the window is closed. What it held,
       // less the system's spans, was told action by action above. The
-      // record of the transaction below, the callbacks and settlement are
-      // the system's.
+      // callbacks below and the end of the transaction are the system's.
       auto stored   = closeStorageWindow();
       auto closedAt = stored.windowEnd;
 
@@ -1719,69 +1762,77 @@ namespace SystemService
       }
 
       check(!trx.actions().empty(), "transaction must have at least one action");
-      // (read here and not before: an action of the transaction may have
-      // set the service, or another, or none)
+      // THE END (`endTransaction`), with the billing service that is named
+      // NOW: an action of the transaction may have set the service, or
+      // another, or none. A boot's transaction is ended too, though it was
+      // never started. `told` is the last reading that service was told
+      // of.
+      std::optional<StorageUsage> told;
       if (auto service = billing())
       {
-         // What blocks' starts stored since a transaction was last settled
-         // (`StartBytesTable`): handed on here, with the system's bytes.
-         // The row is taken away before the reading, which so holds its
-         // removal.
-         const auto ofStarts = takeStartBytes();
-         // What the system stored after the window, up to here: on the
-         // capacity curve, and nobody's charge. What settlement itself
-         // writes comes after this reading: see the end of this function.
-         stored.windowEnd = getStorageUsage();
-         add(stored.system, since(stored.windowEnd, closedAt));
-         add(stored.system, ofStarts);
-         if (enforceAuth)
+         // What nobody was told of yet (`StartBytesTable`): handed on
+         // here, with the system's bytes. The row is taken away before the
+         // reading, which so holds its removal.
+         const auto untold = takeUntold();
+         // THE LAST READING BEFORE THE END. What the system stored after
+         // the window, up to here: on the capacity curve, and nobody's
+         // charge.
+         const auto reading = getStorageUsage();
+         add(stored.system, since(reading, closedAt));
+         add(stored.system, untold);
+         // THE SERVICES THAT RAN are a member of the record
+         // (`calledServices`), and it is handed EMPTY: the node is not
+         // asked here yet. (It is asked from a later change on, which
+         // needs the host function in every node program that runs this
+         // service: gofractally/psibase#3275.)
+         std::vector<AccountNumber> called;
+         // THE CLOCK, only where this same service was started in this
+         // transaction: where it was not, nobody is billed for the run,
+         // the clock is not read, and no answer of it is recorded in the
+         // block. (Read last: what is above is part of the time billed.)
+         std::uint64_t cpuNs = 0;
+         if (startedWith && startedWith == billingService())
          {
-            // (worked out first: reading it is part of the time billed)
-            const std::uint64_t      proofGas = statedProofGas(tapos, claims);
             std::chrono::nanoseconds cpuUsage = cpuLimit.getCpuTime();
-            to<VirtualServer>(*service).useCpuSys(trx.actions()[0].sender(), cpuUsage.count(),
-                                                  proofGas);
+            cpuNs                             = static_cast<std::uint64_t>(cpuUsage.count());
          }
-         // ONE settlement of the transaction, storage included: each root
-         // action's net is a use of disk or a free, in order, and the
-         // payer's credit moves once for the sum (gofractally/psibase#2437,
-         // gofractally/psibase#2445). A transaction of the boot has no
-         // payer: the resource service counts what it stored as bytes
-         // nobody paid for.
-         to<VirtualServer>(*service).finishTx(storedByAction, stored.system);
-      }
-
-      if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
-      {
-         // Events were already indexed before useCpuSys, which is intentional because we want to bill CPU time for event
-         // indexing. However, if indexing is done before useCpuSys, then the event(s) emitted by useCpuSys and finishTx
-         // don't get indexed (or billed).
-         //
-         // Therefore, we do one more event indexer sync, which will only index the new events (and uses
-         // cached service schemas so isn't as expensive).
-         saveEventMerkleRoot(eventIndexer->service);
-      }
-
-      // What was stored after the reading settlement was given: a credit
-      // row settlement made, the block's event merkle tree. Nobody's
-      // charge; told to the resource service so that the capacity curve
-      // holds every byte there is, and only when there is a net (settlement
-      // rewrites rows that exist, which is none).
-      if (auto service = billing())
-      {
-         auto tail = since(getStorageUsage(), stored.windowEnd);
+         // The stretch of `setTransactionLimits` ends with this call.
+         inStretch = false;
+         to<BillingInterface>(*service).endTransaction(
+             TransactionUsage{.cpuNs          = cpuNs,
+                              .systemStored   = stored.system,
+                              .storedByAction = storedByAction,
+                              .calledServices = std::move(called)});
+         // What the end itself stored: nobody's charge, and told only
+         // where there is a net. (An ordinary transaction has none.)
+         const auto ended = getStorageUsage();
+         const auto tail  = since(ended, reading);
          if (tail.objectiveAdded != tail.objectiveRemoved)
-            to<VirtualServer>(*service).sysStored(tail);
+            to<BillingInterface>(*service).settlementStored(SettlementStored{.stored = tail});
+         told = ended;
       }
 
-      // The node's own transaction at a block's start told no billing
-      // service anything: what it stored is kept for the next settlement.
-      if (startBlockTrx)
-         keepStartBytes(opened);
+      // THE ROOT OF THE EVENT TREE IS SAVED LAST: after the end, so that an
+      // event of the proven kind a billing service emitted while it
+      // settled is under the root, and after everything of the billing
+      // service, so that none of its code can run into the refusal of an
+      // event emitted after the save.
+      if (auto eventIndexer = tables.open<EventIndexerTable>().get({}))
+         saveEventMerkleRoot(eventIndexer->service);
+
+      // What was stored after the last reading the billing service was
+      // told (the save, and what `settlementStored` stored itself): kept
+      // for the next end. And all of the node's own transaction at a
+      // block's start, which told no billing service anything.
+      if (told)
+         keepUntold(*told);
+      else if (startBlockTrx)
+         keepUntold(opened);
 
       trxData = std::span<const char>{};
       trxSender.reset();
       unbilled = false;
+      endStretch();
 
       if (!remainingWork.empty())
          abortMessage(std::format("Work not completed: {}", remainingWork[0].str()));

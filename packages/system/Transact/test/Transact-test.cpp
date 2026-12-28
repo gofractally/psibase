@@ -4271,7 +4271,7 @@ TEST_CASE("Test transaction size")
       //
       // What a root action is in the packed trace (`psio::to_pssz`), with
       // `nop` actions of 8 bytes of arguments: its own trace; its entry in
-      // the argument of the billing service's `finishTx` (one
+      // the argument of the billing service's `endTransaction` (one
       // `StorageUsage` for every root action: gofractally/psibase#2445);
       // and what `transact` records for each action it runs.
       //
@@ -7193,9 +7193,22 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
 // account, and the null account where none is named. There is one form of
 // "none", going in and coming out: no optional account that could also
 // hold the null one. The one action Transact takes from a billing service,
-// `systemWrite`, it takes from the account of the row alone. No name is in
-// the service's code: before this it called the account `vserver` and took
-// `resMonitoring` and `systemWrite` from that name, whoever held it.
+// `setTransactionLimits` (another limit for the transaction being run),
+// it takes from the service that transaction was started with alone, which
+// is the account of the row, and answers the limits in force. No name is
+// in the service's code: before this it called the account `vserver` and
+// took `resMonitoring` from that name, whoever held it.
+//
+// WHAT THIS CASE DOES NOT HOLD of that action: that it is refused outside
+// the stretch from the return of `startTransaction` to the call of
+// `endTransaction` (no service of this build calls back from inside those
+// two), and that a limit it names is the one the run is held to (a tester
+// gives a test no way to read it). Held for the Rust build by
+// `the_call_back_is_refused_outside_its_stretch`,
+// `the_call_back_is_refused_every_sender_but_the_service_the_transaction_started_with`
+// and
+// `a_billing_service_sets_the_limits_of_a_transaction_it_was_started_with`
+// of rust/node/psinode-native/tests/system_services.rs.
 //
 // The chain is the default one, whose billing package names its own
 // service in its postinstall, as `transact`. The same rule is held for the
@@ -7203,8 +7216,8 @@ TEST_CASE("Transact applied: a failed transaction and a trial run tell nobody")
 // traces, by four tests of rust/node/psinode-native/tests/system_services.rs:
 // `a_chain_that_set_no_billing_service_calls_none`,
 // `only_the_account_transact_sets_the_billing_service`,
-// `the_calls_of_billing_go_to_the_service_that_is_set` and
-// `only_the_billing_service_that_is_set_marks_a_system_write`.
+// `the_two_calls_and_no_other_reach_the_billing_service` and
+// `the_call_back_is_refused_every_sender_but_the_service_the_transaction_started_with`.
 //
 // THE FIRST CALL. A set that names a service calls it once, in the same
 // action: `startBilling`. Here the service is the billing package's own,
@@ -7227,16 +7240,26 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    auto                set = [&](AccountNumber sender, AccountNumber service)
    { return t.from(sender).to<Transact>().setBillingService(service); };
    auto told  = [&] { return t.from(alice).to<Transact>().getBillingService().returnVal(); };
-   auto marks = [&](AccountNumber sender)
-   { return t.from(sender).to<Transact>().systemWrite(true); };
+   // A transaction of `sender`'s whose one action asks Transact for the
+   // default limit again (no limit named)
+   auto limits = [&](AccountNumber sender)
+   { return t.from(sender).to<Transact>().setTransactionLimits(TransactionLimits{}); };
 
    auto start = [&](AccountNumber sender)
-   { return t.from(sender).to<VirtualServer>().startBilling(); };
+   { return t.from(sender).to<VirtualServer>().startBilling(BillingInit{}); };
 
    // The billing package named its service when it was installed
    CHECK(told() == billing);
-   CHECK(marks(billing).succeeded());
-   CHECK(marks(alice).failed("Wrong sender"));
+   // (a transaction the billing service sends is started with it, like any
+   // other: inside it, its call is taken, and answered with the limit in
+   // force, which is the default's value)
+   {
+      auto asked = limits(billing);
+      REQUIRE(asked.succeeded());
+      CHECK(asked.returnVal().runNs == std::optional<std::uint64_t>{Transact::defaultRunLimitNs});
+   }
+   CHECK(limits(alice).failed("Wrong sender"));
+   CHECK(limits(Transact::service).failed("Wrong sender"));
    // and the set started it: nobody starts it by hand, and not twice
    CHECK(start(alice).failed("[startBilling] Unauthorized"));
    CHECK(start(Transact::service).failed("billing was started before"));
@@ -7255,8 +7278,8 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    // run, and no name is trusted any more
    REQUIRE(set(Transact::service, nobody).succeeded());
    CHECK(told() == nobody);
-   CHECK(marks(billing).failed("Wrong sender"));
-   CHECK(marks(Transact::service).failed("Wrong sender"));
+   CHECK(limits(billing).failed("Wrong sender"));
+   CHECK(limits(Transact::service).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 
    // While it is not named the service is started by nobody
@@ -7267,7 +7290,7 @@ TEST_CASE("Transact is told which service bills, by the account transact alone")
    // taken once): nothing is named, and transactions run.
    CHECK(set(Transact::service, billing).failed("billing was started before"));
    CHECK(told() == nobody);
-   CHECK(marks(billing).failed("Wrong sender"));
+   CHECK(limits(billing).failed("Wrong sender"));
    CHECK(t.from(alice).to<Accounts>().exists(alice).returnVal() == true);
 }
 
@@ -7366,8 +7389,9 @@ TEST_CASE("With no billing service named, nothing is called for billing")
 }
 
 // THE GAS A TRANSACTION STATES FOR THE CHECKS OF ITS CLAIMS IS HANDED TO
-// THE BILLING SERVICE (doc/consensus/claims-build.md, 4.7): the third
-// argument of `useCpuSys`, in the units a run is counted in. It is the
+// THE BILLING SERVICE (doc/consensus/claims-build.md, 4.7): the member
+// `claimGas` of the record of `startTransaction`, in the units a run is
+// counted in. It is the
 // library's reading of the 16 bits of the transaction's header
 // (claim_gas::gas) under the pair in force at the block the transaction
 // names, whatever the checks used. A transaction with no claim states
@@ -7410,14 +7434,13 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
    auto             alice = t.addAccount("alice", aliceKeys.first);
    auto             bob   = t.addAccount("bob");
 
-   // What `useCpuSys` was handed in a transaction: the account billed, the
-   // time of the run, the gas stated for the proofs
-   using Handed = std::tuple<AccountNumber, std::uint64_t, std::uint64_t>;
-   auto handed  = [](const TransactionTrace& trace) -> std::optional<Handed>
+   // What `startTransaction` was handed in a transaction: the record, with
+   // the account that pays and the gas stated for the proofs
+   auto handed = [](const TransactionTrace& trace) -> std::optional<TransactionStart>
    {
       for (const auto& action : trace.actionTraces)
-         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"useCpuSys"}))
-            return psio::from_pssz<Handed>(call->action.rawData);
+         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"startTransaction"}))
+            return std::get<0>(psio::from_pssz<std::tuple<TransactionStart>>(call->action.rawData));
       return std::nullopt;
    };
 
@@ -7438,8 +7461,12 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
       REQUIRE(!trace.error);
       const auto call = handed(trace);
       REQUIRE(call.has_value());
-      CHECK(std::get<0>(*call) == alice);
-      CHECK(std::get<2>(*call) == gas);
+      CHECK(call->payer == alice);
+      CHECK(call->actor == alice);
+      CHECK(call->claimGas == gas);
+      // (and the size told is that of the packed transaction, its proofs
+      // apart)
+      CHECK(call->netBytes == signedTrx.transaction.size());
    }
 
    // NO CLAIM: nothing is stated, and 0 is handed
@@ -7450,8 +7477,8 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
       REQUIRE(!trace.error);
       const auto call = handed(trace);
       REQUIRE(call.has_value());
-      CHECK(std::get<0>(*call) == bob);
-      CHECK(std::get<2>(*call) == 0);
+      CHECK(call->payer == bob);
+      CHECK(call->claimGas == 0);
    }
 }
 
@@ -7462,15 +7489,17 @@ TEST_CASE("Transact hands the billing service the gas a transaction states for i
 // no service for it, so no trace shows it and no block records it. Only
 // the account `transact` sets the row (`setRunLimit`; a limit under 50 ms
 // is refused), and `getRunLimit` reads it. A billing service that
-// Transact's row names may set another limit after it, with
-// `cpu-limit::setCpuLimit`, which takes a limit from the billing service
-// that is named and from nobody else: before this it took one from the
-// account `vserver` by name.
+// Transact's row names may set another limit after it: in its answer to
+// `startTransaction`, and with `transact::setTransactionLimits` while the
+// transaction's actions run. It asks `cpu-limit` for nothing.
+// (`cpu-limit::setCpuLimit` is still there, takes a limit from the billing
+// service that is named and from nobody else, and nobody calls it.)
 //
 // The chain is the default one: its `cpu-limit` is the package's own, and
 // its billing service (`vserver`, named by its install) is not enabled,
-// so it asks `cpu-limit` for no limit. What `cpu-limit` was asked is read
-// from a transaction's trace.
+// so its answer names no limit: the default stays. What it answered, and
+// that `cpu-limit` was asked for no limit, are read from a transaction's
+// trace.
 //
 // WHAT THIS CASE DOES NOT HOLD: what a transaction's run was armed with (a
 // tester gives a test no way to read it), that a run over the limit is cut
@@ -7492,9 +7521,17 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    auto             limit = [&] { return t.from(alice).to<Transact>().getRunLimit().returnVal(); };
    auto             set   = [&](AccountNumber sender, std::uint64_t nanoseconds)
    { return t.from(sender).to<Transact>().setRunLimit(nanoseconds); };
-   // Every limit `cpu-limit` was asked for in a transaction, in order: who
-   // asked, and the limit
+   // What one transaction's trace says of its limit: whether the billing
+   // service was called `startTransaction`, the limit its answer named
+   // (none: the default stays), and every limit `cpu-limit` was asked for,
+   // in order: who asked, and the limit
    using Asked = std::pair<AccountNumber, std::optional<std::uint64_t>>;
+   struct Seen
+   {
+      bool                         started = false;
+      std::optional<std::uint64_t> answered;
+      std::vector<Asked>           asked;
+   };
    std::function<void(const ActionTrace&, std::vector<Asked>&)> within =
        [&](const ActionTrace& action, std::vector<Asked>& out)
    {
@@ -7507,26 +7544,37 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
          if (auto* below = std::get_if<ActionTrace>(&inner.inner))
             within(*below, out);
    };
-   auto asked = [&]
+   auto seen = [&]
    {
       auto trace = t.pushTransaction(
           t.makeTransaction({transactor<Accounts>{alice, Accounts::service}.exists(alice)}));
       INFO("the transaction: " << trace.error.value_or("no error"));
       REQUIRE(!trace.error);
-      std::vector<Asked> out;
+      Seen out;
       for (const auto& action : trace.actionTraces)
-         within(action, out);
+      {
+         if (auto* call = callOf(action, VirtualServer::service, MethodNumber{"startTransaction"}))
+         {
+            out.started  = true;
+            out.answered = psio::from_pssz<TransactionLimits>(call->rawRetval).runNs;
+         }
+         within(action, out.asked);
+      }
       return out;
    };
-   const auto          none   = std::optional<std::uint64_t>{};
    const std::uint64_t longer = 350'000'000;
 
    // No row: the starting value of the code. `transact` asks `cpu-limit`
-   // for nothing: the one that asks is the billing service, which is not
-   // enabled and asks for none
+   // for nothing, and so does the billing service: it is not enabled, and
+   // its answer to the start names no limit
    CHECK(Transact::defaultRunLimitNs == std::uint64_t{200'000'000});
    CHECK(limit() == Transact::defaultRunLimitNs);
-   CHECK(asked() == std::vector<Asked>{{VirtualServer::service, none}});
+   {
+      const auto first = seen();
+      CHECK(first.started);
+      CHECK(!first.answered.has_value());
+      CHECK(first.asked.empty());
+   }
 
    // Nobody but `transact` sets it: not the billing service either
    CHECK(set(alice, longer).failed("Wrong sender"));
@@ -7540,7 +7588,12 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    // Set by `transact`: answered, and transactions run as before
    REQUIRE(set(Transact::service, longer).succeeded());
    CHECK(limit() == longer);
-   CHECK(asked() == std::vector<Asked>{{VirtualServer::service, none}});
+   {
+      const auto after = seen();
+      CHECK(after.started);
+      CHECK(!after.answered.has_value());
+      CHECK(after.asked.empty());
+   }
 
    // `cpu-limit` TAKES A LIMIT FROM THE BILLING SERVICE THAT IS NAMED, and
    // from nobody else: not from `transact` either
@@ -7556,7 +7609,11 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
    REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(AccountNumber{}).succeeded());
    CHECK(asks(VirtualServer::service).failed(refused));
    CHECK(asks(Transact::service).failed(refused));
-   CHECK(asked() == std::vector<Asked>{});
+   {
+      const auto unnamed = seen();
+      CHECK(!unnamed.started);
+      CHECK(unnamed.asked.empty());
+   }
 }
 
 // WHAT A GATEWAY TELLS TRANSACT (`checkFirstAuth`, `execTrx`). A node runs
@@ -8139,9 +8196,9 @@ TEST_CASE("What another node sends is taken with no gateway named")
 // rust/node/psinode-native/tests/system_services.rs:
 // `the_transaction_that_names_the_billing_service_makes_no_billing_call`,
 // `the_transaction_that_names_the_billing_service_is_held_to_its_authority`
-// and the six whose names begin `a_billing_service_faulty_in_`; for a
+// and the three whose names begin `a_billing_service_faulty_in_`; for a
 // block's start, `only_the_account_transact_sets_the_billing_service`,
-// `the_calls_of_billing_go_to_the_service_that_is_set` and
+// `nothing_of_billing_stops_a_block` and
 // `the_set_makes_the_first_call_to_the_service_it_names`.
 //
 // NOT RUN where it was written: this case was written by reading; the
@@ -8249,7 +8306,7 @@ TEST_CASE("The transaction that names the billing service makes no billing call"
 // THE QUEUE AND THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
 // (gofractally/psibase#3478). The queue (RTransact) asks the billing
 // service whether the block has room before it hands a transaction to the
-// node (`can_push_tx`). A billing service that fails in that call, or
+// node (`canPushTransaction`). A billing service that fails in that call, or
 // never says yes, would so hold back the transaction that takes it away.
 // The queue therefore keeps A TABLE OF ITS OWN of the transactions of that
 // form that wait (`BillingSetTable`: an entry by the place in the order of
@@ -8294,7 +8351,7 @@ namespace
 // HANDED OUT FIRST, AND NOBODY IS ASKED. The billing service here FAILS IN
 // EVERY CALL: Transact's row is written to name an account that has no
 // code (no service of this build fails so, and none is made for it), which
-// is what `can_push_tx` then calls too. An ordinary transaction was
+// is what `canPushTransaction` then calls too. An ordinary transaction was
 // queued before, while the billing service still answered. The one
 // transaction, queued after it, is handed out before it, is applied, and
 // takes the billing service away; the ordinary one follows.
@@ -8644,8 +8701,11 @@ TEST_CASE(
 // told to nobody when it ends. So that a billing service's measure of what
 // the chain holds does not drift, Transact keeps it, added and removed, in
 // ONE ROW OF ITS OWN (`StartBytesTable`, its table 8), and the next
-// transaction that is settled hands it on with its settlement (`finishTx`,
-// in the system's bytes) and takes the row away. The row is there only
+// transaction that is settled hands it on with its settlement
+// (`endTransaction`, in the system's bytes) and takes the row away. What a
+// transaction stores after the last reading its billing service was told
+// (the save of the event tree's root) is kept in the same row, for the
+// same end. The row is there only
 // while a billing service is named and only where a start stored
 // something net; it goes, told to nobody, when another service is named
 // or none is.

@@ -1,68 +1,21 @@
-//! The billing service of the package set (`vserver`), AND THE INTERFACE
-//! EVERY BILLING SERVICE ANSWERS (gofractally/psibase#3467).
+//! The billing service of the package set (`vserver`).
 //!
-//! `transact` names no billing service in its code. It calls the account
-//! its row names (`transact::setBillingService`), whatever service stands
-//! there, with the actions listed here: the same names and the same
-//! arguments whichever account that is. So a network writes a billing
-//! service of its own against this list, and nothing of `transact`
-//! changes for it. The rest of this file is `vserver`'s own.
+//! THE INTERFACE EVERY BILLING SERVICE ANSWERS IS NOT HERE: it is
+//! [`crate::services::billing`] (gofractally/psibase#3467), which names no
+//! account. `transact` calls the account its row names
+//! (`transact::setBillingService`), whatever service stands there, with
+//! the actions and the records listed there. So a network writes a
+//! billing service of its own against that list, and nothing of
+//! `transact` changes for it. This file is `vserver`'s own: its actions
+//! (those of the interface among them), its records and its events.
 //!
-//! # What a billing service is called with
-//!
-//! The sender of each is the account `transact`, except the last. A call
-//! that aborts fails the transaction it is made in.
-//!
-//! 1. `startBilling()`. THE START ACTION, the first call a service gets:
-//!    made once, from inside `transact::setBillingService(account)`, in
-//!    the same action, after the row that names the service is written.
-//!    See "The start action" below.
-//! 2. `prestartTx(actor: AccountNumber)`. Before anything of a
-//!    transaction runs: the sender of its first action.
-//! 3. `setBillableAcc(account: AccountNumber)`. Before the authority of
-//!    the first action is checked: its sender, who pays.
-//! 4. `useNetSys(user: AccountNumber, amount_bytes: u64)`. After that
-//!    check: the payer, and the size of the packed transaction.
-//! 5. `useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64)`.
-//!    After the last action: the payer, the time the transaction's run
-//!    took (`cpu-limit::getCpuTime`), and the gas the transaction states
-//!    for the checks of its claims (0 with no claim).
-//! 6. `finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`. THE
-//!    SETTLEMENT, once at the end of a transaction: what each root action
-//!    stored, in order, and what the system stored on its own account.
-//!    In a transaction of several actions that names the service,
-//!    `storage` has an entry for the root action that named it and for
-//!    each one after it. `system` holds, too, what blocks' starts stored
-//!    since a transaction was last settled (see below).
-//! 7. `sysStored(storage: StorageUsage)`. After the settlement: what the
-//!    system stored since, told only where it is not zero net.
-//! 8. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
-//!    which is the sender) before it offers a transaction to a block:
-//!    whether the block has room for another. NOT ASKED for the one
-//!    transaction that names the billing service (the next section).
-//!
-//! 2 to 5 are made for a transaction whose authority is checked: not for
-//! the transactions of a chain's first block. 6 and 7 are made for every
-//! transaction applied while the service is named, those too. None of 2
-//! to 7 is made in the two transactions of the next section.
-//!
-//! WHAT A BILLING SERVICE STORES IN ANY CALL OF THE INTERFACE IS THE
-//! SYSTEM'S OWN: no account is charged for it. 2, 3 and 4 are made before
-//! a transaction's first action has returned: `transact` takes what the
-//! service stored in them out of what that action is told to have stored,
-//! and tells it in `system` of 6. What it stores in 5 and 6 is told in 7.
-//! What it stores in 7, and in 1, is told to nobody: a service knows its
-//! own rows. (So a service may bring its figures up to the block being
-//! built in the first call a block makes of it, which is 2, and its rows
-//! are nobody's charge.)
-//!
-//! WHAT THAT COSTS IN `vserver`. In 2, the first call of every billed
-//! transaction: two reads, of the node's status row and of its disk
-//! pricing row; no write and no call when its figures are of the block.
-//! (It keeps no mark of having looked: each of its calls, and each read
-//! and write of those figures, reads the two rows again, so what it
-//! stores does not depend on what a node does with a service's memory
-//! between two runs.)
+//! WHAT THE INTERFACE'S CALLS COST IN `vserver`. In `startTransaction`,
+//! the first call of every billed transaction: two reads, of the node's
+//! status row and of its disk pricing row; no write and no call when its
+//! figures are of the block. (It keeps no mark of having looked: each of
+//! its calls, and each read and write of those figures, reads the two
+//! rows again, so what it stores does not depend on what a node does
+//! with a service's memory between two runs.)
 //! The first billed transaction after a block's start pays the roll and
 //! its writes, told as the system's. The roll is bounded whatever the
 //! number of blocks passed and whatever the time: at most 10,028 single
@@ -76,111 +29,11 @@
 //! was 1,386,294; a fall from the largest value to the lowest is then
 //! at most 200,000 rounds (96,283 and 158,241 at the defaults).
 //!
-//! # Two transactions call no billing service
-//!
-//! A call that aborts fails the transaction it is made in, and a billing
-//! service is a network's own code. So that one that ABORTS IN ITS CALLS,
-//! OR HAS NO CODE, can stop neither every block nor its own removal
-//! (gofractally/psibase#3478), two transactions make none of the calls 2
-//! to 7. Each is known by its form alone. (A service that DOES NOT RETURN
-//! from a call is not held by this: the run in which the queue asks it
-//! (8) has no time limit in either node program, and `setCpuLimit` has no
-//! upper bound. gofractally/psibase#3507.)
-//!
-//! - THE NODE'S OWN TRANSACTION AT A BLOCK'S START. A billing service is
-//!   not told that a block starts: `notifyBlock(block_num)` was that
-//!   call, and is no call of the interface. A service reads the block's
-//!   number and time itself (the node's status row, no call), at the
-//!   first call it gets in a block, and does there what it does once a
-//!   block, for the blocks that passed without a call too. WHAT THAT
-//!   TRANSACTION STORED IS NOT LOST: `transact` keeps it, added and
-//!   removed, in a row of its own, and hands it on in `system` of the
-//!   next `finishTx`. (Most starts store nothing net. One stores where
-//!   it is a chain's first, where it schedules a snapshot, and where the
-//!   event indexer stores at its own start.) What it added to the
-//!   write-only database is told to nobody.
-//! - THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE: exactly one
-//!   action, `transact::setBillingService`, sent by the account
-//!   `transact`. The service that is named is not called in it, and the
-//!   clock (`cpu-limit::getCpuTime`) is not read; the service it names
-//!   gets its start (1) and no other call. So a service that aborts in
-//!   its calls, or has no code, can be taken away, and another named.
-//!   The record of that transaction's application is written before its
-//!   action runs, so a service that counts what the chain holds in its
-//!   start has counted it; what the transaction stores after the start
-//!   has returned (its tail, after the action) is told to nobody: it has
-//!   no settlement. The same action from another sender, an action of
-//!   that name on another service, or the action beside another one, is
-//!   an ordinary transaction with all its calls.
-//!   THE WAY OUT ON A BOOTED CHAIN IS THIS ONE TRANSACTION, SIGNED BY
-//!   ENOUGH PRODUCERS: there `transact` answers to `root`, and `root` to
-//!   the producers' strong threshold, so it carries the claims of that
-//!   many producers' own accounts. A PROPOSAL IS NOT A WAY OUT: a
-//!   proposal's own transactions are billed, and are stopped by the
-//!   service they mean to remove.
-//!   THE QUEUE SERVICE OFFERS IT TO A BLOCK FIRST AND ASKS NOBODY: once
-//!   it has passed the checks of a push (its signatures and its trial
-//!   run among them) it waits in a table of the queue's own, which the
-//!   queue reads before it asks `can_push_tx` (8). A service that
-//!   aborts in that call, or never says yes, holds back every other
-//!   transaction and not this one. A NODE'S QUEUE OFFERS IT ONCE: where
-//!   the block it was offered to is given up, the queue does not offer
-//!   it again, and whoever sent it is not told: the same transaction
-//!   pushed again queues nothing while the first waits, and is answered
-//!   as a push that was taken is. Whoever sent it sends ANOTHER. ONE
-//!   EXCEPTION: after the verify services change, the queue queues
-//!   anew every transaction that waited before (`requeue`), this one
-//!   with a new entry, and offers it again unless the chain has it.
-//!   (And what the node program took from the queue and could not fit
-//!   into its block is the node program's to keep: it offers that
-//!   first to the next block it produces.) The order in which a node
-//!   offers what it holds is the node's own and no rule of a block;
-//!   `nextBillingSet` in the queue's source says the limits, and what
-//!   a pusher is told at each level it waits for.
-//!
-//! # The start action
-//!
-//! `transact::setBillingService(account)` is sent by the account
-//! `transact` alone. It writes the row and calls `startBilling` of that
-//! account; if the call aborts, the set fails and nothing is named. The
-//! service does not call `transact` to turn itself on, and it is not
-//! told when it is no longer named: a set to none, or to another service,
-//! calls nobody but the new one. NONE IS THE NULL ACCOUNT, in what is set
-//! and in what `getBillingService` answers: a chain starts with none and
-//! needs no billing service, and while none is named `transact` makes no
-//! call of this list.
-//!
-//! A billing service holds its start action to this:
-//!
-//! - the sender is `transact`, or it aborts;
-//! - `transact::getBillingService()` answers its own account, or it
-//!   aborts. Asked from inside the start it does, because the row is
-//!   written first; asked by hand later, it does only while the service
-//!   is named. So nobody starts the service who did not name it.
-//! - A SERVICE THAT KEEPS A COUNT OF WHAT THE CHAIN STORES TAKES IT HERE.
-//!   `transact` reads the node's counters when the start action has
-//!   RETURNED, and tells (`finishTx`, `sysStored`) of what is stored
-//!   after that reading only. So the count must hold every byte that is
-//!   stored when the action returns: what was there before, the row that
-//!   names the service, and the rows the service writes in the action
-//!   itself. Nothing is told twice and nothing falls between, in however
-//!   many transactions an installer sends its list.
-//!
-//! # What a billing service may send
-//!
-//! - `transact::systemWrite(enable: bool)`: taken from the service that
-//!   is named and from nobody else. What is stored between `true` and
-//!   `false` is the system's own, charged to no payer (`finishTx`'s
-//!   `system`).
-//! - `transact::getBillingService() -> AccountNumber`: anybody may ask.
-//!   The null account where none is named.
-//! - `cpu-limit::setCpuLimit(limit_ns: Option<u64>)`, in the run mode
-//!   `rpc`: another run limit for the transaction it is asked about
-//!   (`setBillableAcc`), in the place of the default that `transact`
-//!   armed for it (`transact::getRunLimit`: 200 ms until `transact` sets
-//!   another; gofractally/psibase#3471). The limit set last holds,
-//!   longer or shorter, and none leaves the default. `cpu-limit` takes a
-//!   limit from the service that is named, and from nobody else.
+//! WHAT `vserver` STORES ITSELF WHILE A TRANSACTION'S ACTIONS RUN (a row
+//! of fuel when an escrow is taken there, an account row made for an
+//! inviter) it measures with the node's counters, which it may read as a
+//! privileged service, and takes off the figure of the root action it
+//! was made in: nobody is charged for it.
 
 use async_graphql::SimpleObject;
 
@@ -366,6 +219,10 @@ mod service {
         BufferConfig, Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel,
         NetworkVariables, ServerSpecs, StorageCost,
     };
+    use crate::services::billing::{
+        BillingInit, QueueQuestion, SettlementStored, TransactionLimits, TransactionStart,
+        TransactionUsage,
+    };
     use crate::services::token_types::Quantity;
     use crate::*;
 
@@ -379,16 +236,17 @@ mod service {
         unimplemented!()
     }
 
-    /// THE START ACTION of the billing interface (the head of this file):
+    /// THE START ACTION of the billing interface (`services::billing`):
     /// the first call `transact` makes of a service it is told bills,
-    /// from inside `transact::setBillingService`.
+    /// from inside `transact::setBillingService`, with the block it is
+    /// started in.
     ///
     /// This service counts here what the chain stores, and derives the
     /// network's specs and the disk curve from the count. It refuses any
     /// sender but `transact`, refuses where `transact` does not name it
     /// as the service that bills, and refuses a second start.
     #[action]
-    fn startBilling() {
+    fn startBilling(facts: BillingInit) {
         unimplemented!()
     }
 
@@ -643,7 +501,7 @@ mod service {
     }
 
     /// Sets the processor time one unit of a transaction's stated proof gas
-    /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+    /// is billed as, in picoseconds (`endTransaction`). 0 bills nothing for
     /// proofs. The service itself sends this.
     #[action]
     fn cpu_proof_rate(ps_per_unit: u64) {
@@ -745,62 +603,66 @@ mod service {
         unimplemented!()
     }
 
-    /// Called by the system to indicate that the specified user has consumed a
-    /// given amount of network bandwidth.
+    /// THE START OF A TRANSACTION (`startTransaction` of the billing
+    /// interface), called by `transact` once, before the first action's
+    /// authority is checked: who pays, the size of the packed transaction
+    /// and the gas it states for the checks of its claims (both kept for
+    /// the end), and the block. The service brings its figures of a block
+    /// up to the block being built here: nobody reports a block's start
+    /// to it.
     ///
-    /// If billing is enabled, the user will be billed for the consumption of
-    /// this resource.
+    /// THE ANSWER IS THE TRANSACTION'S CPU LIMIT: what the payer's fuel
+    /// affords while billing is enabled, and none (`transact`'s default
+    /// stays) while it is not.
     #[action]
-    fn useNetSys(user: AccountNumber, amount_bytes: u64) {
+    fn startTransaction(start: TransactionStart) -> TransactionLimits {
         unimplemented!()
     }
 
-    /// Called by the system to indicate that the specified user has consumed a
-    /// given amount of CPU.
+    /// THE SETTLEMENT OF A TRANSACTION (`endTransaction` of the billing
+    /// interface), called by `transact` once, at its end
+    /// (gofractally/psibase#2437, gofractally/psibase#2445).
     ///
-    /// `amount_ns` is the time the transaction's own run took. `proof_gas`
-    /// is the gas the transaction STATES for the checks of its claims, in
-    /// the units a run is counted in (`claim_gas::gas` of its header's
-    /// `claimBudget` under the pair it is held to), whatever the checks
-    /// used; 0 for a transaction with no claim. It is billed as processor
-    /// time at the rate `cpu_proof_rate` sets, added to `amount_ns`
+    /// Where the service was started in the transaction, its payer (or
+    /// the reserve of it named since) is charged for the transaction's
+    /// size, as the start was told it, and for the time: `usage.cpuNs`,
+    /// the time the transaction's own run took, and with it the gas the
+    /// transaction STATES for the checks of its claims, in the units a
+    /// run is counted in (`claim_gas::gas` of its header's `claimBudget`
+    /// under the pair it is held to), whatever the checks used; 0 for a
+    /// transaction with no claim. The gas is billed as processor time at
+    /// the rate `cpu_proof_rate` sets, added to `cpuNs`
     /// (`claim_gas::billed_time`).
     ///
-    /// If billing is enabled, the user will be billed for the consumption of
-    /// this resource.
-    #[action]
-    fn useCpuSys(user: AccountNumber, amount_ns: u64, proof_gas: u64) {
-        unimplemented!()
-    }
-
-    /// The settlement of a transaction, called by `transact` once, at its
-    /// end (gofractally/psibase#2437, gofractally/psibase#2445).
+    /// `usage.storedByAction` has one entry per ROOT ACTION of the
+    /// transaction, in order: what that action and everything it called
+    /// stored, as the node counted it between two readings `transact`
+    /// took. What this service stored itself inside an action is taken
+    /// off that action's figure first. Each entry's bytes are applied in
+    /// order. Of the bytes removed, those up to the payer's bytes paid for
+    /// are the payer's own and the rest go to the pool of freed bytes. The
+    /// bytes added less the payer's own removed are then a USE of disk if
+    /// above zero, first from the payer's reservation and then from the
+    /// market (the curve's price and the surge fee), or a FREE into the
+    /// payer's reservation if below, which pays no tokens. The payer's
+    /// credit moves once, for the sum. The write-only bytes are recorded
+    /// and not charged. `usage.systemStored` is what the system's own
+    /// bookkeeping stored: taken from the bytes left, charged to nobody.
+    /// A transaction without a payer (the boot's) has all of it counted
+    /// as bytes nobody paid for.
     ///
-    /// `storage` has one entry per ROOT ACTION of the transaction, in
-    /// order: what that action and everything it called stored, as the
-    /// node counted it between two readings `transact` took. Each entry's
-    /// bytes are applied in order. Of the bytes removed, those up to the
-    /// payer's bytes paid for are the payer's own and the rest go to the
-    /// pool of freed bytes. The bytes added less the payer's own removed are then
-    /// a USE of disk if above zero, first from the payer's reservation
-    /// and then from the market (the curve's price and the surge fee), or
-    /// a FREE into the payer's reservation if below, which pays no
-    /// tokens. The payer's credit moves once, for the sum. The write-only
-    /// bytes are recorded and not charged. `system` is what the system's
-    /// own bookkeeping stored in the transaction: taken from the bytes
-    /// left, charged to nobody. A transaction without a payer (the boot's)
-    /// has all of it counted as bytes nobody paid for.
+    /// `usage.calledServices` is taken and nothing is done with it.
     #[action]
-    fn finishTx(storage: Vec<StorageUsage>, system: StorageUsage) {
+    fn endTransaction(usage: TransactionUsage) {
         unimplemented!()
     }
 
-    /// What the system stored after a transaction was settled (a credit
-    /// row settlement made, the block's event merkle tree), told by
-    /// `transact` when there is a net: accounted on the capacity curve,
-    /// charged to nobody.
+    /// What settlement itself stored (`settlementStored` of the billing
+    /// interface: a credit row settlement made), told by `transact` when
+    /// there is a net: accounted on the capacity curve, charged to
+    /// nobody.
     #[action]
-    fn sysStored(storage: StorageUsage) {
+    fn settlementStored(stored: SettlementStored) {
         unimplemented!()
     }
 
@@ -811,28 +673,12 @@ mod service {
         unimplemented!()
     }
 
-    /// Whether the current block can hold another transaction
+    /// Whether the block `block` names can hold another transaction
+    /// (`canPushTransaction` of the billing interface). Where the stored
+    /// figures are of an earlier block than the one asked about, nothing
+    /// has been used in that one yet.
     #[action]
-    fn can_push_tx() -> bool {
-        unimplemented!()
-    }
-
-    /// A notification called before the start of a transaction that specifies the primary
-    /// actor responsible for the transaction. Used for any pre-tx initialization.
-    /// (The service brings its figures of a block up to the block being
-    /// built here: nobody reports a block's start to it.)
-    #[action]
-    fn prestartTx(actor: AccountNumber) {
-        unimplemented!()
-    }
-
-    /// This action specifies which account is primarily responsible for
-    /// paying the bill for any consumed resources.
-    ///
-    /// A time limit for the execution of the current tx/query will be set based
-    /// on the resources available for the specified account.
-    #[action]
-    fn setBillableAcc(account: AccountNumber) {
+    fn canPushTransaction(block: QueueQuestion) -> bool {
         unimplemented!()
     }
 

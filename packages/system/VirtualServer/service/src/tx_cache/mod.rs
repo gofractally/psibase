@@ -8,6 +8,7 @@ pub mod billable;
 pub mod account;
 pub mod accrual;
 pub mod balance_cache;
+pub mod started;
 
 /// Mutably access a billing cache
 pub(crate) fn with_cache<T: 'static, R>(

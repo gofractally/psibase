@@ -239,6 +239,38 @@ pub(super) fn system_writes(
     )
 }
 
+/// WHAT A TRANSACTION STORED IN ALL UP TO ITS END, the record apart: what
+/// `transact` told as the system's AND what it told as the root actions',
+/// together, in the form of [`system_writes`].
+///
+/// For a transaction in which THE SERVICE WRITES ROWS OF ITS OWN INSIDE
+/// AN ACTION (a row of fuel made when an escrow is taken in
+/// `refresh_res` or `bill_to_sub`, an account row made for an inviter).
+/// `transact` marks nothing as the system's inside an action: those
+/// bytes are told in the action's figure, and the service, which
+/// measured the write, takes them off it itself
+/// (`tx_cache::started::taken_off`). Which of the two figures a refill
+/// lands in depends on where the escrow was taken (at the start, which
+/// is the system's by `transact`'s count, or in the action): the sum
+/// does not. THAT THE PAYER IS CHARGED FOR NONE OF IT is not in this
+/// figure: each test that uses it shows that beside it (the payer's
+/// billing event, or its row).
+pub(super) fn all_writes(
+    records: &Records,
+    chain: &psibase::Chain,
+    trace: &psibase::TransactionTrace,
+) -> SystemWrites {
+    let settled = trace
+        .storage_settled()
+        .expect("the transaction was settled");
+    SystemWrites(
+        settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64
+            + settled.user.objectiveAdded as i64
+            - settled.user.objectiveRemoved as i64
+            - records.net_of_one(chain),
+    )
+}
+
 /// WHAT ONE TRANSFER BY THE BILLING SERVICE ITSELF STORES IN THE TOKEN
 /// SERVICE'S HISTORY LOG, in billed bytes, on the system's account: the
 /// entry of a transfer between two accounts with no memo and no data
@@ -307,18 +339,18 @@ impl Records {
     }
 }
 
-/// What a transaction stored after it was settled, net, in billed bytes:
-/// what `Transact` told the service at the transaction's very end
-/// (`sysStored`); 0 when it told nothing.
+/// What settlement itself stored, net, in billed bytes: what `Transact`
+/// told the service when its settlement had returned
+/// (`settlementStored`); 0 when it told nothing.
 pub(super) fn stored_after(trace: &psibase::TransactionTrace) -> i64 {
     fn walk(atrace: &psibase::ActionTrace) -> i64 {
         let action = &atrace.action;
         let own = if action.service == Wrapper::SERVICE
-            && action.method == psibase::MethodNumber::from("sysStored")
+            && action.method == psibase::MethodNumber::from("settlementStored")
         {
-            let args =
-                psio::from_pssz::<crate::action_structs::sysStored>(&action.rawData).unwrap();
-            args.storage.objectiveAdded as i64 - args.storage.objectiveRemoved as i64
+            let args = psio::from_pssz::<crate::action_structs::settlementStored>(&action.rawData)
+                .unwrap();
+            args.stored.stored.objectiveAdded as i64 - args.stored.stored.objectiveRemoved as i64
         } else {
             0
         };
@@ -564,6 +596,87 @@ pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
     events
 }
 
+/// THE SETTLEMENT'S NAME as a trace says it: what [`refused_at`] answers
+/// for a charge refused when the transaction is settled. Every charge is
+/// asked for there: the size, the time and the disk.
+pub(super) fn at_settlement() -> String {
+    psibase::MethodNumber::from("endTransaction").to_string()
+}
+
+/// `transact` IS TOLD THAT NOBODY BILLS (the null account), by a
+/// transaction the producer stages as `transact`. From here on `transact`
+/// makes no call of the billing interface on this chain, and the service
+/// is called only by hand ([`billed_by_hand`]). What transactions store
+/// after this is told to nobody, so the books of disk are not looked at
+/// on such a chain.
+pub(super) fn transact_names_nobody(chain: &psibase::Chain) {
+    chain
+        .propose::<psibase::services::transact::Wrapper>(
+            PRODUCER_ACCOUNT,
+            psibase::services::transact::SERVICE,
+        )
+        .setBillingService(AccountNumber::new(0))
+        .get()
+        .unwrap();
+}
+
+/// THE TWO CALLS OF THE BILLING INTERFACE, SENT BY HAND AS `transact`, in
+/// one transaction the producer stages: a transaction of `payer`'s that
+/// is `net_bytes` long, states `claim_gas` for its proofs, ran `cpu_ns`
+/// nanoseconds and stored nothing. `startTransaction` and `endTransaction`
+/// and nothing between them.
+///
+/// ONLY ON A CHAIN WHOSE `transact` NAMES NOBODY
+/// ([`transact_names_nobody`]): there these two are the only calls the
+/// service gets in the transaction. Where `transact` names the service it
+/// makes the two calls itself, for the producer's staged transaction, and
+/// a second settlement in one transaction is refused by the service.
+///
+/// What it is for: a charge of a time and a stated gas chosen to the
+/// unit. A transaction a tester really runs is billed the time its run
+/// took, which is never the same twice.
+pub(super) fn billed_by_hand(
+    chain: &psibase::Chain,
+    payer: AccountNumber,
+    net_bytes: u32,
+    cpu_ns: u64,
+    claim_gas: u64,
+) -> ChainEmptyResult {
+    use psibase::services::billing::{TransactionStart, TransactionUsage};
+    let as_transact = |method: &str, arguments: Vec<u8>| psibase::Action {
+        sender: psibase::services::transact::SERVICE,
+        service: Wrapper::SERVICE,
+        method: psibase::MethodNumber::from(method),
+        rawData: arguments.into(),
+    };
+    // (The service reads the block from the node's status row, not from
+    // the record: the two members that name it are not looked at.)
+    let start = TransactionStart {
+        payer,
+        actor: payer,
+        netBytes: net_bytes,
+        claimGas: claim_gas,
+        blockNum: 0,
+        blockTime: psibase::BlockTime::from_ticks(0),
+    };
+    let usage = TransactionUsage {
+        cpuNs: cpu_ns,
+        systemStored: Default::default(),
+        storedByAction: Vec::new(),
+        calledServices: Vec::new(),
+    };
+    let result = psibase::services::staged_tx::Wrapper::push_from(chain, PRODUCER_ACCOUNT).propose(
+        vec![
+            as_transact("startTransaction", psio::to_pssz(&(start,))),
+            as_transact("endTransaction", psio::to_pssz(&(usage,))),
+        ],
+        true,
+    );
+    ChainEmptyResult {
+        trace: result.trace,
+    }
+}
+
 /// The innermost call of this service that failed: where a charge was
 /// refused.
 pub(super) fn refused_at(trace: &psibase::TransactionTrace) -> String {
@@ -585,12 +698,14 @@ pub(super) fn refused_at(trace: &psibase::TransactionTrace) -> String {
 }
 
 /// How many of the billing service's calls of the token service's `method`
-/// were made inside its own action `within`.
+/// were made inside its own action `within` (the action's name as it is
+/// declared: `startTransaction`, `endTransaction`).
 pub(super) fn called_in(trace: &psibase::TransactionTrace, within: &str, method: &str) -> usize {
     fn walk(atrace: &psibase::ActionTrace, inside: bool, within: &str, method: &str) -> usize {
         let action = &atrace.action;
-        let inside =
-            inside || (action.service == Wrapper::SERVICE && action.method.to_string() == within);
+        let inside = inside
+            || (action.service == Wrapper::SERVICE
+                && action.method == psibase::MethodNumber::from(within));
         let own = (inside
             && action.sender == Wrapper::SERVICE
             && action.service == Tokens::SERVICE

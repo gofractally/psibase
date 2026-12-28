@@ -483,7 +483,10 @@ fn reserve(chain: Chain) -> Result<(), psibase::Error> {
         .error_text()
         .unwrap()
         .contains("insufficient resource balance"));
-    assert_eq!(super::helpers::refused_at(&refused.trace), "finishtx");
+    assert_eq!(
+        super::helpers::refused_at(&refused.trace),
+        super::helpers::at_settlement()
+    );
     assert_eq!(refused.after.1, ran.after.1);
     // More than there is.
     assert!(try_run(&chain, vec![buy(ALICE, u64::MAX)])
