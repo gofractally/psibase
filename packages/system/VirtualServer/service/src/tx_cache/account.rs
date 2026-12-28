@@ -14,8 +14,8 @@
 //! no event is emitted for a movement.
 
 use crate::tables::tables::{DiskAccountRow, DiskAccountTable};
-use psibase::services::transact::Wrapper as Transact;
-use psibase::{AccountNumber, ServiceWrapper, Table};
+use crate::tx_cache::started::OwnWrite;
+use psibase::{AccountNumber, Table};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -88,9 +88,9 @@ pub fn update(account: AccountNumber, f: impl FnOnce(&mut DiskAccountRow)) {
 ///
 /// [DB WRITE] A new row is 206 billed bytes (a key of 19 bytes and a value
 /// of 110: 129 + 12 + 129 * 129 / 256), once per account. With
-/// `system`, a new row is bracketed as the system's own
-/// (`Transact::systemWrite`): for a write inside a user's action. At
-/// settlement everything is the system's already.
+/// `system`, a new row is measured as this service's own write
+/// (`OwnWrite`), and so is nobody's charge: for a write inside a user's
+/// action. At settlement everything is the system's already.
 pub fn write(account: AccountNumber, system: bool) {
     let Some((row, new)) = with(account, |cached| {
         let changed = match &cached.stored {
@@ -101,13 +101,9 @@ pub fn write(account: AccountNumber, system: bool) {
     }) else {
         return;
     };
-    let bracket = new && system;
-    if bracket {
-        Transact::call().systemWrite(true);
-    }
-    crate::db::write::<DiskAccountTable, _>().put(&row).unwrap();
-    if bracket {
-        Transact::call().systemWrite(false);
+    {
+        let _own = (new && system).then(OwnWrite::begin);
+        crate::db::write::<DiskAccountTable, _>().put(&row).unwrap();
     }
     with(account, |cached| cached.stored = Some(row));
 }

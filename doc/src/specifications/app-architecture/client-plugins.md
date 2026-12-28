@@ -1,7 +1,7 @@
 # Overview of the Design: client plugins and their hosts
 
 An app implements its client logic once, in a WebAssembly plugin. A web page and a
-terminal screen are views of the same plugin. `clpsi` runs the same bytes as the browser.
+terminal screen are views of the same plugin. `psicl` runs the same bytes as the browser.
 The test for any design decision is: _would it still make sense without a browser?_
 
 The design was adopted on 1 December 2026 and extended with schemas and live queries
@@ -12,13 +12,13 @@ on 17 December ([#2583](https://github.com/gofractally/psibase/issues/2583)).
 **The browser vault now holds the keys and signs, but transaction submission still
 depends on the legacy [Supervisor](supervisor.md).** Even an app that uses only
 client plugins needs the legacy `transact` plugin to submit a transaction in the
-browser. The terminal (`clpsi`) submits without either legacy component.
+browser. The terminal (`psicl`) submits without either legacy component.
 The principles below describe the target design.
 
 | Area / Component                                                                          | Status             | Notes                                                                                                                                                              |
 | ----------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [Shared broker](client-plugins/status.md#runtime-and-broker)                              | Implemented        | The browser and terminal build the same Rust code. A shared test suite for [behavioral parity](client-plugins/hosts.md#broker-behavioral-parity) is still planned. |
-| [Terminal sign-in](client-plugins/handoff.md)                                             | Implemented        | Users can sign in to `clpsi` through the browser.                                                                                                                  |
+| [Terminal sign-in](client-plugins/handoff.md)                                             | Implemented        | Users can sign in to `psicl` through the browser.                                                                                                                  |
 | [Browser key custody and digest signing](client-plugins/hosts.md#the-vault)               | Implemented        | The vault holds the private keys and signs transaction digests (`ks/sign`). The broker enforces policy but does not sign.                                          |
 | [Live queries](client-plugins/status.md#live-queries)                                     | Partly implemented | Profiles, Psi, Accounts and Contacts use live queries in both views. Plugin schemas support `Query`, but not yet `Mutation` or `Subscription`.                                              |
 | [Browser transaction submission](client-plugins/browser.md#signing-and-the-legacy-bridge) | Legacy path only   | The broker coordinates actions, but `Supervisor.hostSubmit` still uses the legacy `transact` plugin to pack, hash and submit the transaction.                      |
@@ -45,21 +45,21 @@ Every view uses the same plugin.
 | -------------------------- | ---------------------------- | --------------------------------------------------------------- | ------------------- |
 | Client plugin              | `/client/client-plugin.wasm` | The app's state, logic, permissions and commands.               | Any host            |
 | Web view                   | `/`                          | A web page built with HTML, JS and CSS.                         | A browser tab       |
-| Terminal view              | `/cli/cli.wasm`              | An interactive, full-screen terminal interface.                 | `clpsi`             |
+| Terminal view              | `/cli/cli.wasm`              | An interactive, full-screen terminal interface.                 | `psicl`             |
 | Desktop app view (planned) | `/gui.view.wasm`             | A graphical interface in a desktop window, outside the browser. | `gupsi` (not built) |
 
 "Plugin" alone does not say what it plugs into, hence _client plugin_. A view holds no logic.
 `psibase` (the existing tool) stays the tool for one-off operator commands, below this layer;
-`clpsi` is the user's interactive client.
+`psicl` is the user's interactive client.
 
 ## Shared client infrastructure
 
 Apps use these components without publishing them on their own domains.
 Despite its name, `supervisor.wasm` is the broker, not the legacy Supervisor.
 
-| Component                                             | What it does                                       | Browser                                                                                                         | Terminal (`clpsi`)                                   |
+| Component                                             | What it does                                       | Browser                                                                                                         | Terminal (`psicl`)                                   |
 | ----------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| [Broker](client-plugins/status.md#runtime-and-broker) | Routes messages and enforces who may talk to whom. | The host loads `supervisor.wasm`.                                                                               | `clpsi` links the same Rust code (`psibase_broker`). |
+| [Broker](client-plugins/status.md#runtime-and-broker) | Routes messages and enforces who may talk to whom. | The host loads `supervisor.wasm`.                                                                               | `psicl` links the same Rust code (`psibase_broker`). |
 | [Vault](client-plugins/hosts.md#the-vault)            | Holds signing keys and signs transaction digests.  | A TypeScript site on `vault.<network>`.                                                                         | `vault.wasm` runs in a separate process.             |
 | [Legacy Supervisor](supervisor.md)                    | Runs legacy plugins, including `transact`.         | Still required to [submit client-plugin transactions](client-plugins/browser.md#signing-and-the-legacy-bridge). | Not used.                                            |
 
@@ -69,7 +69,7 @@ Despite its name, `supervisor.wasm` is the broker, not the legacy Supervisor.
    local state and front-end business logic is in the client plugin. Every user action is a
    method on it; every display need is answered by it. Web, terminal and desktop app views
    share one data source and one command path, and a generic tool can drive an app
-   with no view at all (`clpsi call`, `clpsi describe`).
+   with no view at all (`psicl call`, `psicl describe`).
 2. **A view talks only to its own app's client plugin.** No other app's plugin, no fetch, no
    query text, no socket, no credential. _Why:_ whatever a view can do, any other view can do,
    and the broker can enforce it with one comparison.

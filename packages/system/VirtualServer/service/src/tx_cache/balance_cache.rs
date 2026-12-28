@@ -17,7 +17,7 @@
 //! * at the start of a transaction, when the fuel affords less CPU than
 //!   a block holds (`prepare`);
 //! * at the charge for the transaction's size, when the fuel does not
-//!   cover it (`charge_rate`);
+//!   cover it (`charge_rate`): the first thing of the transaction's end;
 //! * at settlement, when the fuel does not cover what the transaction
 //!   cost (`settle`);
 //! * when the payer asks (`refresh_res`), or closes a reserve.
@@ -28,21 +28,26 @@
 //!
 //! Charges are added without asking whether the payer can pay; settlement
 //! asks for everything at once and refuses the transaction if the fuel,
-//! refilled, does not cover it. ONE CHARGE IS ASKED FOR EARLY: the charge
-//! for the transaction's size, which comes before its actions run. A
-//! payer whose fuel on record does not cover it has its escrow read there
-//! (if this transaction's start did not read it) and is refused there if
-//! it still cannot pay: a transaction that cannot pay for its own bytes
-//! is not executed. (The design book's "Fuel" names the start, settlement
-//! and `refresh_res` and no other time: this fourth is kept on purpose,
-//! and costs a read only for a payer whose fuel is under the cost of its
-//! transaction's bytes.)
+//! refilled, does not cover it. ONE CHARGE IS ASKED FOR BY ITSELF: the
+//! charge for the transaction's size. A payer whose fuel on record does
+//! not cover it has its escrow read there (if this transaction's start
+//! did not read it) and is refused there if it still cannot pay.
+//!
+//! THAT CHARGE COMES AT THE TRANSACTION'S END, with the others
+//! (`endTransaction`): `transact` tells the size when it starts the
+//! transaction, before the first action's authority is checked, and who
+//! pays (the account, or a reserve its auth service names in that check)
+//! is known only after. So a transaction whose payer cannot pay for its
+//! bytes is run and then refused; it stores nothing, and what bounds the
+//! run is the limit this service answered the start with, which is what
+//! the payer's fuel affords.
 //!
 //! WHO PAYS FOR A ROW OF FUEL: nobody. Where a refill makes a row while
-//! the transaction's actions run, the row and the transfer are bracketed
-//! as the system's own (`Transact::systemWrite`), and a named reserve's
-//! row is freed the same way. What settlement writes comes after
-//! `Transact` read the transaction's storage and is nobody's either.
+//! the transaction's actions run, the row and the transfer are measured
+//! as this service's own write (`started::OwnWrite`) and taken off what
+//! the action stored, and a named reserve's row is freed the same way.
+//! What settlement writes comes after `Transact` read the transaction's
+//! storage and is nobody's either.
 
 use crate::fuel;
 use crate::math_utils::{add_or_fail, narrow_or_fail};
@@ -50,11 +55,11 @@ use crate::resource_type::ResourceType;
 use crate::tables::credit::{BILLING_HISTORY, BILLING_QUIET};
 use crate::tables::tables::{BillingConfig, Credit, UserSettings};
 use crate::tx_cache::account::{self, Moved};
+use crate::tx_cache::started::OwnWrite;
 use crate::tx_cache::{drain_cache, with_cache};
 use psibase::services::token_types::TID;
-use psibase::services::transact::Wrapper as Transact;
 use psibase::services::virtual_server::res_sub_tag;
-use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage};
+use psibase::{abort_message, AccountNumber, StorageUsage};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -185,13 +190,12 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     ));
     // A new row, a reserve's escrow row that the transfer frees, and the
     // rows a payment to the inviter and to its own inviter may make (two
-    // escrows each, the first time) are the system's own. (Inside `setBillableAcc`, and at
+    // escrows each, the first time) are the system's own: measured, to
+    // the end of this function. (Inside `startTransaction`, and at
     // settlement, `Transact` counts everything as the system's already,
-    // and the two calls change nothing.)
+    // and nothing is measured.)
     let system = !had_row || payer.1.is_some() || due.is_some();
-    if system {
-        Transact::call().systemWrite(true);
-    }
+    let _own = system.then(OwnWrite::begin);
     if due.is_some() {
         account::update(payer.0, |row| row.commission = 0);
     }
@@ -229,9 +233,6 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
         fuel::pay_commission(token, inviter, commission - second);
         fuel::pay_commission(token, inviter2, second);
     }
-    if system {
-        Transact::call().systemWrite(false);
-    }
     amount
 }
 
@@ -262,12 +263,12 @@ pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
 
 /// Adds a charge for bandwidth or CPU.
 ///
-/// THE CHARGE FOR THE TRANSACTION'S SIZE IS ASKED FOR AT ONCE: it comes
-/// before the transaction's actions run, and a payer that cannot pay for
-/// its bytes is refused there, so that nothing of it is executed. When
-/// the fuel on record does not cover it and the escrow was not read at
-/// this transaction's start, the escrow is read here, once (a refill).
-/// The CPU charge is not asked for here: settlement asks for everything.
+/// THE CHARGE FOR THE TRANSACTION'S SIZE IS ASKED FOR AT ONCE: it is the
+/// first charge of the transaction's end, and a payer that cannot pay
+/// for its bytes is refused there. When the fuel on record does not
+/// cover it and the escrow was not read at this transaction's start,
+/// the escrow is read here, once (a refill). The CPU charge is not
+/// asked for here: settlement asks for everything.
 pub fn charge_rate(
     token: TID,
     resource: ResourceType,
@@ -399,7 +400,7 @@ pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
         }
         credit
     });
-    Transact::call().systemWrite(true);
+    let _own = OwnWrite::begin();
     if total > 0 {
         account::update(account, |row| row.fuel = credit);
         account::write(account, false);
@@ -410,7 +411,6 @@ pub fn close_reserve(token: TID, account: AccountNumber, sub: String) -> u64 {
     if let Some(reserve) = reserve {
         reserve.remove();
     }
-    Transact::call().systemWrite(false);
     total
 }
 

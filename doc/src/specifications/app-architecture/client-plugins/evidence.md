@@ -32,7 +32,7 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    evidence is refused. The chain's key verifiers (`verify-k1`, `verify-r1`,
    `verify-br1`, `verify-384`) are refused whatever a package lists. That list is the `psibase` crate's
    allowed verifiers of every key type (`KeyType::allowed_verifiers`,
-   `rust/psibase/src/verifier.rs`; a test in `clpsi` holds the two together). A new key
+   `rust/psibase/src/verifier.rs`; a test in `psicl` holds the two together). A new key
    type is added to it in the same change as its verifier.
 2. **Only on a transaction that needs no question: the view that started it is the opener's
    app's, and every action is the opener's app's or was added by its own service's plugin
@@ -78,7 +78,7 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    context of its own under the node's proof watchdog (`ForkDb.hpp`, `proofBC.verifyProof`;
    `BlockContext::verifyProof`), while `transact` bills the packed transaction's bytes,
    which hold the claims and not the proofs, and the transaction's own time
-   (`Transact.cpp`, `useNetSys` / `useCpuSys`). For the same reason the fuel app is asked
+   (`Transact.cpp`: `netBytes` of `startTransaction`, `cpuNs` of `endTransaction`). For the same reason the fuel app is asked
    nothing about evidence: a quote for a charge the chain does not make would mislead.
 4. **Opaque.** The claim and the proof are the plugin's bytes. No host interprets them and
    they have no part in which keys sign: claims = the signer's key claim, then the
@@ -98,7 +98,7 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
   (`rust/psibase_client_plugin/src/host.rs`). The broker applies its rules: the host's list
   of an app's verify services, the key verifiers refused, and the rules for shared
   transactions above.
-- **Terminal.** `clpsi` reads the list from `packages` and `auth-delg`, puts the claims
+- **Terminal.** `psicl` reads the list from `packages` and `auth-delg`, puts the claims
   after the key's claim and the proofs after the signature, and says what a transaction
   carried. `packages/deprecated/EthBridge/tests/evidence_test.py`, run by hand, publishes an
   ETH bridge deposit with its proof from a client plugin against a node.

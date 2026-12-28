@@ -5,7 +5,7 @@
 // service (door.ts: `/pql`, and `/pql-schema` for the schema), as the user,
 // with the floor, the answer's bytes as they are and the block they are of;
 // and on the event socket for a subscription. The rules are those of
-// rust/clpsi (node.rs `read`, driver.rs `subscription`).
+// rust/psicl (node.rs `read`, driver.rs `subscription`).
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";

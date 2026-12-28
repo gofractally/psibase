@@ -211,10 +211,13 @@ pub(super) fn enable_billing_with_receiver(
 
 /// What a transaction stored on the system's account, net, in billed
 /// bytes, as `Transact` told it at settlement (gofractally/psibase#2437),
-/// LESS THE RECORD OF THE TRANSACTION ITSELF, to be compared with what it
+/// LESS THE RECORD OF THE TRANSACTION ITSELF AND LESS WHAT WAITED FROM
+/// BEFORE IT ([`Waiting`]: what the settlement before stored, which
+/// `Transact` hands on with this one), to be compared with what it
 /// stored besides: `assert_eq!(system_writes(&records, &chain, &trace),
 /// vec![…])`, an empty list for nothing. The comparison is exact. What
-/// settlement itself writes comes after that reading (`stored_after`).
+/// settlement itself writes comes after that reading, and is told with
+/// the next settlement (`stored_after`).
 ///
 /// THE RECORD OF THE TRANSACTION (gofractally/psibase#2512), for one that
 /// is not sequenced, is a row of its own in `transact`'s table of applied
@@ -235,7 +238,41 @@ pub(super) fn system_writes(
     SystemWrites(
         settled.system.objectiveAdded as i64
             - settled.system.objectiveRemoved as i64
-            - records.net_of_one(chain),
+            - records.net_of_one(chain)
+            - records.waited().net(),
+    )
+}
+
+/// WHAT A TRANSACTION STORED IN ALL UP TO ITS END, the record apart: what
+/// `transact` told as the system's AND what it told as the root actions',
+/// together, in the form of [`system_writes`].
+///
+/// For a transaction in which THE SERVICE WRITES ROWS OF ITS OWN INSIDE
+/// AN ACTION (a row of fuel made when an escrow is taken in
+/// `refresh_res` or `bill_to_sub`, an account row made for an inviter).
+/// `transact` marks nothing as the system's inside an action: those
+/// bytes are told in the action's figure, and the service, which
+/// measured the write, takes them off it itself
+/// (`tx_cache::started::taken_off`). Which of the two figures a refill
+/// lands in depends on where the escrow was taken (at the start, which
+/// is the system's by `transact`'s count, or in the action): the sum
+/// does not. THAT THE PAYER IS CHARGED FOR NONE OF IT is not in this
+/// figure: each test that uses it shows that beside it (the payer's
+/// billing event, or its row).
+pub(super) fn all_writes(
+    records: &Records,
+    chain: &psibase::Chain,
+    trace: &psibase::TransactionTrace,
+) -> SystemWrites {
+    let settled = trace
+        .storage_settled()
+        .expect("the transaction was settled");
+    SystemWrites(
+        settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64
+            + settled.user.objectiveAdded as i64
+            - settled.user.objectiveRemoved as i64
+            - records.net_of_one(chain)
+            - records.waited().net(),
     )
 }
 
@@ -269,16 +306,82 @@ impl PartialEq<Vec<i64>> for SystemWrites {
 /// 51.
 pub(super) const TRANSACTION_RECORD: i64 = psibase::storage_cost(23, 12) as i64;
 
-/// `transact`'s rows of applied transactions as they stood at one moment.
-pub(super) struct Records(Vec<(Vec<u8>, usize)>);
+/// `transact`'s rows of applied transactions as they stood at one moment,
+/// and what waited in its row for the next settlement at that moment.
+pub(super) struct Records(Vec<(Vec<u8>, usize)>, Waiting);
 
-/// `transact`'s rows of applied transactions as they stand now: read
-/// before a transaction, to say afterwards what its record came to.
+/// `transact`'s rows of applied transactions as they stand now, and what
+/// waits for the next settlement: read before a transaction, to say
+/// afterwards what its record came to and what it was handed from before.
 pub(super) fn records(chain: &psibase::Chain) -> Records {
-    Records(transaction_record_rows(chain))
+    Records(transaction_record_rows(chain), waiting(chain))
+}
+
+/// WHAT WAITS IN `transact`'S ROW FOR THE NEXT SETTLEMENT
+/// (gofractally/psibase#3478; `transact`'s table 8, one row of two
+/// counts). A transaction has two calls of its billing service and none
+/// after its end: what a settlement itself stores (a credit row or a disk
+/// account row it makes, an escrow it takes), what the save of the event
+/// tree's root stores after it, and what a block's start stores, are told
+/// to nobody when they happen. `transact` keeps them, added and removed,
+/// with the row's own bytes, and the next settlement is told of them in
+/// the system's bytes and takes the row away. UNTIL THEN THE SERVICE'S
+/// COUNT OF WHAT THE CHAIN HOLDS IS BEHIND BY WHAT THE ROW HOLDS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Waiting {
+    /// The row's two counts; nothing where no row is
+    pub added: u64,
+    pub removed: u64,
+    /// What the row itself is counted as, where it is there. It is in
+    /// `added`, from when the row was made.
+    pub own_row: u64,
+}
+
+impl Waiting {
+    /// What the chain holds that the service was not told of yet, in
+    /// billed bytes: the row's own bytes are in it.
+    pub(super) fn held(&self) -> i64 {
+        self.added as i64 - self.removed as i64
+    }
+
+    /// What the next settlement is told for it in the system's bytes,
+    /// added and removed: the row's own bytes are in both (it was made,
+    /// and that settlement takes it away).
+    pub(super) fn told(&self) -> (u64, u64) {
+        (self.added, self.removed + self.own_row)
+    }
+
+    /// The net of what the next settlement is told for it: what was
+    /// stored after the last reading a settlement was given, the row
+    /// apart.
+    pub(super) fn net(&self) -> i64 {
+        self.held() - self.own_row as i64
+    }
+}
+
+/// What waits in `transact`'s row now ([`Waiting`]); nothing where no row
+/// is.
+pub(super) fn waiting(chain: &psibase::Chain) -> Waiting {
+    let key = psio::to_key(&(psibase::services::transact::SERVICE, 8u16, 0u8));
+    match chain.kv_get_bytes(psibase::DbId::Service, &key) {
+        None => Waiting::default(),
+        Some(row) => {
+            let (added, removed): (u64, u64) = psio::from_pssz(&row).expect("two counts");
+            Waiting {
+                added,
+                removed,
+                own_row: psibase::storage_cost(key.len() as u64, row.len() as u64),
+            }
+        }
+    }
 }
 
 impl Records {
+    /// What waited for the next settlement when these were read.
+    pub(super) fn waited(&self) -> Waiting {
+        self.1
+    }
+
     /// How many of the rows have gone since, and how many are new.
     pub(super) fn changed(&self, chain: &psibase::Chain) -> (usize, usize) {
         let now = transaction_record_rows(chain);
@@ -307,31 +410,56 @@ impl Records {
     }
 }
 
-/// What a transaction stored after it was settled, net, in billed bytes:
-/// what `Transact` told the service at the transaction's very end
-/// (`sysStored`); 0 when it told nothing.
-pub(super) fn stored_after(trace: &psibase::TransactionTrace) -> i64 {
-    fn walk(atrace: &psibase::ActionTrace) -> i64 {
-        let action = &atrace.action;
-        let own = if action.service == Wrapper::SERVICE
-            && action.method == psibase::MethodNumber::from("sysStored")
-        {
-            let args =
-                psio::from_pssz::<crate::action_structs::sysStored>(&action.rawData).unwrap();
-            args.storage.objectiveAdded as i64 - args.storage.objectiveRemoved as i64
-        } else {
-            0
-        };
-        own + atrace
-            .inner_traces
-            .iter()
-            .map(|inner| match &inner.inner {
-                InnerTraceEnum::ActionTrace(child) => walk(child),
-                _ => 0,
-            })
-            .sum::<i64>()
-    }
-    trace.action_traces.iter().map(walk).sum()
+/// What the settlement of the transaction just applied stored itself,
+/// net, in billed bytes: what waits in `transact`'s row for the next
+/// settlement ([`Waiting`]), the row apart; 0 when nothing waits. What
+/// the save of the event tree's root stored after that settlement is in
+/// it too.
+///
+/// AND WHAT THE START OF A BLOCK SINCE STORED, where one has started (the
+/// tester starts a block after every call it pushes for a test). After a
+/// transaction with no proven event that is nothing. AFTER ONE WITH A
+/// PROVEN EVENT IT IS NOT, AND IT CAN BE LESS THAN NOTHING. Such a start
+/// empties the tree's row, so what the save added comes off again; and
+/// the merkle service takes the block's root into its row of the range,
+/// which holds one hash for each set bit of the count of blocks: a root
+/// that completes subtrees leaves that row SHORTER than it was (five
+/// hashes to three is 120 billed bytes less), and at a range's end the
+/// row goes. Read after such a start the figure is the start's and says
+/// nothing of the transaction: for a transaction with a proven event it
+/// is read before the start ([`stored_before_the_start`]).
+///
+/// (ONE CASE IS LEFT AS IT IS: the start of the block that ends a range,
+/// every 128th by default, removes the range's row whatever the block
+/// before it held, so a figure read after THAT start is less by the row
+/// even with no proven event in the transaction. No test here reads one
+/// that far along its chain.)
+pub(super) fn stored_after(chain: &psibase::Chain) -> i64 {
+    waiting(chain).net()
+}
+
+/// THE LEAST A PROVEN EVENT LEAVES WAITING, for the first transaction of
+/// its block that has one and whose settlement stored nothing itself: the
+/// tree's row, which the block's start left empty, is saved after the
+/// settlement with one hash in it, 32 bytes longer, and a row is counted
+/// at least a byte more for each byte it is longer
+/// (`psibase::storage_cost`).
+pub(super) const ONE_HASH: i64 = 32;
+
+/// PUSHES `action` AS A TRANSACTION OF ITS OWN AND READS WHAT IT LEFT
+/// WAITING ([`stored_after`]) BEFORE THE NEXT BLOCK STARTS; then starts
+/// that block, as the tester does after a call it pushes for a test, so
+/// the blocks are the same as with such a call. Returns the trace and
+/// the figure. For a transaction with a proven event: see
+/// [`stored_after`].
+pub(super) fn stored_before_the_start(
+    chain: &psibase::Chain,
+    action: psibase::Action,
+) -> (psibase::TransactionTrace, i64) {
+    let trace = push_actions(chain, vec![action]);
+    let waits = stored_after(chain);
+    chain.start_block();
+    (trace, waits)
 }
 
 /// What is in an escrow, asked by its beneficiary. Asked as a query, which is
@@ -564,6 +692,87 @@ pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
     events
 }
 
+/// THE SETTLEMENT'S NAME as a trace says it: what [`refused_at`] answers
+/// for a charge refused when the transaction is settled. Every charge is
+/// asked for there: the size, the time and the disk.
+pub(super) fn at_settlement() -> String {
+    psibase::MethodNumber::from("endTransaction").to_string()
+}
+
+/// `transact` IS TOLD THAT NOBODY BILLS (the null account), by a
+/// transaction the producer stages as `transact`. From here on `transact`
+/// makes no call of the billing interface on this chain, and the service
+/// is called only by hand ([`billed_by_hand`]). What transactions store
+/// after this is told to nobody, so the books of disk are not looked at
+/// on such a chain.
+pub(super) fn transact_names_nobody(chain: &psibase::Chain) {
+    chain
+        .propose::<psibase::services::transact::Wrapper>(
+            PRODUCER_ACCOUNT,
+            psibase::services::transact::SERVICE,
+        )
+        .setBillingService(AccountNumber::new(0))
+        .get()
+        .unwrap();
+}
+
+/// THE TWO CALLS OF THE BILLING INTERFACE, SENT BY HAND AS `transact`, in
+/// one transaction the producer stages: a transaction of `payer`'s that
+/// is `net_bytes` long, states `claim_gas` for its proofs, ran `cpu_ns`
+/// nanoseconds and stored nothing. `startTransaction` and `endTransaction`
+/// and nothing between them.
+///
+/// ONLY ON A CHAIN WHOSE `transact` NAMES NOBODY
+/// ([`transact_names_nobody`]): there these two are the only calls the
+/// service gets in the transaction. Where `transact` names the service it
+/// makes the two calls itself, for the producer's staged transaction, and
+/// a second settlement in one transaction is refused by the service.
+///
+/// What it is for: a charge of a time and a stated gas chosen to the
+/// unit. A transaction a tester really runs is billed the time its run
+/// took, which is never the same twice.
+pub(super) fn billed_by_hand(
+    chain: &psibase::Chain,
+    payer: AccountNumber,
+    net_bytes: u32,
+    cpu_ns: u64,
+    claim_gas: u64,
+) -> ChainEmptyResult {
+    use psibase::services::billing::{TransactionStart, TransactionUsage};
+    let as_transact = |method: &str, arguments: Vec<u8>| psibase::Action {
+        sender: psibase::services::transact::SERVICE,
+        service: Wrapper::SERVICE,
+        method: psibase::MethodNumber::from(method),
+        rawData: arguments.into(),
+    };
+    // (The service reads the block from the node's status row, not from
+    // the record: the two members that name it are not looked at.)
+    let start = TransactionStart {
+        payer,
+        actor: payer,
+        netBytes: net_bytes,
+        claimGas: claim_gas,
+        blockNum: 0,
+        blockTime: psibase::BlockTime::from_ticks(0),
+    };
+    let usage = TransactionUsage {
+        cpuNs: cpu_ns,
+        systemStored: Default::default(),
+        storedByAction: Vec::new(),
+        calledServices: Vec::new(),
+    };
+    let result = psibase::services::staged_tx::Wrapper::push_from(chain, PRODUCER_ACCOUNT).propose(
+        vec![
+            as_transact("startTransaction", psio::to_pssz(&(start,))),
+            as_transact("endTransaction", psio::to_pssz(&(usage,))),
+        ],
+        true,
+    );
+    ChainEmptyResult {
+        trace: result.trace,
+    }
+}
+
 /// The innermost call of this service that failed: where a charge was
 /// refused.
 pub(super) fn refused_at(trace: &psibase::TransactionTrace) -> String {
@@ -585,12 +794,14 @@ pub(super) fn refused_at(trace: &psibase::TransactionTrace) -> String {
 }
 
 /// How many of the billing service's calls of the token service's `method`
-/// were made inside its own action `within`.
+/// were made inside its own action `within` (the action's name as it is
+/// declared: `startTransaction`, `endTransaction`).
 pub(super) fn called_in(trace: &psibase::TransactionTrace, within: &str, method: &str) -> usize {
     fn walk(atrace: &psibase::ActionTrace, inside: bool, within: &str, method: &str) -> usize {
         let action = &atrace.action;
-        let inside =
-            inside || (action.service == Wrapper::SERVICE && action.method.to_string() == within);
+        let inside = inside
+            || (action.service == Wrapper::SERVICE
+                && action.method == psibase::MethodNumber::from(within));
         let own = (inside
             && action.sender == Wrapper::SERVICE
             && action.service == Tokens::SERVICE

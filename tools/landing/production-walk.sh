@@ -9,7 +9,7 @@
 # WHAT HAS AND HAS NOT BEEN SHOWN (2026-12-14, on a Mac):
 # - The whole walk, on a chain made by Create on a node with no test flag: part 1's 17 steps, then part 2's 18 (a
 #   person, the terminal), with nothing supplied from outside the tree: part 1's browser and the psibase command
-#   trust the CA in PSIBASE_CA, and the tree's build puts clpsi and vault.wasm in <build-dir>/rust/release.
+#   trust the CA in PSIBASE_CA, and the tree's build puts psicl and vault.wasm in <build-dir>/rust/release.
 # - Each fault of production-walk-person-faults.mjs and production-walk-terminal-faults.mjs, on a chain of its own,
 #   failed the run where its line says; that was shown when part 1 had 16 steps and has not been run again since.
 # - NOT SHOWN: sign-up by a real provider (GitHub: the development provider stands for it); a real passkey device.

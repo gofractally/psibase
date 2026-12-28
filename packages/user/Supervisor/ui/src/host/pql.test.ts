@@ -2,7 +2,7 @@
 // GraphQL text is compiled in the host (pql.ts): a plugin sends text and
 // reads a GraphQL answer, and for a service that publishes a pql schema the
 // wire carries the compiled query to `/pql`. The service here is the one of
-// rust/clpsi/src/pql.rs's tests: pql-fixture.json holds its schemas, and for
+// rust/psicl/src/pql.rs's tests: pql-fixture.json holds its schemas, and for
 // each text the request THAT host sends and the answer it reads, so this
 // host is held to the same bytes and the same JSON.
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1023,7 +1023,7 @@ describe("an amount with its decimal places, by the schema: its decimal number",
     });
 });
 
-// The same through a compiled query: the terminal's host (rust/clpsi/src/pql.rs, `a_decimal_is_written_
+// The same through a compiled query: the terminal's host (rust/psicl/src/pql.rs, `a_decimal_is_written_
 // and_read_as_its_decimal_number`) wrote the request for each text and the JSON it reads from the answer;
 // this host sends the same bytes (an amount as an argument, in every spelling) and writes the same JSON.
 describe("an amount with its decimal places, in a compiled query and its answer", () => {

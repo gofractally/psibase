@@ -28,7 +28,7 @@ box's secret and an app's sealed or opened bytes. From it the vault process answ
 plugins' `app_decap`, `app_sign`, `app_pub` and `app_xpub`, and seals and opens an app's own
 data of the account (`app_seal`, `app_open`: the same key, bound text and wrapping as the
 browser vault's, so a file sealed in the browser opens in the terminal and the reverse), as
-the browser's vault does. Those calls are made to clpsi, THE CLI SUPERVISOR, which asks its
+the browser's vault does. Those calls are made to psicl, THE CLI SUPERVISOR, which asks its
 vault: no key of the account goes into a view's or a plugin's wasm.
 
 A record without `secret`, or with one that is not 32 bytes, is refused: a sign-in through
@@ -36,7 +36,7 @@ the browser always hands it over (an account signed in from a KEY FILE has none,
 plugin that asks for its key in an app is told `vault-locked`, with the way on). What
 `secret` gives whoever opens the record is more than the signing key and outlives it:
 everything sealed to the account in every app, its apps' sealed data and settings, and its
-wallets could be derived from it; replacing the signing key takes none of that back. clpsi
+wallets could be derived from it; replacing the signing key takes none of that back. psicl
 overwrites its own copies of the private key and of the secret when it is done with the
 record, and the sign-in and the vault process set their core-file limit to 0 before they hold
 any of it.

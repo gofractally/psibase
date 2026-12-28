@@ -75,8 +75,9 @@ fn depth_of(
 /// counted towards `maxServicesPerTransaction` like any service called.
 const DB: AccountNumber = account!("db");
 
-/// The service asked for the time a run took (by `transact`) and for a run
-/// limit (by this service). Both are asked IN ANOTHER RUN MODE (RPC), and
+/// The service asked for the time a run took (by `transact`; a run's
+/// limit is no call of it: this service answers it to `transact`, which
+/// sets it). It is asked IN ANOTHER RUN MODE (RPC), and
 /// the names called in another run mode are not counted towards
 /// `maxServicesPerTransaction`: they have a count of their own
 /// (doc/consensus/service-count.md, "Calls in another run mode").
@@ -207,16 +208,19 @@ fn the_producers_set_the_call_limits_with_billing_on(
                 actions_of(trace, CPU_LIMIT)
             );
             // THE ONE NAME THAT IS NOT COUNTED, BY NAME: the trace shows it,
-            // and every call of it is one of the two that are made in
-            // another run mode.
+            // and every call of it is the one that is made in another run
+            // mode.
             assert!(
                 names.contains(&CPU_LIMIT),
                 "{what}: {CPU_LIMIT} is not in the trace"
             );
-            let asked = BTreeSet::from(["getCpuTime".to_string(), "setCpuLimit".to_string()]);
-            assert!(
-                actions_of(trace, CPU_LIMIT).is_subset(&asked),
-                "{what}: {CPU_LIMIT} is called for more than the time and the limit of a run"
+            // (a method's own text, as `actions_of` reads it from the
+            // trace: a method number says its name in lower case)
+            let asked = BTreeSet::from([method!("getCpuTime").to_string()]);
+            assert_eq!(
+                actions_of(trace, CPU_LIMIT),
+                asked,
+                "{what}: {CPU_LIMIT} is called for more than the time of a run"
             );
             // (and `db`, through which a table is opened, is in every one
             // of them, and counted)

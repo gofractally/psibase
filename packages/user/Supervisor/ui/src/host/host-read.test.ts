@@ -4,7 +4,7 @@
 // answers below it (`read_at`), no read is below the block of the session's
 // own last applied transaction (the floor), a receipt names its block, and
 // a service the host does not have is refused in the one form a plugin
-// recognises. The rules are those of rust/clpsi/src/driver.rs.
+// recognises. The rules are those of rust/psicl/src/driver.rs.
 import { describe, expect, it } from "vitest";
 
 import type { HostCall } from "./broker";

@@ -21,9 +21,9 @@
 //! is what reads and writes for it.
 //!
 //! * `bring_up` STORES them. It is the first thing in every call
-//!   `transact` makes of this service in a transaction (`prestartTx`,
-//!   `setBillableAcc`, `useNetSys`, `useCpuSys`, `finishTx`,
-//!   `sysStored`), and before any other write of one of these rows
+//!   `transact` makes of this service in a transaction
+//!   (`startTransaction`, `endTransaction`), and before any other write
+//!   of one of these rows
 //!   (`RateLimitPricing::save`, `CapacityPricing::put`): so a write
 //!   never lands on figures of an earlier block.
 //! * WHICH BLOCK THE STORED FIGURES ARE OF IS READ FROM THE ROW THAT
@@ -45,7 +45,7 @@
 //!
 //! THE LOOK: one read of the node's status row and one of the disk
 //! pricing row; no write and no call when the figures are of the block.
-//! It is made in each of the six calls `transact` makes of this service
+//! It is made in each of the calls `transact` makes of this service
 //! in a billed transaction, before each write of one of the rows
 //! (`save`, `put`), and in each read of a row of bandwidth or of CPU
 //! (`RateLimitPricing::get`), of the points and of the bars; a read of
@@ -59,7 +59,8 @@
 //! history event when a bar has closed or a tenth block has passed).
 //! What they store is the system's own, as everything is that this
 //! service stores in a call of the billing interface: `transact` tells
-//! it in `system` of `finishTx`, and no account is charged for it.
+//! it in `systemStored` of `endTransaction`, and no account is charged
+//! for it.
 //!
 //! The roll itself is bounded whatever the number of blocks passed and
 //! whatever the time. It is taken in two parts where a tenth block
@@ -122,10 +123,15 @@ fn passed() -> Option<(CapacityPricing, Span)> {
     Some((pricing, span))
 }
 
-/// WHETHER THE FIGURES STORED ARE OF AN EARLIER BLOCK than the one this
-/// run is in: then nothing has been used in this block yet.
-pub fn behind_the_block() -> bool {
-    passed().is_some()
+/// WHETHER THE FIGURES STORED ARE OF AN EARLIER BLOCK than `block`: then
+/// nothing has been used in that block yet. One read, of the disk
+/// pricing row; the node's status row is not read (the queue's question
+/// names the block it asks about). Not so where the row holds no
+/// figures yet (`behind`).
+pub fn stored_before(block: u32) -> bool {
+    CapacityPricing::stored(ResourceType::Disk).is_some_and(|pricing| {
+        pricing.surge.adjuster.window_seconds != 0 && pricing.surge.block < block
+    })
 }
 
 fn stored_points() -> IndexPoints {

@@ -10,7 +10,7 @@ The web wallet's pages (`packages/user/Tokens/ui`) use the wallet's client plugi
 - The tokens client plugin complete: the issuer's commands, an icon (stored through the Files app, `ipfs`), ownership (through
   nft's), deposits and withdrawals, standing permissions for other apps with payments under
   them, another app's read of balances; and its terminal view with a screen or a command for
-  each. `clpsi` shows a transaction that crosses apps with its arguments decoded by the
+  each. `psicl` shows a transaction that crosses apps with its arguments decoded by the
   services' schemas.
 
 In the terminal (each covered by `wallet_test.py` and native
@@ -30,7 +30,7 @@ tests):
   for every id nothing is under). The wallet's plugin adds its `transfer` WITH ITS WORD that
   the user allowed it (`SharedTransaction::add_allowed`, `Once` or `Standing`:
   gofractally/psibase#2463), and both hosts then sign the asker's one transaction with no
-  further question: `clpsi` asks nothing after the wallet's screen, and the browser host
+  further question: `psicl` asks nothing after the wallet's screen, and the browser host
   signs it under its check's JOINED branch (each other app's service named by the broker with
   how its own plugin said the user allowed it, `once` or `standing`, on that plugin's word). An
   action another app's plugin adds WITHOUT that word is asked about in the terminal and
@@ -110,8 +110,8 @@ amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app 
   (`pick`: `host.present`, `needs-user`, the choice kept in a persistent table until the
   app's call is delivered once more) or a name resolved (`resolve`, under a permission
   asked once, as profiles'). A terminal view. Tested against a played host and a played
-  plugin only (`client-plugin/tests`, `cli-view/tests`): NOT yet run under `clpsi` or the
-  browser host against a node (`packages/user/Contacts/test/contacts_clpsi_test.py` is
+  plugin only (`client-plugin/tests`, `cli-view/tests`): NOT yet run under `psicl` or the
+  browser host against a node (`packages/user/Contacts/test/contacts_psicl_test.py` is
   written for that and has not been run). The page (`packages/user/Contacts/ui`, a view of the client plugin through
   `clientPlugin()`) is built, with `/approve.html` and `/welcome.html`; the layout mock is
   `packages/user/Contacts/ui/MOCK.md`. _Not built:_ a way for an app's page in a browser to send the
@@ -121,7 +121,7 @@ amount_units, memo)` (the mirror of `deposit_into`: out of what the CALLING app 
 
 ## Forum
 
-- **Forum's terminal view** (not yet run under `clpsi` against a node). `packages/user/Forum/cli-view`, built as
+- **Forum's terminal view** (not yet run under `psicl` against a node). `packages/user/Forum/cli-view`, built as
   `/cli/cli.wasm` beside Forum's client plugin (`CLI_VIEW_APPS`). It calls only
   `forum-client-api`: the directory, the user's communities and invitations, a community's
   front page (for a members-only community seen from outside: its name, description, member

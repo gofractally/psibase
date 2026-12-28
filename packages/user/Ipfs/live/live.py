@@ -92,17 +92,19 @@ def push(sender, *actions, service='ipfs', trace=False):
 
 def storage_settled(said):
     """What a transaction's own actions stored, net, in billed bytes, from its trace: the
-    counts `transact` gave the billing service when it settled the transaction
-    (`vserver::finishTx`, once a transaction; gofractally/psibase#2437). None: no such action
+    counts `transact` gave the billing service when it ended the transaction
+    (`vserver::endTransaction`, once a transaction: the record `usage`, member
+    `storedByAction`; gofractally/psibase#2437). None: no such action
     in the trace (billing is not installed, or the trace did not fit)."""
     found = []
 
     def walk(node):
         if isinstance(node, dict):
             action = node.get('action')
-            if isinstance(action, dict) and action.get('service') == 'vserver' and action.get('method') == 'finishTx' and isinstance(action.get('data'), dict):
+            if isinstance(action, dict) and action.get('service') == 'vserver' and action.get('method') == 'endTransaction' and isinstance(action.get('data'), dict):
                 # One entry for each action of the transaction (gofractally/psibase#2445).
-                storage = action['data'].get('storage') or []
+                usage = action['data'].get('usage')
+                storage = (usage.get('storedByAction') if isinstance(usage, dict) else None) or []
                 parts = storage if isinstance(storage, list) else [storage]
                 found.append(sum(int(part.get('objectiveAdded', 0)) - int(part.get('objectiveRemoved', 0)) for part in parts))
             for value in node.values():

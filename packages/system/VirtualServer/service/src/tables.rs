@@ -304,8 +304,9 @@ pub mod tables {
         pub billable_unit: u64,
 
         /// The processor time one unit of a transaction's stated proof gas
-        /// is billed as, in picoseconds (`cpu_proof_rate`, `useCpuSys`).
-        /// Read on the CPU row only; 0 on the network row.
+        /// is billed as, in picoseconds (`cpu_proof_rate`,
+        /// `endTransaction`). Read on the CPU row only; 0 on the network
+        /// row.
         pub proof_ps_per_unit: u64,
     }
 

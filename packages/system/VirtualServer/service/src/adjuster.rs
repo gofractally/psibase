@@ -257,9 +257,9 @@ impl Adjuster {
     ///
     /// WHERE IT RUNS TODAY: the record is written by the first call
     /// `transact` makes of this service in a block (`figures::bring_up`,
-    /// in `prestartTx`: under `transact`'s default run limit, before any
-    /// payer's limit on its time is set, and its time is part of the
-    /// transaction's), so `times` there is the seconds since a
+    /// in `startTransaction`: under `transact`'s default run limit,
+    /// before any payer's limit on its time is set, and its time is part
+    /// of the transaction's), so `times` there is the seconds since a
     /// transaction was last billed, and a read between two writes
     /// (`value`, in a query or a trial run) repeats at most those.
     pub(crate) fn apply_decrease(

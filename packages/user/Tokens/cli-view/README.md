@@ -1,6 +1,6 @@
 # tokens terminal view (`/cli/cli.wasm`)
 
-The token wallet on a terminal, under `clpsi`. A view holds no logic: it
+The token wallet on a terminal, under `psicl`. A view holds no logic: it
 shows pages of what the client plugin (`../client-plugin`) holds, asks for
 the next page when a list is scrolled, applies the plugin's events to the
 page it shows (or asks for that page again), and turns keys into the
@@ -76,8 +76,8 @@ It imports `psi.send`, `psi.log`, `psi.now_ms` and nothing else.
 
 ```sh
 cd packages/user && cargo test -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # native: keys and events in, the frame's text out
-clpsi --dev tokens=<dir> open tokens --headless --keys 'until:Yours dump'
-rust/clpsi/tests/wallet_test.py                        # the screens against a real node
+psicl --dev tokens=<dir> open tokens --headless --keys 'until:Yours dump'
+rust/psicl/tests/wallet_test.py                        # the screens against a real node
 ```
 
 ## Proxied and cancelled tokens

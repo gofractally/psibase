@@ -4,6 +4,7 @@
 #include <psibase/Rpc.hpp>
 #include <psibase/Service.hpp>
 #include <psibase/crypto.hpp>
+#include <services/system/BillingInterface.hpp>
 #include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
 #include <string>
@@ -138,16 +139,17 @@ namespace SystemService
 
       /// THE START ACTION of the billing interface: the first call
       /// `transact` makes of a service it is told bills, from inside
-      /// `transact::setBillingService`. Every billing service answers it,
-      /// with the calls of a block and of a transaction below; the whole
-      /// list and the rule of the start action are in one place, the head
-      /// of `rust/psibase/src/services/virtual_server.rs`.
+      /// `transact::setBillingService`, with the block it is started in.
+      /// Every billing service answers it, with the calls of a
+      /// transaction below; the whole list and the rule of the start
+      /// action are in one place, `BillingInterface.hpp` (in Rust,
+      /// `psibase::services::billing`).
       ///
       /// This service counts here what the chain stores, and derives the
       /// network's specs and the disk curve from the count. It refuses any
       /// sender but `transact`, refuses where `transact` does not name it
       /// as the service that bills, and refuses a second start.
-      void startBilling();
+      void startBilling(BillingInit facts);
 
       /// Initializes the billing system
       ///
@@ -367,7 +369,7 @@ namespace SystemService
       void cpu_min_unit(uint64_t ns);
 
       /// Sets the processor time one unit of a transaction's stated proof gas
-      /// is billed as, in picoseconds (`useCpuSys`). 0 bills nothing for
+      /// is billed as, in picoseconds (`endTransaction`). 0 bills nothing for
       /// proofs. The service itself sends this.
       void cpu_proof_rate(uint64_t ps_per_unit);
 
@@ -493,50 +495,52 @@ namespace SystemService
       /// Sets them, all at once. The service itself sends this.
       void set_disk_params(DiskParams params);
 
-      /// Called by the system to indicate that the specified user has consumed a
-      /// given amount of network bandwidth.
+      /// THE START OF A TRANSACTION (`startTransaction` of the billing
+      /// interface), called by `transact` once, before the first action's
+      /// authority is checked: who pays, the size of the packed
+      /// transaction and the gas it states for the checks of its claims
+      /// (both kept for the end), and the block. The service brings its
+      /// figures of a block up to the block being built here: nobody
+      /// reports a block's start to it.
       ///
-      /// If billing is enabled, the user will be billed for the consumption of
-      /// this resource.
-      void useNetSys(psibase::AccountNumber user, uint64_t amount_bytes);
+      /// THE ANSWER IS THE TRANSACTION'S CPU LIMIT: what the payer's fuel
+      /// affords while billing is enabled, and none (`transact`'s default
+      /// stays) while it is not.
+      TransactionLimits startTransaction(TransactionStart start);
 
-      /// Called by the system to indicate that the specified user has consumed a
-      /// given amount of CPU.
+      /// THE SETTLEMENT OF A TRANSACTION (`endTransaction` of the billing
+      /// interface), called by `transact` once, at its end
+      /// (gofractally/psibase#2437, gofractally/psibase#2445).
       ///
-      /// `amount_ns` is the time the transaction's own run took. `proof_gas`
-      /// is the gas the transaction STATES for the checks of its claims, in
-      /// the units a run is counted in, whatever the checks used; 0 for a
-      /// transaction with no claim. It is billed as processor time at the
-      /// rate `cpu_proof_rate` sets, added to `amount_ns`.
+      /// Where the service was started in the transaction, its payer (or
+      /// the reserve of it named since) is charged for the transaction's
+      /// size, as the start was told it, and for the time: `usage.cpuNs`,
+      /// the time the transaction's own run took, and with it the gas the
+      /// transaction STATES for the checks of its claims, in the units a
+      /// run is counted in, whatever the checks used; 0 for a transaction
+      /// with no claim. The gas is billed as processor time at the rate
+      /// `cpu_proof_rate` sets, added to `cpuNs`.
       ///
-      /// If billing is enabled, the user will be billed for the consumption of
-      /// this resource.
-      void useCpuSys(psibase::AccountNumber user, uint64_t amount_ns, uint64_t proof_gas);
-
-      /// The settlement of a transaction, called by `transact` once, at its
-      /// end (gofractally/psibase#2437, gofractally/psibase#2445).
+      /// `usage.storedByAction` has one entry per ROOT ACTION of the
+      /// transaction, in order: what that action and everything it called
+      /// stored, as the node counted it, applied in order. What this
+      /// service stored itself inside an action is taken off that action's
+      /// figure first. Of the bytes removed, those up to the payer's bytes
+      /// paid for are the payer's own; the rest go to the pool of freed
+      /// bytes, divided among all accounts in proportion to their bytes
+      /// paid for. The bytes added less the payer's own removed are a use
+      /// of disk if above zero (from the payer's reservation, then from
+      /// the market) or a free into the payer's reservation if below,
+      /// which pays no tokens. The payer's credit moves once, for the sum.
+      /// The write-only bytes are recorded and not charged.
+      /// `usage.systemStored` is what the system's own bookkeeping stored:
+      /// taken from the bytes left, charged to nobody. What the settlement
+      /// of the transaction before stored itself (a credit row it made) is
+      /// in it. A transaction without a payer (the boot's) has all of it
+      /// counted as bytes nobody paid for.
       ///
-      /// `storage` has one entry per ROOT ACTION of the transaction, in order:
-      /// what that action and everything it called stored, as the node counted
-      /// it, applied in order. Of the bytes removed, those up to the payer's
-      /// bytes paid for are the payer's own; the rest go to the pool of freed
-      /// bytes, divided among all accounts in proportion to their bytes paid
-      /// for. The bytes
-      /// added less the payer's own removed are a use of disk if above zero
-      /// (from the payer's reservation, then from the market) or a free into
-      /// the payer's reservation if below, which pays no tokens. The payer's
-      /// credit moves once, for the sum. The
-      /// write-only bytes are recorded and not charged. `system` is what the
-      /// system's own bookkeeping stored in the transaction: taken from the
-      /// bytes left, charged to nobody. A transaction without a payer (the
-      /// boot's) has all of it counted as bytes nobody paid for.
-      void finishTx(std::vector<psibase::StorageUsage> storage, psibase::StorageUsage system);
-
-      /// What the system stored after a transaction was settled (a credit
-      /// row settlement made, the block's event merkle tree), told by
-      /// `transact` when there is a net: accounted on the capacity curve,
-      /// charged to nobody.
-      void sysStored(psibase::StorageUsage storage);
+      /// `usage.calledServices` is taken and nothing is done with it.
+      void endTransaction(TransactionUsage usage);
 
       /// The fuel `user` has, and what waits in its fuel escrow to be taken
       /// into it at the next refill: two figures, in the billing token's
@@ -646,21 +650,11 @@ namespace SystemService
                       disk_index)
       };
 
-      /// Whether the current block can hold another transaction
-      bool can_push_tx();
-
-      /// A notification called before the start of a transaction that specifies the primary
-      /// actor responsible for the transaction. Used for any pre-tx initialization.
-      /// (The service brings its figures of a block up to the block being
-      /// built here: nobody reports a block's start to it.)
-      void prestartTx(psibase::AccountNumber actor);
-
-      /// This action specifies which account is primarily responsible for
-      /// paying the bill for any consumed resources.
-      ///
-      /// A time limit for the execution of the current tx/query will be set based
-      /// on the resources available for the specified account.
-      void setBillableAcc(psibase::AccountNumber account);
+      /// Whether the block `block` names can hold another transaction
+      /// (`canPushTransaction` of the billing interface). Where the stored
+      /// figures are of an earlier block than the one asked about, nothing
+      /// has been used in that one yet.
+      bool canPushTransaction(QueueQuestion block);
 
       /// The settings of billing events, in the billing token's smallest
       /// unit: what an account pays for each record of its billing in the
@@ -754,7 +748,7 @@ namespace SystemService
 
    PSIO_REFLECT(VirtualServer,
                 method(init),
-                method(startBilling),
+                method(startBilling, facts),
                 method(init_billing, fee_receiver, token),
                 method(get_fee_receiver),
                 method(get_billing_token),
@@ -792,14 +786,10 @@ namespace SystemService
                 method(get_disk_index),
                 method(get_disk_params),
                 method(set_disk_params, params),
-                method(useNetSys, user, amount_bytes),
-                method(useCpuSys, user, amount_ns, proof_gas),
-                method(finishTx, storage, system),
-                method(sysStored, storage),
+                method(startTransaction, start),
+                method(endTransaction, usage),
                 method(get_resources, user),
-                method(can_push_tx),
-                method(prestartTx, actor),
-                method(setBillableAcc, account),
+                method(canPushTransaction, block),
                 method(set_billing_params, history_price, quiet_discount_ppm),
                 method(set_commission, rate_ppm),
                 method(set_inviter, account, inviter),

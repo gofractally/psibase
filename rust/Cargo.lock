@@ -836,42 +836,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98cc8fbded0c607b7ba9dd60cd98df59af97e84d24e49c8557331cfc26d301ce"
 
 [[package]]
-name = "clpsi"
-version = "0.29.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "crossterm",
- "futures-util",
- "libc",
- "p256",
- "psibase",
- "psibase-rust-workspace-hack",
- "psibase_app_keys",
- "psibase_broker",
- "psibase_client_plugin",
- "psibase_vault",
- "psio",
- "psio-pql-macros",
- "reqwest",
- "ring",
- "rpassword",
- "rustls-native-certs",
- "scrypt",
- "security-framework",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "unicode-width 0.2.0",
- "url",
- "wasmtime",
-]
-
-[[package]]
 name = "cmake"
 version = "0.1.57"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4058,6 +4022,42 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "psicl"
+version = "0.29.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "crossterm",
+ "futures-util",
+ "libc",
+ "p256",
+ "psibase",
+ "psibase-rust-workspace-hack",
+ "psibase_app_keys",
+ "psibase_broker",
+ "psibase_client_plugin",
+ "psibase_vault",
+ "psio",
+ "psio-pql-macros",
+ "reqwest",
+ "ring",
+ "rpassword",
+ "rustls-native-certs",
+ "scrypt",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "unicode-width 0.2.0",
+ "url",
+ "wasmtime",
 ]
 
 [[package]]

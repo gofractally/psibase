@@ -1,6 +1,6 @@
 //! `supervisor.wasm`: the broker and the schema-driven JSON conversion for a
 //! host that is not Rust (a browser's supervisor). The policy is the same
-//! code clpsi links; the host is left with mechanics: instantiate modules,
+//! code psicl links; the host is left with mechanics: instantiate modules,
 //! copy bytes, do the I/O it is told to.
 //!
 //! One instance of this module is one broker: one user on one network. A
@@ -937,7 +937,7 @@ pub unsafe extern "C" fn host_reply(
         // is the caller's answer and is not held for a decision nobody was
         // shown; one that was parked already is released as it was sent,
         // and nothing is delivered to the plugin again (what the
-        // terminal's host does natively, rust/clpsi/src/driver.rs, `PRESENT`).
+        // terminal's host does natively, rust/psicl/src/driver.rs, `PRESENT`).
         let presenting = if method != psibase_client_plugin::envelope::NEXT {
             state.presenting.remove(&id)
         } else {

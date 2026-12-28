@@ -253,8 +253,10 @@ is therefore not objective, and:
   callback together), bounded by `numExecutionMemories` of the transaction
   wasm configuration. The chain's own services use it too: where a chain
   names a billing service, `transact` asks `cpu-limit` in RPC mode for the
-  time the run took, in every transaction whose authority is checked, and
-  the billing service of the package set asks it there for a run limit.
+  time the run took, in every transaction that is ended with the service
+  it was started with. (The billing service of the package set asked it
+  there for a run limit too; it answers the limit to `transact` now, and
+  asks `cpu-limit` for nothing.)
   That is 1 name on the default chain; where no billing service is named,
   nothing is asked of `cpu-limit` and it is no name: 0 names there.
   (Opening a table is not such a call. A service's own rows are opened

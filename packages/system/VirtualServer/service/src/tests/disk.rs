@@ -15,7 +15,7 @@
 
 use super::helpers::{
     accept, assert_error, billing_events, buy_fuel, credit_of, enable_billing, initial_setup,
-    push_actions, stored_after, ISSUER,
+    push_actions, ISSUER,
 };
 use crate::tables::capacity_limit_pricing::Curve;
 use crate::tables::disk::{
@@ -248,8 +248,11 @@ pub(super) struct Ran {
     pub paid: i64,
     pub before: (CapacityPricing, DiskAccountRow),
     pub after: (CapacityPricing, DiskAccountRow),
-    /// What the system stored in the transaction and after it, net: bytes
-    /// nobody paid for.
+    /// What the transaction's settlement was told the system stored, net:
+    /// the transaction's own, up to its end, and what waited from the
+    /// settlement before (`super::helpers::Waiting`). Bytes nobody paid
+    /// for, and what the curve moved by for them. (What this settlement
+    /// stored itself is not in it: the next one is told.)
     pub system: i64,
     pub fees: u64,
     pub trace: TransactionTrace,
@@ -300,8 +303,7 @@ pub(super) fn try_run_in_block(chain: &Chain, actions: Vec<Action>) -> Ran {
         let settled = trace
             .storage_settled()
             .expect("the transaction was settled");
-        let system = settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64
-            + stored_after(&trace);
+        let system = settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64;
         let events = billing_events(chain);
         // (The last: events of transactions the test did not read are before it.)
         let billed = events
@@ -483,7 +485,10 @@ fn reserve(chain: Chain) -> Result<(), psibase::Error> {
         .error_text()
         .unwrap()
         .contains("insufficient resource balance"));
-    assert_eq!(super::helpers::refused_at(&refused.trace), "finishtx");
+    assert_eq!(
+        super::helpers::refused_at(&refused.trace),
+        super::helpers::at_settlement()
+    );
     assert_eq!(refused.after.1, ran.after.1);
     // More than there is.
     assert!(try_run(&chain, vec![buy(ALICE, u64::MAX)])
@@ -1371,12 +1376,23 @@ fn the_index_is_the_spot_price_averaged_over_the_window(
     chain.finish_block();
     let mut spots = Vec::new();
     let mut spans = Vec::new();
-    // The rows are of the last block made, which the transaction that
-    // set the parameters was in: the sum and the points are kept on from
-    // there.
+    // The rows are of the block the transaction that set the parameters
+    // was in: the sum and the points are kept on from there.
     let row = surge(&chain);
     let (mut block, mut sum) = (row.block, row.cumulative);
     let mut points = index_points(&chain);
+    // ONE BLOCK HAS PASSED SINCE: the tester starts a block after every
+    // call it pushes for a test (`set_params`), and `finish_block` above
+    // finished that one, with no transaction in it. No block's start is
+    // reported to the service (gofractally/psibase#3478), so the rows
+    // are not of it. Its start is counted here as the loop counts every
+    // start: it read the price the block before left.
+    {
+        let spot = pricing(&chain).spot();
+        block += 1;
+        sum = sum.wrapping_add(spot);
+        points_after_a_block(&mut points, 32, block, sum);
+    }
     for i in 0..80u32 {
         // The price a block's start reads is the price the block before
         // left.

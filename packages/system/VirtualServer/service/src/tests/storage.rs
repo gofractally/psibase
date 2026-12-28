@@ -190,10 +190,12 @@ fn replacing_a_row_by_one_of_equal_cost_under_another_key_costs_nothing(
     // user's, whose rows are five thousand: the record of the
     // transaction, its own row (51) less the expired rows it removed
     // (gofractally/psibase#2512). The start of a block stores nothing.
+    // (And by what waited from the settlement before, which this one was
+    // told with it: a disk account row made there.)
     let moved = capacity as i64 - remaining_capacity(&chain) as i64;
     assert_eq!(
         moved,
-        before.net_of_one(&chain),
+        before.net_of_one(&chain) + before.waited().net(),
         "the curve moved by {moved}"
     );
     chain.finish_block();
@@ -381,9 +383,10 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
     let system = |told: &Told| {
         told.settled.system.objectiveAdded as i64 - told.settled.system.objectiveRemoved as i64
     };
-    // (And the log entry of the transfer that took her escrow.)
+    // (And the log entry of the transfer that took her escrow. What
+    // waited from the settlement before is told with it, and taken off.)
     assert_eq!(
-        system(&first) - before.net_of_one(&chain),
+        system(&first) - before.net_of_one(&chain) - before.waited().net(),
         row + super::helpers::TRANSFER_LOG,
         "{:?}",
         first.settled.system
@@ -407,12 +410,18 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
         "SYSTEM a transaction that writes nothing: {:?}",
         nothing.settled.system
     );
+    // (What the settlement before stored itself, her disk account row,
+    // waited for this one and is told with it: taken off here.)
+    let waited = before.waited();
     let (gone, new) = before.changed(&chain);
     assert_eq!(new, 1);
-    assert_eq!(nothing.settled.system.objectiveAdded, 51);
-    assert_eq!(nothing.settled.system.objectiveRemoved, 51 * gone as u64);
+    assert_eq!(nothing.settled.system.objectiveAdded - waited.told().0, 51);
     assert_eq!(
-        system(&nothing),
+        nothing.settled.system.objectiveRemoved - waited.told().1,
+        51 * gone as u64
+    );
+    assert_eq!(
+        system(&nothing) - waited.net(),
         before.net_of_one(&chain),
         "{:?}",
         nothing.settled.system

@@ -3813,13 +3813,16 @@ capture replays (7) and the snapshot tests (8) pass with it; clippy
 4. **A node that syncs later never verifies the checkpoints of the blocks
    it missed**: a signed checksum is multicast once, when its block
    becomes irreversible.
-5. **An envelope with a `WasmProducerMessage` for another producer is
+5. **An envelope with a `WasmProducerMessage` for another producer WAS
    dropped by a C++ router** with a warning, "Wrong message type" (review
    notes, 6a). In the mixed clusters every C++ node logged it, for
    envelopes from C++ producers (`to cb: wasm prod: producer=ca`, at the
-   hub) as for envelopes from Rust producers. So a pending transaction is
-   forwarded between producers that are neighbours only. The Rust router
-   does the same.
+   hub) as for envelopes from Rust producers. So a pending transaction
+   was forwarded between producers that are neighbours only, and the Rust
+   router did the same. NO LONGER SO: both routers pass such an envelope
+   on toward its producer, once and never back to the peer it came from
+   (`src/shortest_path_routing.rs`, `recv_routing_envelope`;
+   `validate_message` for `WasmProducerMessage` in `blocknet.hpp`).
 6. **The status row is bigger for one block more than the pending
    consensus explains**: during block N+1 `head` is the header of block
    N with its `newConsensus`. Visible to services as the row's size

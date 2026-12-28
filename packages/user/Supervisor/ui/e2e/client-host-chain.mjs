@@ -8,7 +8,7 @@
 //     THE WALK'S MODE. The chain: booted with DevDefault, the node's own services installed (XSignup, XIndex,
 //     XEvents), sign-up open, the identity gate on. Then client-host.mjs on it.
 //     PLAYWRIGHT_CORE  a directory that holds node_modules/playwright-core, as client-host.mjs takes it
-//     SHOP_PLUGIN      clpsi's test plugin, built (client-host.mjs, "STANDING"): without it the walk skips those steps
+//     SHOP_PLUGIN      psicl's test plugin, built (client-host.mjs, "STANDING"): without it the walk skips those steps
 //     VERIFY_WASM, VERIFY_SCHEMA   the test packages' verify service (client-host.mjs, "EVIDENCE"): both, or neither
 //
 //   node client-host-chain.mjs <build folder> <https port> [--bare] -- <program> [arguments...]

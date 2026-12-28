@@ -149,7 +149,7 @@ fn goes_on(chain: &Chain) -> Result<(), psibase::Error> {
 
 /// THE PROCESSOR TIME THE SERVICE WAS TOLD the last transaction billed to
 /// `payer` took, in nanoseconds: the figure of the payer's billing event,
-/// which is what `Transact` handed `useCpuSys`. Finishes the block.
+/// which is what `Transact` handed `endTransaction`. Finishes the block.
 fn told_ns(chain: &Chain, payer: AccountNumber) -> u64 {
     billing_events(chain)
         .ui
@@ -180,23 +180,22 @@ fn unit(chain: &Chain) -> u64 {
 }
 
 /// THE TIME LIMIT THE SERVICE GAVE A TRANSACTION, in nanoseconds: what it
-/// handed `cpu-limit` when the transaction's payer was named
-/// (`setBillableAcc`), which is the first such call of a transaction.
+/// answered `Transact` when the transaction was started with it
+/// (`startTransaction`, whose answer is the transaction's first limit).
 /// Read from the transaction's trace, which the tester keeps; nothing in
 /// the service depends on it.
 fn limit_given(trace: &psibase::TransactionTrace) -> u64 {
     fn walk(atrace: &psibase::ActionTrace, found: &mut Vec<Option<u64>>) {
         let action = &atrace.action;
-        if action.sender == Wrapper::SERVICE
-            && action.service == psibase::services::cpu_limit::SERVICE
-            && action.method == psibase::MethodNumber::from("setCpuLimit")
+        if action.sender == psibase::services::transact::SERVICE
+            && action.service == Wrapper::SERVICE
+            && action.method == psibase::MethodNumber::from("startTransaction")
         {
-            let args =
-                psio::from_pssz::<psibase::services::cpu_limit::action_structs::setCpuLimit>(
-                    &action.rawData,
-                )
-                .expect("the arguments of setCpuLimit");
-            found.push(args.limit_ns);
+            let limits = psio::from_pssz::<psibase::services::billing::TransactionLimits>(
+                &atrace.raw_retval,
+            )
+            .expect("the answer of startTransaction");
+            found.push(limits.runNs);
         }
         for inner in &atrace.inner_traces {
             if let psibase::InnerTraceEnum::ActionTrace(child) = &inner.inner {

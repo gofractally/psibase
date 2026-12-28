@@ -1,6 +1,6 @@
 // The sign-in's own vector, from the specification (the section "Signing in
 // to the terminal client through the browser" of client-plugins.md; the
-// same lines are rust/clpsi/tests/cli-login-vector.txt, which the terminal's
+// same lines are rust/psicl/tests/cli-login-vector.txt, which the terminal's
 // Rust is held to). The numbers are copied from there.
 import { describe, expect, it } from "vitest";
 

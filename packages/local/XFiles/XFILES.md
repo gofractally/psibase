@@ -1188,7 +1188,7 @@ network whose policy lets it connect outside (`connect-src https:`), about
 forty lines run in it and nothing of an app, it takes one request at a time
 from the supervisor's own frame, and **it reads the person's list itself**
 before each request and refuses what is not on it (by page's app, plugin's
-app and exact host). A terminal (`clpsi`) keeps the same list and asks at the
+app and exact host). A terminal (`psicl`) keeps the same list and asks at the
 terminal. An app's plugin reaches a host by `host::outside("x-files.<domain>",
 …)`, the way the Rust store here already does (`client/src/store.rs`,
 `Outside`).
@@ -2133,7 +2133,7 @@ inbox never leads to the chain"; "the chain is a host only for an
 account that named it"; message bodies as rows of a mailbox service.
 
 **It is the account's, and Home runs it.** "Whoever is coordinating the
-account" is HOME in the dock; in a terminal, clpsi plays that part. Called
+account" is HOME in the dock; in a terminal, psicl plays that part. Called
 THE COORDINATOR below. It, and nothing else: builds the root, posts the
 offer, lists the inbox, fetches a root (directly, then from the host),
 clears, acks, and hands each app ONLY its own sub-folder. AN APP'S PLUGIN
@@ -2185,7 +2185,7 @@ receiver's ack comes back (8).
 **Who signs, and as what: ONE owner of these statements, and the verifier
 checks it is that one.** An offer, a clear and an inbox rule are THE
 COORDINATOR'S, never an app's. The coordinator is A ROLE (Home today,
-clpsi in a terminal, another dock tomorrow), not an app, and it acts
+psicl in a terminal, another dock tomorrow), not an app, and it acts
 under A RESERVED LABEL THAT CANNOT BE AN ACCOUNT'S NAME:
 `psibase/coordinator`. (Labels beginning `psibase/` are the platform's;
 an account name has no `/`.) Written `the coordinator's label` below.
@@ -2304,13 +2304,13 @@ holds the account's key under the label IS the coordinator. So:
 |---|---|---|
 | A plugin's call through the broker (`app_pub`, `app_decap`, the signing call): the app is the broker's stamp, never an argument | the stamp is the asking module's account name, so it cannot be the label. AND THE VAULT NOW REFUSES ANY APP THAT IS NOT AN ACCOUNT'S NAME in every operation that takes one, before it is opened (built on `claude/app-keys`, 100d39160a, by the key design's account: I have not run it) | that it holds a CLOSED LIST of the `psibase/` labels it knows, not a test of the prefix |
 | THE VAULT'S COORDINATOR OPERATIONS (`coord/*`, the key design's 6D): keys, top-open, session, offer, offer-check, clear, inbox-rule, permit | designed there, not built | ONE SET, WITH THE LABEL FIXED INSIDE THE VAULT AND NEVER AN ARGUMENT, reachable ONLY on the dock's top page's own channel, never through the broker. Each takes a record of a type the vault knows and frames; none takes a digest. The limit 6D states: it is Supervisor's frame that holds the gate, as it holds every app's stamp today |
-| The terminal: clpsi's vault process | is handed roots at login and derives for the app its broker stamps | the same operation set in clpsi's vault process, for the terminal itself and for no app run in it. What 6D says of the hand-off: under (a) a terminal handed the decryption master can act as the coordinator with nothing else handed (a named switch, not a wall); under (b) the statement key is a third item with a wall |
+| The terminal: psicl's vault process | is handed roots at login and derives for the app its broker stamps | the same operation set in psicl's vault process, for the terminal itself and for no app run in it. What 6D says of the hand-off: under (a) a terminal handed the decryption master can act as the coordinator with nothing else handed (a named switch, not a wall); under (b) the statement key is a third item with a wall |
 | x-files, at a host | READ IN THE CODE: a session's app must parse as an account name (`account_of`; else 400 "not an account and an app"), and then ANY such name is taken: `app_sig_key` derives the key for whatever number is named; nothing checks that the app exists or who asks | x-files takes a session whose app is not an account name ONLY where the whole string is exactly `psibase/coordinator`, checks it against the label's key, and lets the inbox and outbox doors be used by that session alone. EVERY OTHER DOOR of x-files (blocks, roots, permissions of an app's space) REFUSES a session under the label except for the coordinator's own space |
 | The published key a verifier checks against | an account publishes roots from which a host derives an APP's key by the app's number | answered by 6D: three public children of the first-contact key (`seal`, `pair`, `host`), computed from the `Account` row, nothing new published; under (b) the row's `statement` member instead of `pair` and `host` |
 
 WHOSE EACH ASK IS: the vault's two (refusing non-account apps; the
 coordinator operations) and the published keys: the key roots' builder
-and the reviewer. The terminal's: clpsi's owner. x-files' session rule:
+and the reviewer. The terminal's: psicl's owner. x-files' session rule:
 this work.
 
 WHAT A COMPROMISED DOCK PAGE COULD DO WITH IT: everything the coordinator
@@ -2863,8 +2863,8 @@ app. In common-lib, `dock.pass`.
   app A's plugin calls app B's plugin and B's calls `pass`, the asker is
   B: A gets only what B's plugin chooses to offer it, and B's mail never
   lands in A's line.
-- A TERMINAL: the app whose plugin or view clpsi's broker stamped for
-  the call; clpsi answers as the dock does.
+- A TERMINAL: the app whose plugin or view psicl's broker stamped for
+  the call; psicl answers as the dock does.
 - THIS PATH CARRIES AN APP'S ASK TO THE COORDINATOR AND NEVER A VAULT
   OPERATION UNDER THE LABEL. It is the one place where a plugin's path
   and the coordinator meet: what crosses it is the calls below and
@@ -3335,7 +3335,7 @@ plugin can add one by itself. That plugin takes its calls FROM THE
 COORDINATOR AND FROM NOBODY ELSE: the caller the host stamps must be
 Home's own page (the dock), as the Hosts plugin's changes are for its
 own page only; not Home's plugin, not any other app's page or plugin.
-In a terminal: clpsi's coordinator, and the person's own `clpsi call`,
+In a terminal: psicl's coordinator, and the person's own `psicl call`,
 which is the person. WHAT IS SIGNED WITHOUT A QUESTION EACH TIME (a
 `notify` within the budget, a gathered `link`, a `clear`) goes under ONE
 STANDING PERMISSION OF THE `mailbox` PLUGIN that the person gave
@@ -3417,7 +3417,7 @@ has a slot from. So:
    when everything under S's link at version 5 is fetched and its store
    said durable. If S has moved to 6 by the time the clear is applied,
    the slot stays and the next look finds 6. REQUIRED OF THE RECEIVER'S
-   COORDINATOR (Home; clpsi's): IT CLEARS ONLY AGAINST A LINK IT READ AT
+   COORDINATOR (Home; psicl's): IT CLEARS ONLY AGAINST A LINK IT READ AT
    A FINAL BLOCK. A version is a block number of ONE history: on another
    fork the same number can carry another root (two devices of S each
    send a link for block N; R reads device 1's root at N on a fork that

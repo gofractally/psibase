@@ -42,7 +42,7 @@ direction after the demo chain, is gofractally/psibase#2541.
 
 The vault is `rust/psibase_vault`: one module, one packed `Request` in and
 one `Reply` out, no imports. In a browser it runs at `vault.<network>`, in
-a terminal as a process of clpsi. On a node it is the SAME module with the
+a terminal as a process of psicl. On a node it is the SAME module with the
 same methods, linked into the node. What differs is only the home:
 
 | | browser / terminal | node |

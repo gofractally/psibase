@@ -23,7 +23,7 @@
 
   <rect x="30" y="330" width="230" height="84" rx="8" fill="#f1f5f9" stroke="#94a3b8"/>
   <text x="44" y="353" font-weight="700" fill="#0f172a">Terminal view</text>
-  <text x="44" y="373" fill="#334155">/cli/cli.wasm  under clpsi</text>
+  <text x="44" y="373" fill="#334155">/cli/cli.wasm  under psicl</text>
   <text x="44" y="392" fill="#64748b">a grid of cells in, keys out</text>
 
   <rect x="30" y="428" width="230" height="62" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
@@ -32,7 +32,7 @@
 
   <!-- ============ HOST ============ -->
   <text x="300" y="104" font-size="14" font-weight="700" fill="#334155">HOST</text>
-  <text x="346" y="104" fill="#64748b">Browser: supervisor.wasm in a shared worker per user (planned fallback: one elected tab) · Terminal: clpsi links psibase_broker directly.</text>
+  <text x="346" y="104" fill="#64748b">Browser: supervisor.wasm in a shared worker per user (planned fallback: one elected tab) · Terminal: psicl links psibase_broker directly.</text>
   <rect x="290" y="116" width="1280" height="524" rx="10" fill="#fafafa" stroke="#64748b" stroke-width="1.5"/>
 
   <!-- client plugins -->
@@ -240,5 +240,5 @@
     <text x="655" y="1250" fill="#64748b">Next time ③ finds the permission: no redirect, straight to ⑨. The request is saved, so it survives a page change.</text>
   </g>
 
-  <text x="30" y="1290" fill="#64748b">Status, 1 December 2026: clpsi, the broker and the tokens client plugin work against a real node and are on the head branch. The vault as its own domain, the profiles plugin with this flow, and the browser host are being built.</text>
+  <text x="30" y="1290" fill="#64748b">Status, 1 December 2026: psicl, the broker and the tokens client plugin work against a real node and are on the head branch. The vault as its own domain, the profiles plugin with this flow, and the browser host are being built.</text>
 </svg>

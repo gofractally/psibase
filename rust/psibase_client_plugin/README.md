@@ -57,8 +57,8 @@ pcp::export! {
 A caller (a view, another plugin): `api::Proxy(Remote::new("notes")).list(Page::first(20)).await?`.
 
 Every type that crosses the boundary derives `PsszPack, PsszUnpack,
-ToPsszSchema, JsonText` (psio): the last two are what `clpsi describe` and
-`clpsi call` work from.
+ToPsszSchema, JsonText` (psio): the last two are what `psicl describe` and
+`psicl call` work from.
 
 ## Build and test
 
@@ -67,7 +67,7 @@ cd rust && cargo test -p psibase_client_plugin                 # native: the run
 cargo build -p psibase_client_plugin --target wasm32-unknown-unknown   # imports only psi.*
 ```
 
-A worked small example is `rust/clpsi/tests/echo-plugin`; the real one is
+A worked small example is `rust/psicl/tests/echo-plugin`; the real one is
 `packages/user/Tokens/client-plugin`.
 
 ## Not built

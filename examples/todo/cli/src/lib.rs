@@ -1,7 +1,7 @@
 //! THE TERMINAL VIEW: the app as a text screen.
 //!
 //! What it is. A wasm file served from the app's site. The terminal client
-//! (`clpsi <app>`) loads it, gives it keys, and shows the frames it draws.
+//! (`psicl <app>`) loads it, gives it keys, and shows the frames it draws.
 //!
 //! Why it exists. To show that a view is ONLY a view. This file and the
 //! page (../../ui/src/todo.ts) are two faces of one app. Neither knows

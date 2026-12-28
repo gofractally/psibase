@@ -5,7 +5,7 @@
 **Browser** (`packages/user/Supervisor/ui/src/host/`; the first part is built): one code
 base, written against the things a host is given (`HostDeps`), so that where it runs is a
 choice and not a rewrite. It instantiates `supervisor.wasm` (the broker, the same bytes of
-policy `clpsi` links) and each app's `/client/client-plugin.wasm`, owns the one event socket and the
+policy `psicl` links) and each app's `/client/client-plugin.wasm`, owns the one event socket and the
 persistent tables, and answers the pages through the supervisor's frame. Two modes, chosen
 by feature detection:
 

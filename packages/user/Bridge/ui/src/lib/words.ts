@@ -260,7 +260,7 @@ export const hostsToAllow = (root: string): [string, string] => {
     const at = root.trim() || "<that network's address>";
     return [`relay.${at}`, `merkle.${at}`];
 };
-export const allowCommand = (host: string) => `clpsi outside allow bridge ${host} --via relay`;
+export const allowCommand = (host: string) => `psicl outside allow bridge ${host} --via relay`;
 export const CANNOT_ASK_YET =
     "A page cannot ask you to allow a host yet. Until it can, allow these two in the terminal client, then try again:";
 

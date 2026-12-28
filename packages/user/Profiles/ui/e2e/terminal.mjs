@@ -1,15 +1,15 @@
-// terminal.mjs: THE PROFILES TERMINAL VIEW BESIDE THE PROFILE PAGE. `clpsi open profiles` (../../cli-view) and the
+// terminal.mjs: THE PROFILES TERMINAL VIEW BESIDE THE PROFILE PAGE. `psicl open profiles` (../../cli-view) and the
 // page of the profiles service (../src) are two views of the same client plugin's live queries: what is saved in
 // one shows in the other, open and only looked at, with nothing pressed there. One new account, one engine, one size:
 //
 //   1. a new person signs up by the host's invitation in a headless browser and is in Home;
 //   2. the Profile page is opened from Home's account menu and a name is saved on it; from then on the page writes
 //      down what it shows and when (it looks only);
-//   3. the terminal: clpsi with A SCRATCH HOME OF ITS OWN, a new directory under /tmp (a short path: a UNIX socket's
-//      path is at most 104 bytes on macOS), NEVER ~/.clpsi (the walk stops before clpsi is run if the directory is
+//   3. the terminal: psicl with A SCRATCH HOME OF ITS OWN, a new directory under /tmp (a short path: a UNIX socket's
+//      path is at most 104 bytes on macOS), NEVER ~/.psicl (the walk stops before psicl is run if the directory is
 //      under the home of whoever runs it); its vault's password is kept in a file there, never in a keychain. The
 //      account's key is handed to the terminal by the Vault's cli-login page in the browser;
-//   A. `clpsi open profiles --headless` is dumped: it shows the account and the name the page shows;
+//   A. `psicl open profiles --headless` is dumped: it shows the account and the name the page shows;
 //   B. THE TERMINAL TO THE PAGE: the name is edited in the terminal view; the open page (nothing pressed in it, not
 //      loaded again) is watched for it;
 //   C. THE PAGE TO THE TERMINAL: with the view open (dumped each second, no key sent), a name is saved on the page;
@@ -23,7 +23,7 @@
 // changes, a picture set, chosen or removed from the terminal, the apps said no to.
 // WebKit is Playwright's WebKit with a software passkey (Vault e2e/soft-passkey.mjs): NOT Safari.
 //
-//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> CLPSI=<the clpsi built from this tree> [WALK_BROWSER=webkit]
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> PSICL=<the psicl built from this tree> [WALK_BROWSER=webkit]
 //   [VIEW=1280x800] [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //       node terminal.mjs <https-port>
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -35,7 +35,7 @@ import { createRequire } from "node:module";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 
-const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "CLPSI"].filter((name) => !process.env[name]);
+const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "PSICL"].filter((name) => !process.env[name]);
 if (!/^\d+$/.test(process.argv[2] ?? "") || lacking.length) {
     console.error(`not started: ${lacking.length ? `not set: ${lacking.join(", ")}` : "the first argument is the chain's https port"} (see the top of this file)`);
     process.exit(2);
@@ -114,26 +114,26 @@ say(`2. THE PAGE (Home's account menu, "Profile"; ${ENGINE} ${VW}x${VH}): "${FIR
 
 // 3. the terminal, a home of its own
 const clHome = fs.mkdtempSync("/tmp/plt-");
-// (Never the home of whoever runs the walk, nor anything in it: not ~/.clpsi.)
-if (fs.realpathSync(clHome).startsWith(fs.realpathSync(os.homedir()) + path.sep) || path.basename(clHome) === ".clpsi") { say(`WALK STOPPED: the terminal's home ${clHome} is under ${os.homedir()}`); await stop(1); }
-const env = { PATH: process.env.PATH, HOME: clHome, CLPSI_HOME: clHome, CLPSI_NO_BROWSER: "1", CLPSI_PASSPHRASE_STORE: "file", CLPSI_LOG: path.join(clHome, "dev.log"), CLPSI_SIGNIN_LINK_FILE: path.join(clHome, "link.txt") };
+// (Never the home of whoever runs the walk, nor anything in it: not ~/.psicl.)
+if (fs.realpathSync(clHome).startsWith(fs.realpathSync(os.homedir()) + path.sep) || path.basename(clHome) === ".psicl") { say(`WALK STOPPED: the terminal's home ${clHome} is under ${os.homedir()}`); await stop(1); }
+const env = { PATH: process.env.PATH, HOME: clHome, PSICL_HOME: clHome, PSICL_NO_BROWSER: "1", PSICL_PASSPHRASE_STORE: "file", PSICL_LOG: path.join(clHome, "dev.log"), PSICL_SIGNIN_LINK_FILE: path.join(clHome, "link.txt") };
 const node = ["-a", `https://${root}`, "--ca", ca];
-const CLPSI = process.env.CLPSI;
-const clpsi = (args, input) => new Promise((resolve) => { const child = execFile(CLPSI, [...node, ...args], { env, timeout: 200000 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), err: String(err) })); child.stdin.end(input ?? ""); });
+const PSICL = process.env.PSICL;
+const psicl = (args, input) => new Promise((resolve) => { const child = execFile(PSICL, [...node, ...args], { env, timeout: 200000 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), err: String(err) })); child.stdin.end(input ?? ""); });
 let signIn, watching;
-process.on("exit", () => { signIn?.child.kill(); watching?.kill(); for (const which of ["broker", "vault"]) try { execFileSync(CLPSI, [...node, which, "stop"], { env, timeout: 15000, stdio: "ignore" }); } catch {} });
-say(`3. the terminal's home: ${clHome}; whoami: "${words((await clpsi(["whoami"])).out + (await clpsi(["whoami"])).err)}"`);
+process.on("exit", () => { signIn?.child.kill(); watching?.kill(); for (const which of ["broker", "vault"]) try { execFileSync(PSICL, [...node, which, "stop"], { env, timeout: 15000, stdio: "ignore" }); } catch {} });
+say(`3. the terminal's home: ${clHome}; whoami: "${words((await psicl(["whoami"])).out + (await psicl(["whoami"])).err)}"`);
 const password = `walk ${Math.random().toString(36).slice(2)} ${Math.random().toString(36).slice(2)}`;
-const set = await clpsi(["vault", "unlock", "--password-stdin"], password + "\n");
-const locked = await clpsi(["vault", "lock"]);
-say(`   vault: password chosen (exit ${set.code}), locked (exit ${locked.code}): ${words((await clpsi(["vault", "status"])).out).slice(0, 120)}`);
+const set = await psicl(["vault", "unlock", "--password-stdin"], password + "\n");
+const locked = await psicl(["vault", "lock"]);
+say(`   vault: password chosen (exit ${set.code}), locked (exit ${locked.code}): ${words((await psicl(["vault", "status"])).out).slice(0, 120)}`);
 const keys = `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${NAME} Enter until:Type_it_there dump until:taken_in dump`;
-const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x34", "--keys", keys], { env, stdio: ["ignore", "pipe", "pipe"] });
+const child = spawn(PSICL, [...node, "open", "--headless", "--size", "120x34", "--keys", keys], { env, stdio: ["ignore", "pipe", "pipe"] });
 signIn = { child, out: "", err: "", done: new Promise((resolve) => child.on("exit", (code) => resolve(code))) };
 child.stdout.on("data", (d) => (signIn.out += d));
 child.stderr.on("data", (d) => (signIn.err += d));
-await until("the terminal's sign-in screen", async () => signIn.out.includes("----\n") && fs.existsSync(env.CLPSI_SIGNIN_LINK_FILE) && fs.readFileSync(env.CLPSI_SIGNIN_LINK_FILE, "utf8").split("\n").length >= 2);
-const [link, code] = fs.readFileSync(env.CLPSI_SIGNIN_LINK_FILE, "utf8").split("\n");
+await until("the terminal's sign-in screen", async () => signIn.out.includes("----\n") && fs.existsSync(env.PSICL_SIGNIN_LINK_FILE) && fs.readFileSync(env.PSICL_SIGNIN_LINK_FILE, "utf8").split("\n").length >= 2);
+const [link, code] = fs.readFileSync(env.PSICL_SIGNIN_LINK_FILE, "utf8").split("\n");
 const before = soft.asked.length;
 const cl = await context.newPage();
 await cl.goto(link);
@@ -150,9 +150,9 @@ const said = await until("the Vault's page to finish", async () => {
 say(`   the Vault's page: "${said.slice(0, 160)}"; prompts for it: ${prompts().slice(before).join(", ")}`);
 const endCode = await Promise.race([signIn.done, new Promise((r) => setTimeout(() => r("still running"), 100000))]);
 say(`   the terminal after the browser's answer (exit ${endCode}): "${words(signIn.out.split("----\n").slice(1).join(" ")).slice(-200)}"`);
-const un = await clpsi(["vault", "unlock", "--password-stdin"], password + "\n");
-const chosen = await clpsi(["open", "--headless", "--size", "120x34", "--keys", "until:Create_an_account Enter until:its_key_is_in_this_terminal Down Enter wait:6000 dump"]);
-const who = await clpsi(["whoami"]);
+const un = await psicl(["vault", "unlock", "--password-stdin"], password + "\n");
+const chosen = await psicl(["open", "--headless", "--size", "120x34", "--keys", "until:Create_an_account Enter until:its_key_is_in_this_terminal Down Enter wait:6000 dump"]);
+const who = await psicl(["whoami"]);
 say(`   vault unlocked (exit ${un.code}); whoami: "${words(who.out + who.err)}"`);
 if (!words(who.out).includes(`${NAME} on`)) { say("WALK STOPPED: the terminal is not signed in as the account. The screen: " + words(chosen.out + chosen.err).slice(-700)); await stop(1); }
 await cl.close();
@@ -161,8 +161,8 @@ const promptsBefore = soft.asked.length;
 // A. the Profiles terminal view
 const under = (s) => s.replaceAll(" ", "_");
 const t0 = Date.now();
-const shown = await clpsi(["open", "profiles", "--headless", "--size", "120x34", "--keys", `until:Your_profile until:${under(FIRST)} dump`]);
-say(`A. clpsi open profiles (exit ${shown.code}, ${Date.now() - t0} ms):\n${shown.out.split("----\n")[0].split("\n").filter((l) => l.trim()).join("\n")}\n${shown.err.slice(-800)}`);
+const shown = await psicl(["open", "profiles", "--headless", "--size", "120x34", "--keys", `until:Your_profile until:${under(FIRST)} dump`]);
+say(`A. psicl open profiles (exit ${shown.code}, ${Date.now() - t0} ms):\n${shown.out.split("----\n")[0].split("\n").filter((l) => l.trim()).join("\n")}\n${shown.err.slice(-800)}`);
 const screenA = words(shown.out.split("----\n")[0]);
 const okA = screenA.includes(`Account ${NAME}`) && screenA.includes(`Display name ${FIRST}`) && screenA.includes("Your profile");
 say(`   THE TERMINAL DRAWS THE PROFILE THE PAGE SHOWS: ${okA ? "yes" : "NO"}`);
@@ -171,7 +171,7 @@ say(`   THE TERMINAL DRAWS THE PROFILE THE PAGE SHOWS: ${okA ? "yes" : "NO"}`);
 const SECOND = `${FIRST} two`;
 const markB = (await pageShows()).mark;
 const startB = Date.now();
-const edit = await clpsi(["open", "profiles", "--headless", "--size", "120x34", "--keys", `until:${under(FIRST)} e text:_two Enter dump until:Saved dump`]);
+const edit = await psicl(["open", "profiles", "--headless", "--size", "120x34", "--keys", `until:${under(FIRST)} e text:_two Enter dump until:Saved dump`]);
 const endB = Date.now();
 const dumpsB = edit.out.split("----\n");
 say(`B. the name edited in the terminal (e, " two", Enter; exit ${edit.code}): the command took ${endB - startB} ms; right after Enter the heading was "${words(dumpsB[0]).match(/Your profile( \(saving…\))?/)?.[0] ?? "?"}"; at its end: "${words(dumpsB[1] ?? "").match(/Display name .*? About/)?.[0] ?? words(dumpsB[1] ?? "").slice(0, 200)}" … "${/Saved/.test(dumpsB[1] ?? "") ? "Saved" : "no Saved"}"\n${edit.err.slice(-600)}`);
@@ -182,7 +182,7 @@ say(`   THE OPEN PAGE shows "${seenB.name}" with nothing pressed (loaded again: 
 // C. the browser to the terminal
 const THIRD = `${FIRST} three`;
 const waits = Array.from({ length: 150 }, () => "wait:1000 dump").join(" ");
-watching = spawn(CLPSI, [...node, "open", "profiles", "--headless", "--size", "120x34", "--keys", `until:${under(SECOND)} dump ${waits}`], { env, stdio: ["ignore", "pipe", "pipe"] });
+watching = spawn(PSICL, [...node, "open", "profiles", "--headless", "--size", "120x34", "--keys", `until:${under(SECOND)} dump ${waits}`], { env, stdio: ["ignore", "pipe", "pipe"] });
 let outC = "", firstDumpAt = 0, seenAtC = 0;
 watching.stdout.on("data", (d) => { outC += d; if (!firstDumpAt && outC.includes("----\n")) firstDumpAt = Date.now(); if (!seenAtC && outC.includes(`Display name   ${THIRD}`)) seenAtC = Date.now(); });
 await until("the terminal view, open on the saved name", async () => firstDumpAt, 60000);

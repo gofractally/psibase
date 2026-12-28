@@ -5,8 +5,8 @@
 //! the host does with it either way
 //! (packages/user/Supervisor/BACKGROUND-SEND.md).
 //!
-//! The four methods are those of clpsi's test plugin
-//! (rust/clpsi/tests/echo-plugin: `bg_on`, `bg_ask`, `bg_arm`, `bg_sent`).
+//! The four methods are those of psicl's test plugin
+//! (rust/psicl/tests/echo-plugin: `bg_on`, `bg_ask`, `bg_arm`, `bg_sent`).
 //! The one difference: that plugin is handed the action's packed arguments
 //! by its caller, and a page has nothing to pack them with. This one sends
 //! its own service's one action and packs it here.

@@ -49,7 +49,7 @@ if (process.argv[2] === "walk") {
             process.exit(1);
         }
     };
-    const handOff = { network: { host: "walks.test", httpsPort: 1, caCert: path.join(path.dirname(standIn), "ca.pem") }, tools: { clpsi: standIn }, chain: { tokenId: 1 } };
+    const handOff = { network: { host: "walks.test", httpsPort: 1, caCert: path.join(path.dirname(standIn), "ca.pem") }, tools: { psicl: standIn }, chain: { tokenId: 1 } };
     const lib = { step, check, frameOf: () => undefined, root: "walks.test:1", HOME: "https://home.walks.test:1", T: 1000 };
     const state = await terminalWalk(handOff, { person: {}, name: "walker1", other: {}, otherName: "walker2", lib, plant: async (s) => console.log(`HOME ${s.home}`) });
     console.log(`RETURNED after ${ran} step(s); the home is ${fs.existsSync(state.home) ? "there" : "gone"}`);
@@ -61,8 +61,8 @@ if (process.argv[2] === "walk") {
 const WHOLE = 120000, LIMIT = 30000; // prettier-ignore
 const run = fs.mkdtempSync(path.join(os.tmpdir(), "pw-terminal-selftest-"));
 const calls = path.join(run, "calls");
-const standIn = path.join(run, "clpsi-stand-in");
-fs.writeFileSync(standIn, `#!/bin/sh\nif [ -d "$CLPSI_HOME" ]; then echo "$* : home there" >> "${calls}"; else echo "$* : home gone" >> "${calls}"; fi\nexit 0\n`, { mode: 0o700 });
+const standIn = path.join(run, "psicl-stand-in");
+fs.writeFileSync(standIn, `#!/bin/sh\nif [ -d "$PSICL_HOME" ]; then echo "$* : home there" >> "${calls}"; else echo "$* : home gone" >> "${calls}"; fi\nexit 0\n`, { mode: 0o700 });
 const started = new Set();
 /** The homes the runs said they made: whatever is left of them is removed at the end (each a directory of its own right under /tmp). */
 const homes = new Set();

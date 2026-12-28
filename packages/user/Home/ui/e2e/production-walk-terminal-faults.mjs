@@ -12,7 +12,7 @@ import path from "node:path";
 export const terminalFaults = (handOff) => ({
     // The vault is not one without a password when the first hand-off comes: it takes the keys in.
     "password-first": async (state) => {
-        const run = (args, input) => execFileSync(handOff.tools.clpsi, [...state.node, ...args], { env: state.env, input, timeout: 60000, stdio: ["pipe", "ignore", "ignore"] });
+        const run = (args, input) => execFileSync(handOff.tools.psicl, [...state.node, ...args], { env: state.env, input, timeout: 60000, stdio: ["pipe", "ignore", "ignore"] });
         run(["vault", "unlock", "--password-stdin"], "a password before its time\n");
         run(["vault", "lock"]);
     },
@@ -24,10 +24,10 @@ export const terminalFaults = (handOff) => ({
     },
     // A terminal client that answers a send with a receipt and sends nothing (everything else is the real one's).
     "not-sent": async (state) => {
-        const real = handOff.tools.clpsi;
-        const fake = path.join(state.home, "clpsi-that-sends-nothing");
+        const real = handOff.tools.psicl;
+        const fake = path.join(state.home, "psicl-that-sends-nothing");
         fs.writeFileSync(fake, `#!/bin/sh\ncase " $* " in *" call tokens send "*) echo '{"transaction":"${"ab".repeat(32)}"}'; exit 0;; esac\nexec "${real}" "$@"\n`, { mode: 0o700 });
         // The locked vault's refused send must still be the real one's: the fake stands in only once the terminal is signed in.
-        Object.defineProperty(state, "clpsi", { get: () => (fs.existsSync(path.join(state.home, "session.json")) && /"user": "/.test(fs.readFileSync(path.join(state.home, "session.json"), "utf8")) ? fake : real) });
+        Object.defineProperty(state, "psicl", { get: () => (fs.existsSync(path.join(state.home, "session.json")) && /"user": "/.test(fs.readFileSync(path.join(state.home, "session.json"), "utf8")) ? fake : real) });
     },
 });

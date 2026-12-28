@@ -1,7 +1,7 @@
 //! The token wallet's client plugin: `tokens`'s `/client/client-plugin.wasm`.
 //!
 //! The app's whole client side, the same bytes under any client (a
-//! browser's supervisor, `clpsi`): the user's holdings as tables kept
+//! browser's supervisor, `psicl`): the user's holdings as tables kept
 //! current by the service's events, the reads a view shows, and the
 //! commands a user gives. A view draws and asks; it holds no logic.
 //!

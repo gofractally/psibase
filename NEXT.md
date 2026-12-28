@@ -329,9 +329,9 @@ Rust node program has the rule and the other follows (gofractally/psibase#3464;
 `81d4ad999e`, DO NOT BUILD AS A WHOLE. The Linux build machine's first whole build of them
 stopped on two Rust compile errors; all the C++ that had never met a compiler compiled, with
 no error and no warning. Both node programs, the `psibase` tool and the services build from
-those tips; the terminal tool `clpsi` and the plugins do not, so no package set of them exists.
+those tips; the terminal tool `psicl` and the plugins do not, so no package set of them exists.
 This tip mends both, mends a third red found beside them, and adds no rule of consensus:
-- `clpsi` read a head's time that this branch's `Head` no longer has: the merge of the main
+- `psicl` read a head's time that this branch's `Head` no longer has: the merge of the main
   branch had taken one file of the crate from each side, clean by text. `Head` holds the
   block's time again, taken from the events message's own `time` (the node sends a block's
   own event in that block's message, with the block's time), not read out of the event's
@@ -362,7 +362,7 @@ This tip mends both, mends a third red found beside them, and adds no rule of co
 
 What was run before this tip went out, on 26 December. On macOS, at the last two merges
 under this paragraph's commit: `cargo check --workspace --all-targets` of `rust/` (every crate
-but the test crates that are built for wasm alone); the workspace-hack check; `clpsi`'s unit
+but the test crates that are built for wasm alone); the workspace-hack check; `psicl`'s unit
 tests (460 passed, 1 ignored) and its command tests (13); every test program of
 `psibase_broker` (117, 3, 13, 13, 13, 1; none failed); the formatting check and the tree's
 other quick checks. At the merges before those: the `psibase` tool's tests of the guest
@@ -371,7 +371,7 @@ failed); on an x86_64 Linux machine the node's `deployment_root` (23) and `syste
 (64 passed, 4 ignored) test programs. The snapshot test was run by its writer on the same
 machine, on the file as it is here. NOT run on this tip when this was written: the whole build
 and every C++ test (ordered on the Linux build machine with this tip), a plugin compiled with
-the tree's version of the bindings, `clpsi`'s test with the real vault process (it wants the
+the tree's version of the bindings, `psicl`'s test with the real vault process (it wants the
 vault module built beside it), a chain, a browser.
 
 Red on the C++ side on this tip, and known: the host conformance test's case "native: code
@@ -544,7 +544,7 @@ and reads something there. It does NOT show that a fault of the product would be
 earlier text of this file said "34 faults planted"; that was too much). The one fault of the
 PRODUCT that the terminal client's tests are shown to catch is the test
 `a_single_query_answered_401_or_403_is_told_the_plugin_as_not_signed_in`
-(`rust/clpsi/src/driver.rs:12885`). No chain has run on the node program written in C++ since
+(`rust/psicl/src/driver.rs:12885`). No chain has run on the node program written in C++ since
 a claim names code.
 
 Red on this tip, and known:
@@ -630,7 +630,7 @@ account's leaf is then the digest of the folder's id. The rule text is
 
 **A merge of `f980c4e351` into `bc434d22e1` has six files in conflict by text** (a trial
 merge, nothing written): Home's `approvals.test.ts` and `main.ts`, the Supervisor's
-`host/remote.ts`, `rust/clpsi/src/node.rs`, `rust/psibase/src/main.rs`, and the file store's
+`host/remote.ts`, `rust/psicl/src/node.rs`, `rust/psibase/src/main.rs`, and the file store's
 service, `packages/user/Ipfs/service/src/lib.rs`. Into `aa4856120b` it has 29: five of those
 six (not `node.rs`), 19 files of the deployment rule (the rule is here in its changed form:
 take this branch's side for the rule, and carry over by hand whatever else your branch
@@ -643,7 +643,7 @@ At your earlier tip `99a1c33035` no file was in conflict by text. Twelve files h
 on both sides; each was read for its meaning and none was found wrong: Home's `README.md`,
 `desk.ts`, `desk.test.ts`, `main.ts`; the Supervisor's `host-entry.ts`; the Vault's
 `keystore.ts`; the file store's service `lib.rs`; `driver.rs`, `main.rs` and `vaultd.rs` of
-`rust/clpsi`; `rust/Cargo.lock` and `packages/user/Cargo.lock`. Run Home's page tests for
+`rust/psicl`; `rust/Cargo.lock` and `packages/user/Cargo.lock`. Run Home's page tests for
 `main.ts`.
 
 To follow now, for what is on this branch today:
@@ -666,7 +666,7 @@ To follow now, for what is on this branch today:
   send. It still sends no code, so `inflatedSize` (code stored as one Brotli stream with a
   stated size) does not reach it.
 - **Signing: nothing of yours forms or signs a transaction.** But `ide/source-setup.json` pins
-  a built `bin/clpsi`: build it again. The terminal client now takes a stored key's checker
+  a built `bin/psicl`: build it again. The terminal client now takes a stored key's checker
   from the account's record.
 - **The test-chain kit.** `test-chain/native/export.py` compares the hash of each package
   module with the chain's `codeHash`. That is now the hash of the COMPRESSED bytes, so a fresh

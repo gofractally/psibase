@@ -30,7 +30,7 @@
 //
 // The compiler, the request's bytes and the reading of the answer are
 // psio's (external/psio/js: pql.ts); nothing of pql is written here. The
-// terminal's host does the same with psio's Rust (rust/clpsi/src/pql.rs),
+// terminal's host does the same with psio's Rust (rust/psicl/src/pql.rs),
 // and pql-fixture.json holds what that one sends and reads.
 import { methodName, methodNumber } from "../method-number";
 import * as psio from "../../../../../../external/psio/js/src/index";

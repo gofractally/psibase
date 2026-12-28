@@ -1760,7 +1760,7 @@ pub mod compress {
     /// Brotli's best quality: for a package's site, compressed once where
     /// the package is built.
     pub const BEST: u32 = 11;
-    /// The quality of an upload a person waits for (the Files page, `clpsi
+    /// The quality of an upload a person waits for (the Files page, `psicl
     /// ipfs upload`): compressed inside the client plugin, where quality
     /// 11 takes many times longer (FORMAT.md has the measurements).
     pub const INTERACTIVE: u32 = 9;

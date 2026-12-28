@@ -19,7 +19,7 @@ members = [
     "psibase_signer",
     "psibase_app_keys",
     "psibase_signin",
-    "clpsi",
+    "psicl",
     "psibase_service",
     "reserved-names",
     # must be present for `caro hakari` to find the workspace-hack
@@ -53,7 +53,7 @@ default-members = [
     "psibase_broker",
     "psibase_vault",
     "psibase_signer",
-    "clpsi",
+    "psicl",
     "reserved-names",
 ]
 

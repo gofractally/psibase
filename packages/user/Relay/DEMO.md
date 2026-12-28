@@ -34,7 +34,7 @@ It prints each chain's directory and PID. The PIDs are also in
 ## What each channel is called
 
 ```sh
-packages/user/Relay/live/names.sh $BUILD $WORK <clpsi>
+packages/user/Relay/live/names.sh $BUILD $WORK <psicl>
 ```
 
 Run INSTEAD of `run.sh`, on a pair not yet registered (it runs `run.sh`

@@ -2,7 +2,7 @@
 
 The token wallet's client side: the user's holdings as tables kept current
 by the service's events, the reads a view shows, the commands a user gives.
-The same bytes under any client; today `clpsi` hosts it. A view (see
+The same bytes under any client; today `psicl` hosts it. A view (see
 `../cli-view`) draws and asks, and holds no logic.
 
 It is a plain wasm module on `psibase_client_plugin` (`rust/`), written the
@@ -169,7 +169,7 @@ it: what a query read of the kept row is held under the NUMBER of the
 account it was read for (`live::Need::OwnList`), so a row read for one
 account is never what another's query is answered from. Two instances for
 ONE account exist only beside a terminal session, whose kept tables are a
-file of its own (`rust/clpsi/src/driver.rs`, `tables_of`), apart from the
+file of its own (`rust/psicl/src/driver.rs`, `tables_of`), apart from the
 browser's: a change made in one is shown by the other when it next reads
 the row (a list opened, or its own next change), not at once. (A browser
 with no shared worker gives an account no host at all, and so no second
@@ -238,16 +238,16 @@ cargo build --release -p tokens-client-plugin --target wasm32-wasip1
 service's action packers, `tokens::Wrapper`) pulls `wasm-bindgen` imports
 on the latter. The price is five imports of Rust's standard library
 (`fd_write`, `environ_get`, `environ_sizes_get`, `clock_time_get`,
-`proc_exit`), which a host satisfies with inert stand-ins. `rust/clpsi/dev-build.sh`
-builds this, the view and `clpsi` together.
+`proc_exit`), which a host satisfies with inert stand-ins. `rust/psicl/dev-build.sh`
+builds this, the view and `psicl` together.
 
 ## Test
 
 ```sh
 cd packages/user && cargo test -p tokens-client-plugin --target "$(rustc -vV | sed -n 's/host: //p')"   # native (the workspace builds for wasm by default): the plugin against a scripted host
-rust/clpsi/tests/wallet_test.py                              # against a real node, through clpsi
-clpsi --dev tokens=<dir> describe tokens
-clpsi --dev tokens=<dir> call tokens balances '{"page":{"first":10}}'
+rust/psicl/tests/wallet_test.py                              # against a real node, through psicl
+psicl --dev tokens=<dir> describe tokens
+psicl --dev tokens=<dir> call tokens balances '{"page":{"first":10}}'
 ```
 
 ## The whole of it
@@ -528,7 +528,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   here names rows and holder records; offers are swept through the
   service's own action.
 - The native tests (`tests/wallet.rs`) cover what was there before; the
-  rest is covered against a node by `rust/clpsi/tests/wallet_test.py`.
+  rest is covered against a node by `rust/psicl/tests/wallet_test.py`.
 - The person's own list (`tokenList`): the terminal view does not draw it
   yet; it lists the tokens with their three figures (`figures`), in the
   order of their numbers, under their unique names, and `home()` still

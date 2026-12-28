@@ -17,7 +17,7 @@
 //! error.
 //!
 //! What is read: `packages/{user,system}/*/client-plugin/src/**/*.rs`. Not
-//! the test plugin under `rust/clpsi/tests`, which no chain installs.
+//! the test plugin under `rust/psicl/tests`, which no chain installs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

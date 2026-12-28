@@ -1,7 +1,7 @@
 //! The vault: where the user's keys are, and the only thing that signs.
 //!
 //! It is a wasm module (`vault.wasm`) that runs in a security domain of its
-//! own: in a terminal a separate process of clpsi, in a browser the origin
+//! own: in a terminal a separate process of psicl, in a browser the origin
 //! `vault.<network>`. Only the broker (`supervisor.wasm`'s policy) may have
 //! something sent to it; no client plugin and no view can address it.
 //!
@@ -19,7 +19,7 @@
 //! path) and randomness. What it gives back is never a private key, except
 //! to `export`, which is the user taking their key out with its passphrase.
 //!
-//! A key's file is the same as clpsi has always written, so a key stays
+//! A key's file is the same as psicl has always written, so a key stays
 //! exportable and files made before this module open with it: JSON with
 //! the public key, and the key's text (a PEM PKCS #8 document) under
 //! AES-256-GCM with a key derived from the passphrase by
@@ -537,7 +537,7 @@ impl Vault {
             method::APP_DECAP | method::APP_SIGN => {
                 let held = self.roots.get(&r.name).ok_or_else(|| {
                     format!(
-                        "{}: sign in to {} through the browser (`clpsi login`)",
+                        "{}: sign in to {} through the browser (`psicl login`)",
                         roots::fault::NOT_HELD,
                         r.name
                     )
@@ -552,7 +552,7 @@ impl Vault {
             method::APP_PUB => {
                 let held = self.roots.get(&r.name).ok_or_else(|| {
                     format!(
-                        "{}: sign in to {} through the browser (`clpsi login`)",
+                        "{}: sign in to {} through the browser (`psicl login`)",
                         roots::fault::NOT_HELD,
                         r.name
                     )
@@ -567,7 +567,7 @@ impl Vault {
             method::APP_SEAL | method::APP_OPEN => {
                 let held = self.roots.get(&r.name).ok_or_else(|| {
                     format!(
-                        "{}: sign in to {} through the browser (`clpsi login`)",
+                        "{}: sign in to {} through the browser (`psicl login`)",
                         roots::fault::NOT_HELD,
                         r.name
                     )

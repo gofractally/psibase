@@ -920,7 +920,7 @@ endforeach()
 # in the directory its package takes its site's files from.
 set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
 # The terminal views of the apps listed here (`/cli/cli.wasm` of
-# each): what clpsi, the terminal client, runs from each app's site;
+# each): what psicl, the terminal client, runs from each app's site;
 # no page of the base runs one. Each goes beside its app's client
 # plugin (gofractally/psibase#2439).
 set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
@@ -3140,21 +3140,21 @@ ExternalProject_Add(
 # (cargo-psibase is the first built into <build>/rust: see where it is added.)
 add_dependencies(reserved-names cargo-psibase)
 
-# `psibase`, and the terminal client `clpsi` beside it: one cargo command, so
-# what the two share is built once. clpsi runs its vault in a process of its
-# own from `vault.wasm` BESIDE ITS BINARY (rust/clpsi/src/vaultd.rs): the
+# `psibase`, and the terminal client `psicl` beside it: one cargo command, so
+# what the two share is built once. psicl runs its vault in a process of its
+# own from `vault.wasm` BESIDE ITS BINARY (rust/psicl/src/vaultd.rs): the
 # vault's module, built for wasm32-unknown-unknown by the second command (as
-# rust/clpsi/dev-build.sh builds it: cargo's release profile) and copied
+# rust/psicl/dev-build.sh builds it: cargo's release profile) and copied
 # there. The walks that drive a terminal take both from <build>/rust/release
-# (packages/local/XAdmin/ui/e2e/production-walk.mjs, `tools.clpsi`).
+# (packages/local/XAdmin/ui/e2e/production-walk.mjs, `tools.psicl`).
 ExternalProject_Add(
     rust
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust
     BUILD_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase
-                     ${CMAKE_CURRENT_BINARY_DIR}/rust/release/clpsi
+                     ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psicl
                      ${CMAKE_CURRENT_BINARY_DIR}/rust/release/vault.wasm
     CONFIGURE_COMMAND ""
-    BUILD_COMMAND   cargo build -r --bin psibase --bin clpsi --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+    BUILD_COMMAND   cargo build -r --bin psibase --bin psicl --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
     COMMAND         cargo build -r -p psibase_vault --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
     COMMAND         ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/rust/wasm32-unknown-unknown/release/psibase_vault.wasm ${CMAKE_CURRENT_BINARY_DIR}/rust/release/vault.wasm
     BUILD_ALWAYS 1

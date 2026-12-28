@@ -571,15 +571,15 @@ add_test(
     COMMAND env PSIBASE_DATADIR=${CMAKE_BINARY_DIR}/share/psibase ${rs_tests_softhsm} cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase -p psibase_checker_list -p psibase-cli -p cargo-psibase -p psibase-macros-lib -p psibase-macros-derive -p psibase_plugin
 )
 
-# The terminal's own tests (clpsi: its driver, vault process, hand-over, views' host) and the crates the keys
+# The terminal's own tests (psicl: its driver, vault process, hand-over, views' host) and the crates the keys
 # and names come from: the vault module, the app keys, the account names, the reserved names, the load tool.
 # NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
-# key code by the drivers (clpsi-drivers) and the walks alone. In the same target folder as `rs-tests`.
-# clpsi's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
+# key code by the drivers (psicl-drivers) and the walks alone. In the same target folder as `rs-tests`.
+# psicl's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
 # `rust` step of the top CMakeLists.txt). On Linux that one test is red today: gofractally/psibase#2716.
 add_test(
     NAME rs-test-terminal
-    COMMAND env CLPSI_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p clpsi -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
+    COMMAND env PSICL_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psicl -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
 )
 set_tests_properties(rs-test-terminal PROPERTIES TIMEOUT 1800)
 
@@ -1946,22 +1946,22 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
     SKIP_RETURN_CODE 77
 )
 
-# The terminal client's live drivers, whole (tools/landing/clpsi-drivers.sh:
+# The terminal client's live drivers, whole (tools/landing/psicl-drivers.sh:
 # wallet_test.py, pty_test.py, landing_many_apps.py), each on
 # a chain it boots from this build with psinode-rs, over https and a unix
 # socket, with homes of its own under a new directory the script makes in
 # TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:
 # nothing is removed). With no PSIBASE_CA it makes a certificate authority of
-# its own for the run there. It builds clpsi and the modules with cargo in
-# <build>/clpsi-drivers-target. About an hour, so it is under the label `live`
+# its own for the run there. It builds psicl and the modules with cargo in
+# <build>/psicl-drivers-target. About an hour, so it is under the label `live`
 # and in no pattern a default run uses:
 #   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them, or neither)
 add_test(
-    NAME clpsi-drivers
-    COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinode-rs CLPSI_TARGET=${CMAKE_BINARY_DIR}/clpsi-drivers-target
-            bash ${CMAKE_SOURCE_DIR}/tools/landing/clpsi-drivers.sh ${CMAKE_BINARY_DIR}
+    NAME psicl-drivers
+    COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinode-rs PSICL_TARGET=${CMAKE_BINARY_DIR}/psicl-drivers-target
+            bash ${CMAKE_SOURCE_DIR}/tools/landing/psicl-drivers.sh ${CMAKE_BINARY_DIR}
 )
-set_tests_properties(clpsi-drivers PROPERTIES
+set_tests_properties(psicl-drivers PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE
     LABELS live

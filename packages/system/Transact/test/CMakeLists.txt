@@ -9,6 +9,10 @@ endfunction(add)
 if(DEFINED IS_WASM)
     conditional_add()
     add_system_test(Transact Transact-test.cpp)
+    # The records of the billing interface, as bytes (the case "The records
+    # of the billing interface are the bytes of the vectors"). The Rust
+    # reader is rust/psibase/tests/billing_interface_cases.rs.
+    configure_file(${ROOT_SOURCE_DIR}/doc/consensus/vectors/billing-interface.json ${ROOT_BINARY_DIR}/billing-interface.json COPYONLY)
 endif()
 
 # A callback of r-transact that fails (runs out of memory, traps) leaves

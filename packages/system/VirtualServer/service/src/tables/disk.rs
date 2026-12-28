@@ -1169,8 +1169,8 @@ pub fn redemption_moves_exactly(pricing: &CapacityPricing, row: &DiskAccountRow)
 /// [DB READ] One, of a table nothing else reads, and only on this road:
 /// a transaction whose redemption is made does not come here.
 /// [DB WRITE] One new row, once: a key of 11 bytes and a value of 13.
-/// The system's own both times it can be written: `Transact` brackets
-/// `setBillableAcc` as the system's, and settlement is the system's.
+/// The system's own both times it can be written: `Transact` counts
+/// `startTransaction` as the system's, and settlement is the system's.
 fn held_back(account: AccountNumber) {
     let table = crate::db::write::<HeldRedemptionTable, _>();
     if table.get_index_pk().get(&()).is_some() {

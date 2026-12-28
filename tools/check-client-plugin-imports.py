@@ -16,7 +16,7 @@ A host also refuses a module that imports anything outside its list
 with one more import (a dependency that came to call `sched_yield`, say)
 loads nowhere. The list is read from the browser's host
 (packages/user/Supervisor/ui/src/host/wasm-module.ts); the terminal's host
-(rust/clpsi/src/wasm.rs) must state the same wasi names, or that is the
+(rust/psicl/src/wasm.rs) must state the same wasi names, or that is the
 failure. Each plugin is held to it.
 
 The packages read are those of the directory's index.json (every .psi file
@@ -103,7 +103,7 @@ def allowed_imports():
     """What a host lets a client plugin import: (module, name) pairs"""
     root = Path(__file__).resolve().parent.parent
     browser = root / 'packages/user/Supervisor/ui/src/host/wasm-module.ts'
-    terminal = root / 'rust/clpsi/src/wasm.rs'
+    terminal = root / 'rust/psicl/src/wasm.rs'
     text = browser.read_text()
     wasi = names(text, 'WASI_ALLOWED', browser)
     psi = names(text, 'PSI_ALLOWED', browser)

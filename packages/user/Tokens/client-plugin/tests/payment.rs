@@ -83,7 +83,7 @@ fn wallet_of_alice() -> Store {
 /// What a terminal host answers when there is NOBODY to ask (no terminal
 /// attached, or the asking terminal left): the kind is `needs-user`, never
 /// a decline. Built by the library's own builder from its one constant
-/// (`psibase_client_plugin::NO_TERMINAL`), as clpsi builds it; a module
+/// (`psibase_client_plugin::NO_TERMINAL`), as psicl builds it; a module
 /// reads it with `Error::is_no_terminal()`.
 fn nobody_to_ask() -> String {
     let refusal = psibase_client_plugin::no_terminal("nobody is at a terminal to be asked");

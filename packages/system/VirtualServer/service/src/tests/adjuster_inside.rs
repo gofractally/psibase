@@ -184,15 +184,16 @@ fn a_billed_transaction_makes_no_call_for_an_adjuster(chain: Chain) -> Result<()
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     let all = calls(&trace);
     // (It is a billed transaction's trace that is looked at: `transact`
-    // charged its bytes and its time.)
-    for charged in ["useNetSys", "useCpuSys"] {
+    // started it with the service, where its time limit is set, and
+    // ended it, where its bytes and its time are charged.)
+    for billed in ["startTransaction", "endTransaction"] {
         assert!(
             all.contains(&(
                 transact::SERVICE,
                 Wrapper::SERVICE,
-                MethodNumber::from(charged)
+                MethodNumber::from(billed)
             )),
-            "{charged} is not in the trace: {:?}",
+            "{billed} is not in the trace: {:?}",
             told(&all)
         );
     }
@@ -208,7 +209,7 @@ fn a_billed_transaction_makes_no_call_for_an_adjuster(chain: Chain) -> Result<()
 // A BLOCK'S START WRITES NOTHING OF THIS SERVICE'S, AND THE FIRST BILLED
 // TRANSACTION OF A BLOCK BRINGS THE FIGURES UP TO IT, CALLING NOBODY.
 // `transact` reports no block's start (gofractally/psibase#3478). The
-// first call it makes of this service in a transaction (`prestartTx`)
+// first call it makes of this service in a transaction (`startTransaction`)
 // finds the figures of an earlier block and moves them: the three
 // adjusters among them, each of which was a call of the old service,
 // which called `transact`. What is looked at is the rows as they are
@@ -245,14 +246,16 @@ fn a_blocks_first_billed_transaction_moves_the_figures_and_calls_nobody(
 
     // The first billed transaction of the block. The first call anybody
     // makes of this service in it is the one that moves the figures, and
-    // nobody is called under it.
+    // nobody is called under it. (The same call names the payer and
+    // answers her limit: her fuel affords a block's CPU, so her escrow is
+    // not looked at and the token service is not entered there either.)
     let trace = push_actions(&chain, vec![Wrapper::pack_from(ALICE).conf_buffer(None)]);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     let all = calls(&trace);
     let first = (
         transact::SERVICE,
         Wrapper::SERVICE,
-        MethodNumber::from("prestartTx"),
+        MethodNumber::from("startTransaction"),
     );
     assert_eq!(
         all.iter()
@@ -383,8 +386,10 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     own().net_rates(24, 3).get()?;
     own().net_thresholds(1, 2).get()?;
     // (Lowering the thresholds under the use already counted is one step
-    // up at once, and the block of the transaction that lowered them is
-    // congestion: this is the price in the block after it.)
+    // up at once, to 2, and the block of the transaction that lowered
+    // them is congestion, which is one more: this is the price in the
+    // block after it, where a page is told now of the rise that follows
+    // a busy block.)
     let after_thresholds = prices(&chain).0;
     println!("BANDWIDTH after its thresholds were lowered: {after_thresholds}");
 
@@ -479,7 +484,10 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
     // BANDWIDTH: up after each busy block, and down again when the blocks
     // are empty. THE FIGURES THE OLD SERVICE GAVE FOR THIS RUN, as a page
     // was told them.
-    assert_eq!(after_thresholds, 2);
+    // (The page after the thresholds were lowered follows a busy block:
+    // it was told 2 then, and the rise of that block one block later. By
+    // the relation above the test it is told that rise now.)
+    assert_eq!(after_thresholds, 3);
     const NET_TOLD_THEN: [u64; BLOCKS] = [
         1, 1, 2, 3, 4, 5, 7, 9, 6, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ];
@@ -825,7 +833,7 @@ fn a_halving_time_whose_fall_would_take_too_long_is_refused(
 // are the largest there is, and the quiet time is long enough for each to
 // fall all the way: bandwidth and CPU 199,580 rounds each and the surge
 // 199,610, and one round more each, in the one call that brings the
-// figures up (`prestartTx`), before anything else of the transaction
+// figures up (`startTransaction`), before anything else of the transaction
 // runs. The transaction is applied, the three are at their floor after
 // it, and its time is printed beside that of the block's second billed
 // transaction, which brings nothing up.
@@ -841,7 +849,7 @@ fn a_halving_time_whose_fall_would_take_too_long_is_refused(
 //
 // WHAT THIS DOES NOT SHOW: that the time is under `transact`'s run limit
 // on a node (200 ms unless the chain set another; `transact` arms it
-// before it calls `prestartTx`, so it is the limit the three falls run
+// before it calls `startTransaction`, so it is the limit the three falls run
 // under). THE TESTER HOLDS NO RUN TO THE LIMIT UNLESS ITS TEST ASKS
 // (`Chain::cut_runs`), and this test does not ask: a pass here is not
 // yet a pass under the limit. The time is printed for whoever runs it to

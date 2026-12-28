@@ -4284,7 +4284,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
     // failure, a request that says so, and no receipt (so no "applied").
     const NOT_KNOWN: &str = "Sent 5.0000 psi to @bob; it is not known whether it was applied. Look at the token's activity before sending it again.";
     for (number, (answered, kind, said)) in [
-        // Sent, and no word of what became of it (clpsi: the push's connection failed).
+        // Sent, and no word of what became of it (psicl: the push's connection failed).
         ("unknown-outcome: error sending request for url (http://node/push_transaction)", "unknown-outcome", NOT_KNOWN),
         // The page that was signing closed (the browser's host).
         ("unknown-outcome: the page that was signing this closed", "unknown-outcome", NOT_KNOWN),

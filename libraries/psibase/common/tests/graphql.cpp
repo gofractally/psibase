@@ -431,7 +431,7 @@ type TLSInfo {
 scalar DateTimeSeconds_u32
 
 type Claim {
-  service: AccountNumber!
+  verifier: Bytes!
   rawData: Bytes!
 }
 )");

@@ -17,7 +17,7 @@ pub fn apply_proxy(
 
 /// The PEM of the certificate authority `--ca` (or `PSIBASE_CA`) names: of
 /// `ca.pem` in it when it is a directory, of the file itself otherwise.
-/// ONE RULE FOR EVERY COMMAND-LINE TOOL (`psibase`, `clpsi`): each calls
+/// ONE RULE FOR EVERY COMMAND-LINE TOOL (`psibase`, `psicl`): each calls
 /// this, and the words of a refusal are the same in both.
 pub fn authority_pem(ca: &std::path::Path) -> Result<Vec<u8>, anyhow::Error> {
     use anyhow::{anyhow, Context};

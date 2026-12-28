@@ -5,7 +5,7 @@
 // `/host.html` frame of the page that asked to that frame's child
 // `/outside.html` (../outside-frame.ts), the ONE page of the supervisor's
 // whose policy allows `https:`. This file is what that page runs, and the
-// rules of a request that both hosts keep (clpsi: rust/clpsi/src/outside.rs).
+// rules of a request that both hosts keep (psicl: rust/psicl/src/outside.rs).
 //
 // WHAT A REQUEST IS: `https://<host><path>`, GET or POST, with a content type
 // for its body and NOTHING ELSE of ours: no cookie, no Authorization, no

@@ -5,11 +5,11 @@ rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
 edition.workspace = true
-description = "The broker of client plugins and views: the policy every host shares. Native in clpsi; `supervisor.wasm` in a browser"
+description = "The broker of client plugins and views: the policy every host shares. Native in psicl; `supervisor.wasm` in a browser"
 license.workspace = true
 
 [lib]
-# rlib: linked into clpsi. cdylib: `supervisor.wasm`
+# rlib: linked into psicl. cdylib: `supervisor.wasm`
 # (cargo build --release -p psibase_broker --target wasm32-unknown-unknown).
 crate-type = ["rlib", "cdylib"]
 

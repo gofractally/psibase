@@ -69,18 +69,23 @@ The design book's `services/virtual-server.md`, "A commission to the inviter"
 | The fees that count | The payer's bandwidth and CPU charges less what `BILLING_QUIET` let it off, the price of its record in the history, and the surge fee on the disk it took (`disk_surge` of its billing record) |
 | What does not count | The curve's price for disk, and the fee on giving disk back (which comes out of the curve's collateral, not out of the payer's fuel) |
 | A reserve | Has its account's inviter. The commission of a transaction billed to a reserve is counted in the account's row, which that settlement then writes |
-| Paying | At a refill that takes something (`take_escrow`: the start of a transaction, the charge for its size, settlement, `refresh_res`), of the account's fuel or of a reserve's: all that is due, and the figure is zero in the same write as the fuel. `commission - commission / 2` in one transfer from `vserver`'s balance to the inviter's fuel escrow; `commission / 2` in one transfer to the inviter's balance where `tokens.canReceive` says it lands, and otherwise to `vserver.<inviter>.<KIND_COMMISSION>` (`commission_address`) |
+| Paying | At a refill that takes something (`take_escrow`: the start of a transaction, settlement, `refresh_res`), of the account's fuel or of a reserve's: all that is due, and the figure is zero in the same write as the fuel. `commission - commission / 2` in one transfer from `vserver`'s balance to the inviter's fuel escrow; `commission / 2` in one transfer to the inviter's balance where `tokens.canReceive` says it lands, and otherwise to `vserver.<inviter>.<KIND_COMMISSION>` (`commission_address`) |
 | The inviter's inviter | `inviter2` in the account's row, copied from the inviter's row by `set_inviter` (one row read) and never changed. At a refill the sum due is divided once: `due x rate / 1,000,000`, rounded down, to `inviter2`, the rest to `inviter`; each share is paid as above, and a share of zero is not paid. One level only. A refill is then at most four transfers and two reads of `tokens` more |
 | The commission escrow | Kind `Kind::FIRST_FREE + 18` (34), offered at `init_billing`: the beneficiary withdraws, in part; kept at zero. The inviter takes from it with a `tokens` transfer of its own |
-| Rows a payment makes | The inviter's fuel escrow and its commission escrow, the first time each is paid into: the system's own (bracketed with `Transact::systemWrite` inside an action; at settlement, told with `sysStored`) |
+| Rows a payment makes | The inviter's fuel escrow and its commission escrow, the first time each is paid into: the system's own (inside an action the service measures its own write and takes it off the action's figure, `tx_cache/started.rs`; at settlement, told with the next settlement, in the system's bytes) |
 | Not paid | When nothing waits in the payer's escrow (no refill), and by `del_res_sub`. An account that is never refilled again leaves what is due in `vserver`'s balance (VS-O40) |
 
 
 ## Settlement
 
-`finishTx(storage: Vec<StorageUsage>, system: StorageUsage)`, sent by `transact`
-once per transaction. `storage` has one entry per root action, in order. For
-each, with `a` bytes added, `r` removed and `P` the payer's bytes paid for:
+`endTransaction(usage: TransactionUsage)`, sent by `transact` once per
+transaction (the billing interface, `rust/psibase/src/services/billing.rs`).
+The size of the transaction, told at its start (`startTransaction`), and the
+time in `usage.cpuNs` are charged here, to the payer's fuel.
+`usage.storedByAction` has one entry per root action, in order; what the
+service stored itself inside an action is taken off that action's entry
+first and added to the system's bytes. For each entry, with `a` bytes added,
+`r` removed and `P` the payer's bytes paid for:
 
 | Step | Movement |
 |---|---|
@@ -91,7 +96,7 @@ each, with `a` bytes added, `r` removed and `P` the payer's bytes paid for:
 | `a - c` below zero | Free: `c - a` bytes join the payer's reservation with their share of the payer's cost in use (its own average cost; the price now does not enter). No tokens. `P -= c - a` |
 | `a - c` zero | Nothing |
 
-Before any of this, when `transact` names the payer (`setBillableAcc`), what the
+Before any of this, when `transact` names the payer (`startTransaction`), what the
 pool has accrued to the payer is redeemed: `x = min(E, P)` bytes become its
 reserved bytes, as a free of `x` of its own bytes would: with their share of
 its cost in use, and off its bytes paid for. No action asks for it, so it
@@ -418,16 +423,16 @@ in a use of 0, because any use would have brought the figures up to its
 block.
 
 * THE FIRST CALL `transact` MAKES OF THE SERVICE IN A TRANSACTION STORES
-  THEM (`prestartTx`; the five other calls of the interface begin with the
-  same, and so does every other write of one of these rows).
+  THEM (`startTransaction`; the two other calls of the interface begin with
+  the same, and so does every other write of one of these rows).
 * EVERY READ HAS THEM BROUGHT UP IN MEMORY, BY THE SAME ARITHMETIC, AND
   STORES NOTHING: the queries, `get_disk_index`, a quote, a price. So a
   query, and the transaction that follows it in the same block, are told the
   same figures. `diskState { block }` is the block the query runs in, and
   `takenThisBlock` what was taken in that block.
-* `can_push_tx` answers by the row of bandwidth as it is stored; where its
-  figures are of an earlier block than the run is in, nothing has been used
-  in this block yet.
+* `canPushTransaction(block)` answers by the row of bandwidth as it is
+  stored; where its figures are of an earlier block than the one the queue
+  names, nothing has been used in that block yet.
 
 THE TIME OF A BLOCK PASSED is in no row, and the adjusters move by time. The
 time passed, from the time the figures are of to the time of the block they
@@ -471,18 +476,17 @@ figure, so the next would fail the same way. And where in a stand-still its
 blocks came is not known: a use counted in one block is not a use through
 the hours after it in which nothing was used.
 
-WHAT IT COSTS. In `prestartTx`, the first call of every billed transaction:
-two reads, of the node's status row and of the disk row; no write and no
-call when the figures are of the block. THAT LOOK IS NOT MADE ONCE A
-TRANSACTION: each of the six calls `transact` makes of this service in a
-billed transaction (`prestartTx`, `setBillableAcc`, `useNetSys`, `useCpuSys`,
-`finishTx`, `sysStored`) makes it, and so does every read (`get`) and every
+WHAT IT COSTS. In `startTransaction`, the first call of every billed
+transaction: two reads, of the node's status row and of the disk row; no
+write and no call when the figures are of the block. THAT LOOK IS NOT MADE
+ONCE A TRANSACTION: each of the calls `transact` makes of this service in a
+billed transaction (`startTransaction`, `endTransaction`) makes it, and so does every read (`get`) and every
 write (`save`, `put`) of a figure's row inside them, two rows read each time
 (a read of the disk row has that row and reads the status row beside it; the
 status row is decoded whole). The first billed transaction after a
 block's start pays the roll and its writes (the two rows of bandwidth and
 CPU, the disk row, the open bars; the index's points where one is due), which
-`transact` tells as the system's (`system` of `finishTx`): nobody's charge.
+`transact` tells as the system's (`systemStored` of `endTransaction`): nobody's charge.
 THE TIME THE ROLL TAKES IS PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED:
 it is run time of that payer's transaction, under `transact`'s default run
 limit.

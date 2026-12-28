@@ -335,7 +335,7 @@ fn the_one_line_commands_print_the_list_and_what_was_done() {
     assert!(
         help.lines
             .iter()
-            .all(|line| line.starts_with("clpsi my-tasks")),
+            .all(|line| line.starts_with("psicl my-tasks")),
         "{:?}",
         help.lines
     );

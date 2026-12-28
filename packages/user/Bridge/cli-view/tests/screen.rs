@@ -1392,7 +1392,7 @@ fn l_opens_one_field_for_a_pasted_link_and_the_transfer_is_kept_and_selected() {
 
 #[test]
 fn a_paste_arrives_a_key_a_character_and_its_line_end_opens_the_link() {
-    // HOW A PASTE REACHES A VIEW: clpsi reads the terminal a key at a time
+    // HOW A PASTE REACHES A VIEW: psicl reads the terminal a key at a time
     // (it asks for no bracketed paste), and the web terminal turns pasted
     // text into one key a character, a line's end into Enter
     // (packages/user/Cli/ui/src/keys.ts, `keysOfText`). So a pasted link

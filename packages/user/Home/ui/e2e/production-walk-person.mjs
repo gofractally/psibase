@@ -6,7 +6,7 @@
 // Nothing here is given a key, a flag or a secret. Everything it knows of the chain is THE HAND-OFF, one object
 // (part 1's last act):
 //   network: { host, httpsPort, socket, caCert, chainDir }
-//   tools:   { psibase, packages, clpsi }
+//   tools:   { psibase, packages, psicl }
 //   signup:  { open, url, provider, inviter, gift, fuel }
 //   chain:   { producer, tokenId, packageSet }
 //   admin:   { vault: "unlocked", development: false }

@@ -1,5 +1,5 @@
 // A client plugin, instantiated: a plain wasm module behind the four-function
-// boundary. This is rust/clpsi/src/wasm.rs for a browser; the rules are the
+// boundary. This is rust/psicl/src/wasm.rs for a browser; the rules are the
 // same and are checked the same way.
 //
 //   imports (module "psi"):  send(ptr, len)   log(ptr, len)   now_ms() -> u64
@@ -35,7 +35,7 @@ export const CONTRACT = 2;
 export const CONTRACT_STREAMS = 2;
 /** The oldest contract this host still runs. */
 const OLDEST_CONTRACT = 1;
-// The words of rust/clpsi/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
+// The words of rust/psicl/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
 export const BUILT_FOR_NEWER = "it was built for a newer supervisor than the network's supervisor: the network's supervisor must be updated";
 export const BUILT_FOR_OLDER = "it was built for an older contract than the network's supervisor runs: ask the app's author for a new build";
 
@@ -161,7 +161,7 @@ export const startPlugin = async (
     };
     made.memory = exports.memory;
     // The contract the module was built for, before anything else of it is
-    // run and before it is logged in (clpsi does the same, in the same
+    // run and before it is logged in (psicl does the same, in the same
     // place). One this host does not know is not run: it is refused in words.
     const contract = typeof exports.contract === "function" ? Number(exports.contract()) >>> 0 : 1;
     const why = contractRefusal(contract);

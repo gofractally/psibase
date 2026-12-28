@@ -140,7 +140,7 @@ not here), and what each member holds. This section says where the object
 appears on this wire and gives the answers. It is written by RTransact in
 ONE place (`makePushRefusal`) and read by one reader in each client
 (common-lib `refusal.ts`, the `transact` plugin's `refusal.rs`,
-clpsi's `refusal.rs`), so that changing it is cheap.
+psicl's `refusal.rs`), so that changing it is cheap.
 
 ```
 { "cause": "service" | "node",
@@ -231,7 +231,7 @@ What this touches in the rest of this document, and what is not settled:
   `refusal`: the trace of the block, where there is one, has the number
   (`trace.cause`).
 * The packed form of `refusal` is the type of section 16 (Rust:
-  `PushRefusal` in `rust/psibase/src/rpc.rs`, which clpsi reads it as;
+  `PushRefusal` in `rust/psibase/src/rpc.rs`, which psicl reads it as;
   C++: `PushRefusal.hpp` beside this service).
 * `refusal` comes after `error`, and after `events` where that member is
   built. The one member after it is `proof` ("The proof", below).

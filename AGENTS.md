@@ -7,7 +7,7 @@ psibase is a protocol and node (`psinode`) for self-hosted web applications. Thi
 | Path | Contents |
 |---|---|
 | `libraries/`, `programs/`, `native/` | C++ node (`programs/psinode`), libraries and programs |
-| `rust/` | Rust SDK, tools (`cargo-psibase`), `clpsi` terminal client, client-plugin runtime, broker and vault |
+| `rust/` | Rust SDK, tools (`cargo-psibase`), `psicl` terminal client, client-plugin runtime, broker and vault |
 | `rust/node/` | Rust node, a Cargo workspace of its own with its own `Cargo.lock` |
 | `packages/` | Apps: services, query services, client plugins, pages and terminal views |
 | `doc/src/` | Specifications (`specifications/`) and development guides (`development/`) |
@@ -28,7 +28,7 @@ psibase is a protocol and node (`psinode`) for self-hosted web applications. Thi
   ```
 
 - Tests of a build: `tests/run-suite.sh <build-dir>`, for example `../tests/run-suite.sh . -j $(nproc)` from `build/`. Run one test with ctest arguments, such as `ctest -R '^client-state-audit$'` in the build directory.
-- Rust workspace unit tests: `cd rust && cargo test -p clpsi -p psibase_client_plugin -p psibase_broker -p psibase_vault`. The Rust node is tested from `rust/node/`.
+- Rust workspace unit tests: `cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault`. The Rust node is tested from `rust/node/`.
 - App package tests: `cargo psibase test` in the package.
 - Rust formatting: `tools/check-rustfmt.sh` checks; `tools/check-rustfmt.sh --write` formats, before a commit.
 - Consensus twins: `tools/check-consensus-twins.py <base>..<tip>`.

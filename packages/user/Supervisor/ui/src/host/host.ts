@@ -1,4 +1,4 @@
-// The HOST of client plugins in a browser: what rust/clpsi/src/driver.rs is
+// The HOST of client plugins in a browser: what rust/psicl/src/driver.rs is
 // in a terminal. One `ClientHost` is ONE USER on one network: one broker
 // (`supervisor.wasm`), one start of each app's `/client/client-plugin.wasm`, one
 // event socket. Another account is another host; nothing is carried over.
@@ -2063,7 +2063,7 @@ export class ClientHost {
             //     app is the host's own knowledge of who made the call at the root;
             //   - not on the list: refused, with a kind of its own that says the three. This host has no
             //     surface of its own to ask on, and never asks through a page; the list is the user's
-            //     screen's to fill. (clpsi asks in its terminal and remembers.)
+            //     screen's to fill. (psicl asks in its terminal and remembers.)
             // The request itself is outside.ts: no credential and no header of this network, no redirect
             // followed, a capped answer, a time. It is made by `/outside.html`, a child of the asking page's
             // `/host.html` frame and the one page whose policy allows it (../outside-frame.ts), which reads
