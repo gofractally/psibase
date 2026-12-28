@@ -21,6 +21,10 @@
 // only names its items (`data-spec`), and the live page is what the live
 // hooks answer. Implementation words belong here; they are for the builder.
 //
+// No test holds the evidence to the files it cites. `node --no-warnings
+// scripts/write-spec.mjs --check` writes nothing and says where a cited file
+// or name is not in the tree: whoever changes this table runs it.
+//
 // (This file is also run by node as it is, to write SPEC.md: types only,
 // nothing a type stripper cannot erase.)
 import type { AccountsHooks } from "./hooks";
@@ -865,6 +869,7 @@ export const specMarkdown = (): string => {
         "# Accounts page: what is designed, and what each item needs",
         "",
         "GENERATED from `src/spec-status.ts` by `scripts/write-spec.mjs` (`yarn mock` runs it). Do not edit: change the table and build the mock.",
+        "Whoever changes the table runs `node --no-warnings scripts/write-spec.mjs --check`: it writes nothing, and says where this file is not the table written out or a cited file or name is not in the tree. No test runs it.",
         "",
         "The mock (`yarn mock`, then `mock-dist/index.html`) is the design, complete: nothing is left out of it for not being built.",
         "Its strip has **Build status** (a marker on every item) and **What to build** (this list). The live page shows class **a** only:",
