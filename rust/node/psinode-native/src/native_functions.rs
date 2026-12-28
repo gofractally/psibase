@@ -404,7 +404,12 @@ fn verify_status_change(
     if bc.is_genesis_block.get() {
         return Ok(());
     }
-    check_claims(&next.consensus)?;
+    check_claims(&next.consensus)
+        // (The rule judges a block's header too, where no sender is to
+        // blame, and gives no cause there. Here a sender asked: it is
+        // told that what it sent is refused, as by the lines beside
+        // this one.)
+        .map_err(|refusal| Error::caused(Cause::Argument, refusal.what()))?;
     for service in claimed_services(&next.consensus) {
         let row = bc
             .db
