@@ -97,8 +97,7 @@ fn main() -> Result<()> {
             }
             let mut file = SnapshotFile::read(Path::new(&args[1]))?;
             let before = file.rows.len();
-            file.rows
-                .retain(|r| r.db != DbId::Service as u32 && r.value.len() <= max_row);
+            file.reduce(max_row);
             file.write(Path::new(&args[2]), args[2].ends_with(".gz"))?;
             println!(
                 "{}: kept {} of {} rows, {} bytes",

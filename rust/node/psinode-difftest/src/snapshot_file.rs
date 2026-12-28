@@ -133,6 +133,13 @@ impl SnapshotFile {
         Ok(())
     }
 
+    /// Makes the file a small one for the repository: no `service` rows, and
+    /// no row whose value is larger than `max_row`.
+    pub fn reduce(&mut self, max_row: usize) {
+        self.rows
+            .retain(|r| r.db != DbId::Service as u32 && r.value.len() <= max_row);
+    }
+
     /// The rows of one database, in file order (which is key order).
     pub fn db(&self, db: DbId) -> impl Iterator<Item = &Row> {
         let db = db as u32;
@@ -200,5 +207,57 @@ mod tests {
         let mut wrong = bytes.clone();
         wrong[0] ^= 1;
         assert!(SnapshotFile::parse(&wrong).is_err());
+    }
+
+    /// A row of `writeOnly` is the bytes of a chunk that a `service` row of
+    /// the same file names: a file with the one and not the other is a file
+    /// no node loads. `reduce` takes out every `service` row, so the bytes
+    /// go with the row that names them, whatever their length.
+    #[test]
+    fn reduce_drops_the_bytes_of_a_chunk_with_the_row_that_names_them() {
+        use psibase::files_format::{sha256, stored_chunk, REPLICATED};
+        let ipfs = psibase::services::ipfs::SERVICE.value;
+        let bytes = b"the bytes of a chunk every node holds".to_vec();
+        let hash = sha256(&bytes);
+        let row = |db: u32, key: Vec<u8>, value: Vec<u8>| Row { db, key, value };
+        let kept = vec![
+            row(DbId::Native as u32, vec![0, 1, 0], vec![9; 5]),
+            row(DbId::BlockLog as u32, vec![0, 0, 0, 7], vec![3; 16]),
+            row(SNAPSHOT_FOOTER_ID, vec![0, 0, 0], vec![4; 16]),
+        ];
+        let mut file = SnapshotFile {
+            header: SnapshotHeader::default(),
+            rows: vec![
+                row(
+                    DbId::Service as u32,
+                    stored_chunk::row_key(ipfs, &hash),
+                    psio::to_pssz(&stored_chunk::Row {
+                        hash,
+                        size: bytes.len() as u32,
+                        refs: 1,
+                        tier: REPLICATED,
+                    }),
+                ),
+                row(
+                    DbId::WriteOnly as u32,
+                    stored_chunk::data_key(ipfs, &hash),
+                    bytes.clone(),
+                ),
+                kept[0].clone(),
+                row(DbId::Native as u32, vec![0, 2, 0], vec![9; 33]),
+                kept[1].clone(),
+                kept[2].clone(),
+            ],
+        };
+        // The bytes are under the limit: it is not their length that takes
+        // them out.
+        assert!(bytes.len() <= 32);
+        file.reduce(32);
+        assert_eq!(
+            file.db(DbId::WriteOnly).count(),
+            0,
+            "the bytes of a chunk were left in a file without the row that names them"
+        );
+        assert_eq!(file.rows, kept);
     }
 }
