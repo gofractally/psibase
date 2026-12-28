@@ -609,7 +609,7 @@ if(DEFINED WASI_SDK_PREFIX)
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/external/Catch2/LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/licenses RENAME LICENSE.catch2 COMPONENT libpsibase)
 
     # C++ packages
-    set(SERVICES Accounts AuthDelegate AuthSig AuthAny AuthNone CommonApi
+    set(SERVICES Accounts AuthDelegate AuthAny AuthNone CommonApi
         CpuLimit Db DynLd Events EventIndex Explorer
         Nop Packages Producers HttpServer Sites RAccounts
         RAuthSig RAuthDelegate RDynLd REvents RPackages RProducers
