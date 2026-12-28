@@ -284,7 +284,7 @@ export function SignedNotice(props: SignedNoticePage & { notices: SignedNotices 
 /** THE DOCK'S NOTICES, one list: Home's own line of a transaction this browser did not send first, then a line for each app that submitted in the background. */
 export function Notices(props: NoticePage & SignedNoticePage & { notices: BackgroundNotices; seen: SignedNotices }) {
     const line = useSyncExternalStore(props.seen.subscribe, props.seen.snapshot, props.seen.snapshot);
-    return <BackgroundNoticeList notices={props.notices} app={props.app} capacity={props.capacity} first={line ? <SignedNotice notices={props.seen} named={props.named} open={props.open} /> : undefined} />;
+    return <BackgroundNoticeList notices={props.notices} app={props.app} first={line ? <SignedNotice notices={props.seen} named={props.named} open={props.open} /> : undefined} />;
 }
 
 /**

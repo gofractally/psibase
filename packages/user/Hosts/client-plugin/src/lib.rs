@@ -266,7 +266,7 @@ impl ApiHandler for Hosts {
     }
 
     async fn my_cap(&self, host: String) -> Result<api::Cap> {
-        own_page_or_dock()?;
+        own_page()?;
         let user = signed_in()?;
         let answer = host::query(cap_query(&user, &host)?).await?;
         read_cap(&user, &host, &answer)
@@ -320,18 +320,12 @@ pub fn claim_action(
     )))
 }
 
-/// THE GATE of what is the person's own to see (the cap, and what a host
-/// drew): the Hosts app's own page, or the dock (the landing page's
-/// plugin, which shows the person their own account). No other app's
-/// plugin or page: an app the person merely opened is not told their money.
-fn own_page_or_dock() -> Result<()> {
-    if host::sender() == psibase_client_plugin::card::LANDING {
-        return signed_in().map(|_| ());
-    }
-    own_page()
-}
-
-/// THE GATE of what changes anything: the Hosts app's own page, signed in.
+/// THE GATE of what changes anything, and of what is the person's own to
+/// see (the cap, and what a host drew): the Hosts app's own page, signed
+/// in. No other app's plugin or page: an app the person merely opened is
+/// not told their money. NO CALLER PASSES BY ITS NAME, the dock's plugin
+/// (`home`) no more than another: who holds an account of a name is the
+/// chain's to say, and nothing here asks it.
 fn own_page() -> Result<()> {
     if host::origin() != host::service()
         || !envelope::is_view(&host::sender())

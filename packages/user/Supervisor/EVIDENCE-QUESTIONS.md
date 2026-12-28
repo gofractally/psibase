@@ -361,7 +361,7 @@ nothing billing does not.
 actions are now the page's own app's; kept for when the consent page is designed).
 
 **What the code does.** `consent.ts`: a transaction with evidence is signed only in
-the branch OWN (every non-fuel action's service is the PAGE's app), and each verify
+the branch OWN (every action's service is the PAGE's app), and each verify
 service must be on the host's list for the PAGE's app (`stores.verifiers(page)`).
 With `under` (STANDING) or `confirm` (CONFIRMED) evidence is refused. The broker
 refuses it earlier in the same words (`broker.rs`: "a transaction with evidence is
@@ -437,8 +437,7 @@ ones are the service's words and must be marked as such:
 - **What relay says it does** (the plugin's sentence, shown as relay's, not the
   host's): "Deliver message 41 from chain A", "Register chain A (first time)".
 - **What it costs:** the fuel the transaction is expected to use and that the user
-  pays it; whether a refill is included (the fuel prefix, which the host does
-  read).
+  pays it.
 - **That it is one use:** these exact bytes, once; nothing is remembered.
 
 The host cannot show what a proof proves. The page should say so in a line of its

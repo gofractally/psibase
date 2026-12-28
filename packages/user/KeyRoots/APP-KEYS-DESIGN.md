@@ -659,7 +659,7 @@ its first root order, so it is published the one way everything else is:
   another account signed; the host saying another account's roots to the check; `set` appended when the pair is
   already published, or over another passkey's pair; a directory answer for ANOTHER ACCOUNT taken as this
   one's; the pair riding two transactions at once; carried again on the retry after a refusal, or after two
-  refusals; added from the terminal page, to a transaction to be confirmed, or at the edge of fuel; the roots
+  refusals; added from the terminal page, or to a transaction to be confirmed; the roots
   made one of the all-or-nothing keys; a vault with no roots asked on every transaction. All caught. On a chain:
   `KeyNotes/e2e/key-roots.mjs` (no row in the panel; no roots before the first ordinary transaction; ONE
   transaction pushed for it and the roots there after; the next transaction and a second device's push one
@@ -733,7 +733,7 @@ publications. It is in memory only: nothing is lost with it, because each entry 
 
 A plugin's transaction passes four places, and the first three each run `consent.ts` on the PACKED bytes:
 
-1. `rust/psibase_broker` fixes the list: the fuel prefix, the plugin's actions, `under` / `joined` / evidence.
+1. `rust/psibase_broker` fixes the list: the plugin's actions, `under` / `joined` / evidence.
 2. `host/host.ts`, `case "submit"` (line 821): builds `SubmitRequest`, runs `checkSubmit` (871), then
    `deps.submit`.
 3. `host/frame.ts`, `sign` (185): builds `HostTransaction`, runs `checkSubmit` again (218), hands it to
@@ -742,8 +742,7 @@ A plugin's transaction passes four places, and the first three each run `consent
    transaction with what was checked, action for action and byte for byte (`whyNotSigned`, 1467). Nothing is
    added after the check.
 
-`key-roots` is in `DENIED` (consent.ts:390), so nothing can carry its actions today. THE CHANGE, in the same
-form as the fuel prefix:
+`key-roots` is in `DENIED` (consent.ts:390), so nothing can carry its actions today. THE CHANGE:
 
 - NO COUNT IS CARRIED. A count would be the sender's claim. Each of the three checks FINDS the suffix itself,
   from the packed bytes: it walks back from the last action while the action is `key-roots`'s and its method is
@@ -751,8 +750,8 @@ form as the fuel prefix:
   transaction is refused. The host adds the actions in `host.ts` between building `actions` and the first check,
   so all three checks and the last comparison see one list that already has them; `SubmitRequest` and
   `HostTransaction` gain no field.
-- `checkHostTransaction` sets the suffix aside exactly where it sets the prefix aside:
-  `rest = actions.slice(fuel, actions.length - suffix.length)`, and `rest` must not be empty (a publication never
+- `checkHostTransaction` sets the suffix aside:
+  `rest = actions.slice(0, actions.length - suffix.length)`, and `rest` must not be empty (a publication never
   travels alone by this path). EVERY branch reads `rest` only, so each keeps its rule untouched: OWN ("every one
   is the page's"), STANDING ("every one is s's"), JOINED, and the file store's pinned shape
   (`appFolderShape(rest, page)`: "the LAST is setAppPath" is the last of `rest`). No suffix is recognised for a
@@ -787,9 +786,9 @@ form as the fuel prefix:
   - anything else that ends the transaction and is a `key-roots` action (a second row, another app's, a key
     under another label, the wrong order) is a refusal.
 - `Checked.actions` STAYS THE WHOLE LIST, suffix included, so `whyNotSigned` compares the suffix too where the
-  bytes leave. The fuel test `fuel >= actions.length` becomes `fuel + suffix.length >= actions.length`.
-- Refused with a suffix: `confirm`; the network's terminal page (its rule stays "the named app's own actions and
-  the fuel prefix, nothing else"). From the dock as from the app's own page (the app is the channel's).
+  bytes leave. A transaction that is all suffix is refused (`published >= actions.length`).
+- Refused with a suffix: `confirm`; the network's terminal page. From the dock as from the app's own page (the
+  app is the channel's).
 - `rest` holds no action of `key-roots` (the branches already refuse it: denied).
 - THE VAULT ROUNDS, as the code is: the first check's `ownKeys` is asked through the frame that owns
   `request.channel`, not `frames[0]` as `appKeys` is today (`remote.ts:234-241`: a frame of another page may go
@@ -811,7 +810,7 @@ form as the fuel prefix:
   with the rule above it can only arise where the vault was locked or lost between the host's read and the
   signing. REAL SAFARI IS UNDETERMINED: this is read from the code and tested with a vault that answers
   `not-here`; no Safari has run it.
-- `DENIED` is unchanged. The suffix is not "an action of key-roots allowed"; it is a shape, as fuel is.
+- `DENIED` is unchanged. The suffix is not "an action of key-roots allowed"; it is a shape.
 
 ### What happens to the person's transaction
 
@@ -822,8 +821,8 @@ form as the fuel prefix:
   vault that must sign the transaction.
 - THE RACE that is left (another device publishes between the read and the block) cannot fail the transaction:
   the service's action does nothing then.
-- WHAT CAN STILL FAIL BECAUSE OF THE SUFFIX: the fuel. The broker decided the fuel prefix before the host
-  appended, and a transaction at the very edge of the person's fuel could be refused for the added action. So:
+- WHAT CAN FAIL BECAUSE OF THE SUFFIX: the chain can refuse the whole transaction for the added action (its two
+  refusal kinds, as `host/publications.ts` reads them: `chain` and `out-of-fuel`). So:
   a suffix that was in a transaction that FAILED, for whatever reason, is marked `failed` in the device store
   and not appended again for a day (a host in a SharedWorker outlives its pages, so "until the page is loaded
   again" would mean nothing). One publication can cost a person one failed transaction a day, at worst, and
@@ -1210,12 +1209,8 @@ ACCEPTED BY THE REVIEW AND BUILT (`host/publications.ts`), with its guards:
   the one after carries it again. IF THAT ONE IS REFUSED BY THE CHAIN TOO, the row is kept off for a day (the
   `failed` mark): two in a row means the suffix may be the cause, and a person's transactions must not fail
   every other time. A refusal before anything was pushed counts for nothing.
-- THE EDGE OF FUEL. There is NO estimate of a transaction's cost to ask for anywhere in the platform (the
-  resource service quotes storage, not a transaction), so "estimate with the suffix" cannot be built as said.
-  BUILT INSTEAD, from the network's own two figures: where NO REFILL rides the transaction (the broker's fuel
-  prefix) and the account's fuel is under A FIFTH of what a new account starts with, nothing is added and the
-  rows wait; what cannot be read is not short. One query of the resource service, only when something would
-  be added. Beyond that, the guard above bounds the cost at one refused transaction.
+- NO BALANCE IS READ BEFORE A ROW IS ADDED: the host asks no service what the account holds or what a
+  transaction costs. The guard above bounds what a row can cost the person.
 - NOTHING IS READ AFTER THE RECEIPT. The read BEFORE each append compares the row's key with the vault's and
   marks `other` there, so a create-only action is never sent over a different key in silence. THE CASE THIS
   LOSES: another device's key lands between that read and the block; the action then did nothing, no mark was
@@ -2100,7 +2095,7 @@ actions, `initAccount`, `removeAppKey`, queries. 5a. Home's account panel: the r
   over the other kind does nothing and does not abort; an app has one row whatever is sent; bad points abort;
   remove, then publish again; the queries refuse a request with no session, another host, `X-Psibase-Via`.
 - Broker/runtime: only a plugin; the label's form; the 33rd label; items and contexts.
-- consent.ts: the suffix with every branch (own, standing, joined, app folder, evidence, fuel before it); refused:
+- consent.ts: the suffix with every branch (own, standing, joined, app folder, evidence); refused:
   alone, with `confirm`, from the terminal page, another app's row, a key under another label, a key that is not the
   vault's answer, one byte of the action changed, a second row, the wrong order, an action of `key-roots` anywhere
   else, and `joined` NAMING `key-roots` (it stays refused with the suffix set aside); a suffix and a race with
@@ -2329,7 +2324,6 @@ chain that bills, so the host's two reads of the resource service work in the br
 
 **Not walked; tested in units only.**
 - An APP's row that holds another passkey's key, with its dot and Remove (the ACCOUNT's row is walked, above).
-- The edge of fuel itself: a balance too low, or a resource service that does not answer.
 - A refused publication (skip one transaction; two in a row, a day).
 - `key-roots` itself among the apps refused, and its own page.
 - The panel's two "could not read" sentences other than the one seen by accident with the old CommonApi.
@@ -2339,15 +2333,8 @@ chain that bills, so the host's two reads of the resource service work in the br
 - THE BROWSER HOST DECLINES EVERY `ask`. So `review_key` (the question "use the new key?") is answered "no" in a
   browser without the person seeing it. What the person sees meanwhile: the app says the key changed and seals
   nothing, and the changed key waits in Home's panel under "Keys that changed", where they adopt it.
-- THE EDGE OF FUEL IS A RULE OF THUMB, AND IT FAILS CLOSED. No estimate of a transaction's cost exists anywhere
-  in the platform, so "estimate with the suffix" could not be built. What is built (`fuelSays`): the rows ride
-  where a refill rides the same transaction; or the resource service SAYS it does not bill (`getBillingConfig`
-  null or not enabled); or both figures were read and the balance is at least a fifth of a new account's fuel.
-  ANYTHING ELSE, an unread balance or a service that errs or does not know the query, and the rows WAIT for a
-  later transaction. So against a VirtualServer without `getBillingConfig` NOTHING IS EVER APPENDED, and the
-  person is not told: each transaction with a row waiting writes "the account's fuel could not be read" to the
-  host's log, every time, and nothing is shown in Home. Build it from the same head. And "enough" can still be
-  short of the cost: then the transaction fails and the guard of part 5 bounds it (skip one, then a day). Two queries, because an error in one field empties the whole answer.
+- NO BALANCE IS READ BEFORE A ROW IS ADDED. Where the chain refuses a transaction that carried a row (its kinds
+  `chain` and `out-of-fuel`), the guard of part 5 bounds it (skip one, then a day).
 - "THE CHAIN REFUSED" is now said only of what the chain answered (a transaction's error, out of fuel). A node
   that could not be reached, a lost or slow answer, or an HTTP refusal is not counted as a refused publication.
 - REMOVE: a wrong-key mark is this device's memory and can be stale, so Remove asks the chain and the vault at

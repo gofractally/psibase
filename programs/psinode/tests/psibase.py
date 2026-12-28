@@ -138,24 +138,48 @@ def named_block(head, index):
         return FIRST_BLOCK if head >= FIRST_BLOCK else None
     return q << 13
 
+@dataclass
+class SigningHead:
+    '''The head a signer reads (GET /common/tapos/head), member for member
+    the twin of psibase::SigningHead. A record that may gain members: each
+    is an optional after these, and a reader of these passes over it.'''
+    headNum: u32
+    # (whole seconds: 8 bytes, signed)
+    headTime: psio.i64
+    refBlockIndex: u8
+    refBlockNum: u32
+    refBlockId: Annotated[bytes, psio.array(32)]
+    isFinal: bool
+    claimGasLimit: u64
+    claimGasSetup: u64
+
 def unpack_signing_head(packed):
-    '''The answer of GET /common/tapos/head, 67 packed bytes, as a dict:
-    headNum, headTime (whole seconds), refBlockIndex, refBlockNum,
-    refBlockId (bytes), isFinal, claimGasLimit, claimGasSetup. An answer
-    whose index, number and id do not agree is a ValueError.'''
+    '''The answer of GET /common/tapos/head as a dict: headNum, headTime
+    (whole seconds), refBlockIndex, refBlockNum, refBlockId (bytes),
+    isFinal, claimGasLimit, claimGasSetup.
+
+    The bytes are read by the format's own reader (psio.from_pssz), not by
+    place: a head that gained a member is read and the member passed over,
+    and bytes that are not a packing of the record are a ValueError. The
+    cases every reader of a head shares hold it to that
+    (doc/consensus/vectors/signing-head.json). An answer whose index,
+    number and id do not agree is a ValueError too.'''
     packed = bytes(packed)
-    if len(packed) < 67 or packed[0] < 66 or len(packed) != 1 + packed[0]:
-        raise ValueError('not a packed SigningHead: %d bytes' % len(packed))
-    num, seconds, index, ref_num, ref_id, final, limit, setup = struct.unpack_from('<IqBI32sBQQ', packed, 1)
+    try:
+        head = psio.from_pssz(SigningHead, packed)
+    except psio.DecodeError as e:
+        raise ValueError('not a packed SigningHead: %d bytes (%s)' % (len(packed), e)) from None
     # A signer does not sign for an answer that does not hold together:
     # the index names the number on a chain with that head, and a block's
     # id begins with its number
-    if named_block(num, index) != ref_num:
-        raise ValueError('the head %d and index %d do not name block %d' % (num, index, ref_num))
-    if ref_id[:4] != struct.pack('>I', ref_num):
-        raise ValueError('the id given for block %d does not begin with that number' % ref_num)
-    return {'headNum': num, 'headTime': seconds, 'refBlockIndex': index, 'refBlockNum': ref_num,
-            'refBlockId': ref_id, 'isFinal': final != 0, 'claimGasLimit': limit, 'claimGasSetup': setup}
+    if named_block(head.headNum, head.refBlockIndex) != head.refBlockNum:
+        raise ValueError('the head %d and index %d do not name block %d'
+                         % (head.headNum, head.refBlockIndex, head.refBlockNum))
+    if head.refBlockId[:4] != struct.pack('>I', head.refBlockNum):
+        raise ValueError('the id given for block %d does not begin with that number' % head.refBlockNum)
+    return {'headNum': head.headNum, 'headTime': head.headTime, 'refBlockIndex': head.refBlockIndex,
+            'refBlockNum': head.refBlockNum, 'refBlockId': bytes(head.refBlockId), 'isFinal': head.isFinal,
+            'claimGasLimit': head.claimGasLimit, 'claimGasSetup': head.claimGasSetup}
 
 CLAIM_GAS_TOP = 1048512
 # PROVISIONAL, until the engines are measured: what the check of one

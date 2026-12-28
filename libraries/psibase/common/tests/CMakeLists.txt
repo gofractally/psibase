@@ -7,32 +7,35 @@ set_source_files_properties(block_sections.cpp PROPERTIES
 set_source_files_properties(tables.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>")
 
+# psibase-common-tests: one list of sources for the native program and the
+# wasm program (below). wif.cpp is the native program's alone.
+set(psibase_common_tests_sources
+    name.cpp
+    account_index.cpp
+    token.cpp
+    close_payload.cpp
+    site_files.cpp
+    block_header_v2.cpp
+    block_time.cpp
+    exact_pssz.cpp
+    block_sections.cpp
+    delta_attest.cpp
+    state_checksum.cpp
+    transaction_tree.cpp
+    transaction_tree_vectors.cpp
+    block_tree.cpp
+    inclusion_proof.cpp
+    push_refusal.cpp
+    tx_proof_vectors.cpp
+    claims_vectors.cpp
+    code_entries_vectors.cpp
+    zip.cpp
+)
+
 if(DEFINED IS_NATIVE)
     link_directories(${ICU_LIBRARY_DIR})
     find_package(Threads REQUIRED)
-    add_executable(psibase-common-tests
-        name.cpp
-        account_index.cpp
-        token.cpp
-        close_payload.cpp
-        wif.cpp
-        site_files.cpp
-        block_header_v2.cpp
-        block_time.cpp
-        exact_pssz.cpp
-        block_sections.cpp
-        delta_attest.cpp
-        state_checksum.cpp
-        transaction_tree.cpp
-        transaction_tree_vectors.cpp
-        block_tree.cpp
-        inclusion_proof.cpp
-        push_refusal.cpp
-        tx_proof_vectors.cpp
-        claims_vectors.cpp
-        code_entries_vectors.cpp
-        zip.cpp
-    )
+    add_executable(psibase-common-tests ${psibase_common_tests_sources} wif.cpp)
     # wif.cpp reads the vectors that the Rust, TypeScript and Python tests
     # also read; name.cpp the account names that the Rust coder writes.
     target_compile_definitions(psibase-common-tests PRIVATE
@@ -105,6 +108,81 @@ endif()
 if(DEFINED IS_WASM)
     add_executable(psibase-psio-tests psio.cpp leaf_types.cpp methods.cpp schema.cpp wrappers.cpp tables.cpp json.cpp graphql.cpp trace_depth.cpp)
     target_link_libraries(psibase-psio-tests psibase catch2 boost psitestlib )
+
+    # psibase-common-tests as a wasm program that the build's tester runs
+    # (gofractally/psibase#3477). The native program above is built only
+    # with PSIBASE_BUILD_CPP_NODE; without it this is the C++ program that
+    # reads the vector files.
+    #
+    # Not wif.cpp: it signs with the prover of the native library
+    # (psibase/OpenSSLProver.hpp), which a wasm build does not have.
+    #
+    # The files are read by name from the directory the test runs in, as the
+    # other wasm tests read theirs: each is copied, when the build is
+    # configured, into psibase-common-tests-vectors/ of the build directory,
+    # and the definitions are names under it. No path of the source tree is
+    # in the program: it runs wherever that folder is beside it. The two
+    # tests that write their vector file write the copy (the last test of
+    # inclusion_proof.cpp and of tx_proof_vectors.cpp say how the tree's
+    # file is made again).
+    #
+    # A refusal ends a wasm program, which has no exceptions. The lines that
+    # expect one are compiled for the native program alone
+    # (#ifndef COMPILING_WASM, in nine of the files): this entry holds the
+    # code to what the vectors accept, not to what they refuse.
+    set(psibase_common_tests_vectors psibase-common-tests-vectors)
+    foreach(vector IN ITEMS
+            doc/consensus/vectors/account-names.json
+            doc/consensus/vectors/block-header-v2.json
+            doc/consensus/vectors/block-sections.json
+            doc/consensus/vectors/delta-attest.json
+            doc/consensus/vectors/transaction-tree.json
+            doc/consensus/vectors/inclusion-proof.json
+            doc/consensus/vectors/code-entries.json
+            doc/consensus/vectors/state-checksum.json
+            doc/consensus/vectors/signed-transaction.json
+            doc/consensus/vectors/signing-head.json
+            doc/consensus/vectors/claim-gas.json
+            doc/consensus/vectors/code-id.json
+            doc/consensus/host-api.json
+            packages/system/Transact/test/tx-proof-vectors.json)
+        get_filename_component(vector_name ${vector} NAME)
+        configure_file(${ROOT_SOURCE_DIR}/${vector}
+            ${ROOT_BINARY_DIR}/${psibase_common_tests_vectors}/${vector_name} COPYONLY)
+    endforeach()
+    # (site_files.cpp: the two files of packages/user/Ipfs/vectors it reads)
+    foreach(vector_name IN ITEMS vectors.json folders.json)
+        configure_file(${ROOT_SOURCE_DIR}/packages/user/Ipfs/vectors/${vector_name}
+            ${ROOT_BINARY_DIR}/${psibase_common_tests_vectors}/ipfs/${vector_name} COPYONLY)
+    endforeach()
+
+    add_executable(psibase-common-tests ${psibase_common_tests_sources})
+    # (PSIBASE_CLAIMS_VECTORS_DIR: signed-transaction.json,
+    # signing-head.json, claim-gas.json and code-id.json are read from it.)
+    target_compile_definitions(psibase-common-tests PRIVATE
+        PSIBASE_ACCOUNT_NAME_VECTORS="${psibase_common_tests_vectors}/account-names.json"
+        PSIBASE_BLOCK_HEADER_V2_VECTORS="${psibase_common_tests_vectors}/block-header-v2.json"
+        PSIBASE_BLOCK_SECTIONS_VECTORS="${psibase_common_tests_vectors}/block-sections.json"
+        PSIBASE_DELTA_ATTEST_VECTORS="${psibase_common_tests_vectors}/delta-attest.json"
+        PSIBASE_TRANSACTION_TREE_VECTORS="${psibase_common_tests_vectors}/transaction-tree.json"
+        PSIBASE_INCLUSION_PROOF_VECTORS="${psibase_common_tests_vectors}/inclusion-proof.json"
+        PSIBASE_TX_PROOF_VECTORS="${psibase_common_tests_vectors}/tx-proof-vectors.json"
+        PSIBASE_CLAIMS_VECTORS_DIR="${psibase_common_tests_vectors}"
+        PSIBASE_CODE_ENTRIES_VECTORS="${psibase_common_tests_vectors}/code-entries.json"
+        PSIBASE_STATE_CHECKSUM_VECTORS="${psibase_common_tests_vectors}/state-checksum.json"
+        PSIBASE_FILES_VECTORS="${psibase_common_tests_vectors}/ipfs"
+        PSIBASE_HOST_API_TABLE="${psibase_common_tests_vectors}/host-api.json")
+    target_link_libraries(psibase-common-tests psibase catch2 boost psitestlib )
+    set_target_properties(psibase-common-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
+    # Each test's name and time is printed as it ends (--durations): a run
+    # that a refusal ends says by that which test it was in. Not -s, which
+    # prints every check of the loops that go through a block byte by byte.
+    add_test(
+        NAME t-psibase-common-tests
+        WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+        COMMAND ${PSIBASE_TESTER_EXECUTABLE} psibase-common-tests.wasm --durations yes
+    )
+    set_tests_properties(t-psibase-common-tests PROPERTIES ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 endif()
 
 # PSIO as psibase uses it, natively and in a WASM guest (under psitest).

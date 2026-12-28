@@ -52,6 +52,14 @@ pub struct SystemContext {
     verify_transaction_proofs: Cell<bool>,
     /// C++ `watchdogManager`. `None`: no run has a time limit.
     pub watchdog_manager: RefCell<Option<Arc<WatchdogManager>>>,
+    /// Rust only: whether a limit that a privileged service arms for a
+    /// run (the host function `setMaxCpuTime`: the default run limit of
+    /// `transact`, a billing service's) ends that run. On in a node. Off:
+    /// the limit is kept to be read (`BlockContext::armed_run_limit`) and
+    /// ends nothing. The tester turns it off for a chain until its test
+    /// asks for it (`testerCutRuns`): such a limit is on the clock, and a
+    /// test is not to fail because its machine is busy.
+    pub cut_runs: Cell<bool>,
     /// Not in the C++ (plan T32): the time budget of the thread this
     /// context is on (`budget.rs`). Set on threads that serve queries; a
     /// transaction context made here is limited by it and by no watchdog.
@@ -154,6 +162,7 @@ impl SystemContext {
             keep_events: false,
             verify_transaction_proofs: Cell::new(true),
             watchdog_manager: RefCell::new(None),
+            cut_runs: Cell::new(true),
             thread_budget: RefCell::new(None),
             sockets: RefCell::new(None),
             files: RefCell::new(Some(files)),

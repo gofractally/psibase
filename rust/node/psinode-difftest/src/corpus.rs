@@ -26,6 +26,27 @@ pub fn required() -> bool {
     std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1")
 }
 
+/// `PSINODE_NO_CPP_PROGRAMS=1`: the build holds no program written in C++
+/// (CMake: `PSIBASE_BUILD_CPP_NODE` is OFF, and the test entry sets the
+/// variable). The part of a test that runs such a program is then not run,
+/// under `PSINODE_REQUIRE=1` too, and it is not passed over in silence:
+/// this writes one line that names the test and `what` it leaves out. The
+/// line goes straight to standard error, which the test harness does not
+/// keep back as it keeps back the `eprintln!` of a test that passes.
+pub fn no_cpp_programs(what: &str) -> bool {
+    if !std::env::var_os("PSINODE_NO_CPP_PROGRAMS").is_some_and(|v| v == "1") {
+        return false;
+    }
+    use std::io::Write;
+    let line = format!(
+        "NOT RUN in {}: {what}: the programs written in C++ are not built \
+         (PSINODE_NO_CPP_PROGRAMS=1; CMake: PSIBASE_BUILD_CPP_NODE is OFF)\n",
+        std::thread::current().name().unwrap_or("a test"),
+    );
+    let _ = std::io::stderr().write_all(line.as_bytes());
+    true
+}
+
 /// The full capture, if the environment names one. Under
 /// `PSINODE_REQUIRE=1` there must be one: every test that would run on the
 /// stored fixtures alone panics here instead.

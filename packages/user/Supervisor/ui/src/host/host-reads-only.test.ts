@@ -456,7 +456,7 @@ describe("THE CONTROLS: what is not marked is as it was", () => {
 });
 
 describe("THE BACKGROUND RULE IS AS IT WAS (../../../BACKGROUND-SEND.md): a transaction no call is at the root of", () => {
-    const UNDER = { under: "shop", joined: [], fuel: 0, permission: "restock at its time", root: 0, own: false };
+    const UNDER = { under: "shop", joined: [], permission: "restock at its time", root: 0, own: false };
     const own = { method: "submit", args: tx(["shop", "restock"]), stamps: UNDER };
 
     forEachPerson("with only the dock's channel to the app (a read open on it, the switch ON): refused, no page of the app is open", async (person) => {

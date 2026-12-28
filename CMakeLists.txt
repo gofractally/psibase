@@ -91,6 +91,25 @@ if(NOT PSIBASE_TESTER MATCHES "^(rust|cpp)$")
     message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitest-rs) or cpp (psitest)")
 endif()
 
+# The programs written in C++ that run natively: the node (programs/psinode,
+# with psibase-precompile and psibase-delta-merge), its tester
+# (programs/psitest), the two snapshot tools the tester runs
+# (programs/snapshot, built as wasm) and the native libraries only they link
+# (libraries/net, libraries/psibase_http, the native build of
+# libraries/psibase), with their tests.
+#
+# OFF, the default: none of them is configured, built, tested, installed or
+# packaged. The node program is the Rust one (rust/node) and the tester is
+# psitest-rs. Services written in C++, the C++ service library and its wasm
+# tests are built by the wasm compilers either way. The option is passed to
+# the wasm project as PSIBASE_TESTER is.
+option(PSIBASE_BUILD_CPP_NODE
+    "Build the node program written in C++, its tester, its snapshot tools and their tests. On this branch these programs are not maintained and may not compile with it ON."
+    OFF)
+if(PSIBASE_TESTER STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
+    message(FATAL_ERROR "PSIBASE_TESTER=cpp asks for the tester written in C++, which is built only with -DPSIBASE_BUILD_CPP_NODE=ON.")
+endif()
+
 # The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
 # built by one cargo command into one target directory. The ctest entry
 # rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
@@ -129,6 +148,74 @@ else()
     add_dependencies(psibase-tester psitest)
 endif()
 message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
+
+# The node program as it is installed (component ServerBin).
+#
+# The psinode-rs that the command above leaves in the build directory is the
+# TEST build: `psinode/crash-points` compiles in three switches that the
+# environment of the process arms (PSINODE_RS_CRASH_AFTER,
+# PSINODE_RS_RUN_FAULT, PSINODE_RS_STORE_FAULT), by which the tests of the
+# node kill it or make it fail at a chosen place. That program is never
+# installed.
+#
+# The target rust-node-for-install builds the node and the tools an operator
+# runs beside it WITHOUT that feature: the installed programs have no trace
+# of the three switches. It has a target directory of its own: in the tests'
+# directory the programs would be those of whichever of the two commands ran
+# last, and what is made with them would be made again each time (see
+# above). It is not part of the default build: the install of ServerBin
+# builds it first and stops with the build's error when it fails, or when
+# one of the programs is not there afterwards, before any is installed. No
+# program is installed from the tests' directory in its place.
+#
+# Installed: psinode-rs; psinode-rs-create-snapshot and
+# psinode-rs-load-snapshot (snapshot files); psinode-rs-truncate-block-log
+# and psinode-rs-verify-store (the block log and the store of a stopped
+# node); psinode-rs-delta-sync (a database brought to a node's head by its
+# state deltas); psinode-replay (the blocks of a snapshot file or of a
+# recording executed from an empty store and compared).
+# Left in the build directory: psinode-rs-delta-bench and
+# psinode-rs-delta-merge (a measurement and a comparison of two nodes' files,
+# which the same command builds), psitest-rs (component Tester, above) and
+# the tools of psinode-difftest.
+#
+# With PSIBASE_BUILD_CPP_NODE the node program written in C++ is installed
+# beside them, as before (programs/psinode/CMakeLists.txt).
+set(PSIBASE_RUST_NODE_INSTALL_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-install-target)
+set(PSIBASE_RUST_NODE_INSTALL_PROGRAMS)
+foreach(program IN ITEMS
+        psinode-rs
+        psinode-rs-create-snapshot
+        psinode-rs-load-snapshot
+        psinode-rs-truncate-block-log
+        psinode-rs-verify-store
+        psinode-rs-delta-sync
+        psinode-replay)
+    list(APPEND PSIBASE_RUST_NODE_INSTALL_PROGRAMS ${PSIBASE_RUST_NODE_INSTALL_TARGET}/release/${program})
+endforeach()
+add_custom_target(rust-node-for-install
+    COMMAND cargo build -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/node/Cargo.toml
+        --target-dir ${PSIBASE_RUST_NODE_INSTALL_TARGET}
+        -p psinode -p psinode-replay
+    BYPRODUCTS ${PSIBASE_RUST_NODE_INSTALL_PROGRAMS}
+    COMMENT "Building the Rust node for installation (without the test switches)"
+    VERBATIM
+)
+install(CODE "
+    execute_process(
+        COMMAND \"${CMAKE_COMMAND}\" --build \"${CMAKE_BINARY_DIR}\" --target rust-node-for-install
+        RESULT_VARIABLE rust_node_for_install_result)
+    if(NOT rust_node_for_install_result EQUAL 0)
+        message(FATAL_ERROR \"The target rust-node-for-install was not built (\${rust_node_for_install_result}): the node program is not installed. The build's error is above.\")
+    endif()
+    set(rust_node_for_install_programs \"${PSIBASE_RUST_NODE_INSTALL_PROGRAMS}\")
+    foreach(program IN LISTS rust_node_for_install_programs)
+        if(NOT EXISTS \"\${program}\")
+            message(FATAL_ERROR \"The target rust-node-for-install left no \${program}: none of the node's programs is installed.\")
+        endif()
+    endforeach()
+" COMPONENT ServerBin)
+install(PROGRAMS ${PSIBASE_RUST_NODE_INSTALL_PROGRAMS} TYPE BIN COMPONENT ServerBin)
 
 # The Rust tests also need the selected packager's path.
 set(PSIBASE_CARGO_PSIBASE "" CACHE FILEPATH "Prebuilt cargo-psibase (otherwise built from source)")
@@ -569,6 +656,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
             -DPSIBASE_TESTER=${PSIBASE_TESTER}
             -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
+            -DPSIBASE_BUILD_CPP_NODE=${PSIBASE_BUILD_CPP_NODE}
             -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
@@ -647,10 +735,16 @@ function(add_manpage name)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/doc/${name}.1 TYPE MAN COMPONENT Client)
 endfunction()
 
-add_manpage(psinode)
+# (psinode and the two snapshot tools are built only with
+# PSIBASE_BUILD_CPP_NODE, and their pages with them.)
+if(PSIBASE_BUILD_CPP_NODE)
+    add_manpage(psinode)
+endif()
 add_manpage(psibase)
-add_manpage(psibase-create-snapshot)
-add_manpage(psibase-load-snapshot)
+if(PSIBASE_BUILD_CPP_NODE)
+    add_manpage(psibase-create-snapshot)
+    add_manpage(psibase-load-snapshot)
+endif()
 
 include(web-apps.cmake)
 
@@ -736,11 +830,10 @@ endforeach()
 # no chain crate in it, so no WASI. It goes beside the app's client plugin,
 # in the directory its package takes its site's files from.
 set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
-# The terminal views of the wallet and the profile
-# (`/cli/cli.wasm` of tokens and profiles): what clpsi runs from
-# each app's site, and what the web terminal (`cli`) runs, the same
-# file. Each goes beside its app's client plugin
-# (gofractally/psibase#2439).
+# The terminal views of the apps listed here (`/cli/cli.wasm` of
+# each): what clpsi, the terminal client, runs from each app's site;
+# no page of the base runs one. Each goes beside its app's client
+# plugin (gofractally/psibase#2439).
 set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
@@ -887,7 +980,7 @@ psibase_package(
         SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
         SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1537,11 +1630,10 @@ psibase_package(
         SITE ${ROLES_UI_AUTH_SIG_CLIENT} /client/client-plugin.wasm
         SITE ${ROLES_UI_AUTH_SIG_CLI} /cli/cli.wasm
     DEPENDS ${Plugins_DEP} RolesUiClientPlugins
-    # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
-    # creator fuels an account it creates), and a plugin's imports are
-    # resolved to service accounts through the exports of the packages its
-    # own package depends on (PackagedService::link).
-    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    # (A plugin's imports are resolved to service accounts through the
+    # exports of the packages its own package depends on. This plugin
+    # imports no billing plugin, and the package names none.)
+    PACKAGE_DEPENDS "AuthSigService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)
@@ -1904,7 +1996,7 @@ psibase_package(
     # Vault: every key operation and the passkey sign-in are asked of the
     # vault's frame (ui/src/vault-client.ts, main.ts). Vault names Supervisor
     # in turn; neither's installation calls the other.
-    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     SERVICE supervisor
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
         SITE ${SUPERVISOR_WASM} /supervisor.wasm
@@ -2364,7 +2456,7 @@ psibase_package(
         #   packages/system/VirtualServer/plugin/src/lib.rs:181
         explorer
         # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
-        #   packages/user/Home/ui/src/asks.ts:24
+        #   packages/user/Home/ui/src/asks.ts:20
         profiles
         # Let through by packages/user/Sites/plugin/src/lib.rs:68
         branding
@@ -2377,7 +2469,7 @@ psibase_package(
         # Let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:29
         #   packages/system/AuthSig/plugin/src/lib.rs:205
-        #   packages/system/Transact/plugin/admin/src/lib.rs:57
+        #   packages/system/Transact/plugin/admin/src/lib.rs:56
         #   packages/system/VirtualServer/plugin/src/lib.rs:295
         #   packages/user/Host/plugin/login/src/lib.rs:36
         #   packages/user/Host/LoginPrompt/plugin/src/interfaces/admin.rs:32
@@ -2393,8 +2485,13 @@ psibase_package(
     NAME Minimal
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Minimum packages for a functional chain"
+    # NO BILLING SERVICE AND NO WALLET: neither this set nor any package it
+    # names, itself or through what that names, installs VirtualServer,
+    # Tokens or Nft. A chain of this set bills nothing: the transaction
+    # service calls a billing service only where its own row says to, and
+    # nothing here sets that row. A network that bills adds the packages.
     PACKAGE_DEPENDS Accounts AuthDelegate AuthAny AuthNone CpuLimit CommonApi Db Packages Producers HttpServer
-                    SetCode Transact VirtualServer BaseNames
+                    SetCode Transact BaseNames
 )
 
 psibase_package(
@@ -2402,7 +2499,12 @@ psibase_package(
     NAME TestDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Packages used in the tester"
-    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens
+    # VirtualServer, Tokens, Nft: not of the smallest set, and named here
+    # one by one. Tests of what a launched network adds are still booted
+    # with this set and use them (the wallet's own tests and Relay's use
+    # the account `vserver`). VirtualServer was here through Minimal until
+    # Minimal stopped naming it: this set installs what it did before.
+    PACKAGE_DEPENDS AuthSig BrotliSvc Db Events Minimal Nft Sites StagedTx Supervisor Tokens VirtualServer
 )
 
 psibase_package(
@@ -2573,7 +2675,9 @@ psibase_package(
 # and a node compiles it when it is first installed. Compile every packaged
 # service into the native artifact cache here instead, so that the nodes and
 # tests this build runs load artifacts rather than compile during a boot.
-if(PSIBASE_VM_BACKEND STREQUAL "LLVM_AOT")
+# (psibase-precompile is a program of the node written in C++, and the
+# backend is chosen where that node is configured.)
+if(PSIBASE_BUILD_CPP_NODE AND PSIBASE_VM_BACKEND STREQUAL "LLVM_AOT")
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/native-aot-cache.stamp
         DEPENDS ${SERVICE_DIR}/index.json psibase-precompile
@@ -2847,6 +2951,9 @@ endif()
 
 include(CPackComponent)
 cpack_add_component_group(Server DESCRIPTION "The psinode server")
+# (ServerBin: the Rust node program and its tools, built for the install by
+# the target rust-node-for-install above; with PSIBASE_BUILD_CPP_NODE the
+# node program written in C++ beside them.)
 cpack_add_component(ServerBin GROUP Server HIDDEN)
 cpack_add_component(ServerData GROUP Server HIDDEN)
 cpack_add_component(Client DESCRIPTION "The psibase client")

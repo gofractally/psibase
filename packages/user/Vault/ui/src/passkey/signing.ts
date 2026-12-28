@@ -1,11 +1,11 @@
 // WHAT THIS PAGE'S OWN SIGNING IS GIVEN OF THE CHAIN (doc/consensus/claims.md, section 8; gofractally/psibase#3275).
 //
-// The page signs two things by itself: the sign-in of a new account (signup.ts) and that account's first
-// transaction (invite.ts). Each packs its transaction with the shared library's module (common-lib
-// transaction-bytes.ts), which asks no node; what is asked of the node is THE SIGNING HEAD and WHICH CODE CHECKS A
-// KEY NOW, and both are asked by the signing function itself, once, when everything else is in hand: the passkey
-// was used long before, and nothing a person waits on comes after they are read. So each is HANDED IN AS A FUNCTION
-// (`AskHead`, `AskCheckers`), never as a value read earlier, and nothing of either is kept for the next signing.
+// The page signs one thing by itself: the sign-in of a new account (signup.ts). It packs its transaction with the
+// shared library's module (common-lib transaction-bytes.ts), which asks no node; what is asked of the node is THE
+// SIGNING HEAD and WHICH CODE CHECKS A KEY NOW, and both are asked by the signing function itself, once, when
+// everything else is in hand: the passkey was used long before, and nothing a person waits on comes after they are
+// read. So each is HANDED IN AS A FUNCTION (`AskHead`, `AskCheckers`), never as a value read earlier, and nothing of
+// either is kept for the next signing.
 //
 // THE KEY THIS PAGE SIGNS WITH IS ONE NO AUTH SERVICE HAS STORED YET (a new account's key, proven for the first
 // time): its claim names the code that the default checker ACCOUNT of the key's type holds now, by the hash of that

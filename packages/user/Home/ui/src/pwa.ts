@@ -314,9 +314,9 @@ const drawOffer = () => {
 // NO NETWORK. The worker opens the shell from what it kept; the node cannot
 // say who is signed in, so the dock has nothing to show. That is said, over
 // the stage, in place of a browser's error page ("boot"). A connection lost
-// WHILE THE DOCK IS OPEN is not said here: its one sign is the dock's fuel
-// bar, which loses its green when the host says it is not connected
-// (main.ts `fuelLine`, host-link.ts); the pages that are open stay.
+// WHILE THE DOCK IS OPEN is not said here: its one sign is the words "No
+// network" on the dock's bar, said while the host says it is not connected
+// (host-link.ts `networkWords`; main.ts `fillTop`); the pages that are open stay.
 
 let offline: "no" | "boot" = "no";
 let probing: ReturnType<typeof setTimeout> | undefined;

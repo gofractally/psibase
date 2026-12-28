@@ -241,20 +241,26 @@ namespace
       return isAppliedOrDead(id, trx);
    }
 
-   bool isResMonitoring()
+   // The service that bills, if `transact` was told of one: the account
+   // its row names (`Transact::setBillingService`,
+   // gofractally/psibase#3467). No row is no billing, and then nobody is
+   // asked.
+   std::optional<AccountNumber> billingService()
    {
-      auto table  = Transact{}.open<ResMonitoringConfigTable>(KvMode::read);
-      auto config = table.get({});
-      return config && config->enabled;
+      auto table = Transact{}.open<BillingServiceTable>(KvMode::read);
+      auto row   = table.get({});
+      if (!row)
+         return std::nullopt;
+      return row->service;
    }
 }  // namespace
 
 std::optional<SignedTransaction> SystemService::RTransact::next()
 {
    check(getSender() == AccountNumber{}, "Wrong sender");
-   if (isResMonitoring())
+   if (auto billing = billingService())
    {
-      if (!to<VirtualServer>().can_push_tx())
+      if (!to<VirtualServer>(*billing).can_push_tx())
       {
          return {};
       }
@@ -1821,7 +1827,7 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
    // section: this runs on the producer's thread for every transaction and
    // a section would wait for every writer.
    std::optional<TraceClientRow> row = clients.get(id);
-   if (!isResMonitoring())
+   if (!billingService())
    {
       auto          table   = open<BlockSizeTable>();
       auto          sizeRow = table.get({}).value_or(BlockSizeRecord{0});
@@ -1906,7 +1912,7 @@ void RTransact::onBlock()
    wakeHeld();
    forgetKept(stat->head->header.time);
 
-   if (!isResMonitoring())
+   if (!billingService())
    {
       open<BlockSizeTable>().erase({});
    }

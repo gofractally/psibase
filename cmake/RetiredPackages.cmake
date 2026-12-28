@@ -20,6 +20,28 @@ set(PSIBASE_RETIRED_PACKAGES
     Teams
     UnionVote
     Cli
+    # The packages outside the smallest boot, which left together
+    Activity
+    AuthRecover
+    BrotliCodec
+    Contacts
+    Escrow
+    Evaluations
+    Favor
+    Forum
+    Genesis
+    Identity
+    Invite
+    InviteService
+    KeyNotes
+    Mailbox
+    Mining
+    PowerPlay
+    SingleProd
+    Subgroups
+    WebCrypto
+    WsAuth
+    Www
 )
 
 if(NOT DEFINED SERVICE_DIR OR SERVICE_DIR STREQUAL "")

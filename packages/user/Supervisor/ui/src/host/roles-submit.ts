@@ -16,10 +16,10 @@
 //
 //   no role (or no answer)   the transaction is signed and sent as before
 //   a role                   NOTHING is signed here. The dock is handed the
-//                            app's actions (the broker's fuel prefix left
-//                            out: the person's own send pays for itself) and
-//                            the app's call waits until the dock says how it
-//                            ended.
+//                            actions the door passed, each with the app
+//                            whose plugin added it (./roles-handed.ts), and
+//                            the app's call waits until the dock says how
+//                            it ended.
 //
 // The dock's answer is believed for one thing only: that this frame does NOT
 // sign. It can make no transaction go out from here.
@@ -64,17 +64,33 @@ export type RoleDoors = {
     timer(then: () => void, ms: number): () => void;
 };
 
-/** What may be handed over as it is. Evidence and joined transactions are of the person's own send: a role's send carries neither. */
-export const whyNotHanded = (t: { evidence?: unknown[]; joined?: unknown[] }): string | undefined =>
-    t.evidence?.length ? "a transaction with evidence attached cannot be sent in a role" : t.joined?.length ? "a joined transaction cannot be sent in a role" : undefined;
+/**
+ * Why a send is not handed over at all. Evidence is of the person's own send: a role's send carries none.
+ * (That other apps' plugins added actions, `joined`, is no reason: ./roles-handed.ts says what is handed of such a send.)
+ */
+export const whyNotHanded = (t: { evidence?: readonly unknown[]; joined?: readonly unknown[] }): string | undefined =>
+    t.evidence?.length ? "a transaction with evidence attached cannot be sent in a role" : undefined;
 
 let asked = 0;
 /**
  * Asks the dock, and where a role is in use hands it the send and waits for the end.
- * `actions`: the app's own, without the fuel prefix.
+ * `actions`: what is handed over; `by`: the app whose plugin added the action (./roles-handed.ts), where the
+ * frame knows it (a legacy page's frame says none: there an action's service is the plugin that added it).
+ * `as`: the account the plugin that made the actions was told (a rung of the stack); the dock unwinds from that rung down.
+ * `joined`: the apps other than `app` whose plugins added actions, each with how it said the person allowed it.
+ *
+ * A SEND OTHER APPS ADDED TO IS HANDED IN A PLACE OF ITS OWN (`joined`: its actions, and the apps), NOT AS `actions`:
+ * a dock's page that was loaded before it knew of such a send reads `actions` only, finds none, and answers that the
+ * send could not be read. It never unwinds one by its old rule, by which a layer's page could stand in for its sheet.
  */
-/** `as`: the account the plugin that made the actions was told (a rung of the stack); the dock unwinds from that rung down. */
-export const submitInRole = (doors: RoleDoors, app: string, user: string | undefined, actions: { service: string; method: string; data: Uint8Array }[], as?: string): Promise<RoleSubmitted> =>
+export const submitInRole = (
+    doors: RoleDoors,
+    app: string,
+    user: string | undefined,
+    actions: { service: string; method: string; data: Uint8Array; by?: string }[],
+    as?: string,
+    joined: readonly { service: string; how: string }[] = [],
+): Promise<RoleSubmitted> =>
     new Promise((resolve) => {
         const id = `${Date.now().toString(36)}-${++asked}`;
         let inRole = false;
@@ -102,7 +118,15 @@ export const submitInRole = (doors: RoleDoors, app: string, user: string | undef
             else end({ role: true, answered: true, ok: false, words: words || "it was not sent" });
         });
         let stopTimer = doors.timer(() => end({ role: false, answered: false }), ROLE_ASK_MS);
-        doors.post({ type: ROLES_SUBMIT, id, app, ...(user === undefined ? {} : { user }), ...(as === undefined ? {} : { as }), actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
+        const handed = actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data), ...(a.by === undefined ? {} : { by: a.by }) }));
+        doors.post({
+            type: ROLES_SUBMIT,
+            id,
+            app,
+            ...(user === undefined ? {} : { user }),
+            ...(as === undefined ? {} : { as }),
+            ...(joined.length ? { joined: { actions: handed, apps: joined.map((j) => ({ service: j.service, how: j.how })) } } : { actions: handed }),
+        });
     });
 
 // ---------------------------------------------------------------------

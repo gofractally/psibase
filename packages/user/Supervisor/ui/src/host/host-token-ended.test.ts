@@ -103,7 +103,7 @@ const hostWith = (time: ReturnType<typeof faked>, services: { token(): string | 
     // (No broker in this test: a plugin that started is listed, and what it is answered is written down.)
     const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
     const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined });
+    inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing });
     inner.answer = (id, method, json) => void answers.push(`${id} ${method} ${json}`);
     /** The plugin of `app` follows its service on the socket. */
     const subscribe = (app: string, id = 1) =>

@@ -103,6 +103,40 @@ mod tests {
         }
     }
 
+    /// The accounts of the billing service, of the wallet and of Nft.
+    const LEFT_OUT: [&str; 3] = ["vserver", "tokens", "nft"];
+
+    /// FAULT: the smallest set installing the billing service or the
+    /// wallet again, by a line of its own or by a line of a package it
+    /// names (a plugin that imports the billing plugin brings the package
+    /// with it: the transaction plugin's and auth-sig's did). A chain of
+    /// the smallest set has no account of these names, and an ordinary
+    /// account's action is taken on it all the same: nothing is billed,
+    /// and nothing is asked of a service that is not there.
+    #[test]
+    fn the_smallest_chain_has_no_billing_service_and_no_wallet() {
+        let chain = Chain::new();
+        chain
+            .boot_with(&Chain::test_registry(), &["Minimal".to_string()])
+            .unwrap();
+        chain.new_account(ORDINARY).unwrap();
+
+        for spelled in LEFT_OUT {
+            let name: AccountNumber = spelled.parse().unwrap();
+            assert!(
+                !accounts::Wrapper::push(&chain).exists(name).get().unwrap(),
+                "{spelled} is an account of a chain of the smallest set"
+            );
+        }
+
+        let made = accounts::Wrapper::push_from(&chain, ORDINARY).newAccount(
+            account!("ordinary2"),
+            auth_any::SERVICE,
+            NewAccountMode::RequireNew,
+        );
+        assert_eq!(made.get().unwrap(), true, "an ordinary account's action");
+    }
+
     // A NAME GIVES NO RIGHT TO PREAPPROVE (gofractally/psibase#3441), on a
     // chain booted from packages, so against the `accounts` service a
     // chain runs. It is here because that service has no test crate in

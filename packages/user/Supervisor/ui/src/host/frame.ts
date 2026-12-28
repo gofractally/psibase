@@ -57,7 +57,7 @@ import { loadGuestSession } from "../guest-session";
 import { forgetAskerLeft } from "../left-list";
 import { accountFor, signedOutHere } from "../sign-in/device";
 import { takenUp } from "../signed-mark";
-import type { ConsentStores, HostTransaction } from "./consent";
+import type { Checked, ConsentStores, HostTransaction } from "./consent";
 import { askerEntered, enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
@@ -105,13 +105,14 @@ export type Legacy = {
     /**
      * One transaction of these actions as `user`, signed by the key store;
      * resolves when the node has it in a block. With the broker's words on
-     * it (`under`, `fuel`, `confirm`): whoever signs makes THE CHECK
+     * it (`under`, `confirm`): whoever signs makes THE CHECK
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
     /** `answers`: what each action of THAT transaction answered in the block, in its order, where the node's reply said (./answers.ts); absent: not said, or what went out was not this transaction. */
     /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
+    /** `checked`: THE DOOR'S ANSWER for this transaction, as this frame's own check just gave it. What a role's send hands the dock is held to it (./roles-handed.ts). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null, checked?: Checked): Promise<{ block: number; floor: number; answers?: Uint8Array[] }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     /** `behind`: the key store's record of who the app is entered as is behind the sign-in pages' (./entered-as.ts `behind`). */
@@ -275,7 +276,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             confirm: request.confirm,
             under: request.under,
             ...(request.joined?.length ? { joined: request.joined } : {}),
-            fuel: request.fuel,
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
@@ -296,12 +296,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
-        await checkSubmit(transaction, page, user, await stores(origin, user), shell);
+        // (THE ANSWER IS KEPT: in a role nothing is signed here, and what the dock is handed is held to it.)
+        const checked = await checkSubmit(transaction, page, user, await stores(origin, user), shell);
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
         const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
-        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told);
+        const { block, floor, answers } = await legacy.submit(origin, user, transaction, told, checked);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
         // origin: no credential, nothing of the page or of the transaction (floor-record.ts).
@@ -321,12 +322,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
-            import("./consent"),
-            import("./verifiers"),
-            import("./tables"),
-            import("./transaction"),
-        ]);
+        const { readVerifiers } = await import("./verifiers");
         const page = serviceFromOrigin(origin);
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
         const ask = async (service: string, query: string) => {
@@ -356,8 +352,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 const door = legacy.appKeys;
                 return door && u === user ? (await import("./app-keys")).ownKeysOf((request) => door(u, request), app) : undefined;
             },
-            // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
-            autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions", read here again from this origin's own record.
             background: async (u, app) => u === user && (await backgrounds().get(await chainIdPromise, u, app))?.on === true,
         };
@@ -731,10 +725,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             return post({ kind: "switch-intent", id: request.id, noted: noteAsked(app, request.account, request.n) });
         }
         await entering.get(key);
-        // THREE REQUESTS THE PAGE LIBRARY STILL TYPES AND THIS FRAME SERVES TO NOBODY (they were a terminal page's, and
-        // no channel is one: ./shell.ts): dropped here, answered nothing, and no host hears of them. Without this line
-        // the last branch below would hand each on as a CALL. It leaves when the library's type loses the three.
-        if (request.action === "host-answer" || request.action === "view-module" || request.action === "views") return;
         if (request.action === "proceed") {
             page.host?.proceed(page.channel, request.hop);
             return;

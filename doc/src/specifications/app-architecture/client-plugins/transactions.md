@@ -13,7 +13,6 @@ the rule that a plugin acts only on its own service holds.
 ## Before submission
 
 - [Evidence](evidence.md) — which claims and proofs a plugin can attach.
-- [Fuel](fuel.md) — when the resource app proposes a refill and what the host verifies.
 - [Asking the user](permissions.md) — who presents a request and how the caller waits.
 - [Signing checks](signing.md) — which actions the host may sign and how it checks the final bytes.
 

@@ -60,17 +60,6 @@ Who keeps [What is built](status.md) accurate as changes land?
 
 ## Deferred observations
 
-### Refill limits
-
-The [per-refill bound](fuel.md#what-the-host-checks) does not prevent repeated
-transfers up to the limit. The tokens remain the user's, but fuel cannot be withdrawn
-back into the spendable balance. Should the host also bound the total?
-
-- Keep the current check as the only limit.
-- Have the host also read the fuel balance and refuse a refill above `level - balance`.
-- Add a per-session or per-time cap on refills in the broker or host.
-- Make auto-fill off by default until the user turns it on.
-
 ### Terminal access and revocation
 
 The [browser hand-off](handoff.md) gives the terminal the vault secret `P` itself.

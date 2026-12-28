@@ -227,4 +227,10 @@ describe("the supervisor's frame asks whether a role is in use: an app that has 
         went?.back({ role: true });
         expect(d.own.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true }, origin: SUPERVISOR }]);
     });
+    // THE FAULT: a send other apps' plugins added to, which stands in a place of its own, is dropped here, and every such send "could not be read".
+    it("a role in use: a send other apps' plugins added to is handed on as it came too, in its own place", () => {
+        const d = dock({ acting: "Team" });
+        const joined = { actions: [{ service: SHOWN, method: "post", data: "01", by: SHOWN }, { service: STORE, method: "add", data: "02", by: STORE }], apps: [{ service: STORE, how: "once" }] };
+        expect(submitAsked({ data: { type: ROLES_SUBMIT, id: "q1", app: SHOWN, user: "alice", as: "team", joined }, origin: SUPERVISOR, source: d.own }, d.at)?.joined).toEqual(joined);
+    });
 });

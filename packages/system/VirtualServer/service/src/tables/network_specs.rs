@@ -47,7 +47,7 @@ impl NetworkSpecs {
     ///
     /// WHAT IS HELD TO THE LEAST: every capacity this code stores. The
     /// one writer of the capacity checks it (`update`, by `derive_cpu`;
-    /// `init`, `set_specs` and `set_network_variables` call it), and so
+    /// `startBilling`, `set_specs` and `set_network_variables` call it), and so
     /// does the setter of the variables, before it keeps the share and
     /// the factor it is handed (`NetworkVariables::set`).
     /// WHAT IS NOT: a capacity already stored. Where it is read
@@ -104,8 +104,9 @@ impl NetworkSpecs {
     }
 
     /// The same, for the unit as it is stored and a capacity about to
-    /// be. (With no CPU pricing row `init` has not run and there is no
-    /// unit yet; `init` writes the unit before it derives the capacity.)
+    /// be. (With no CPU pricing row the first settings are not made and
+    /// there is no unit yet; `startBilling` makes them before it derives
+    /// the capacity.)
     ///
     /// [DB READ] One, of the CPU pricing row, and only where a setting
     /// changes: no ordinary transaction comes here.

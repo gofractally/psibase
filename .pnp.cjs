@@ -15,14 +15,6 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:."\
     },\
     {\
-      "name": "@psibase/bitcoin-ui",\
-      "reference": "workspace:apps/bitcoin/site"\
-    },\
-    {\
-      "name": "@psibase/ethereum-ui",\
-      "reference": "workspace:apps/ethereum/site"\
-    },\
-    {\
       "name": "@psibase/xadmin-ui",\
       "reference": "workspace:packages/local/XAdmin/ui"\
     },\
@@ -67,14 +59,6 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Bridge/ui"\
     },\
     {\
-      "name": "@psibase/chat-ui",\
-      "reference": "workspace:packages/user/Chat/ui"\
-    },\
-    {\
-      "name": "@psibase/cli-ui",\
-      "reference": "workspace:packages/user/Cli/ui"\
-    },\
-    {\
       "name": "@psibase/common-lib",\
       "reference": "workspace:packages/user/CommonApi/common/packages/common-lib"\
     },\
@@ -87,28 +71,8 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Config/ui"\
     },\
     {\
-      "name": "@psibase/contacts-ui",\
-      "reference": "workspace:packages/user/Contacts/ui"\
-    },\
-    {\
-      "name": "@psibase/escrow-ui",\
-      "reference": "workspace:packages/user/Escrow/ui"\
-    },\
-    {\
-      "name": "@psibase/evaluations-ui",\
-      "reference": "workspace:packages/user/Evaluations/ui"\
-    },\
-    {\
-      "name": "@psibase/ex-ui",\
-      "reference": "workspace:packages/user/Ex/ui"\
-    },\
-    {\
       "name": "@psibase/explorer-ui",\
       "reference": "workspace:packages/user/Explorer/ui"\
-    },\
-    {\
-      "name": "@psibase/forum-ui",\
-      "reference": "workspace:packages/user/Forum/ui"\
     },\
     {\
       "name": "@psibase/home-ui",\
@@ -119,40 +83,16 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Host/LoginPrompt/ui"\
     },\
     {\
-      "name": "@psibase/identity-ui",\
-      "reference": "workspace:packages/user/Identity/ui"\
-    },\
-    {\
-      "name": "@psibase/invite-ui",\
-      "reference": "workspace:packages/user/Invite/ui"\
-    },\
-    {\
       "name": "@psibase/ipfs-ui",\
       "reference": "workspace:packages/user/Ipfs/ui"\
-    },\
-    {\
-      "name": "@psibase/mail-ui",\
-      "reference": "workspace:packages/user/Mail/ui"\
-    },\
-    {\
-      "name": "@psibase/mining-ui",\
-      "reference": "workspace:packages/user/Mining/ui"\
     },\
     {\
       "name": "@psibase/permissions-ui",\
       "reference": "workspace:packages/user/Permissions/ui"\
     },\
     {\
-      "name": "@psibase/powerplay-ui",\
-      "reference": "workspace:packages/user/PowerPlay/ui"\
-    },\
-    {\
       "name": "@psibase/profiles-ui",\
       "reference": "workspace:packages/user/Profiles/ui"\
-    },\
-    {\
-      "name": "@psibase/psi-ui",\
-      "reference": "workspace:packages/user/Psi/ui"\
     },\
     {\
       "name": "@psibase/relay-ui",\
@@ -171,14 +111,6 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Vault/ui"\
     },\
     {\
-      "name": "@psibase/workshop-ui",\
-      "reference": "workspace:packages/user/Workshop/ui"\
-    },\
-    {\
-      "name": "@psibase/www-ui",\
-      "reference": "workspace:packages/user/Www/ui"\
-    },\
-    {\
       "name": "@psibase/page-queries-example-ui",\
       "reference": "workspace:tools/page-queries-example/ui"\
     }\
@@ -191,40 +123,23 @@ const RAW_RUNTIME_STATE =
     ["@psibase/appstore-ui", ["workspace:packages/user/AppStore/ui"]],\
     ["@psibase/auth-delegate-ui", ["workspace:packages/system/AuthDelegate/ui"]],\
     ["@psibase/auth-multi-ui", ["workspace:packages/system/MultiAuth/ui/new"]],\
-    ["@psibase/bitcoin-ui", ["workspace:apps/bitcoin/site"]],\
     ["@psibase/bridge-ui", ["workspace:packages/user/Bridge/ui"]],\
-    ["@psibase/chat-ui", ["workspace:packages/user/Chat/ui"]],\
-    ["@psibase/cli-ui", ["workspace:packages/user/Cli/ui"]],\
     ["@psibase/common-lib", ["workspace:packages/user/CommonApi/common/packages/common-lib"]],\
     ["@psibase/config-ui", ["workspace:packages/user/Config/ui"]],\
-    ["@psibase/contacts-ui", ["workspace:packages/user/Contacts/ui"]],\
-    ["@psibase/escrow-ui", ["workspace:packages/user/Escrow/ui"]],\
-    ["@psibase/ethereum-ui", ["workspace:apps/ethereum/site"]],\
-    ["@psibase/evaluations-ui", ["workspace:packages/user/Evaluations/ui"]],\
-    ["@psibase/ex-ui", ["workspace:packages/user/Ex/ui"]],\
     ["@psibase/explorer-ui", ["workspace:packages/user/Explorer/ui"]],\
-    ["@psibase/forum-ui", ["workspace:packages/user/Forum/ui"]],\
     ["@psibase/home-ui", ["workspace:packages/user/Home/ui"]],\
     ["@psibase/host-login-prompt-ui", ["workspace:packages/user/Host/LoginPrompt/ui"]],\
     ["@psibase/host-stores", ["workspace:packages/local/XFiles/stores"]],\
-    ["@psibase/identity-ui", ["workspace:packages/user/Identity/ui"]],\
-    ["@psibase/invite-ui", ["workspace:packages/user/Invite/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:packages/user/Ipfs/ui"]],\
-    ["@psibase/mail-ui", ["workspace:packages/user/Mail/ui"]],\
-    ["@psibase/mining-ui", ["workspace:packages/user/Mining/ui"]],\
     ["@psibase/page-queries-example-ui", ["workspace:tools/page-queries-example/ui"]],\
     ["@psibase/permissions-ui", ["workspace:packages/user/Permissions/ui"]],\
     ["@psibase/plugin-tester-ui", ["workspace:packages/user/CommonApi/common/packages/plugin-tester/ui"]],\
-    ["@psibase/powerplay-ui", ["workspace:packages/user/PowerPlay/ui"]],\
     ["@psibase/profiles-ui", ["workspace:packages/user/Profiles/ui"]],\
-    ["@psibase/psi-ui", ["workspace:packages/user/Psi/ui"]],\
     ["@psibase/relay-ui", ["workspace:packages/user/Relay/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:packages/user/Supervisor/ui"]],\
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
     ["@psibase/vault-ui", ["workspace:packages/user/Vault/ui"]],\
     ["@psibase/vserver-ui", ["workspace:packages/system/VirtualServer/ui"]],\
-    ["@psibase/workshop-ui", ["workspace:packages/user/Workshop/ui"]],\
-    ["@psibase/www-ui", ["workspace:packages/user/Www/ui"]],\
     ["@psibase/xadmin-ui", ["workspace:packages/local/XAdmin/ui"]],\
     ["@psibase/xproxy-ui", ["workspace:packages/local/XProxy/ui"]],\
     ["psio", ["workspace:packages/psio-pql-runtime"]],\
@@ -685,15 +600,6 @@ const RAW_RUNTIME_STATE =
           ["@babel/helper-string-parser", "npm:7.29.7"],\
           ["@babel/helper-validator-identifier", "npm:7.29.7"],\
           ["@babel/types", "npm:7.29.7"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@bitcoindevkit/bdk-wallet-web", [\
-      ["npm:0.4.0", {\
-        "packageLocation": "./.caches/yarn/@bitcoindevkit-bdk-wallet-web-npm-0.4.0-1c2f0a91fa-18abdae543.zip/node_modules/@bitcoindevkit/bdk-wallet-web/",\
-        "packageDependencies": [\
-          ["@bitcoindevkit/bdk-wallet-web", "npm:0.4.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -3091,7 +2997,7 @@ const RAW_RUNTIME_STATE =
           ["happy-dom", "npm:21.0.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3107,13 +3013,13 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["psio", "workspace:packages/psio-pql-runtime"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
@@ -3129,7 +3035,7 @@ const RAW_RUNTIME_STATE =
           ["happy-dom", "npm:21.0.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3144,37 +3050,7 @@ const RAW_RUNTIME_STATE =
           ["happy-dom", "npm:21.0.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/bitcoin-ui", [\
-      ["workspace:apps/bitcoin/site", {\
-        "packageLocation": "./apps/bitcoin/site/",\
-        "packageDependencies": [\
-          ["@bitcoindevkit/bdk-wallet-web", "npm:0.4.0"],\
-          ["@noble/curves", "npm:1.9.7"],\
-          ["@noble/hashes", "npm:1.8.0"],\
-          ["@psibase/bitcoin-ui", "workspace:apps/bitcoin/site"],\
-          ["@scure/base", "npm:1.2.6"],\
-          ["@scure/bip32", "npm:1.7.0"],\
-          ["@scure/btc-signer", "npm:1.8.1"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["psio", "workspace:packages/psio-pql-runtime"],\
-          ["qrcode-generator", "npm:1.5.2"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"],\
-          ["zod", "npm:3.25.76"]\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3190,50 +3066,13 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/chat-ui", [\
-      ["workspace:packages/user/Chat/ui", {\
-        "packageLocation": "./packages/user/Chat/ui/",\
-        "packageDependencies": [\
-          ["@psibase/chat-ui", "workspace:packages/user/Chat/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/cli-ui", [\
-      ["workspace:packages/user/Cli/ui", {\
-        "packageLocation": "./packages/user/Cli/ui/",\
-        "packageDependencies": [\
-          ["@psibase/cli-ui", "workspace:packages/user/Cli/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@xterm/addon-webgl", "virtual:db5e151d36eec53686deb3e27b0b3c2fafb18314146dc1d32c3b5adc3509354f85f62f9d0dcfae9ae0a87503acd40d1accc837e579b4e966d0044a8eea6325aa#npm:0.18.0"],\
-          ["@xterm/xterm", "npm:5.5.0"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3274,126 +3113,14 @@ const RAW_RUNTIME_STATE =
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["happy-dom", "npm:21.0.4"],\
           ["humanize-duration", "npm:3.33.2"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/contacts-ui", [\
-      ["workspace:packages/user/Contacts/ui", {\
-        "packageLocation": "./packages/user/Contacts/ui/",\
-        "packageDependencies": [\
-          ["@psibase/contacts-ui", "workspace:packages/user/Contacts/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
-          ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/escrow-ui", [\
-      ["workspace:packages/user/Escrow/ui", {\
-        "packageLocation": "./packages/user/Escrow/ui/",\
-        "packageDependencies": [\
-          ["@psibase/escrow-ui", "workspace:packages/user/Escrow/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"],\
-          ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/ethereum-ui", [\
-      ["workspace:apps/ethereum/site", {\
-        "packageLocation": "./apps/ethereum/site/",\
-        "packageDependencies": [\
-          ["@noble/hashes", "npm:1.8.0"],\
-          ["@psibase/ethereum-ui", "workspace:apps/ethereum/site"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["psio", "workspace:packages/psio-pql-runtime"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/evaluations-ui", [\
-      ["workspace:packages/user/Evaluations/ui", {\
-        "packageLocation": "./packages/user/Evaluations/ui/",\
-        "packageDependencies": [\
-          ["@psibase/common-lib", "workspace:packages/user/CommonApi/common/packages/common-lib"],\
-          ["@psibase/evaluations-ui", "workspace:packages/user/Evaluations/ui"],\
-          ["@tanstack/react-form", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.33.0"],\
-          ["@tanstack/react-pacer", "virtual:fd24dd3f5ae52ccee9d70ead671943450c19c4a36e98917fa99940298f6d433332a45e25b675d352969dc8ed744ddb0efb68226981bfce863d9fbb62e27bf337#npm:0.16.4"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["dayjs", "npm:1.11.21"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-easy-sort", "virtual:fd24dd3f5ae52ccee9d70ead671943450c19c4a36e98917fa99940298f6d433332a45e25b675d352969dc8ed744ddb0efb68226981bfce863d9fbb62e27bf337#npm:1.8.0"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["usehooks-ts", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:3.1.1"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/ex-ui", [\
-      ["workspace:packages/user/Ex/ui", {\
-        "packageLocation": "./packages/user/Ex/ui/",\
-        "packageDependencies": [\
-          ["@psibase/ex-ui", "workspace:packages/user/Ex/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3412,7 +3139,7 @@ const RAW_RUNTIME_STATE =
           ["cmdk", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.1.1"],\
           ["date-fns", "npm:4.4.0"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["motion", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:12.40.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
@@ -3421,27 +3148,6 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/forum-ui", [\
-      ["workspace:packages/user/Forum/ui", {\
-        "packageLocation": "./packages/user/Forum/ui/",\
-        "packageDependencies": [\
-          ["@psibase/forum-ui", "workspace:packages/user/Forum/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3459,7 +3165,7 @@ const RAW_RUNTIME_STATE =
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3495,43 +3201,7 @@ const RAW_RUNTIME_STATE =
           ["@psibase/host-stores", "workspace:packages/local/XFiles/stores"],\
           ["@types/node", "npm:22.19.21"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/identity-ui", [\
-      ["workspace:packages/user/Identity/ui", {\
-        "packageLocation": "./packages/user/Identity/ui/",\
-        "packageDependencies": [\
-          ["@psibase/common-lib", "workspace:packages/user/CommonApi/common/packages/common-lib"],\
-          ["@psibase/identity-ui", "workspace:packages/user/Identity/ui"],\
-          ["@types/d3", "npm:7.4.3"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["@types/react-router-dom", "npm:5.3.3"],\
-          ["d3", "npm:7.9.0"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/invite-ui", [\
-      ["workspace:packages/user/Invite/ui", {\
-        "packageLocation": "./packages/user/Invite/ui/",\
-        "packageDependencies": [\
-          ["@psibase/invite-ui", "workspace:packages/user/Invite/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3548,53 +3218,12 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
-          ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/mail-ui", [\
-      ["workspace:packages/user/Mail/ui", {\
-        "packageLocation": "./packages/user/Mail/ui/",\
-        "packageDependencies": [\
-          ["@psibase/mail-ui", "workspace:packages/user/Mail/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/mining-ui", [\
-      ["workspace:packages/user/Mining/ui", {\
-        "packageLocation": "./packages/user/Mining/ui/",\
-        "packageDependencies": [\
-          ["@psibase/mining-ui", "workspace:packages/user/Mining/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
@@ -3610,7 +3239,7 @@ const RAW_RUNTIME_STATE =
           ["psio", "workspace:packages/psio-pql-runtime"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3627,7 +3256,7 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["@types/react-router-dom", "npm:5.3.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
@@ -3661,27 +3290,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
-    ["@psibase/powerplay-ui", [\
-      ["workspace:packages/user/PowerPlay/ui", {\
-        "packageLocation": "./packages/user/PowerPlay/ui/",\
-        "packageDependencies": [\
-          ["@psibase/powerplay-ui", "workspace:packages/user/PowerPlay/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["psio", "workspace:packages/psio-pql-runtime"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
     ["@psibase/profiles-ui", [\
       ["workspace:packages/user/Profiles/ui", {\
         "packageLocation": "./packages/user/Profiles/ui/",\
@@ -3692,23 +3300,7 @@ const RAW_RUNTIME_STATE =
           ["happy-dom", "npm:21.0.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/psi-ui", [\
-      ["workspace:packages/user/Psi/ui", {\
-        "packageLocation": "./packages/user/Psi/ui/",\
-        "packageDependencies": [\
-          ["@psibase/psi-ui", "workspace:packages/user/Psi/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["psio", "workspace:packages/psio-pql-runtime"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3724,12 +3316,12 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["happy-dom", "npm:21.0.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3755,7 +3347,7 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vite-tsconfig-paths", "virtual:3f05eb928422e65502b0c619a71f065c5488980f7c3b90dac6e24b304749b85ca60b478b74d213de3027b7e0fded69afe751e7926df0e25bc3d31a84efb2fa80#npm:6.1.1"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
@@ -3772,14 +3364,14 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["dayjs", "npm:1.11.21"],\
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["psio", "workspace:packages/psio-pql-runtime"],\
           ["react", "npm:19.2.7"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"],\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
         ],\
         "linkType": "SOFT"\
@@ -3799,7 +3391,7 @@ const RAW_RUNTIME_STATE =
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"]\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3820,54 +3412,7 @@ const RAW_RUNTIME_STATE =
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/workshop-ui", [\
-      ["workspace:packages/user/Workshop/ui", {\
-        "packageLocation": "./packages/user/Workshop/ui/",\
-        "packageDependencies": [\
-          ["@dicebear/collection", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.4.2"],\
-          ["@dicebear/core", "npm:9.4.2"],\
-          ["@hookform/resolvers", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.0"],\
-          ["@psibase/common-lib", "workspace:packages/user/CommonApi/common/packages/common-lib"],\
-          ["@psibase/workshop-ui", "workspace:packages/user/Workshop/ui"],\
-          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
-          ["@types/humanize-duration", "npm:3.27.4"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["@types/react-router-dom", "npm:5.3.3"],\
-          ["@uidotdev/usehooks", "virtual:d48d123823992036d74b33930cacf6cea24ba9ff6623c5851ecf773d3f4e1034365dc54b6674375cf497f79b3c4f1dc2fcc5c936b800058af3f412fdb7c53769#npm:2.4.1"],\
-          ["dayjs", "npm:1.11.21"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["humanize-duration", "npm:3.33.2"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-hook-form", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:7.79.0"],\
-          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
-          ["slugify", "npm:1.6.9"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["zod", "npm:3.25.76"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@psibase/www-ui", [\
-      ["workspace:packages/user/Www/ui", {\
-        "packageLocation": "./packages/user/Www/ui/",\
-        "packageDependencies": [\
-          ["@psibase/www-ui", "workspace:packages/user/Www/ui"],\
-          ["@types/node", "npm:22.19.21"],\
-          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -3893,7 +3438,7 @@ const RAW_RUNTIME_STATE =
           ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
           ["framer-motion", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:11.18.2"],\
           ["jszip", "npm:3.10.1"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["mrmime", "npm:2.0.1"],\
           ["react", "npm:19.2.7"],\
           ["react-confetti-explosion", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:2.1.2"],\
@@ -6930,19 +6475,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@scure/btc-signer", [\
-      ["npm:1.8.1", {\
-        "packageLocation": "./.caches/yarn/@scure-btc-signer-npm-1.8.1-9264096148-d5105979e1.zip/node_modules/@scure/btc-signer/",\
-        "packageDependencies": [\
-          ["@noble/curves", "npm:1.9.7"],\
-          ["@noble/hashes", "npm:1.8.0"],\
-          ["@scure/base", "npm:1.2.6"],\
-          ["@scure/btc-signer", "npm:1.8.1"],\
-          ["micro-packed", "npm:0.7.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@sindresorhus/is", [\
       ["npm:4.6.0", {\
         "packageLocation": "./.caches/yarn/@sindresorhus-is-npm-4.6.0-7cad05c55e-33b6fb1d08.zip/node_modules/@sindresorhus/is/",\
@@ -7391,13 +6923,6 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@tanstack/devtools-event-client", [\
-      ["npm:0.3.5", {\
-        "packageLocation": "./.caches/yarn/@tanstack-devtools-event-client-npm-0.3.5-64b1ca7ada-10e4feec2c.zip/node_modules/@tanstack/devtools-event-client/",\
-        "packageDependencies": [\
-          ["@tanstack/devtools-event-client", "npm:0.3.5"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
       ["npm:0.4.3", {\
         "packageLocation": "./.caches/yarn/@tanstack-devtools-event-client-npm-0.4.3-82363308e4-e49eb4b884.zip/node_modules/@tanstack/devtools-event-client/",\
         "packageDependencies": [\
@@ -7414,17 +6939,6 @@ const RAW_RUNTIME_STATE =
           ["@tanstack/form-core", "npm:1.33.0"],\
           ["@tanstack/pacer-lite", "npm:0.1.1"],\
           ["@tanstack/store", "npm:0.11.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@tanstack/pacer", [\
-      ["npm:0.15.4", {\
-        "packageLocation": "./.caches/yarn/@tanstack-pacer-npm-0.15.4-c480cbd6ef-0f926f5082.zip/node_modules/@tanstack/pacer/",\
-        "packageDependencies": [\
-          ["@tanstack/devtools-event-client", "npm:0.3.5"],\
-          ["@tanstack/pacer", "npm:0.15.4"],\
-          ["@tanstack/store", "npm:0.7.7"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7475,34 +6989,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@tanstack/react-pacer", [\
-      ["npm:0.16.4", {\
-        "packageLocation": "./.caches/yarn/@tanstack-react-pacer-npm-0.16.4-f2669a5819-0204f60505.zip/node_modules/@tanstack/react-pacer/",\
-        "packageDependencies": [\
-          ["@tanstack/react-pacer", "npm:0.16.4"]\
-        ],\
-        "linkType": "SOFT"\
-      }],\
-      ["virtual:fd24dd3f5ae52ccee9d70ead671943450c19c4a36e98917fa99940298f6d433332a45e25b675d352969dc8ed744ddb0efb68226981bfce863d9fbb62e27bf337#npm:0.16.4", {\
-        "packageLocation": "./.yarn/__virtual__/@tanstack-react-pacer-virtual-8cd501b5f5/1/.caches/yarn/@tanstack-react-pacer-npm-0.16.4-f2669a5819-0204f60505.zip/node_modules/@tanstack/react-pacer/",\
-        "packageDependencies": [\
-          ["@tanstack/pacer", "npm:0.15.4"],\
-          ["@tanstack/react-pacer", "virtual:fd24dd3f5ae52ccee9d70ead671943450c19c4a36e98917fa99940298f6d433332a45e25b675d352969dc8ed744ddb0efb68226981bfce863d9fbb62e27bf337#npm:0.16.4"],\
-          ["@tanstack/react-store", "virtual:8cd501b5f5fe275c34ce061236c7addfeaddb9775280d48b7b3b36a5d1d8399154955d46960e6299be61aa9006bc48c5ebf8d36b000f0d27c00db6d7e5826a58#npm:0.7.7"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"]\
-        ],\
-        "packagePeers": [\
-          "@types/react-dom",\
-          "@types/react",\
-          "react-dom",\
-          "react"\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@tanstack/react-query", [\
       ["npm:5.101.0", {\
         "packageLocation": "./.caches/yarn/@tanstack-react-query-npm-5.101.0-d0469e6383-a86add4402.zip/node_modules/@tanstack/react-query/",\
@@ -7534,13 +7020,6 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["npm:0.7.7", {\
-        "packageLocation": "./.caches/yarn/@tanstack-react-store-npm-0.7.7-21e183dd50-12f5119492.zip/node_modules/@tanstack/react-store/",\
-        "packageDependencies": [\
-          ["@tanstack/react-store", "npm:0.7.7"]\
-        ],\
-        "linkType": "SOFT"\
-      }],\
       ["virtual:1c97af500cc297b63677d9e5b160b8d36f1a9059b362a09201a8d1e41ec9606c3c3ac5f399b0fc3caab2cd84651f9794166216b5d9f316b5da916ad7ed5a8ba8#npm:0.11.0", {\
         "packageLocation": "./.yarn/__virtual__/@tanstack-react-store-virtual-47e46e6e33/1/.caches/yarn/@tanstack-react-store-npm-0.11.0-64718ba936-8b6bf5f2f5.zip/node_modules/@tanstack/react-store/",\
         "packageDependencies": [\
@@ -7550,25 +7029,6 @@ const RAW_RUNTIME_STATE =
           ["@types/react-dom", null],\
           ["react", "npm:19.2.7"],\
           ["react-dom", null],\
-          ["use-sync-external-store", "virtual:e680e6ee88ddb3ea2fd0f69f555f0ebd02a1cceaf8cdabfd45b5b7ca0286e930a65afadbf36c226c36f5bbde3e2cba8c043cbde116f6e5739d59f8a59116d24d#npm:1.6.0"]\
-        ],\
-        "packagePeers": [\
-          "@types/react-dom",\
-          "@types/react",\
-          "react-dom",\
-          "react"\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["virtual:8cd501b5f5fe275c34ce061236c7addfeaddb9775280d48b7b3b36a5d1d8399154955d46960e6299be61aa9006bc48c5ebf8d36b000f0d27c00db6d7e5826a58#npm:0.7.7", {\
-        "packageLocation": "./.yarn/__virtual__/@tanstack-react-store-virtual-347107c5ab/1/.caches/yarn/@tanstack-react-store-npm-0.7.7-21e183dd50-12f5119492.zip/node_modules/@tanstack/react-store/",\
-        "packageDependencies": [\
-          ["@tanstack/react-store", "virtual:8cd501b5f5fe275c34ce061236c7addfeaddb9775280d48b7b3b36a5d1d8399154955d46960e6299be61aa9006bc48c5ebf8d36b000f0d27c00db6d7e5826a58#npm:0.7.7"],\
-          ["@tanstack/store", "npm:0.7.7"],\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
           ["use-sync-external-store", "virtual:e680e6ee88ddb3ea2fd0f69f555f0ebd02a1cceaf8cdabfd45b5b7ca0286e930a65afadbf36c226c36f5bbde3e2cba8c043cbde116f6e5739d59f8a59116d24d#npm:1.6.0"]\
         ],\
         "packagePeers": [\
@@ -7612,13 +7072,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/@tanstack-store-npm-0.11.0-54294d4819-6fef9e81d3.zip/node_modules/@tanstack/store/",\
         "packageDependencies": [\
           ["@tanstack/store", "npm:0.11.0"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["npm:0.7.7", {\
-        "packageLocation": "./.caches/yarn/@tanstack-store-npm-0.7.7-1368904e6c-bf90fa957b.zip/node_modules/@tanstack/store/",\
-        "packageDependencies": [\
-          ["@tanstack/store", "npm:0.7.7"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7767,79 +7220,11 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@types/d3", [\
-      ["npm:7.4.3", {\
-        "packageLocation": "./.caches/yarn/@types-d3-npm-7.4.3-e923ea3006-a9c6d65b13.zip/node_modules/@types/d3/",\
-        "packageDependencies": [\
-          ["@types/d3", "npm:7.4.3"],\
-          ["@types/d3-array", "npm:3.2.2"],\
-          ["@types/d3-axis", "npm:3.0.6"],\
-          ["@types/d3-brush", "npm:3.0.6"],\
-          ["@types/d3-chord", "npm:3.0.6"],\
-          ["@types/d3-color", "npm:3.1.3"],\
-          ["@types/d3-contour", "npm:3.0.6"],\
-          ["@types/d3-delaunay", "npm:6.0.4"],\
-          ["@types/d3-dispatch", "npm:3.0.7"],\
-          ["@types/d3-drag", "npm:3.0.7"],\
-          ["@types/d3-dsv", "npm:3.0.7"],\
-          ["@types/d3-ease", "npm:3.0.2"],\
-          ["@types/d3-fetch", "npm:3.0.7"],\
-          ["@types/d3-force", "npm:3.0.10"],\
-          ["@types/d3-format", "npm:3.0.4"],\
-          ["@types/d3-geo", "npm:3.1.0"],\
-          ["@types/d3-hierarchy", "npm:3.1.7"],\
-          ["@types/d3-interpolate", "npm:3.0.4"],\
-          ["@types/d3-path", "npm:3.1.1"],\
-          ["@types/d3-polygon", "npm:3.0.2"],\
-          ["@types/d3-quadtree", "npm:3.0.6"],\
-          ["@types/d3-random", "npm:3.0.3"],\
-          ["@types/d3-scale", "npm:4.0.9"],\
-          ["@types/d3-scale-chromatic", "npm:3.1.0"],\
-          ["@types/d3-selection", "npm:3.0.11"],\
-          ["@types/d3-shape", "npm:3.1.8"],\
-          ["@types/d3-time", "npm:3.0.4"],\
-          ["@types/d3-time-format", "npm:4.0.3"],\
-          ["@types/d3-timer", "npm:3.0.2"],\
-          ["@types/d3-transition", "npm:3.0.9"],\
-          ["@types/d3-zoom", "npm:3.0.8"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@types/d3-array", [\
       ["npm:3.2.2", {\
         "packageLocation": "./.caches/yarn/@types-d3-array-npm-3.2.2-67f9457e88-6137cb9730.zip/node_modules/@types/d3-array/",\
         "packageDependencies": [\
           ["@types/d3-array", "npm:3.2.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-axis", [\
-      ["npm:3.0.6", {\
-        "packageLocation": "./.caches/yarn/@types-d3-axis-npm-3.0.6-0ebc147e40-d756d42360.zip/node_modules/@types/d3-axis/",\
-        "packageDependencies": [\
-          ["@types/d3-axis", "npm:3.0.6"],\
-          ["@types/d3-selection", "npm:3.0.11"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-brush", [\
-      ["npm:3.0.6", {\
-        "packageLocation": "./.caches/yarn/@types-d3-brush-npm-3.0.6-30321930bf-fd6e2ac765.zip/node_modules/@types/d3-brush/",\
-        "packageDependencies": [\
-          ["@types/d3-brush", "npm:3.0.6"],\
-          ["@types/d3-selection", "npm:3.0.11"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-chord", [\
-      ["npm:3.0.6", {\
-        "packageLocation": "./.caches/yarn/@types-d3-chord-npm-3.0.6-0f87b85cc9-c5a25eb538.zip/node_modules/@types/d3-chord/",\
-        "packageDependencies": [\
-          ["@types/d3-chord", "npm:3.0.6"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7853,106 +7238,11 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@types/d3-contour", [\
-      ["npm:3.0.6", {\
-        "packageLocation": "./.caches/yarn/@types-d3-contour-npm-3.0.6-5ea5c02cf4-e7d83e9471.zip/node_modules/@types/d3-contour/",\
-        "packageDependencies": [\
-          ["@types/d3-array", "npm:3.2.2"],\
-          ["@types/d3-contour", "npm:3.0.6"],\
-          ["@types/geojson", "npm:7946.0.16"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-delaunay", [\
-      ["npm:6.0.4", {\
-        "packageLocation": "./.caches/yarn/@types-d3-delaunay-npm-6.0.4-1c26e73c8c-d154a8864f.zip/node_modules/@types/d3-delaunay/",\
-        "packageDependencies": [\
-          ["@types/d3-delaunay", "npm:6.0.4"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-dispatch", [\
-      ["npm:3.0.7", {\
-        "packageLocation": "./.caches/yarn/@types-d3-dispatch-npm-3.0.7-b447e8e821-38c6605ebf.zip/node_modules/@types/d3-dispatch/",\
-        "packageDependencies": [\
-          ["@types/d3-dispatch", "npm:3.0.7"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-drag", [\
-      ["npm:3.0.7", {\
-        "packageLocation": "./.caches/yarn/@types-d3-drag-npm-3.0.7-5fe22891af-65e29fa32a.zip/node_modules/@types/d3-drag/",\
-        "packageDependencies": [\
-          ["@types/d3-drag", "npm:3.0.7"],\
-          ["@types/d3-selection", "npm:3.0.11"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-dsv", [\
-      ["npm:3.0.7", {\
-        "packageLocation": "./.caches/yarn/@types-d3-dsv-npm-3.0.7-91d9e89dde-c0f01da862.zip/node_modules/@types/d3-dsv/",\
-        "packageDependencies": [\
-          ["@types/d3-dsv", "npm:3.0.7"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@types/d3-ease", [\
       ["npm:3.0.2", {\
         "packageLocation": "./.caches/yarn/@types-d3-ease-npm-3.0.2-04834f8d6b-aff5a1e572.zip/node_modules/@types/d3-ease/",\
         "packageDependencies": [\
           ["@types/d3-ease", "npm:3.0.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-fetch", [\
-      ["npm:3.0.7", {\
-        "packageLocation": "./.caches/yarn/@types-d3-fetch-npm-3.0.7-629b9cab26-3d147efa52.zip/node_modules/@types/d3-fetch/",\
-        "packageDependencies": [\
-          ["@types/d3-dsv", "npm:3.0.7"],\
-          ["@types/d3-fetch", "npm:3.0.7"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-force", [\
-      ["npm:3.0.10", {\
-        "packageLocation": "./.caches/yarn/@types-d3-force-npm-3.0.10-c4d85d7bb8-c82b459079.zip/node_modules/@types/d3-force/",\
-        "packageDependencies": [\
-          ["@types/d3-force", "npm:3.0.10"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-format", [\
-      ["npm:3.0.4", {\
-        "packageLocation": "./.caches/yarn/@types-d3-format-npm-3.0.4-51c02ff119-3ac1600bf9.zip/node_modules/@types/d3-format/",\
-        "packageDependencies": [\
-          ["@types/d3-format", "npm:3.0.4"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-geo", [\
-      ["npm:3.1.0", {\
-        "packageLocation": "./.caches/yarn/@types-d3-geo-npm-3.1.0-ecbe022e5b-3745a93439.zip/node_modules/@types/d3-geo/",\
-        "packageDependencies": [\
-          ["@types/d3-geo", "npm:3.1.0"],\
-          ["@types/geojson", "npm:7946.0.16"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-hierarchy", [\
-      ["npm:3.1.7", {\
-        "packageLocation": "./.caches/yarn/@types-d3-hierarchy-npm-3.1.7-fa79c02112-873711737d.zip/node_modules/@types/d3-hierarchy/",\
-        "packageDependencies": [\
-          ["@types/d3-hierarchy", "npm:3.1.7"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7976,57 +7266,12 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@types/d3-polygon", [\
-      ["npm:3.0.2", {\
-        "packageLocation": "./.caches/yarn/@types-d3-polygon-npm-3.0.2-d8c474e223-f46307bb32.zip/node_modules/@types/d3-polygon/",\
-        "packageDependencies": [\
-          ["@types/d3-polygon", "npm:3.0.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-quadtree", [\
-      ["npm:3.0.6", {\
-        "packageLocation": "./.caches/yarn/@types-d3-quadtree-npm-3.0.6-cb366e1702-7eaa0a4d40.zip/node_modules/@types/d3-quadtree/",\
-        "packageDependencies": [\
-          ["@types/d3-quadtree", "npm:3.0.6"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-random", [\
-      ["npm:3.0.3", {\
-        "packageLocation": "./.caches/yarn/@types-d3-random-npm-3.0.3-087fba9d5a-5f4fea4008.zip/node_modules/@types/d3-random/",\
-        "packageDependencies": [\
-          ["@types/d3-random", "npm:3.0.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@types/d3-scale", [\
       ["npm:4.0.9", {\
         "packageLocation": "./.caches/yarn/@types-d3-scale-npm-4.0.9-3ab3a2da60-4ac44233c0.zip/node_modules/@types/d3-scale/",\
         "packageDependencies": [\
           ["@types/d3-scale", "npm:4.0.9"],\
           ["@types/d3-time", "npm:3.0.4"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-scale-chromatic", [\
-      ["npm:3.1.0", {\
-        "packageLocation": "./.caches/yarn/@types-d3-scale-chromatic-npm-3.1.0-9022e50bfe-93c564e02d.zip/node_modules/@types/d3-scale-chromatic/",\
-        "packageDependencies": [\
-          ["@types/d3-scale-chromatic", "npm:3.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-selection", [\
-      ["npm:3.0.11", {\
-        "packageLocation": "./.caches/yarn/@types-d3-selection-npm-3.0.11-a3fdcb0acb-0c512956c7.zip/node_modules/@types/d3-selection/",\
-        "packageDependencies": [\
-          ["@types/d3-selection", "npm:3.0.11"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -8050,41 +7295,11 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@types/d3-time-format", [\
-      ["npm:4.0.3", {\
-        "packageLocation": "./.caches/yarn/@types-d3-time-format-npm-4.0.3-0a3c0bca90-9ef5e8e2b9.zip/node_modules/@types/d3-time-format/",\
-        "packageDependencies": [\
-          ["@types/d3-time-format", "npm:4.0.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@types/d3-timer", [\
       ["npm:3.0.2", {\
         "packageLocation": "./.caches/yarn/@types-d3-timer-npm-3.0.2-94e22db08a-c644dd9571.zip/node_modules/@types/d3-timer/",\
         "packageDependencies": [\
           ["@types/d3-timer", "npm:3.0.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-transition", [\
-      ["npm:3.0.9", {\
-        "packageLocation": "./.caches/yarn/@types-d3-transition-npm-3.0.9-cecb963074-4f68b9df7a.zip/node_modules/@types/d3-transition/",\
-        "packageDependencies": [\
-          ["@types/d3-selection", "npm:3.0.11"],\
-          ["@types/d3-transition", "npm:3.0.9"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/d3-zoom", [\
-      ["npm:3.0.8", {\
-        "packageLocation": "./.caches/yarn/@types-d3-zoom-npm-3.0.8-c4e9d7f37e-1dbdbcafdd.zip/node_modules/@types/d3-zoom/",\
-        "packageDependencies": [\
-          ["@types/d3-interpolate", "npm:3.0.4"],\
-          ["@types/d3-selection", "npm:3.0.11"],\
-          ["@types/d3-zoom", "npm:3.0.8"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -8113,15 +7328,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/@types-estree-npm-1.0.9-63428f58ff-3ad3286ca2.zip/node_modules/@types/estree/",\
         "packageDependencies": [\
           ["@types/estree", "npm:1.0.9"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@types/geojson", [\
-      ["npm:7946.0.16", {\
-        "packageLocation": "./.caches/yarn/@types-geojson-npm-7946.0.16-7a73d95991-1ff24a288b.zip/node_modules/@types/geojson/",\
-        "packageDependencies": [\
-          ["@types/geojson", "npm:7946.0.16"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -8801,32 +8007,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@uidotdev/usehooks", [\
-      ["npm:2.4.1", {\
-        "packageLocation": "./.caches/yarn/@uidotdev-usehooks-npm-2.4.1-c11868da60-181c43fb32.zip/node_modules/@uidotdev/usehooks/",\
-        "packageDependencies": [\
-          ["@uidotdev/usehooks", "npm:2.4.1"]\
-        ],\
-        "linkType": "SOFT"\
-      }],\
-      ["virtual:d48d123823992036d74b33930cacf6cea24ba9ff6623c5851ecf773d3f4e1034365dc54b6674375cf497f79b3c4f1dc2fcc5c936b800058af3f412fdb7c53769#npm:2.4.1", {\
-        "packageLocation": "./.yarn/__virtual__/@uidotdev-usehooks-virtual-c508a55418/1/.caches/yarn/@uidotdev-usehooks-npm-2.4.1-c11868da60-181c43fb32.zip/node_modules/@uidotdev/usehooks/",\
-        "packageDependencies": [\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["@uidotdev/usehooks", "virtual:d48d123823992036d74b33930cacf6cea24ba9ff6623c5851ecf773d3f4e1034365dc54b6674375cf497f79b3c4f1dc2fcc5c936b800058af3f412fdb7c53769#npm:2.4.1"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"]\
-        ],\
-        "packagePeers": [\
-          "@types/react-dom",\
-          "@types/react",\
-          "react-dom",\
-          "react"\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@vitejs/plugin-react", [\
       ["npm:4.7.0", {\
         "packageLocation": "./.caches/yarn/@vitejs-plugin-react-npm-4.7.0-650e714693-692f239609.zip/node_modules/@vitejs/plugin-react/",\
@@ -8876,12 +8056,12 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:a89ec665f6b6ae6a7cc53c21fcbe0ff7370e3264612425eabbe1744ce4776eb3e4865f4bc3141018de8fe1535104f147078dfaa39874eea62531b85c8552534d#npm:2.1.9", {\
-        "packageLocation": "./.yarn/__virtual__/@vitest-mocker-virtual-ac5c21787b/1/.caches/yarn/@vitest-mocker-npm-2.1.9-2c6df8716a-f734490d8d.zip/node_modules/@vitest/mocker/",\
+      ["virtual:af7650ea619bdf9c215d7dadb19d798d65bd6fe281ec55de089e1271bde4b9bbb735aa6cd38b4d382dfc345d5b2fd998525793fcec53579e942d099c01011410#npm:2.1.9", {\
+        "packageLocation": "./.yarn/__virtual__/@vitest-mocker-virtual-1bca038fa5/1/.caches/yarn/@vitest-mocker-npm-2.1.9-2c6df8716a-f734490d8d.zip/node_modules/@vitest/mocker/",\
         "packageDependencies": [\
           ["@types/msw", null],\
           ["@types/vite", null],\
-          ["@vitest/mocker", "virtual:a89ec665f6b6ae6a7cc53c21fcbe0ff7370e3264612425eabbe1744ce4776eb3e4865f4bc3141018de8fe1535104f147078dfaa39874eea62531b85c8552534d#npm:2.1.9"],\
+          ["@vitest/mocker", "virtual:af7650ea619bdf9c215d7dadb19d798d65bd6fe281ec55de089e1271bde4b9bbb735aa6cd38b4d382dfc345d5b2fd998525793fcec53579e942d099c01011410#npm:2.1.9"],\
           ["@vitest/spy", "npm:2.1.9"],\
           ["estree-walker", "npm:3.0.3"],\
           ["magic-string", "npm:0.30.21"],\
@@ -9067,37 +8247,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/@vue-shared-npm-3.5.38-4e5f3611c3-42c6b2118d.zip/node_modules/@vue/shared/",\
         "packageDependencies": [\
           ["@vue/shared", "npm:3.5.38"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@xterm/addon-webgl", [\
-      ["npm:0.18.0", {\
-        "packageLocation": "./.caches/yarn/@xterm-addon-webgl-npm-0.18.0-e1e8fe52ff-682a3f5f12.zip/node_modules/@xterm/addon-webgl/",\
-        "packageDependencies": [\
-          ["@xterm/addon-webgl", "npm:0.18.0"]\
-        ],\
-        "linkType": "SOFT"\
-      }],\
-      ["virtual:db5e151d36eec53686deb3e27b0b3c2fafb18314146dc1d32c3b5adc3509354f85f62f9d0dcfae9ae0a87503acd40d1accc837e579b4e966d0044a8eea6325aa#npm:0.18.0", {\
-        "packageLocation": "./.yarn/__virtual__/@xterm-addon-webgl-virtual-0c136fd360/1/.caches/yarn/@xterm-addon-webgl-npm-0.18.0-e1e8fe52ff-682a3f5f12.zip/node_modules/@xterm/addon-webgl/",\
-        "packageDependencies": [\
-          ["@types/xterm__xterm", null],\
-          ["@xterm/addon-webgl", "virtual:db5e151d36eec53686deb3e27b0b3c2fafb18314146dc1d32c3b5adc3509354f85f62f9d0dcfae9ae0a87503acd40d1accc837e579b4e966d0044a8eea6325aa#npm:0.18.0"],\
-          ["@xterm/xterm", "npm:5.5.0"]\
-        ],\
-        "packagePeers": [\
-          "@types/xterm__xterm",\
-          "@xterm/xterm"\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["@xterm/xterm", [\
-      ["npm:5.5.0", {\
-        "packageLocation": "./.caches/yarn/@xterm-xterm-npm-5.5.0-106735eff7-358801feec.zip/node_modules/@xterm/xterm/",\
-        "packageDependencies": [\
-          ["@xterm/xterm", "npm:5.5.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -10363,84 +9512,12 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["d3", [\
-      ["npm:7.9.0", {\
-        "packageLocation": "./.caches/yarn/d3-npm-7.9.0-d293821ce6-3dd9c08c73.zip/node_modules/d3/",\
-        "packageDependencies": [\
-          ["d3", "npm:7.9.0"],\
-          ["d3-array", "npm:3.2.4"],\
-          ["d3-axis", "npm:3.0.0"],\
-          ["d3-brush", "npm:3.0.0"],\
-          ["d3-chord", "npm:3.0.1"],\
-          ["d3-color", "npm:3.1.0"],\
-          ["d3-contour", "npm:4.0.2"],\
-          ["d3-delaunay", "npm:6.0.4"],\
-          ["d3-dispatch", "npm:3.0.1"],\
-          ["d3-drag", "npm:3.0.0"],\
-          ["d3-dsv", "npm:3.0.1"],\
-          ["d3-ease", "npm:3.0.1"],\
-          ["d3-fetch", "npm:3.0.1"],\
-          ["d3-force", "npm:3.0.0"],\
-          ["d3-format", "npm:3.1.2"],\
-          ["d3-geo", "npm:3.1.1"],\
-          ["d3-hierarchy", "npm:3.1.2"],\
-          ["d3-interpolate", "npm:3.0.1"],\
-          ["d3-path", "npm:3.1.0"],\
-          ["d3-polygon", "npm:3.0.1"],\
-          ["d3-quadtree", "npm:3.0.1"],\
-          ["d3-random", "npm:3.0.1"],\
-          ["d3-scale", "npm:4.0.2"],\
-          ["d3-scale-chromatic", "npm:3.1.0"],\
-          ["d3-selection", "npm:3.0.0"],\
-          ["d3-shape", "npm:3.2.0"],\
-          ["d3-time", "npm:3.1.0"],\
-          ["d3-time-format", "npm:4.1.0"],\
-          ["d3-timer", "npm:3.0.1"],\
-          ["d3-transition", "virtual:0f86c8ad35ed5e8074d92c2c7b108ccb80697d12d1f8d7d6652d16c1efa6c4d26d8de3689bc5728bc948bba913da0e22877ef20338493e863732102d95b6678d#npm:3.0.1"],\
-          ["d3-zoom", "npm:3.0.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["d3-array", [\
       ["npm:3.2.4", {\
         "packageLocation": "./.caches/yarn/d3-array-npm-3.2.4-b427632bcc-08b95e9113.zip/node_modules/d3-array/",\
         "packageDependencies": [\
           ["d3-array", "npm:3.2.4"],\
           ["internmap", "npm:2.0.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-axis", [\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.caches/yarn/d3-axis-npm-3.0.0-81ef16a9a5-a271e70ba1.zip/node_modules/d3-axis/",\
-        "packageDependencies": [\
-          ["d3-axis", "npm:3.0.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-brush", [\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.caches/yarn/d3-brush-npm-3.0.0-0f86c8ad35-07baf00334.zip/node_modules/d3-brush/",\
-        "packageDependencies": [\
-          ["d3-brush", "npm:3.0.0"],\
-          ["d3-dispatch", "npm:3.0.1"],\
-          ["d3-drag", "npm:3.0.0"],\
-          ["d3-interpolate", "npm:3.0.1"],\
-          ["d3-selection", "npm:3.0.0"],\
-          ["d3-transition", "virtual:0f86c8ad35ed5e8074d92c2c7b108ccb80697d12d1f8d7d6652d16c1efa6c4d26d8de3689bc5728bc948bba913da0e22877ef20338493e863732102d95b6678d#npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-chord", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-chord-npm-3.0.1-3fcb345658-baa6013914.zip/node_modules/d3-chord/",\
-        "packageDependencies": [\
-          ["d3-chord", "npm:3.0.1"],\
-          ["d3-path", "npm:3.1.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -10454,58 +9531,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["d3-contour", [\
-      ["npm:4.0.2", {\
-        "packageLocation": "./.caches/yarn/d3-contour-npm-4.0.2-02b9880e75-98bc5fbed6.zip/node_modules/d3-contour/",\
-        "packageDependencies": [\
-          ["d3-array", "npm:3.2.4"],\
-          ["d3-contour", "npm:4.0.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-delaunay", [\
-      ["npm:6.0.4", {\
-        "packageLocation": "./.caches/yarn/d3-delaunay-npm-6.0.4-606be6b5a9-57c3aecd25.zip/node_modules/d3-delaunay/",\
-        "packageDependencies": [\
-          ["d3-delaunay", "npm:6.0.4"],\
-          ["delaunator", "npm:5.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-dispatch", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-dispatch-npm-3.0.1-5f44c3166f-6eca77008c.zip/node_modules/d3-dispatch/",\
-        "packageDependencies": [\
-          ["d3-dispatch", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-drag", [\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.caches/yarn/d3-drag-npm-3.0.0-cf7b48417f-d2556e8dc7.zip/node_modules/d3-drag/",\
-        "packageDependencies": [\
-          ["d3-dispatch", "npm:3.0.1"],\
-          ["d3-drag", "npm:3.0.0"],\
-          ["d3-selection", "npm:3.0.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-dsv", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-dsv-npm-3.0.1-5d88fb8a85-10e6af9e33.zip/node_modules/d3-dsv/",\
-        "packageDependencies": [\
-          ["commander", "npm:7.2.0"],\
-          ["d3-dsv", "npm:3.0.1"],\
-          ["iconv-lite", "npm:0.6.3"],\
-          ["rw", "npm:1.3.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["d3-ease", [\
       ["npm:3.0.1", {\
         "packageLocation": "./.caches/yarn/d3-ease-npm-3.0.1-f8f3709dc7-fec8ef826c.zip/node_modules/d3-ease/",\
@@ -10515,52 +9540,11 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["d3-fetch", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-fetch-npm-3.0.1-ad9ce3dc3e-4f467a79bf.zip/node_modules/d3-fetch/",\
-        "packageDependencies": [\
-          ["d3-dsv", "npm:3.0.1"],\
-          ["d3-fetch", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-force", [\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.caches/yarn/d3-force-npm-3.0.0-462e87e63b-220a16a1a1.zip/node_modules/d3-force/",\
-        "packageDependencies": [\
-          ["d3-dispatch", "npm:3.0.1"],\
-          ["d3-force", "npm:3.0.0"],\
-          ["d3-quadtree", "npm:3.0.1"],\
-          ["d3-timer", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["d3-format", [\
       ["npm:3.1.2", {\
         "packageLocation": "./.caches/yarn/d3-format-npm-3.1.2-78b0d9257a-0de452ae07.zip/node_modules/d3-format/",\
         "packageDependencies": [\
           ["d3-format", "npm:3.1.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-geo", [\
-      ["npm:3.1.1", {\
-        "packageLocation": "./.caches/yarn/d3-geo-npm-3.1.1-6af0bd847d-d32270dd2d.zip/node_modules/d3-geo/",\
-        "packageDependencies": [\
-          ["d3-array", "npm:3.2.4"],\
-          ["d3-geo", "npm:3.1.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-hierarchy", [\
-      ["npm:3.1.2", {\
-        "packageLocation": "./.caches/yarn/d3-hierarchy-npm-3.1.2-1ac1bae7e3-6dcdb48053.zip/node_modules/d3-hierarchy/",\
-        "packageDependencies": [\
-          ["d3-hierarchy", "npm:3.1.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -10584,33 +9568,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["d3-polygon", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-polygon-npm-3.0.1-ccec77a8d4-e236aa7f33.zip/node_modules/d3-polygon/",\
-        "packageDependencies": [\
-          ["d3-polygon", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-quadtree", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-quadtree-npm-3.0.1-6f0eae8c83-18302d2548.zip/node_modules/d3-quadtree/",\
-        "packageDependencies": [\
-          ["d3-quadtree", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-random", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-random-npm-3.0.1-4fabe65eda-987a1a1bcb.zip/node_modules/d3-random/",\
-        "packageDependencies": [\
-          ["d3-random", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["d3-scale", [\
       ["npm:4.0.2", {\
         "packageLocation": "./.caches/yarn/d3-scale-npm-4.0.2-d17a53447b-65d9ad8c26.zip/node_modules/d3-scale/",\
@@ -10621,26 +9578,6 @@ const RAW_RUNTIME_STATE =
           ["d3-scale", "npm:4.0.2"],\
           ["d3-time", "npm:3.1.0"],\
           ["d3-time-format", "npm:4.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-scale-chromatic", [\
-      ["npm:3.1.0", {\
-        "packageLocation": "./.caches/yarn/d3-scale-chromatic-npm-3.1.0-4c3af415f5-9a3f4671ab.zip/node_modules/d3-scale-chromatic/",\
-        "packageDependencies": [\
-          ["d3-color", "npm:3.1.0"],\
-          ["d3-interpolate", "npm:3.0.1"],\
-          ["d3-scale-chromatic", "npm:3.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-selection", [\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.caches/yarn/d3-selection-npm-3.0.0-39a42b4ca9-e59096bbe8.zip/node_modules/d3-selection/",\
-        "packageDependencies": [\
-          ["d3-selection", "npm:3.0.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -10680,47 +9617,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/d3-timer-npm-3.0.1-45083f465d-d4c63cb4bb.zip/node_modules/d3-timer/",\
         "packageDependencies": [\
           ["d3-timer", "npm:3.0.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-transition", [\
-      ["npm:3.0.1", {\
-        "packageLocation": "./.caches/yarn/d3-transition-npm-3.0.1-9191e0faaa-4e74535dda.zip/node_modules/d3-transition/",\
-        "packageDependencies": [\
-          ["d3-transition", "npm:3.0.1"]\
-        ],\
-        "linkType": "SOFT"\
-      }],\
-      ["virtual:0f86c8ad35ed5e8074d92c2c7b108ccb80697d12d1f8d7d6652d16c1efa6c4d26d8de3689bc5728bc948bba913da0e22877ef20338493e863732102d95b6678d#npm:3.0.1", {\
-        "packageLocation": "./.yarn/__virtual__/d3-transition-virtual-19b5c5972e/1/.caches/yarn/d3-transition-npm-3.0.1-9191e0faaa-4e74535dda.zip/node_modules/d3-transition/",\
-        "packageDependencies": [\
-          ["@types/d3-selection", null],\
-          ["d3-color", "npm:3.1.0"],\
-          ["d3-dispatch", "npm:3.0.1"],\
-          ["d3-ease", "npm:3.0.1"],\
-          ["d3-interpolate", "npm:3.0.1"],\
-          ["d3-selection", "npm:3.0.0"],\
-          ["d3-timer", "npm:3.0.1"],\
-          ["d3-transition", "virtual:0f86c8ad35ed5e8074d92c2c7b108ccb80697d12d1f8d7d6652d16c1efa6c4d26d8de3689bc5728bc948bba913da0e22877ef20338493e863732102d95b6678d#npm:3.0.1"]\
-        ],\
-        "packagePeers": [\
-          "@types/d3-selection",\
-          "d3-selection"\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["d3-zoom", [\
-      ["npm:3.0.0", {\
-        "packageLocation": "./.caches/yarn/d3-zoom-npm-3.0.0-18f706a421-ee20364790.zip/node_modules/d3-zoom/",\
-        "packageDependencies": [\
-          ["d3-dispatch", "npm:3.0.1"],\
-          ["d3-drag", "npm:3.0.0"],\
-          ["d3-interpolate", "npm:3.0.1"],\
-          ["d3-selection", "npm:3.0.0"],\
-          ["d3-transition", "virtual:0f86c8ad35ed5e8074d92c2c7b108ccb80697d12d1f8d7d6652d16c1efa6c4d26d8de3689bc5728bc948bba913da0e22877ef20338493e863732102d95b6678d#npm:3.0.1"],\
-          ["d3-zoom", "npm:3.0.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -10975,16 +9871,6 @@ const RAW_RUNTIME_STATE =
           ["define-properties", "npm:1.2.1"],\
           ["has-property-descriptors", "npm:1.0.2"],\
           ["object-keys", "npm:1.1.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["delaunator", [\
-      ["npm:5.1.0", {\
-        "packageLocation": "./.caches/yarn/delaunator-npm-5.1.0-206e2b64e9-6489e35982.zip/node_modules/delaunator/",\
-        "packageDependencies": [\
-          ["delaunator", "npm:5.1.0"],\
-          ["robust-predicates", "npm:3.0.3"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -12558,16 +11444,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["iconv-lite", [\
-      ["npm:0.6.3", {\
-        "packageLocation": "./.caches/yarn/iconv-lite-npm-0.6.3-24b8aae27e-98102bc66b.zip/node_modules/iconv-lite/",\
-        "packageDependencies": [\
-          ["iconv-lite", "npm:0.6.3"],\
-          ["safer-buffer", "npm:2.1.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["ieee754", [\
       ["npm:1.2.1", {\
         "packageLocation": "./.caches/yarn/ieee754-npm-1.2.1-fb63b3caeb-b0782ef5e0.zip/node_modules/ieee754/",\
@@ -13624,11 +12500,11 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0", {\
-        "packageLocation": "./.yarn/__virtual__/lucide-react-virtual-889f64475d/1/.caches/yarn/lucide-react-npm-0.475.0-76625aba31-9cb17bd4e7.zip/node_modules/lucide-react/",\
+      ["virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0", {\
+        "packageLocation": "./.yarn/__virtual__/lucide-react-virtual-a4615eedd5/1/.caches/yarn/lucide-react-npm-0.475.0-76625aba31-9cb17bd4e7.zip/node_modules/lucide-react/",\
         "packageDependencies": [\
           ["@types/react", "npm:19.2.17"],\
-          ["lucide-react", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:0.475.0"],\
+          ["lucide-react", "virtual:01ee05287d6858a2c3e84b3dc8d3cad92f0ee4cbe34135f5faad5b25e30e12b8b0d0e80db9ad954affe781a3d1a4ca1774a3ea10cf7ef4320550b603e0821ebc#npm:0.475.0"],\
           ["react", "npm:19.2.7"]\
         ],\
         "packagePeers": [\
@@ -13721,16 +12597,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/merge2-npm-1.4.1-a2507bd06c-254a8a4605.zip/node_modules/merge2/",\
         "packageDependencies": [\
           ["merge2", "npm:1.4.1"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["micro-packed", [\
-      ["npm:0.7.3", {\
-        "packageLocation": "./.caches/yarn/micro-packed-npm-0.7.3-b41f4feea8-1fde48a96d.zip/node_modules/micro-packed/",\
-        "packageDependencies": [\
-          ["@scure/base", "npm:1.2.6"],\
-          ["micro-packed", "npm:0.7.3"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -14861,15 +13727,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["qrcode-generator", [\
-      ["npm:1.5.2", {\
-        "packageLocation": "./.caches/yarn/qrcode-generator-npm-1.5.2-092a2b28bc-4e0a43ba1c.zip/node_modules/qrcode-generator/",\
-        "packageDependencies": [\
-          ["qrcode-generator", "npm:1.5.2"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["quansync", [\
       ["npm:0.2.11", {\
         "packageLocation": "./.caches/yarn/quansync-npm-0.2.11-f7bf964a44-cb9a1f8ebc.zip/node_modules/quansync/",\
@@ -15113,33 +13970,6 @@ const RAW_RUNTIME_STATE =
         ],\
         "packagePeers": [\
           "@types/react",\
-          "react"\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["react-easy-sort", [\
-      ["npm:1.8.0", {\
-        "packageLocation": "./.caches/yarn/react-easy-sort-npm-1.8.0-b01db42bad-f77b950418.zip/node_modules/react-easy-sort/",\
-        "packageDependencies": [\
-          ["react-easy-sort", "npm:1.8.0"]\
-        ],\
-        "linkType": "SOFT"\
-      }],\
-      ["virtual:fd24dd3f5ae52ccee9d70ead671943450c19c4a36e98917fa99940298f6d433332a45e25b675d352969dc8ed744ddb0efb68226981bfce863d9fbb62e27bf337#npm:1.8.0", {\
-        "packageLocation": "./.yarn/__virtual__/react-easy-sort-virtual-2600b63e34/1/.caches/yarn/react-easy-sort-npm-1.8.0-b01db42bad-f77b950418.zip/node_modules/react-easy-sort/",\
-        "packageDependencies": [\
-          ["@types/react", "npm:19.2.17"],\
-          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
-          ["react", "npm:19.2.7"],\
-          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
-          ["react-easy-sort", "virtual:fd24dd3f5ae52ccee9d70ead671943450c19c4a36e98917fa99940298f6d433332a45e25b675d352969dc8ed744ddb0efb68226981bfce863d9fbb62e27bf337#npm:1.8.0"],\
-          ["tslib", "npm:2.8.1"]\
-        ],\
-        "packagePeers": [\
-          "@types/react-dom",\
-          "@types/react",\
-          "react-dom",\
           "react"\
         ],\
         "linkType": "HARD"\
@@ -15711,15 +14541,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["robust-predicates", [\
-      ["npm:3.0.3", {\
-        "packageLocation": "./.caches/yarn/robust-predicates-npm-3.0.3-727493a43d-ae23a0318b.zip/node_modules/robust-predicates/",\
-        "packageDependencies": [\
-          ["robust-predicates", "npm:3.0.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["rolldown", [\
       ["npm:1.2.11", {\
         "packageLocation": "./.caches/yarn/rolldown-npm-1.2.11-7a37ab0539-43dfd083fb.zip/node_modules/rolldown/",\
@@ -15896,15 +14717,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["rw", [\
-      ["npm:1.3.3", {\
-        "packageLocation": "./.caches/yarn/rw-npm-1.3.3-2197930a8d-b1e1ef37d1.zip/node_modules/rw/",\
-        "packageDependencies": [\
-          ["rw", "npm:1.3.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["rxjs", [\
       ["npm:7.8.2", {\
         "packageLocation": "./.caches/yarn/rxjs-npm-7.8.2-80ecda9013-1fcd33d206.zip/node_modules/rxjs/",\
@@ -15964,15 +14776,6 @@ const RAW_RUNTIME_STATE =
           ["es-errors", "npm:1.3.0"],\
           ["is-regex", "npm:1.2.1"],\
           ["safe-regex-test", "npm:1.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["safer-buffer", [\
-      ["npm:2.1.2", {\
-        "packageLocation": "./.caches/yarn/safer-buffer-npm-2.1.2-8d5c0b705e-7e3c8b2e88.zip/node_modules/safer-buffer/",\
-        "packageDependencies": [\
-          ["safer-buffer", "npm:2.1.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -16188,15 +14991,6 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/signal-exit-npm-4.1.0-61fb957687-41602dce54.zip/node_modules/signal-exit/",\
         "packageDependencies": [\
           ["signal-exit", "npm:4.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["slugify", [\
-      ["npm:1.6.9", {\
-        "packageLocation": "./.caches/yarn/slugify-npm-1.6.9-bd90d2dc41-8473c566ae.zip/node_modules/slugify/",\
-        "packageDependencies": [\
-          ["slugify", "npm:1.6.9"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -17572,8 +16366,8 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9", {\
-        "packageLocation": "./.yarn/__virtual__/vitest-virtual-b58a3b0ee3/1/.caches/yarn/vitest-npm-2.1.9-da245b091d-e339e16dcc.zip/node_modules/vitest/",\
+      ["virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9", {\
+        "packageLocation": "./.yarn/__virtual__/vitest-virtual-af7650ea61/1/.caches/yarn/vitest-npm-2.1.9-da245b091d-e339e16dcc.zip/node_modules/vitest/",\
         "packageDependencies": [\
           ["@edge-runtime/vm", null],\
           ["@types/edge-runtime__vm", null],\
@@ -17584,58 +16378,7 @@ const RAW_RUNTIME_STATE =
           ["@types/vitest__ui", null],\
           ["@vitest/browser", null],\
           ["@vitest/expect", "npm:2.1.9"],\
-          ["@vitest/mocker", "virtual:a89ec665f6b6ae6a7cc53c21fcbe0ff7370e3264612425eabbe1744ce4776eb3e4865f4bc3141018de8fe1535104f147078dfaa39874eea62531b85c8552534d#npm:2.1.9"],\
-          ["@vitest/pretty-format", "npm:2.1.9"],\
-          ["@vitest/runner", "npm:2.1.9"],\
-          ["@vitest/snapshot", "npm:2.1.9"],\
-          ["@vitest/spy", "npm:2.1.9"],\
-          ["@vitest/ui", null],\
-          ["@vitest/utils", "npm:2.1.9"],\
-          ["chai", "npm:5.3.3"],\
-          ["debug", "virtual:428f325a939c2653ad822eb3d75efb02ac311523dd0d4f9645afc39ea00bd86eceac35a9d59c9b6977d76b670a4ef0ae057ea572338a44729aa592711a8c05a3#npm:4.4.3"],\
-          ["expect-type", "npm:1.3.0"],\
-          ["happy-dom", "npm:21.0.4"],\
-          ["jsdom", null],\
-          ["magic-string", "npm:0.30.21"],\
-          ["pathe", "npm:1.1.2"],\
-          ["std-env", "npm:3.10.0"],\
-          ["tinybench", "npm:2.9.0"],\
-          ["tinyexec", "npm:0.3.2"],\
-          ["tinypool", "npm:1.1.1"],\
-          ["tinyrainbow", "npm:1.2.0"],\
-          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
-          ["vite-node", "npm:2.1.9"],\
-          ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"],\
-          ["why-is-node-running", "npm:2.3.0"]\
-        ],\
-        "packagePeers": [\
-          "@edge-runtime/vm",\
-          "@types/edge-runtime__vm",\
-          "@types/happy-dom",\
-          "@types/jsdom",\
-          "@types/node",\
-          "@types/vitest__browser",\
-          "@types/vitest__ui",\
-          "@vitest/browser",\
-          "@vitest/ui",\
-          "happy-dom",\
-          "jsdom"\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9", {\
-        "packageLocation": "./.yarn/__virtual__/vitest-virtual-a89ec665f6/1/.caches/yarn/vitest-npm-2.1.9-da245b091d-e339e16dcc.zip/node_modules/vitest/",\
-        "packageDependencies": [\
-          ["@edge-runtime/vm", null],\
-          ["@types/edge-runtime__vm", null],\
-          ["@types/happy-dom", null],\
-          ["@types/jsdom", null],\
-          ["@types/node", "npm:22.19.21"],\
-          ["@types/vitest__browser", null],\
-          ["@types/vitest__ui", null],\
-          ["@vitest/browser", null],\
-          ["@vitest/expect", "npm:2.1.9"],\
-          ["@vitest/mocker", "virtual:a89ec665f6b6ae6a7cc53c21fcbe0ff7370e3264612425eabbe1744ce4776eb3e4865f4bc3141018de8fe1535104f147078dfaa39874eea62531b85c8552534d#npm:2.1.9"],\
+          ["@vitest/mocker", "virtual:af7650ea619bdf9c215d7dadb19d798d65bd6fe281ec55de089e1271bde4b9bbb735aa6cd38b4d382dfc345d5b2fd998525793fcec53579e942d099c01011410#npm:2.1.9"],\
           ["@vitest/pretty-format", "npm:2.1.9"],\
           ["@vitest/runner", "npm:2.1.9"],\
           ["@vitest/snapshot", "npm:2.1.9"],\
@@ -17656,7 +16399,58 @@ const RAW_RUNTIME_STATE =
           ["tinyrainbow", "npm:1.2.0"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vite-node", "npm:2.1.9"],\
-          ["vitest", "virtual:bd9972c0787bde0d61209236fb83e17e55fdd6d8518cdf5692ef838328441ccabe495950b472f304f278483227c827c5f8b3f7084ac3865f656bedff247b6738#npm:2.1.9"],\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"],\
+          ["why-is-node-running", "npm:2.3.0"]\
+        ],\
+        "packagePeers": [\
+          "@edge-runtime/vm",\
+          "@types/edge-runtime__vm",\
+          "@types/happy-dom",\
+          "@types/jsdom",\
+          "@types/node",\
+          "@types/vitest__browser",\
+          "@types/vitest__ui",\
+          "@vitest/browser",\
+          "@vitest/ui",\
+          "happy-dom",\
+          "jsdom"\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9", {\
+        "packageLocation": "./.yarn/__virtual__/vitest-virtual-526f0824d8/1/.caches/yarn/vitest-npm-2.1.9-da245b091d-e339e16dcc.zip/node_modules/vitest/",\
+        "packageDependencies": [\
+          ["@edge-runtime/vm", null],\
+          ["@types/edge-runtime__vm", null],\
+          ["@types/happy-dom", null],\
+          ["@types/jsdom", null],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/vitest__browser", null],\
+          ["@types/vitest__ui", null],\
+          ["@vitest/browser", null],\
+          ["@vitest/expect", "npm:2.1.9"],\
+          ["@vitest/mocker", "virtual:af7650ea619bdf9c215d7dadb19d798d65bd6fe281ec55de089e1271bde4b9bbb735aa6cd38b4d382dfc345d5b2fd998525793fcec53579e942d099c01011410#npm:2.1.9"],\
+          ["@vitest/pretty-format", "npm:2.1.9"],\
+          ["@vitest/runner", "npm:2.1.9"],\
+          ["@vitest/snapshot", "npm:2.1.9"],\
+          ["@vitest/spy", "npm:2.1.9"],\
+          ["@vitest/ui", null],\
+          ["@vitest/utils", "npm:2.1.9"],\
+          ["chai", "npm:5.3.3"],\
+          ["debug", "virtual:428f325a939c2653ad822eb3d75efb02ac311523dd0d4f9645afc39ea00bd86eceac35a9d59c9b6977d76b670a4ef0ae057ea572338a44729aa592711a8c05a3#npm:4.4.3"],\
+          ["expect-type", "npm:1.3.0"],\
+          ["happy-dom", "npm:21.0.4"],\
+          ["jsdom", null],\
+          ["magic-string", "npm:0.30.21"],\
+          ["pathe", "npm:1.1.2"],\
+          ["std-env", "npm:3.10.0"],\
+          ["tinybench", "npm:2.9.0"],\
+          ["tinyexec", "npm:0.3.2"],\
+          ["tinypool", "npm:1.1.1"],\
+          ["tinyrainbow", "npm:1.2.0"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vite-node", "npm:2.1.9"],\
+          ["vitest", "virtual:62427770904ad38b9164e84bdfda007b8af0f7bccc7665d7a5b7adf4b9013077254fdb03a1370cd24300fd9638a99f508f1c10cd72986e11dd56b0bc7427ed98#npm:2.1.9"],\
           ["why-is-node-running", "npm:2.3.0"]\
         ],\
         "packagePeers": [\

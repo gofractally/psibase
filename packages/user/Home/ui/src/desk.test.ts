@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, markPicture, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, welcomeEnds } from "./desk";
+import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_APPS, MAX_FAVS, MAX_ICON, appsOf, isIcon, readIcons, markPicture, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, welcomeEnds } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -69,6 +69,26 @@ describe("what is kept", () => {
         expect(read("{").desks).toEqual({});
         expect(read(JSON.stringify({ v: 2, desks: { alice: {} } })).desks).toEqual({});
     });
+    it("A PERSON'S DESK IN A ROLE IS KEPT APART, under the person and the role, and comes back as it was kept", () => {
+        const stored = read(null);
+        opened(deskOf(stored, "alice1"), "notes", "/today");
+        opened(deskOf(stored, "alice1/roles/acme1"), "shop", "/cart");
+        expect(read(JSON.stringify(stored)).desks).toEqual({ alice1: { open: ["notes"], routes: { notes: "/today" } }, "alice1/roles/acme1": { open: ["shop"], routes: { shop: "/cart" } } });
+    });
+    it("a name that is neither a person's nor a person's in a role is left out", () => {
+        const kept = { open: ["shop"], routes: {} };
+        const stored = read(JSON.stringify({ v: 1, desks: { "alice1/roles/acme1": kept, "alice1/roles": kept, "alice1/desks/acme1": kept, "alice1/roles/NOT ONE": kept, "alice1/roles/acme1/more": kept, "/roles/acme1": kept } }));
+        expect(Object.keys(stored.desks)).toEqual(["alice1/roles/acme1"]);
+    });
+    it("ONLY A DESK THAT WAS KEPT IS READ: under a name every object carries by itself there is none, and a new one is made as under any name with none", () => {
+        const stored = read(JSON.stringify({ v: 1, desks: { alice1: { open: ["notes"], routes: {} } } }));
+        expect(["constructor", "toString", "alice1", "bob22"].map((who) => deskOf(stored, who).open)).toEqual([[], [], ["notes"], []]);
+    });
+    it("and where an app was is only what the desk kept for THAT app: no place under a name every object carries by itself", () => {
+        const desk = deskOf(read(null), "alice1");
+        opened(desk, "notes", "/today");
+        expect(["constructor", "toString", "notes", "shop"].map((app) => desk.routes[app])).toEqual([undefined, undefined, "/today", undefined]);
+    });
 });
 
 describe("the dock's widths", () => {
@@ -108,6 +128,10 @@ describe("an app's own icon, as its page told the dock", () => {
         expect(readIcons("not json")).toEqual({});
         expect(readIcons(null)).toEqual({});
     });
+    it("only an icon that was kept for THAT app is read: none under a name every object carries by itself", () => {
+        const kept = readIcons(JSON.stringify({ tokens: svg }));
+        expect(["constructor", "toString", "tokens", "shop"].map((app) => kept[app])).toEqual([undefined, undefined, svg, undefined]);
+    });
 });
 
 describe("which picture stands for an app in the bar (markPicture)", () => {
@@ -123,6 +147,9 @@ describe("which picture stands for an app in the bar (markPicture)", () => {
     it("neither: none (the letter stands in), whatever other apps told", () => {
         expect(markPicture({}, told, "alice")).toBeUndefined();
         expect(markPicture(undefined, {}, "shop")).toBeUndefined();
+    });
+    it("only what a page told for THAT app: none under a name every object carries by itself", () => {
+        expect(["constructor", "toString", "shop", "alice"].map((app) => markPicture(undefined, told, app))).toEqual([undefined, undefined, told.shop, undefined]);
     });
 });
 
@@ -186,24 +213,6 @@ describe("the stars a device kept before the account had settings", () => {
         expect(stored.desks.bob.favs).toBeUndefined();
         const many = read(JSON.stringify({ v: 1, desks: { alice: { favs: Array.from({ length: 60 }, (_, i) => `app${i}`) } } }));
         expect(many.desks.alice.favs).toHaveLength(MAX_FAVS);
-    });
-});
-
-describe("fuel as one number (`fuelPercent`): the tank's balance as a share of its capacity", () => {
-    it("is whole percent, rounded down, held to 0..100", () => {
-        expect(fuelPercent("72", "100")).toBe(72);
-        expect(fuelPercent("0", "100000")).toBe(0);
-        expect(fuelPercent("99999", "100000")).toBe(99);
-        expect(fuelPercent("100000", "100000")).toBe(100);
-        expect(fuelPercent("250000", "100000")).toBe(100);
-        expect(fuelPercent("123456789012345678901234", "246913578024691357802468")).toBe(50);
-    });
-    it("says nothing where the figures are not whole numbers of the smallest unit, or there is no capacity", () => {
-        expect(fuelPercent("7.5", "10")).toBeUndefined();
-        expect(fuelPercent(7, 10)).toBeUndefined();
-        expect(fuelPercent("5", "0")).toBeUndefined();
-        expect(fuelPercent("-1", "10")).toBeUndefined();
-        expect(fuelPercent(undefined, "10")).toBeUndefined();
     });
 });
 
@@ -424,6 +433,17 @@ describe("the account's settings", () => {
         expect(HOME_SETTINGS).toEqual({ appearance: "auto" });
         expect(cleanSettings({})).toEqual({});
     });
+    it("THE ACCOUNT'S OWN LIST OF APPS (`apps`): app names in their order, each once, and what is no app's name is dropped; what is not a list is no list", () => {
+        expect(cleanSettings({ apps: ["forum", "Not An App", "tokens", 7, "forum"] })).toEqual({ apps: ["forum", "tokens"] });
+        expect(cleanSettings({ apps: "forum" })).toEqual({});
+    });
+    it('a list the account emptied is a list with no app in it, not "never chosen"', () => {
+        expect(cleanSettings({ apps: [] })).toEqual({ apps: [] });
+    });
+    it("the list holds MAX_APPS names at the most: the first of them", () => {
+        const many = Array.from({ length: MAX_APPS + 3 }, (_, i) => `app${i}`);
+        expect(cleanSettings({ apps: many }).apps).toEqual(many.slice(0, MAX_APPS));
+    });
     it("take only what is well made", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
@@ -449,6 +469,15 @@ describe("the account's settings", () => {
         expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
         expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);
         expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
+    });
+    it("ONLY THE ACCOUNT'S OWN WORD FOR AN APP IS READ: a name every object carries by itself is no entry of a setting, so an app of that name stands as any app the account said nothing about", () => {
+        // (The settings as they are handed: through the one filter.)
+        const now = cleanSettings({ reach: { chat: true }, media: { chat: true }, asks: { chat: false } });
+        const apps = ["constructor", "toString", "chat", "shop"];
+        expect(apps.map((app) => mayReachClosed(now, app))).toEqual([false, false, true, false]);
+        expect(apps.map((app) => mayUseMedia(now, app))).toEqual([false, false, true, false]);
+        expect(apps.map((app) => frameAllow(now, app))).toEqual(["clipboard-write", "clipboard-write", "clipboard-write; camera; microphone", "clipboard-write"]);
+        expect(apps.map((app) => mayAsk(now, app))).toEqual([true, true, false, true]);
     });
 });
 
@@ -515,24 +544,6 @@ describe("shown to the person or not: what the dock tells each page (decision 40
     });
 });
 
-describe("an app that leaves the account's list", () => {
-    const installed = (list: string[]) => (app: string) => list.includes(app) || app === "appstore";
-    it("is named once, and nothing of it stays on the desk; what is still installed stays as it was", () => {
-        const desk = { open: ["forum", "evil", "appstore"], routes: { forum: "/c/x", evil: "/pay", gone: "/old" } };
-        expect(leftTheList(desk, ["forum", "evil", "appstore"], installed(["forum"]))).toEqual(["evil", "gone"]);
-        expect(desk).toEqual({ open: ["forum", "appstore"], routes: { forum: "/c/x" } });
-    });
-    it("names a loaded app the desk no longer has (its frame is still there)", () => {
-        const desk = { open: [], routes: {} };
-        expect(leftTheList(desk, ["evil"], installed([]))).toEqual(["evil"]);
-    });
-    it("names nothing while every app is in the list", () => {
-        const desk = { open: ["forum"], routes: { forum: "/" } };
-        expect(leftTheList(desk, ["forum", "appstore"], installed(["forum"]))).toEqual([]);
-        expect(desk).toEqual({ open: ["forum"], routes: { forum: "/" } });
-    });
-});
-
 describe("the account panel's ways to an account that is not listed", () => {
     // THE FAULTS: the old label back ("＋ Another account", which a person looking to MAKE an account pressed and
     // was sent to the sign-in page's chooser); a "＋" on the row that makes nothing; a row of the dock's own that
@@ -568,17 +579,13 @@ describe("the first thing painted after a new account arrives is the right one (
         expect(welcomeOnStart("/@forum/", "", { at: 0 })).toBe("decided");
     });
     it("WHILE UNDECIDED THE DOCK'S OWN PAGE PAINTS ITS PLAIN GROUND: never the landing page (its tiles, its sentence) for a moment", () => {
-        expect(ownPagePaints({ welcome: "undecided", storeSilent: false })).toBe("ground");
+        expect(ownPagePaints({ welcome: "undecided" })).toBe("ground");
     });
     it("ONCE DECIDED: the landing page; the ground is not kept", () => {
-        expect(ownPagePaints({ welcome: "decided", storeSilent: false })).toBe("landing");
-        expect(ownPagePaints({ welcome: "decided", storeSilent: true })).toBe("landing");
-    });
-    it("THE STORE DID NOT ANSWER ITS FIRST ASKING: nothing is decided soon, and the landing page says that it waits; never plain for good", () => {
-        expect(ownPagePaints({ welcome: "undecided", storeSilent: true })).toBe("landing");
+        expect(ownPagePaints({ welcome: "decided" })).toBe("landing");
     });
     it("an ordinary visit paints the landing page from the first: decided at once", () => {
-        expect(ownPagePaints({ welcome: welcomeOnStart("/", "", undefined), storeSilent: false })).toBe("landing");
+        expect(ownPagePaints({ welcome: welcomeOnStart("/", "", undefined) })).toBe("landing");
     });
 });
 
@@ -626,16 +633,13 @@ describe("a welcome the person leaves (welcomeEnds): by the bar's Home, Settings
     });
 });
 
-describe("the stage stays plain for an app that waits to be known (waitsPlain)", () => {
-    const waiting = { pending: true, appsRead: true, dockRead: false, storeFailed: false };
-    it("ONLY while the store has neither answered nor failed: the app's place is not painted over with the landing page for a moment", () => {
+describe("the stage stays plain for an app that waits for the account's list to be read (waitsPlain)", () => {
+    const waiting = { pending: true, appsRead: true, listRead: false };
+    it("ONLY until the list is read: the app's place is not painted over with the landing page for a moment", () => {
         expect(waitsPlain(waiting)).toBe(true);
-        expect(waitsPlain({ ...waiting, dockRead: true })).toBe(false);
+        expect(waitsPlain({ ...waiting, listRead: true })).toBe(false);
         expect(waitsPlain({ ...waiting, pending: false })).toBe(false);
         expect(waitsPlain({ ...waiting, appsRead: false })).toBe(false);
-    });
-    it("A STORE THAT FAILED NEVER LEAVES THE STAGE PLAIN: the landing page is shown, with the store's reason in the list's own place", () => {
-        expect(waitsPlain({ ...waiting, storeFailed: true })).toBe(false);
     });
 });
 

@@ -384,6 +384,27 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(200));
     }
 
+    // THE LIMIT SET LAST IS THE LIMIT, shorter as well as longer (the
+    // test above): `transact` arms a default for a transaction's run and a
+    // billing service may set another after it, either way.
+    #[test]
+    fn a_limit_lowered_in_flight_is_honoured() {
+        let manager = WatchdogManager::new();
+        let (wd, count) = counted(&manager);
+        wd.set_limit(Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        wd.set_limit(Duration::from_millis(5));
+        assert!(
+            wait_for(
+                || count.load(Ordering::SeqCst) >= 1,
+                Duration::from_secs(10)
+            ),
+            "the limit that was set first still holds"
+        );
+        assert!(wd.cancelled());
+    }
+
     #[test]
     fn a_raise_after_the_cancel_changes_nothing() {
         let manager = WatchdogManager::new();

@@ -92,7 +92,7 @@ describe("the 32 bytes by which a claim names the checker of a key no auth servi
 
 // THE EARLY CHECK (gofractally/psibase#3275): before a passkey is made for a new account, the page asks whether this
 // network can check the account's key AT ALL. A check only: its answer is a code or nothing, never a hash, and each
-// signing reads the list again by itself (signup.test.ts, invite.test.ts).
+// signing reads the list again by itself (signup.test.ts).
 describe("before a passkey is made: can this network check an account's key at all (`cannotSignHere`)", () => {
     /** A host that answers `bytes` with `status`, as bytes; `asked`: how often it was asked. */
     const host = (bytes: Uint8Array, status = 200) => {

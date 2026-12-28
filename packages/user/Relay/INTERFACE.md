@@ -217,6 +217,7 @@ producer of that set.
 |---|---|
 | The header given is the chain's first block: its bytes hash to the chain id | That the chain id is the chain a person means: that is the person's choice at registration (RL-R17) |
 | That block names the first producers and their keys | |
+| | That these producers do not also produce another chain with the same keys: nothing a producer signs names its chain, so the check assumes that a producer's key is used on one chain only (gofractally/psibase#3220). Producers that use one key on two chains are at fault, as producers that sign two lines are |
 | Each change of producers since, in order, to the consensus registered | That keys of producers long retired have not leaked: with them a false line could be signed from the same first block |
 | A change out of a BFT set: a deciding share of the outgoing set, and of the incoming set, committed the change's last block | |
 | A change out of a crash-tolerant set: ONE producer of that set signed the change's last block | That the block is irreversible: a crash-tolerant set gives no such proof. At that link the descent rests on one producer's word |

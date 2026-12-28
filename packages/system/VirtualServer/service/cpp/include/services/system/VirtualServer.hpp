@@ -94,8 +94,10 @@ namespace SystemService
    /// token is distributed by other means (e.g. proof of work, proof of stake, etc.).
    ///
    /// To use:
-   /// 1 - Call `init`: Initialize the service. This will derive the network specs using the
-   ///     default server specs.
+   /// 1 - The account `transact` names this service as the one that bills
+   ///     (`transact::setBillingService`). Transact then makes the first call,
+   ///     `startBilling`: it counts what the chain stores and derives the network specs
+   ///     using the default server specs.
    /// 2 - Call `init_billing`: Initializes the billing system, naming the token (of the
    ///     `tokens` service) that resources are billed in. The specified `fee_receiver`
    ///     will receive all of the fees paid in it for resources by users.
@@ -127,7 +129,25 @@ namespace SystemService
    {
       static constexpr auto service = psibase::AccountNumber("vserver");
 
+      /// The settings that need no exact point: the first prices of
+      /// bandwidth and CPU, and the index of the billing events. Anybody
+      /// may send it, at any time; it is done once. It makes no call of
+      /// `transact` and does not start the service: `startBilling` does,
+      /// which makes these settings too where they are not made.
       void init();
+
+      /// THE START ACTION of the billing interface: the first call
+      /// `transact` makes of a service it is told bills, from inside
+      /// `transact::setBillingService`. Every billing service answers it,
+      /// with the calls of a block and of a transaction below; the whole
+      /// list and the rule of the start action are in one place, the head
+      /// of `rust/psibase/src/services/virtual_server.rs`.
+      ///
+      /// This service counts here what the chain stores, and derives the
+      /// network's specs and the disk curve from the count. It refuses any
+      /// sender but `transact`, refuses where `transact` does not name it
+      /// as the service that bills, and refuses a second start.
+      void startBilling();
 
       /// Initializes the billing system
       ///
@@ -733,6 +753,7 @@ namespace SystemService
 
    PSIO_REFLECT(VirtualServer,
                 method(init),
+                method(startBilling),
                 method(init_billing, fee_receiver, token),
                 method(get_fee_receiver),
                 method(get_billing_token),
