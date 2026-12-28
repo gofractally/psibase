@@ -1,14 +1,14 @@
 // THE PRODUCTION WALK, PART 2 (B): THE TERMINAL. A person who signed up by passkey in a browser (part 2 (A)) signs
-// in at a terminal: clpsi, with a home of its own in which nothing is kept yet and whose vault is LOCKED, shows a
+// in at a terminal: psicl, with a home of its own in which nothing is kept yet and whose vault is LOCKED, shows a
 // link and a code; the person opens the link in the browser where their passkey is, names the account, types the
 // code and approves with the passkey AT THE VAULT'S PAGE; the page hands the terminal the account's signing key,
 // sealed for that terminal; and the terminal sends one transaction of its own, which another person's browser
 // session reads from the chain.
 //
 // The terminal reaches the node as a person's terminal does: https, trusting the hand-off's CA, no socket.
-// clpsi is `handOff.tools.clpsi` (built from the same tree as the chain's Vault package: the two speak one
+// psicl is `handOff.tools.psicl` (built from the same tree as the chain's Vault package: the two speak one
 // hand-off). Its home is a new directory under /tmp (a short path: a UNIX socket's is at most 104 bytes on macOS),
-// NEVER ~/.clpsi; what it makes for a passphrase is kept in a file there, NEVER in a keychain.
+// NEVER ~/.psicl; what it makes for a passphrase is kept in a file there, NEVER in a keychain.
 //
 // THE HOME GOES WITH THE WALK, HOWEVER THE WALK ENDS: passed (the last step removes it and says so), a step that
 // failed (the library ends the process there), or told to end by whoever runs it, at a limit of theirs (SIGINT,
@@ -17,10 +17,10 @@
 // home to be looked at, and the walk says where it is. Checked without a chain: ./production-walk-terminal.selftest.mjs.
 //
 // THE TERMINAL AND THE BROWSER MAY BE ON TWO MACHINES. The browser hands the key to a port on its own machine
-// (127.0.0.1) where the terminal listens. CLPSI_SIGNIN_PORT, when set, is passed to clpsi and fixes that port;
-// with that port forwarded from the browser's machine to the terminal's, the walk holds with clpsi on one and the
-// browser on the other (shown 2026-12-14: clpsi on Linux, the browser on a Mac, 18 passed).
-// CLPSI_SIGNIN_TIMEOUT_S, when set, is passed too: how long the terminal waits for the hand-off.
+// (127.0.0.1) where the terminal listens. PSICL_SIGNIN_PORT, when set, is passed to psicl and fixes that port;
+// with that port forwarded from the browser's machine to the terminal's, the walk holds with psicl on one and the
+// browser on the other (shown 2026-12-14: psicl on Linux, the browser on a Mac, 18 passed).
+// PSICL_SIGNIN_TIMEOUT_S, when set, is passed too: how long the terminal waits for the hand-off.
 //
 //   const { people, accounts, ... } = await personWalk(handOff);
 //   await terminalWalk(handOff, { person: people[0], name: accounts[0], other: people[1], otherName: accounts[1], lib });
@@ -32,7 +32,7 @@ import path from "node:path";
 export const terminalWalk = async (handOff, { person, name, other, otherName, lib, plant }) => {
     const { network, tools, chain } = handOff;
     const { step, check, frameOf, root, HOME, T } = lib;
-    if (!tools?.clpsi || !fs.existsSync(tools.clpsi)) throw new Error(`the hand-off names no terminal client (tools.clpsi = ${JSON.stringify(tools?.clpsi)})`);
+    if (!tools?.psicl || !fs.existsSync(tools.psicl)) throw new Error(`the hand-off names no terminal client (tools.psicl = ${JSON.stringify(tools?.psicl)})`);
     const home = fs.mkdtempSync("/tmp/pw-");
     const keep = process.env.KEEP_TERMINAL_HOME === "1";
     /** The terminal's home is removed: the directory this walk made, a directory of its own right under /tmp, and nothing else (not a link, not another path). */
@@ -44,19 +44,19 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     const env = {
         PATH: process.env.PATH,
         HOME: home, // (so that nothing of the terminal's is looked for, or put, in the home of whoever runs the walk)
-        CLPSI_HOME: home,
-        CLPSI_NO_BROWSER: "1",
-        CLPSI_PASSPHRASE_STORE: "file",
-        CLPSI_LOG: path.join(home, "dev.log"),
-        CLPSI_SIGNIN_LINK_FILE: path.join(home, "link.txt"),
+        PSICL_HOME: home,
+        PSICL_NO_BROWSER: "1",
+        PSICL_PASSPHRASE_STORE: "file",
+        PSICL_LOG: path.join(home, "dev.log"),
+        PSICL_SIGNIN_LINK_FILE: path.join(home, "link.txt"),
     };
     // (Where the terminal waits for the browser's hand-off, and for how long: the walker's to say, see above.)
-    for (const k of ["CLPSI_SIGNIN_PORT", "CLPSI_SIGNIN_TIMEOUT_S"]) if (process.env[k]) env[k] = process.env[k];
+    for (const k of ["PSICL_SIGNIN_PORT", "PSICL_SIGNIN_TIMEOUT_S"]) if (process.env[k]) env[k] = process.env[k];
     const node = ["-a", `https://${network.host}:${network.httpsPort}`, "--ca", path.dirname(network.caCert)];
     /** One command of the terminal client: `{ code, out, err }`. `input`: its standard input. */
-    const clpsi = (args, input) =>
+    const psicl = (args, input) =>
         new Promise((resolve) => {
-            const child = execFile(state.clpsi ?? tools.clpsi, [...node, ...args], { env, timeout: 120000 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), err: String(err) }));
+            const child = execFile(state.psicl ?? tools.psicl, [...node, ...args], { env, timeout: 120000 }, (error, out, err) => resolve({ code: error ? (error.code ?? 1) : 0, out: String(out), err: String(err) }));
             child.stdin.end(input ?? "");
         });
     const words = (text) => text.replace(/\s+/g, " ").trim();
@@ -66,7 +66,7 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     // THEN ITS HOME IS REMOVED: the processes first, which keep their sockets and files in it.
     process.on("exit", () => {
         signIn?.child.kill();
-        for (const which of ["broker", "vault"]) try { execFileSync(tools.clpsi, [...node, which, "stop"], { env, timeout: 15000, stdio: "ignore" }); } catch {}
+        for (const which of ["broker", "vault"]) try { execFileSync(tools.psicl, [...node, which, "stop"], { env, timeout: 15000, stdio: "ignore" }); } catch {}
         removeHome();
         if (keep) console.log(`the terminal's home is left (KEEP_TERMINAL_HOME=1): ${home}`);
     });
@@ -77,19 +77,19 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     let screen = "";
     /** The terminal's sign-in screen, up to where it waits for the browser; `then`: what it is to show after the browser's answer. */
     const screenUp = async (then) => {
-        try { fs.unlinkSync(env.CLPSI_SIGNIN_LINK_FILE); } catch {}
+        try { fs.unlinkSync(env.PSICL_SIGNIN_LINK_FILE); } catch {}
         const keys = `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${name} Enter until:Type_it_there dump until:${then} dump`;
-        const child = spawn(tools.clpsi, [...node, "open", "--headless", "--size", "120x34", "--keys", keys], { env, stdio: ["ignore", "pipe", "pipe"] });
+        const child = spawn(tools.psicl, [...node, "open", "--headless", "--size", "120x34", "--keys", keys], { env, stdio: ["ignore", "pipe", "pipe"] });
         signIn = { child, out: "", err: "", done: new Promise((resolve) => child.on("exit", (code) => resolve(code))) };
         child.stdout.on("data", (d) => (signIn.out += d));
         child.stderr.on("data", (d) => (signIn.err += d));
         const end = Date.now() + 60000;
-        while (!(signIn.out.includes("----\n") && fs.existsSync(env.CLPSI_SIGNIN_LINK_FILE) && fs.readFileSync(env.CLPSI_SIGNIN_LINK_FILE, "utf8").split("\n").length >= 2)) {
+        while (!(signIn.out.includes("----\n") && fs.existsSync(env.PSICL_SIGNIN_LINK_FILE) && fs.readFileSync(env.PSICL_SIGNIN_LINK_FILE, "utf8").split("\n").length >= 2)) {
             if (Date.now() > end) throw new Error(`the terminal did not come to its sign-in screen: ${words(signIn.out + signIn.err).slice(-300)}`);
             await new Promise((r) => setTimeout(r, 200));
         }
         screen = signIn.out.split("----\n")[0];
-        [state.link, state.code] = fs.readFileSync(env.CLPSI_SIGNIN_LINK_FILE, "utf8").split("\n");
+        [state.link, state.code] = fs.readFileSync(env.PSICL_SIGNIN_LINK_FILE, "utf8").split("\n");
         const at = new URL(state.link);
         check(at.protocol === "https:" && at.host.endsWith(`.${root}`) && at.pathname === "/cli-login.html", `the link is to ${at.origin}${at.pathname}`);
         check(/^[A-Z0-9]{4}(-[A-Z0-9]{4}){2}$/.test(state.code), `the code is "${state.code}"`);
@@ -131,11 +131,11 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     };
 
     await step(person, "a terminal with a home of its own: nobody is signed in, it holds no key, and its vault has no password", async () => {
-        const who = await clpsi(["whoami"]);
+        const who = await psicl(["whoami"]);
         check(!words(who.out + who.err).includes(name), `the new terminal knows ${name}: ${words(who.out + who.err)}`);
-        const keys = await clpsi(["key", "list"]);
+        const keys = await psicl(["key", "list"]);
         check(words(keys.out) === "", `the new terminal's vault has keys: ${words(keys.out + keys.err).slice(0, 200)}`);
-        const vault = await clpsi(["vault", "status"]);
+        const vault = await psicl(["vault", "status"]);
         check(/no password yet|no vault process runs/.test(vault.out + vault.err), `the new terminal's vault: ${words(vault.out + vault.err)}`);
         return home;
     });
@@ -145,9 +145,9 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
         const touched = await approve();
         const { code, after } = await answered();
         check(after.includes("the vault has no password yet") && !after.includes("were taken in"), `the terminal after the browser's answer (it ended with ${code}): ${after.slice(-400)}`);
-        const keys = await clpsi(["key", "list"]);
+        const keys = await psicl(["key", "list"]);
         check(words(keys.out) === "", `a vault with no password has keys: ${words(keys.out + keys.err).slice(0, 200)}`);
-        const who = await clpsi(["whoami"]);
+        const who = await psicl(["whoami"]);
         check(!words(who.out).includes(`${name} on`), `whoami: ${words(who.out + who.err)}`);
         return `${touched}; the terminal: "the vault has no password yet"; it holds no key`;
     });
@@ -155,11 +155,11 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     await step(person, "the vault is given a password and LOCKED", async () => {
         const password = `walk ${Math.random().toString(36).slice(2)} ${Math.random().toString(36).slice(2)}`;
         state.password = password; // (kept in this process only; the terminal keeps it nowhere)
-        const set = await clpsi(["vault", "unlock", "--password-stdin"], password + "\n");
+        const set = await psicl(["vault", "unlock", "--password-stdin"], password + "\n");
         check(set.code === 0, `the vault's password could not be chosen: ${words(set.out + set.err).slice(-300)}`);
-        const locked = await clpsi(["vault", "lock"]);
+        const locked = await psicl(["vault", "lock"]);
         check(locked.code === 0, `the vault did not lock: ${words(locked.out + locked.err).slice(-300)}`);
-        const vault = await clpsi(["vault", "status"]);
+        const vault = await psicl(["vault", "status"]);
         check(/^locked\b/m.test(vault.out), `the terminal's vault: ${words(vault.out + vault.err)}`);
         return `${home}: ${words(vault.out).slice(0, 160)}`;
     });
@@ -174,32 +174,32 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     await step(person, `${name} opens the link in the browser where the passkey is: the Vault's page asks which account and the terminal's code, and approves WITH THE PASSKEY; the page says to look at the terminal`, approve);
 
     const headless = async (keys) => {
-        const r = await clpsi(["open", "--headless", "--size", "120x34", "--keys", keys]);
+        const r = await psicl(["open", "--headless", "--size", "120x34", "--keys", keys]);
         return words(r.out + " " + r.err);
     };
     await step(person, `the LOCKED vault took ${name}'s keys in, and the terminal does NOT act as ${name}: nobody is signed in, and it signs nothing`, async () => {
         const { code, after } = await answered();
         check(after.includes(`The keys of ${name} were taken in, and this terminal does NOT act as ${name} yet: its vault is locked.`), `the terminal after the browser's answer (it ended with ${code}): ${words(signIn.err).slice(-300)} | ${after.slice(-500)}`);
-        const vault = await clpsi(["vault", "status"]);
+        const vault = await psicl(["vault", "status"]);
         check(/^locked \(1 taken in while locked\)/m.test(vault.out), `the terminal's vault after the sign-in: ${words(vault.out + vault.err)}`);
-        const who = await clpsi(["whoami"]);
+        const who = await psicl(["whoami"]);
         check(!words(who.out).includes(`${name} on`), `whoami, the vault locked: ${words(who.out + who.err)}`);
-        const refused = await clpsi(["call", "tokens", "send", JSON.stringify({ token: chain.tokenId, to: otherName, amount: "1", memo: "from a locked vault", require_ack: false }), "--yes"]);
+        const refused = await psicl(["call", "tokens", "send", JSON.stringify({ token: chain.tokenId, to: otherName, amount: "1", memo: "from a locked vault", require_ack: false }), "--yes"]);
         check(refused.code !== 0, `a send with the vault locked and nobody signed in: exit ${refused.code}: ${words(refused.out + refused.err).slice(-300)}`);
         return `${words(vault.out).slice(0, 120)}; a send: "${words(refused.err).slice(-120)}"`;
     });
 
     await step(person, `${name} unlocks the vault with its password (a wrong one does not), chooses the account at the terminal, and the terminal is signed in as ${name}`, async () => {
-        const wrong = await clpsi(["vault", "unlock", "--password-stdin"], "not the password at all\n");
+        const wrong = await psicl(["vault", "unlock", "--password-stdin"], "not the password at all\n");
         check(wrong.code !== 0, "the vault opened to a password that is not its own");
-        const opened = await clpsi(["vault", "unlock", "--password-stdin"], state.password + "\n");
+        const opened = await psicl(["vault", "unlock", "--password-stdin"], state.password + "\n");
         check(opened.code === 0, `the vault did not unlock: ${words(opened.out + opened.err).slice(-300)}`);
-        const now = await clpsi(["vault", "status"]);
+        const now = await psicl(["vault", "status"]);
         check(/^unlocked\b/m.test(now.out), `the vault after its password: ${words(now.out + now.err)}`);
         const chosen = await headless("until:Create_an_account Enter until:its_key_is_in_this_terminal Down Enter wait:6000 dump");
-        const who = await clpsi(["whoami"]);
+        const who = await psicl(["whoami"]);
         check(words(who.out).includes(`${name} on`), `whoami: ${words(who.out + who.err)} | the screen: ${chosen.slice(-500)}`);
-        const keys = await clpsi(["key", "list"]);
+        const keys = await psicl(["key", "list"]);
         check(keys.out.split(/\s+/).includes(name), `the vault's keys: ${words(keys.out + keys.err)}`);
         return words(who.out);
     });
@@ -225,7 +225,7 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
             }
         };
         const before = (await heldBefore()).held;
-        const sent = await clpsi(["call", "tokens", "send", JSON.stringify({ token: chain.tokenId, to: otherName, amount: "1", memo, require_ack: false }), "--yes"]);
+        const sent = await psicl(["call", "tokens", "send", JSON.stringify({ token: chain.tokenId, to: otherName, amount: "1", memo, require_ack: false }), "--yes"]);
         check(sent.code === 0, `the terminal's send failed: ${words(sent.err).slice(-400)}`);
         const receipt = JSON.parse(sent.out);
         check(/^[0-9a-f]{64}$/i.test(receipt.transaction ?? ""), `the terminal's receipt: ${words(sent.out).slice(0, 200)}`);
@@ -242,8 +242,8 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     });
 
     await step(person, "the terminal's processes are ended, and its home is removed", async () => {
-        await clpsi(["broker", "stop"]);
-        await clpsi(["vault", "stop"]);
+        await psicl(["broker", "stop"]);
+        await psicl(["vault", "stop"]);
         removeHome();
         check(keep || !fs.existsSync(home), `the terminal's home is still there: ${home}`);
         return keep ? `${home} is left (KEEP_TERMINAL_HOME=1)` : `${home} is gone`;

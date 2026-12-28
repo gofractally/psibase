@@ -886,13 +886,13 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     // (the host keeps no record of one), and both apps are entered as the user.
     //
     // No app on a chain takes such payments through a client plugin yet,
-    // so the shop is clpsi's test plugin (rust/clpsi/tests/echo-plugin: its
+    // so the shop is psicl's test plugin (rust/psicl/tests/echo-plugin: its
     // `shop_*` methods call the wallet's `pay`), served as the
     // `/client/client-plugin.wasm` of a throwaway app account this script makes as
     // tools/tokens-demo/store.sh makes one. It needs the node's own client
     // and that plugin built:
     //   cargo build --release --target wasm32-unknown-unknown \
-    //       --manifest-path rust/clpsi/tests/echo-plugin/Cargo.toml --target-dir <dir>
+    //       --manifest-path rust/psicl/tests/echo-plugin/Cargo.toml --target-dir <dir>
     //   PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> \
     //   SHOP_PLUGIN=<dir>/wasm32-unknown-unknown/release/echo_plugin.wasm node client-host.mjs <port>
     // Without them these steps print one SKIP line and assert nothing.
@@ -985,7 +985,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             return t.from.trustee === ME && t.from.beneficiary === ME && t.from.kind === 0 && t.to.trustee === SHOP_N && t.to.beneficiary === SHOP_N && t.to.kind === 0 ? t : undefined;
         };
         /**
-         * Puts an app on the chain: the account, funded as a sign-up is, with clpsi's test plugin as its /client/client-plugin.wasm.
+         * Puts an app on the chain: the account, funded as a sign-up is, with psicl's test plugin as its /client/client-plugin.wasm.
          * ONCE for a chain and a plugin: a run on a chain where an earlier run of this script put the same app with the
          * same plugin's bytes changes nothing there (no second welcome, no more fuel, no second upload). What says so
          * is a file of this script's own in the system's temporary directory, named by the chain's id, the app and the
@@ -1019,7 +1019,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             return undefined;
         };
         try {
-            await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with clpsi's test plugin as its /client/client-plugin.wasm`, async () => {
+            await step(`STANDING: a shop is put on the chain: the app account ${SHOP}, funded as a sign-up is, with psicl's test plugin as its /client/client-plugin.wasm`, async () => {
                 return putOnChain(SHOP);
             });
 

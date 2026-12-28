@@ -87,7 +87,7 @@ describe("a chain", () => {
     });
     it("has two hosts to allow, and a command for each", () => {
         expect(hostsToAllow(" chain-b.example:8443 ")).toEqual(["relay.chain-b.example:8443", "merkle.chain-b.example:8443"]);
-        expect(allowCommand("relay.chain-b.example")).toBe("clpsi outside allow bridge relay.chain-b.example --via relay");
+        expect(allowCommand("relay.chain-b.example")).toBe("psicl outside allow bridge relay.chain-b.example --via relay");
     });
     it("says what became of a provider entered", () => {
         expect(providerKept(" chain-b.example ")).toBe("Kept: that network is at chain-b.example.");

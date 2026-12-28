@@ -42,9 +42,9 @@ todo-1/
     todo-validate.wasm      a validator, +255              todo-validate.schema.json
     nodelocal.wasm          runs on a node, outside consensus: never deployed
   client/
-    client-plugin.wasm.br   the client plugin: RUNS IN THE BROWSER (and under clpsi)
+    client-plugin.wasm.br   the client plugin: RUNS IN THE BROWSER (and under psicl)
   cli/
-    cli.wasm.br             the terminal view: RUNS UNDER clpsi
+    cli.wasm.br             the terminal view: RUNS UNDER psicl
   site/                     the pages, and the site's settings
     index.html
     _spa  _csp  _csp-paths  _routes  _immutable.txt
@@ -98,7 +98,7 @@ used here: a file named `<name>.br` is stored as the Brotli form of
   for a listed app's name and icon, and takes an icon the app's page
   tells it ("Where an app's name and icon come from", below).
 - **The hosts of a client plugin**: the browser host (Supervisor) and
-  `clpsi` ask for the plugin at `/client/client-plugin.wasm` and for the
+  `psicl` ask for the plugin at `/client/client-plugin.wasm` and for the
   terminal view at `/cli/cli.wasm` ("Where the plugin and the terminal
   view are", below).
 
@@ -524,7 +524,7 @@ Today a name has four sources and an icon two.
    scripts hand to `appstore.listIfReady`. The same record.
 3. For the apps of this tree: `rust/psibase_client_plugin/apps.txt`
    (`<account> | <name> | <one line>`), read by the store's client
-   plugin and by `clpsi`, and by Home where an app has no listing.
+   plugin and by `psicl`, and by Home where an app has no listing.
 4. The account's own name, where there is none of these.
 
 Home takes a listing's name first, then the line of `apps.txt`.
@@ -759,8 +759,8 @@ plugin at `/client/client-plugin.wasm`, the terminal view at
 a package's site holds them as the files `client/client-plugin.wasm` and
 `cli/cli.wasm`. Stored compressed they are `client/client-plugin.wasm.br`
 and `cli/cli.wasm.br`, and are asked for without the `.br`. The browser
-host (`packages/user/Supervisor/ui/src/host/deps.ts`) and `clpsi`
-(`rust/clpsi/src/apps.rs`) ask those addresses and no other.
+host (`packages/user/Supervisor/ui/src/host/deps.ts`) and `psicl`
+(`rust/psicl/src/apps.rs`) ask those addresses and no other.
 
 ## More about the code files
 
@@ -1196,23 +1196,23 @@ CLNODE="-a https://<network> --ca <the same DIRECTORY>"
 of its own; a network with a public certificate does not need it. Both
 tools take it in one form, the DIRECTORY that holds the authority's
 `ca.pem`, and both read it from `PSIBASE_CA` when the option is not
-given. Without it `clpsi` says, of such a network:
+given. Without it `psicl` says, of such a network:
 
 ```
-clpsi: asking the node which network it is: error sending request … invalid peer certificate: UnknownIssuer
+psicl: asking the node which network it is: error sending request … invalid peer certificate: UnknownIssuer
 ```
 
 ### 1. Your account, and its signing key in a file
 
 1. **Sign up** in a browser, with a passkey, as the network's front page
    offers. Your account's name is `<you>` below.
-2. **Hand your account to the terminal client.** `clpsi` needs
-   `vault.wasm` beside its own binary (or named by `CLPSI_VAULT_WASM`).
+2. **Hand your account to the terminal client.** `psicl` needs
+   `vault.wasm` beside its own binary (or named by `PSICL_VAULT_WASM`).
    Its vault must have a password before it takes a key in:
 
    ```sh
-   clpsi vault unlock   # the first time: asks you to choose the vault's password
-   clpsi $CLNODE        # opens the home screen
+   psicl vault unlock   # the first time: asks you to choose the vault's password
+   psicl $CLNODE        # opens the home screen
    ```
 
    On the home screen press Enter on "Sign in", Enter on "Sign in with
@@ -1220,20 +1220,20 @@ clpsi: asking the node which network it is: error sending request … invalid pe
    then shows a link and a code. Open the link in the browser where your
    passkey is (the page is the Vault's), TYPE your account's name and the
    code into it, and approve with the passkey. The page then says "Look
-   at your terminal". Press `q` to leave `clpsi` before the next command.
+   at your terminal". Press `q` to leave `psicl` before the next command.
 
    **The browser must reach the terminal's own computer.** The page hands
-   the key to a port on 127.0.0.1 of the BROWSER's machine, where `clpsi`
-   listens. With `clpsi` on another machine, either set
-   `CLPSI_SIGNIN_PORT=<port>` for `clpsi` and forward that port from the
+   the key to a port on 127.0.0.1 of the BROWSER's machine, where `psicl`
+   listens. With `psicl` on another machine, either set
+   `PSICL_SIGNIN_PORT=<port>` for `psicl` and forward that port from the
    browser's machine to the terminal's, or use the other path the sign-in
    screen offers (`p`: the page shows a text to paste into the terminal;
    it exists, and was not run for this page).
 3. **Write the signing key to a file:**
 
    ```sh
-   clpsi key list                         # the key is named as your account
-   clpsi key export <you> --pem > dev.pem # asks for the vault's password
+   psicl key list                         # the key is named as your account
+   psicl key export <you> --pem > dev.pem # asks for the vault's password
    chmod 600 dev.pem
    ```
 

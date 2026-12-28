@@ -2,7 +2,7 @@
 # WHAT A CHANNEL IS CALLED, on the two chains of two-chains.sh
 # (gofractally/psibase#2448).
 #
-#   names.sh <build-dir> <work-dir> <clpsi>
+#   names.sh <build-dir> <work-dir> <psicl>
 #
 # Run it on a pair that has not been registered yet. It:
 #
@@ -19,9 +19,9 @@
 #    relay app's plugin prove the new name on chain B from the terminal
 #    client, as relay's own seat: `described`, `set_name`, `described`.
 set -euo pipefail
-BUILD=$(cd "${1:?usage: names.sh <build-dir> <work-dir> <clpsi>}" && pwd -P)
-W=${2:?usage: names.sh <build-dir> <work-dir> <clpsi>}
-CL=${3:?usage: names.sh <build-dir> <work-dir> <clpsi>}
+BUILD=$(cd "${1:?usage: names.sh <build-dir> <work-dir> <psicl>}" && pwd -P)
+W=${2:?usage: names.sh <build-dir> <work-dir> <psicl>}
+CL=${3:?usage: names.sh <build-dir> <work-dir> <psicl>}
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 NAME_A=${NAME_A:-alphanet}; NAME_B=${NAME_B:-betanetwk}; RENAME_A=${RENAME_A:-gammanet1}
 HOST_A=${HOST_A:-rlya.lvh.me}; HOST_B=${HOST_B:-rlyb.lvh.me}
@@ -76,9 +76,9 @@ provable $A 2
 echo "A's name events: $(emitted $A)"
 
 echo "== the relay app's plugin on chain B, from the terminal client (relay's own seat)"
-export CLPSI_HOME=${CLPSI_HOME:-$W/clpsi-home} CLPSI_PASSPHRASE=${CLPSI_PASSPHRASE:-relay-test}
+export PSICL_HOME=${PSICL_HOME:-$W/psicl-home} PSICL_PASSPHRASE=${PSICL_PASSPHRASE:-relay-test}
 C() { "$CL" -a "https://$B" --ca "$CADIR" "$@"; }
-run() { echo "\$ clpsi $*"; C "$@" 2>&1 | tail -6 || true; }
+run() { echo "\$ psicl $*"; C "$@" 2>&1 | tail -6 || true; }
 (cd "$BUILD" && "$PSIBASE" key generate 2>/dev/null | head -1 > "$W/alice.key" && chmod 600 "$W/alice.key" &&
     "$PSIBASE" key show "$W/alice.key" > "$W/alice.pub.pem" &&
     "$PSIBASE" create -a "http://$HOST_B/" --proxy "unix:$W/b/socket" -k "$W/alice.pub.pem" alice > /dev/null)

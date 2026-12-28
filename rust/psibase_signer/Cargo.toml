@@ -10,7 +10,7 @@ license.workspace = true
 
 [dependencies]
 # A signer module is a plain wasm module: no component model, no WASI.
-# The version and the features clpsi runs client plugins with, exactly: the
+# The version and the features psicl runs client plugins with, exactly: the
 # two then share one build of the engine (it is kept out of the
 # workspace-hack crate, rust/.config/hakari.toml).
 wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "std", "parallel-compilation"] }

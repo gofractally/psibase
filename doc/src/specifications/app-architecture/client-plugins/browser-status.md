@@ -44,7 +44,7 @@ and `packages/user/Chat/ui/src/identity.ts`.
 ## Reads and receipts
 
 - **Reads and receipts say their block in the browser host too** (host.ts, as
-  `rust/clpsi/src/driver.rs`): `host.read` answers the bytes with the node's `Psibase-Block`
+  `rust/psicl/src/driver.rs`): `host.read` answers the bytes with the node's `Psibase-Block`
   and `Psibase-Block-Id`; `query`, `read` and `host.read_at(query, block)` are asked for at the
   floor of the page views they are for (`Psibase-At-Least-Block`, gofractally/psibase#2425;
   `read_at` at its own block where that is higher), and an answer below it is judged by

@@ -43,7 +43,7 @@
 // since the walk was moved to the one bar and the welcome, 2026-12-13):
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 node --import ./partitioned.mjs home.mjs <port>
 //
-// THE ASKING APP is clpsi's test plugin (rust/clpsi/tests/echo-plugin) put
+// THE ASKING APP is psicl's test plugin (rust/psicl/tests/echo-plugin) put
 // on the chain as the app `echo`: its `shop_buy` opens a transaction, asks
 // the wallet's plugin for a payment (`request_payment`), adds an action of
 // its own and submits. Its page is a document the node serves at every
@@ -81,7 +81,7 @@ const E = readableName("do");
 const sameAccount = (one, other) => typeof one === "string" && typeof other === "string" && accountNumberFromString(one) !== 0n && accountNumberFromString(one) === accountNumberFromString(other);
 // THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
 // has): the walk makes the account, puts a service that takes any action there, stores its site in the account's
-// files as an app folder (a front page, the test plugin (clpsi's), and a listing), LISTS IT IN THE APP STORE as the
+// files as an app folder (a front page, the test plugin (psicl's), and a listing), LISTS IT IN THE APP STORE as the
 // account itself, and puts it on the store's pre-added list. The dock shows an account only if a listing names it
 // (Home ui/src/store.ts `dockOf`), which is why it is listed and not only pre-added. (It stood at `bridge` until
 // 2026-12-16, which a chain with the Bridge package cannot give it: the walk's service could not be deployed over

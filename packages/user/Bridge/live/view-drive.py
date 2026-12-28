@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """THE BRIDGE'S FULL-SCREEN TERMINAL VIEW, DRIVEN FOR REAL
-(gofractally/psibase#2449): `clpsi open bridge` in a pseudo-terminal
+(gofractally/psibase#2449): `psicl open bridge` in a pseudo-terminal
 (Python's pty), keys written as a keyboard sends them, each screen
 written out as text.
 
-    STEPS=<file of steps> view-drive.py <screens.txt> <clpsi> [clpsi's options…] open bridge
+    STEPS=<file of steps> view-drive.py <screens.txt> <psicl> [psicl's options…] open bridge
 
 A step is one line:
     wait <text>     until the screen shows the text (two minutes at most)
@@ -16,16 +16,16 @@ A step is one line:
 A text that the screen breaks over two rows is not found by `wait`:
 wait for a part of it that stays on one row.
 
-The small terminal that reads clpsi's bytes back is the `Screen` class of
-rust/clpsi/tests/pty_test.py, taken by its text so that nothing else of
-that test runs. clpsi needs vault.wasm beside it (rust/clpsi/dev-build.sh
-says how), a signed-in account (`clpsi key import`, `clpsi login`), and,
+The small terminal that reads psicl's bytes back is the `Screen` class of
+rust/psicl/tests/pty_test.py, taken by its text so that nothing else of
+that test runs. psicl needs vault.wasm beside it (rust/psicl/dev-build.sh
+says how), a signed-in account (`psicl key import`, `psicl login`), and,
 to receive, the other chain's two provider hosts on the account's list
-(`clpsi outside allow bridge relay.<provider> --via relay`, and merkle.).
+(`psicl outside allow bridge relay.<provider> --via relay`, and merkle.).
 """
 import os, pty, re, select, struct, fcntl, termios, time, sys, codecs, unicodedata
 
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', 'rust', 'clpsi', 'tests', 'pty_test.py')
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', 'rust', 'psicl', 'tests', 'pty_test.py')
 text = open(SRC).read()
 start = text.index('class Screen:'); end = text.index('\ndef wait_exit')
 ns = {'re': re, 'codecs': codecs, 'unicodedata': unicodedata}

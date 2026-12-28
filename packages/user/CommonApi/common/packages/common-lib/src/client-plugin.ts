@@ -1,7 +1,7 @@
 // The view API of an app's CLIENT PLUGIN (`/client/client-plugin.wasm`).
 //
 // A client plugin is the app's client side: its state, its logic, its
-// commands. It runs under the supervisor (in a browser) or under `clpsi`
+// commands. It runs under the supervisor (in a browser) or under `psicl`
 // (in a terminal); the same bytes in both. A web page is a VIEW of it: it
 // draws what the plugin answers and tells the plugin what the user did.
 // This file is everything a view has:
@@ -171,7 +171,7 @@
 //     type Events  = { balance_changed: { balance: BalanceLine }; ... };
 //
 //   They are generated from the plugin's own schema
-//   (`clpsi describe <service> --typescript`), not written by hand.
+//   (`psicl describe <service> --typescript`), not written by hand.
 //   Without them every method takes and gives `unknown`-typed JSON.
 //   Bytes are a `Uint8Array` (see RULES; hex text in a call that gives
 //   none); 64-bit integers that do not fit a JS number are text, an

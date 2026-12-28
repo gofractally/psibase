@@ -799,14 +799,14 @@ impl LocalHandler for Local {
     async fn cmd_help(&self) -> Result<Progress> {
         own_view()?;
         let lines = [
-            "clpsi ipfs                                       your files, full screen",
-            "clpsi ipfs ls @account/folder                    what is in a folder (@me: yours)",
-            "clpsi ipfs upload <file or folder>… [--to @me/folder]",
+            "psicl ipfs                                       your files, full screen",
+            "psicl ipfs ls @account/folder                    what is in a folder (@me: yours)",
+            "psicl ipfs upload <file or folder>… [--to @me/folder]",
             "                                                 adds them to a folder of your files; a folder goes in whole",
-            "clpsi ipfs publish <folder> --to @me/site        the folder becomes that folder, in one switch (site: the files of your website)",
+            "psicl ipfs publish <folder> --to @me/site        the folder becomes that folder, in one switch (site: the files of your website)",
             "                                                 your website is shown at your address once site is published:",
             "                                                 psibase files upload --to site, or psibase files deploy",
-            "clpsi ipfs download @account/path [-o <file>]    keeps a file on this computer",
+            "psicl ipfs download @account/path [-o <file>]    keeps a file on this computer",
             "",
             "Files and folders of this computer are named as words: your shell completes them (Tab) and expands",
             "them (*.png, ~/photos), and each one named is taken as chosen by you. The app reads those and no others.",

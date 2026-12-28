@@ -238,7 +238,7 @@ until `shutdown`'s own limit: keep draining it.
 
 `tokio-tungstenite 0.28` / `tungstenite 0.28` on `tokio 1.49`, with
 `futures-util 0.3.30`, `httparse 1.10`, `log 0.4`, `rand 0.9`: every one of
-them was already in `rust/Cargo.lock` at that version (`clpsi` uses
+them was already in `rust/Cargo.lock` at that version (`psicl` uses
 tokio-tungstenite with the same feature set, `psinode-difftest` uses
 tungstenite), so nothing new is downloaded or compiled twice.
 
@@ -255,7 +255,7 @@ tungstenite), so nothing new is downloaded or compiled twice.
   upgrade; its advantage (throughput) does not matter at one block a
   second.
 * No TLS library in this crate: `TlsConnector` is a one-method trait.
-  `tokio-rustls 0.26` is in the lock file (through `clpsi`); a
+  `tokio-rustls 0.26` is in the lock file (through `psicl`); a
   `rustls`-backed implementation is about 20 lines in the node binary
   (T17), which also owns the trust store (`--tls-trustfile`).
 

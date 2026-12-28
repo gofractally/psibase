@@ -153,7 +153,7 @@ pub const WAKE_LATEST_MS: u32 = 60_000;
 
 /// A LIST WHOSE ROWS ARE NUMBERED, however many there are: what a typed
 /// digit means, and where the list is scrolled to. One rule for every
-/// screen that numbers rows (the landing page's view, clpsi's own home).
+/// screen that numbers rows (the landing page's view, psicl's own home).
 pub mod numbered {
     /// How long a number that a longer one begins with waits for its next
     /// digit before it is taken as it is (Enter takes it at once).

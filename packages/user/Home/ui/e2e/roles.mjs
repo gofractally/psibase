@@ -58,7 +58,7 @@
 // never somebody's demo). IN THE TREE: the names' coder and the way an invitation is accepted are other packages'
 // (Tokens ui/e2e/names.mjs, MultiAuth ui/e2e/accept-invite.mjs), taken from where they are. lib.mjs asks for
 // `playwright-core` by its name: a folder above this one holds node_modules/playwright-core, which is not tracked.
-//   PSIBASE=<the psibase binary> CLPSI=<the clpsi binary: of a tree that has `clpsi checkers`> PSIBASE_HOST=<root host>
+//   PSIBASE=<the psibase binary> PSICL=<the psicl binary: of a tree that has `psicl checkers`> PSIBASE_HOST=<root host>
 //   PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
@@ -185,16 +185,16 @@ const goneRecord = (members) => ({ sender: gone, service: "auth-multi", method: 
 // `checkers <account>` prints the whole hash (the terminal's own turn, not made here), and that the command line's
 // `push` takes a claim's `verifier` as those digits.
 /**
- * `clpsi -a <node> checkers <account>`: its ONE line, taken whole. The terminal reads the node's list of key checkers
+ * `psicl -a <node> checkers <account>`: its ONE line, taken whole. The terminal reads the node's list of key checkers
  * at that moment, as nobody (no vault, no sign-in, no token), and prints the hash of the code `account` holds now.
  * Where the list does not come, holds no entry for the account, or the account holds no code, it ends with one line
  * of its own on the error stream: THAT LINE IS THIS WALK'S FAILURE, let through as it is, and the walk stops.
- * (CLPSI: the clpsi binary of a tree that has the command. The node is named to it as it is to PSIBASE.)
+ * (PSICL: the psicl binary of a tree that has the command. The node is named to it as it is to PSIBASE.)
  */
 const checkerHash = (account) => {
     let line;
     try {
-        line = execFileSync(need("CLPSI"), [...A, "checkers", account], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\r?\n$/, "");
+        line = execFileSync(need("PSICL"), [...A, "checkers", account], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).replace(/\r?\n$/, "");
     } catch (e) {
         // (It ran and said why: nothing is added to its words. A terminal that could not be started said nothing.)
         if (typeof e?.status === "number") process.exit(1);

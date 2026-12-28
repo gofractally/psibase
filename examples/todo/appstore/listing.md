@@ -25,8 +25,8 @@ whose list it is.
 The same list works from a terminal:
 
 ```
-clpsi todo add "Buy milk"
-clpsi todo list
+psicl todo add "Buy milk"
+psicl todo list
 ```
 
 ## For developers

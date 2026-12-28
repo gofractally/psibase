@@ -494,7 +494,7 @@ on a device. Nothing of deposits is told by this.
 
 The plugin: `hosts_of(account)` for any app's plugin, signed in;
 `set_my_hosts` for the Hosts app's own page, or the person's own terminal
-(`clpsi call` counts as the app's page). The page that edits the list (not
+(`psicl call` counts as the app's page). The page that edits the list (not
 built here) is to say, where the list is edited: "Signed-in accounts can see this list."
 
 **The events' shape is to be final when this lands.** The chain's

@@ -3,7 +3,7 @@
 // broker asks for with the host call `verifiers` (the transaction waits),
 // and what the check before signing asks again (./consent.ts, EVIDENCE).
 //
-// The rule and the reads mirror rust/clpsi/src/driver.rs
+// The rule and the reads mirror rust/psicl/src/driver.rs
 // (`package_services`, `allowed_verifiers`, `verifiers_asked`): one rule on
 // every host. A change there is a change here, and the reverse. (OWNED NOW
 // below is the terminal's `owners_in_control`, with the same query of
@@ -103,14 +103,14 @@ export const packageServices = (app: string, owner: string | undefined, packages
     return [...found].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
-/** Why no list is made for `app`, if its package(s) install more services than a host reads the owners of (clpsi: `too_many_services`, the same words). */
+/** Why no list is made for `app`, if its package(s) install more services than a host reads the owners of (psicl: `too_many_services`, the same words). */
 export const tooManyServices = (app: string, services: string[]): string | undefined =>
     services.length > MAX_PACKAGE_SERVICES
         ? `the package of ${app} installs ${services.length} services beside it, more than the ${MAX_PACKAGE_SERVICES} a client reads: no verify service is taken to be ${app}'s`
         : undefined;
 
 /**
- * What the chain says NOW of an app's own validator (clpsi: `ValidatorNow`): read from the chain (`readVerifiers`),
+ * What the chain says NOW of an app's own validator (psicl: `ValidatorNow`): read from the chain (`readVerifiers`),
  * nothing of it is a plugin's. `exists`: there is such an account. `hasCode`: its code row's hash is one, and not
  * that of a row without code. NO FLAG (gofractally/psibase#3275): the flag `isVerify` of a code row says "one of
  * the chain's own verify services" and is set by the network's own authority; an app's install cannot set it, an

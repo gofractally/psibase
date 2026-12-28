@@ -110,7 +110,7 @@
 // passed.
 // TERMINAL=0: the two steps that hand a key to a terminal are NOT WALKED, and
 // each says so in a line. They are walked against the terminal client's own
-// listener (CLPSI: the built clpsi), which not every run has. Every other
+// listener (PSICL: the built psicl), which not every run has. Every other
 // step is walked as it is: a line that says which of an account's keys a
 // vault keeps says the number the chain had for that key, read by the walk,
 // with those two steps and without them.
@@ -210,7 +210,7 @@ let pressedAtOwnAddress = false;
 // with what was READ, what is held, and a wrong expectation. PLANTS=1 holds that too, in the same comparison at the same
 // line, which must then turn red; the walk says so of each and goes on. Such a walk ends well only if every wrong
 // expectation turned its line red (`wrongEnd`). It is the walk as it is otherwise: what is right is held first at
-// every line. (The form of the terminal's walk: rust/clpsi tests/new_form_walk.py `hold`.)
+// every line. (The form of the terminal's walk: rust/psicl tests/new_form_walk.py `hold`.)
 // WHAT THAT SHOWS, AND WHAT NOT. With the comparison `same`, a line that held what is right is red for every other
 // expectation BY CONSTRUCTION: it can never come out NOT RED. So such a run shows which hold lines the run REACHED and
 // what was read at each; of a comparison of its own (`holds`) that it tells the two answers apart; and the open
@@ -809,7 +809,7 @@ await step(a, "a signature with a key the caller passes (sign-explicit) is made 
 
 const C = readableName("mc1");
 accounts({ C });
-const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
+const psicl = process.env.PSICL ?? path.join(os.homedir(), "psicl-signin-test/psicl");
 /** Whether the steps that hand a key to a terminal are walked (TERMINAL=0: they are not, and say so). */
 const TERMINAL = process.env.TERMINAL !== "0";
 /**
@@ -818,7 +818,7 @@ const TERMINAL = process.env.TERMINAL !== "0";
  */
 const terminalStep = async (p, label, fn) => {
     if (TERMINAL) return step(p, label, fn);
-    console.log(`NOT WALKED ${label} (TERMINAL=0): it needs the terminal client, CLPSI=<the built clpsi>`);
+    console.log(`NOT WALKED ${label} (TERMINAL=0): it needs the terminal client, PSICL=<the built psicl>`);
 };
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
 const children = [];
@@ -890,8 +890,8 @@ const terminal = async (chain, account) => {
             s.close(() => resolve(port));
         });
     });
-    const child = spawn(clpsi, ["sign-in", "--test-key", keyFile, "--account", account, "--port", String(port), "--chain", chain, "--root", root, "--json"], {
-        env: { ...process.env, CLPSI_TEST_SIGN_IN: "1", CLPSI_SIGNIN_TIMEOUT_S: "120" },
+    const child = spawn(psicl, ["sign-in", "--test-key", keyFile, "--account", account, "--port", String(port), "--chain", chain, "--root", root, "--json"], {
+        env: { ...process.env, PSICL_TEST_SIGN_IN: "1", PSICL_SIGNIN_TIMEOUT_S: "120" },
         stdio: ["ignore", "pipe", "pipe"],
     });
     children.push(child);

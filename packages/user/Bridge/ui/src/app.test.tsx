@@ -1446,8 +1446,8 @@ describe("a host that is not allowed", () => {
         const help = one("allow-help", row);
         expect(words(help)).toContain("A page cannot ask you to allow a host yet. Until it can, allow these two in the terminal client, then try again:");
         expect(all("allow-command", help).map((command) => words(command))).toEqual([
-            "clpsi outside allow bridge relay.chain-b.example --via relay",
-            "clpsi outside allow bridge merkle.chain-b.example --via relay",
+            "psicl outside allow bridge relay.chain-b.example --via relay",
+            "psicl outside allow bridge merkle.chain-b.example --via relay",
         ]);
     });
     it("is said the same under a void, and where a provider is entered", async () => {
@@ -1461,8 +1461,8 @@ describe("a host that is not allowed", () => {
         await submit(one("chain-row"));
         // The hosts are those of what was just typed.
         expect(all("allow-command", one("chain-row")).map((command) => words(command))).toEqual([
-            "clpsi outside allow bridge relay.other.example --via relay",
-            "clpsi outside allow bridge merkle.other.example --via relay",
+            "psicl outside allow bridge relay.other.example --via relay",
+            "psicl outside allow bridge merkle.other.example --via relay",
         ]);
     });
     it("is not shown for any other refusal", async () => {
@@ -2028,8 +2028,8 @@ describe("a chain's name", () => {
         await press(one("prove-name"));
         expect(notes(one("chain-row"))).toEqual([["relay.chain-b.example is not on your list of outside hosts for bridge through relay", true]]);
         expect(all("allow-command", one("chain-row")).map((command) => words(command))).toEqual([
-            "clpsi outside allow bridge relay.chain-b.example --via relay",
-            "clpsi outside allow bridge merkle.chain-b.example --via relay",
+            "psicl outside allow bridge relay.chain-b.example --via relay",
+            "psicl outside allow bridge merkle.chain-b.example --via relay",
         ]);
         plugin.refuse.prove_name = "not-ready: that chain has proven no name yet";
         await press(one("prove-name"));

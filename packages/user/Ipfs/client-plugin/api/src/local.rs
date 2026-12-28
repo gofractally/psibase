@@ -88,7 +88,7 @@ interface! {
         /// nothing is done behind the user's back, and no call is long.
         fn work() -> bool;
 
-        // ---- commands (`psibase_client_plugin::command`): `clpsi ipfs <word> …` ----
+        // ---- commands (`psibase_client_plugin::command`): `psicl ipfs <word> …` ----
         /// `ls @account/folder`: the folder's entries.
         fn cmd_ls(path: String) -> Progress;
         /// `upload <file or folder>… [--to @me/folder]`: adds the files

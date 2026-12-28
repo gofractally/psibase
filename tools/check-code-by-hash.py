@@ -391,7 +391,7 @@ BROWSER_SIDE = (
     'packages/user/Profiles/',
     'packages/user/Supervisor/',
     'packages/user/Vault/',
-    'rust/clpsi/',
+    'rust/psicl/',
     'rust/psibase_broker/',
     'rust/psibase_vault/',
 )

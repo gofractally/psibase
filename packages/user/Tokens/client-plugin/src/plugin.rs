@@ -701,7 +701,7 @@ fn done(text: String, names: &[&str]) -> Said {
 
 /// What became of a submitted command: recorded in its request, and the
 /// ONE place a receipt is made. `host::submit` comes back in these ways
-/// (clpsi: driver.rs `outcome_of`; the browser: host.ts `submit`,
+/// (psicl: driver.rs `outcome_of`; the browser: host.ts `submit`,
 /// supervisor.ts `hostSubmit`):
 /// - `Ok(Applied { block: Some })`: applied, the node named the block;
 /// - `Ok(Applied { block: None })`: applied, the node's reply named none;

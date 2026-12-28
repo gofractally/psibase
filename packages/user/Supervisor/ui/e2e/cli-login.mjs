@@ -1,6 +1,6 @@
 // Signing a terminal in from the browser, in Chromium with a virtual passkey
 // and a stand-in sign-in provider, against the REAL listener of the terminal
-// client in its test mode (`clpsi sign-in --test-key`): the link and the
+// client in its test mode (`psicl sign-in --test-key`): the link and the
 // code are the ones that program prints, and what it unsealed is what it
 // says arrived. THE TERMINAL IS TOLD THE ACCOUNT FIRST, and its code is of
 // its one-time key and that account: the page takes the account and the
@@ -13,8 +13,8 @@
 // opens a link goes that way.
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node cli-login.mjs <port> [name]
-//   CLPSI      the terminal client (default ~/clpsi-signin-test/clpsi)
-//   CLPSI_KEY  a one-time P-256 private key for it, PKCS #8 PEM (default: one is made with openssl)
+//   PSICL      the terminal client (default ~/psicl-signin-test/psicl)
+//   PSICL_KEY  a one-time P-256 private key for it, PKCS #8 PEM (default: one is made with openssl)
 //   SHOTS      where a picture of each screen is saved (default /tmp/sign-in-flow-shots)
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -80,9 +80,9 @@ const pageStorage = (page) =>
 
 // ------------------------------------------------ the terminal's side
 
-const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
-const keyFile = process.env.CLPSI_KEY ?? path.join(work, "onetime.pem");
-if (!process.env.CLPSI_KEY) {
+const psicl = process.env.PSICL ?? path.join(os.homedir(), "psicl-signin-test/psicl");
+const keyFile = process.env.PSICL_KEY ?? path.join(work, "onetime.pem");
+if (!process.env.PSICL_KEY) {
     const ec = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"]);
     fs.writeFileSync(keyFile, execFileSync("openssl", ["pkcs8", "-topk8", "-nocrypt"], { input: ec }), { mode: 0o600 });
 }
@@ -113,7 +113,7 @@ const terminal = async (chain, options = {}) => {
     // the terminal client would otherwise read as an option (one run in 64
     // failed with "unexpected argument '-N' found").
     if (options.nonce) args.push(`--nonce=${options.nonce}`);
-    const child = spawn(clpsi, args, { env: { ...process.env, CLPSI_TEST_SIGN_IN: "1", CLPSI_SIGNIN_TIMEOUT_S: "120" }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(psicl, args, { env: { ...process.env, PSICL_TEST_SIGN_IN: "1", PSICL_SIGNIN_TIMEOUT_S: "120" }, stdio: ["ignore", "pipe", "pipe"] });
     children.push(child);
     const lines = [];
     const waiting = [];

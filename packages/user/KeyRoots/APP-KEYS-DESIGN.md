@@ -164,14 +164,14 @@ Plainly:
   `K(P_S, 6, app)`), and the wallets could be derived (the terminal has no operation that does).
 - NO KEY GOES TO AN APP (his words: "it gives no apps the key... the apps ask the cli supervisor (home) to sign
   and home asks the cli vault to sign... keys never go to user uploaded wasms"). The layers: a view or a plugin
-  (wasm) asks THE CLI SUPERVISOR (clpsi: its broker stamps the app, `rust/clpsi/src/appkeys.rs` `supervised`
+  (wasm) asks THE CLI SUPERVISOR (psicl: its broker stamps the app, `rust/psicl/src/appkeys.rs` `supervised`
   relays), the cli supervisor asks ITS VAULT PROCESS, and bytes come back: a box's secret, a signature, a public
   key, sealed or opened data.
 - A key that signs statements is still a THIRD, NAMED item, not built (9A); `app-sign` is the app's child of the
   `sig` root, which the vault now derives from P.
 
 The hand-off's payload is made in ONE place on each side (`Vault/ui/src/cli-login/terminal-secret.ts` writes it,
-the terminal vault's `roots::Handed` reads it). clpsi's vault process holds P IN ITS MEMORY ONLY, derives per app,
+the terminal vault's `roots::Handed` reads it). psicl's vault process holds P IN ITS MEMORY ONLY, derives per app,
 per call, for the app the broker stamps, and has no operation that gives P, M, an app's secret, a settings key, an
 extension or a private key out.
 
@@ -183,7 +183,7 @@ WHAT HOLDS IT is first the construction: the answer types of the module carry pu
 signatures and data and have no member for a private key, and the vault process has ONE table of its operations
 (`vaultd.rs` `OPS`) which its dispatcher refuses everything outside of. WHAT THE TESTS ADD is the paths a fault
 could still carry a secret along, each seen failing with such a fault planted and the interface unchanged:
-- `rust/clpsi/src/vaultd.rs` `no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master`:
+- `rust/psicl/src/vaultd.rs` `no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master`:
   every operation OF THAT TABLE is asked (an operation in the table and not asked fails it), and every answer AND
   EVERY REFUSAL'S TEXT is searched for the named secrets: P, the app's secret, its settings key, a root's private
   key, the app's key under a root, M, the app's extension, its plain or extended private key, a child's private
@@ -202,7 +202,7 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   and M (`Master::derive`, generation 0) from it: the functions `psibase_app_keys/vectors/cross.json` holds to the
   browser's derivation, so they are the roots and the master version 2 carried (`tests/roots.rs` opens with them
   what was sealed to keys made from P outside the vault).
-  REQUIRED ON BOTH SIDES: a page or a clpsi of another version does not sign a terminal in with the other, and
+  REQUIRED ON BOTH SIDES: a page or a psicl of another version does not sign a terminal in with the other, and
   says so; there is no half hand-off.
 - THE VAULT PROCESS holds P and what it derived IN ITS MEMORY ONLY (wiped on `roots-forget`, which the sign-out
   sends, and at its end; while LOCKED, in a box sealed to the lock's public key, in memory; no file, no form to
@@ -217,7 +217,7 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`; at most 256 KiB; names
   `[a-z0-9][a-z0-9._-]{0,63}`. The app is the broker's stamp and never an argument; a request whose chain of
   calls is not the app's own is refused (a plugin serving another app's view opens nothing of its own for it).
-  THE SHELL: clpsi's own shell is the terminal's dock, and like the web dock it may ask as `home` and as no
+  THE SHELL: psicl's own shell is the terminal's dock, and like the web dock it may ask as `home` and as no
   other app (`AppSealCall::of_the_shell`; `Supervisor/DOCK-APPS.md`, "An app's settings").
   THE GAP (known, not built): `app_seal` / `app_open` as a PLUGIN's host call are answered by a terminal's host
   only. In a browser a PAGE has its app's data sealed through its supervisor's frame (`clientPlugin().seal`,
@@ -225,8 +225,8 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   that calls `app_seal` there is told "no such method". So the one plugin wasm does not behave the same in the two
   hosts for these two calls (KeyNotes' `keep_sealed` / `open_kept` are terminal-only and say so; the walk's
   browser side uses the page's call). The browser door, with the app taken from the broker's stamp as the
-  terminal does, waits for the sessions and Web Terminal work; `clpsi settings` reading Home's sealed
-  preferences waits for `clpsi settings` itself to land.
+  terminal does, waits for the sessions and Web Terminal work; `psicl settings` reading Home's sealed
+  preferences waits for `psicl settings` itself to land.
 - NO KEY OF M's SIGNS. `app-sign` is the app's child of the `sig` root whatever is asked (9A is not built).
 - FIRST CONTACT IS INCLUDED: the terminal opens what was sealed to the account in apps it never opened.
 - WHAT A TERMINAL DOES NOT DO: publish. `app_publish` answers "no vault here" (4) as before, and the account's
@@ -251,7 +251,7 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   that key only, and only when the two are equal. The page shows the machine's name as the terminal's own
   claim. The terminal takes no record for another account than the one it asked for. The page is served with
   `frame-ancestors 'none'` and itself shows nothing in a frame or when another page opened it; its button is
-  enabled only by its own script. The link and the record are VERSION 3 (the code's label is unchanged); a page and a clpsi of different
+  enabled only by its own script. The link and the record are VERSION 3 (the code's label is unchanged); a page and a psicl of different
   versions say so in words. Tests, each seen failing with the fault planted: a link with another key and the
   terminal's own code typed is refused (unit: the sealing without the comparison; the code leaving out the key,
   or the account; in a browser: the page and the sealing comparing no code, where the walk sees a passkey
@@ -259,7 +259,7 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   ignoring its opener. WHAT IT DOES NOT STOP: a person who types a code that a person or a web page GAVE them
   (the code is not a secret between the person and their terminal; whoever made a link knows its code); and a
   same-user program that reads the terminal's memory.
-- clpsi's OWN COPIES of the signing key and of M are overwritten when the record is done with (`handoff.rs`
+- psicl's OWN COPIES of the signing key and of M are overwritten when the record is done with (`handoff.rs`
   `Record`'s drop, `Wiped`), and the sign-in and `vault serve` set the core-file limit to 0 first
   (`handoff::no_core_file`). This narrows what a later memory image holds; it is not a guarantee about copies
   the allocator, serde or the terminal made on the way.
@@ -273,7 +273,7 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   of the account's; `notes-y` does not open `notes-x`'s; signing and sealing from the terminal; the vault
   stopped).
 
-## 3A. The terminal's vault is locked (the owner, 2026-12-13; BUILT: `rust/clpsi/src/lock.rs`, `vaultd.rs`)
+## 3A. The terminal's vault is locked (the owner, 2026-12-13; BUILT: `rust/psicl/src/lock.rs`, `vaultd.rs`)
 
 The owner: "socket gate locked except for the login handoff used for importing keys to the vault."
 
@@ -286,23 +286,23 @@ WHAT IT PROTECTS, exactly: what exists only in the vault process's memory, the a
 The signing key is on disk as before (E): the lock is one more gate in front of its use through the vault,
 and no protection of its file.
 
-1. THE PASSWORD. One vault password per home, at least 8 characters. It is the person's, typed, and clpsi
+1. THE PASSWORD. One vault password per home, at least 8 characters. It is the person's, typed, and psicl
    never stores it: no file, no Keychain item, no environment variable. `<home>/vault.lock` (0600, JSON) holds
    what is not secret: a salt, scrypt's cost, the idle time, and a P-256 PUBLIC key, the lock's. The lock's
    private key is DeriveKeyPair (RFC 9180, 7.1.3) of scrypt(password, salt; N = 2^17, r = 8, p = 1: 128 MiB
    a guess), made when the password is typed and dropped after use. (A MEMORY-HARD FUNCTION WAS ALREADY IN THE
-   TREE: scrypt 0.11.0, which the node's own secrets file uses, `rust/node/Cargo.lock`; clpsi's workspace
-   takes the same version. argon2 is nowhere in the tree.) A `vault.lock` of lower cost than clpsi writes, or
+   TREE: scrypt 0.11.0, which the node's own secrets file uses, `rust/node/Cargo.lock`; psicl's workspace
+   takes the same version. argon2 is nowhere in the tree.) A `vault.lock` of lower cost than psicl writes, or
    of another form, is not used and is not "no password": the vault refuses everything and says to reset.
 2. LOCKED IS HOW THE PROCESS STARTS, and what it holds then is: the lock's public key; and, for each account
    that was handed in, its two roots and its master AS ONE BOX SEALED TO THE LOCK'S PUBLIC KEY (HPKE, the
    suite of the sign-in, the account's name in the `info`; in memory only, never a file). The vault module
    holds no root, no master and no unlocked signing key. A locked process has nothing usable: its memory
-   gives sealed boxes, and opening one takes the password. (As far as clpsi's own copies go: the request's
+   gives sealed boxes, and opening one takes the password. (As far as psicl's own copies go: the request's
    texts and its frame are overwritten after each request. Memory the allocator or the wasm runtime freed is
    not scrubbed, and a debugger or root is not stopped.)
 3. LOCKED, EVERY OPERATION IS REFUSED with one sentence ("the vault is locked: unlock it with its password
-   (`clpsi vault unlock`, in a terminal)"), but these, which are ONE TABLE in the code (`WHILE_LOCKED`):
+   (`psicl vault unlock`, in a terminal)"), but these, which are ONE TABLE in the code (`WHILE_LOCKED`):
    `status`; `unlock_vault`; `set_password` (only while none is set); `take_in`; `lock_now`; `stop`.
    LOCKED, `status` NAMES NO ACCOUNT: whether a password is set, locked or not, the idle time, the seconds
    left, the wrong tries since the last unlock, the wait before the next try, and HOW MANY accounts were taken
@@ -325,7 +325,7 @@ and no protection of its file.
    node is not asked (nothing can sign), the session stays whose it was, the browser's tab is told the
    terminal was not signed in, and the screen says to unlock the vault and then choose the account.
 5. `unlock_vault(password)`: derives the lock's key, compares its public half with the lock's, opens the boxes
-   into the module. clpsi then unlocks the signing keys as before. WRONG TRIES are counted by the process,
+   into the module. psicl then unlocks the signing keys as before. WRONG TRIES are counted by the process,
    whichever connection they come over; after three the next try waits 1 s, then 2, 4, … to 64 s, and a try
    that comes before its time is not looked at (not even a right one). `status` says how many since the last
    unlock, and the wait. THE PERSON WHO UNLOCKS IS TOLD, in the terminal's own words, wherever it is asked:
@@ -336,45 +336,45 @@ and no protection of its file.
    unlock. A refused request, a request while locked, `status` and a bare connection do not reset it. 900
    seconds unless changed (30 s to a day); kept in `vault.lock`; changed only while unlocked. `$CLPSI_VAULT_IDLE`
    is gone: a variable any starting program sets is no place for it.
-7. WHO UNLOCKS. A person at a terminal: `clpsi vault unlock` asks for the password there (the first time, to
-   choose one), and so does every clpsi command that needs a key, and `clpsi` itself before it takes the
+7. WHO UNLOCKS. A person at a terminal: `psicl vault unlock` asks for the password there (the first time, to
+   choose one), and so does every psicl command that needs a key, and `psicl` itself before it takes the
    screen over when an account is signed in. A test gives it on standard input
-   (`clpsi vault unlock --password-stdin`; on a home with no password that sets it). A SIGN-IN AT A TERMINAL
+   (`psicl vault unlock --password-stdin`; on a home with no password that sets it). A SIGN-IN AT A TERMINAL
    ASKS FOR THE VAULT PASSWORD BEFORE IT SHOWS THE LINK, and does not go on until the password opens the lock
    (see B). A program with no terminal (an agent, a broker process, `--no-browser`) cannot unlock: a locked
    vault answers it the one refusal; once the person has unlocked, its requests work until the idle time.
    AN EXPORT ASKS THE VAULT'S PASSWORD EVERY TIME, UNLOCKED OR NOT (the owner: the password "protects an
    walkaway from the keyboard and export requests"): the vault process answers `export` only with the
-   password in that request (`vaultd.rs`, `step`), a wrong one is a wrong try like any other, and `clpsi key
+   password in that request (`vaultd.rs`, `step`), a wrong one is a wrong try like any other, and `psicl key
    export` asks for it at the terminal (`--password-stdin` for a test: one line; with neither, refused). So
    inside the idle time, whoever is at the keyboard signs and opens, and takes no key away in clear THROUGH
    THE VAULT (limit E stands: the signing key's file and its kept passphrase are the same user's to read).
    There is no password in the environment: that would hand it to every program of the user, which is what
    the lock exists to stop. NOT BUILT: asking for the password inside the running screen when the vault locks
-   itself during a long session (the views then show the refusal, and `clpsi vault unlock` in another
+   itself during a long session (the views then show the refusal, and `psicl vault unlock` in another
    terminal goes on); the Settings view is the place for it.
 8. THE PEER. As before the socket is the user's alone (0600) and the peer's user is checked. Added: the peer's
-   executable must be this clpsi's (macOS: `LOCAL_PEERPID` and `proc_pidpath`; Linux: `SO_PEERCRED` and
+   executable must be this psicl's (macOS: `LOCAL_PEERPID` and `proc_pidpath`; Linux: `SO_PEERCRED` and
    `/proc/<pid>/exe`; any other system: refused). THIS STOPS ONLY A CASUAL SCRIPT that opens the socket
-   itself. It does not stop a program that runs clpsi, or one that replaces it, or one that writes to a
-   running clpsi's memory. The lock is the bar.
+   itself. It does not stop a program that runs psicl, or one that replaces it, or one that writes to a
+   running psicl's memory. The lock is the bar.
    ON LINUX IT STOPS LESS, AND THIS IS THE WHOLE OF IT (`vaultd.rs` `peer_verdict`): a same-user peer whose
    program the kernel does not let the vault process read is ANSWERED WITHOUT ITS PROGRAM BEING KNOWN. The
    kernel refuses that read (EACCES) of a process that made itself undumpable (proc(5): reading
    `/proc/<pid>/exe` is a `PTRACE_MODE_READ_FSCREDS` check; ptrace(2): denied where the target's dumpable
-   attribute is not 1 and the caller has no `CAP_SYS_PTRACE`), and clpsi's own sign-in is such a process (it
+   attribute is not 1 and the caller has no `CAP_SYS_PTRACE`), and psicl's own sign-in is such a process (it
    holds the account's keys, so it writes no core file) and goes on to be the terminal's session. Nothing an
    unprivileged process may read says which program an undumpable process runs, so there the check turns away
    a script that opens the socket as it is and NOT one that first calls `prctl(PR_SET_DUMPABLE, 0)`. What
    holds on Linux is the socket's mode, the peer's user and the lock. Also Linux: a program whose file was
    replaced since it started is known by its path as written (the kernel marks it ` (deleted)`), so that a
-   vault process from before an update is still told to stop by the clpsi that replaced it; macOS compares
+   vault process from before an update is still told to stop by the psicl that replaced it; macOS compares
    the two files as before.
-   WHERE AN OPERATOR LOOKS, IT IS SAID: `clpsi vault status` on Linux ends with one line, "on Linux the vault
+   WHERE AN OPERATOR LOOKS, IT IS SAID: `psicl vault status` on Linux ends with one line, "on Linux the vault
    does not verify which program asks it: any program you run as this user can ask. What protects the keys is
    the lock" (`vaultd::peer_check_note`); and each connection answered that way is in the log a developer
    asked for, "vault: accepted, program not readable (pid N: ...)".
-   THE VAULT PROCESS SAYS EVERY REFUSAL, with its reason, in the log a developer asked for (`CLPSI_LOG`): a
+   THE VAULT PROCESS SAYS EVERY REFUSAL, with its reason, in the log a developer asked for (`PSICL_LOG`): a
    peer turned away (both programs' paths, or why the peer's could not be said) and an operation refused (its
    name and what its asker was told). Never an account, a key or a password.
 9. FOR A SETTINGS VIEW (functions of `VaultClient`, no screen here): `status()` (`vaultd::Status`),
@@ -397,7 +397,7 @@ roots to whoever can read it. IT IS HIS TO CHOOSE, and built so that it is one c
 
 WHAT THE LOCK DOES NOT STOP. Stated limits, not oversights:
 
-A. WHILE UNLOCKED, any program of the same user can still ask the socket (through clpsi). The lock covers the
+A. WHILE UNLOCKED, any program of the same user can still ask the socket (through psicl). The lock covers the
    time the person is away and the idle time, not the time they are working; the person is told so at every
    unlock (5). THE RECOMMENDED NEXT STEP is unlock PER CALLER: the unlock answers a token, every request
    carries it, and a caller without one is refused even while another is unlocked (a terminal lends it to its
@@ -408,13 +408,13 @@ B. `vault.lock` IS A FILE OF THE USER'S. A program of the same user can replace 
    sign-in at a terminal asks for it first (7). A sign-in with no terminal takes in while locked, unverified.
    AND the offline guessing said above.
 C. NO PASSWORD YET, on a new home: the first `set_password` wins, and any program of the user can be first.
-   If it was not the person, their password fails, they are told, and `clpsi vault reset` (drops the lock
+   If it was not the person, their password fails, they are told, and `psicl vault reset` (drops the lock
    and every sealed box; the key files stay) is the way back. That is denial, not reading. `reset` is open
    to any program of the user too, and is denial too: it makes nothing readable.
-D. WHEN THE PROCESS ENDS (a restart of the machine, `clpsi vault stop`) the sealed boxes are gone with it, as
+D. WHEN THE PROCESS ENDS (a restart of the machine, `psicl vault stop`) the sealed boxes are gone with it, as
    the roots were before; the next sign-in through the browser brings them again.
 E. THE SIGNING KEY AT REST is unchanged (the owner's question 11, section 12): its file is still under a
-   passphrase clpsi made and keeps in the Keychain or in a file, which a program of the same user can read
+   passphrase psicl made and keeps in the Keychain or in a file, which a program of the same user can read
    and use WITHOUT the vault. The lock is one more gate in front of `unlock`, `sign` and `export` through
    the vault; the two secrets are not folded into one here.
 F. UNATTENDED MACHINES (nobody to type a password) have no way to unlock. OPEN, the owner's.
@@ -423,15 +423,15 @@ G. `Cross-Origin-Opener-Policy` for the sign-in page is NOT set: neither site se
    The page's own check of `window.opener` is the only bar there until one can.
 H. LINUX: THE HAND-OFF WAS REFUSED THERE AS PREDICTED (one run of `sign_in_phase.py` on Ubuntu 25.10: the
    sign-in is undumpable, the vault process could not read its program and told it "the vault process answers
-   clpsi only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN OR EVEN COMPILED ON LINUX: it is written
+   psicl only"), AND THE MENDED CHECK (3A item 8) HAS NOT BEEN RUN OR EVEN COMPILED ON LINUX: it is written
    from proc(5) and ptrace(2), and its rules are held by unit tests that run anywhere, but what the kernel
    answers is not among them. DO NOT USE ON LINUX before `sign_in_phase.py` has run there again.
-I. A VAULT PROCESS OUTLIVES THE clpsi THAT STARTED IT. After clpsi is replaced, the process of before still
+I. A VAULT PROCESS OUTLIVES THE psicl THAT STARTED IT. After psicl is replaced, the process of before still
    runs with the rules of before (one from before the export rule answers an export without the password).
-   Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and clpsi uses no
-   answer with another number or none: it refuses in words that say to end that process (`clpsi vault stop`,
+   Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and psicl uses no
+   answer with another number or none: it refuses in words that say to end that process (`psicl vault stop`,
    which is still said to it) and do it again. Processes from before this number are refused the same way.
-J. THE SETTINGS VIEW IS NOT BUILT: the lock has commands only (`clpsi vault status | unlock | lock | password
+J. THE SETTINGS VIEW IS NOT BUILT: the lock has commands only (`psicl vault status | unlock | lock | password
    | idle | reset`).
 K. GUESSING OFFLINE: `vault.lock` gives a guesser the salt and the lock's public key; one guess is one scrypt
    at N = 2^17 (128 MiB, about half a second a core) and one multiplication. The only test of a password is
@@ -452,7 +452,7 @@ M. `wallet_test.py` RUNS TO ITS END with the locked vault (one run on a fresh ch
 
 TESTS, each by a planted fault (the owner's rule: a test that no fault of the implementation can fail shows
 nothing). Each fault below was put into the code with the operations unchanged, the named test seen to fail,
-and the fault taken out. In `rust/clpsi/src/vaultd.rs` and `lock.rs`:
+and the fault taken out. In `rust/psicl/src/vaultd.rs` and `lock.rs`:
 - the lock's check taken out of the dispatcher (a locked decapsulation is answered); the process starting
   unlocked; `lock_now` not telling the module; the unlock not opening the boxes; a box holding its text in
   the clear (`a_locked_vault_answers_nothing_of_a_key_and_holds_nothing_usable`, which asks EVERY operation
@@ -475,16 +475,16 @@ and the fault taken out. In `rust/clpsi/src/vaultd.rs` and `lock.rs`:
 - a locked take-in over the same signing key keeping the box of before
   (`a_locked_take_in_with_the_same_signing_key_replaces_the_roots_and_the_unlock_names_it`);
 - the answer of a vault process of another version used
-  (`clpsi_refuses_in_words_a_vault_process_of_another_version_and_can_still_stop_it`, which plays a process on
+  (`psicl_refuses_in_words_a_vault_process_of_another_version_and_can_still_stop_it`, which plays a process on
   the home's socket);
-- the peer's program not looked at in the accept loop (`rust/clpsi/tests/vault_peer.rs`, which starts the REAL
-  process and asks it from the test's own program, which is not clpsi; and has clpsi itself answered);
+- the peer's program not looked at in the accept loop (`rust/psicl/tests/vault_peer.rs`, which starts the REAL
+  process and asks it from the test's own program, which is not psicl; and has psicl itself answered);
 - the account's name left out of a box's seal; a `vault.lock` of lower cost read as a lock (`lock.rs`);
 - `take_in` writing the roots to a file of the home, or answering them; `put_aside` leaving the box (the two
   older tests of section 3, which now ask the lock's operations too).
 With the real processes (`KeyNotes/e2e/key-roots-terminal.mjs`, a scratch chain, headless browser):
-- the peer's program not looked at: a program that is not clpsi (the walk's own node) opens `vault.sock` and
-  must be told "the vault process answers clpsi only";
+- the peer's program not looked at: a program that is not psicl (the walk's own node) opens `vault.sock` and
+  must be told "the vault process answers psicl only";
 - a locked take-in going on to sign the terminal in: with the vault locked, the sign-in through the browser
   must leave `whoami` naming nobody, the tab told the terminal was NOT signed in, the locked `status` counting
   one and naming nobody, and the unlock naming the account.
@@ -885,7 +885,7 @@ Done alone ONLY when the person said so. Two forms, one built:
 
 ### The terminal
 
-clpsi assembles and signs its own transactions (`rust/clpsi/src/driver.rs`), with no `consent.ts`. The same rule
+psicl assembles and signs its own transactions (`rust/psicl/src/driver.rs`), with no `consent.ts`. The same rule
 belongs there (the suffix, the read before, pending kept in the session) and is built with the terminal's step,
 not with milestone 3.
 
@@ -1497,7 +1497,7 @@ answer outside a page's call (`host/key-ask.test.ts`); adopting a differing answ
 (`tests/ask.rs`).
 
 NOT BUILT:
-- THE TERMINAL makes and answers no ask (its vault holds the master since, section 3, but clpsi has none of
+- THE TERMINAL makes and answers no ask (its vault holds the master since, section 3, but psicl has none of
   the three host calls). `key_of` there answers as before, with no `ask`, and `key_reply` returns nothing.
 - The live carrier of part 1 (the introducer's `key-ask` / `key-answer` blobs), and with it the dock's gate.
 - Any app but KeyNotes. Chat and Mail are on other branches.
@@ -1538,7 +1538,7 @@ KNOWN LIMITS of what is built:
 ## 6D. The coordinator's label (DESIGN ONLY, nothing of it is built; TWO WAYS, NEITHER CHOSEN: the owner's)
 
 What asks for it: the hosts' design (`claude/hosts`, `packages/local/XFiles/XFILES.md`, "Inbox and outbox"). An
-account's COORDINATOR (Home in a browser, clpsi in a terminal) keeps one inbox entry a sender, an outbox folder a
+account's COORDINATOR (Home in a browser, psicl in a terminal) keeps one inbox entry a sender, an outbox folder a
 receiver, and gives orders to hosts. It is a role and not an app, and it acts under THE RESERVED LABEL
 `psibase/coordinator`, which is no account's name (a name has no `/`), so that the broker, which stamps the
 account name of the module that asked, can never produce it for any plugin, Home's included.
@@ -1626,7 +1626,7 @@ them is there an app, a label, a path, a context or a digest among the arguments
   one. THE LIMIT, said plainly: the vault's frame cannot itself tell the dock's channel from any other request of
   Supervisor's frame. It answers `coord/*` to Supervisor's `host` as it answers `ks/*`, and it is Supervisor's
   frame that holds the gate, as it holds the stamp of every app today.
-- In the terminal: the same set in clpsi's vault process, asked by clpsi itself and by no app run in it (the
+- In the terminal: the same set in psicl's vault process, asked by psicl itself and by no app run in it (the
   process's `app_*` operations are what a run app's calls reach; `coord_*` are not among what the terminal's
   broker forwards; tested the same way).
 
@@ -1636,7 +1636,7 @@ act as the coordinator in full, WITH NOTHING ELSE HANDED. The hosts' text asked 
 third, named item ... not something the decryption master quietly gives". For the seal key that cannot be had
 together with "nothing new is published": a key anybody derives from the row is a key M's holder derives. What
 is offered instead: the hand-off NAMES it (`coordinator: true` beside M, which the vault's `cli-login` writes
-only for a terminal the person signs in as their coordinator, and without which clpsi's vault process refuses
+only for a terminal the person signs in as their coordinator, and without which psicl's vault process refuses
 every `coord_*`). That is a switch in the process, not a wall: M in a process's memory is the label's keys in
 that memory. In way (b) the signing half IS a third item with a wall (the statement key, from P, which M does
 not give).
@@ -1807,7 +1807,7 @@ PLUGIN COMPUTED: the vault never sees what is stated. So "built by the signer" i
 Plumbing on claude/land (not callers of their own): `rust/psibase_client_plugin/src/host.rs:306, 396`;
 `rust/psibase_broker/src/broker.rs:2037-2068`; `packages/user/Supervisor/ui/src/host/host.ts:941-946`,
 `host/app-keys.ts`; `packages/user/Vault/ui/src/keystore.ts` (`ks/app-sign`), `session.ts` (`appSign`);
-`rust/clpsi/src/appkeys.rs`, `vaultd.rs:243`; `rust/psibase_vault/src/roots.rs:130`.
+`rust/psicl/src/appkeys.rs`, `vaultd.rs:243`; `rust/psibase_vault/src/roots.rs:130`.
 
 | # | Branch, file:line | What is signed today (context; digest of) | Who verifies, with what key | THE TYPED STATEMENT the vault would build |
 |---|---|---|---|---|
@@ -2066,7 +2066,7 @@ the `Account` row's member, Key notes.
   untouched.
 - **Broker / plugin runtime**: `app_pub`, `app_xpub`, the `key` of `app_decap`; the label bound.
 - **Supervisor**: `host/app-keys.ts` (the new calls); publication of the account row; the app row WAITS (1).
-- **clpsi / psibase_vault**: M in the terminal vault's memory beside the roots; the hand-off's one payload.
+- **psicl / psibase_vault**: M in the terminal vault's memory beside the roots; the hand-off's one payload.
 - **KeyRoots**: section 6; `client-plugin/api`: an entry answers the app's key OR the first-contact child, saying
   which.
 - **KeyNotes**: opens both kinds; the first-contact walk.
@@ -2129,8 +2129,8 @@ THE OWNER'S QUESTIONS (the review's nine, being put to him by the coordinator):
 9. Two passkeys on one account: accept for now, or bridge first?
 10. RULED 2026-12-13: yes, and invite acceptance too (section 6B).
 11. OPEN (the review, 2026-12-13): THE TERMINAL'S SIGNING KEY AT REST. A terminal keeps the account's active
-    key in a file under a passphrase (`rust/clpsi/src/signin.rs`, the vault's key files), and where there is no
-    keychain the passphrase clpsi made is kept beside it. That is a key guarded by a password, against the rule
+    key in a file under a passphrase (`rust/psicl/src/signin.rs`, the vault's key files), and where there is no
+    keychain the passphrase psicl made is kept beside it. That is a key guarded by a password, against the rule
     that keys derive from the passkey and none sits under a per-device secret. The alternatives: the signing key
     in the vault process's memory only, as the roots are (then every restart of that process is a sign-in
     through the browser); or the terminal's own key approved by the browser, once accounts hold several keys.
@@ -2154,7 +2154,7 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   (`rust/psibase_client_plugin/src/host.rs`); the broker's stamp, the kinds, the label's form and the 32 labels an
   app a session (`rust/psibase_broker/src/broker.rs`); Supervisor's host (`host/app-keys.ts`). THE TERMINAL
   answers the root's key only and refuses the rest in words until it is handed the master
-  (`rust/clpsi/src/appkeys.rs`). Key notes still uses the root's key (`AppKey::root()`).
+  (`rust/psicl/src/appkeys.rs`). Key notes still uses the root's key (`AppKey::root()`).
 - `key-roots`: the `Account` row's optional last member `statement` and `publishStatement` (fills it once where
   it is empty; never replaces), `InitKeys`' trailing optional member: THE LAYOUT AND THE RULE ONLY, so that the
   statement-key question stays open (9A, 6D). Nothing makes, publishes or uses a statement key.
@@ -2188,9 +2188,9 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   `app-keys-ask.mjs`.
 
 - THE TERMINAL'S SIGN-IN BOUND TO THE TERMINAL (section 3; d0a2276bd1) and THE TERMINAL'S VAULT LOCKED
-  (section 3A): `rust/clpsi/src/lock.rs`, `vaultd.rs` (`OPS`, `WHILE_LOCKED`, `take_in`, `Status`), `signin.rs`
+  (section 3A): `rust/psicl/src/lock.rs`, `vaultd.rs` (`OPS`, `WHILE_LOCKED`, `take_in`, `Status`), `signin.rs`
   (the vault's password before the link; a locked take-in changes nothing of who the terminal acts as),
-  `main.rs` (`clpsi vault unlock | lock | status | password | idle | reset`). `hold_roots` and
+  `main.rs` (`psicl vault unlock | lock | status | password | idle | reset`). `hold_roots` and
   `$CLPSI_VAULT_IDLE` are gone.
 
 - THE TWO OLDER KEY ROOTS RIDE A TRANSACTION (section 6A): `Supervisor/ui/src/host/publications.ts` (`set` first
@@ -2361,7 +2361,7 @@ chain that bills, so the host's two reads of the resource service work in the br
 - The dot on the account button is looked for once, four seconds after the account is known; a frame not ready
   then shows none until the panel is opened.
 - THE TERMINAL: it is handed the two old roots and no master, and refuses the plain and first-contact kinds. So
-  KeyNotes on clpsi cannot open notes after this change, until the hand-off carries M (section 3).
+  KeyNotes on psicl cannot open notes after this change, until the hand-off carries M (section 3).
 - Accounts made at sign-up get NO row at creation on this path (the dev provider's sign-up does not hand
   `InitKeys` over): their rows ride their first transaction, as walked.
 - Signing is not built (9, 9A). The old roots (`Roots`, `History`, `set`, `ks/roots`, `ks/app-sign`) stay until

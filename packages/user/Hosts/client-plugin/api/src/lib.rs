@@ -142,7 +142,7 @@ interface! {
     /// WHAT THE SIGNED-IN ACCOUNT SAYS IN THE REGISTRY: its own list of
     /// hosts and its review of a host. Each is one transaction the person
     /// is shown and signs. FOR THE HOSTS APP'S OWN PAGE, OR THE PERSON'S OWN
-    /// TERMINAL (`clpsi call` counts as the app's page), and nobody else.
+    /// TERMINAL (`psicl call` counts as the app's page), and nobody else.
     /// Each answers the transaction's id.
     pub trait Own = "hosts.own" {
         /// Replaces the account's list of hosts, in this order (at most

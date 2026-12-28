@@ -1332,7 +1332,7 @@ if (!postedThere) await step("3", "BEFORE IT IS CARRIED, B opens the page by the
     if (!limit) throw new Error(`the page refused for another reason: ${note.text}`);
     if (help) {
         const commands = await part(page, "allow-command").allInnerTexts();
-        if (commands.length !== 2 || !commands.every((c) => /^clpsi outside allow bridge (relay|merkle)\.\S+ --via relay$/.test(c.trim()))) throw new Error(`what to do is not the two commands: ${commands.join(" | ")}`);
+        if (commands.length !== 2 || !commands.every((c) => /^psicl outside allow bridge (relay|merkle)\.\S+ --via relay$/.test(c.trim()))) throw new Error(`what to do is not the two commands: ${commands.join(" | ")}`);
     }
     return `the page says: “${note.text.slice(0, 140)}”${help ? ", with the two hosts to allow" : ""} (the stated limit); ${shot}; ${await snap(b, "receive-limit")}`;
 });

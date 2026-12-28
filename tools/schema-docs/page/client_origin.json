@@ -2771,5 +2771,5 @@
       "why": "Legacy plugin: asks the host's accounts plugin who is signed in (also at lines 67, 266, 278, 1523)."
     }
   ],
-  "contacts": "Tokens calls no Contacts plugin today: the only matches for \"contacts\" under packages/user/Tokens are a CSS selector (ui/src/wallet.css:80) and its test (ui/src/lib/quiet.test.ts:53); packages/user/Contacts mentions tokens only in ui/MOCK.md:264 and test/contacts_clpsi_test.py:52, neither a call."
+  "contacts": "Tokens calls no Contacts plugin today: the only matches for \"contacts\" under packages/user/Tokens are a CSS selector (ui/src/wallet.css:80) and its test (ui/src/lib/quiet.test.ts:53); packages/user/Contacts mentions tokens only in ui/MOCK.md:264 and test/contacts_psicl_test.py:52, neither a call."
 }

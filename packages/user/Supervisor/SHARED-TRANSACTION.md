@@ -121,7 +121,7 @@ stays refused and there is no host-drawn question: nobody but `O` asks about
 frame, the key store's side), each on the packed bytes, and what is sent is
 compared byte for byte with what was checked.
 
-### Terminal (`clpsi`)
+### Terminal (`psicl`)
 
 The same rule, because it lives in the broker: a transaction whose other apps'
 actions all carry the word is signed with no question. The terminal's own
@@ -134,7 +134,7 @@ so it checks nothing more.
 
 **Not done: the transaction's id in a browser.** A plugin's `submit` is answered
 `Applied { id, block, answers }`. The terminal answers the id it computed from the
-signed transaction it pushed (`rust/clpsi/src/driver.rs`). The browser host
+signed transaction it pushed (`rust/psicl/src/driver.rs`). The browser host
 answers an EMPTY id: the key store's side, which signs and pushes, hands back
 the block and the floor and not the id. So a plugin that reports
 "paid <transaction>" shows "paid " and nothing after it in a browser. The
@@ -238,7 +238,7 @@ app's page.
   is handed it; evidence and an allowed
   action share a transaction; fuel leads and is not among `joined`.
 - Source, `rust/psibase_broker/tests/allowed_sites.rs`: the two lists above.
-- Terminal, `rust/clpsi/src/driver.rs`: with the word, no question and on to
+- Terminal, `rust/psicl/src/driver.rs`: with the word, no question and on to
   signing (`once` and `standing`); the opener cannot say it; without it, the
   transaction waits for the user; one that holds an account-control service's
   action and would be asked about is refused, and nothing waits.

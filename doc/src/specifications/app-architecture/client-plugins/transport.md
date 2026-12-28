@@ -16,7 +16,7 @@
     query to `/pql` (for a subscription: on the event socket) and writes the answer as JSON;
     if not, the text goes to `/graphql` as it always did. A service that says the query was
     compiled for other field definitions has its schema fetched again and the query sent
-    again, once. `host/pql.ts` in the Supervisor (psio's JS client) and `rust/clpsi/src/pql.rs`
+    again, once. `host/pql.ts` in the Supervisor (psio's JS client) and `rust/psicl/src/pql.rs`
     (psio's Rust client); `host/pql-fixture.json` holds what the terminal's host sends and
     reads, and the browser's host is tested to the same bytes.
   - **`http` has a virtual `/graphql`** for what has no host (curl, a script): for a service

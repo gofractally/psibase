@@ -54,9 +54,9 @@ What a plugin author needs to know:
 
 Where it is: `host.rs` (`tx_prove`, `SharedTransaction::evidence`); the broker
 (`broker.rs`: `tx_prove`, `Submit.evidence_by`); the browser's check (`consent.ts`: each
-piece against the list of the app that attached it, `by`); clpsi follows the broker;
+piece against the list of the app that attached it, `by`); psicl follows the broker;
 `client-plugins.md`, evidence rule 2. Tests: the broker's six (`tx_prove`), the check's
-five (`evidence.test.ts`, "ATTACHED"), the host's (`host-evidence.test.ts`), clpsi's
+five (`evidence.test.ts`, "ATTACHED"), the host's (`host-evidence.test.ts`), psicl's
 driver test, and two steps "ATTACHED" in `client-host.mjs`.
 
 # The questions that led here
@@ -84,7 +84,7 @@ is the page's own app's (the branch OWN of `consent.ts`).
   key types: `verify-k1`, `verify-r1`, `verify-br1`, `verify-384`) is refused
   whatever the list says.
 - The list is read from the chain with nothing the plugin said
-  (`host/verifiers.ts` `readVerifiers`; clpsi `driver.rs` `verifiers_of`,
+  (`host/verifiers.ts` `readVerifiers`; psicl `driver.rs` `verifiers_of`,
   `package_accounts`, `allowed_verifiers`: one rule, mirrored). For app `a` it is:
   1. `a` itself; and
   2. every account that ONE installed package lists together with `a`
@@ -177,7 +177,7 @@ that set.
 **What it needs in both hosts** (the broker and `consent.ts` do not change: they
 take the list):
 
-- `host/verifiers.ts` and clpsi `driver.rs` (`verifiers_of`, `package_accounts`,
+- `host/verifiers.ts` and psicl `driver.rs` (`verifiers_of`, `package_accounts`,
   `allowed_verifiers`), kept in step as now:
   - read `depends { name }` with `owner accounts` (and `name`) of installed packages;
   - today the read stops at the first page that has `a`'s package: it has to go on
@@ -193,7 +193,7 @@ take the list):
 **The test that proves an app cannot name a verifier of a package it does not depend
 on**, at the three levels there are today:
 
-- The rule, as a table, in both hosts with one fixture (`verifiers.test.ts`; clpsi's
+- The rule, as a table, in both hosts with one fixture (`verifiers.test.ts`; psicl's
   `allowed_verifiers` tests): P = {bridge, r-bridge} owned by `bob`, depends
   [Relay]; Relay = {relay, verify-rly} owned by `root`; Other = {other, verify-oth}
   owned by `root`, not depended on. Expect `verify-rly` allowed and `verify-oth`
@@ -205,7 +205,7 @@ on**, at the three levels there are today:
   a dependency of a dependency.
 - The broker: evidence naming `verify-oth` is refused before anything is handed to
   the host (there is such a test for the present rule).
-- Live, as the existing evidence steps (`rust/clpsi/tests/evidence_test.py`; the
+- Live, as the existing evidence steps (`rust/psicl/tests/evidence_test.py`; the
   EVIDENCE steps of `client-host.mjs`, which read what is PUSHED): an app whose
   package depends on the test verifier's package has its transaction pushed with the
   claim; the same plugin under an app whose package does not is refused with
@@ -323,7 +323,7 @@ today, with or without a proof.
   up in the list of the app that attached it (`by`, the broker's word, as `under`
   and `opener` are) instead of the page's; everything else as it is.
   `host.ts` passes `by` through. `transaction.ts` unchanged (same bytes).
-- clpsi: follows the broker (`verifiers_of` for the attaching app; what it says a
+- psicl: follows the broker (`verifiers_of` for the attaching app; what it says a
   transaction carried names who attached each piece).
 - `client-plugins.md`, the evidence rules 1 and 2.
 
@@ -342,7 +342,7 @@ today, with or without a proof.
   signed for bridge's page; the same piece `by` bridge is refused; `by` an app with
   no readable list is refused; under `confirm` or `under`: refused as now; from the
   terminal page: refused as now.
-- clpsi (`evidence_test.py`, with the test plugin as two apps) and the EVIDENCE
+- psicl (`evidence_test.py`, with the test plugin as two apps) and the EVIDENCE
   steps of `client-host.mjs`: the joined transaction is PUSHED with claims = key,
   then the joiner's; the opener attaching the joiner's verifier is refused and
   nothing is pushed.
@@ -366,7 +366,7 @@ service must be on the host's list for the PAGE's app (`stores.verifiers(page)`)
 With `under` (STANDING) or `confirm` (CONFIRMED) evidence is refused. The broker
 refuses it earlier in the same words (`broker.rs`: "a transaction with evidence is
 one app's own: it is not confirmed and not under a permission"), and refuses
-evidence on a shared transaction. clpsi follows the broker.
+evidence on a shared transaction. psicl follows the broker.
 
 **It is not only that the consent page is missing.** The line in `consent.ts` reads:
 "Before the next line, and for good: when the consent page is built, evidence is

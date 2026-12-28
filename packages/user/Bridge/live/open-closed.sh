@@ -34,7 +34,7 @@
 #                (default ~/.psibase-dev-ca)
 #   CARRIER=1    also run the carrier program between the two, both ways,
 #                in the background. NOT NEEDED for a transfer whose
-#                sender finishes it (the page does, and `clpsi send`
+#                sender finishes it (the page does, and `psicl send`
 #                does): it only delivers what nobody finished.
 #   PACKAGES     the packages to boot with (default: DevDefault Merkle
 #                Relay Bridge)

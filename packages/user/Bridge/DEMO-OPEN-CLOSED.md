@@ -162,15 +162,15 @@ What the bridge's screen does there today:
 
 ## 3. In a real terminal
 
-The terminal client is `clpsi`. One home directory has one network of
-its own (the one `clpsi login` signed in on first: open, here) and may be
+The terminal client is `psicl`. One home directory has one network of
+its own (the one `psicl login` signed in on first: open, here) and may be
 signed in on others beside it. A network is named as it stands after the
 `@`: `closed.localhost:8843`.
 
 ```
-clpsi key import <file> --name bobby-closed
-clpsi login bobbydemo --network closed.localhost:8843 --key bobby-closed
-clpsi send 10 psi to bobbydemo@closed.localhost:8843
+psicl key import <file> --name bobby-closed
+psicl login bobbydemo --network closed.localhost:8843 --key bobby-closed
+psicl send 10 psi to bobbydemo@closed.localhost:8843
 ```
 
 The first line it prints is always where from, where to and what, before
@@ -186,21 +186,21 @@ closed.localhost:8843.` No other program is involved. If nobody is
 signed in on the other network it is sent all the same, says so, and
 prints the link somebody with an account there opens.
 
-The other way: `clpsi send 10 psi to alicedemo@open.localhost:8841
---from bobbydemo@closed.localhost:8843`. `clpsi whoami` lists every network you are
+The other way: `psicl send 10 psi to alicedemo@open.localhost:8841
+--from bobbydemo@closed.localhost:8843`. `psicl whoami` lists every network you are
 signed in on.
 
-The bridge's full-screen view (`clpsi bridge`: one **To** field,
+The bridge's full-screen view (`psicl bridge`: one **To** field,
 `name@network`) does the same after its own send and says where it
 arrived.
 
 (An account made in the browser has a passkey, not a key the terminal
-holds: for the terminal make an account with a key, `clpsi key
+holds: for the terminal make an account with a key, `psicl key
 generate`, and create it with that key.)
 
-Fallback, for a build whose `clpsi` has no `send`: two home directories
-and a script, `CLPSI_HOME_HERE=~/.clpsi-open
-CLPSI_HOME_THERE=~/.clpsi-closed packages/user/Bridge/live/send.sh 10
+Fallback, for a build whose `psicl` has no `send`: two home directories
+and a script, `PSICL_HOME_HERE=~/.psicl-open
+PSICL_HOME_THERE=~/.psicl-closed packages/user/Bridge/live/send.sh 10
 psi bobbydemo@closed.localhost:8843`.
 
 ## What is not done yet

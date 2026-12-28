@@ -163,7 +163,7 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
             { app: "ipfs", name: "Files", about: "Keep files and folders." },
         ]);
     });
-    it("the list itself: the wallet first, and the names a person reads in the dock and clpsi alike", () => {
+    it("the list itself: the wallet first, and the names a person reads in the dock and psicl alike", () => {
         const apps = appsOf(names);
         expect(apps[0]).toMatchObject({ app: "tokens", name: "Wallet" });
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));

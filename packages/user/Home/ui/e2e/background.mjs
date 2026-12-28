@@ -64,7 +64,7 @@
 //   - an answer pressed too soon; several apps asking at once; a browser that keeps nothing: background-mock.mjs
 //     shows what Home draws for each, on sample data
 //   - a phone's width and the dark scheme (this walk is 1280 by 800, light); a real finger; real Safari
-//     (Playwright's WebKit is not Safari); the terminal's side (clpsi)
+//     (Playwright's WebKit is not Safari); the terminal's side (psicl)
 //   - a send that a call of the app's OPEN PAGE is at the root of (gofractally/psibase#2771: not decided)
 //
 //   [ENGINE=webkit] [STOP=<step number>] [GO_ON=1] node background.mjs

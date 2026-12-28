@@ -12,7 +12,7 @@
 //! - `wasm` (only when built for wasm32): the same two behind a small C
 //!   interface, as `supervisor.wasm`, for a host that is not Rust.
 //!
-//! `clpsi` links this natively. A browser's supervisor instantiates the
+//! `psicl` links this natively. A browser's supervisor instantiates the
 //! wasm build: the same policy code on every host.
 
 pub mod broker;

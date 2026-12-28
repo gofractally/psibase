@@ -1,7 +1,7 @@
 # The resource service's client plugin
 
 `vserver`'s `/client/client-plugin.wasm`: the client side of the network's resource
-service for a client that runs client plugins (`clpsi` today). See
+service for a client that runs client plugins (`psicl` today). See
 `doc/src/specifications/app-architecture/client-plugins.md`, "Fuel".
 
 | Method | For | What it does |
@@ -32,9 +32,9 @@ It is a plain wasm module for `wasm32-unknown-unknown` (imports only
 what CMake builds the system packages from.
 
 ```sh
-cargo build --release --target wasm32-unknown-unknown     # here; or rust/clpsi/dev-build.sh
+cargo build --release --target wasm32-unknown-unknown     # here; or rust/psicl/dev-build.sh
 cargo test --target "$(rustc -vV | sed -n 's/host: //p')"   # native (packages/ builds for wasm by default): the refill rule, reading an amount
-clpsi --dev vserver=<dir with client/client-plugin.wasm> call vserver fuel
+psicl --dev vserver=<dir with client/client-plugin.wasm> call vserver fuel
 ```
 
 ## Auto-fill is the device's setting (2026-12-11)
@@ -46,7 +46,7 @@ and changed with no transaction.
 **Where it is.** One row (`AutoFill`, key 0: `on`, `threshold_percent`,
 `top_up`, `at`) of this plugin's persistent table, which the host keeps per
 network, user and app: in the browser the Supervisor's IndexedDB
-(`psibase-client-plugin-tables`), in `clpsi` a file per user and service. One
+(`psibase-client-plugin-tables`), in `psicl` a file per user and service. One
 copy: this plugin reads it in `top_up`, the page and the terminal view read
 and write it through `auto_fill`/`set_auto_fill`, and the host reads the same
 row from its own table when it bounds a fill before signing
@@ -88,7 +88,7 @@ Alternatives not taken:
   to open the vault and read a file before it could sign anything.
   The cost of the choice made: a new device starts from the defaults.
 - *The page's `localStorage`.* The plugin signs in the Supervisor's origin and
-  in `clpsi`; neither can read a page's storage, so there would be two copies.
+  in `psicl`; neither can read a page's storage, so there would be two copies.
 - *The initial amount as a row the resource service writes when an account is
   first given fuel.* Exact and independent of history, but it is a change to
   the billing service's state and code (a live migration), and gives nothing
@@ -118,7 +118,7 @@ Not built: serving this file from the `VirtualServer` package.
 The issue asks that the billing service's client-side plugin keep each billing delta on
 the device. What exists today, and what does not:
 
-**This client plugin (the new host: `clpsi`, and the Supervisor's client-plugin host) can
+**This client plugin (the new host: `psicl`, and the Supervisor's client-plugin host) can
 and does.** The host gives a plugin a subscription to its OWN service as the signed-in
 user (`host::subscribe`), on which the node streams that service's UI events to the
 accounts they are for, and tables the host keeps for the device (`table!(.., persistent,

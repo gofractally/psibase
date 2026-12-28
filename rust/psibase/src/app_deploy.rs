@@ -1,6 +1,6 @@
 //! An app's upload and deploy, as actions: what `psibase files upload`
 //! and `psibase files deploy` send, for every client that does the same
-//! (the Files app's client plugin, `clpsi`, the `psibase` tool).
+//! (the Files app's client plugin, `psicl`, the `psibase` tool).
 //!
 //! NOTHING HERE READS A FILE, ASKS A NODE OR SIGNS. The caller gives the
 //! folder's files and what the chain says now, and is given the actions

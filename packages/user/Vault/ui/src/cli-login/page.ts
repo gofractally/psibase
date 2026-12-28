@@ -1,6 +1,6 @@
 // Signing a terminal in, on the vault's origin (gofractally/psibase#2334).
 //
-// A terminal client (`clpsi`) that wants to act as an account shows a link
+// A terminal client (`psicl`) that wants to act as an account shows a link
 // to this page and a CODE; the account's holder names the account here,
 // TYPES THE TERMINAL'S CODE, approves with its passkey, and the account's
 // SIGNING key (never its owner key) is handed to that terminal, sealed for
@@ -636,7 +636,7 @@ const start = async () => {
         if (other) {
             bad(
                 "The terminal and this page are of different versions",
-                `This link was made by a clpsi that speaks version ${other} of the sign-in, and this page speaks version ${VERSION}. Update the older one (clpsi, or the network's node). Nothing was handed over.`,
+                `This link was made by a psicl that speaks version ${other} of the sign-in, and this page speaks version ${VERSION}. Update the older one (psicl, or the network's node). Nothing was handed over.`,
             );
         } else if (window.location.hash.length > 1) {
             bad(

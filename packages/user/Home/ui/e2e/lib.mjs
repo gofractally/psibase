@@ -71,7 +71,7 @@ const exe =
 // node is on this machine; its request to the node would be stopped by the browser before the node could refuse it.)
 // A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's DIRECTORY, which holds its
 // certificate as ca.pem: the one meaning the name has in every tool here, boot-chain.sh, check-app,
-// clpsi-drivers.sh, production-walk.mjs. A file is not taken in its place.) The node's
+// psicl-drivers.sh, production-walk.mjs. A file is not taken in its place.) The node's
 // own certificate is asked of the node and CHECKED AGAINST THAT CA here (node's TLS; a certificate the CA did not sign
 // ends the run); this headless browser alone is then told that certificate's public key, and that every name under
 // the network's is this machine and no other name is anywhere (nothing is asked of a name server).

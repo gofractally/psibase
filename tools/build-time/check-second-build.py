@@ -104,7 +104,7 @@ ASKED_EACH_TIME = (
     ('AuthDelegateClientPlugin', "auth-delg's client plugin, a cargo build of packages/user "
      '(CMakeLists.txt)', CARGO),
     ('reserved-names', 'the tool reserved-names, a cargo build of rust/ (CMakeLists.txt)', CARGO),
-    ('rust', 'psibase, clpsi and the vault module, cargo builds of rust/ (CMakeLists.txt)',
+    ('rust', 'psibase, psicl and the vault module, cargo builds of rust/ (CMakeLists.txt)',
      CARGO),
     ('basic', "an example service of the documentation, a CMake project "
      '(doc/src/development/services/cpp-service/CMakeLists.txt)', OWN_TOOL),

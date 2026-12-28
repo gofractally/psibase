@@ -157,7 +157,7 @@ carry https://brga.lvh.me:8831/ https://brgb.lvh.me:8833/ --as bob --from-seq 0 
 ## 3. Receive through the terminal client (the real plugin)
 
 This goes through the bridge's client plugin and the relay app's plugin
-in the terminal client `clpsi`, as a page would: the relay app's plugin
+in the terminal client `psicl`, as a page would: the relay app's plugin
 fetches the proof from chain A and attaches it to the bridge's
 transaction. It was run once on this pair as written below, with the
 account `carol` on chain B and a transfer from `dave` on chain A (both
@@ -170,9 +170,9 @@ The terminal client and the two plugins come from this tree's build
 were before the last two merges.
 
 ```
-CL=<build>/clpsi-target/release/clpsi
+CL=<build>/psicl-target/release/psicl
 SRC=<checkout>/packages/user
-export CLPSI_HOME=/tmp/bridge/try/clpsi-home CLPSI_PASSPHRASE=bridge-trial
+export PSICL_HOME=/tmp/bridge/try/psicl-home PSICL_PASSPHRASE=bridge-trial
 C() { "$CL" -a https://brgb.lvh.me:8833 --ca $HOME/.psibase-dev-ca-lvh --dev "bridge=$SRC/Bridge/client-plugin/dist" --dev "relay=$SRC/Relay/client-plugin/dist" "$@"; }
 C whoami          # carol on https://brgb.lvh.me:8833 (already signed in; `C login carol` if not)
 ```
@@ -265,7 +265,7 @@ and then run `demo.sh` once with `ENDORSE=1` before the line of section 1
 
 - **The page.** It is not built: `MOCK.md` has its layout.
 - **The terminal view.** Its screens are tested against a played plugin
-  only. The client plugin has run for real through `clpsi call`
+  only. The client plugin has run for real through `psicl call`
   (section 3): receive, send, the provider. Nothing has run in a browser.
 - **A void, its notice and a take-back on a live clock**: a day is
   needed. Shown on tester chains.

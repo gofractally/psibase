@@ -32,7 +32,7 @@
 // window showing it. Each window writes down what it shows and when at every change of its page (it looks only);
 // both read the device's one clock.
 //
-// THE TERMINAL (`clpsi open profiles`, ../../cli-view) is not walked here: it has a walk of its own beside this
+// THE TERMINAL (`psicl open profiles`, ../../cli-view) is not walked here: it has a walk of its own beside this
 // file, terminal.mjs (the terminal view beside the open page, a change each way).
 //
 // One engine and ONE SIZE a run (VIEW); with no VIEW, both sizes one after the other. Presses are made where the
@@ -616,5 +616,5 @@ await step("13. Home's Appearance is the page's: Dark, then Light, each after a 
     return `Dark: ${dark.colours}; Light: ${light.colours}`;
 });
 
-// (The terminal view, `clpsi open profiles`, beside the open page: terminal.mjs, a walk of its own.)
+// (The terminal view, `psicl open profiles`, beside the open page: terminal.mjs, a walk of its own.)
 await finish();

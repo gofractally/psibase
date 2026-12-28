@@ -396,7 +396,7 @@ fn signature(schema: &Schema, func: &Func) -> String {
     }
 }
 
-/// What `clpsi describe` prints.
+/// What `psicl describe` prints.
 pub fn describe(service: &str, schema: &Schema) -> String {
     let mut out = String::new();
     for interface in &schema.interfaces {
@@ -827,7 +827,7 @@ fn ts_list(schema: &Schema, item: &AnyType) -> String {
 /// plugin really answers.
 pub fn typescript(service: &str, schema: &Schema) -> String {
     let mut out = format!(
-        "// GENERATED from the schema of the client plugin `{service}` (`clpsi describe {service} --typescript`).\n// Do not edit: generate it again when the plugin's interface changes.\n\n"
+        "// GENERATED from the schema of the client plugin `{service}` (`psicl describe {service} --typescript`).\n// Do not edit: generate it again when the plugin's interface changes.\n\n"
     );
     for named in schema
         .types
