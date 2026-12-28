@@ -24,7 +24,10 @@
 //! "The app's own view": the request began in a view of the Producers
 //! app and is sent by a view. No call is offered to another app that
 //! changes anything, so nothing here asks the user on another app's
-//! behalf: the page's own button is the consent.
+//! behalf: the page's own button is the consent. That another app's
+//! plugin reads the rest of the picture is meant: every field but
+//! those three is answered alike to any account that is signed in, so
+//! it tells the other app nothing of the user.
 //!
 //! WHILE A DECIDED SET OF PRODUCERS WAITS to take over, what depends on
 //! the set in force is asked of the service whole each time it is asked

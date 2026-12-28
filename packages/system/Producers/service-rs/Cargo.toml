@@ -23,6 +23,11 @@ publish = false
 # Nothing in the tree measures a service's deepest stack, so this is
 # that path's need and 7 KiB over it. It leaves about 15 KiB of the
 # first page to the heap.
+# MEASURED ON 27 DECEMBER 2026, AT THE REMOVAL OF THE FIVE ACTIONS, and
+# not again since: the decisions that freeze an account and that upgrade
+# or go back came after it, and no path of theirs has been measured.
+# What is known of them is that the service's whole suite, with the
+# largest upgrade the floors allow, runs in these 24 KiB.
 # (The measuring that is missing: gofractally/psibase#3448.)
 stack-size = 24576
 

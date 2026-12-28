@@ -1343,9 +1343,14 @@ pub mod service {
     // so: a decision that froze it (it then has a record here), or its
     // making. `Err` where nobody can act as `account`, or it is none.
     //
-    // Asked of whoever would become a producer: the producers' joint
-    // account asks each producer's account in turn, and one that cannot
-    // answer stops every joint act (gofractally/psibase#3450).
+    // Asked of whoever would become a producer: such a seat is a vote
+    // nobody can give, in a decision (the account sends nothing) and in
+    // the producers' joint account (its auth service answers no). It
+    // stops nothing: auth-none answers no and does not abort, so the
+    // others carry what they carry without it. What does stop every
+    // joint act is an account whose auth service ABORTS when it is
+    // asked, and this check does not see that
+    // (gofractally/psibase#3450).
     fn somebody_acts_as(account: AccountNumber) -> Result<(), String> {
         if auth_of(account)? == AUTH_NONE {
             return Err(format!("nobody can act as {account}"));
@@ -1693,6 +1698,14 @@ pub mod service {
     /// The votes are counted at once: a producer that is enough alone has
     /// made the change when this returns.
     ///
+    /// An open decision for the same change that is past its time is
+    /// retired here as expired, and a new one is opened in its place.
+    /// For an `Upgrade` that is no second chance: the expired decision
+    /// takes the named release with it (a named release is erased when
+    /// its decision ends), so the one opened here has nothing to decide
+    /// and ends as void in this same action. The release is named again
+    /// first.
+    ///
     /// The sender is a producer in force. Refused, with the reason, where
     /// the change cannot be decided as things stand, where 32 decisions
     /// are open, and where the sender's yes decides it and it cannot be
@@ -1807,9 +1820,11 @@ pub mod service {
     /// The sender, a producer in force, takes the block key it has
     /// registered (`regCandidate`, with the proof that it holds it) in
     /// place of its key in force: alone, with nobody's vote. The set
-    /// with that key in the sender's seat, and the set in force in all
-    /// else, is pending from this block, as a set the producers decided
-    /// is, and is held to the same checks.
+    /// with that key in the sender's seat is pending from this block,
+    /// as a set the producers decided is, and is held to the same
+    /// checks. In all else it is the set this block has decided
+    /// already, where it has decided one, and otherwise the set in
+    /// force.
     ///
     /// Refused: where the sender's registration has no proven key, or
     /// its key is the key in force; while a change of consensus is

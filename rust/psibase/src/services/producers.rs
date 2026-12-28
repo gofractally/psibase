@@ -31,6 +31,27 @@ pub const NO: u8 = 2;
 /// the number of an alternative is part of the interface. Declared here,
 /// once: the service and its readers use this declaration
 /// (`producers_core::Change` is this type).
+///
+/// TWO RULES FOR A NEW SEAT, side by side, and meant to differ:
+///
+/// - An `Admit` is of ONE candidate. It ends as void, with the votes
+///   it had, when that candidate changes what it registered (the key
+///   it signs blocks with, `regCandidate`; its finality key,
+///   `regFinality`) or leaves (`unregCand`): the yes given so far was
+///   given to another seat. It voids only itself.
+/// - A `Set` is the producers' decision about several things at once:
+///   who, in what order, under which form of consensus. No candidate
+///   ends it. A new name in it takes the seat with what its account
+///   has registered when the last yes is counted, and never with no
+///   key beside a key.
+///
+/// The producers vote for ACCOUNTS, and a seat's keys are its account's
+/// own business: it may take another block key the day it is in force
+/// (`takeKey`). So the one thing a `Set` could hold a new name to, and
+/// does not, is its finality key; and no block is proved final by those
+/// keys today. If aggregate finality ever gets a road, the form to take
+/// up then is that a `Set` remembers the keys that were voted, and its
+/// count is refused while a registration differs from them.
 #[derive(
     Debug,
     Clone,
@@ -67,7 +88,10 @@ pub enum Change {
     Upgrade { release: [u8; 32] },
     /// 6: every account of the applied upgrade whose result has this
     /// number goes back to what it ran before, all together. The way
-    /// back is kept of the last 8 upgrades that were made.
+    /// back is kept of the last 8 upgrades that were made (a going back
+    /// is one): the ninth made after an upgrade takes that upgrade's
+    /// way back, and to go back from it is refused from then on ("no
+    /// upgrade of this number is kept").
     GoBack(u32),
     /// 7: the most bytes of a block.
     MaxBlockSize(u32),
@@ -77,7 +101,24 @@ pub enum Change {
     MaxServices(u32),
     /// 10: the most UI events one block may emit.
     MaxUiEvents(u32),
-    /// 11: an account is frozen: it sends nothing until it is unfrozen.
+    /// 11: an account is frozen. WHAT IS MADE: the accounts service
+    /// takes the account's auth service and gives it the one that
+    /// answers no to everybody (`auth-none`), so no transaction sent as
+    /// the account passes until it is unfrozen. Nothing else of the
+    /// account is touched: code it holds still runs when it is called.
+    /// A freeze that left somebody acting as the account is not made
+    /// ("... was not frozen: somebody still acts as it").
+    ///
+    /// AS THINGS ARE, the accounts service still lets an account's auth
+    /// service be set while the account is frozen, and the primary
+    /// account of a numbered sub-account acts as it. So the primary of
+    /// a frozen sub-account can put an auth service back on it, and the
+    /// sub-account sends again while this service still has it as
+    /// frozen. A second `Freeze` of it is then refused in the words
+    /// above; after an `Unfreeze` a new one is made, and can be undone
+    /// the same way. What closes it is `accounts.setAuthServ` refused
+    /// while the account is frozen: a change of the accounts service,
+    /// on a branch of its own that follows this one.
     Freeze(AccountNumber),
     /// 12: a frozen account is unfrozen.
     Unfreeze(AccountNumber),
@@ -396,6 +437,13 @@ mod service {
     /// the sender's yes there, and that decision's number is returned.
     /// The votes are counted at once: a producer that is enough alone has
     /// made the change when this returns.
+    ///
+    /// An open decision for the same change that is past its time is
+    /// retired here as expired, and a new one is opened in its place.
+    /// For an `Upgrade` that is no second chance: the expired decision
+    /// takes the named release with it, so the one opened here has
+    /// nothing to decide and ends as void in this same action. The
+    /// release is named again first.
     ///
     /// The sender is a producer in force. Refused, with the reason, where
     /// the change cannot be decided as things stand, where 32 decisions

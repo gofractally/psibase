@@ -106,6 +106,9 @@ pub const MAX_PAGE: u32 = 100;
 /// many that were made (a going back is one), by their numbers. One more
 /// is made, and the lowest number goes. Counted by the upgrades
 /// themselves and by nothing else: a decision that ends takes none out.
+/// So the ninth upgrade made after one takes that one's way back: to go
+/// back from it is refused from then on ("no upgrade of this number is
+/// kept"), and its accounts stay with what they run.
 pub const MAX_UPGRADES: usize = 8;
 
 /// The most bytes of a packed [`Change`]: `Set` with [`MAX_SET`] names of
@@ -188,6 +191,12 @@ pub fn fingerprint_text(id: &[u8; 32]) -> String {
 /// release and nothing of the decision). An open decision and its
 /// votes go to the producers in force when the event is emitted, and
 /// for an `Admit` to the candidate it names.
+///
+/// "Public" is whoever the node lets subscribe. A node whose admin has
+/// switched its identity gate off sends the public events to anybody
+/// who reaches it, signed in or not, while the query service answers
+/// no signed-out asker on any node. That is meant: such a node serves
+/// everybody.
 ///
 /// NOT TOLD: the moment a decided set takes over. That is the node's
 /// act, at the first block after block `Decided::block` is final; no

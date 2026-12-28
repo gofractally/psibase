@@ -2257,9 +2257,12 @@ fn an_account_is_frozen_and_unfrozen_by_decision(
     Ok(())
 }
 
-/// S30. NO ACCOUNT NOBODY CAN ACT AS BECOMES A PRODUCER. A producer's
-/// account is asked whenever the producers act jointly, and one that
-/// cannot answer stops every such act (gofractally/psibase#3450); so a
+/// S30. NO ACCOUNT NOBODY CAN ACT AS BECOMES A PRODUCER. Its seat would
+/// be a vote nobody can give: the account sends nothing, and when the
+/// producers act jointly its auth service answers no. (It would stop
+/// nothing: auth-none answers no and does not abort. What stops every
+/// joint act is an account whose auth service aborts when it is asked,
+/// gofractally/psibase#3450, which this rule does not see.) So a
 /// candidate whose account is frozen, or that nobody can act as for any
 /// other reason, is not admitted: alone or in a set, refused when it is
 /// proposed, in this service's words. An admission that was open when
