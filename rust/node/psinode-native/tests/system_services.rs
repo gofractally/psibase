@@ -4517,6 +4517,101 @@ fn a_seated_producer_does_not_stop_the_set_by_its_finality_key() {
     assert_eq!(finality_registered(&mut chain, alice), Some(yes_key(1)));
 }
 
+// THE NODE REFUSES A SET WHOSE CLAIM NAMES CODE THE RECORD NO LONGER
+// LISTS, THROUGH EACH ACTION BY WHICH THE SERVICE ASKS FOR A SET
+// (doc/consensus/claims-build.md, 5.5). The service holds a key to the
+// record where the key is REGISTERED, and asks nothing of a claim's code
+// where it asks for a set: that rule is the node's, written in the node
+// alone and asked at the service's put of the status row
+// (`verify_status_change`). Between a registration and a seat the
+// record may change, and then the node is what refuses.
+//
+// alice has a seat and bob is a candidate. Each registers a key of the
+// checker `says-yes`, whose code the record lists. The checker's account
+// loses its mark, and the record that follows lists its code no more.
+// alice's `takeKey` and the vote that decides bob's admission each ask
+// for a set with such a key in a seat: each is refused in the node's
+// words, and the set in force is what it was.
+//
+// (The third action that asks for a set, `setProducers`, is a first
+// block's alone, and of a first block's claims the node asks nothing
+// yet: "The first block is held to the claims rule", 5.2 of that text,
+// is a later step with a test of its own.)
+#[test]
+fn the_node_refuses_a_set_whose_claim_names_code_the_record_lost() {
+    use psinode_native::header_validation::CLAIM_WITHOUT_SERVICE;
+    let mut chain = chain_of_finality_keys("producers-code-not-listed");
+    let no = |did: ProducersDid, text: &str| refused_by("the node", did.answer, text);
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let zero = AccountNumber::new(0);
+    let (alice, bob) = (account("alice"), account("bob"));
+    let asks = |change: &Change| psio::to_pssz(&(change.clone(),));
+    let yes = |id: u32| psio::to_pssz(&(id, VOTE_YES));
+
+    // alice is seated, with no key. Then she and bob each register one.
+    let did = producers_act(
+        &mut chain,
+        0,
+        alice,
+        "regCandidate",
+        offers(&Claim::default()),
+    );
+    assert_eq!(did.answer, nothing);
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(alice)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&1u32)));
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    for (who, key) in [(alice, yes_key(1)), (bob, yes_key(2))] {
+        let did = producers_act(&mut chain, 0, who, "regCandidate", offers(&key));
+        assert_eq!(did.answer, nothing, "{who} registers a key of listed code");
+    }
+
+    // THE CHECKER LOSES ITS MARK. No seat has a key of it, so the node
+    // lets the mark go; the block announces the list without it, and
+    // that list is in office once the change has ended.
+    assert_eq!(
+        sc(
+            &mut chain,
+            "setcode",
+            "setFlags",
+            psio::to_pssz(&(account("says-yes"), 0u64))
+        ),
+        nothing
+    );
+    for _ in 0..4 {
+        a_block_more(&mut chain);
+    }
+    let record = status(&chain).consensus;
+    assert!(record.next.is_none(), "the change of the list has ended");
+    assert!(
+        record.current.listed(&yes_code()).is_none(),
+        "the record lists the code no more"
+    );
+
+    // `takeKey`: the set with alice's key in her seat.
+    no(
+        producers_act(&mut chain, 0, alice, "takeKey", Vec::new()),
+        CLAIM_WITHOUT_SERVICE,
+    );
+    // The vote that decides an admission: the set with bob's key in a
+    // seat. (The proposal is the first yes of the two it needs.)
+    let did = producers_act(&mut chain, 0, zero, "propose", asks(&Change::Admit(bob)));
+    assert_eq!(did.answer, Ok(psio::to_pssz(&2u32)));
+    no(
+        producers_act(&mut chain, 0, alice, "vote", yes(2)),
+        CLAIM_WITHOUT_SERVICE,
+    );
+    // Nothing of either was kept.
+    a_block_more(&mut chain);
+    assert_eq!(names_in_force(&chain), vec![zero, alice]);
+    assert_eq!(seat_in_force(&chain, alice).unwrap().auth, Claim::default());
+    assert!(status(&chain).consensus.next.is_none(), "no set waits");
+    assert_eq!(
+        open_decision(&chain, 2).map(|row| row.yes),
+        Some(vec![zero])
+    );
+}
+
 // WHO CHANGES A FINALITY KEY, AND WHEN. A candidate with no seat, as it
 // likes; the key it gives up is free for another. An account with a
 // seat, waiting or in force, not at all: neither another key, nor none,

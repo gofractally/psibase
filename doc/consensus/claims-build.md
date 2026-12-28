@@ -10632,17 +10632,39 @@ verifiers. With this step:
 | `regCandidate(endpoint, claim, proof)` | the claim's hash is listed: `listed` of the status row's record, the pending one where a change is pending | `a producer's claim names code the consensus does not list` |
 | | that code accepts the proof of the key: the library's `checker_accepts` (3.5), which asks by hash in the run mode `verify` and takes `true` only | `the claim's code did not accept the proof` |
 | `regFinality` | the same two, by the action `verifyPop`: a second function of the library beside `checker_accepts`, for that action | the same two |
-| `setProducers` (a chain's first block), `takeKey`, and the vote that decides a change of the set (`Admit`, `Remove`, `Set`, by `propose` or `vote`) | `claims_are_listed` of the record the action would write | the first text |
+| `setProducers` (a chain's first block), `takeKey`, and the vote that decides a change of the set (`Admit`, `Remove`, `Set`, by `propose` or `vote`) | nothing of a claim's code, by the service. The node asks the claims rule of the record the action would write, at the service's put of the status row (5.2; `verify_status_change`) | refused by the node, in its words (`a producer's claim names a verify service the chain does not have yet`), cause `argument`; the service writes no second check |
 
 (The service has no `setConsensus`, `addProducer`, `removeProducer` or `setFinality` any
 more: the producers decide a change of their set by the votes of their accounts, and
 nothing sets the code that checks a sum of signatures. If something ever does, its
 argument is 32 bytes and `claims_are_listed` holds of the record with it.)
 
-`check_verify_services` goes: it asked an account's flag, and no claim names an account.
-The service's checks are for a person's sake: they say early, in words, what the node
-refuses at the write of the status row (5.3). The node's check is the rule. Both call the
-library's two functions, and neither decides what code is.
+`check_verify_services` goes, and nothing takes its place. It asked an account's flag,
+and no claim names an account; and what it stood for, that a set's claims name code the
+chain lists, is the node's rule, which is not written a second time beside the place that
+decides it. So the service asks of a claim's code where a key is REGISTERED and nowhere
+else (the first three rows): there no record is written, the node is not asked, and the
+service's refusal is the only one. Where the service asks for a SET, the node decides and
+the caller is told the node's words. Between a registration and a seat the record may
+change (the code's account loses its flag), and then the node is what refuses:
+
+| Action | The node's refusal is shown by |
+|---|---|
+| `takeKey` | `the_node_refuses_a_set_whose_claim_names_code_the_record_lost` (`rust/node/psinode-native/tests/system_services.rs`; 21a) |
+| the vote that decides a change of the set | the same test; and, through the service's own doors, `a_seats_key_is_of_a_checker_the_chain_has` (`packages/system/Producers/service-rs/src/tests.rs`), where an admission is refused with the cause 8 |
+| `setProducers` | NONE YET. The action is a first block's alone, and the node asks nothing of a first block's claims until "The first block is held to the claims rule" (5.2) is built: test 17, a later step. Until then a first block may seat a claim of code its own list lacks, as 5.2 says of today |
+
+The service and the node each call the library (`listed`; `claims_are_listed`), and
+neither decides what code is.
+
+IN A CHAIN'S FIRST BLOCK THE SERVICE ASKS NOTHING OF THE RECORD at a registration (it
+knows the first block as `setProducers` does: no producers are in office). There is no
+record to ask: the node writes the list of the chain's verify code at that block's end,
+so a record that lists nothing would refuse every key, and the first set could seat no
+finality key, which is its account's registration of that block
+(`a_first_block_seats_no_finality_key_its_account_has_not_registered`,
+`system_services.rs`). The proof is asked of the claim's code all the same. What a first
+block seats is the node's to hold, by "The first block is held to the claims rule" (5.2).
 
 The producers' authority is not touched. An account acts for the producers by the
 producers' ACCOUNTS (3.3; `checkAuthSys`, second reading), and a block signing key signs
@@ -11022,8 +11044,8 @@ The list and a producer's claim:
 1a. (L) `the_claims_rule_is_the_librarys`: `claims_are_listed` of a record whose claims
    are all listed or name no code; of one with a producer's `auth` unlisted; a `finality`
    unlisted; `aggregateFinality` unlisted. Fails first: there is no such function. The
-   node's and the service's own copies of the rule are removed in the same change, so a
-   fault planted in the library's turns 14, 15 and 21a red as well.
+   node's own copy of the rule is removed in the same change, and the service has none
+   (5.5), so a fault planted in the library's turns 14, 15 and 21a red as well.
 2. STRUCK (two codes of one id).
 3. (N) `a_block_is_signed_under_a_claim_by_hash`: a producer whose claim names the hash of
    listed code signs a block, and it is taken. Fails first: the node looks for an account
@@ -11158,9 +11180,15 @@ The list and a producer's claim:
     P1's text; with a good hash and a bad proof, `the claim's code did not accept the
     proof`.
 21. (P) `a_finality_key_is_proven_by_hash`: `regFinality` the same way, by `verifyPop`.
-21a. (P) `a_set_names_listed_code`: `setProducers` with one claim that names a hash the
-    list lacks is refused by the service in the first text of 5.5. (No action sets a
-    sum's code any more: 5.5.)
+21a. (N) `the_node_refuses_a_set_whose_claim_names_code_the_record_lost`
+    (`system_services.rs`): two keys registered while the record lists their code; the
+    code's account loses its flag and the record lists it no more; `takeKey`, and the
+    vote that decides an admission, are each refused BY THE NODE in L5's words, cause
+    `argument`, and the set in force is what it was. Fails with the claims rule taken
+    out of the node's check of the put. The service writes no check at these actions
+    (5.5), so there is no test of one: `a_set_names_listed_code`, a refusal by the
+    service, is STRUCK. `setProducers` is a first block's: 17. (No action sets a sum's
+    code any more: 5.5.)
 22. (P) the tests of the producers' authority that are there, unchanged and green.
 
 What a signer is told:
