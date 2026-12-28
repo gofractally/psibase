@@ -1657,6 +1657,240 @@ fn accounts_its_rows_checks_and_texts() {
     );
 }
 
+// A FROZEN ACCOUNT'S AUTH SERVICE IS NOT SET (gofractally/psibase#2484).
+// `freeze` keeps an account's auth service in the frozen table and gives
+// the account `auth-none`; `unfreeze` gives the kept one back. Between
+// the two, `setAuthServ` sent as the account is refused. FAULT: it was
+// taken. A frozen account sends no transaction of its own, but the action
+// is reached as it by two other roads: the account's own code, which
+// still runs when it is called, and the primary account of a numbered
+// sub-account, which transact lets run any action as it. Either put an
+// auth service back, and the account sent again while the frozen table
+// still named it.
+
+/// What `setAuthServ` is refused with while its sender is frozen
+fn frozen_refusal(name: &str) -> String {
+    format!("account {name} is frozen: its auth service cannot be set")
+}
+
+/// `setAuthServ(auth)` sent as `sender`, the action by itself
+fn set_auth(chain: &mut Chain, sender: &str, auth: &str) -> Result<Vec<u8>, String> {
+    acc(
+        chain,
+        sender,
+        "setAuthServ",
+        psio::to_pssz(&(account(auth),)),
+    )
+}
+
+/// `freeze` or `unfreeze` of one account, as the service itself
+fn frozen_by_accounts(chain: &mut Chain, method: &str, name: &str) {
+    assert_eq!(
+        acc(
+            chain,
+            "accounts",
+            method,
+            psio::to_pssz(&(vec![account(name)], None::<String>)),
+        ),
+        Ok(Vec::new()),
+        "{method} {name}"
+    );
+}
+
+/// A chain of the accounts service with `longname1`, whose auth service
+/// was `auth-any`, frozen: its row says `auth-none`, counted once.
+fn chain_with_a_frozen_account(name: &str) -> Chain {
+    let mut chain = Chain::new(name);
+    assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), Ok(Vec::new()));
+    for made in ["longname1", "longname2"] {
+        assert_eq!(
+            new_account(
+                &mut chain,
+                "bob",
+                made,
+                "auth-any",
+                NewAccountMode::RequireNew
+            ),
+            Ok(psio::to_pssz(&true))
+        );
+    }
+    frozen_by_accounts(&mut chain, "freeze", "longname1");
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-none"), 1, 0))
+    );
+    chain
+}
+
+// The account's own call, whatever it asks for: the service it had and
+// the one it has. Nothing of its row moves. An account that is not frozen
+// sets its own as before.
+#[test]
+fn a_frozen_account_does_not_set_its_auth_service() {
+    let mut chain = chain_with_a_frozen_account("accounts-frozen-own");
+    for auth in ["auth-any", "auth-none"] {
+        refused_by(
+            "accounts",
+            set_auth(&mut chain, "longname1", auth),
+            &frozen_refusal("longname1"),
+        );
+        assert_eq!(
+            get_account(&mut chain, "longname1"),
+            Some((account("longname1"), account("auth-none"), 1, 0)),
+            "after asking for {auth}"
+        );
+    }
+    assert_eq!(
+        set_auth(&mut chain, "longname2", "auth-none"),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        get_account(&mut chain, "longname2"),
+        Some((account("longname2"), account("auth-none"), 1, 0))
+    );
+}
+
+// The refusal ends with the freeze: the call that was refused is taken
+// after `unfreeze`, and counted.
+#[test]
+fn an_unfrozen_account_sets_its_auth_service_again() {
+    let mut chain = chain_with_a_frozen_account("accounts-frozen-then-not");
+    refused_by(
+        "accounts",
+        set_auth(&mut chain, "longname1", "auth-none"),
+        &frozen_refusal("longname1"),
+    );
+    frozen_by_accounts(&mut chain, "unfreeze", "longname1");
+    assert_eq!(
+        set_auth(&mut chain, "longname1", "auth-none"),
+        Ok(Vec::new())
+    );
+    // (the freeze, the unfreeze and the account's own call: three)
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-none"), 3, 0))
+    );
+}
+
+// What `unfreeze` gives back is what `freeze` kept, whatever was asked
+// for between: the row is counted for the freeze and for the unfreeze and
+// for nothing else.
+#[test]
+fn unfreeze_gives_back_the_auth_service_that_was_kept() {
+    let mut chain = chain_with_a_frozen_account("accounts-frozen-kept");
+    refused_by(
+        "accounts",
+        set_auth(&mut chain, "longname1", "auth-none"),
+        &frozen_refusal("longname1"),
+    );
+    // (a second freeze keeps nothing new)
+    frozen_by_accounts(&mut chain, "freeze", "longname1");
+    frozen_by_accounts(&mut chain, "unfreeze", "longname1");
+    assert_eq!(
+        get_account(&mut chain, "longname1"),
+        Some((account("longname1"), account("auth-any"), 2, 0))
+    );
+}
+
+// THE ROAD OF A PRIMARY ACCOUNT, whole, with the Rust Transact checking
+// the authority: `longname1` asks transact to run `setAuthServ` as its
+// numbered sub-account, which transact does for a primary account
+// unasked. Before the freeze that is taken (the road is there); while the
+// sub-account is frozen it is refused by accounts, in the same words, and
+// nothing of the row moves; after the unfreeze it is taken again.
+#[test]
+fn the_primary_of_a_frozen_sub_account_does_not_set_its_auth_service() {
+    const PRIMARY: &str = "longname1";
+    const SUB: &str = "longname1+1";
+    let mut chain = chain_of_alice("accounts-frozen-sub");
+    let new = |sender: &str, name: &str| {
+        action(
+            sender,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(
+                account(name),
+                account("auth-any"),
+                NewAccountMode::RequireNew,
+            )),
+        )
+    };
+    // One transaction of the primary account, in a block of its own
+    let as_its_sub = |chain: &mut Chain, ahead: i64| -> Result<(), String> {
+        let set = action(
+            SUB,
+            "accounts",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-any"),)),
+        );
+        let bc = chain.block();
+        bc.call_start_block().unwrap();
+        let result = push(
+            &bc,
+            tapos_of(chain, ahead),
+            vec![action(
+                PRIMARY,
+                "transact",
+                "runAs",
+                psio::to_pssz(&(set, Vec::<psibase::ServiceMethod>::new())),
+            )],
+        );
+        chain.finish(bc);
+        result.map(|_| ())
+    };
+    let row = |chain: &mut Chain| {
+        let answer = chain
+            .call_started(
+                "alice",
+                "accounts",
+                "getAccount",
+                psio::to_pssz(&(account(SUB),)),
+            )
+            .unwrap();
+        let row: Option<Account> = psio::from_pssz(&answer).unwrap();
+        row.map(|row| (row.authService, row.authSequence))
+    };
+    let by_accounts = |chain: &mut Chain, method: &str| {
+        assert_eq!(
+            chain.call_started(
+                "accounts",
+                "accounts",
+                method,
+                psio::to_pssz(&(vec![account(SUB)], None::<String>)),
+            ),
+            Ok(Vec::new()),
+            "{method}"
+        );
+    };
+
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    for made in [new("alice", PRIMARY), new(PRIMARY, SUB)] {
+        assert_eq!(
+            push(&bc, tapos_of(&chain, 5), vec![made]),
+            Ok(vec![psio::to_pssz(&true)])
+        );
+    }
+    chain.finish(bc);
+
+    assert_eq!(as_its_sub(&mut chain, 5), Ok(()), "before the freeze");
+    assert_eq!(row(&mut chain), Some((account("auth-any"), 1)));
+
+    by_accounts(&mut chain, "freeze");
+    assert_eq!(row(&mut chain), Some((account("auth-none"), 2)));
+    assert_eq!(
+        as_its_sub(&mut chain, 6),
+        Err(frozen_refusal(SUB)),
+        "while the sub-account is frozen"
+    );
+    assert_eq!(row(&mut chain), Some((account("auth-none"), 2)));
+
+    by_accounts(&mut chain, "unfreeze");
+    assert_eq!(row(&mut chain), Some((account("auth-any"), 3)));
+    assert_eq!(as_its_sub(&mut chain, 7), Ok(()), "after the unfreeze");
+    assert_eq!(row(&mut chain), Some((account("auth-any"), 4)));
+}
+
 // A NAME GIVES NO RIGHT TO PREAPPROVE (gofractally/psibase#3441).
 // `preapproveAcc` frees a name from the rules `newAccount` holds an
 // ordinary name to (eight characters at least). FAULT: it took the call
