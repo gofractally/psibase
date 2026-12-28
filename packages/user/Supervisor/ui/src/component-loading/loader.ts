@@ -71,7 +71,9 @@ export function getPluginService(
     namespace: string,
 ): string {
     if (services) {
-        if (namespace in services) {
+        // An entry of the map's OWN: a namespace is a word from a plugin's
+        // file, and an object answers some names with members of its own.
+        if (Object.hasOwn(services, namespace)) {
             return services[namespace];
         } else {
             throw new Error(`Cannot find service for ${namespace}`);
