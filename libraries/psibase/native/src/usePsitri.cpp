@@ -1,14 +1,15 @@
-#include <thread>
-#include <condition_variable>
 #include <atomic>
 #include <cassert>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <system_error>
-#include <utility>
 #include <psibase/Failure.hpp>
 #include <psibase/db.hpp>
+#include <psibase/deploymentTree.hpp>
+#include <system_error>
+#include <thread>
+#include <utility>
 
 #include <boost/filesystem/operations.hpp>
 #include <psibase/CpuAccounting.hpp>
@@ -974,6 +975,10 @@ namespace psibase
          // nested session's changes if it is abandoned
          std::uint64_t         walked[numTrees] = {};
          std::size_t           written = 0;
+         // How many accounts were noted for the deployment tree
+         // (deploymentCandidates): those noted since go with the nested
+         // session's changes if it is abandoned
+         std::size_t candidates = 0;
       };
       // The keys the open write session wrote or removed in the databases
       // a state delta covers, in the order of the writes, when the
@@ -982,6 +987,16 @@ namespace psibase
       // nested session that is abandoned takes its keys with it.
       bool                                           logWrites = false;
       std::vector<std::pair<DbId, std::vector<char>>> written;
+      // The accounts whose code row or row of code entries this write
+      // session put or removed (deployment::candidate), in the order of
+      // the writes; an account is here once for each. They are what the
+      // end of a block makes leaves of the deployment tree for
+      // (Database::takeDeploymentCandidates), so they follow the changes
+      // themselves: a nested session that is abandoned (a transaction
+      // that fails) takes away what was noted since it began (abort), one
+      // that is committed leaves its own to the session around it, and
+      // the end of the write session clears them (endWrite).
+      std::vector<std::uint64_t>                     deploymentCandidates;
       bool                                           writing = false;
       Revision                                       work;
       // One set of changes per tree; a database's keys are in it as they
@@ -1265,6 +1280,7 @@ namespace psibase
          deferred = {};
          frames.clear();
          written.clear();
+         deploymentCandidates.clear();
          for (auto& changes : pending)
             changes.clear();
          for (auto& stretches : walked)
@@ -1339,7 +1355,8 @@ namespace psibase
                frame.marks[i]  = pending[i].save();
                frame.walked[i] = walked[i].now();
             }
-            frame.written = written.size();
+            frame.written    = written.size();
+            frame.candidates = deploymentCandidates.size();
          }
       }
 
@@ -1441,6 +1458,9 @@ namespace psibase
                walked[i].rollback(frame.walked[i]);
             }
             written.resize(frame.written);
+            // And the accounts it gave the end of the block to look at
+            // are not looked at: their rows are as they were
+            deploymentCandidates.resize(frame.candidates);
             frames.pop_back();
          }
       }
@@ -1803,6 +1823,12 @@ namespace psibase
    {
       return std::exchange(impl->written, {});
    }
+   std::set<std::uint64_t> Database::takeDeploymentCandidates()
+   {
+      check(impl->frames.empty(), "a transaction is still open");
+      const auto noted = std::exchange(impl->deploymentCandidates, {});
+      return {noted.begin(), noted.end()};
+   }
    void Database::appendWritten(WriteLog&& records)
    {
       for (const auto& record : records)
@@ -1906,6 +1932,10 @@ namespace psibase
                     else
                        session.upsert(impl->db(revision, db), k, value);
                  });
+             // The change is made: if it is of a code row or of a row of
+             // code entries, the end of the block looks at its account
+             if (auto account = deployment::candidate(db, key))
+                impl->deploymentCandidates.push_back(*account);
           });
    }
 
@@ -1931,6 +1961,8 @@ namespace psibase
                     else
                        session.remove(impl->db(revision, db), k);
                  });
+             if (auto account = deployment::candidate(db, key))
+                impl->deploymentCandidates.push_back(*account);
           });
    }
 

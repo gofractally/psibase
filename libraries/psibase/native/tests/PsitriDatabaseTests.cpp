@@ -3394,6 +3394,64 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       }
    }
 
+   // The deployment tree (table 33, doc/consensus/deployment-directory.md,
+   // 7.2): the node alone writes its rows in a block, and a delta carries
+   // them. A row is taken when its key and its bytes are a row of the
+   // tree, and its removal is taken at a key of the tree, of a row that
+   // is there and of one that is not (a leaf goes, a fork is taken out).
+   // (Every form of a row: DeploymentTreeTests.)
+   {
+      const sd::Bytes root{0, 33, 0};
+      // (the root row: one link, here of no bit of an account)
+      sd::Bytes link(9, 0);
+      link.insert(link.end(), 32, 7);
+      {
+         const auto got = after(putOf(sd::dbNative, root, link), root);
+         CHECK(got.refusal == "");
+         CHECK(got.row == std::optional{link});
+      }
+      auto cut = link;
+      cut.pop_back();
+      auto longer = link;
+      longer.push_back(0);
+      for (const auto& value : {cut, longer, sd::Bytes{}})
+      {
+         const auto got = after(putOf(sd::dbNative, root, value), root);
+         CHECK(got.refusal == text(33, "invalid deployment link length"));
+         CHECK(!got.row);
+      }
+      {
+         // (more bits of an account than an account has)
+         auto bits      = link;
+         bits[8]        = 65;
+         const auto got = after(putOf(sd::dbNative, root, bits), root);
+         CHECK(got.refusal == text(33, "invalid deployment prefix"));
+         CHECK(!got.row);
+      }
+      // A key of the table that is no key of the tree: put and removed
+      const sd::Bytes other{0, 33, 2};
+      {
+         const auto got = after(putOf(sd::dbNative, other, link), other);
+         CHECK(got.refusal == text(33, "invalid deployment key"));
+         CHECK(!got.row);
+      }
+      {
+         const auto got = after(removeOf(sd::dbNative, other), other);
+         CHECK(got.refusal == text(33, "invalid deployment key"));
+      }
+      // The removal of the root row
+      {
+         const auto got =
+             afterBoth(putOf(sd::dbNative, root, link), removeOf(sd::dbNative, root), root);
+         CHECK(got.refusal == "");
+         CHECK(!got.row);
+      }
+      {
+         const auto got = after(removeOf(sd::dbNative, root), root);
+         CHECK(got.refusal == "");
+      }
+   }
+
    // What a table's write check says besides the form and the key
    {
       // (the code is not the code of its hash)

@@ -275,6 +275,7 @@ function(add suffix)
             native/src/stateDeltaSync.cpp
             native/src/deltaAttest.cpp
             native/src/deltaProof.cpp
+            native/src/deploymentTree.cpp
             native/src/log.cpp
             native/src/LogSocket.cpp
             native/src/Mount.cpp
