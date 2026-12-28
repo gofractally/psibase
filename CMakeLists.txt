@@ -1485,8 +1485,20 @@ cargo_psibase_package(
 # - The module is removed first: cargo-psibase keeps
 #   a module whose library has not changed, and a module left by an earlier
 #   link must not be taken for this one's.
-# - The target directory is the crate's own, in the build directory (the
-#   crate is a member of no workspace but its own).
+# - ONE TARGET DIRECTORY FOR ALL OF THEM, in the build directory
+#   (PSIBASE_RUST_SERVICES_TARGET). Each crate is a workspace of its own
+#   with a lock file of its own, and nearly all that one of them compiles,
+#   about 240 crates, the next compiles too: with a directory each, every
+#   one built all of it again (gofractally/psibase#3523: verify-k1 147 s in
+#   an empty directory, 3 s in the one auth-sig was built in, the same
+#   bytes). cargo keeps the builds of a directory apart by what each is
+#   made from (the crate, its version and features, the profile, the
+#   flags), so a crate that two lock files name in different versions is
+#   there twice, and cargo-psibase gives a crate the same identity whatever
+#   directory it is built in (rust/cargo-psibase/src/rustc_wrapper.rs):
+#   tools/check-stored-modules.py builds these crates into one directory
+#   too and gets the stored bytes. What a crate leaves is named for the
+#   crate (<crate>.wasm), so no two of them may have one name.
 # - The lock file is the one checked in (`--locked`, as the build's other
 #   cargo commands have it). `cargo-psibase build` hands no argument on to
 #   cargo, so the check is the `cargo metadata --locked` that runs first (as
@@ -1504,10 +1516,13 @@ cargo_psibase_package(
 #   depends on by path (rust/psibase, psio, ...), with their workspaces'
 #   manifests and lock files; cargo-psibase; and the tester, which writes
 #   the schema. So a change in the SDK builds the service again.
-# - One of these commands runs at a time (the pool): each is a cargo build
-#   of its own in a target directory of its own, and ninja would otherwise
-#   start all of them at once.
+# - One of these commands runs at a time (the pool): cargo lets one build
+#   at a time into a target directory, and ninja would otherwise start all
+#   of them at once, each holding one of its places while it waits.
+# tools/build-time/check-rust-services.py holds a configured build to these
+# (the ctest entry rust-services-one-target-folder).
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS cargo_psibase_service=1)
+set(PSIBASE_RUST_SERVICES_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/rust-services-target)
 function(cargo_psibase_service target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MANIFEST;CRATE;WASM;SCHEMA;UI_EVENTS;QUERY_SCHEMA" "")
     if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_MANIFEST OR NOT ARG_CRATE OR NOT ARG_WASM OR NOT ARG_SCHEMA)
@@ -1515,8 +1530,7 @@ function(cargo_psibase_service target)
     endif()
     get_filename_component(manifest ${ARG_MANIFEST} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
     get_filename_component(crate-dir ${manifest} DIRECTORY)
-    file(RELATIVE_PATH crate-path ${CMAKE_CURRENT_SOURCE_DIR} ${crate-dir})
-    set(target-dir ${CMAKE_CURRENT_BINARY_DIR}/${crate-path}/target)
+    set(target-dir ${PSIBASE_RUST_SERVICES_TARGET})
     set(wasm ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.wasm)
     set(schema ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.schema.json)
     # (written again by every run of the command: the module is removed
