@@ -99,9 +99,7 @@ fn store_in(chain: &Chain, who: AccountNumber, bytes: &[u8], tier: u8) -> Cid {
 
 /// A row of content as it is in a database, read from outside any service.
 fn content(chain: &Chain, db: DbId, table: u16, hash: &[u8; 32]) -> Option<Vec<u8>> {
-    let mut key = psio::to_key(&(IPFS, table));
-    key.extend_from_slice(hash);
-    chain.kv_get_bytes(db, &key)
+    chain.kv_get_bytes(db, &content_key(table, hash))
 }
 
 fn bytes_in(chain: &Chain, db: DbId, hash: &[u8; 32]) -> Option<Vec<u8>> {
@@ -1609,6 +1607,166 @@ fn the_store_says_which_database_and_whole_key_hold_a_chunks_bytes_and_the_row_t
     chain.select_chain();
     assert!(crate::store::chunk_row(IPFS, &hash).is_none());
     Ok(())
+}
+
+/// What a program outside the chain knows of a chunk, it knows through the
+/// store's format (`core::stored_chunk`): the whole keys of a chunk's two
+/// rows, how its small row is read, and the check of bytes against the
+/// hash that names them. Here each is held to the rows THE SERVICE wrote,
+/// read raw from outside any service, and to `vectors/chunk-rows.json`
+/// (which the format's own test reads too): a node that writes an image
+/// of a chain, and one that loads it, read these rows by these functions.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_chunks_two_rows_are_at_the_keys_the_format_gives_its_small_row_reads_as_size_count_and_tier_and_the_formats_check_is_the_stores(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use core::stored_chunk;
+    let (alice, bob) = people(&chain);
+    let json: serde_json::Value =
+        serde_json::from_str(include_str!("../../vectors/chunk-rows.json")).unwrap();
+    assert_eq!(
+        json["serviceNumberHex"].as_str(),
+        Some(core::hex(&IPFS.value.to_be_bytes()).as_str()),
+        "the file's keys are those of the account ipfs"
+    );
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+    let bytes_of = |case: &serde_json::Value| match case["pattern"].as_u64() {
+        Some(size) => core::pattern(size as usize),
+        None => text(&case["text"]).into_bytes(),
+    };
+    let stored = json["stored"].as_array().unwrap();
+    assert_eq!(stored.len(), 3);
+    for case in stored {
+        let name = text(&case["name"]);
+        let bytes = bytes_of(case);
+        let hash = core::sha256(&bytes);
+        let tier = case["tier"].as_u64().unwrap() as u8;
+        let refs = case["refs"].as_u64().unwrap() as u32;
+        // Put through the service, by as many accounts as the case says hold it.
+        for who in [alice, bob].into_iter().take(refs as usize) {
+            Wrapper::push_from(&chain, who)
+                .putChunks(
+                    vec![ChunkIn {
+                        hash,
+                        data: bytes.clone(),
+                    }],
+                    tier,
+                )
+                .get()?;
+        }
+        chain.finish_block();
+        // The keys the format gives are the file's ...
+        let data_key = stored_chunk::data_key(IPFS.value, &hash);
+        let row_key = stored_chunk::row_key(IPFS.value, &hash);
+        assert_eq!(
+            (core::hex(&data_key), core::hex(&row_key)),
+            (text(&case["dataKey"]), text(&case["rowKey"])),
+            "{name}"
+        );
+        assert_eq!(data_key, chunk_key_spelled_out(&hash), "{name}");
+        assert_eq!(
+            stored_chunk::hash_of_data_key(IPFS.value, &data_key),
+            Some(hash),
+            "{name}: the key of a chunk's bytes names the chunk"
+        );
+        // ... and the service's rows are there: the bytes in the database of the tier, and in no other,
+        let (db, other) = if tier == core::REPLICATED {
+            (DbId::WriteOnly, DbId::Service)
+        } else {
+            (DbId::Service, DbId::WriteOnly)
+        };
+        assert_eq!(
+            chain.kv_get_bytes(db, &data_key).as_deref(),
+            Some(&bytes[..]),
+            "{name}"
+        );
+        assert!(chain.kv_get_bytes(other, &data_key).is_none(), "{name}");
+        // the small row in the service database, byte for byte the file's.
+        let row = chain
+            .kv_get_bytes(DbId::Service, &row_key)
+            .unwrap_or_else(|| panic!("{name}: the small row is at the key the format gives"));
+        assert_eq!(core::hex(&row), text(&case["row"]), "{name}");
+        // The format's reader says of it what the service's own table does.
+        let read = stored_chunk::read_row(&row)
+            .unwrap_or_else(|| panic!("{name}: the format reads the service's row"));
+        let own = chunk(&chain, &bytes).unwrap();
+        assert_eq!(
+            (read.hash, read.size, read.refs, read.tier),
+            (hash, bytes.len() as u32, refs, tier),
+            "{name}"
+        );
+        assert_eq!(
+            (read.hash, read.size, read.refs, read.tier),
+            (own.hash, own.size, own.refs, own.tier),
+            "{name}"
+        );
+        // A row cut short, or with a byte more, is not read as one.
+        assert!(stored_chunk::read_row(&row[..row.len() - 1]).is_none());
+        assert!(stored_chunk::read_row(&[&row[..], &[0]].concat()).is_none());
+        // The stored bytes pass the check.
+        assert_eq!(stored_chunk::fault(&hash, &bytes), None, "{name}");
+    }
+    // The numbers the keys are made of are the service's own.
+    assert_eq!(
+        (stored_chunk::DATA, stored_chunk::TABLE),
+        (CHUNK_DATA, <ChunkTable as Table<Chunk>>::TABLE_INDEX)
+    );
+    // A key that is not one of a chunk's bytes names no chunk: another
+    // service's, another number, a byte short, a byte more.
+    let hash = core::sha256(b"x");
+    let key = stored_chunk::data_key(IPFS.value, &hash);
+    for not_one in [
+        stored_chunk::data_key(account!("alice").value, &hash),
+        stored_chunk::row_key(IPFS.value, &hash),
+        key[..41].to_vec(),
+        [&key[..], &[0]].concat(),
+        content_key(NODE_LINKS, &hash),
+    ] {
+        assert_eq!(
+            stored_chunk::hash_of_data_key(IPFS.value, &not_one),
+            None,
+            "{}",
+            core::hex(&not_one)
+        );
+    }
+    // What the check passes and what it refuses, and the service refuses
+    // the same bytes in the same words.
+    for case in json["accepted"].as_array().unwrap() {
+        let bytes = bytes_of(case);
+        let hash = core::digest_of_hex(&text(&case["hash"])).unwrap();
+        assert_eq!(stored_chunk::fault(&hash, &bytes), None, "{}", case["name"]);
+    }
+    let refusals = json["refused"].as_array().unwrap();
+    assert_eq!(refusals.len(), 3);
+    for case in refusals {
+        let bytes = bytes_of(case);
+        let hash = core::digest_of_hex(&text(&case["hash"])).unwrap();
+        let says = text(&case["says"]);
+        assert_eq!(
+            stored_chunk::fault(&hash, &bytes),
+            Some(says.as_str()),
+            "{}",
+            case["name"]
+        );
+        for tier in [core::OBJECTIVE, core::REPLICATED] {
+            let said = refused(Wrapper::push_from(&chain, alice).putChunks(
+                vec![ChunkIn {
+                    hash,
+                    data: bytes.clone(),
+                }],
+                tier,
+            ));
+            assert!(said.contains(&says), "{}: {said}", case["name"]);
+        }
+    }
+    Ok(())
+}
+
+/// The whole key of a row of content under `(ipfs, table)`.
+fn content_key(table: u16, hash: &[u8; 32]) -> Vec<u8> {
+    let mut key = psio::to_key(&(IPFS, table));
+    key.extend_from_slice(hash);
+    key
 }
 
 #[psibase::test_case(packages("Ipfs"))]

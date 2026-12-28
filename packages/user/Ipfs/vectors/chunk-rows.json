@@ -1,0 +1,84 @@
+{
+  "about": [
+    "The two rows of a chunk as the store keeps them (FORMAT.md, \"Where a chunk's bytes are kept\"),",
+    "for the account ipfs, and what the store says of bytes that are not a chunk's.",
+    "serviceNumberHex: the account's 64-bit number, as its 8 bytes in a key (big-endian).",
+    "dataKey: the whole key of the row of the chunk's bytes, in the database of its tier (0: service,",
+    "1: write-only): the account (8 bytes, big-endian), 100 (2 bytes, big-endian), the sha-256.",
+    "rowKey: the whole key of its small row in the service database: the account, 1 (the chunk",
+    "table, 2 bytes, big-endian), 0 (the table's first index, 1 byte), the sha-256.",
+    "row: that row's value (PSSZ): 41 (1 byte: the bytes that follow), the sha-256, the size and",
+    "the count (4 bytes each, little-endian), the tier (1 byte).",
+    "Held to by the store's own functions (core/src/lib.rs, stored_chunk) and by the rows the",
+    "service writes on a chain (service/src/tests.rs)."
+  ],
+  "service": "ipfs",
+  "serviceNumberHex": "175ae3dc00000000",
+  "stored": [
+    {
+      "name": "objective",
+      "text": "bytes a transaction can read",
+      "tier": 0,
+      "refs": 1,
+      "size": 28,
+      "hash": "67e9b72ce8aa8428ed7efe4b78da01de4f37c77a896a5b3b75dfa2fba2818f08",
+      "dataKey": "175ae3dc00000000006467e9b72ce8aa8428ed7efe4b78da01de4f37c77a896a5b3b75dfa2fba2818f08",
+      "rowKey": "175ae3dc0000000000010067e9b72ce8aa8428ed7efe4b78da01de4f37c77a896a5b3b75dfa2fba2818f08",
+      "row": "2967e9b72ce8aa8428ed7efe4b78da01de4f37c77a896a5b3b75dfa2fba2818f081c0000000100000000"
+    },
+    {
+      "name": "replicated",
+      "text": "bytes only a query can read",
+      "tier": 1,
+      "refs": 1,
+      "size": 27,
+      "hash": "ac75093c0dc5dcd93f99255002feeca1038f3b19ae61bc190ac64ac79ab0f273",
+      "dataKey": "175ae3dc000000000064ac75093c0dc5dcd93f99255002feeca1038f3b19ae61bc190ac64ac79ab0f273",
+      "rowKey": "175ae3dc00000000000100ac75093c0dc5dcd93f99255002feeca1038f3b19ae61bc190ac64ac79ab0f273",
+      "row": "29ac75093c0dc5dcd93f99255002feeca1038f3b19ae61bc190ac64ac79ab0f2731b0000000100000001"
+    },
+    {
+      "name": "replicated, held by two",
+      "text": "bytes two accounts hold",
+      "tier": 1,
+      "refs": 2,
+      "size": 23,
+      "hash": "eeb1db24851d41c9f73165993cc7488ed3e42b8ce5a9e47cef362a98779355b0",
+      "dataKey": "175ae3dc000000000064eeb1db24851d41c9f73165993cc7488ed3e42b8ce5a9e47cef362a98779355b0",
+      "rowKey": "175ae3dc00000000000100eeb1db24851d41c9f73165993cc7488ed3e42b8ce5a9e47cef362a98779355b0",
+      "row": "29eeb1db24851d41c9f73165993cc7488ed3e42b8ce5a9e47cef362a98779355b0170000000200000001"
+    }
+  ],
+  "accepted": [
+    {
+      "name": "no bytes",
+      "pattern": 0,
+      "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "the most bytes",
+      "pattern": 1048576,
+      "hash": "ca6073392ee71dbd1a2d356c3caa233f8f828ae17f8f8ba8570ee3491be128ab"
+    }
+  ],
+  "refused": [
+    {
+      "name": "one byte changed",
+      "text": "Bytes a transaction can read",
+      "hash": "67e9b72ce8aa8428ed7efe4b78da01de4f37c77a896a5b3b75dfa2fba2818f08",
+      "says": "a chunk's bytes do not have the hash given for them"
+    },
+    {
+      "name": "one byte more than the most",
+      "pattern": 1048577,
+      "hash": "dcb817e18265785736568cf5c70d34a3dbb83af4b943e2af23eb3aa28c4c2eaf",
+      "says": "a chunk is at most 1048576 bytes"
+    },
+    {
+      "name": "too long and not its hash: the length is said",
+      "pattern": 1048577,
+      "hash": "67e9b72ce8aa8428ed7efe4b78da01de4f37c77a896a5b3b75dfa2fba2818f08",
+      "says": "a chunk is at most 1048576 bytes"
+    }
+  ]
+}

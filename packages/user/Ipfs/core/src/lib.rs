@@ -2142,6 +2142,112 @@ pub mod compress {
     }
 }
 
+/// A chunk as the store keeps it, for whoever reads the store's rows from
+/// OUTSIDE the chain's services: a node that writes an image of a chain (a
+/// snapshot file) and a node that loads one. WHICH two rows a chunk has,
+/// the whole key of each as a database has it, what the small row says,
+/// and the check of bytes against the hash that names them. The service
+/// makes its keys and checks what it is given by these functions, and its
+/// table of chunks is held to the row here by `vectors/chunk-rows.json`
+/// and by the service's test of the rows it writes on a chain.
+///
+/// The service's account is given as its number (the value of the
+/// chain's `AccountNumber`): this crate does not depend on the chain's.
+pub mod stored_chunk {
+    use super::{sha256, Digest, CHUNK};
+
+    /// The number of the service's table of chunks: a row for each chunk,
+    /// its size, count and tier, under the chunk's hash.
+    pub const TABLE: u16 = 1;
+    /// The number under which a chunk's bytes are kept, raw, under the
+    /// chunk's hash: in the service database ([`super::OBJECTIVE`]) or in
+    /// the write-only database ([`super::REPLICATED`]).
+    pub const DATA: u16 = 100;
+    /// How long the whole key of a chunk's bytes is.
+    pub const DATA_KEY_BYTES: usize = 42;
+
+    /// What is said of bytes that are more than a chunk may be.
+    pub const TOO_LONG: &str = "a chunk is at most 1048576 bytes";
+    /// What is said of bytes whose sha-256 is not the hash that names them.
+    pub const WRONG_HASH: &str = "a chunk's bytes do not have the hash given for them";
+
+    /// Whether `bytes` are the chunk that `hash` names: none, or what is
+    /// wrong with them, in the words the store refuses them with (the
+    /// length first). The ONE check of a chunk's bytes: what `putChunks`
+    /// asks of what it is given, and what a node asks of a row of chunk
+    /// bytes it takes from a file or writes to one.
+    pub fn fault(hash: &Digest, bytes: &[u8]) -> Option<&'static str> {
+        if bytes.len() > CHUNK {
+            return Some(TOO_LONG);
+        }
+        if sha256(bytes) != *hash {
+            return Some(WRONG_HASH);
+        }
+        None
+    }
+
+    /// What the key of every chunk's bytes begins with, 10 bytes: the
+    /// account (8 bytes, big-endian), then [`DATA`] (2 bytes, big-endian).
+    pub fn data_prefix(service: u64) -> Vec<u8> {
+        psio::to_key(&(service, DATA))
+    }
+
+    /// The WHOLE key of the row of a chunk's bytes, as the database of
+    /// its tier has it ([`DATA_KEY_BYTES`]): [`data_prefix`], then the
+    /// sha-256 of the bytes. The row's value is the bytes and nothing else.
+    pub fn data_key(service: u64, hash: &Digest) -> Vec<u8> {
+        let mut key = data_prefix(service);
+        key.extend_from_slice(hash);
+        key
+    }
+
+    /// The hash of the chunk whose bytes are kept under `key`; none when
+    /// `key` is not the whole key of a chunk's bytes of `service`.
+    pub fn hash_of_data_key(service: u64, key: &[u8]) -> Option<Digest> {
+        key.strip_prefix(data_prefix(service).as_slice())?
+            .try_into()
+            .ok()
+    }
+
+    /// What the key of every chunk's small row begins with, 11 bytes: the
+    /// account, then [`TABLE`] (2 bytes, big-endian), then 0 (1 byte: the
+    /// table's first index, by the chunk's hash).
+    pub fn row_prefix(service: u64) -> Vec<u8> {
+        let mut key = psio::to_key(&(service, TABLE));
+        key.push(0);
+        key
+    }
+
+    /// The WHOLE key of a chunk's small row, in the service database:
+    /// [`row_prefix`], then the sha-256 of the chunk's bytes.
+    pub fn row_key(service: u64, hash: &Digest) -> Vec<u8> {
+        let mut key = row_prefix(service);
+        key.extend_from_slice(hash);
+        key
+    }
+
+    /// A chunk's small row, as the service's table of chunks has it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+    pub struct Row {
+        /// The sha-256 of the chunk's bytes.
+        pub hash: Digest,
+        /// How many bytes it has.
+        pub size: u32,
+        /// How many nodes, folders and uploaders hold it. 0: it waits to
+        /// be released; until it is, its rows are there.
+        pub refs: u32,
+        /// Where its bytes are: [`super::OBJECTIVE`] or [`super::REPLICATED`].
+        pub tier: u8,
+    }
+
+    /// The small row whose stored value is `value`; none when `value` is
+    /// not exactly one (bytes nobody vouches for: a row of a file).
+    pub fn read_row(value: &[u8]) -> Option<Row> {
+        let row: Row = psio::from_pssz(value).ok()?;
+        (psio::to_pssz(&row) == value).then_some(row)
+    }
+}
+
 /// The test inputs of `vectors/vectors.json`: byte `i` is the top byte of
 /// `i * 2654435761` (mod 2^32).
 pub fn pattern(size: usize) -> Vec<u8> {
@@ -3094,6 +3200,109 @@ mod tests {
         assert_eq!(find(&view, "lahl5g6q6hxia"), None);
         // The IPFS form of the folder (what its id is of) has the names as they are.
         assert_eq!(to.cid, folder_id(&to.entries).0);
+    }
+
+    /// `vectors/chunk-rows.json`: the whole keys of a chunk's two rows, its
+    /// small row, and the check of bytes against the hash that names them.
+    /// The service's test reads the same file and holds the rows the
+    /// service writes on a chain to it (`service/src/tests.rs`).
+    #[test]
+    fn a_chunks_two_rows_and_the_check_of_its_bytes_are_the_vectors() {
+        let json: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/chunk-rows.json")).unwrap();
+        let service = u64::from_str_radix(json["serviceNumberHex"].as_str().unwrap(), 16).unwrap();
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+        let bytes_of = |case: &serde_json::Value| match case["pattern"].as_u64() {
+            Some(size) => pattern(size as usize),
+            None => text(&case["text"]).into_bytes(),
+        };
+        let stored = json["stored"].as_array().unwrap();
+        assert_eq!(stored.len(), 3);
+        for case in stored {
+            let name = text(&case["name"]);
+            let bytes = bytes_of(case);
+            let hash = sha256(&bytes);
+            assert_eq!(hex(&hash), text(&case["hash"]), "{name}");
+            // The keys: 42 bytes and 43.
+            let data_key = stored_chunk::data_key(service, &hash);
+            let row_key = stored_chunk::row_key(service, &hash);
+            assert_eq!(hex(&data_key), text(&case["dataKey"]), "{name}");
+            assert_eq!(hex(&row_key), text(&case["rowKey"]), "{name}");
+            assert_eq!(
+                (data_key.len(), row_key.len()),
+                (stored_chunk::DATA_KEY_BYTES, 43)
+            );
+            assert!(data_key.starts_with(&stored_chunk::data_prefix(service)));
+            assert!(row_key.starts_with(&stored_chunk::row_prefix(service)));
+            // A key of a chunk's bytes names its chunk; no other key does.
+            assert_eq!(
+                stored_chunk::hash_of_data_key(service, &data_key),
+                Some(hash)
+            );
+            assert_eq!(stored_chunk::hash_of_data_key(service, &row_key), None);
+            assert_eq!(stored_chunk::hash_of_data_key(service + 1, &data_key), None);
+            assert_eq!(
+                stored_chunk::hash_of_data_key(service, &data_key[..41]),
+                None
+            );
+            assert_eq!(
+                stored_chunk::hash_of_data_key(service, &[&data_key[..], &[0]].concat()),
+                None
+            );
+            // The small row: read, and written again, it is the vector's.
+            let row = unhex(&text(&case["row"])).unwrap();
+            let read = stored_chunk::read_row(&row).expect("a chunk's small row");
+            assert_eq!(
+                (
+                    read.hash,
+                    read.size as u64,
+                    read.refs as u64,
+                    read.tier as u64
+                ),
+                (
+                    hash,
+                    bytes.len() as u64,
+                    case["refs"].as_u64().unwrap(),
+                    case["tier"].as_u64().unwrap()
+                ),
+                "{name}"
+            );
+            assert_eq!(psio::to_pssz(&read), row, "{name}");
+            // Cut short, or with a byte more, it is not a chunk's small row.
+            assert_eq!(stored_chunk::read_row(&row[..row.len() - 1]), None);
+            assert_eq!(stored_chunk::read_row(&[&row[..], &[0]].concat()), None);
+            assert_eq!(stored_chunk::read_row(&[]), None);
+            assert_eq!(stored_chunk::fault(&hash, &bytes), None, "{name}");
+        }
+        for case in json["accepted"].as_array().unwrap() {
+            let hash = digest_of_hex(&text(&case["hash"])).unwrap();
+            assert_eq!(
+                stored_chunk::fault(&hash, &bytes_of(case)),
+                None,
+                "{}",
+                case["name"]
+            );
+        }
+        let refused = json["refused"].as_array().unwrap();
+        assert_eq!(refused.len(), 3);
+        for case in refused {
+            let hash = digest_of_hex(&text(&case["hash"])).unwrap();
+            assert_eq!(
+                stored_chunk::fault(&hash, &bytes_of(case)),
+                Some(text(&case["says"]).as_str()),
+                "{}",
+                case["name"]
+            );
+        }
+        // The two refusals are these words, and the length is the one of `CHUNK`.
+        assert_eq!(
+            stored_chunk::TOO_LONG,
+            format!("a chunk is at most {CHUNK} bytes")
+        );
+        assert_eq!(
+            stored_chunk::WRONG_HASH,
+            "a chunk's bytes do not have the hash given for them"
+        );
     }
 }
 

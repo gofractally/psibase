@@ -312,20 +312,10 @@ pub mod read {
         if row.refs == 0 {
             return None;
         }
-        // A replicated chunk's bytes are in the write-only database, which
+        // The rows of its tier, as the store says where they are: a
+        // replicated chunk's bytes are in the write-only database, which
         // a query may read (and a transaction may not).
-        if row.tier == core::REPLICATED {
-            let handle = psibase::KvHandle::new(
-                psibase::DbId::WriteOnly,
-                &psio::to_key(&(IPFS, CHUNK_DATA)),
-                KvMode::Read,
-            );
-            return psibase::kv_get_bytes(&handle, hash);
-        }
-        psibase::kv_get_bytes(
-            &ipfs::store::chunk_data(IPFS, core::OBJECTIVE, KvMode::Read),
-            hash,
-        )
+        psibase::kv_get_bytes(&ipfs::store::chunk_data(IPFS, row.tier, KvMode::Read), hash)
     }
 
     /// Where a chunk's bytes are: 0 objective, 1 replicated; -1: not

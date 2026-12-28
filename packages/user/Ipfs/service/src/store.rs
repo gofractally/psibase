@@ -28,9 +28,17 @@ const BEING_RELEASED: &str = "that is being released: call collect, then try aga
 
 // ---- content: rows written once ----
 
+// The table of chunks here is the one the store's format names
+// (`core::stored_chunk`, which a node reads the store's rows by).
+const _: () = assert!(<ChunkTable as Table<Chunk>>::TABLE_INDEX == core::stored_chunk::TABLE);
+
 /// The rows of the chunks' bytes, in the database of a tier.
 pub fn chunk_data(service: AccountNumber, tier: u8, mode: KvMode) -> KvHandle {
-    KvHandle::new(chunk_db(tier), &psio::to_key(&(service, CHUNK_DATA)), mode)
+    KvHandle::new(
+        chunk_db(tier),
+        &core::stored_chunk::data_prefix(service.value),
+        mode,
+    )
 }
 
 /// The database a tier's chunk bytes are in.
@@ -51,9 +59,7 @@ pub fn chunk_db(tier: u8) -> DbId {
 /// - 2: `CHUNK_DATA` (100), big-endian;
 /// - 32: the sha-256 of the chunk's bytes.
 pub fn chunk_data_key(service: AccountNumber, hash: &Checksum256) -> Vec<u8> {
-    let mut key = psio::to_key(&(service, CHUNK_DATA));
-    key.extend_from_slice(hash);
-    key
+    core::stored_chunk::data_key(service.value, hash)
 }
 
 /// Where a stored chunk's bytes are: the database of its tier and the
@@ -450,14 +456,9 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
     require_tier(tier);
     let data = chunk_data_to_write(tier);
     for chunk in chunks {
-        require(
-            chunk.data.len() <= CHUNK,
-            "a chunk is at most 1048576 bytes",
-        );
-        require(
-            core::sha256(&chunk.data) == chunk.hash,
-            "a chunk's bytes do not have the hash given for them",
-        );
+        if let Some(fault) = core::stored_chunk::fault(&chunk.hash, &chunk.data) {
+            fail(fault);
+        }
         keep_chunk(sender, chunk.hash, &chunk.data, tier, &data);
     }
 }

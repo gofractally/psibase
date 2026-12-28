@@ -452,8 +452,8 @@ pub mod tables {
     // CONTENT: written once under its hash, never rewritten, removed when
     // released. The key is the 32 bytes of the hash under `(ipfs, index)`.
 
-    /// A chunk's bytes, raw.
-    pub const CHUNK_DATA: u16 = 100;
+    /// A chunk's bytes, raw (the number is the store's format's).
+    pub const CHUNK_DATA: u16 = crate::core::stored_chunk::DATA;
     /// A node's links: its children's hashes in order (PSSZ: a list of
     /// 32-byte hashes).
     pub const NODE_LINKS: u16 = 101;
