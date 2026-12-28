@@ -586,6 +586,16 @@ it: it served another app's plugin; or another app's plugin
 added to it; unattended that needs `--yes`) and for what a plugin itself
 asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
 
+One kind of what crosses apps is not asked about: a transaction that holds
+an action of an account-control service (`accounts` and the service it
+fronts, the `auth-` services, `staged-tx`, `packages`, `transact`,
+`key-roots`). Such an action is approved in its owning app's own view, and
+clpsi's question, which is about the whole transaction, is not that
+approval. The broker refuses the transaction where it leaves and clpsi is
+not handed it: the plugin is answered `an action of <service> is never
+signed on a confirmation: it is approved in a page of <app>`, with a person
+at the terminal, with nobody, or under `--yes`.
+
 What no view asked for (a plugin acting on an event, a timer or a wake) is
 not signed, with one way through: SENDING IN THE BACKGROUND
 (`packages/user/Supervisor/BACKGROUND-SEND.md` is the rule, the same in the
@@ -638,9 +648,19 @@ the request the opener was serving.
   redirect to the wallet's own view that profiles uses.
 - **Fuel is refilled only where `vserver` has a client plugin.** Before a
   transaction is signed the broker asks the fuel app's plugin (see `Fuel`
-  in the design page); nothing serves that plugin from a package yet, so
-  it is named with `--dev vserver=<dir>`. Without it clpsi logs once that
-  fuel is not kept up, and an account that only ever uses clpsi runs dry
+  in the design page). The `VirtualServer` package serves that plugin
+  (`/client/client-plugin.wasm`, and the terminal view `/cli/cli.wasm`)
+  from `vserver`'s site; `--dev vserver=<dir>` names a directory in its
+  place. Where the site's answer is about the file and gives no module
+  (404, or any status but 401, 403 and 5xx; a file that is no module),
+  clpsi logs once that fuel is not kept up and asks nobody again in that
+  run. Where the fetch got no answer about the file (the sign-in not
+  taken, 401 or 403, 5xx, the node not reached) clpsi logs that once and
+  asks again at each transaction. What the plugins add leads the
+  transaction; where it holds an account-control service's action, none
+  of it does and the log names the service. A chain of the `Minimal` set
+  installs no `VirtualServer` and bills nothing. Where a network bills
+  and fuel is not kept up, an account that only ever uses clpsi runs dry
   in the end (its transactions then fail with the kind `out-of-fuel`).
 - **No hash to ask the node for**: a module is fetched each start; `cache/`
   only keeps what ran.

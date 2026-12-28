@@ -4910,7 +4910,11 @@ impl Driver {
         }
         // THE GUARDED SERVICES AND THE FRONTS, by the one rule every host
         // keeps (`psibase_broker::broker::guarded_refusal`; the browser's is
-        // consent.ts): asked about or not, such a transaction is not signed.
+        // consent.ts): by whose page started it, whose plugin submitted,
+        // under whose permission and who joined. A transaction the person
+        // would be asked about that holds an account-control service's
+        // action is not handed here: the broker refuses it where it leaves
+        // (`Broker::hand_to_driver`).
         if let Some(why) = psibase_broker::broker::guarded_refusal(
             &call.origin,
             &call.app,
@@ -11474,6 +11478,121 @@ pub(crate) mod tests {
             "{}",
             refusal(&shop, 32)
         );
+        // ON A CONFIRMATION: a transaction the person is asked about that holds an account-control service's
+        // action is refused by the broker where it leaves, in one sentence, whoever is at the terminal: a
+        // person, nobody, or a run with `--yes`. Three ways it comes to be asked about, each with packages
+        // and with accounts in that place:
+        //   plain    its plugin adds the action WITHOUT the word that the user allowed it; mall submits;
+        //   mixed    its plugin adds it WITH the word, and shop's plugin adds one of shop's without; mall
+        //            submits;
+        //   serving  its plugin sends its own action with a plain `submit` while it serves mall's plugin.
+        // WHY `waiting` IS READ, and not `question`: a transaction that reaches this host is kept in
+        // `Driver::waiting` from the moment it arrives, and the question about it is put from there a step
+        // later, once its actions are described. Nothing waits: nothing is asked about, signed or declined
+        // here. (`question` is empty right after a submit whatever the broker handed over.)
+        let outcome = |plugin: &Fake, number: u64| -> String {
+            match plugin.replies(number).as_slice() {
+                [] => "(not answered)".to_string(),
+                [(method, body)] if method == ERROR => {
+                    psio::from_pssz::<String>(body).unwrap_or_default()
+                }
+                replies => format!("{} answers, the first `{}`", replies.len(), replies[0].0),
+            }
+        };
+        let (mut seen, mut expected) = (Vec::new(), Vec::new());
+        let mut number = 100;
+        for (who, unattended) in [
+            ("a person", None),
+            ("nobody", Some(false)),
+            ("--yes", Some(true)),
+        ] {
+            driver.terminal(1).unattended = unattended.map(|approve| Unattended { approve });
+            for (plugin, app, serving, added, service, own) in [
+                (
+                    &packages,
+                    "packages",
+                    at_packages,
+                    "install".to_string(),
+                    "packages",
+                    "install",
+                ),
+                (
+                    &accounts,
+                    "accounts",
+                    at_accounts,
+                    host::fronted_method("setcode", "setCode"),
+                    "setcode",
+                    "setAuthServ",
+                ),
+            ] {
+                for way in ["plain", "mixed", "serving"] {
+                    number += 10;
+                    let (answered, at, named) = if way == "serving" {
+                        asks_host(
+                            &mut driver,
+                            plugin,
+                            app,
+                            Some(serving),
+                            number,
+                            "submit",
+                            &(one(own),),
+                        );
+                        (plugin, number, app)
+                    } else {
+                        let handle = open(&mut driver, number);
+                        if way == "plain" {
+                            asks_host(
+                                &mut driver,
+                                plugin,
+                                app,
+                                Some(serving),
+                                number + 2,
+                                "tx_add",
+                                &(handle, one(&added)),
+                            );
+                        } else {
+                            asks_host(
+                                &mut driver,
+                                plugin,
+                                app,
+                                Some(serving),
+                                number + 2,
+                                "tx_add_allowed",
+                                &(handle, one(&added), 1u8),
+                            );
+                            asks_host(
+                                &mut driver,
+                                &shop,
+                                "shop",
+                                Some(at_shop),
+                                number + 3,
+                                "tx_add",
+                                &(handle, one("pay")),
+                            );
+                        }
+                        asks_host(
+                            &mut driver,
+                            &mall,
+                            "mall",
+                            Some(at_mall),
+                            number + 4,
+                            "tx_submit",
+                            &(handle,),
+                        );
+                        (&mall, number + 4, service)
+                    };
+                    seen.push((who, app, way, outcome(answered, at), driver.waiting.len()));
+                    expected.push((
+                        who,
+                        app,
+                        way,
+                        format!("an action of {named} is never signed on a confirmation: it is approved in a page of {app}"),
+                        0,
+                    ));
+                }
+            }
+        }
+        assert_eq!(seen, expected);
     }
 
     #[tokio::test]

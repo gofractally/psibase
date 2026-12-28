@@ -218,18 +218,23 @@
 // DENYLIST (policy, by service): the account-control services. Their
 // actions are sent from their own apps' pages (OWN; at the app's own
 // address or in the dock): never under a
-// standing permission, never by confirmation, and never as a joined
-// service's, WITH ONE EXCEPTION (`JOINABLE_GUARDED`, the owner's ruling:
-// "the app store asks Home to ask Accounts to setCode; the Accounts client
-// plugin can cache a permission to always trust the app store"):
+// standing permission, never by confirmation (the broker hands no host a
+// transaction to confirm that holds one: it refuses it where it leaves,
+// `hand_to_driver` in rust/psibase_broker), and never as a joined
+// service's, WITH ONE EXCEPTION (`JOINABLE_GUARDED`: another app has an
+// account's code set by asking the accounts plugin, on the person's
+// approval in accounts' own view, which that plugin may keep as an
+// "always trust" of that app):
 // `accounts`, and only it, may be a JOINED service on another app's page,
 // `once` or `standing` as any joined service is (on its plugin's word: the
 // "always trust" is a row of the accounts plugin's own, WHOSE THE DECISION
 // IS, above), and its joined actions may be its own and those of the
 // services it fronts (setcode's). Nothing is signed `under` it, as under
-// any DENYLIST service. WHEN CONFIRMED IS BUILT it must ask
-// `denied` of EVERY action's service, not of one name: a confirmed
-// transaction may hold actions of several services.
+// any DENYLIST service. The broker's rule about a confirmation asks
+// `guarded` of EVERY action's service, not of one name: a transaction to
+// confirm may hold actions of several services. WHEN CONFIRMED IS BUILT
+// HERE it must ask `denied` of every action's service likewise, on the
+// bytes it is handed.
 //
 // NOTHING IS ADDED AFTER THE CHECK. The check answers the exact list of
 // actions it allowed (`checked.actions`) and the exact evidence
