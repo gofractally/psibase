@@ -8,7 +8,13 @@ if(NOT EXISTS ${DEP_PREFIX}/${SQLITE3_EXTRACTED}/sqlite3.c)
     execute_process(
         WORKING_DIRECTORY ${DEP_PREFIX}
         COMMAND tar xf ${sqlite3_archive}
+        RESULT_VARIABLE sqlite3_unpacked
     )
+    if(NOT sqlite3_unpacked EQUAL 0)
+        file(REMOVE_RECURSE ${DEP_PREFIX}/${SQLITE3_EXTRACTED})
+        message(FATAL_ERROR
+            "sqlite was not unpacked: tar ended with ${sqlite3_unpacked} on ${sqlite3_archive}")
+    endif()
 endif()
 
 add_library(sqlite3 src/os.cpp ${DEP_PREFIX}/${SQLITE3_EXTRACTED}/sqlite3.c)

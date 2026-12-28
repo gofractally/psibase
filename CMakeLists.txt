@@ -292,7 +292,6 @@ elseif(${CMAKE_HOST_SYSTEM_NAME} STREQUAL "Linux")
 endif()
 
 if(DEFINED WASI_SDK_PREFIX)
-    ProcessorCount(NUM_PROCS)
     # Botan is used by verify-r1 and by the key libraries of AuthSig (Spki,
     # PrivateKeyInfo) and XKeys. The kinds of keys supported need to be
     # configured here.  We use a minimized build to keep the size of the services
@@ -337,7 +336,10 @@ if(DEFINED WASI_SDK_PREFIX)
         set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
     endif()
     # PSIBASE_WASM_DEPS_DIR: the directory the wasm libraries are kept in for
-    # every build directory of a machine, or OFF. That file says which.
+    # every build directory of a machine, or OFF. PSIBASE_WASM_DEPS_JOBS: the
+    # number of jobs of the build of one of them (Botan and BearSSL below;
+    # zlib, gmp and OpenSSL in the wasm project). That file says which, and
+    # how many.
     include(cmake/WasmDeps.cmake)
 
     # wasm_archive(<variable> <url> <file name> <sha256>)
@@ -351,9 +353,10 @@ if(DEFINED WASI_SDK_PREFIX)
     # directory downloads nothing.
     #
     # Two build directories that are configured at once are safe. An archive
-    # is fetched under a lock, under another name, and gets its name when it
-    # is whole and has the hash; a file with the name is never written to, so
-    # a build that unpacks it at that moment reads a whole file.
+    # is fetched under a lock, by download (cmake/WasmDeps.cmake): under
+    # another name, and it gets its name when it is whole and has the hash. A
+    # file with the name is never written to, so a build that unpacks it at
+    # that moment reads a whole file.
     function(wasm_archive variable url name sha256)
         if(NOT PSIBASE_WASM_DEPS_DIR)
             set(${variable} ${url} PARENT_SCOPE)
@@ -362,25 +365,7 @@ if(DEFINED WASI_SDK_PREFIX)
         set(path ${PSIBASE_WASM_DEPS_DIR}/${name})
         file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
         file(LOCK ${PSIBASE_WASM_DEPS_DIR}/archives.lock GUARD FUNCTION)
-        set(have)
-        if(EXISTS ${path})
-            file(SHA256 ${path} have)
-        endif()
-        if(NOT have STREQUAL sha256)
-            message(STATUS "Downloading ${url}")
-            file(DOWNLOAD ${url} ${path}.part
-                STATUS status
-                EXPECTED_HASH SHA256=${sha256}
-                TIMEOUT 600
-                TLS_VERIFY ON)
-            list(GET status 0 code)
-            if(NOT code EQUAL 0)
-                list(GET status 1 why)
-                file(REMOVE ${path}.part)
-                message(FATAL_ERROR "Download ${url} failed. ${why}")
-            endif()
-            file(RENAME ${path}.part ${path})
-        endif()
+        download(${url} ${path} ${sha256})
         set(${variable} ${path} PARENT_SCOPE)
     endfunction()
 
@@ -417,7 +402,7 @@ if(DEFINED WASI_SDK_PREFIX)
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
         CONFIGURE_COMMAND python3 <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
-        BUILD_COMMAND make -j${NUM_PROCS}
+        BUILD_COMMAND make -j${PSIBASE_WASM_DEPS_JOBS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
         COMMAND cp -RL <BINARY_DIR>/build/include/internal <INSTALL_DIR>/include/botan-3-internal
@@ -516,7 +501,7 @@ if(DEFINED WASI_SDK_PREFIX)
         BUILD_IN_SOURCE 1
         TEST_EXCLUDE_FROM_MAIN 1
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND make -j${NUM_PROCS} lib
+        BUILD_COMMAND make -j${PSIBASE_WASM_DEPS_JOBS} lib
             "CC=${wasm_cc}"
             AR=${WASI_SDK_PREFIX}/bin/llvm-ar
             BUILD=build-wasm
@@ -672,6 +657,7 @@ if(DEFINED WASI_SDK_PREFIX)
             # (the directory or OFF, as cmake/WasmDeps.cmake left it: the wasm
             # project is handed what this one uses, whatever was or was not set)
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
+            -DPSIBASE_WASM_DEPS_JOBS=${PSIBASE_WASM_DEPS_JOBS}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
         BUILD_BYPRODUCTS ${WASM_BYPRODUCTS}
