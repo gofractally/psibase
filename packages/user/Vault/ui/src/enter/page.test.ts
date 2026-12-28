@@ -10,6 +10,10 @@
 // such account, or names another key, or the vault's count moved before the mark could go, the page goes on as
 // where no key of the account stands here.
 //
+// AND WHERE A PASSKEY IS AT HAND OF WHICH THE VAULT KEPT HERE TAKES NOTHING, what the page says goes by what the chain
+// said of the account (../opened-with-words.ts `enterNotOpened`): its record unread, read with the account's keys, or
+// read with no key record for the name. The last rows.
+//
 // THE PAGE ITSELF IS RUN: page.ts and its own modules, over the stand-in for the browser's database that the vault's
 // tests share (browser.testkit.ts), a played document (an element for every id that is asked for), and the node's
 // answers for the chain's id and for the account's record.
@@ -109,7 +113,7 @@ const record = () => rows.get(ID) as VaultRecord | undefined;
  * WHAT A VISIT THAT MADE A VAULT LEAVES HERE (passkey/page.ts): alice's vault, made as `how` says by what the passkey
  * makes for her, open, and beside it the signing key that passkey makes, both held to her present epoch.
  */
-const made = async (how: OpenedHow) => {
+const made = async (how: OpenedHow, withKey = true) => {
     const session = await import("../session");
     const store = await import("../store");
     const { keepAccountKey } = await import("../keystore");
@@ -117,7 +121,7 @@ const made = async (how: OpenedHow) => {
     const root = rootOf(MADE_WITH);
     const stamp = presentEpoch("alice");
     expect(await openVault(session, store, "alice", vaultWrapKey(CHAIN, root, N), new Uint8Array(16).fill(MADE_WITH), { ...how, derived: vaultSecretOf(CHAIN, root, N), stamp })).toBe("created");
-    await keepAccountKey("alice", { curve: "k1", secret: activeSecret(CHAIN, root, N, 0n, 0n) }, stamp);
+    if (withKey) await keepAccountKey("alice", { curve: "k1", secret: activeSecret(CHAIN, root, N, 0n, 0n) }, stamp);
 };
 /** The account's own vault, from its making, and her key. */
 const own = async () => {
@@ -135,10 +139,13 @@ const text = (id: string) => elements.get(id)?.textContent ?? "";
 /** The words of an element that is on the screen; none where it is hidden. */
 const shown = (id: string) => (elements.get(id)?.hidden === false ? text(id) : "");
 
-/** The page is opened for alice on the way into the app `notes`, and runs until it has come to rest. */
-const opened = async () => {
+/**
+ * The page is opened for alice on the way into the app `notes`, and runs until it has come to rest. `more`: what else
+ * the address carries (what a passkey unlocked, held: `pk`; the numbers of her keys as the sign-in page read them).
+ */
+const opened = async (more: Record<string, string> = {}) => {
     const request = await newRequestKey();
-    const search = `?${new URLSearchParams({ account: "alice", app: "notes", return: SIGN_IN, enter: encodeRequest({ publicHalf: request.publicHalf, nonce: request.nonce, shared: false }), tried: "1", quiet: "1" })}`;
+    const search = `?${new URLSearchParams({ account: "alice", app: "notes", return: SIGN_IN, enter: encodeRequest({ publicHalf: request.publicHalf, nonce: request.nonce, shared: false }), tried: "1", quiet: "1", ...more })}`;
     vi.stubGlobal("location", {
         protocol: "https:",
         host: "vault.net.example",
@@ -221,5 +228,75 @@ describe("A VAULT THAT CARRIES THE MARK, AND THE KEY ITS MAKING KEPT: its secret
         };
         await opened();
         expect([moved, seen()]).toEqual([true, { ...BY_THE_PASSKEY, mark: true }]);
+    });
+});
+
+/** What the passkey `secret` unlocked is held for this page, as the passkey page leaves it: the handle the address carries (`pk`). */
+const heldFrom = async (secret: number) => {
+    const passkeys = await import("../passkey/passkey");
+    const { holdAndDescribe } = await import("../passkey/ops");
+    return (await holdAndDescribe(await passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" }))).handle;
+};
+/** Alice's own vault and no signing key of hers beside it, so that the page goes on by the passkey; `locked`: the vault locked since (not by its holder). */
+const ownAlone = async (locked: boolean) => {
+    await made({}, false);
+    if (locked) await (await import("../store")).lock(ID, false);
+};
+/** The numbers of her keys, as the sign-in page read them and put them in the address. */
+const NUMBERS = { owner: "0", active: "0" };
+const NOT_HERS = { title: "Not this account's passkey", lede: "That passkey is not alice's." };
+const EARLIER_PASSKEY = {
+    title: "The vault was not opened",
+    lede: "alice's vault in this browser was made with an earlier passkey of the account. Its backup file opens it.",
+    act: "Open it with its backup file",
+    went: [],
+    mark: false,
+};
+/** Her vault as the page finds it, and the one button beside Back where the page says the passkey is not hers: none at a locked vault, the page's own retry at an open one. */
+const VAULT: [string, boolean, string][] = [
+    ["LOCKED", true, ""],
+    ["OPEN", false, "Try again"],
+];
+
+describe("A PASSKEY IS AT HAND OF WHICH THE VAULT KEPT HERE TAKES NOTHING (it opens none of its wrappers): what the page says goes by what the chain said of the account. Its record unread, read with her keys, or READ WITH NO KEY RECORD FOR THE NAME: there the page says that the passkey is not this account's", () => {
+    it.each(VAULT)(
+        "THE CHAIN WAS READ AND HAS NO KEY RECORD FOR THE NAME, and the address carries no numbers of her keys, her vault %s: the network was asked and answered, so the page does not say that it could not be asked. It says the passkey is not this account's",
+        async (_what, locked, act) => {
+            await ownAlone(locked);
+            chain = "no such account";
+            await opened({ pk: await heldFrom(ANOTHER) });
+            expect(seen()).toEqual({ ...NOT_HERS, act, went: [], mark: false });
+        },
+    );
+
+    it("THE CHAIN'S RECORD CANNOT BE READ, and the address carries no numbers: the account could not be checked, and that may be tried again, as before", async () => {
+        await ownAlone(true);
+        chain = "unread";
+        await opened({ pk: await heldFrom(ANOTHER) });
+        expect(seen()).toEqual({ ...COULD_NOT_CHECK, mark: false });
+    });
+
+    it.each(VAULT)(
+        "THE CHAIN WAS READ AND HAS NO KEY RECORD FOR THE NAME, the address carries the numbers, and her vault %s takes nothing of the passkey: the page says the passkey is not this account's. Nothing is said of an earlier passkey, and the vault's backup file is not offered",
+        async (_what, locked, act) => {
+            await ownAlone(locked);
+            chain = "no such account";
+            await opened({ pk: await heldFrom(ANOTHER), ...NUMBERS });
+            expect(seen()).toEqual({ ...NOT_HERS, act, went: [], mark: false });
+        },
+    );
+
+    it("THE CHAIN'S RECORD CANNOT BE READ, the address carries the numbers, and her LOCKED vault takes nothing of the passkey: what the page says of an earlier passkey's vault, with the vault's backup file as the way on, as before", async () => {
+        await ownAlone(true);
+        chain = "unread";
+        await opened({ pk: await heldFrom(ANOTHER), ...NUMBERS });
+        expect(seen()).toEqual(EARLIER_PASSKEY);
+    });
+
+    it("THE CHAIN NAMES THE KEYS THIS PASSKEY MAKES (her passkey was replaced), and her LOCKED vault takes nothing of it: what the page says of an earlier passkey's vault, with the vault's backup file as the way on, as before", async () => {
+        await ownAlone(true);
+        chain = naming(ANOTHER);
+        await opened({ pk: await heldFrom(ANOTHER) });
+        expect(seen()).toEqual(EARLIER_PASSKEY);
     });
 });

@@ -373,8 +373,25 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         let ownerSeq = chain?.owner.seq ?? seqOf("owner");
         let activeSeq = chain?.active.seq ?? seqOf("active");
         const tryAgain = { label: "Try again", run: () => location.reload() };
+        /**
+         * THE SCREEN WHERE NOTHING OF THE PASSKEY IS TAKEN HERE (opened-with-words.ts `enterNotOpened`), by what the
+         * chain said of the account (its record unread; read, with its keys; read, and no key record for the name)
+         * and by this page's look at the vault NOW. The vault's backup file is the way on where that says so (`file`:
+         * to the vault's own page, where the file is given, with this page's way back); else this page's retry where
+         * that says so (`again`); else nothing but the way back. Never returns.
+         */
+        const notTaken = async (): Promise<never> => {
+            const still = await store.recall(id);
+            still?.fill(0);
+            const said = enterNotOpened(account, chain ? "keys" : read ? "none" : "unread", still !== undefined, store.hasCheck(await store.load(id)));
+            const withFile = () => toVaultPage(unlockWords(false).openWithFile, account, back, location.origin);
+            return stop(said.title, said.detail, said.file ? withFile() : said.again ? tryAgain : undefined);
+        };
         if (ownerSeq === undefined || activeSeq === undefined) {
             if (!chain) {
+                // (READ, AND NO KEY RECORD FOR THE NAME: the network was asked, and answered. The page does not say
+                // that it could not be asked; it says what it says of that answer wherever it meets it.)
+                if (read) return await notTaken();
                 const said = couldNotCheckAccount(account);
                 return await stop(said.title, said.detail, tryAgain);
             }
@@ -385,19 +402,13 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Ar
         // then does an open vault give a passkey that opens none of its wrappers one. What the passkey says of itself,
         // which is all the test has where the chain was not read, is not that: passkey/ops.ts `adopt`.)
         const adopted = await adopt(kept, account, ownerSeq, activeSeq, begun, whose?.its === true && whose.by === "key");
-        if (adopted.vault === "wrong-passkey") {
-            // (What is said: opened-with-words.ts `enterNotOpened`, by this page's look AFTER the answer. An open vault
-            // that took nothing: the account could not be checked where the chain is unread, and where it is read the
-            // screen is the one this page gives a failure it does not know; no file either way. A locked vault that
-            // the passkey does not open: its backup file is offered where the record has what a file is checked
-            // against (`file`), and the way on is the vault's own page, where the file is given, with this page's way
-            // back.)
-            const still = await store.recall(id);
-            still?.fill(0);
-            const said = enterNotOpened(account, chain !== undefined, still !== undefined, store.hasCheck(await store.load(id)));
-            const withFile = () => toVaultPage(unlockWords(false).openWithFile, account, back, location.origin);
-            return await stop(said.title, said.detail, said.file ? withFile() : said.again ? tryAgain : undefined);
-        }
+        // (What is said: opened-with-words.ts `enterNotOpened`, by this page's look AFTER the answer. An open vault
+        // that took nothing: the account could not be checked where the chain is unread, and where it is read with
+        // its keys the screen is the one this page gives a failure it does not know; no file either way. A locked
+        // vault that the passkey does not open: its backup file is offered where the record has what a file is
+        // checked against. And where the chain was read and has no key record for the name: the passkey is not this
+        // account's, at either.)
+        if (adopted.vault === "wrong-passkey") return await notTaken();
     } finally {
         kept.wipe();
     }

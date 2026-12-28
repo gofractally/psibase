@@ -220,7 +220,7 @@ describe("THE OPENING OF A SIGN-IN AND OF THE PAGE ON THE WAY INTO AN APP TAKES 
         await opened(OWN);
         const before = copied();
         expect([await signedIn(LATER, false), record(), await keys()]).toEqual(["wrong-passkey", before, NO_KEY]);
-        expect(enterNotOpened("alice", false, await openNow(), checkable())).toEqual({
+        expect(enterNotOpened("alice", "unread", await openNow(), checkable())).toEqual({
             title: "Could not check the account",
             detail: "Could not ask the network which keys alice has now. Try again.",
             again: true,
@@ -233,7 +233,7 @@ describe("THE OPENING OF A SIGN-IN AND OF THE PAGE ON THE WAY INTO AN APP TAKES 
         await store.lock(ID);
         const before = copied();
         expect([await signedIn(LATER, false), record(), await keys()]).toEqual(["wrong-passkey", before, NO_KEY]);
-        expect(enterNotOpened("alice", false, await openNow(), checkable())).toEqual({
+        expect(enterNotOpened("alice", "unread", await openNow(), checkable())).toEqual({
             title: "The vault was not opened",
             detail: "alice's vault in this browser was made with an earlier passkey of the account. Its backup file opens it.",
             again: false,

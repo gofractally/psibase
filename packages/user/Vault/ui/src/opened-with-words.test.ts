@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { backupFileWords, enterNotOpened, notMadeWords, ownUnlockSays, signUpWords, unlockWords, vaultPageWords } from "./opened-with-words";
+import { type ChainSaid, backupFileWords, enterNotOpened, notMadeWords, ownUnlockSays, signUpWords, unlockWords, vaultPageWords } from "./opened-with-words";
 
 const page = vaultPageWords;
 const unlock = unlockWords;
@@ -173,22 +173,35 @@ describe("what the page on the way into an app says where the vault took nothing
     const NOT_CHECKED = { title: "Could not check the account", detail: "Could not ask the network which keys alice has now. Try again.", again: true, file: false };
     const OPENS_IT = { title: "The vault was not opened", detail: "alice's vault in this browser was made with an earlier passkey of the account. Its backup file opens it.", again: false };
     const ELSEWHERE = { title: "The vault was not opened", detail: "alice's vault in this browser was made with an earlier passkey of the account. It can be restored from its backup file in another browser.", again: false };
-    const LOCKED: [string, boolean][] = [
-        ["the chain unread", false],
-        ["the chain read", true],
+    const NOT_THE_ACCOUNTS = { title: "Not this account's passkey", detail: "That passkey is not alice's.", file: false };
+    const LOCKED: [string, ChainSaid][] = [
+        ["the chain unread", "unread"],
+        ["the chain read, with the account's keys", "keys"],
     ];
     it("AN OPEN VAULT, THE CHAIN UNREAD: the account could not be checked, and that may be tried again; no file is offered, whatever the vault's record has", () => {
-        expect([enterNotOpened("alice", false, true, true), enterNotOpened("alice", false, true, false)]).toEqual([NOT_CHECKED, NOT_CHECKED]);
+        expect([enterNotOpened("alice", "unread", true, true), enterNotOpened("alice", "unread", true, false)]).toEqual([NOT_CHECKED, NOT_CHECKED]);
     });
-    it.each(LOCKED)("A LOCKED VAULT, %s, AND THE VAULT'S BACKUP FILE OPENS IT HERE: the passkey opens none of the vault's wrappers, no other try mends that, and THE FILE IS OFFERED", (_what, chainRead) => {
-        expect(enterNotOpened("alice", chainRead, false, true)).toEqual({ ...OPENS_IT, file: true });
+    it.each(LOCKED)("A LOCKED VAULT, %s, AND THE VAULT'S BACKUP FILE OPENS IT HERE: the passkey opens none of the vault's wrappers, no other try mends that, and THE FILE IS OFFERED", (_what, chain) => {
+        expect(enterNotOpened("alice", chain, false, true)).toEqual({ ...OPENS_IT, file: true });
     });
-    it.each(LOCKED)("a locked vault, %s, and the vault's record has nothing a file can be checked against: the road that works is said, in another browser, and NOTHING IS OFFERED", (_what, chainRead) => {
-        expect(enterNotOpened("alice", chainRead, false, false)).toEqual({ ...ELSEWHERE, file: false });
+    it.each(LOCKED)("a locked vault, %s, and the vault's record has nothing a file can be checked against: the road that works is said, in another browser, and NOTHING IS OFFERED", (_what, chain) => {
+        expect(enterNotOpened("alice", chain, false, false)).toEqual({ ...ELSEWHERE, file: false });
     });
-    it("AN OPEN VAULT, THE CHAIN READ, that took nothing of the passkey all the same, whatever the vault's record has: NO FILE IS OFFERED (the vault's own page gives the form to a locked vault only) and nothing is said of an earlier passkey. The screen is the one the page gives a failure it does not know, its title and its retry, with the one sentence that names no cause", () => {
+    it("AN OPEN VAULT, THE CHAIN READ WITH THE ACCOUNT'S KEYS, that took nothing of the passkey all the same, whatever the vault's record has: NO FILE IS OFFERED (the vault's own page gives the form to a locked vault only) and nothing is said of an earlier passkey. The screen is the one the page gives a failure it does not know, its title and its retry, with the one sentence that names no cause", () => {
         const said = { title: "That did not work", detail: "This passkey could not be added to the vault. Use the passkey again.", again: true, file: false };
-        expect([enterNotOpened("alice", true, true, true), enterNotOpened("alice", true, true, false)]).toEqual([said, said]);
+        expect([enterNotOpened("alice", "keys", true, true), enterNotOpened("alice", "keys", true, false)]).toEqual([said, said]);
+    });
+    it("THE CHAIN READ, AND NO KEY RECORD FOR THE NAME, A LOCKED VAULT: the passkey is not this account's. Nothing is said of an earlier passkey, THE FILE IS NOT OFFERED, whatever the vault's record has, and no other try", () => {
+        expect([enterNotOpened("alice", "none", false, true), enterNotOpened("alice", "none", false, false)]).toEqual([
+            { ...NOT_THE_ACCOUNTS, again: false },
+            { ...NOT_THE_ACCOUNTS, again: false },
+        ]);
+    });
+    it("THE CHAIN READ, AND NO KEY RECORD FOR THE NAME, AN OPEN VAULT: the passkey is not this account's (it is not said that the account could not be checked: it was), and the page's retry stays; no file is offered, whatever the vault's record has", () => {
+        expect([enterNotOpened("alice", "none", true, true), enterNotOpened("alice", "none", true, false)]).toEqual([
+            { ...NOT_THE_ACCOUNTS, again: true },
+            { ...NOT_THE_ACCOUNTS, again: true },
+        ]);
     });
 });
 

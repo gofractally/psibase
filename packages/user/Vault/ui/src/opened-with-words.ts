@@ -185,21 +185,35 @@ export const couldNotCheckAccount = (account: string): { title: string; detail: 
 });
 
 /**
+ * WHAT THE CHAIN SAID OF THE ACCOUNT TO THE PAGE ON THE WAY INTO AN APP, for the words that page chooses
+ * (`enterNotOpened`): its record could not be read (`"unread"`); it was read and names the account's keys (`"keys"`);
+ * it was read and the chain has no key record for the name (`"none"`).
+ */
+export type ChainSaid = "unread" | "keys" | "none";
+
+/**
  * WHAT THE PAGE ON THE WAY INTO AN APP SAYS WHERE THE VAULT TOOK NOTHING OF THE PASSKEY (enter/page.ts; passkey/ops.ts
- * `adopt` answered `"wrong-passkey"`). `chainRead`: the page read the account's record from the chain. `open`: the
- * vault is open here at the page's look AFTER the answer. `checkable`: as for the vault's own unlock (`ownUnlockSays`).
+ * `adopt` answered `"wrong-passkey"`). `chain`: what the chain said of the account (`ChainSaid`). `open`: the vault is
+ * open here at the page's look AFTER the answer. `checkable`: as for the vault's own unlock (`ownUnlockSays`).
  *
- * A LOCKED VAULT: the passkey opens none of its wrappers, and no other try mends that. The vault's backup file is
- * offered (`file`) exactly where the record has what a file is checked against.
+ * THE CHAIN READ, AND NO KEY RECORD FOR THE NAME: the network was asked and answered, and it names no key that a
+ * passkey could make. The passkey is not this account's, and that is said, at a locked vault and at an open one, in
+ * the words the vault's own unlock has for it. Nothing is said of an earlier passkey of the account, and the vault's
+ * backup file is not offered. At an open vault the page's retry stays; at a locked one nothing is offered. (The page
+ * says the same where it has no numbers of the account's keys to go on by: enter/page.ts.)
+ *
+ * A LOCKED VAULT, else: the passkey opens none of its wrappers, and no other try mends that. The vault's backup file
+ * is offered (`file`) exactly where the record has what a file is checked against.
  *
  * NO FILE IS OFFERED OF A VAULT THAT IS OPEN, whatever was read: the vault's own page gives the form to a locked vault
  * only, and the way on would lead to a page with nothing to press for the file. Nor is anything said there of an
  * earlier passkey, which is not known of an open vault. THE CHAIN UNREAD: the vault gives a passkey nothing on its own
  * word, and nothing is known of whose this one is; the account could not be checked, and that may be tried again. THE
- * CHAIN READ: the page shows it as it shows a failure it does not know, with that screen's title and its retry
- * (`unlockWords().notAdded`).
+ * CHAIN READ, WITH THE ACCOUNT'S KEYS: the page shows it as it shows a failure it does not know, with that screen's
+ * title and its retry (`unlockWords().notAdded`).
  */
-export const enterNotOpened = (account: string, chainRead: boolean, open: boolean, checkable: boolean): { title: string; detail: string; again: boolean; file: boolean } => {
+export const enterNotOpened = (account: string, chain: ChainSaid, open: boolean, checkable: boolean): { title: string; detail: string; again: boolean; file: boolean } => {
+    if (chain === "none") return { title: unlockWords(false).notTheAccounts, detail: unlockWords(false).notTheAccountsDetail(account), again: open, file: false };
     if (!open) return { title: notOpenedTitle, detail: unlockWords(false).notOpened(account, checkable), again: false, file: checkable };
-    return chainRead ? { title: didNotWorkTitle, detail: unlockWords(false).notAdded, again: true, file: false } : { ...couldNotCheckAccount(account), again: true, file: false };
+    return chain === "keys" ? { title: didNotWorkTitle, detail: unlockWords(false).notAdded, again: true, file: false } : { ...couldNotCheckAccount(account), again: true, file: false };
 };
