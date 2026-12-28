@@ -84,7 +84,8 @@ export interface VaultRecord {
     proved?: number;
     /**
      * Made when a passkey was made for a NEW account, before the account
-     * exists: nothing can have been kept in it yet. If that sign-up is
+     * exists: nothing is kept in it yet, and no state is written into the
+     * record while the mark stands (`editContents`). If that sign-up is
      * given up and the name is asked for again with a new passkey, this
      * vault is made anew for that passkey. The mark goes the first time the
      * vault is opened for the account once it exists (`confirm`); a vault
@@ -441,8 +442,8 @@ const copied = async (id: string) => {
  *
  * `check`: the check value of the new vault's V, made by the maker before this (`sealCheck`). IT IS WRITTEN HERE, IN
  * THE WRITE THAT MAKES THE RECORD, and by no later one: whoever reads a record this made can tell from its first write
- * on whether a secret in hand is this vault's (`opensCheck`). A change to the state that was sealed under the secret
- * of the vault this replaces finds that out (`editContents`).
+ * on whether a secret in hand is this vault's (`opensCheck`). A change to the state that was sealed under another
+ * vault's secret finds that out (`editContents`).
  *
  * `begun`: what the unlock that makes it read where it began. THE MAKING HOLDS ITSELF TO IT, in its own transaction:
  * the count of what it replaces (a sign-up's vault that is started again) is the one read then, and what else of the
@@ -651,19 +652,24 @@ const EDIT_TRIES = 4;
  * again on what is there now (`edit` is called again, and may refuse now what it did before: a sub-seed that the
  * other writer made). A few times; then it fails in words, with nothing written.
  *
+ * A RECORD THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS WRITTEN NO STATE (`VaultRecord.provisional`): a vault
+ * holds nothing before it is the account's own. THE MARK IS LOOKED AT INSIDE THE WRITE: a change that read the record
+ * with the mark and writes once the mark is gone (`confirm`) is made, and one whose write finds the mark writes
+ * nothing and ends as an unlock does that a lock overtook (`LockedMeanwhile`).
+ *
  * A STATE SEALED UNDER A SECRET IS WRITTEN ONLY INTO THE RECORD OF THE VAULT THAT SECRET OPENS. `stateKey` comes from a
- * V its caller read a moment before, and the record may be another vault's by the time it is read or written here: a
- * new sign-up of the name made the vault anew (`create`), with a secret of its own, which would then not open its own
- * state. The check value says which vault a secret is of (`VaultRecord.check`): the record read here has one that
- * `stateKey` opens (`opensCheck`), and inside the write the record still has that very one (`sameCheck`). Where not,
- * nothing is written, and the change ends as an unlock does that a lock overtook (`LockedMeanwhile`). The vault's
+ * V its caller read a moment before, and the record may be another vault's by the time it is read or written here: the
+ * browser erased this site's storage and a sign-in made the account's vault again, with a secret of its own, which
+ * would then not open its own state. The check value says which vault a secret is of (`VaultRecord.check`): the record
+ * read here has one that `stateKey` opens (`opensCheck`), and inside the write the record still has that very one
+ * (`sameCheck`). Where not, nothing is written, and the change ends in the same way (`LockedMeanwhile`). The vault's
  * count is not asked: a lock leaves the vault the same vault, and a change that read its secret before the lock is
  * written to it.
  *
- * A RECORD THAT HAS NO CHECK is one from before the making wrote one, and so is not a vault made anew, which has its
- * check from its first write: the change is taken. Unless the record has one by the time of the write (another tab's
- * opening gave it: `keepCheck`): whether `stateKey` opens that one takes WebCrypto, which the write cannot wait for,
- * so the change ends in the same way, and made again it is taken.
+ * A RECORD THAT HAS NO CHECK is one from before the making wrote one, and so is not a vault made again since, which
+ * has its check from its first write: the change is taken. Unless the record has one by the time of the write (another
+ * tab's opening gave it: `keepCheck`): whether `stateKey` opens that one takes WebCrypto, which the write cannot wait
+ * for, so the change ends in the same way, and made again it is taken.
  */
 export const editContents = async (id: string, stateKey: Uint8Array, edit: (contents: Contents) => void): Promise<void> => {
     for (let tries = 0; tries < EDIT_TRIES; ++tries) {
@@ -678,6 +684,7 @@ export const editContents = async (id: string, stateKey: Uint8Array, edit: (cont
         );
         const written = await update(id, (record) => {
             if (!record) throw new Error("No vault to write to.");
+            if (record.provisional) throw new LockedMeanwhile();
             if (read.check ? !sameCheck(record.check, read.check) : record.check !== undefined) throw new LockedMeanwhile();
             return sameState(record.state, read.state) ? { ...record, revision: record.revision + 1, state: { nonce, data } } : undefined;
         });
