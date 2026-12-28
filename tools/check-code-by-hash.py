@@ -698,7 +698,6 @@ LISTED = together(
         packages/psibase_tests/test/test_service_count.cpp
         packages/psibase_tests/test/test_verifier_differential.cpp
         packages/psibase_tests/test/test_verifier_keys.cpp
-        packages/system/AuthSig/test/src/AuthSig-pql-test.cpp
         packages/system/Db/test/StoredRowVectors.hpp
         packages/system/Producers/src/Producers.cpp
         packages/system/SetCode/test/RSetCode-test.cpp
