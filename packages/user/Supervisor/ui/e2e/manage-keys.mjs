@@ -74,13 +74,16 @@
 // three lines, each with the unit test that holds it.
 // "SIGN OUT OF THIS BROWSER" IN A BROWSER ANOTHER DEVICE SIGNED OUT
 // (gofractally/psibase#3414): the first browser, signed out once more by the
-// other device's third press, keeps an old key in its vault. OPEN (issue
-// 3414): after the accounts screen's "Sign out of this browser" the browser
-// is signed out, which is the page's first screen and no key in the vault.
-// Today the page stays on the accounts screen and says that the account
-// could not be removed, the node answering 401 to the plugins' forgetting.
-// Told as found: what the vault keeps after the press, whether the account
-// is still listed, and what a second press does.
+// other device's third press, keeps an old key in its vault. HELD, BY A
+// READING OF THE PAGES AND NOT RUN (it was the walk's open check of issue
+// 3414, turned with the mend of gofractally/psibase#3440): after the
+// accounts screen's "Sign out of this browser" the browser is signed out,
+// which is the page's first screen and no key in the vault. Told as found:
+// what the vault keeps in every place it has, and the node's answers.
+// THE ACCOUNT THEN LOGS IN AGAIN IN THAT BROWSER, by its name and its
+// passkey (gofractally/psibase#3440). HELD, BY A READING OF THE PAGES AND
+// NOT RUN: the first try enters the wallet as that account. Told as found:
+// a second try, and the node's answers.
 // "REMOVE FROM THIS BROWSER", on the accounts screen, with two accounts in
 // the browser: the one it is pressed for leaves the list, the page says so
 // and what brings it back, the vault keeps no key of that account's, and
@@ -176,37 +179,28 @@ if (lastStep !== undefined && !(Number.isInteger(lastStep) && lastStep >= 1)) {
 }
 /** How many of the walk's steps have passed. */
 let passed = 0;
-// THE WALK'S TWO OPEN CHECKS (open-lines.mjs).
+// THE WALK'S OPEN CHECK (open-lines.mjs).
 // (NO LONGER ONE OF THEM: gofractally/psibase#3411, the rule for a device that was signed out from another one. At a
 // place that needs an account the tab is taken to the sign-in page with nobody's press, and stays there for the
 // account. That issue is mended, and the rule is the first hold line of the step "THE FIRST BROWSER IS SIGNED OUT",
 // below.)
+// (NO LONGER ONE OF THEM, BY A READING OF THE PAGES AND NOT RUN: gofractally/psibase#3414, "SIGN OUT OF THIS BROWSER"
+// IN A BROWSER ANOTHER DEVICE SIGNED OUT. The page stayed on its accounts screen and said that the account could not
+// be removed: the plugins' forgetting of the account was answered by the node with 401, "sign-in required", at
+// every press, because the request went out under a token the node passed over. The mend of gofractally/psibase#3440
+// gives such a token up and asks once more as the page itself. That the press then signs the browser out is the
+// hold line of its step, below; no run has shown it yet.)
 // gofractally/psibase#2905, which decides who leads a page at its own address: a transfer pressed in the wallet at
 // its own address, with a replaced key in the vault, leads nowhere; the person is told and left on the page. It is
 // held where that press is made (the step "AT THE WALLET'S OWN ADDRESS", below), and is red the day the press leads
 // on.
-// gofractally/psibase#3414, "SIGN OUT OF THIS BROWSER" IN A BROWSER ANOTHER DEVICE SIGNED OUT: after the press the
-// browser is signed out, which is the sign-in page's first screen and no key in the vault. Today the page stays on
-// its accounts screen and says that the account could not be removed: the plugins' forgetting of the account is
-// answered by the node with 401, "sign-in required", at every press. It is held in the step of that press, below;
-// its words say what was found (the page's sentence, and how often the console said that the forgetting failed and
-// that the node answered 401), and the list holds all of it but the two numbers. Red the day the first screen comes.
 const LED_AT_OWN_ADDRESS = "replaced-key-at-own-address-led-to-the-passkey-and-back";
-const SIGNS_OUT_HERE = "signed-out-from-another-device-signs-out-of-this-browser";
 const OPEN_CHECKS = {
     [LED_AT_OWN_ADDRESS]: { issue: "2905", says: [/^pressed "Send" in the wallet at its own address with a replaced key of \S+ in the vault: led nowhere, the page is still \/send$/] },
-    [SIGNS_OUT_HERE]: {
-        issue: "3414",
-        says: [
-            /^"Sign out of this browser", pressed on the accounts screen of a browser another device signed out: the page's first screen did not come, and the accounts screen says "This browser is not signed out yet: \S+ could not be removed\."; the console says [1-9]\d* time\(s\) that the plugins' forgetting failed and [1-9]\d* time\(s\) that the node answered 401, "sign-in required"$/,
-        ],
-    },
 };
 openOn(OPEN_CHECKS);
-/** Whether the first open check's press was made in this run. */
+/** Whether the open check's press was made in this run. */
 let pressedAtOwnAddress = false;
-/** Whether the second open check's press was made in this run (its step was walked). */
-let pressedSignOut = false;
 
 // THE WRONG-EXPECTATION LINES. The holds of the steps in Home and at the wallet's own address that a fault of the
 // pages would turn on (whose passkey a round asks for, what a round's address asks, what the vault keeps after a
@@ -236,11 +230,13 @@ const wrong = [];
  * form), 10 of the way back, 30 of the four steps of
  * the locked vault, 1 of the key replaced a third time, 6 of the step at the wallet's own address (5 of them only
  * where the wallet's Send form comes up there: where it does not they are off the run's road), 1 of the step "Sign
- * out of this browser" in the first browser (its open check), 4 of the step "Remove from this browser", 5 of the
- * step that signs that account in again, and 5 of the step of the refused `x-` name. A whole run with PLANTS=1
- * prints them line by line.
+ * out of this browser" in the first browser and 1 of the step of the log-in after it (both BY READING, NOT RUN: the
+ * first was that step's open check and counted one as such; the second is new with the mend of
+ * gofractally/psibase#3440, and no run has counted it), 4 of the step "Remove from this browser", 5 of the step that
+ * signs that account in again, and 5 of the step of the refused `x-` name. A whole run with PLANTS=1 prints them
+ * line by line.
  */
-const HOLDS_WHOLE = 3 + 10 + 30 + 1 + 6 + 1 + 4 + 5 + 5;
+const HOLDS_WHOLE = 3 + 10 + 30 + 1 + 6 + 1 + 1 + 4 + 5 + 5;
 /** The lines of the step at the wallet's own address that are made only where the wallet's Send form comes up there. */
 const HOLDS_WITH_THE_FORM = 5;
 let holdsMade = 0;
@@ -307,12 +303,12 @@ const holdsEnd = () => {
  * AN OPEN CHECK THE RUN DID NOT COME TO: the run was stopped before the check's step (LAST_STEP), or the press the
  * check is of could not be made (the wallet's Send form did not come up at the wallet's own address). A listed check
  * the walk did not reach is a failure of the walk's end (signin-lib.mjs `openEnd`), which is right for a check that
- * was passed by, and not for one whose step or press was never made: that check is taken off this run's list, the
- * other stands as it was judged, and the line that tells of it says so. Gives those words.
+ * was passed by, and not for one whose step or press was never made: that check is taken off this run's list, and
+ * the line that tells of it says so. Gives those words.
  */
 const openNotReached = (id) => {
     openOff(id);
-    return `THE OPEN CHECK ${id} (issue ${OPEN_CHECKS[id].issue}) WAS NOT REACHED: ${id === LED_AT_OWN_ADDRESS ? "its press was not made" : "its step was not walked"} in this run, and it is off this run's list`;
+    return `THE OPEN CHECK ${id} (issue ${OPEN_CHECKS[id].issue}) WAS NOT REACHED: its press was not made in this run, and it is off this run's list`;
 };
 /**
  * One step of the walk (signin-lib.mjs's `step`: a step that fails ends the run there). After the step LAST_STEP
@@ -322,7 +318,7 @@ const step = async (p, label, fn) => {
     await oneStep(p, label, fn);
     passed += 1;
     if (passed !== lastStep) return;
-    const off = [pressedAtOwnAddress ? "" : openNotReached(LED_AT_OWN_ADDRESS), pressedSignOut ? "" : openNotReached(SIGNS_OUT_HERE)].filter(Boolean);
+    const off = [pressedAtOwnAddress ? "" : openNotReached(LED_AT_OWN_ADDRESS)].filter(Boolean);
     await finish(`stopped after step ${lastStep} by LAST_STEP: EVERY STEP AFTER IT WAS NOT RUN.${off.map((line) => `\n${line}.`).join("")}`);
     process.exit(0);
 };
@@ -2116,29 +2112,36 @@ await step(c, `AT THE WALLET'S OWN ADDRESS, outside Home, in the tab of the step
 // done, and the page shows its first screen only where nobody stayed (Supervisor ui src/sign-in/remove-here.ts
 // `signOutAll`; src/sign-in/main.ts `signOut`). Where somebody stayed the page says who, in one sentence over the
 // accounts' list, AT ONCE, with the same press under it.
-//   OPEN (`SIGNS_OUT_HERE`, issue 3414): after the press the browser is signed out: the page shows its first screen,
-//   and the vault keeps no key. Today the page stays on the accounts screen and says "This browser is not signed out
-//   yet: <account> could not be removed.", the console saying that the plugins' forgetting failed and that the node
-//   answered 401, "sign-in required".
+//   HELD, BY A READING OF THE PAGES AND NOT RUN (it was the walk's open check of issue 3414; no run has shown it as
+//   a hold): after the press the browser is signed out: the page shows its first screen, and the vault keeps no key.
+//   Before the mend of gofractally/psibase#3440 the page stayed on the accounts screen and said "This browser is not
+//   signed out yet: <account> could not be removed.", the console saying that the plugins' forgetting failed and
+//   that the node answered 401, "sign-in required": the question the supervisor asks the node before it calls the
+//   forgetting went out under the token this browser kept for the supervisor's host, which the node passed over.
+//   WITH THE MEND, BY THE READING: that request is refused once, with the node's sign; the token is given up; the
+//   same request goes out once more under the sign-in page's own session, which the other device's press did not
+//   end, and is answered; and the forgetting runs. Where the hold fails its line says what the page showed and what
+//   the console said.
 //   THE BOUND IS SHORT: SIGN_OUT_BOUND from the press at most, and no longer than the page takes to say its sentence.
-//   TOLD AS FOUND, and held by nothing: what the vault keeps after the press, read whether the first screen came or
-//   not (the page's sentence names the key first where the vault did not forget it); whether the accounts screen
-//   still lists ${C}; what a SECOND press does; every answer of the node with status 401 that this browser got in the
-//   step, in its order and by where in the step it came, each as method, host's first name and path, with whether it
-//   carried the node's sign of a token it passed over (`PASSED_OVER`); the answers that carried that sign with
-//   another status; at the step's start, at the press and at the first reading, whether this browser holds the
-//   cookie named `__Secure-VISITOR` (that it is there; never its value); and the console's lines that say a call
-//   failed, by the call's name alone.
+//   TOLD AS FOUND, and held by nothing: what the vault keeps in every place it has in this browser; every answer of
+//   the node with status 401 that this browser got in the step, in its order and by where in the step it came, each
+//   as method, host's first name and path, with whether it carried the node's sign of a token it passed over
+//   (`PASSED_OVER`); the answers that carried that sign with another status; at the step's start, at the press and
+//   at the first reading, whether this browser holds the cookie named `__Secure-VISITOR` (that it is there; never its
+//   value); and the console's lines that say a call failed, by the call's name alone. (By the reading ONE answer 401
+//   with the sign, a POST to the accounts host's /graphql, comes in this browser where the sign-in page first asks
+//   with no cookie that pays for the request: at the press, or before it. It is told and not held: no run has said
+//   where it falls.)
 //   AND ONE LINE BEFORE THE PRESS, of the walk's own request across hosts (`acrossHostsSaid`): from this page of the
 //   supervisor's a GET with the browser's own cookies to another host of the network where this browser holds a
 //   session cookie (Home's, where the road left one), and whether THE PAGE is handed the header `WWW-Authenticate`
 //   of the answer: "read: <the sign's words>", "not readable by the page" or "no sign on the reply". The walk hands
 //   that request no token; its answer is not among the answers counted above.
-// ONE STEP MORE IS IN THIS BROWSER, the log-in told after this one, which holds nothing. NO STEP AFTER THAT LEANS ON
-// THIS BROWSER: they are in ${A}'s, which nobody signed out.
+// ONE STEP MORE IS IN THIS BROWSER, the log-in after this one, whose first try is held (by a reading, not run). NO
+// STEP AFTER THAT LEANS ON THIS BROWSER: they are in ${A}'s, which nobody signed out.
 /** How long the sign-in page is given to show its first screen after "Sign out of this browser". */
 const SIGN_OUT_BOUND = 10000;
-await step(c, `"Sign out of this browser", pressed on the accounts screen of the first browser, which the other device has signed out again and whose vault keeps an old key of ${C}'s. That the browser is then signed out (the page shows its first screen, and the vault keeps no key) is the walk's OPEN check (issue 3414). What the vault keeps after the press, whether ${C} is still listed and what a second press does are told as found`, async (page) => {
+await step(c, `"Sign out of this browser", pressed on the accounts screen of the first browser, which the other device has signed out again and whose vault keeps an old key of ${C}'s. HELD (NOT RUN as a hold): the browser is then signed out, which is the page's first screen and no key in the vault. What the vault keeps in every place it has, and the node's answers, are told as found`, async (page) => {
     // (TOLD, and held by nothing: the node's answers with status 401 in this step and those that carried the sign of a
     // token passed over, by where in the step they came; and at each of those marks whether this browser holds the
     // cookie named `VISITOR`.)
@@ -2193,50 +2196,46 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
     const everywhere = await vaultKeys(c, { everyPlace: true });
     const [failed, refused] = [forgetFailures(), refusals()];
     const listed = first.first ? [] : await listedAccounts(page);
-    // (TOLD HERE, before the open check: a check that is no longer open ends the step, and loses nothing of it.)
+    // (TOLD HERE, before the hold: a hold that fails ends the step, and loses nothing of it.)
     const atRead = await markOfFirst();
     await signsRead();
     tell(
         `THE NODE'S ANSWERS in this step, each as method, host and path, "the sign" being the node's sign of a token it passed over (held by nothing). BEFORE THE PRESS: ${answersSaid(atStart.at, atPress.at)}. FROM THE PRESS UNTIL THE VAULT AND THE ACCOUNTS SCREEN WERE READ: ${answersSaid(atPress.at, atRead.at)}. THE COOKIE NAMED ${VISITOR} in this browser: at the step's start ${atStart.visitor}; at the press ${atPress.visitor}; once the vault and the accounts screen were read ${atRead.visitor}. THE CONSOLE'S LINES THAT SAY A CALL FAILED, from the press on, by the call's name alone: ${callsFailedSaid(c.log)}`,
     );
-    // THE OPEN CHECK (issue 3414): the day the first screen comes and the vault keeps no key it holds, which is a
-    // failure here ("NO LONGER OPEN"). Its words say what was found; the list holds the press's own words, the
-    // page's sentence, and that the console said at least once each that the forgetting failed and that the node
-    // answered 401.
-    // (Wrong expectations: a list that says the page's sentence for a key the vault did not forget; and the check as if it held.)
-    pressedSignOut = true;
-    heldOpen(
-        SIGNS_OUT_HERE,
-        first.first && left.length === 0,
-        first.first
-            ? `"${pressSays}", pressed on the accounts screen of a browser another device signed out: the page's first screen came, and the vault still keeps ${left.length} key(s)`
-            : `"${pressSays}", pressed on the accounts screen of a browser another device signed out: the page's first screen did not come, and the accounts screen says "${first.said}"; the console says ${failed} time(s) that the plugins' forgetting failed and ${refused} time(s) that the node answered 401, "sign-in required"`,
-        [/: the page's first screen did not come, and the accounts screen says "This browser is not signed out yet: \S+'s key is still in this browser\."; /],
+    // HELD, BY A READING OF THE PAGES AND NOT RUN AS A HOLD (it was the walk's open check of issue 3414, turned with
+    // the mend of gofractally/psibase#3440): the page's first screen came, and the vault keeps no key. Where it
+    // fails, the line says what the accounts screen says, whom it lists, and how often the console said that the
+    // plugins' forgetting failed and that the node answered 401.
+    // (Wrong expectation: the accounts screen still up over the vault with no key, which is what a person saw
+    // before that issue was mended.)
+    hold(
+        `NOT RUN as a hold: "${pressSays}", pressed on the accounts screen of a browser another device signed out, read ${first.ms} ms after the press${first.first ? "" : ` (the accounts screen says "${first.said}" and lists ${JSON.stringify(listed)}; the console says ${failed} time(s) that the plugins' forgetting failed and ${refused} time(s) that the node answered 401, "sign-in required")`}: whether the page's first screen came, and how many keys the vault keeps`,
+        { firstScreen: first.first, keys: left.length },
+        { firstScreen: true, keys: 0 },
+        { firstScreen: false, keys: 0 },
     );
     const keeps = (kept) => `${kept.length} key(s)${kept.length ? `, of: ${kept.map((one) => one.account).join(", ")}` : ""}`;
-    // TOLD AS FOUND, and held by nothing: a second press, where the first left the accounts screen up.
-    let second = "the page shows its first screen, and no second press was made";
-    if (!first.first) {
-        const again = await pressed();
-        const leftThen = await vaultKeys(c, { everyPlace: true });
-        second = `A SECOND PRESS: ${again.first ? "the page shows its first screen" : `the accounts screen says "${again.said}"`}, read ${again.ms} ms after it; the console says ${forgetFailures() - failed} more time(s) that the plugins' forgetting failed; the vault's key store keeps ${keeps(leftThen)}; the accounts screen lists ${JSON.stringify(again.first ? [] : await listedAccounts(page))}`;
-    }
     await signsRead();
-    return `signing key #${now.seq} on the chain; before the press the vault kept one key, an older one${saidBefore ? `, and the accounts screen already said "${saidBefore}"` : ""}. TOLD AS FOUND, and held by nothing: what the page shows was read ${first.ms} ms after the press; THE VAULT'S KEY STORE, read then in a new tab at the vault's own address from the vault's database, KEEPS ${keeps(left)} (in every place the vault has in this browser: ${keeps(everywhere)}); the accounts screen lists ${JSON.stringify(listed)}; ${second}; the node's answers after the first reading, a second press among them: ${answersSaid(atRead.at)}; the console's lines that say a call failed, from the first press to the step's end, by the call's name alone: ${callsFailedSaid(c.log)}`;
+    return `signing key #${now.seq} on the chain; before the press the vault kept one key, an older one${saidBefore ? `, and the accounts screen already said "${saidBefore}"` : ""}. HELD (NOT RUN as a hold): the page shows its first screen, read ${first.ms} ms after the press, and the vault keeps no key. TOLD AS FOUND, and held by nothing: THE VAULT'S KEY STORE, read then in a new tab at the vault's own address from the vault's database, KEEPS ${keeps(left)} (in every place the vault has in this browser: ${keeps(everywhere)}); the node's answers after the first reading: ${answersSaid(atRead.at)}; the console's lines that say a call failed, from the press to the step's end, by the call's name alone: ${callsFailedSaid(c.log)}`;
 });
 
-// THE ACCOUNT LOGS IN AGAIN IN THAT BROWSER (TOLD, AND HELD BY NOTHING). The step above leaves the first browser as a
-// person can find theirs: signed out by the other device, "Sign out of this browser" pressed, this host's token
-// passed over by the node and, after the press, no cookie named `__Secure-VISITOR` in the browser (each told there,
-// as found). Here ${C} logs in on the sign-in page by its name and its passkey, as a person would: the sign-in
-// page's address for the wallet is typed; where the page shows the accounts first it is brought to its form for a
-// name by its own presses ("Choose an account", "Log in to another account"); ${C}'s name is typed; "Log in" is
-// pressed, in view; and the passkey's password is typed where a page asks for it. Nothing else is pressed. TWICE:
-// the second try begins at the address again, whichever way the first ended.
-//   WHY IT IS WALKED: by a reading of the pages this log-in is refused at every try, the page back at its form with
-//   "Could not check <name> with the network, so nobody was signed in. Try again." (Supervisor ui
-//   src/sign-in/main.ts: the check of the name against the chain could not be made). That is a reading: this step
-//   holds neither end, and a run says which it is.
+// THE ACCOUNT LOGS IN AGAIN IN THAT BROWSER (gofractally/psibase#3440; ITS FIRST TRY IS HELD, BY A READING OF THE
+// PAGES AND NOT RUN). The step above leaves the first browser signed out: the sign-in page's first screen, and no key
+// in the vault (held there, by the same reading). Here ${C} logs in on the sign-in page by its name and its passkey,
+// as a person would: the sign-in page's address for the wallet is typed; where the page shows the accounts first it
+// is brought to its form for a name by its own presses ("Choose an account", "Log in to another account"); ${C}'s
+// name is typed; "Log in" is pressed, in view; and the passkey's password is typed where a page asks for it. Nothing
+// else is pressed. TWICE: the second try begins at the address again, whichever way the first ended.
+//   WHY IT IS WALKED: in a browser that kept a token the node passed over, with no cookie that pays for the
+//   request, this log-in was refused at every try, the page back at its form with "Could not check <name> with the
+//   network, so nobody was signed in. Try again." (Supervisor ui src/sign-in/main.ts: the check of the name against
+//   the chain could not be made). The mend of gofractally/psibase#3440 gives such a token up where the sign-in page
+//   first asks and is refused with the node's sign, and asks once more.
+//   HELD, BY A READING OF THE PAGES AND NOT RUN AS A HOLD: THE FIRST TRY ENTERS THE WALLET AS ${C} (the tab at the
+//   wallet's host, and that host's session ${C}'s). Where it fails the line says how the try ended.
+//   WHERE THE ONE REFUSED REQUEST FALLS IS NOT HELD: by the reading it comes where this browser's sign-in page first
+//   asks with no cookie that pays, which is the step above (or a load before it), and this log-in then meets no kept
+//   token at all. The node's answers of each try are told as found, as they were.
 //   TOLD OF EACH TRY, in a line of its own printed as the try ends: the presses that led to the form; how the try
 //   ended (the app entered, and whose session the wallet's host has; or what the form says under its fields, word
 //   for word; or the end screen's words where that screen stands; or that no end came within LOG_IN_BOUND, and what
@@ -2247,13 +2246,14 @@ await step(c, `"Sign out of this browser", pressed on the accounts screen of the
 //   account could not be checked against the chain; and whether the browser holds the cookie named
 //   `__Secure-VISITOR` at the press and at the end (that it is there; never its value). No token, no cookie's value
 //   and nothing an address asks is written.
-//   NOTHING HERE ENDS THE WALK: a try that cannot be made (no form, no press) is told as that.
+//   A TRY THAT CANNOT BE MADE (no form, no press) is told as that. Of the first try it is then the hold that fails,
+//   and that ends the walk as any failed step does; both tries are made and told before the hold is judged.
 // NO LATER STEP LEANS ON THIS BROWSER, whichever way the log-in ends: the steps after this one are in ${A}'s browser,
 // which nobody signed out; the walk's last step reads ${A}'s vault and signs ${A}'s browser out, and ${C} was never
 // in it.
 /** How long the end of a log-in is looked for after the press of "Log in". */
 const LOG_IN_BOUND = 60000;
-await step(c, `${C} LOGS IN AGAIN IN THE FIRST BROWSER, left as the step above left it, the way a person would: the sign-in page's address for the wallet typed, the page's own presses to its form for a name where it shows the accounts first, ${C}'s name typed, "Log in" pressed, and the passkey's password typed where a page asks for it; and once more. NOTHING OF IT IS HELD: how each try ended, the node's answers with status 401 and those with its sign of a token passed over, the console's lines that say a call failed, and whether the browser holds the cookie named ${VISITOR} are told as found`, async (tab) => {
+await step(c, `${C} LOGS IN AGAIN IN THE FIRST BROWSER, left as the step above left it, the way a person would: the sign-in page's address for the wallet typed, the page's own presses to its form for a name where it shows the accounts first, ${C}'s name typed, "Log in" pressed, and the passkey's password typed where a page asks for it; and once more. HELD (NOT RUN as a hold): the first try enters the wallet as ${C}. How the second try ended, the node's answers with status 401 and those with its sign of a token passed over, the console's lines that say a call failed, and whether the browser holds the cookie named ${VISITOR} are told as found`, async (tab) => {
     /** What the sign-in page's form says under its fields (`#notice`), where that is shown; "": nothing. */
     const formSays = () =>
         tab
@@ -2289,14 +2289,16 @@ await step(c, `${C} LOGS IN AGAIN IN THE FIRST BROWSER, left as the step above l
         for (const end = Date.now() + 5000; Date.now() < end && (await screenNow())?.view === view; ) await tab.waitForTimeout(100);
     };
     /**
-     * ONE TRY, told in a line of its own as it ends (`which`: that line's first words). Gives how it ended, in words.
-     * Nothing in it ends the step: what cannot be done is told as that.
+     * ONE TRY, told in a line of its own as it ends (`which`: that line's first words). Gives how it ended, in words
+     * (`ended`), and whether the wallet was entered as ${C} (`entered`). Nothing in it ends the step: what cannot be
+     * done is told as that.
      */
     const aTry = async (which) => {
         const road = [];
         const others = [];
         const typed = [];
         let ended = "";
+        let entered = false;
         let atPress = null;
         let pressedAt = 0;
         let after = 0;
@@ -2352,7 +2354,8 @@ await step(c, `${C} LOGS IN AGAIN IN THE FIRST BROWSER, left as the step above l
                         appSince ||= Date.now();
                         if (Date.now() - appSince >= 1000) {
                             const whose = (await sessionSub(c, wallet)) ?? "nobody";
-                            ended = `${at.host === `${wallet}.${root}` && whose === C ? "THE APP WAS ENTERED" : "THE TAB WAS TAKEN ON FROM THE SIGN-IN PAGE"}: it is at ${placeSaid(tab.url())}, and the wallet's host has ${whose}'s session`;
+                            entered = at.host === `${wallet}.${root}` && whose === C;
+                            ended = `${entered ? "THE APP WAS ENTERED" : "THE TAB WAS TAKEN ON FROM THE SIGN-IN PAGE"}: it is at ${placeSaid(tab.url())}, and the wallet's host has ${whose}'s session`;
                             break;
                         }
                     } else appSince = 0;
@@ -2406,18 +2409,22 @@ await step(c, `${C} LOGS IN AGAIN IN THE FIRST BROWSER, left as the step above l
         const begun = `${which}: the sign-in page's address for the wallet typed${road.length ? `, then ${road.join(" and ")} pressed` : ""}`;
         if (!pressedAt) {
             tell(`${begun}. "Log in" WAS NOT PRESSED: ${ended}. THE COOKIE NAMED ${VISITOR} in this browser then: ${atEnd.visitor}`);
-            return ended;
+            return { ended, entered };
         }
         const did = hopped(c);
         const notChecked = c.log.filter((line) => line.includes("Could not check the account against the chain")).length;
         tell(
             `${begun}; ${C}'s name typed and "Log in" pressed. HOW IT ENDED, read ${after} ms after the press: ${ended}. THE PASSKEY from the press on: asked for ${did.get} time(s), made ${did.create} time(s), the tab at the vault's passkey page ${did.hops} time(s); its password typed ${typed.join(" and ") || "nowhere"}. THE SIGN-IN PAGE'S SCREENS THAT ASKED SOMETHING MORE, none of them pressed: ${others.join(", ") || "none"}. THE NODE'S ANSWERS from the press of "Log in" to that end, each as method, host and path, "the sign" being the node's sign of a token it passed over (held by nothing): ${answersSaid(atPress.at, atEnd.at)}. THE COOKIE NAMED ${VISITOR} in this browser: at the press ${atPress.visitor}; at the end ${atEnd.visitor}. THE CONSOLE from the press on: the lines that say a call failed, by the call's name alone: ${callsFailedSaid(c.log)}; and it said ${notChecked} time(s) that the account could not be checked against the chain`,
         );
-        return ended;
+        return { ended, entered };
     };
     const first = await aTry("THE FIRST TRY");
     const second = await aTry("A SECOND TRY");
-    return `TOLD AS FOUND, and held by nothing (each try's own line is above). THE FIRST TRY: ${first}. A SECOND TRY, from the address again: ${second}`;
+    // HELD, BY A READING OF THE PAGES AND NOT RUN AS A HOLD (gofractally/psibase#3440): the first try entered the
+    // wallet as the account. (Both tries are told above before this is judged: a hold that fails loses nothing.)
+    // (Wrong expectation: the log-in refused, which is what a person saw before that issue was mended.)
+    hold(`NOT RUN as a hold: ${C}'s log-in by name and passkey in the first browser, THE FIRST TRY (it ended so: ${first.ended}): whether the wallet was entered as ${C}`, first.entered, true, false);
+    return `HELD (NOT RUN as a hold): THE FIRST TRY entered the wallet as ${C}: ${first.ended}. TOLD AS FOUND, and held by nothing (each try's own line is above): A SECOND TRY, from the address again: ${second.ended}`;
 });
 
 // "REMOVE FROM THIS BROWSER", on the sign-in page's accounts screen (Supervisor ui src/sign-in/manage.ts `remove`;

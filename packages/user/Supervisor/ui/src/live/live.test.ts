@@ -787,7 +787,7 @@ describe("each installed app", () => {
         ]);
     });
 
-    it("queries again under a new number after a gap, a reset, a restart and a refused query", async () => {
+    it("queries again under a new number after a gap, a reset, a restart and a query answered with an error (not a refusal: that is 403, below)", async () => {
         const t = setUp();
         const socket = await subscribed(t);
         let sub = 1;
@@ -857,7 +857,7 @@ describe("each installed app", () => {
         say(socket, result(2, 40, 200, "{}"));
         let sub = 1;
         for (let attempt = 0; attempt < 6; ++attempt) {
-            say(socket, result(sub, 40, 403, "no"));
+            say(socket, result(sub, 40, 500, "no"));
             await run(60_000);
             sub = socket
                 .read()
@@ -871,13 +871,69 @@ describe("each installed app", () => {
                 error: {
                     code: "query-failed",
                     text: "The app's service did not answer its query.",
-                    status: 403,
+                    status: 500,
                 },
             },
             { app: "chat", state: "ready" },
         ]);
         // The node is told to send no more of it.
         expect(toHex(socket.sent.at(-1)!)).toBe(PYTHON.unsubscribe);
+    });
+
+    /** Two apps, the second answered, and the first's query REFUSED (403) with `words`. */
+    const refused = async (words: string) => {
+        const t = setUp();
+        localStorage.setItem(
+            "psibase.live-apps.installed.v1:alice",
+            JSON.stringify(["tokens", "chat"]),
+        );
+        const socket = await subscribed(t);
+        say(socket, result(2, 40, 200, "{}"));
+        await run();
+        const sent = socket.sent.length;
+        say(socket, result(1, 40, 403, words));
+        await run();
+        /** The queries sent since the refusal. */
+        const asked = () => socket.read(sent).filter((r) => r.query);
+        return { t, socket, sent, asked };
+    };
+
+    it("A QUERY THAT IS REFUSED (403) fails its app AT ONCE, in a sentence of its own, and leaves the others alone", async () => {
+        const { t, socket, sent } = await refused("permission denied");
+        expect(t.feeds().at(-1).apps).toMatchObject([
+            {
+                app: "tokens",
+                state: "failed",
+                error: {
+                    code: "query-failed",
+                    text: "The app's service refused its query.",
+                    status: 403,
+                },
+            },
+            { app: "chat", state: "ready" },
+        ]);
+        // The node is told to send no more of it, and that is all it is sent.
+        expect(socket.sent.slice(sent).map(toHex)).toEqual([PYTHON.unsubscribe]);
+    });
+
+    it("and is NOT ASKED AGAIN BECAUSE TIME PASSED: ten minutes on nothing more was asked", async () => {
+        const { asked } = await refused("permission denied");
+        await run(600_000);
+        expect(asked()).toEqual([]);
+    });
+
+    it("none of the words that came with the refusal are given to the page", async () => {
+        const { t } = await refused("a page may not ask another app's host");
+        expect(JSON.stringify(t.payloads())).not.toContain("may not ask");
+    });
+
+    it("the person's retry asks it again, once", async () => {
+        const { t, asked } = await refused("permission denied");
+        t.ask(HOME, "again", "retry", "tokens");
+        await run();
+        expect(asked()).toMatchObject([
+            { token: "SECRET-alice-tokens", query: { service: TOKENS } },
+        ]);
     });
 
     it("is failed: not allowed when its plugin refuses the home page", async () => {
@@ -1303,7 +1359,7 @@ describe("an app whose token the node does not take (its query is answered 401 u
         await run();
         expect(socket.read(sent)).toMatchObject([{ query: { sub: 3, service: TOKENS } }]);
         // Not by the words: this is no second refusal of a token, though one came before it.
-        say(socket, result(3, 41, 403, "invalid_token"));
+        say(socket, result(3, 41, 500, "invalid_token"));
         await run();
         expect(socket.read(sent)).toHaveLength(1);
         expect(states(t.feeds().at(-1))).toEqual({ tokens: "querying", chat: "ready" });
@@ -1516,6 +1572,32 @@ describe("the connection", () => {
         // Bytes that are not a message, or text: the socket is given up.
         second.onmessage!({ data: "{}" });
         expect(second.closed).toBe(true);
+    });
+
+    it("that the node closed because the chain goes on from another branch (1012) is made again AT ONCE: the page is never told `lost`, what an app showed stays shown, and every app is asked again on the new socket", async () => {
+        const t = setUp();
+        const first = await subscribed(t);
+        // The node said the socket is subscribed, and answered the app's query.
+        say(first, takenAsSubscriber(40));
+        say(first, result(1, 40, 200, "{}"));
+        await run();
+        const before = t.posted.length;
+        first.onclose!({ code: 1012 });
+        await run();
+        // No time has passed.
+        expect(FakeSocket.all).toHaveLength(2);
+        expect(t.feeds(before).map((feed) => feed.connection)).not.toContain("lost");
+        expect(t.feeds().at(-1)).toMatchObject({
+            connection: "connecting",
+            apps: [{ app: "tokens", state: "ready", card: card(new Uint8Array([0])) }],
+        });
+        const second = FakeSocket.all[1];
+        second.onopen!();
+        await run();
+        // (After the first message, which is the socket's own.)
+        expect(second.read(1)).toMatchObject([
+            { token: "SECRET-alice-tokens", query: { sub: 2, service: TOKENS } },
+        ]);
     });
 
     it("is not made for nobody, and starts over for another user", async () => {

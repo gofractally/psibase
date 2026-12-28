@@ -38,15 +38,21 @@ export const underRoot = (domain: string, where: { host: string }): boolean => {
 /** The account's approvals, app by app. */
 export type Approved = Record<string, string[]>;
 
-export const mayContact = (approved: Approved | undefined, app: string, domain: string): boolean => !!approved?.[app]?.includes(domain);
+/**
+ * The domains kept for `app`: ITS OWN ENTRY, or none. (The record is a plain object as the settings hand it, and a
+ * plain object carries `constructor`, `toString` and the like by itself: a name every object carries is no entry.)
+ */
+const domainsOf = (approved: Approved | undefined, app: string): string[] => (approved !== undefined && Object.prototype.hasOwnProperty.call(approved, app) ? approved[app] : []);
+
+export const mayContact = (approved: Approved | undefined, app: string, domain: string): boolean => domainsOf(approved, app).includes(domain);
 
 export const withApproval = (approved: Approved | undefined, app: string, domain: string): Approved => {
-    const now = approved?.[app] ?? [];
+    const now = domainsOf(approved, app);
     return { ...approved, [app]: now.includes(domain) ? now : [...now, domain].slice(-MAX_HOSTS) };
 };
 
 export const withoutApproval = (approved: Approved | undefined, app: string, domain: string): Approved => {
-    const left = (approved?.[app] ?? []).filter((d) => d !== domain);
+    const left = domainsOf(approved, app).filter((d) => d !== domain);
     const rest = Object.fromEntries(Object.entries(approved ?? {}).filter(([name]) => name !== app));
     return left.length ? { ...rest, [app]: left } : rest;
 };

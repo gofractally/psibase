@@ -21,9 +21,10 @@
 // A STORE THAT FAILS: the stand-in can be made to fail at one operation on one kind of id (`failing`), as a browser's
 // store ends a transaction with an error and leaves the row as it was. Each of the sign-out's three steps is tried
 // whatever became of the others, each vault under the name among them; and what the sign-in page's sign-out does
-// after the three (the waiting key request dropped, the account's epoch raised, the node asked to end the host's
-// session) is tried whatever became of them (the two sections before the last). For the epoch, the browser can be
-// made not to keep a cookie a script writes, or to refuse the write with an error (`jar`).
+// around the three (the account's epoch raised before them; after them the waiting key request dropped and the node
+// asked to end the host's session) is done whatever became of them (the two sections before the last). For the
+// epoch, the browser can be made not to keep a cookie a script writes, or to refuse the write with an error (`jar`).
+// (Why the epoch is raised first: unlock-apart.test.ts, its last section.)
 //
 // HELD ELSEWHERE, and not said twice here: an open vault takes a new passkey at that passkey's first use, and a locked
 // one refuses it (portable.test.ts, "more than one passkey"); the holder's own Lock (own-keys.test.ts, "use nothing of
@@ -31,12 +32,14 @@
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { DOCK_APP, leftDockAs } from "./enter/dock";
 import { type PrivateKey, publicSpki, signedBy } from "./keystore-codec";
 import { activeSecret, exportedKeyPem, rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
 import type { VaultRecord } from "./store";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 /** Another chain's id: the host was moved to a new chain, and what the browser kept for the old one is still in it. */
@@ -44,61 +47,20 @@ const OTHER_CHAIN = new Uint8Array(32).fill(8);
 /** The name of the database the vault's records are in (store.ts). */
 const VAULT_DB = "psibase-vault";
 
-type Rows = Map<string, unknown>;
-/** What a browser keeps for the vault's host in ONE storage: each database's rows, by the database's name. */
-type Kept = Map<string, Rows>;
+/** What a browser keeps for the vault's host in ONE storage: its databases, by name. */
+type Kept = Stored;
 /** What the browser's store is made to fail at: `op` on a row whose id begins with `id`. */
 type Failing = { op: "delete" | "put"; id: string };
 /** Where the store fails, for one test. As the browser's: the transaction ends with an error and the row is as it was. */
 let failing: Failing[];
 /** What a transaction that was made to fail ends with: it says which. */
 const storeFailed = (at: Failing) => `the store failed: ${at.op} ${at.id}`;
-/** The browser's databases over `kept`, as far as the vault uses them. (No cursor: what is swept with one before a passkey's use is held fails, and the holding goes on, passkey/held.ts.) */
-const databases = (kept: Kept) => {
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const database = (rows: Rows) => ({
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            /** Where the store is made to fail at this (`failing`): the transaction's error, and nothing done. */
-            const refused = (op: Failing["op"], id: string) => {
-                const at = failing.find((f) => f.op === op && id.startsWith(f.id));
-                if (!at) return undefined;
-                tx.error = new Error(storeFailed(at));
-                queueMicrotask(() => tx.onerror?.());
-                return { result: undefined };
-            };
-            const tx: { oncomplete?: () => void; onerror?: () => void; error?: Error; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    // (A row is kept under its own id, or under the key given beside it: what a passkey unlocked, passkey/held.ts.)
-                    put: (row: { id?: string }, key = String(row.id)) => refused("put", key) ?? (rows.set(key, row), request(tx, key)),
-                    // (As the browser's: a row of that id is there already, and the transaction fails.)
-                    add: (row: { id: string }) => {
-                        if (!rows.has(row.id)) return rows.set(row.id, row), request(tx, row.id);
-                        queueMicrotask(() => tx.onerror?.());
-                        return { result: undefined };
-                    },
-                    delete: (id: string) => refused("delete", id) ?? (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
+/** The browser's databases over `kept` (the stand-in the vault's tests share, browser.testkit.ts), failing where `failing` says. */
+const databases = (kept: Kept) =>
+    fakeIndexedDB(kept, (op, id) => {
+        const at = failing.find((f) => f.op === op && id.startsWith(f.id));
+        return at && new Error(storeFailed(at));
     });
-    return {
-        open: (name: string) => {
-            if (!kept.has(name)) kept.set(name, new Map());
-            const req: { result: ReturnType<typeof database>; onsuccess?: () => void } = { result: database(kept.get(name)!) };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
-};
 
 /** One document of the vault's host. */
 interface Place {
@@ -114,12 +76,13 @@ interface Place {
     grants: typeof import("./enter/kept");
 }
 
-/** What one host's documents share: the cookies. */
-let cookies: Map<string, string>;
-/** What the browser does with a cookie a script writes: keeps it; leaves it unwritten and says nothing; or refuses the write with an error. */
-let jar: "keeps" | "drops" | "throws";
-/** What a browser that refuses a cookie's write with an error says. */
-const JAR_THREW = "the browser refused the cookie's write";
+/**
+ * What one host's documents share: the cookies, in the jar the vault's tests share (browser.testkit.ts), WHICH TAKES A
+ * COOKIE OUT at a write with Max-Age=0 as a browser does: a sign-out removes cookies (enter/epoch.ts `raiseEpoch`) and
+ * answers by what is left. What the browser does with a cookie a script writes is the jar's `refuses`: it keeps it
+ * (`"nothing"`); leaves it unwritten and says nothing (`"writes"`); or refuses the write with an error (`"throws"`).
+ */
+let jar: Jar;
 /** The chain the node says this is, to a document that asks it. */
 let node: Uint8Array;
 /** The node cannot be reached: every request fails as a browser's does off-line. */
@@ -159,23 +122,12 @@ const open = async (kind: "own" | "frame", kept: Kept = new Map()): Promise<Plac
 };
 
 beforeEach(() => {
-    cookies = new Map();
     node = CHAIN;
     offline = false;
     asked = [];
     failing = [];
-    jar = "keeps";
-    vi.stubGlobal("document", {
-        get cookie() {
-            return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
-        },
-        set cookie(text: string) {
-            if (jar === "throws") throw new Error(JAR_THREW);
-            if (jar === "drops") return;
-            const [name, value] = text.split(";")[0].split("=");
-            cookies.set(name.trim(), value);
-        },
-    });
+    jar = fakeJar();
+    vi.stubGlobal("document", jar.document());
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         asked.push(`${init?.method ?? "GET"} ${url}`);
         if (offline) throw new TypeError("Failed to fetch");
@@ -252,7 +204,7 @@ const inApp = async (place: Place, account = ACCOUNT) => {
 /** Whether `account`'s vault is open, asked in the vault's own storage as its pages ask. */
 const vault = (place: Place, account = ACCOUNT) => at(place).session.stateOf(account);
 /** The account's vault on this chain as its storage keeps it. */
-const record = (place: Place) => place.kept.get(VAULT_DB)?.get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
+const record = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults").get(`${bytesToHex(CHAIN)}:${ACCOUNT}`) as VaultRecord;
 /** A page of the vault starts in `place` (own-page.ts): the accounts whose kept key it took. */
 const pageStarts = (place: Place) => at(place).keystore.forgetStaleKeys(place.epoch.epochs());
 /**
@@ -265,7 +217,7 @@ const vaultOfOtherChain = async (own: Place): Promise<Place> => {
     const moved = await open("own", own.kept);
     const n = accountNumber(ACCOUNT);
     const root = rootFrom(OTHER_CHAIN, new Uint8Array(64).fill(PASSKEY));
-    await moved.session.openWith(ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), false, false, false, vaultSecretOf(OTHER_CHAIN, root, n));
+    await openVault(moved.session, moved.store, ACCOUNT, vaultWrapKey(OTHER_CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(OTHER_CHAIN, root, n) });
     node = CHAIN;
     return moved;
 };
@@ -379,7 +331,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
 });
 
 /** Every row of the vault's database in `place`'s storage, by its id. */
-const rows = (place: Place) => place.kept.get(VAULT_DB)!;
+const rows = (place: Place) => rowsOf(place.kept, VAULT_DB, "vaults");
 
 describe("ONLY A VAULT IS FOUND UNDER AN ACCOUNT'S NAME (store.ts `vaultIdsOf`: a vault's id is a chain's id in hex, then the name)", () => {
     it("a record of another kind is not named, whatever its id ends with or is, and neither sign-out changes a byte of it", async () => {
@@ -477,7 +429,7 @@ describe("A STEP OF THE SIGN-OUT THAT FAILS DOES NOT LEAVE THE OTHERS UNDONE (ke
     }
 });
 
-describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): after the three, the waiting key request is dropped, the account's epoch raised and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails with the first failure once all were tried", () => {
+describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/ops.ts `pk/forget-account`): the account's epoch is raised before the three; after them the waiting key request is dropped and the node asked to end the host's session, each whatever became of what came before it; the sign-out fails once all were tried, with the first failure as they are handed on: the three's, then the request's, then the epoch's sentence (it is handed on last, though the raise is made first)", () => {
     const KEY = { op: "delete", id: "key:" } as const;
     const REQUEST = { op: "delete", id: "signer-key" } as const;
     /** What the browser says where it did not keep the raised epoch (passkey/ops.ts). */
@@ -491,7 +443,7 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
      * failure's words), what the frame's storage holds of the account after it, the account's epoch as the browser
      * reads, and what was asked of the node.
      */
-    const signedOutWhile = async (where: readonly Failing[], cookie: typeof jar = "keeps") => {
+    const signedOutWhile = async (where: readonly Failing[], cookie: Jar["refuses"] = "nothing") => {
         const frame = await open("frame");
         await signIn(frame, PASSKEY);
         await at(frame).ops.passkeyOp({ op: "pk/key-begin", account: ACCOUNT, refused: true });
@@ -501,11 +453,11 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         };
         expect(holds(), "before the sign-out").toEqual({ key: true, request: true, epoch: 1 });
         failing = [...where];
-        jar = cookie;
+        jar.refuses = cookie;
         asked = [];
         const ended = await ending(pageSignOut(frame));
         failing = [];
-        jar = "keeps";
+        jar.refuses = "nothing";
         return { ended, ...holds(), asked };
     };
     const ENDS_SESSION = ["POST /common/end-session"];
@@ -518,20 +470,20 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         expect(await signedOutWhile([REQUEST])).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 2, asked: ENDS_SESSION });
     });
 
-    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails with that failure", async () => {
-        expect(await signedOutWhile([], "throws")).toEqual({ ended: JAR_THREW, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+    it("THE BROWSER REFUSES THE EPOCH'S COOKIE WITH AN ERROR: the key and the request are gone, the node is asked all the same, and the sign-out fails as where the browser keeps no write, with the sentence that says copies still stand (the browser's error is nobody's to read: enter/epoch.ts `raiseEpoch`)", async () => {
+        expect(await signedOutWhile([], "throws")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
-    it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the FIRST of the three failures", async () => {
-        expect(await signedOutWhile([KEY, REQUEST], "drops")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
+    it("THE KEY'S DELETION AND THE REQUEST'S BOTH FAIL AND THE EPOCH IS NOT RAISED (the browser does not keep its cookie): the node is asked all the same, and the sign-out fails with the key's failure, the first of the three as they are handed on", async () => {
+        expect(await signedOutWhile([KEY, REQUEST], "writes")).toEqual({ ended: storeFailed(KEY), key: true, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
-    it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two, and not with the sentence about the epoch", async () => {
-        expect(await signedOutWhile([REQUEST], "drops")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
+    it("THE REQUEST'S DELETION FAILS AND THE EPOCH IS NOT RAISED: the sign-out fails with the request's failure, the first of the two as they are handed on, and not with the sentence about the epoch", async () => {
+        expect(await signedOutWhile([REQUEST], "writes")).toEqual({ ended: storeFailed(REQUEST), key: false, request: true, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("ONLY THE EPOCH IS NOT RAISED: all the rest is done, and the sign-out fails with the sentence that says copies of the account's keys under other pages still stand", async () => {
-        expect(await signedOutWhile([], "drops")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
+        expect(await signedOutWhile([], "writes")).toEqual({ ended: NOT_RAISED, key: false, request: false, epoch: 1, asked: ENDS_SESSION });
     });
 
     it("NOTHING FAILS: the key and the request are gone, the epoch is raised by one, the node is asked once, and the sign-out is answered", async () => {
@@ -553,4 +505,197 @@ describe("FRAMES KEPT APART: the frame that is told of a sign-out does not reach
             expect(await vault(own)).toBe("locked");
         });
     }
+});
+
+// THE SAME, WHERE NO SIGNING KEY OF THE ACCOUNT'S OWN IS KEPT BESIDE ITS VAULT (gofractally/psibase#3475). The vault's
+// own unlock (passkey/page.ts `openVault`) opens or makes a vault and keeps no key: no key's fall then says, in the
+// vault's own storage, that the account was signed out. AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF: the unlock
+// that opens it stamps the opening with the epoch it read where it began (passkey/ops.ts `stampOf`, the one rule a key
+// it keeps is stamped by), and a page of the vault that starts locks every open vault whose stamp no longer stands
+// (keystore.ts `forgetStaleKeys`, store.ts `lockOpenedBefore`), before it looks at any key.
+describe("FRAMES KEPT APART, AND AN OPEN VAULT IS HELD TO ITS ACCOUNT'S EPOCH ITSELF, a signing key of the account's own kept beside it or none", () => {
+    /** What a use of the passkey `secret` is, as the vault's passkey page has it. */
+    const usedOf = (secret: number) => ({ credentialId: new Uint8Array(16).fill(secret), secret: new Uint8Array(64).fill(secret), secretIs: "passkey" as const });
+    /** The vault's own unlock, as the vault's passkey page does it (`beginUnlock`, then the opening): the vault is opened or made, and no key is kept. */
+    const opensOnly = async (own: Place, secret = PASSKEY) => {
+        at(own);
+        return (await own.ops.beginUnlock(ACCOUNT)).open(await own.passkey.unlockWith(usedOf(secret)), true);
+    };
+    /** How many signing keys `place` keeps. */
+    const keys = (place: Place) => [...rows(place).keys()].filter((id) => id.startsWith("key:")).length;
+    /** Whether `account`'s vault on this chain is open, read from the storage itself (it asks nothing of the network). */
+    const openInStorage = (place: Place, account: string) => {
+        const { cache } = rows(place).get(`${bytesToHex(CHAIN)}:${account}`) as VaultRecord;
+        return cache !== undefined;
+    };
+    /** A phrase the vault takes in (the standard's first test phrase). */
+    const PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    /** What the vault's own unlock ends with where the browser did not keep the account's epoch (passkey/ops.ts `notKept`). */
+    const NOT_OPENED = `This browser did not keep what the vault has to remember about ${ACCOUNT}, so the vault was not opened here.`;
+
+    for (const [name, out] of SIGN_OUTS) {
+        it(`${name}; THE ACCOUNT IS SIGNED IN UNDER THE SIGN-IN PAGE (its key is kept in that frame's own storage) AND ITS VAULT WAS OPENED ON THE VAULT'S OWN PAGE BY ITS PASSKEY (no key is kept there): the first page of the vault that starts locks the vault and names the account; not its holder's lock`, async () => {
+            const own = await open("own");
+            const under = await open("frame");
+            await signIn(under, PASSKEY);
+            expect(await opensOnly(own)).toBe("created");
+            expect({ keysUnder: keys(under), keysOwn: keys(own), vault: await vault(own) }, "before the sign-out").toEqual({ keysUnder: 1, keysOwn: 0, vault: "unlocked" });
+            await out(await open("frame"));
+            expect(await vault(own), "the sign-out does not reach the vault's own storage").toBe("unlocked");
+            expect(await pageStarts(own)).toEqual([ACCOUNT]);
+            expect({ vault: await vault(own), lockedByHolder: record(own).lockedAt !== undefined }).toEqual({ vault: "locked", lockedByHolder: false });
+        });
+
+        // (NO BROWSER IS KNOWN TO MAKE THIS STATE: a frame that is handed the vault's own storage brought the key in,
+        // and the frame that is told of the sign-out is kept apart. Held because the sweep's two parts meet in it: the
+        // key that was brought in goes by its own stamp, which locks no vault, and the vault is locked by its own.)
+        it(`${name}; A KEY OF THE ACCOUNT'S FROM A KEY FILE IS KEPT BESIDE ITS VAULT (brought in by a frame that is handed the vault's own storage; a state no browser is known to make) and the vault was opened by its passkey: the first page of the vault that starts takes the key away AND locks the vault`, async () => {
+            const own = await open("own");
+            await at(await open("frame", own.kept)).ops.passkeyOp({ op: "pk/keep-brought", account: ACCOUNT, privateKey: exportedKeyPem(new Uint8Array(32).fill(9)) });
+            expect(await opensOnly(own)).toBe("created");
+            expect({ keys: keys(own), vault: await vault(own) }, "before the sign-out").toEqual({ keys: 1, vault: "unlocked" });
+            await out(await open("frame"));
+            expect(await pageStarts(own)).toEqual([ACCOUNT]);
+            expect({ keys: keys(own), vault: await vault(own) }).toEqual({ keys: 0, vault: "locked" });
+        });
+    }
+
+    it("NOBODY SIGNED OUT: a page of the vault that starts locks nothing and names nobody, in the document that opened the vault and in one loaded after it", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        expect([await pageStarts(own), await pageStarts(await open("own", own.kept))]).toEqual([[], []]);
+        expect(await vault(own)).toBe("unlocked");
+    });
+
+    it("THE ACCOUNT'S OWN KEY IS KEPT BESIDE ITS VAULT (signed in on the vault's own page) and neither stands after the sign-out: the vault is locked for its stamp, and the key's part, which takes the key away and locks its account's vault, finds that vault locked. The account is named once, the lock is not its holder's, and the vault's count is two", async () => {
+        const own = await open("own");
+        await signIn(own, PASSKEY);
+        await pageSignOut(await open("frame"));
+        expect({ named: await pageStarts(own), keys: keys(own), vault: await vault(own), locks: record(own).locks, lockedByHolder: record(own).lockedAt !== undefined }).toEqual({
+            named: [ACCOUNT],
+            keys: 0,
+            vault: "locked",
+            locks: 2,
+            lockedByHolder: false,
+        });
+    });
+
+    /**
+     * THE STAMP IS TAKEN OUT OF THE ACCOUNT'S OPENING AS THE STORAGE KEEPS IT, BY HAND. No door of the vault writes an
+     * opening with no stamp, and a vault that is open since before an opening was stamped has one: so the row of such
+     * a vault is made here, from an opening the tests' door wrote, with nothing else of it changed.
+     */
+    const stampTakenOut = (place: Place) => {
+        const { cache, ...rest } = record(place);
+        if (!cache) throw new Error("the vault is not open");
+        rows(place).set(`${bytesToHex(CHAIN)}:${ACCOUNT}`, { ...rest, cache: { key: cache.key, iv: cache.iv, data: cache.data } });
+    };
+
+    it("A VAULT THAT IS OPEN SINCE BEFORE AN OPENING WAS STAMPED (its record has no stamp) does not stand, though nobody signed out: the first page of the vault that starts locks it, ONCE. The passkey opens it again, and it then stays open", async () => {
+        const own = await open("own");
+        const n = accountNumber(ACCOUNT);
+        const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { derived: vaultSecretOf(CHAIN, root, n) });
+        stampTakenOut(own);
+        // (The account's epoch reads 1, as its first reader makes it.)
+        own.epoch.presentEpoch(ACCOUNT);
+        expect(await vault(own)).toBe("unlocked");
+        expect(await pageStarts(own)).toEqual([ACCOUNT]);
+        expect(await vault(own)).toBe("locked");
+        expect(await opensOnly(own)).toBe("unlocked");
+        expect([await pageStarts(own), await vault(own)]).toEqual([[], "unlocked"]);
+    });
+
+    for (const refuses of ["writes", "throws"] as const) {
+        it(`THE BROWSER KEEPS NO COOKIE OF THE VAULT'S (a script's write ${refuses === "writes" ? "changes nothing" : "is refused with an error"}): THE VAULT'S OWN UNLOCK OPENS NOTHING AND ENDS WITH THE SENTENCE THAT SAYS WHY, where the vault is made and at an unlock of the vault that is there. No opening is written: the vault is made and left locked, and a page that starts finds nothing to lock. ONCE THE BROWSER KEEPS COOKIES the same unlock opens it, and it stays open across a page's start`, async () => {
+            const own = await open("own");
+            jar.refuses = refuses;
+            expect({ ended: await ending(opensOnly(own)), vault: await vault(own), open: openInStorage(own, ACCOUNT) }, "where the vault is made").toEqual({ ended: NOT_OPENED, vault: "locked", open: false });
+            expect({ ended: await ending(opensOnly(own)), vault: await vault(own), open: openInStorage(own, ACCOUNT) }, "at an unlock of the vault that is there").toEqual({ ended: NOT_OPENED, vault: "locked", open: false });
+            expect([await pageStarts(own), record(own).locks ?? 0]).toEqual([[], 0]);
+            jar.refuses = "nothing";
+            expect(await opensOnly(own)).toBe("unlocked");
+            expect([await pageStarts(await open("own", own.kept)), await vault(own)]).toEqual([[], "unlocked"]);
+        });
+    }
+
+    it("AN OPENING WITH NO STAMP IS NOT WRITTEN AGAIN (it was written before an opening was stamped, and no page's start has locked it yet): a phrase is brought in, which keeps the vault's opening again. The phrase is kept, and the opening that is there stays byte for byte as it was, for the next page's start to lock", async () => {
+        const own = await open("own");
+        const n = accountNumber(ACCOUNT);
+        const root = rootFrom(CHAIN, new Uint8Array(64).fill(PASSKEY));
+        await openVault(own.session, own.store, ACCOUNT, vaultWrapKey(CHAIN, root, n), new Uint8Array(16).fill(PASSKEY), { fresh: true, derived: vaultSecretOf(CHAIN, root, n) });
+        stampTakenOut(own);
+        /** The opening as the record keeps it: its nonce and its sealed bytes (a new sealing has a new nonce), and its stamp. */
+        const opening = () => {
+            const { cache } = record(own);
+            return cache && { nonce: bytesToHex(new Uint8Array(cache.iv)), sealed: bytesToHex(new Uint8Array(cache.data)), stamp: cache.epoch };
+        };
+        const before = opening();
+        expect({ open: before !== undefined, stamp: before?.stamp, phrases: record(own).state !== undefined }, "before the phrase").toEqual({ open: true, stamp: undefined, phrases: false });
+        await at(own).session.importPhrase(ACCOUNT, "notes", "imported/one", PHRASE);
+        expect({ phrases: record(own).state !== undefined, opening: opening() }).toEqual({ phrases: true, opening: before });
+        expect([await pageStarts(own), await vault(own)]).toEqual([[ACCOUNT], "locked"]);
+    });
+
+    it("THE EPOCH'S COOKIE IS GONE SINCE THE VAULT WAS OPENED (the browser dropped it, or the cookies were cleared and what the vault stores was not): an epoch that cannot be read counts as behind for an opening as for a key, and the first page of the vault that starts locks the vault. The passkey opens it again and leaves the cookie again: it then stays open", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        jar.remove(`__Host-VE-${ACCOUNT}`);
+        expect(own.epoch.epochs(), "no epoch is read for the account").toEqual({});
+        expect([await pageStarts(own), await vault(own)]).toEqual([[ACCOUNT], "locked"]);
+        expect(await opensOnly(own)).toBe("unlocked");
+        expect([own.epoch.epochs(), await pageStarts(own), await vault(own)]).toEqual([{ [ACCOUNT]: 1 }, [], "unlocked"]);
+    });
+
+    it("THE SAME NAME HAS AN OPEN VAULT FOR ANOTHER CHAIN HERE (the host was moved to a new chain), each opened by its passkey: nobody signed out, and neither is locked; after the sign-out both are, whatever chain each was made for, and the account is named once", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        node = OTHER_CHAIN;
+        const moved = await open("own", own.kept);
+        expect(await opensOnly(moved)).toBe("created");
+        node = CHAIN;
+        expect({ named: await pageStarts(own), thisChains: await vault(own), otherChains: await vault(moved) }, "before the sign-out").toEqual({ named: [], thisChains: "unlocked", otherChains: "unlocked" });
+        await dockSignOut(await open("frame"));
+        expect({ named: await pageStarts(own), thisChains: await vault(own), otherChains: await vault(moved) }).toEqual({ named: [ACCOUNT], thisChains: "locked", otherChains: "locked" });
+    });
+
+    it("WITH NO NETWORK (the chain's id is not answered) AND KEYS KEPT HERE: the vault whose opening no longer stands is locked all the same, another account's, whose opening stands, is not; the keys' part ends with the network's failure and takes no key. With the network back the key goes", async () => {
+        const own = await open("own");
+        await signIn(own, PASSKEY);
+        await signIn(own, NEW_PASSKEY, "bob");
+        await dockSignOut(await open("frame"));
+        // (A page of the vault that is loaded with no network: its document has not asked which chain this is.)
+        const page = await open("own", own.kept);
+        offline = true;
+        const ended = await ending(pageStarts(page));
+        offline = false;
+        expect({ ended, alice: openInStorage(own, ACCOUNT), bob: openInStorage(own, "bob"), keys: keys(own) }).toEqual({ ended: "Failed to fetch", alice: false, bob: true, keys: 2 });
+        expect([await pageStarts(own), keys(own), await vault(own, "bob")]).toEqual([[ACCOUNT], 1, "unlocked"]);
+    });
+
+    it("A PHRASE IS BROUGHT IN (session.ts `importPhrase`, which keeps the same opening again): the opening is stamped as it was, and a page of the vault that starts locks nothing", async () => {
+        const own = await open("own");
+        expect(await opensOnly(own)).toBe("created");
+        await at(own).session.importPhrase(ACCOUNT, "notes", "imported/one", PHRASE);
+        expect([await pageStarts(own), await vault(own)]).toEqual([[], "unlocked"]);
+    });
+
+    it("THE EPOCH'S COOKIE IS WRITTEN WHERE A VAULT IS OPENED OR MADE, AND NOT BEFORE: a page that only begins an unlock (all it has is an address with a name in it) leaves no cookie for the name; the passkey that makes the vault leaves it, at 1", async () => {
+        const own = await open("own");
+        const begun = await own.ops.beginUnlock(ACCOUNT);
+        await own.ops.unlockBegins(ACCOUNT);
+        expect(own.epoch.epochs(), "begun, and the passkey not yet answered").toEqual({});
+        expect(await begun.open(await own.passkey.unlockWith(usedOf(PASSKEY)), true)).toBe("created");
+        expect(own.epoch.epochs()).toEqual({ [ACCOUNT]: 1 });
+    });
+
+    it("NOR DOES A PASSKEY THAT OPENS NOTHING LEAVE THE COOKIE: the account has a locked vault here and no epoch, and a passkey that is not the vault's is used for it; the vault's own passkey then opens it and leaves the cookie", async () => {
+        const own = await open("own");
+        // (A locked vault and no cookie: it was made while the browser kept none, and so was not opened.)
+        jar.refuses = "writes";
+        expect(await ending(opensOnly(own))).toBe(NOT_OPENED);
+        jar.refuses = "nothing";
+        expect({ ended: await ending(opensOnly(own, NEW_PASSKEY)), epochs: own.epoch.epochs(), vault: await vault(own) }).toEqual({ ended: "wrong-passkey", epochs: {}, vault: "locked" });
+        expect({ ended: await opensOnly(own), epochs: own.epoch.epochs() }).toEqual({ ended: "unlocked", epochs: { [ACCOUNT]: 1 } });
+    });
 });

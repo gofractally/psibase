@@ -87,17 +87,29 @@ export interface Desk {
 export const STORE_KEY = "home.desk.v1";
 type Stored = { v: 1; desks: Record<string, Desk> };
 
-const fresh = (): Desk => ({ open: [], routes: {} });
+/**
+ * A RECORD BY NAME THAT HOLDS ONLY WHAT IS PUT INTO IT (the key is an app's or an account's name). It carries no
+ * member by itself, so reading it by a name gives what was kept under that name, or nothing: a plain `{}` carries
+ * `constructor`, `toString` and the like, and a name every object carries by itself is no entry. Every record of this
+ * file that the dock reads by a name is made here: the desks, a desk's places, the icons the apps told.
+ */
+const byName = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+/** An entry of a record that was HANDED IN (the settings as read, what a caller holds): only one of ITS OWN, for the same reason. */
+const entryOf = <T>(record: Readonly<Record<string, T>> | undefined, name: string): T | undefined =>
+    record !== undefined && Object.prototype.hasOwnProperty.call(record, name) ? record[name] : undefined;
+
+/** A desk with nothing on it: a new one, and nobody's (main.ts, where no account is in use). */
+export const emptyDesk = (): Desk => ({ open: [], routes: byName<string>() });
 
 /** What is kept, as read: anything that is not what this file writes is left out. */
 export const read = (text: string | null): Stored => {
-    const stored: Stored = { v: 1, desks: {} };
+    const stored: Stored = { v: 1, desks: byName<Desk>() };
     try {
         const raw = JSON.parse(text ?? "null") as { v?: unknown; desks?: unknown } | null;
         if (!raw || raw.v !== 1 || typeof raw.desks !== "object" || raw.desks === null) return stored;
         for (const [account, kept] of Object.entries(raw.desks as Record<string, Partial<Desk> | null>)) {
             if (!isApp(account) || !kept) continue;
-            const desk = fresh();
+            const desk = emptyDesk();
             if (Array.isArray(kept.open)) desk.open = [...new Set(kept.open.filter(isApp))];
             if (kept.routes && typeof kept.routes === "object")
                 for (const [app, path] of Object.entries(kept.routes)) if (isApp(app) && isRoute(path)) desk.routes[app] = path;
@@ -300,7 +312,7 @@ export const waitsPlain = (known: { pending: boolean; appsRead: boolean; dockRea
     known.pending && known.appsRead && !known.dockRead && !known.storeFailed;
 
 /** The desk of `account`, made if there was none. */
-export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= fresh());
+export const deskOf = (stored: Stored, account: string): Desk => (stored.desks[account] ??= emptyDesk());
 
 export const opened = (desk: Desk, app: string, path?: string) => {
     if (!desk.open.includes(app)) desk.open.push(app);
@@ -364,7 +376,7 @@ export const isIcon = (icon: unknown): icon is string => typeof icon === "string
 /** Where the icons the apps told are kept, for every account of this browser (an app's icon is the app's, not an account's). */
 export const ICONS_KEY = "home.icons.v1";
 export const readIcons = (text: string | null): Record<string, string> => {
-    const icons: Record<string, string> = {};
+    const icons = byName<string>();
     try {
         const raw = JSON.parse(text ?? "null") as Record<string, unknown> | null;
         if (raw && typeof raw === "object") for (const [app, icon] of Object.entries(raw)) if (isApp(app) && isIcon(icon)) icons[app] = icon;
@@ -475,20 +487,20 @@ export interface HomeSettings {
     /**
      * "MAY REACH ME WHEN CLOSED", app by app, where the account said so: whether another account's page of that app
      * may reach this account through the introducer while the app's own page is not open here (peer.ts). An app
-     * that is not named has the default (`REACH_DEFAULT`).
+     * that is not named has the default (`REACH_DEFAULT`). An app's entry goes with its place in the account's list (`goneApps`).
      */
     reach?: Record<string, boolean>;
     /**
      * "MAY USE THE CAMERA AND MICROPHONE", app by app, where the account said so: whether the dock lets that app's
      * frame ask the browser for them (the frame's `allow`). The browser still asks the person, for the dock's own
-     * site. An app that is not named has the default (`MEDIA_DEFAULT`).
+     * site. An app that is not named has the default (`MEDIA_DEFAULT`). An app's entry goes with its place in the account's list (`goneApps`).
      */
     media?: Record<string, boolean>;
     /**
      * "MAY ASK FOR APPROVALS", app by app, where the account said so: `false` for an app whose requests for another
      * app's approval page the person BLOCKED from the dock's bar (arrive.ts `askRuling`). The app is the one whose
      * page asks, not the one whose page would answer. An app that is not named may ask. Only blocked apps are kept
-     * here: "Allow again" takes the app's entry out, and so does the app leaving the account's list (main.ts `dropAsks`, `asksWithout`).
+     * here: "Allow again" takes the app's entry out, and so does the app leaving the account's list where the dock may not frame it otherwise (`goneApps`).
      */
     asks?: Record<string, boolean>;
     /**
@@ -505,34 +517,131 @@ export interface HomeSettings {
      */
     launcher?: Layout;
 }
-/** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
-export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
+/** Whether `app`'s page may bring up another app's approval page: the account's word (its own entry for the app, `entryOf`); an app that is not named may. */
+export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => entryOf(settings?.asks, app) ?? true;
 /** The setting with `app` blocked. */
 export const asksBlocking = (asks: Record<string, boolean> | undefined, app: string): Record<string, boolean> => ({ ...asks, [app]: false });
 /** The setting with `app` allowed again: its entry is gone. */
 export const asksAllowing = (asks: Record<string, boolean> | undefined, app: string): Record<string, boolean> => Object.fromEntries(Object.entries(asks ?? {}).filter(([name]) => name !== app));
 /**
- * THE SETTING WITHOUT THE APPS WHOSE BLOCK WAS DROPPED (they left the account's list: main.ts `dropAsks`): a block does
- * not outlive the app's removal, so an app the person adds again starts as any app does.
+ * WHAT THE ACCOUNT ALLOWED OR REFUSED AN APP GOES WITH THE APP, AND DROPPING IT SIGNS NOTHING (gofractally/psibase#3494;
+ * the block: gofractally/psibase#3428). Three of the settings are kept app by app, and each goes on ITS OWN "WHEN"
+ * (what-goes.ts `whatGoes` says for which apps it holds now):
+ *
+ *   `reach`, `media`  "allowed": THE APP IS NOT IN THE ACCOUNT'S LIST, once the store has said the list. The dock's
+ *                     settings show those two switches only for an app of the list: off it nobody could take them back;
+ *   `asks`            "blocks": THE DOCK KNOWS IT MAY NOT FRAME THE APP. An app it still frames can still ask, so a
+ *                     block on it still means something.
+ *
+ * THAT IS THE ONE DIFFERENCE (`GOES_ON`); THE WAY IS ONE (`goneApps`). What goes is dropped ON THIS DEVICE: the page's
+ * memory, and a note in the device's store for each "when" (`GONE_NOTE`), read again when the account's settings are
+ * opened. From then the settings hold without those entries (`now`), one that says no as well: an app the person adds
+ * again is one they never decided anything for. THE ACCOUNT'S SETTINGS FILE IS NOT WRITTEN FOR IT: a write is a
+ * transaction from the account's fuel that the vault seals, and the person did nothing here to cause one (removing an
+ * app is the store's own call). The drop RIDES THE NEXT WRITE THE PERSON CAUSES (`riding`: each of the three that names
+ * a dropped app, without it; a setting that names none is not written), and the notes are cleared with it.
+ *
+ * WHAT IT DOES NOT HOLD: a device that never read the list without the app (removed and added again between two
+ * readings here) drops nothing, and what its copy or the file keeps for the app holds there.
  */
-export const asksWithout = (asks: Record<string, boolean> | undefined, gone: ReadonlySet<string>): Record<string, boolean> | undefined =>
-    asks && gone.size ? Object.fromEntries(Object.entries(asks).filter(([app]) => !gone.has(app))) : asks;
+type ByApp = "reach" | "media" | "asks";
+/** The three settings that are kept app by app. */
+export type AppSettings = Pick<HomeSettings, ByApp>;
+/** One of the two "when"s, named as `whatGoes` names the apps it holds for. */
+export type GoneWhen = "allowed" | "blocks";
+const GOES_ON: Readonly<Record<ByApp, GoneWhen>> = { reach: "allowed", media: "allowed", asks: "blocks" };
+const BY_APP = Object.keys(GOES_ON) as ByApp[];
+/** The device's note of what was dropped on a "when", an account's own (`noteOf`). (A block's is where it was before the other was kept.) */
+const GONE_NOTE: Readonly<Record<GoneWhen, string>> = { allowed: "home.allowed.gone.v1", blocks: "home.asks.gone.v1" };
+const WHENS = Object.keys(GONE_NOTE) as GoneWhen[];
+const noteOf = (when: GoneWhen, account: string) => `${GONE_NOTE[when]}.${account}`;
+/** EACH OF THE THREE THAT NAMES A DROPPED APP, WITHOUT IT: read by its own entries. One that names none is not here. */
+const lessGone = (now: AppSettings | undefined, gone: Readonly<Record<GoneWhen, ReadonlySet<string>>>): AppSettings =>
+    Object.fromEntries(
+        BY_APP.flatMap((key) => {
+            const all = Object.entries(now?.[key] ?? {});
+            const stay = all.filter(([app]) => !gone[GOES_ON[key]].has(app));
+            return stay.length === all.length ? [] : [[key, Object.fromEntries(stay)]];
+        }),
+    );
+/** Where the notes are kept: the device's store, under the account in use (nobody: nothing is noted, and nothing read). */
+export type GoneDevice = { account(): string | null | undefined; store(): Pick<Storage, "getItem" | "setItem" | "removeItem"> };
+export const goneApps = (device: GoneDevice) => {
+    const gone: Record<GoneWhen, Set<string>> = { allowed: new Set(), blocks: new Set() };
+    const note = () => {
+        const account = device.account();
+        if (!account) return;
+        try {
+            const store = device.store();
+            for (const when of WHENS) {
+                if (gone[when].size) store.setItem(noteOf(when, account), JSON.stringify([...gone[when]]));
+                else store.removeItem(noteOf(when, account));
+            }
+        } catch {
+            // Not noted: the drop holds until this page is loaded again.
+        }
+    };
+    return {
+        /** THE ACCOUNT'S SETTINGS WERE OPENED: what this device noted as dropped for it holds from now, and nothing of the account before. */
+        read(): void {
+            const account = device.account();
+            for (const when of WHENS) {
+                gone[when].clear();
+                if (!account) continue;
+                try {
+                    const kept: unknown = JSON.parse(device.store().getItem(noteOf(when, account)) ?? "[]");
+                    if (Array.isArray(kept)) for (const app of kept) if (isApp(app)) gone[when].add(app);
+                } catch {
+                    // No note.
+                }
+            }
+        },
+        /** THE SETTINGS AS THEY HOLD NOW: without what was dropped. Whatever the page reads of the three, it reads of this. */
+        now<T extends AppSettings>(settings: T | undefined): T | undefined {
+            return settings && { ...settings, ...lessGone(settings, gone) };
+        },
+        /** What the page hands the rule (what-goes.ts `Holds`): the apps the settings name AS THEY HOLD NOW, those of each "when" apart. */
+        named(settings: AppSettings | undefined): { blocked: string[]; allowed: string[] } {
+            const now = { ...settings, ...lessGone(settings, gone) };
+            const on = (when: GoneWhen) => [...new Set(BY_APP.filter((key) => GOES_ON[key] === when).flatMap((key) => Object.keys(now[key] ?? {})))];
+            return { blocked: on("blocks"), allowed: on("allowed") };
+        },
+        /** THE RULE SAID WHAT GOES (`whatGoes`): it is dropped here, and noted where any of it is new. */
+        drop(goes: Readonly<Record<GoneWhen, readonly string[]>>): void {
+            let more = false;
+            for (const when of WHENS)
+                for (const app of goes[when])
+                    if (!gone[when].has(app)) {
+                        gone[when].add(app);
+                        more = true;
+                    }
+            if (more) note();
+        },
+        /** A WRITE THE PERSON CAUSES: what rides it. From here the drop is the settings' own: nothing is held, and the notes are cleared. */
+        riding(settings: AppSettings | undefined): AppSettings {
+            const rides = lessGone(settings, gone);
+            for (const when of WHENS) gone[when].clear();
+            note();
+            return rides;
+        },
+    };
+};
 /**
  * The apps whose frame may ask for the camera and microphone until the account says otherwise: NONE. An app is a
  * name on the chain, and no name is trusted with them unasked: the person gives it, app by app, in the dock's
  * settings.
  */
 export const MEDIA_DEFAULT: readonly string[] = [];
-/** Whether `app`'s frame may ask for the camera and microphone: the account's word, or the default. */
-export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => settings?.media?.[app] ?? MEDIA_DEFAULT.includes(app);
+/** Whether `app`'s frame may ask for the camera and microphone: the account's word (its own entry for the app, `entryOf`), or the default. */
+export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => entryOf(settings?.media, app) ?? MEDIA_DEFAULT.includes(app);
 /** What a frame of `app` is allowed (its `allow` attribute): the clipboard, and the camera and microphone where the account lets it. */
 export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
 /** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
 export const REACH_DEFAULT: readonly string[] = [];
 /** The most apps the setting names. */
 export const MAX_REACH = 64;
-/** Whether `app` may reach the account while its page is closed: the account's word, or the default. */
-export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => settings?.reach?.[app] ?? REACH_DEFAULT.includes(app);
+/** Whether `app` may reach the account while its page is closed: the account's word (its own entry for the app, `entryOf`), or the default. */
+export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => entryOf(settings?.reach, app) ?? REACH_DEFAULT.includes(app);
 const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     return Object.fromEntries(
@@ -771,7 +880,8 @@ export const makeFront = <Id>() => {
  * network without the Invite app has no way to make one here: no rule and no row.
  *
  * BEFORE BOTH, right under the accounts to switch to: the rows that make an account under an auth service (`make`:
- * roles-hooks.ts `makeAccountWays`, handed in), each the service's own page shown in the dock.
+ * those of roles-hooks.ts `makeAccountWays` whose page the dock would frame, `makeWaysDrawn`, handed in by
+ * account-ways.ts, where the rows are drawn), each the service's own page shown in the dock.
  */
 export type AccountWay = { way: "log-in"; label: string } | { way: "rule" } | { way: "create"; label: string } | { way: "make"; id: string; label: string; app: string; path: string };
 export const accountWays = (inviteListed: boolean, make: Extract<AccountWay, { way: "make" }>[] = []): AccountWay[] => [

@@ -76,6 +76,22 @@ namespace SystemService
             return std::nullopt;
          return id;
       }
+
+      // What a request that the rule between two apps' hosts refuses is
+      // answered where there is no socket to answer on (query,
+      // hostsRefusal): 403 and the rule's words, as serve answers it.
+      // Nothing where the rule lets the request through.
+      std::optional<HttpReply> refusedBetweenHosts(const HttpRequest& req,
+                                                   std::string_view   rootHost,
+                                                   AccountNumber      target)
+      {
+         if (!http_detail::betweenHosts(req, rootHost, target).refused)
+            return std::nullopt;
+         std::string_view msg = http_detail::betweenHostsRefusal;
+         return HttpReply{.status      = HttpStatus::forbidden,
+                          .contentType = "application/json",
+                          .body        = std::vector(msg.begin(), msg.end())};
+      }
    }  // namespace
 
    void HttpServer::registerServer(AccountNumber server)
@@ -1566,6 +1582,24 @@ namespace SystemService
 
       auto root        = to<XHttp>().rootHost(req.host);
       auto service_opt = getTargetService(req, root);
+      // NO REQUESTS BETWEEN APP SUBDOMAINS, on this road as on serve's
+      // (gofractally/psibase#3424). A query over the events socket is a
+      // request of the page that opened the socket. x-events keeps that
+      // page's origin and names it here in `Origin`: the one thing of
+      // this request that says where it comes from, and nothing a
+      // client's message can set. So the query is held to the rule a
+      // request of that page is held to, by the same one place
+      // (http_detail::betweenHosts), and refused in the same words,
+      // whatever token it carries. A socket that names no page (a client
+      // that is no browser) brings no Origin and is not what the rule is
+      // about, as its own request is not. (Of what the rule lets through,
+      // only the sources reach this road: the frame documents and the
+      // links are navigations, which a query is not.)
+      if (service_opt)
+      {
+         if (auto refusal = refusedBetweenHosts(req, root, *service_opt))
+            return refusal;
+      }
       if (!service_opt || service_opt->subaccount() || getRedirect(*service_opt))
          return {};
 
@@ -1611,6 +1645,23 @@ namespace SystemService
             result = std::move(site);
       }
       return result;
+   }
+
+   std::optional<HttpReply> HttpServer::hostsRefusal(HttpRequest req, AccountNumber target)
+   {
+      check(getSender() == XHttp::service, "Wrong sender");
+      auto root = to<XHttp>().rootHost(req.host);
+      // The host of the service asked, as its own page names it: the
+      // account's name, which for a long name is not the spelling of its
+      // number. (No such account: no page is its own.)
+      std::string label = target.str();
+      if (target.isHashed())
+      {
+         if (auto row = to<Accounts>().getAccount(target))
+            label = row->displayName();
+      }
+      req.host = label + "." + root;
+      return refusedBetweenHosts(req, root, target);
    }
 
    std::string HttpServer::rootHost(psio::pssz_view<std::string> host)

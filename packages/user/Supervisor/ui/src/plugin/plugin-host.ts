@@ -1,4 +1,5 @@
 import { nodeAnswered } from "../host/acting";
+import { PASSED_OVER_HEADER, passedOver } from "../host/passed-over";
 import { noteAnswered, noteSending } from "../host/signed-log";
 import { REFUSED, ROLES_HOOK, ROLES_HOST, type Rendered, type RolesAction, type Working, headline, plainLine, refusal, sitePath, whyNotPushed, withinRate } from "./roles-host";
 import {
@@ -362,6 +363,9 @@ export class PluginHost implements HostInterface {
 
             const requestHeaders = new Headers(convert(req.headers));
             for (const [name, value] of Object.entries(more)) requestHeaders.set(name, value);
+            // THE PLUGIN'S OWN `Authorization`, read before the page's own is put on a request that has none: what the
+            // node says of THAT token is the supervisor's to hear (below, `tokenPassedOver`).
+            const own = requestHeaders.get("authorization");
             // A request with no account token is made on the guest's behalf.
             if (!requestHeaders.has("authorization")) {
                 const guestToken = guestBearerFor(req.uri);
@@ -383,6 +387,14 @@ export class PluginHost implements HostInterface {
                     : null,
             );
             status = xhr.status;
+            // THE NODE PASSED THE PLUGIN'S OWN TOKEN OVER (host/passed-over.ts: the node's sign on the answer, WHATEVER
+            // ITS STATUS: a 401 where nobody else pays, a 200 at a door that answers everybody; gofractally/psibase#3440):
+            // one word to the supervisor, with the `Authorization` the plugin set. Only of a request to a host of this
+            // network, and only of a token the plugin set itself: a request the page's own session was put on is the
+            // page's. A 401 or 403 with no sign is the service's own word, and nothing is said of it. Said before
+            // anything of the answer is read that could fail; the plugin is handed the answer as ever. (`?.`: nobody
+            // listens outside the one call that does.)
+            if (own !== null && isNetworkUrl(req.uri) && passedOver(xhr.getResponseHeader(PASSED_OVER_HEADER))) this.supervisor.tokenPassedOver?.(own);
             const raw = xhr.responseText;
             const bytes =
                 raw == null || raw === ""

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { isNetworksOwn, mayFrame } from "./arrive";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
-import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, PRODUCERS_AUTH, SHARED_AUTH, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, PRODUCERS_AUTH, SHARED_AUTH, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, makeWaysDrawn, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
 import { hooksLive } from "./hooks-live";
 
@@ -307,13 +307,109 @@ describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
         expect(mayFrame({ app: SHARED_AUTH, inDock: false, networksOwn: isNetworksOwn({ listed: true, offered: menuOffers(SHARED_AUTH), standing: undefined }) })).toBe(false);
     });
 
+    // (HOW A ROW IS DRAWN, and that the panel's rows are these, is held where they are drawn: account-ways.test.ts.)
     it("are drawn a finger high, and pressed open the row's own page in the dock", () => {
         const css = readFileSync(new URL("./dock.css", import.meta.url), "utf8");
         expect(css).toMatch(/\.item\.make \{ min-height: 44px; \}/);
         const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
-        expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
         expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
-        expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
+    });
+
+    it("ARE DRAWN ONLY WHERE THE DOCK WOULD FRAME THEIR PAGE (makeWaysDrawn): every row by the one test, asked of the row's own service, in the list's order", () => {
+        const rows = makeAccountWays();
+        expect(makeWaysDrawn(rows, () => true)).toEqual(rows);
+        expect(makeWaysDrawn(rows, () => false)).toEqual([]);
+        expect([SHARED_AUTH, OWNED_AUTH].map((only) => makeWaysDrawn(rows, (app) => app === only).map((row) => row.id))).toEqual([["me-make-shared"], ["me-make-owned"]]);
+    });
+});
+
+describe("the asking for the rows that make an account (roles-hooks makeWaysAsker): each service once, and again only where no answer is kept", () => {
+    const OURS: Standing = { there: true, producers: true };
+    const NONE: Standing = { there: false, producers: false };
+    /** The dock's side as the test keeps it: the answers kept, each asking as it was put (answered by the test), and how often an answer was drawn. */
+    const dock = () => {
+        const kept = new Map<string, Standing>();
+        const asked: { app: string; say: (said: { answer: Standing } | undefined) => void; fail: () => void }[] = [];
+        const drawn: string[] = [];
+        const asker = makeWaysAsker<Standing>({
+            rows: makeAccountWays,
+            standing: (app) => kept.get(app),
+            askChain: (app) => new Promise((say, fail) => asked.push({ app, say, fail: () => fail(new Error("the node refused")) })),
+            keepChain: (app, answer) => void kept.set(app, answer),
+            // (What is kept at the moment the panel is drawn for an answer.)
+            kept: () => void drawn.push([...kept.keys()].join("+")),
+        });
+        return { asker, kept, asked, drawn };
+    };
+    /** The promises' own turns, and no clock. */
+    const turns = async () => {
+        for (let n = 0; n < 40; n++) await Promise.resolve();
+    };
+
+    it("THE DOCK HAS STARTED AS THE ACCOUNT: each row's service is asked about ONCE; each answer is kept as it comes, WHATEVER IT SAYS, and the panel is drawn with it", async () => {
+        const d = dock();
+        void d.asker.run();
+        expect(d.asked.map((a) => a.app)).toEqual([OWNED_AUTH, SHARED_AUTH]);
+        d.asked[1].say({ answer: NONE });
+        await turns();
+        d.asked[0].say({ answer: OURS });
+        await turns();
+        expect([...d.kept]).toEqual([[SHARED_AUTH, NONE], [OWNED_AUTH, OURS]]);
+        // (Drawn at each answer, with what was kept by then.)
+        expect(d.drawn).toEqual([SHARED_AUTH, `${SHARED_AUTH}+${OWNED_AUTH}`]);
+    });
+
+    it("THE PANEL IS OPENED while an asking is still on its way: nothing is asked a second time", async () => {
+        const d = dock();
+        void d.asker.run();
+        void d.asker.run();
+        await turns();
+        expect(d.asked.map((a) => a.app)).toEqual([OWNED_AUTH, SHARED_AUTH]);
+    });
+
+    it("THE PANEL IS OPENED with every answer kept: nothing is asked, 'there is no such account' being an answer", async () => {
+        const d = dock();
+        void d.asker.run();
+        expect(d.asked.length).toBe(2);
+        d.asked[0].say({ answer: OURS });
+        d.asked[1].say({ answer: NONE });
+        await turns();
+        void d.asker.run();
+        expect(d.asked.length).toBe(2);
+    });
+
+    it("IT COULD NOT BE ASKED (no answer, or the asking failed): nothing is kept and nothing drawn; the next opening asks about THAT service again, and about no other", async () => {
+        const d = dock();
+        void d.asker.run();
+        expect(d.asked.length).toBe(2);
+        d.asked[0].say(undefined);
+        d.asked[1].say({ answer: OURS });
+        await turns();
+        expect([[...d.kept.keys()], d.drawn]).toEqual([[SHARED_AUTH], [SHARED_AUTH]]);
+        void d.asker.run();
+        expect(d.asked.map((a) => a.app)).toEqual([OWNED_AUTH, SHARED_AUTH, OWNED_AUTH]);
+        d.asked[2].fail();
+        await turns();
+        void d.asker.run();
+        expect([d.asked.map((a) => a.app), [...d.kept.keys()]]).toEqual([[OWNED_AUTH, SHARED_AUTH, OWNED_AUTH, OWNED_AUTH], [SHARED_AUTH]]);
+    });
+
+    it("ANOTHER ACCOUNT, OR NOBODY (clear): an answer that comes late is kept for nobody and draws nothing, and the new account's own asking is put at once", async () => {
+        const d = dock();
+        void d.asker.run();
+        d.asker.clear();
+        void d.asker.run();
+        expect(d.asked.map((a) => a.app)).toEqual([OWNED_AUTH, SHARED_AUTH, OWNED_AUTH, SHARED_AUTH]);
+        d.asked[0].say({ answer: OURS });
+        d.asked[1].say({ answer: OURS });
+        await turns();
+        expect([[...d.kept], d.drawn]).toEqual([[], []]);
+        // (The late answer does not end the new account's asking either: it is still on its way, and is not put again.)
+        void d.asker.run();
+        expect(d.asked.length).toBe(4);
+        d.asked[3].say({ answer: NONE });
+        await turns();
+        expect([...d.kept]).toEqual([[SHARED_AUTH, NONE]]);
     });
 });
 

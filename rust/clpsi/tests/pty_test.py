@@ -1183,19 +1183,30 @@ def bg_chain(home, service, path, body=None):
         raise AssertionError('the chain did not answer %s%s (%s): %r %r' % (service, path, body, reply.stdout[:300], reply.stderr[:300]))
 
 
-def bg_head(home):
-    """The number of the chain's head block."""
-    return int(bg_chain(home, 'transact', '/common/tapos/head')['blockNum'])
+def bg_head():
+    """The chain's head as the node answers it to a signer, asked OUTSIDE clpsi: ONE PACKED RECORD, which names
+    the head block by its whole id. It is bytes and has no JSON form: they are compared whole here, and nothing
+    is read out of them."""
+    reply = subprocess.run(['curl', '-sS', '--fail', '--max-time', '30', '--unix-socket', w.CHAIN + '/socket',
+                            'http://transact.%s/common/tapos/head' % w.HOSTNAME], capture_output=True)
+    if reply.returncode != 0 or not reply.stdout:
+        raise AssertionError('the chain did not answer its head: %r' % reply.stderr[:300])
+    return reply.stdout
 
 
-def bg_blocks_on(home, count=2):
+def bg_blocks_on(count=2):
     """Waits until the chain has made `count` more blocks: a transaction that was sent before this was called
-    is in one of them, if it is in any. (Asked of the chain a few times a second, with a bound; not slept.)"""
-    start, end = bg_head(home), time.time() + WAIT
-    while bg_head(home) < start + count:
+    is in one of them, if it is in any. THE HEAD'S RECORD CHANGES WITH EVERY BLOCK (it names the block by its
+    id), so its changes are counted: a block made between two looks is missed, which makes the wait longer and
+    never shorter. (Asked of the chain a few times a second, with a bound; not slept.)"""
+    last, changes, end = bg_head(), 0, time.time() + WAIT
+    while changes < count:
         if time.time() > end:
-            raise AssertionError('the chain made no %d blocks in %d s (its head is %d)' % (count, WAIT, bg_head(home)))
+            raise AssertionError('the chain made no %d blocks in %d s (its head changed %d times)' % (count, WAIT, changes))
         time.sleep(0.2)
+        now = bg_head()
+        if now != last:
+            last, changes = now, changes + 1
 
 
 def bg_nft(home, nft):
@@ -1227,7 +1238,7 @@ def bg_minted(home, first, by, more, what):
     end = time.time() + WAIT
     while more and read() != wanted and read()[0][-1] == 'available' and time.time() < end:
         time.sleep(0.2)
-    bg_blocks_on(home)
+    bg_blocks_on()
     found, following = read()
     if (found, following) != wanted:
         raise AssertionError('%s\n    BUT: asked of the chain, the NFT ids %d to %d are %r, and the next id is %d'

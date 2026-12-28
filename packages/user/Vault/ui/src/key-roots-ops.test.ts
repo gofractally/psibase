@@ -10,10 +10,12 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, hexToBytes, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber, serviceSecret } from "./derive";
 import { GRANT_VERSION, encodeGrant } from "./enter/grant";
 import { type AppScope, appNumber, appPrivate, boxOpen, publicOf, rootPrivate, sealTo, verifyFor } from "./key-roots";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
 const hex = bytesToHex;
@@ -23,33 +25,8 @@ const NOTE = label("note/1");
 /** A device: its own database. `use()` puts it in front. */
 const browser = () => {
     const rows = new Map<string, unknown>();
-    const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
-        const req = { result };
-        queueMicrotask(() => tx.oncomplete?.());
-        return req;
-    };
-    const db = {
-        createObjectStore: () => undefined,
-        close: () => undefined,
-        transaction: () => {
-            const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
-                objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
-                    put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
-                    delete: (id: string) => (rows.delete(id), request(tx, undefined)),
-                    getAllKeys: () => request(tx, [...rows.keys()]),
-                }),
-            };
-            return tx;
-        },
-    };
-    const idb = {
-        open: () => {
-            const req: { result: typeof db; onsuccess?: () => void } = { result: db };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-        },
-    };
+    // (The stand-in the vault's tests share: browser.testkit.ts.)
+    const idb = fakeIndexedDBOver(rows);
     return { rows, use: () => void ((globalThis as { indexedDB?: unknown }).indexedDB = idb) };
 };
 
@@ -75,7 +52,7 @@ const load = async (own: boolean) => {
 };
 beforeEach(() => load(true));
 
-const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => session.openWith(account, k.key, k.credentialId, false, false, false, legacy ? undefined : k.p);
+const open = (k: ReturnType<typeof passkey>, account: string, legacy = false) => openVault(session, store, account, k.key, k.credentialId, { derived: legacy ? undefined : k.p });
 const ks = <T>(request: Record<string, unknown>, as = "host", account = "host") => answer(as, account, request as never) as Promise<T>;
 type Roots = { enc: string; sig: string };
 const rootsOf = (account: string) => ks<Roots>({ op: "ks/roots", account });

@@ -281,9 +281,9 @@ pub enum Msg {
         carried: Option<String>,
         result: Result<Vec<u8>>,
     },
-    /// What became of the sign-in a quiet renewal made
-    /// ([`Driver::renewed`]).
-    Renewed(renewal::Renewed),
+    /// What became of the sign-in a quiet renewal made, and that sign-in's
+    /// number at the token's holder ([`Driver::renewed`]).
+    Renewed(u64, renewal::Renewed),
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers {
@@ -336,6 +336,12 @@ pub(crate) struct Naming {
     /// The block the read is made at or after ([`Driver::floor`]).
     pub(crate) at_least: u32,
     what: NamingOf,
+    /// The plugin's call as it was made, and the token the request went
+    /// with: where the node says that the sign-in is not taken, the
+    /// sign-in is renewed and THE CALL IS MADE AGAIN, as a plugin's read
+    /// of its own service is ([`Driver::read_answered`]).
+    call: HostCall,
+    carried: Option<String>,
 }
 
 enum NamingOf {
@@ -1106,16 +1112,30 @@ async fn read_at_least(
 }
 
 /// Why a plugin's read of its own service came to nothing, AS THE PLUGIN IS
-/// TOLD IT. Where the node answered with a status that is no success
-/// ([`crate::node::QueryRefused`]): a failure with its kind, in the words
+/// TOLD IT; and so the host's read of what accounts are called, made for a
+/// plugin's `account_of` or `account_names` ([`Driver::read_names`]): one
+/// road, one set of words. Where the node answered with a status that is no
+/// success, or with its sign that the token the read went with was passed
+/// over ([`crate::node::QueryRefused`]): a failure with its kind, in the words
 /// the browser's host and a subscription's refusal have
 /// ([`crate::node::QueryRefused::told_plugin`]), and not the node client's
 /// own sentence: that begins with the service's name, which is no kind, so
-/// a plugin would take it for a failure of its own module. Anything else
-/// (the node was not reached) as it is.
+/// a plugin would take it for a failure of its own module.
+///
+/// WHERE THE REQUEST ITSELF FAILED and no answer of the node was read
+/// ([`crate::node::the_request_itself_failed`]: the node was not reached,
+/// the connection was lost while the answer came, the answer was a
+/// redirect): a failure OF THE KIND `host`, and after the kind the node
+/// client's sentence, whole, as it was told before with no kind. The host
+/// could not do what was asked of it; the plugin's own module said nothing.
+///
+/// Anything else as it is.
 fn told_the_plugin(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<crate::node::QueryRefused>() {
         Some(refused) => anyhow!("{}", refused.told_plugin()),
+        None if crate::node::the_request_itself_failed(&error) => {
+            anyhow!("{}", failure(kind::HOST, format!("{error:#}")))
+        }
         None => error,
     }
 }
@@ -1695,6 +1715,28 @@ pub(crate) fn session_is_over(what: &str) -> String {
 const ASK_ENDED: &str =
     "background_ask: the request this was asked in ended before the person answered";
 
+/// THE BROKER'S LOADER: an app's client plugin from the app's site (`apps`),
+/// started. It fetches as `apps` does, by the token the holder has, and
+/// renews nothing: a file refused for the sign-in is not the driver's road
+/// of a refused file here (`driver/renewal.rs`).
+///
+/// A FETCH THAT GOT NO ANSWER ABOUT THE FILE IS MARKED "NOT NOW"
+/// ([`crate::node::no_answer_about_the_file`], [`psibase_broker::not_now`]):
+/// the broker then knows that the app was not found to have no plugin, and
+/// asks for its fuel app's again at the next transaction. The words of the
+/// error are what they were.
+fn loads(apps: Apps) -> psibase_broker::broker::Loader {
+    Box::new(move |service| {
+        let plugin = apps.plugin(service).map_err(|error| {
+            match crate::node::no_answer_about_the_file(&error) {
+                true => psibase_broker::not_now(error),
+                false => error,
+            }
+        })?;
+        Ok(Box::new(plugin.start()?) as Box<dyn psibase_broker::ModuleIo>)
+    })
+}
+
 impl Driver {
     /// For a clpsi that somebody sits at (`open`, not `call`): takes the
     /// user's lock on this home, or learns that another has it; and notes
@@ -2260,6 +2302,8 @@ impl Driver {
     ///   looks when a key or a press of the pointer arrives.
     /// - A transaction is about to reach the key ([`Driver::push`]), in
     ///   either.
+    /// - A terminal opens and the session's key is about to be tried at
+    ///   the node ([`Driver::check_key`]), in either.
     ///
     /// `true`: another process changed the home's session since this one
     /// began. That is found once and stays ([`Driver::session_moved`]
@@ -2287,6 +2331,7 @@ impl Driver {
                 let seen = seen.clone();
                 if session.token.is_some() && self.is_sign_in_of(&seen) {
                     self.node.token.set(session.token);
+                    self.holds_another_token();
                 }
             }
             return false;
@@ -2350,10 +2395,7 @@ impl Driver {
         apps.node.token = node.token.clone();
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
-        let loader = apps.clone();
-        broker.set_loader(Box::new(move |service| {
-            Ok(Box::new(loader.plugin(service)?.start()?) as Box<dyn psibase_broker::ModuleIo>)
-        }));
+        broker.set_loader(loads(apps.clone()));
         // Who keeps a payer's fuel up: the network's resource app, unless
         // `$CLPSI_FUEL_APP` names another (empty: nobody is asked). Its
         // client plugin is asked before every transaction is signed.
@@ -2688,21 +2730,43 @@ impl Driver {
     }
 
     /// Asks the node, once, whether it still takes this client's key for
-    /// the signed-in account: a sign-in that is not kept (the same trial
-    /// the sign-in screen makes). So that a session whose key was replaced
-    /// says so when it OPENS, not at the user's first transaction. Only
-    /// where the key is unlocked already: nobody is asked a passphrase
-    /// for a check. The answer comes as a message.
-    pub fn check_key(&mut self) {
+    /// the signed-in account: a whole sign-in (the same trial the sign-in
+    /// screen makes). So that a session whose key was replaced says so
+    /// when it OPENS, not at the user's first transaction. Only where the
+    /// key is unlocked already: nobody is asked a passphrase for a check.
+    /// The answer comes as a message. THE TOKEN THE NODE GIVES IS KEPT: it
+    /// is the session's from then on ([`renewal::Trial`]), so a session
+    /// that opens with a token whose time is over signs in once, here, and
+    /// not once more at its first read.
+    ///
+    /// NOT FOR A SESSION THAT IS OVER. The home's session is looked at
+    /// first, as before a transaction reaches the key
+    /// ([`Driver::look_at_session`]): where another process ended this
+    /// session, the node is asked nothing, nothing is signed and nothing
+    /// is kept. No message comes then, and none is waited for; the
+    /// terminals are told what the home says now, at their next turn.
+    ///
+    /// NOT WHERE THE NODE ANSWERED IT WHILE THIS OPEN'S LIST WAS MADE
+    /// (`list`: [`renewal::KeyTrial`]): that sign-in was the trial, and
+    /// the open signs once. THE LOOK AT THE HOME'S SESSION IS MADE ALL THE
+    /// SAME: only the sign-in is left out.
+    ///
+    /// The trial's thread, where a trial is made: nothing waits for it
+    /// but a test.
+    pub fn check_key(&mut self, list: renewal::KeyTrial) -> Option<std::thread::JoinHandle<()>> {
         let (Some(key), false) = (self.key.clone(), self.user.is_empty()) else {
-            return;
+            return None;
         };
         if !self.vault.is_unlocked(&key) {
-            return;
+            return None;
         }
         let Ok(user) = AccountNumber::from_exact(&self.user) else {
-            return;
+            return None;
         };
+        let trial = self.trial()?;
+        if list == renewal::KeyTrial::Answered {
+            return None;
+        }
         let (node, vault, tx, account, chain) = (
             self.node.as_nobody(),
             self.vault.clone(),
@@ -2711,7 +2775,7 @@ impl Driver {
             self.chain.clone(),
         );
         // (On a thread of its own: a broker is not sent between threads.)
-        std::thread::spawn(move || {
+        Some(std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2729,13 +2793,16 @@ impl Driver {
                     vault.sign_digest(&key, &call.digest)?,
                 ))
             }));
+            if let Ok(token) = &attempt {
+                trial.keep(token);
+            }
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
             let refused = attempt.as_ref().err().map_or(false, |error| {
                 format!("{error:#}").contains(crate::node::KEY_REFUSED)
             });
             let _ = tx.send(Msg::KeyChecked(!refused));
-        });
+        }))
     }
 
     /// The vault, for the client's own sign-in screen.
@@ -2900,11 +2967,15 @@ impl Driver {
             }
             // The node's answer to a plugin's `account_names` or
             // `account_of`. (None waits: the answer of a lookup that is
-            // over, which nobody is told.)
+            // over, which nobody is told.) IT IS A READ'S ANSWER: what
+            // becomes of one that says the sign-in is not taken, and how
+            // any other failure is told the plugin, is as for a plugin's
+            // read of its own service ([`Driver::read_answered`]).
             Msg::Names { id, said } => {
                 if let Some(naming) = self.naming.remove(&id) {
+                    let (call, carried) = (naming.call.clone(), naming.carried.clone());
                     let result = said.and_then(|said| self.named(naming, &said));
-                    self.handle(Msg::Done { id, result });
+                    self.read_answered(call, carried, result)
                 }
             }
             Msg::Pushed {
@@ -2923,7 +2994,7 @@ impl Driver {
                 carried,
                 result,
             } => self.read_answered(call, carried, result),
-            Msg::Renewed(outcome) => self.renewed(outcome),
+            Msg::Renewed(number, outcome) => self.renewed(number, outcome),
             Msg::Verifiers { app, list } => match list {
                 Ok(list) => {
                     crate::dev_log(&format!(
@@ -2995,7 +3066,7 @@ impl Driver {
                     _ => true,
                 };
                 if wanted {
-                    let _ = self.events_socket().send(command);
+                    let _ = self.asks_the_socket(command);
                 } else if let events::Command::Subscribe { sub, .. } = &command {
                     self.subs.remove(sub);
                 }
@@ -3021,6 +3092,10 @@ impl Driver {
                 }
                 self.connection = state;
             }
+            // The node's word on a connection's token: the sign-in's
+            // matter ([`renewal`]).
+            events::Event::NotTaken { carried } => self.hello_not_taken(carried),
+            events::Event::Taken { carried } => self.hello_taken(&carried),
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
@@ -3061,16 +3136,32 @@ impl Driver {
                 block,
                 status,
                 body,
+                carried,
             } => {
                 if status == 200 {
                     self.told_of = self.told_of.max(block);
                 }
                 let applied = self.floor(None);
+                let Some(entry) = self.subs.get(&sub) else {
+                    return;
+                };
+                let (call, command) = (entry.call, entry.command.clone());
+                // 401, BY THE STATUS ALONE: the node does not take the token
+                // the query's message named. That is the sign-in's matter
+                // and no refusal of the service's: the subscription stays,
+                // its plugin is told nothing, and the query goes the road
+                // of a refused read ([`Driver::query_not_taken`]).
+                if let (401, Some(command)) = (status, command) {
+                    return self.query_not_taken(sub, call, command, carried);
+                }
+                // (Any other answer to a query that was asked again for the
+                // sign-in: answered, the node's word on the token that ask
+                // carried.)
+                self.query_answered(call, status == 200, &carried);
                 let Some(entry) = self.subs.get_mut(&sub) else {
                     return;
                 };
                 let floor = applied.max(entry.at_least);
-                let call = entry.call;
                 if status != 200 {
                     let app = entry.app.clone();
                     self.subs.remove(&sub);
@@ -3329,6 +3420,14 @@ impl Driver {
         Ok(vec![])
     }
 
+    /// THE CLIENT ONE READ OF A PLUGIN'S GOES WITH: the token as it is
+    /// now, in a holder of its own ([`Node::fixed`]); and whether nobody
+    /// is signed in ([`Node::asked_by_nobody`]): what the node answers as
+    /// nobody's is a guest's answer, and no answer for a person.
+    fn a_reads_client(&self) -> Node {
+        self.node.fixed().asked_by_nobody(self.user.is_empty())
+    }
+
     fn plugin_call(&mut self, call: HostCall) -> Result<()> {
         let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
         let id = call.id;
@@ -3341,11 +3440,11 @@ impl Driver {
             // client holds the token as it is when the read is handed on,
             // alone: what the session comes to hold while the read is at
             // the node is not the token the node refused:
-            // [`Node::fixed`].)
+            // [`Driver::a_reads_client`].)
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service, at_least) = (
-                    self.node.fixed(),
+                    self.a_reads_client(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
@@ -3371,7 +3470,7 @@ impl Driver {
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
                 let (node, tx, service, at_least) = (
-                    self.node.fixed(),
+                    self.a_reads_client(),
                     self.tx.clone(),
                     call.app.clone(),
                     self.floor(self.whose(call.root)),
@@ -3399,7 +3498,7 @@ impl Driver {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
                 let floor = self.floor(self.whose(call.root));
                 let (node, tx, service, at_least) = (
-                    self.node.fixed(),
+                    self.a_reads_client(),
                     self.tx.clone(),
                     call.app.clone(),
                     a.at_least.max(floor),
@@ -3469,6 +3568,7 @@ impl Driver {
                         time: self.head.as_ref().and_then(block_seconds),
                     };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
+                    self.asked_while_closed();
                     return Ok(());
                 }
                 if self.user.is_empty() && self.node.token.is_some() {
@@ -3571,9 +3671,7 @@ impl Driver {
                     None => Duration::ZERO,
                 };
                 if wait.is_zero() {
-                    self.events_socket()
-                        .send(command)
-                        .map_err(|_| anyhow!("the event socket is gone"))?;
+                    self.asks_the_socket(command)?;
                 } else {
                     crate::dev_log(&format!(
                         "{}: its subscription is asked for again in {} ms",
@@ -3869,13 +3967,7 @@ impl Driver {
                         .map_err(|why| anyhow!("{why}"))?;
                     self.broker.host_reply(id, OK, psio::to_pssz(&names));
                 } else {
-                    let naming = Naming {
-                        app: call.app.clone(),
-                        numbers: asked.unknown().to_vec(),
-                        at_least: self.floor(self.whose(call.root)),
-                        what: NamingOf::Names(asked),
-                    };
-                    self.read_names(id, naming);
+                    self.read_names(call, asked.unknown().to_vec(), NamingOf::Names(asked));
                 }
             }
             // The account a person means by a name they typed: its number
@@ -3890,13 +3982,7 @@ impl Driver {
                 match names::typed_number(&a.spelling) {
                     None => self.broker.host_reply(id, OK, psio::to_pssz(&None::<u64>)),
                     Some(number) => {
-                        let naming = Naming {
-                            app: call.app.clone(),
-                            numbers: vec![number],
-                            at_least: self.floor(self.whose(call.root)),
-                            what: NamingOf::Spelling(a.spelling),
-                        };
-                        self.read_names(id, naming);
+                        self.read_names(call, vec![number], NamingOf::Spelling(a.spelling));
                     }
                 }
             }
@@ -4185,14 +4271,31 @@ impl Driver {
         Ok(())
     }
 
-    /// Asks the Accounts service for the stored spellings `naming` waits
-    /// for: one request, as the signed-in user, whose answer comes as
-    /// [`Msg::Names`] for the host call `id`. The query's text goes to the
-    /// service as it is ([`Node::read_text_as_is`]): what the session
-    /// knows of services' doors, which all apps share, is neither used nor
-    /// added to, so the request is the same whichever app it is for.
-    fn read_names(&mut self, id: u64, naming: Naming) {
-        let (node, tx) = (self.node.clone(), self.tx.clone());
+    /// Asks the Accounts service for the stored spellings of `numbers`,
+    /// which a plugin's `account_names` or `account_of` (`call`) waits
+    /// for: one request, whose answer comes as [`Msg::Names`] for that
+    /// call. The query's text goes to the service as it is
+    /// ([`Node::read_text_as_is`]): what the session knows of services'
+    /// doors, which all apps share, is neither used nor added to, so the
+    /// request is the same whichever app it is for.
+    ///
+    /// IT IS A READ MADE FOR A PLUGIN, AND GOES THE ROAD OF A PLUGIN'S
+    /// READ (gofractally/psibase#3499): at the session's floor, with a
+    /// read's own client ([`Driver::a_reads_client`]: the token as it is
+    /// now, and whether nobody is signed in), and kept with the call as it
+    /// was made and the token it went with ([`Naming`]). An answer that
+    /// says the sign-in is not taken is then renewed for, and the call
+    /// made again ([`Driver::read_answered`]).
+    fn read_names(&mut self, call: HostCall, numbers: Vec<u64>, what: NamingOf) {
+        let (node, tx, id) = (self.a_reads_client(), self.tx.clone(), call.id);
+        let naming = Naming {
+            app: call.app.clone(),
+            numbers,
+            at_least: self.floor(self.whose(call.root)),
+            what,
+            carried: node.token.get(),
+            call,
+        };
         let (query, at_least) = (names::names_query(&naming.numbers), naming.at_least);
         self.naming.insert(id, naming);
         tokio::spawn(async move {
@@ -4248,7 +4351,7 @@ impl Driver {
         }
         // Another module: what the chain says of the app's package is read again.
         self.broker.forget_allowed_verifiers(app);
-        let started = self.apps.plugin(app).and_then(|code| code.start());
+        let started = self.plugin(app).and_then(|code| code.start());
         match started {
             Ok(module) => {
                 crate::dev_log(&format!(
@@ -4327,11 +4430,24 @@ impl Driver {
             .insert(app.to_string(), (failures, Instant::now()));
     }
 
+    /// A subscription's query is given the event socket, at once or when
+    /// its app's wait on the schedule is over. Where the socket is closed
+    /// for the sign-in, that is what moves it
+    /// ([`Driver::asked_while_closed`]).
+    fn asks_the_socket(&mut self, command: events::Command) -> Result<()> {
+        self.events_socket()
+            .send(command)
+            .map_err(|_| anyhow!("the event socket is gone"))?;
+        self.asked_while_closed();
+        Ok(())
+    }
+
     fn events_socket(&mut self) -> &mpsc::UnboundedSender<events::Command> {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            let clock = events::the_runtimes_clock();
+            tokio::spawn(events::run(self.node.clone(), receiver, events_tx, clock));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
@@ -6307,6 +6423,7 @@ pub(crate) mod tests {
                 token: Default::default(),
             },
             home: home.clone(),
+            nobody: false,
             running: Default::default(),
         };
         let mut driver = Driver::new(
@@ -12318,6 +12435,7 @@ pub(crate) mod tests {
             block: 46,
             status: 200,
             body: b"{}".to_vec(),
+            carried: None,
         });
         driver.settle();
         expected.push(update(46, Some(b"{}"), &[], None));
@@ -12331,6 +12449,7 @@ pub(crate) mod tests {
             block: 47,
             status: 200,
             body: b"{}".to_vec(),
+            carried: None,
         });
         driver.settle();
         expected.push(update(47, Some(b"{}"), &[], Some(DAY + 47)));
@@ -12852,6 +12971,7 @@ pub(crate) mod tests {
             block: 0,
             status: 500,
             body: aborted.into_bytes(),
+            carried: None,
         });
         driver.settle();
         let by_subscription = plugin
@@ -12871,26 +12991,45 @@ pub(crate) mod tests {
         );
     }
 
-    /// A SINGLE QUERY THE NODE ANSWERS 401 OR 403 is told the plugin as the
-    /// browser's host tells it (Supervisor, deps.ts `send`): `not-signed-in`,
-    /// "the network no longer takes this sign-in", for exactly these two
-    /// statuses. THIS SESSION NAMES NO KEY, so there is nothing the sign-in
-    /// could be renewed with ([`renewal`] has the sessions that have one):
-    /// the kept sign-in is not dropped either, the node client holds the
-    /// token it held, and the node was asked for no sign-in. THE FAULT:
-    /// the node client's own sentence handed to the plugin ("shop: query
-    /// refused (401 Unauthorized): ..."), which a plugin takes for its own
-    /// module's failure.
+    /// A SINGLE QUERY ANSWERED WITH THE NODE'S SIGN THAT ITS TOKEN WAS
+    /// PASSED OVER (gofractally/psibase#3440) is told the plugin as the
+    /// browser's host tells it: `not-signed-in`, "the network no longer
+    /// takes this sign-in", ON WHATEVER STATUS THE SIGN COMES: a 401, a
+    /// 403, and the 200 of a node that serves everybody, whose body was
+    /// made for nobody and is not handed on. WITHOUT THE SIGN A 401 AND A
+    /// 403 ARE THE SERVICE'S OWN WORD: `refused`, with the status and the
+    /// service's words, as every other status is told. A QUERY THAT
+    /// CARRIED NO TOKEN can get no sign: its 401 is the sign-in's, as it
+    /// always was, and its 403 is the answerer's word. THIS SESSION NAMES
+    /// NO KEY, so there is nothing the sign-in could be renewed with
+    /// ([`renewal`] has the sessions that have one): the kept sign-in is
+    /// not dropped either, the node client holds the token it held, and
+    /// the node was asked for no sign-in. THE FAULT: a status read as the
+    /// sign-in's where a token went; the sign read on a refusal alone; a
+    /// 401 to a query with no token told as the service's refusal, or a
+    /// 403 to one as the sign-in's; the node client's own sentence handed
+    /// to the plugin ("shop: query refused (401 Unauthorized): ..."),
+    /// which a plugin takes for its own module's failure.
     #[tokio::test]
-    async fn a_single_query_answered_401_or_403_is_told_the_plugin_as_not_signed_in() {
-        for (name, status) in [
-            ("query-401", "401 Unauthorized"),
-            ("query-403", "403 Forbidden"),
+    async fn a_single_query_is_told_as_not_signed_in_by_the_sign_or_by_a_401_where_no_token_went() {
+        const SIGN: &str = "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n";
+        let mut found = Vec::new();
+        for (name, token, status, head) in [
+            ("query-401", true, "401 Unauthorized", ""),
+            ("query-403", true, "403 Forbidden", ""),
+            ("query-401-sign", true, "401 Unauthorized", SIGN),
+            ("query-403-sign", true, "403 Forbidden", SIGN),
+            ("query-200-sign", true, "200 OK", SIGN),
+            ("query-401-no-token", false, "401 Unauthorized", ""),
+            ("query-403-no-token", false, "403 Forbidden", ""),
         ] {
             let (mut driver, plugin, _home, lines, _) = a_driver_on(name, move |_, _| {
-                (status, String::new(), b"sign-in required".to_vec())
+                (status, head.to_string(), b"sign-in required".to_vec())
             })
             .await;
+            if !token {
+                driver.node.token.set(None);
+            }
             let told = [
                 a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await,
                 a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await,
@@ -12902,16 +13041,192 @@ pub(crate) mod tests {
                 .iter()
                 .filter(|line| line.contains("/login"))
                 .count();
-            let not_signed_in = "not-signed-in: the network no longer takes this sign-in";
-            assert_eq!(
-                (told, driver.node.token.get().as_deref(), sign_ins),
-                (
-                    [(); 3].map(|_| not_signed_in.to_string()),
-                    Some("alices-session"),
-                    0
-                ),
-                "{status}"
-            );
+            found.push((name, told, driver.node.token.get(), sign_ins));
         }
+        // Each of the three reads told the same, the token the client
+        // holds (`held`: the session's; otherwise none), and no sign-in.
+        let thrice = |told: &str, held: bool| {
+            (
+                [(); 3].map(|_| told.to_string()),
+                held.then(|| "alices-session".to_string()),
+                0,
+            )
+        };
+        let refused = |name, status: u16, held: bool| {
+            let (told, token, sign_ins) = thrice(
+                &format!("refused: the node refused the query ({status}): sign-in required"),
+                held,
+            );
+            (name, told, token, sign_ins)
+        };
+        let not_signed_in = |name, held: bool| {
+            let (told, token, sign_ins) = thrice(
+                "not-signed-in: the network no longer takes this sign-in",
+                held,
+            );
+            (name, told, token, sign_ins)
+        };
+        assert_eq!(
+            found,
+            [
+                refused("query-401", 401, true),
+                refused("query-403", 403, true),
+                not_signed_in("query-401-sign", true),
+                not_signed_in("query-403-sign", true),
+                not_signed_in("query-200-sign", true),
+                not_signed_in("query-401-no-token", false),
+                refused("query-403-no-token", 403, false)
+            ]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A read of a plugin's own service THAT FAILED AS A REQUEST: the node
+    // was not reached, the connection was lost while its answer came, or
+    // the answer was a redirect (that one is with the renewals, where its
+    // node is: `renewal`, a read sent on to a host outside). No answer of
+    // the node was read. The plugin is told a failure of the kind `host`,
+    // and after the kind the sentence the node's client says it in.
+
+    /// What the node's client says of shop's query where it is asked as a
+    /// plugin's read asks it and comes to nothing: the whole of its error
+    /// (`{:#}`). Where the node answers: that it did.
+    async fn as_the_client_says(driver: &Driver) -> String {
+        let query = a_query();
+        match driver
+            .node
+            .read("shop", &query.content_type, query.body)
+            .await
+        {
+            Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    /// THE NODE WAS NOT REACHED (nothing listens where this driver's node
+    /// is): by each of the three calls a plugin reads its own service with
+    /// it is told a failure OF THE KIND `host`, and after the kind the
+    /// node client's own sentence, whole. THE FAULT: that sentence handed
+    /// on alone. It names no kind, so the plugin takes the failure for its
+    /// own module's (`plugin`) and cannot tell a network that is away from
+    /// a sentence of its own.
+    #[tokio::test]
+    async fn a_read_of_a_node_that_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made;
+        // what follows it is the system's word for why.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://shop.psibase.localhost:1/pql-schema)";
+        let (mut driver, plugin, _home) = a_driver("read-not-reached", false);
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        let sentence = as_the_client_says(&driver).await;
+        let told = format!("host: {sentence}");
+        assert_eq!(
+            (
+                by_query,
+                by_read,
+                by_read_at,
+                sentence.starts_with(NO_CONNECTION)
+            ),
+            (told.clone(), told.clone(), told, true)
+        );
+    }
+
+    /// THE CONNECTION WAS LOST WHILE THE ANSWER CAME: the node answers
+    /// shop's query 200, says that its body comes in pieces and that the
+    /// first has 64 bytes, sends seven of them and ends the connection.
+    /// By each of the three calls the plugin is told a failure OF THE KIND
+    /// `host`, and after the kind the node client's own sentence, whole.
+    /// THE FAULT: that sentence handed on alone, which a plugin takes for
+    /// its own module's failure.
+    #[tokio::test]
+    async fn a_read_whose_connection_was_lost_while_the_answer_came_is_told_as_the_hosts_failure() {
+        const READ: &str = "POST /graphql HTTP/1.1";
+        // How the client's sentence begins where an answer's body ended early.
+        const ENDED_EARLY: &str = "error decoding response body";
+        let (mut driver, plugin, _home, _, _) = a_driver_on("read-cut", |line, _| match line {
+            READ => (
+                "200 OK",
+                "Transfer-Encoding: chunked\r\n".to_string(),
+                b"40\r\n{\"data\"".to_vec(),
+            ),
+            // (Shop publishes no schema: its queries are posted as text.)
+            _ => ("404 Not Found", String::new(), Vec::new()),
+        })
+        .await;
+        let by_query = a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await;
+        let by_read = a_read_fails_as(&mut driver, &plugin, 2, "read", &(a_query(),)).await;
+        let by_read_at =
+            a_read_fails_as(&mut driver, &plugin, 3, "read_at", &(a_query(), 0u32)).await;
+        let sentence = as_the_client_says(&driver).await;
+        let told = format!("host: {sentence}");
+        assert_eq!(
+            (
+                by_query,
+                by_read,
+                by_read_at,
+                sentence.starts_with(ENDED_EARLY)
+            ),
+            (told.clone(), told.clone(), told, true)
+        );
+    }
+
+    /// AN ANSWER OF THE NODE IS NO FAILURE OF THE REQUEST, WHATEVER ITS
+    /// STATUS: shop's own 403 and the node's own 503 are told `refused`,
+    /// with the status and the answer's words, as they were. THE FAULT:
+    /// every read that came to nothing told as the host's failure: a
+    /// plugin could no longer tell its service's refusal from a network
+    /// that is away.
+    #[tokio::test]
+    async fn an_answer_of_the_node_keeps_its_kind_whatever_its_status() {
+        let mut told = Vec::new();
+        for (name, status, words) in [
+            ("read-own-403", "403 Forbidden", "not yours"),
+            (
+                "read-503",
+                "503 Service Unavailable",
+                "the node is stopping",
+            ),
+        ] {
+            let (mut driver, plugin, _home, _, _) = a_driver_on(name, move |_, _| {
+                (status, String::new(), words.as_bytes().to_vec())
+            })
+            .await;
+            told.push(a_read_fails_as(&mut driver, &plugin, 1, "query", &(a_query(),)).await);
+        }
+        assert_eq!(
+            told,
+            [
+                "refused: the node refused the query (403): not yours",
+                "refused: the node refused the query (503): the node is stopping"
+            ]
+        );
+    }
+
+    /// AND SO THE HOST'S OWN READ OF WHAT ACCOUNTS ARE CALLED
+    /// (gofractally/psibase#3499): a plugin asks which account a typed
+    /// name is, and nothing listens where the node is. It is told a
+    /// failure OF THE KIND `host`, and after the kind the node client's own
+    /// sentence, whole. THE FAULT: that sentence handed on alone, as this
+    /// read's failures were.
+    #[tokio::test]
+    async fn a_names_read_of_a_node_that_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://accounts.psibase.localhost:1/graphql)";
+        let (mut driver, plugin, _home) = a_driver("names-not-reached", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let asked = names::names_query(&[names::typed_number(&spelling).unwrap()]);
+        let told = a_read_fails_as(&mut driver, &plugin, 1, "account_of", &(spelling,)).await;
+        let sentence = match driver.node.read_text_as_is(names::ACCOUNTS, &asked).await {
+            Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (told, sentence.starts_with(NO_CONNECTION)),
+            (format!("host: {sentence}"), true)
+        );
     }
 }

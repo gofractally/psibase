@@ -24,9 +24,31 @@
 //     token never is.) The close does not say WHICH token ended: the
 //     admission token, or one that came with a query. Either way the
 //     socket rests.
+//   - NO SOCKET IS MADE IN THIS FRAME AFTER THE NODE REFUSED ITS PAGE. The
+//     node closes a socket with a code of its own (4403, socket-closes.ts)
+//     for a message that its rule between two apps' hosts refuses the page
+//     that opened the socket. The rule goes by where the socket was opened
+//     from, before any token is looked at, and every socket made here is
+//     opened from the same place: made again, by this socket or by the one
+//     of a feed begun again, it would be closed the same way, on a timer
+//     for as long as the tab lives. (No socket made here can meet that close
+//     as the node is today: the rule lets the supervisor's pages through.
+//     This is the defence for the day one can.) So after that close the
+//     page is told `lost`, as at any loss, NO timer is set, nobody is asked
+//     for a token (`on.refused` is not told), and for the rest of the
+//     frame's life `open` connects nothing and tells `lost`. The number and
+//     the node's words go to the console, once, and to no page.
+//   - A CONNECTION THE NODE CLOSED BECAUSE THE CHAIN GOES ON FROM ANOTHER
+//     BRANCH (1012, socket-closes.ts) IS NO LOSS, if the node had said it
+//     is subscribed: `on.switched` is told, the next connection is made in
+//     the same turn, no wait grows for it, and the page is told
+//     `connecting`, not `lost`. One the node had not said so of takes the
+//     wait of a loss, which grows: a node that closes every connection so
+//     is not asked round and round.
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { fullWaitMs, nodeIsFull } from "../node-full";
+import { CLOSE_BETWEEN_HOSTS, branchSwitched, refusedBetweenHosts } from "../socket-closes";
 import { tokenEnded } from "../token-ended";
 import {
     BLOCK_EVENT_BIT,
@@ -60,6 +82,13 @@ export const backoffMs = (n: number) => Math.min(30_000, 1000 * 2 ** n);
 export type LiveSocket = ReturnType<typeof createLiveSocket>;
 
 /**
+ * THE NODE REFUSED THIS FRAME'S PAGE (the rules above): set at that close
+ * and never unset. The FRAME's, not one socket's: a feed that begins again
+ * makes a socket of its own, opened from the same place.
+ */
+let pageRefused = false;
+
+/**
  * `on.state` is told when the socket is being connected, is open (and
  * has asked for blocks) and is lost; `on.message` gets each message. After
  * `lost` or `full`, everything asked of the node on the socket is gone: it
@@ -69,6 +98,10 @@ export type LiveSocket = ReturnType<typeof createLiveSocket>;
  * But one: closed because the node no longer takes the token it said
  * (token-ended.ts), it tells `lost` and then `on.refused`, once, and does
  * NOT connect again by itself; see the rules above.
+ *
+ * And another: closed because the node refused this frame's page, it tells
+ * `lost` and connects NOTHING again, and neither does any socket made in
+ * this frame afterwards; see the rules above.
  */
 export const createLiveSocket = (
     codec: Codec,
@@ -83,6 +116,14 @@ export const createLiveSocket = (
          * `admission` gives another token.
          */
         refused?: () => void;
+        /**
+         * The node closed a connection it had said is subscribed because
+         * the chain goes on from another branch. Everything asked of the
+         * node on it is gone and nothing is wrong: no `lost` is told. The
+         * next connection is made as soon as this returns, and what was
+         * queried is to be queried again once `open`.
+         */
+        switched?: () => void;
     },
     /**
      * A token the node admits the socket with, and under which the block
@@ -102,6 +143,8 @@ export const createLiveSocket = (
     let said: string | undefined;
     /** The admission token of the connection the node last closed for its token; none: no such close (or it had said none yet). */
     let refusedToken: string | undefined;
+    /** The node said this connection is subscribed (its answer to the first message). */
+    let lived = false;
 
     /** What a connection made now would be admitted with. */
     const admitted = () => admission() ?? "";
@@ -110,6 +153,14 @@ export const createLiveSocket = (
         const packed = codec.pack(request);
         counters.bytesSent += packed.byteLength;
         to.send(packed);
+    };
+
+    /** `which` is let go of: nothing it says from here on is heard. */
+    const letGo = (which: WebSocket) => {
+        socket = undefined;
+        ready = false;
+        which.onopen = which.onmessage = which.onclose = which.onerror = null;
+        which.close();
     };
 
     /**
@@ -121,10 +172,7 @@ export const createLiveSocket = (
      */
     const lost = (which: WebSocket, full = false, refused = false) => {
         if (which !== socket) return;
-        socket = undefined;
-        ready = false;
-        which.onopen = which.onmessage = which.onclose = which.onerror = null;
-        which.close();
+        letGo(which);
         on.state(full ? "full" : "lost");
         if (refused) {
             refusedToken = said;
@@ -138,8 +186,41 @@ export const createLiveSocket = (
             );
     };
 
+    /**
+     * The node closed the socket for what this frame's page may ask (the
+     * rules above): `lost` is told, as at any loss, and NOTHING is tried
+     * again, by this socket or by one made in this frame after it.
+     * `words`: the node's, for the console alone.
+     */
+    const rest = (which: WebSocket, words = "") => {
+        if (which !== socket) return;
+        letGo(which);
+        pageRefused = true;
+        const close = `${CLOSE_BETWEEN_HOSTS} ${words}`.trim();
+        console.warn(
+            `Supervisor: live apps: the node closed the socket for what this page may ask (${close}): it is not made again`,
+        );
+        on.state("lost");
+    };
+
+    /**
+     * The node closed a connection it had said is subscribed because the
+     * chain goes on from another branch (the rules above). No loss and no
+     * failure: the holder is told that what was asked on it is gone, and
+     * the next connection is made in the same turn.
+     */
+    const another = (which: WebSocket) => {
+        if (which !== socket) return;
+        letGo(which);
+        on.switched?.();
+        connect();
+    };
+
     const connect = () => {
         if (!wanted || socket) return;
+        // Not in a frame whose page the node refused: whoever asked is
+        // told what a page is told of that.
+        if (pageRefused) return on.state("lost");
         // Not with the token the node refused on this socket.
         if (refusedToken !== undefined && admitted() === refusedToken) return;
         const mine = new WebSocket(
@@ -148,6 +229,7 @@ export const createLiveSocket = (
         mine.binaryType = "arraybuffer";
         socket = mine;
         said = undefined;
+        lived = false;
         on.state("connecting");
         mine.onopen = () => {
             ready = true;
@@ -177,10 +259,16 @@ export const createLiveSocket = (
                 return lost(mine);
             }
             failures = 0;
+            if (message.type === "subscribed") lived = true;
             on.message(message);
         };
-        mine.onclose = (event?: CloseEvent) =>
+        // (Each by its number alone: the words that come with it are the
+        // node's to change.)
+        mine.onclose = (event?: CloseEvent) => {
+            if (refusedBetweenHosts(event)) return rest(mine, event?.reason);
+            if (branchSwitched(event) && lived) return another(mine);
             lost(mine, nodeIsFull(event), tokenEnded(event));
+        };
         mine.onerror = () => lost(mine);
     };
 

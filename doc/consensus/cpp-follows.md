@@ -64,6 +64,7 @@ How to read it:
 | The node services' doors: who a request is at x-http, x-events, x-peers, x-signup and x-usage; a token's form read apart from its signature; CommonApi | merge 217e45e727 | none of it is a twin. These services have a C++ build only (`packages/local/XEvents`, `XHttp`, `XPeers`, `XSignup` and `XUsage` hold no Rust service), and both node programs run them | the node's Python tests of it (nine files of `programs/psinode/tests` that the merge changes) start a chain on the node program written in C++. Until merge 2a1bdfbd3c they failed for the cause the row "An account's code entries" names, before they reached what they test. Of the nine, `psinode_test_connect` passed on an x86_64 Linux machine at `e6860c3895`; the other eight had not been run at that commit when this was written | gofractally/psibase#2817 | none owed |
 | An action of the key service says what changed, to the account and to its recovery partner | merge e1c8d10d99; the bytes of its vector files, commit 051f6667b2 (merge 4ec5ae1e08) | nothing known. AuthSig has both builds and the merge changes both. By commit 051f6667b2 the tests of the C++ build (`AuthSig-events-test`, `AuthSig-pql-test`) wrote the three files of `packages/system/AuthSig/test/vectors` from the running service on an x86-64 Linux machine, and the six Rust tests that read them lost their ignore | none known | gofractally/psibase#2599 (named by the commit of the bytes) | the same merge |
 | The node's admin page states a claim by the checker's code id | commit 9a0055f091, merge e6b77b6878 | nothing: a page, and no twin is owed. It is listed so that a reader knows the page and the C++ tests of a sender read the same form of a claim | none | gofractally/psibase#3412 | none owed |
+| A socket of the event service is closed when the token it is held to ends by itself: the account's sign-in number moved, the token expired, or the chain went on from another branch below the look at the token. x-events gives the node, with a socket's filters, THE END FILTER (a mask with `eventSpareBit` and no kind; the service and the type bit of the accounts service's event `AuthSeqMoved`, `user` the account, `from` the block after the look, `sub` the expiry in seconds). The hub takes it out of the filters and closes the socket: with 4401 `invalid_token` when a block that is the head carries that event for the account at or after `from` (nothing more of a block in progress that carries it, whatever is said of the socket meanwhile; the blocks kept are held the same way when the filters arrive) and when it has something to send past the expiry; with 1012 `branch switched` when the chain goes on from a branch whose first block is below `from`. The same filters under another end replace nothing and say nothing | commits 2306be32a5 and ed2754db9b (`rust/node/psinode-native/src/ui_events.rs`: `SignInEnd`, `branch_taken`; its tests are the seven of `ui_events::tests` after "THE END OF A SOCKET'S SIGN-IN") | the hub holds no socket to the end filter. `UiEventHub::subscribeNow` (`libraries/psibase/native/src/UiEvents.cpp`) drops it from a subscription (commit 4a13f2396c, not compiled when it was written), and nothing else reads it: no close when the number moves, none at a delivery past the expiry, none at a switch of branch. A token renewed alone gives the hub the same filters again, which `UiEventDispatcher::subscribe` takes as new: the socket is told `subscribed` again and is sent again what the block in progress has brought so far. What is in the services is the same on both programs: a token that is given up closes its sockets (x-events, `tokenRetired`), and a socket that stops being an account keeps no filter it made as that account | two cases of `programs/psinode/tests/test_ui_events.py`, each an entry of its own with `WILL_FAIL TRUE` (`programs/psinode/CMakeLists.txt`, written and not run by a build): `psinode_test_ui_events-test_replaced_key_closes_the_accounts_sockets_and_no_event_follows` and `psinode_test_ui_events-test_expired_token_ends_its_socket_at_the_next_delivery`. The entry `psinode_test_ui_events` runs every other case of the file. No case plays a switch of branch on a node | gofractally/psibase#3381 | |
 
 Not in the table, because neither side has it: gofractally/psibase#3406 (two default
 database handles). Nothing in the tree names it yet.
@@ -99,8 +100,9 @@ number beside the mark:
 
 Both marks turn a pass into a failure. So when the twin lands, the test goes red until
 its mark is taken out, and no mark outlives its reason. Each marked test is named on
-this page: a case of a Catch2 program in the section "Test cases marked as known to
-fail". No entry of the C++ side has `WILL_FAIL TRUE` now.
+this page, in the table of the section "Test cases marked as known to fail", with the
+kind of its mark: a case of a Catch2 program, and an entry of the test set. Two entries of
+the C++ side have `WILL_FAIL TRUE` (gofractally/psibase#3381).
 
 A Rust test has neither of those marks. One that waits has the attribute
 `#[should_panic(expected = "...")]`, with the issue's number in the comment above it. It
@@ -138,10 +140,14 @@ neither mark above fits:
 
 ### Each test that fails meanwhile, and its mark at this commit
 
-Sixteen C++ test cases have the tag `[!shouldfail]`: the section "Test cases marked as
-known to fail" names each. One entry has `WILL_FAIL TRUE`, a test of the Rust node's UI
-events that is no part of this page (`rust/CMakeLists.txt:1295`,
-gofractally/psibase#2423).
+Sixteen C++ test cases have the tag `[!shouldfail]`, and four entries have
+`WILL_FAIL TRUE`: the section "Test cases marked as known to fail" names each, with its
+mark. Two of the entries are of the node program written in C++, in the last row of the
+table below (gofractally/psibase#3381). The third is a test of the Rust node's UI events
+(`rust/CMakeLists.txt`, gofractally/psibase#2423). It is no part of what this page is
+about, and is named in that section so that every mark of its kind is held to a row. The
+fourth is the entry that hands the same modules to both admissions and compares the
+answers (`rust/CMakeLists.txt`, gofractally/psibase#3420), in the row before the last.
 
 | Fails | Where | Cause | Mark |
 |---|---|---|---|
@@ -159,6 +165,8 @@ gofractally/psibase#2423).
 | `captured_state_reads_back_and_hashes_to_the_signed_checksum` | `rust/node/psinode-native/tests/fixture_state.rs:233` | a capture of an older form | `#[should_panic]` |
 | `blocks_signed_with_every_kind_of_key` | `rust/node/psinode-prover/tests/node_signatures.rs:104` | a recording of an older form | `#[should_panic]` |
 | `rust_and_cpp_declare_the_same_services`, `rust_views_name_parameters_as_the_implementation_does` | `rust/psibase/tests/psio_twins.rs:887`, `:968` | the C++ `setcode` lacks `authEntry`, `holdCode`, `releaseCode`, `setEntry` | `#[should_panic]` |
+| `rust-node-admission-live`, six of its nine cases (run on an x86_64 Linux machine at `4d35f6fe16`) | the tests named `live_` of `rust/node/psizam/tests/admission_differential.rs`, one entry in `rust/CMakeLists.txt` | the C++ admission refuses no `externref`: the two verdicts differ for every module that names the type, and the words of the refusal for others (gofractally/psibase#3420) | `WILL_FAIL TRUE` |
+| `psinode_test_ui_events-test_replaced_key_closes_the_accounts_sockets_and_no_event_follows`, `psinode_test_ui_events-test_expired_token_ends_its_socket_at_the_next_delivery` | two cases of `programs/psinode/tests/test_ui_events.py`, an entry each in `programs/psinode/CMakeLists.txt` | the event hub of the node program written in C++ holds no socket to the end of its sign-in (gofractally/psibase#3381) | `WILL_FAIL TRUE`, each of the two |
 
 The first and the third row carry no mark and need none while nothing of theirs is known
 to fail: an entry or a case found red is marked then. The rows that say `[!shouldfail]`
@@ -174,6 +182,18 @@ it fail." The marks were written at `e8a1d55e67`, by reading: the cases and thei
 are those of the run of `e6860c3895` on an x86_64 Linux machine that gofractally/psibase#2599
 reports. No program with a mark had been compiled or run when this was written.
 
+Four entries of the test set are marked the other way, and are the last four rows of
+the table: the property `WILL_FAIL TRUE`, given by a `set_tests_properties` command, and
+directly above that command the same comment with the sign of a CMake file,
+`# KNOWN TO FAIL, gofractally/psibase#N: ...`, of at most four lines and with the same
+last sentence. Two are entries of the node program written in C++
+(`programs/psinode/CMakeLists.txt`): one for each of two cases of
+`programs/psinode/tests/test_ui_events.py`, named from a list by a `foreach`. The other
+two are the Rust node's (`rust/CMakeLists.txt`): one for which the C++ side owes nothing,
+and `rust-node-admission-live`, which compares the Rust node's admission with the C++ one
+and fails while the C++ one refuses no `externref`. The column
+"Mark" says which kind a row is of.
+
 What the tag does, by the code of Catch2 3.16.1, the pin of `external/Catch2`
 (`src/catch2/internal/catch_run_context.cpp`, `src/catch2/catch_session.cpp`):
 
@@ -188,24 +208,33 @@ What the tag does, by the code of Catch2 3.16.1, the pin of `external/Catch2`
   known ones. What shows a new one is the count of checks "failed as expected" in the
   last line of the run: a run is held to that number too.
 
-| Program | File | Case | Issue |
-|---|---|---|---|
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools carry the reference of the head's delta` | gofractally/psibase#3275 |
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools carry the events databases of index threads 1 to 3` | gofractally/psibase#3275 |
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools carry an events database that alone has rows` | gofractally/psibase#3275 |
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `a snapshot file brings no row of the node's own database but the data of its blocks` | gofractally/psibase#3275 |
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `a load that fails leaves the place of the database as it found it` | gofractally/psibase#3275 |
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools count the producers that signed a state` | gofractally/psibase#3275 |
-| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the loader of a snapshot file holds the headers of a change of consensus to L5 and L6` | gofractally/psibase#3275 |
-| `test_consensus-deltas` | `libraries/net/test/test_delta_join.cpp` | `delta join: the fallback vector` | gofractally/psibase#3275 |
-| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `The blocks the Rust node recorded are produced here byte for byte` | gofractally/psibase#3374, #3275 |
-| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A node that applies the recorded blocks holds what the file says` | gofractally/psibase#3374, #3275 |
-| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A block that is not the chain's is not indexed` | gofractally/psibase#3374, #3275 |
-| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A block without an index request removes the erased rows of failed events` | gofractally/psibase#3374, #3275 |
-| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A node that follows holds a block to its record of failed events at the join` | gofractally/psibase#3374, #3275 |
-| `VmLimitsTests` | `libraries/psibase/native/tests/VmLimitsTests.inc` | `A module too large for an instance-pool slot is loaded from the artifact store after a restart` | gofractally/psibase#3399 |
-| `t-psibase-tests` | `packages/psibase_tests/test/test_verifier_keys.cpp` | `auth-sig: a claim must name the verifier stored with the account's key` | gofractally/psibase#3410 |
-| `t-Transact-test` | `packages/system/Transact/test/Transact-test.cpp` | `Test push_transaction: two claims that name two codes` | gofractally/psibase#3410 |
+What the property does, by CMake's text on `WILL_FAIL` (nothing was configured or run for
+this): the entry passes while its command ends with another code than 0, and fails when
+the command ends with 0. So here too the mark is taken out in the commit that lands what
+the entry waited for. An entry that runs out of its time fails with the mark as without.
+
+| Program | File | Case | Issue | Mark |
+|---|---|---|---|---|
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools carry the reference of the head's delta` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools carry the events databases of index threads 1 to 3` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools carry an events database that alone has rows` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `a snapshot file brings no row of the node's own database but the data of its blocks` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `a load that fails leaves the place of the database as it found it` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the snapshot tools count the producers that signed a state` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-snapshot-tools` | `libraries/net/test/test_snapshot_tools.cpp` | `the loader of a snapshot file holds the headers of a change of consensus to L5 and L6` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `test_consensus-deltas` | `libraries/net/test/test_delta_join.cpp` | `delta join: the fallback vector` | gofractally/psibase#3275 | `[!shouldfail]` |
+| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `The blocks the Rust node recorded are produced here byte for byte` | gofractally/psibase#3374, #3275 | `[!shouldfail]` |
+| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A node that applies the recorded blocks holds what the file says` | gofractally/psibase#3374, #3275 | `[!shouldfail]` |
+| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A block that is not the chain's is not indexed` | gofractally/psibase#3374, #3275 | `[!shouldfail]` |
+| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A block without an index request removes the erased rows of failed events` | gofractally/psibase#3374, #3275 | `[!shouldfail]` |
+| `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A node that follows holds a block to its record of failed events at the join` | gofractally/psibase#3374, #3275 | `[!shouldfail]` |
+| `VmLimitsTests` | `libraries/psibase/native/tests/VmLimitsTests.inc` | `A module too large for an instance-pool slot is loaded from the artifact store after a restart` | gofractally/psibase#3399 | `[!shouldfail]` |
+| `t-psibase-tests` | `packages/psibase_tests/test/test_verifier_keys.cpp` | `auth-sig: a claim must name the verifier stored with the account's key` | gofractally/psibase#3410 | `[!shouldfail]` |
+| `t-Transact-test` | `packages/system/Transact/test/Transact-test.cpp` | `Test push_transaction: two claims that name two codes` | gofractally/psibase#3410 | `[!shouldfail]` |
+| `psinode` | `programs/psinode/CMakeLists.txt` | `psinode_test_ui_events-test_replaced_key_closes_the_accounts_sockets_and_no_event_follows` | gofractally/psibase#3381 | `WILL_FAIL TRUE` |
+| `psinode` | `programs/psinode/CMakeLists.txt` | `psinode_test_ui_events-test_expired_token_ends_its_socket_at_the_next_delivery` | gofractally/psibase#3381 | `WILL_FAIL TRUE` |
+| `psinode-rs` | `rust/CMakeLists.txt` | `rust-node-ui-events-test_first_subscriber_reads_again_once` | gofractally/psibase#2423 | `WILL_FAIL TRUE` |
+| `psizam` | `rust/CMakeLists.txt` | `rust-node-admission-live` | gofractally/psibase#3420 | `WILL_FAIL TRUE` |
 
 What each waits for:
 
@@ -228,6 +257,12 @@ What each waits for:
   source that holds no float type. Each case stores such a build as a second code for one
   key, and by the issue the node refuses a claim that names it, "the type f64: a claim's
   code may hold none".
+- The two entries of `psinode_test_ui_events`: the event hub of the node program written
+  in C++ holding a socket to the end of its sign-in (the row of the first table on the
+  sockets of the event service).
+- The entry of the Rust node: events written as they are emitted, and not while nobody
+  wants them, so that a first subscriber is told to read again (the comment above the
+  entry in `rust/CMakeLists.txt`).
 
 Where the tag alone did not fit:
 
@@ -261,9 +296,15 @@ To list them: `git grep -n '// KNOWN TO FAIL,' -- '*.cpp' '*.inc'` gives the fir
 each mark's comment, with its issue: sixteen lines. `git grep -n '!shouldfail' -- '*.cpp'
 '*.inc'` gives the nine tags written out, the macro's definition and the comment of
 `test_checker_accepts.cpp`; `git grep -n KNOWN_TO_FAIL_ON` gives the macro and its seven.
-`tools/check-known-failures.py` prints the sixteen by name and fails where the table
-above and the marks differ: a mark without a row, a row without a mark, other issues, a
-mark without its comment. It is run by hand; no test entry runs it yet. By Catch2's code
+`git grep -n WILL_FAIL -- '*CMakeLists.txt'` gives the two commands that mark the three
+entries, and `git grep -n '# KNOWN TO FAIL,' -- '*CMakeLists.txt'` their comments.
+`tools/check-known-failures.py` prints the nineteen by name, each with its kind, and fails
+where the table above and the marks differ: a mark without a row, a row without a mark,
+other issues, the other kind, a mark without its comment. It reads `WILL_FAIL` in every
+CMake file of the tree, and fails too where the word is written in a way it does not read:
+anything but `set_tests_properties(<names> PROPERTIES ... WILL_FAIL TRUE)`, or a name whose
+`foreach` goes over values the file does not write out. A mark the tool does not see would
+stay after its mend. It is run by hand; no test entry runs it yet. By Catch2's code
 a program runs its marked cases alone when it is given the tag:
 `IndexBlockVectorsTests "[!shouldfail]"`.
 
