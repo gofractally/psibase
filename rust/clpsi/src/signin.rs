@@ -166,11 +166,15 @@ struct After {
     lent_used: bool,
     /// The passphrase of the key that was signed in with rests in a file.
     in_file: bool,
+    /// The keys whose passphrase the terminal was told to keep during the
+    /// session (`brokerd`'s `keep`) and could not, each with why.
+    unkept: Vec<(String, String)>,
 }
 
 static AFTER: Mutex<After> = Mutex::new(After {
     lent_used: false,
     in_file: false,
+    unkept: Vec::new(),
 });
 
 /// For a terminal attached to a broker process: a key was put under the
@@ -189,6 +193,17 @@ pub fn set_in_file() {
 
 pub fn take_in_file() -> bool {
     std::mem::take(&mut AFTER.lock().unwrap().in_file)
+}
+
+/// For a terminal attached to a broker process: it was told to keep the
+/// passphrase it lent for the key `name`, and its store could not be
+/// written (`why`). Said once the session is over: never silent.
+pub fn set_unkept(name: &str, why: String) {
+    AFTER.lock().unwrap().unkept.push((name.to_string(), why));
+}
+
+pub fn take_unkept() -> Vec<(String, String)> {
+    std::mem::take(&mut AFTER.lock().unwrap().unkept)
 }
 
 pub fn take_then() -> Option<String> {
@@ -273,6 +288,10 @@ pub struct SignIn {
     /// The key of the attempt in work was put under a passphrase clpsi
     /// made, and who wrote that passphrase down.
     wrote: Option<Wrote>,
+    /// A broker process: the account whose key the locked vault took in
+    /// under the passphrase the terminal lent. That terminal is told so
+    /// once ([`SignIn::keeps`]) and keeps the passphrase for that key.
+    to_keep: Option<String>,
     pub attempt: Option<Attempt>,
     /// Shown because the signed-in account can no longer act from this
     /// terminal, and why ([`Again`]): the screen says so, and signing in
@@ -346,6 +365,7 @@ impl SignIn {
             given: None,
             kept: Kept::Nothing,
             wrote: None,
+            to_keep: None,
             attempt: None,
             again: None,
             network: String::new(),
@@ -381,6 +401,16 @@ impl SignIn {
             in_file: false,
         }));
         (screen, 7)
+    }
+
+    /// For tests: a screen as it is when a locked vault has just taken in
+    /// the key of `account` under the passphrase the terminal lent: it
+    /// has that key to tell its terminal ([`SignIn::keeps`]).
+    #[cfg(test)]
+    pub(crate) fn with_a_key_to_keep_for_a_test(account: &str) -> SignIn {
+        let mut screen = SignIn::new("", Vec::new(), "");
+        screen.to_keep = Some(account.to_string());
+        screen
     }
 
     /// Whether this terminal's sign-in opens a browser (see `opens`).
@@ -757,7 +787,17 @@ impl SignIn {
             // This terminal goes on acting as whoever it acted as; the
             // node is not asked (nothing can sign); the person who unlocks
             // the vault is shown that this account was taken in.
-            Ok((_, false)) => {
+            Ok((wrote, false)) => {
+                // IN A BROKER PROCESS THE KEY IS NOW UNDER THE PASSPHRASE
+                // ITS TERMINAL LENT, AND IT STAYS THERE: the node is not
+                // asked, and no session ends for it. So the terminal is
+                // told NOW that it keeps that passphrase for this key
+                // ([`SignIn::keeps`]); told only when a session ends, it
+                // would never be, and the key would be asked for under a
+                // passphrase nobody has.
+                if matches!(wrote, Some(Wrote::Terminal)) {
+                    self.to_keep = Some(record.account.clone());
+                }
                 if !self.accounts.contains(&record.account) {
                     self.accounts.push(record.account.clone());
                 }
@@ -784,6 +824,13 @@ impl SignIn {
                 refuse(&tab, &self.message);
             }
         }
+    }
+
+    /// For a broker process: the key a locked vault took in under the
+    /// passphrase its terminal lent. The terminal is to be told now,
+    /// once, and keeps that passphrase for that key.
+    pub fn keeps(&mut self) -> Option<String> {
+        self.to_keep.take()
     }
 
     /// For a broker process: the key whose kept passphrase its terminal
@@ -1893,6 +1940,16 @@ mod tests {
         );
     }
 
+    /// THE TERMINAL'S PART on road 1: where the screen of its broker
+    /// process has a key to tell it ([`SignIn::keeps`], sent as the
+    /// record `keep`), the terminal keeps for that key the NEW passphrase
+    /// it lent, in place of what it kept (as `main`'s keeper does).
+    fn the_terminal_keeps_what_it_is_told(screen: &mut SignIn, store: &Keep, new: &str) {
+        if let Some(name) = screen.keeps() {
+            store.keep(&name, new).unwrap();
+        }
+    }
+
     // ROAD 1, THE SAME KEY STOOD. A terminal that is signed in as alice is
     // attached to her broker process and lent it what it keeps for her
     // key, with a new passphrase for a key to come. The vault is locked
@@ -1900,15 +1957,18 @@ mod tests {
     // the key is the one on file). The vault takes it in. THEN: what the
     // terminal keeps for alice's key opens her key's file.
     //
-    // FAULT CAUGHT: the file written anew under the lent passphrase,
-    // which the terminal is never told to keep: what it keeps opens
-    // nothing, and the person is asked for a passphrase nobody was shown.
+    // FAULTS CAUGHT: the file written anew under the lent new passphrase
+    // where the terminal keeps one for that key already; and, the key
+    // under the one it keeps, the terminal told to keep the new one all
+    // the same. Each way what it keeps opens nothing, and the person is
+    // asked for a passphrase nobody was shown.
     #[test]
     fn a_locked_hand_off_in_a_broker_process_leaves_the_key_that_stood_under_what_is_kept() {
         let (vault, home) = a_vault("road-1-same");
         let store = a_store(&home);
         alice_signed_in_before(&vault, &store);
         let lent = crate::keep::lend(&store, Some("alice"));
+        let new = lent.fresh.clone().expect("a new passphrase is lent");
         vault.lock_now().unwrap();
         let (mut screen, id) = waiting(Kept::Lent(lent));
         let (delivery, answer) = posted(&screen, 7, &a_secret());
@@ -1920,10 +1980,85 @@ mod tests {
             screen.message
         );
         assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        the_terminal_keeps_what_it_is_told(&mut screen, &store, &new);
         vault.unlock_vault(PASSWORD).unwrap();
         assert!(
             kept_opens(&vault, &store),
             "after a locked hand-off of the key that stood, what the terminal keeps for alice's key does not open her key's file"
+        );
+    }
+
+    // ROAD 1, NOTHING STOOD. The terminal is signed in as bob and attached
+    // to his broker process; alice signs in on it through the browser
+    // while the vault is locked. The vault takes her keys in, and the
+    // terminal does what it is told. THEN: what the terminal keeps for
+    // alice's key opens her key's file.
+    //
+    // FAULT CAUGHT: the key put under the lent passphrase and the
+    // terminal never told: nothing is kept for a key that is on file.
+    #[test]
+    fn a_locked_hand_off_in_a_broker_process_leaves_a_new_key_under_what_is_kept() {
+        let (vault, home) = a_vault("road-1-new");
+        let store = a_store(&home);
+        store.keep("bob", "kept-for-bobs-key").unwrap();
+        let lent = crate::keep::lend(&store, Some("bob"));
+        let new = lent.fresh.clone().expect("a new passphrase is lent");
+        vault.lock_now().unwrap();
+        let (mut screen, id) = waiting(Kept::Lent(lent));
+        let (delivery, answer) = posted(&screen, 7, &a_secret());
+        assert!(screen.delivered(id, delivery, &vault));
+        // (The road: taken in, and the terminal acts as nobody new.)
+        assert!(
+            screen.message.contains("its vault is locked") && screen.attempt.is_none(),
+            "{}",
+            screen.message
+        );
+        assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        the_terminal_keeps_what_it_is_told(&mut screen, &store, &new);
+        vault.unlock_vault(PASSWORD).unwrap();
+        assert_eq!(vault.names().unwrap(), ["alice"]);
+        assert!(
+            kept_opens(&vault, &store),
+            "after a locked hand-off of a new key, what the terminal keeps for alice's key does not open her key's file"
+        );
+    }
+
+    // ROAD 1, ANOTHER ACCOUNT'S SAME KEY STOOD. alice signed in on this
+    // terminal before; it is signed in as bob now and attached to his
+    // broker process, which it lent what it keeps for BOB's key and no
+    // other. The vault is locked when the browser's record for alice
+    // arrives, with the key that is on file. The vault takes it in, and
+    // the terminal does what it is told. THEN: what the terminal keeps
+    // for alice's key opens her key's file.
+    //
+    // FAULT CAUGHT: the file written anew under the lent passphrase and
+    // the terminal never told: what it keeps for alice's key is the one
+    // from before, which opens nothing now.
+    #[test]
+    fn a_locked_hand_off_in_another_accounts_broker_process_leaves_the_key_that_stood_under_what_is_kept(
+    ) {
+        let (vault, home) = a_vault("road-1-other");
+        let store = a_store(&home);
+        alice_signed_in_before(&vault, &store);
+        store.keep("bob", "kept-for-bobs-key").unwrap();
+        let lent = crate::keep::lend(&store, Some("bob"));
+        let new = lent.fresh.clone().expect("a new passphrase is lent");
+        vault.lock_now().unwrap();
+        let (mut screen, id) = waiting(Kept::Lent(lent));
+        let (delivery, answer) = posted(&screen, 7, &a_secret());
+        assert!(screen.delivered(id, delivery, &vault));
+        // (The road: taken in, and the terminal acts as nobody new.)
+        assert!(
+            screen.message.contains("its vault is locked") && screen.attempt.is_none(),
+            "{}",
+            screen.message
+        );
+        assert_eq!(answer.try_recv(), Ok(Err(screen.message.clone())));
+        the_terminal_keeps_what_it_is_told(&mut screen, &store, &new);
+        vault.unlock_vault(PASSWORD).unwrap();
+        assert!(
+            kept_opens(&vault, &store),
+            "after a locked hand-off of the key that stood, in another account's broker process, what the terminal keeps for alice's key does not open her key's file"
         );
     }
 

@@ -445,12 +445,20 @@ protects the key at rest, not a session that is open.
   the session, and the terminal's own process opens the next account's key.) No type that
   holds a passphrase is `Debug` (`keep::never_debug` makes a `derive(Debug)` on one a
   compile error), and none is written to the developer's log. When the broker
-  process has put a key under the lent new passphrase, it says so as the session ends, and
-  the terminal's process keeps it then. (Between those two moments, a fraction of a second,
-  the key is under a passphrase that only the two processes' memory holds: a terminal
-  killed exactly then leaves a key that is asked for and cannot be opened once the vault
-  locks; signing in with the browser again replaces it. Where one process does both, a guest
-  signing in or `--private`, the passphrase is kept BEFORE the key is put under it.)
+  process has put a key under the lent new passphrase and the key stays there, it tells
+  its terminal, and the terminal's process keeps the passphrase then, for that key and in
+  place of what it kept for it. Where the node took the sign-in, it says so as the session
+  ends. (Between those two moments, a fraction of a second, the key is under a passphrase
+  that only the two processes' memory holds: a terminal killed exactly then leaves a key
+  that is asked for and cannot be opened once the vault locks; signing in with the browser
+  again replaces it.) Where the vault was LOCKED and took the key in, no node is asked and
+  no session ends for the key: the broker process says so at once, with a `keep` record
+  that carries the key's name and no passphrase, and waits for no answer. (A terminal that
+  has gone before the record reached it leaves the key under a passphrase nobody keeps, as
+  above; a terminal of a clpsi from before this record passes over it, and its key is
+  asked for after the unlock, as it was.) A store that could not be written then is said
+  when the terminal's session ends. Where one process does both, a guest signing in or
+  `--private`, the passphrase is kept BEFORE the key is put under it.
 - NOT changed: the sign-in screen's "I have a key file" still takes a passphrase the user
   types, and so do `clpsi key generate` and `clpsi key import`.
 

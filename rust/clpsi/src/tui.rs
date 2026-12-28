@@ -503,6 +503,14 @@ impl App {
         }
     }
 
+    /// For a broker process: the key a locked vault has just taken in
+    /// under the passphrase THIS terminal lent (on its sign-in screen).
+    /// The terminal is told so and keeps that passphrase for the key.
+    /// Once for each such key.
+    pub fn keeps_key(&mut self) -> Option<String> {
+        self.signin.as_mut().and_then(|signin| signin.keeps())
+    }
+
     /// For tests: this terminal's sign-in screen comes up as it does when
     /// a view asks for it, without the vault being asked for its keys.
     #[cfg(test)]
@@ -2209,6 +2217,29 @@ mod tests {
         app.signin = None;
         app.after(&mut driver).await;
         assert_eq!(pending(&driver), None);
+    }
+
+    /// A BROKER PROCESS LEARNS FROM A TERMINAL'S OWN SIGN-IN SCREEN WHICH
+    /// KEY THAT TERMINAL IS TO KEEP THE PASSPHRASE IT LENT FOR (a locked
+    /// vault took the key in under it), and learns it ONCE: its loop
+    /// sends the terminal one `keep` for it.
+    ///
+    /// FAULTS CAUGHT: what the screen has to tell not passed on (the
+    /// terminal is never told, and the key is on file under a passphrase
+    /// nobody keeps); the same key told again at the next turn.
+    #[test]
+    fn a_terminals_sign_in_screen_says_once_which_key_the_terminal_keeps_what_it_lent_for() {
+        use crate::signin::SignIn;
+        let (mut driver, _plugin, _home) = a_driver("tui-keeps", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = a_terminal(&mut driver, false, (100, 30));
+        app.signin = Some(SignIn::with_a_key_to_keep_for_a_test("alice"));
+        assert_eq!(
+            app.keeps_key().as_deref(),
+            Some("alice"),
+            "the screen has a key to tell its terminal, and the terminal's loop is given none"
+        );
+        assert_eq!(app.keeps_key(), None, "the same key is told again");
     }
 
     /// WITH NOTHING HAPPENING, THE LOOP OF AN ATTENDED TERMINAL DOES NOT
