@@ -1832,8 +1832,20 @@ pub mod service {
     ///
     /// Sent by anybody, as itself. Aborts if the name is taken or is not
     /// one the sender may make.
+    ///
+    /// (A numbered name of this service's own, `auth-multi+1` to
+    /// `auth-multi+255`, is refused here in the words `accounts` has for a
+    /// numbered name: `accounts` lets a base make its numbered names, and
+    /// the base it would see is this service, whoever asked.)
     #[action]
     fn newAccount(name: AccountNumber, needed: u8, control: u8, invited: Vec<Invited>) {
+        // A numbered name is its base's to make: `accounts` asks that the
+        // sender be the base, and the sender it sees here is this service.
+        // So a numbered name of this service's own would be made for
+        // whoever asks. It is nobody's to make here.
+        if name.is_subaccount() && name.base() == SERVICE {
+            abort_message("Subaccounts can only be created by the primary account");
+        }
         let sender = get_sender();
         check(invited.len() <= MAX_INVITES, "too many people");
         let approvers = invited.iter().filter(|i| i.level == APPROVE).count();
