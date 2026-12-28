@@ -1475,6 +1475,140 @@ fn a_node_joins_by_applying_the_deltas_and_then_runs_blocks() {
     let _ = &joined.scratch;
 }
 
+/// A CHAIN WITH NO TABLE 31 (doc/consensus/claims-build.md, H.4; H.8,
+/// test 12). The first block stores the code of its service and leaves
+/// no row under the number 31 of `native`, and no later block leaves one:
+/// the state after each block has none, and the delta of each block has
+/// no record there. A node that joins by those deltas, and a node whose
+/// state came from a snapshot, hold the producer's state row for row and
+/// run the block after. A delta that does have a row there is refused
+/// where it is applied, as a row of any table a node does not know.
+#[test]
+fn a_chain_with_no_table_31_is_joined_by_its_deltas_and_from_a_snapshot() {
+    let made = produced("no-table-31");
+    let last = made.blocks.len() - 1;
+    let under_31 = |key: &[u8]| key.starts_with(&[0, 31]);
+    for (i, state) in made.states.iter().enumerate() {
+        let rows: Vec<_> = state
+            .keys()
+            .filter(|(db, key)| *db == state_delta::NATIVE && under_31(key))
+            .collect();
+        assert!(rows.is_empty(), "the state after block {}: {rows:?}", i + 2);
+    }
+    let deltas = made.node.deltas();
+    let delta_of = |i: usize| {
+        deltas
+            .bytes(&id_of(&made.blocks[i]))
+            .unwrap()
+            .expect("the delta")
+    };
+    // (the delta of the first block is the one that has its code's row)
+    let stored_code = [0, psibase::CODE_BY_HASH_TABLE as u8];
+    assert!(kinds(&delta_of(0), state_delta::NATIVE)
+        .keys()
+        .any(|key| key.starts_with(&stored_code)));
+    for i in 0..last {
+        let records: Vec<_> = kinds(&delta_of(i), state_delta::NATIVE)
+            .into_keys()
+            .filter(|key| under_31(key))
+            .collect();
+        assert!(
+            records.is_empty(),
+            "the delta of block {}: {records:?}",
+            i + 2
+        );
+    }
+
+    // JOINED BY THE DELTAS: the state after each is the producer's.
+    let scratch = Scratch::new("no-table-31-joining");
+    {
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 28),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
+        let system_context = Rc::new(SystemContext::new(
+            shared.clone(),
+            WasmCache::new(16, None).unwrap(),
+        ));
+        let writer = shared.create_writer();
+        let store = state_deltas::directory_of(&shared.directory());
+        let mut head = None;
+        for i in 0..last {
+            let joined = state_deltas::apply_block_delta(
+                &system_context,
+                &writer,
+                &delta_of(i),
+                &made.blocks[i + 1].block.header,
+                Some(&store),
+            )
+            .unwrap();
+            assert_eq!(state_of(&shared, &shared.get_head()), made.states[i]);
+            head = Some(joined.head);
+        }
+        state_deltas::finish_join(&system_context, &writer, &head.unwrap()).unwrap();
+    }
+    let (shared, system_context) = context(&scratch, OpenMode::ReadWrite);
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    let mut joined = Node {
+        scratch,
+        shared,
+        system_context,
+        db,
+    };
+    joined.receive(&made.blocks[last]).unwrap();
+    assert_eq!(joined.state(), made.states[last]);
+
+    // FROM A SNAPSHOT of the state after the chain's fourth block.
+    let at = 3;
+    let named = made.blocks[at + 1].block.header.previousDelta;
+    let mut loaded = from_snapshot("no-table-31-loaded", &made, at, named);
+    assert_eq!(loaded.state(), made.states[at]);
+    for (block, state) in made.blocks[at + 1..].iter().zip(&made.states[at + 1..]) {
+        loaded.receive(block).unwrap();
+        assert_eq!(loaded.state(), *state);
+    }
+
+    // A DELTA WITH A ROW THERE IS REFUSED WHERE IT IS APPLIED: the row a
+    // node once kept there for a code (under the number, the index and
+    // the first 8 bytes of the code's hash: those 8 bytes and the hash),
+    // bytes of no form, and a removal.
+    let hash = psibase::sha256(b"some code");
+    let mut old_key = vec![0u8, 31, 0];
+    old_key.extend_from_slice(&hash[..8]);
+    let mut old_row = hash[..8].to_vec();
+    old_row.extend_from_slice(&hash[..]);
+    let apply = |key: &[u8], value: Option<&[u8]>| -> Result<(), String> {
+        let mut delta = state_delta::Writer::new(8, 8);
+        match value {
+            Some(value) => delta.put(state_delta::NATIVE, key, value),
+            None => delta.remove(state_delta::NATIVE, key),
+        }
+        let bytes = delta.finish();
+        let writer = joined.shared.create_writer();
+        let database = Database::new(joined.shared.clone(), joined.shared.get_head());
+        let _session = database.start_write(writer.clone()).unwrap();
+        state_deltas::apply(&database, &bytes)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    for (key, value) in [
+        (&old_key[..], Some(&old_row[..])),
+        (&old_key[..], Some(&b"any bytes"[..])),
+        (&old_key[..], None),
+        (&[0, 31, 0][..], Some(&old_row[..])),
+    ] {
+        assert_eq!(
+            apply(key, value),
+            Err("state delta: native table 31: Unrecognized key in nativeConstrained".to_string()),
+            "key {key:?}, {} bytes",
+            value.map_or(0, |v| v.len())
+        );
+    }
+}
+
 /// What the write log adds to the thread that executes: the same writes
 /// to one write session with and without it. A measurement, not a check:
 /// `cargo test --release -p psinode-native --test state_deltas -- --ignored --nocapture`.

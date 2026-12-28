@@ -1216,6 +1216,99 @@ fn native_puts(rows: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
     data
 }
 
+/// NO CODE IS BOUND (doc/consensus/claims-build.md, H.4; H.8, test 6). A
+/// claim names the code that checks it by the whole hash of that code, so
+/// a chain keeps no record of what a shorter name stands for: 31 is the
+/// number of no table of `native`. The first block stores the code of its
+/// services and a service stores code, and neither leaves a row under
+/// that number. A service's put there is refused as a put in any table
+/// the node does not know, and so is a row there in a state delta,
+/// whatever its bytes.
+#[test]
+fn no_code_is_bound() {
+    use psibase::{CodeByHashRow, DbId};
+    const UNKNOWN: &str = "Unrecognized key in nativeConstrained";
+    let mut chain = Chain::new("no-code-bound");
+    chain.set_privileged(true);
+    // Every key of `native` that begins with the number 31.
+    let under_31 = |chain: &Chain| -> Vec<Vec<u8>> {
+        let bc = chain.block();
+        let mut keys = Vec::new();
+        let mut key = vec![0u8, 31];
+        while let Some(found) = bc.db.kv_greater_equal_raw(DbId::Native, &key, 2).unwrap() {
+            keys.push(found.key.clone());
+            key = found.key;
+            key.push(0);
+        }
+        keys
+    };
+    let none: Vec<Vec<u8>> = Vec::new();
+
+    // THE FIRST BLOCK stored the code of its two services.
+    assert_eq!(under_31(&chain), none, "after the first block");
+
+    // A SERVICE STORES CODE (of a kind the chain does not run, vmType 1:
+    // no admission rule): the code row is there, and no row beside it.
+    let code = CodeByHashRow::of_module(b"code a service stores", 1, 1);
+    let (code_key, code_value) = (psio::to_key(&code.key()), psio::to_pssz(&code));
+    let put = chain.run(native_put(&code_key, &code_value));
+    assert_eq!(put.error_text(), None);
+    assert!(chain
+        .block()
+        .db
+        .kv_get_raw(DbId::Native, &code_key)
+        .unwrap()
+        .is_some());
+    assert_eq!(under_31(&chain), none, "after a code row's put");
+
+    // A row as a node once kept one there for that code: under the
+    // number, the index and the first 8 bytes of the hash, those 8 bytes
+    // and the hash. And bytes of no form, under the number and the index.
+    let mut old_key = vec![0u8, 31, 0];
+    old_key.extend_from_slice(&code.codeHash[..8]);
+    let mut old_row = code.codeHash[..8].to_vec();
+    old_row.extend_from_slice(&code.codeHash[..]);
+    assert_eq!((old_key.len(), old_row.len()), (11, 40));
+    let rows: [(&[u8], &[u8]); 2] = [(&old_key, &old_row), (&[0, 31, 0], b"any bytes")];
+
+    // A SERVICE'S PUT THERE IS REFUSED AS AN UNKNOWN TABLE, privileged or
+    // not, whether or not the put's condition holds (1: where no row is;
+    // 2: where one is).
+    for privileged in [true, false] {
+        chain.set_privileged(privileged);
+        for (key, value) in rows {
+            for condition in [0, 1, 2] {
+                let error = chain
+                    .run(native_puts(&[(key, value, condition)]))
+                    .error_text();
+                // (a service without the privilege does not open `native`
+                // to write at all)
+                if privileged {
+                    assert_eq!(error.as_deref(), Some(UNKNOWN), "condition {condition}");
+                } else {
+                    assert!(error.is_some(), "condition {condition}");
+                }
+            }
+        }
+        assert_eq!(under_31(&chain), none);
+    }
+
+    // A STATE DELTA'S ROW THERE IS REFUSED THE SAME WAY: the check every
+    // row of `native` in a delta goes through, for a put of each of the
+    // two rows and for a removal.
+    let of_delta = psinode_native::native_functions::verify_native_row_of_delta;
+    for (key, value) in rows {
+        for value in [Some(value), None] {
+            assert_eq!(
+                of_delta(key, value).err().map(|e| e.to_string()),
+                Some(format!("state delta: native table 31: {UNKNOWN}")),
+                "key {key:?}, {} bytes",
+                value.map_or(0, |v| v.len())
+            );
+        }
+    }
+}
+
 /// THE BINDING OF CODE IDS (doc/consensus/claims-build.md, 3.1; native
 /// table 31). A claim is to name its checker by the first 8 bytes of the
 /// hash of its code, and two codes with the same 8 bytes are cheap to
