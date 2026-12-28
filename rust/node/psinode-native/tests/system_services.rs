@@ -11945,6 +11945,78 @@ fn auth_sig_a_pause_moves_the_accounts_auth_sequence() {
 }
 
 // ---------------------------------------------------------------------
+// A NUMBERED NAME OF AN AUTH SERVICE'S OWN IS NOT MADE FOR WHOEVER ASKS.
+// `accounts` holds a numbered name (`name+1` to `name+255`) to one rule:
+// who asks for it is the name's base, or the base approved the name before
+// in the same transaction (`preapproveAcc`). An auth service makes an
+// account for anybody by asking `accounts` AS ITSELF, so for a numbered
+// name of ITS OWN the first half of that rule holds whoever asked the
+// service. A numbered name of a service is taken for a part of it (its
+// query service is `+1`), so the service itself refuses to make one.
+
+/// The auth service of the account `name`, or none where the name is no
+/// account (what the accounts service answers bob)
+fn made_on(chain: &mut Chain, name: &str) -> Option<AccountNumber> {
+    let arguments = psio::to_pssz(&(account(name),));
+    let answer = chain.call_started("bob", "accounts", "getAccount", arguments);
+    psio::from_pssz::<Option<Account>>(&answer.unwrap())
+        .unwrap()
+        .map(|found| found.authService)
+}
+
+// auth-sig. FAULT (before this change): any account had `auth-sig` make
+// `auth-sig+1` to `auth-sig+255`, each on keys of the asker's choice.
+// (`newNamed` is no way to one: a spelling holds no `+`, and a name that
+// is kept by its spelling is not this service's.)
+#[test]
+fn auth_sig_makes_no_numbered_name_of_its_own() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-sig-numbered", &k1_key(71), &k1_key(72));
+    const WORDS: &str = "Subaccounts can only be created by the primary account";
+    let key = k1_key(73);
+    let asked = |chain: &mut Chain, sender: &str, name: &str| {
+        let nobody: Option<AccountNumber> = None;
+        let arguments = psio::to_pssz(&(account(name), key.spec(), key.spec(), nobody));
+        chain.call_started(sender, "auth-sig", "newAccount", arguments)
+    };
+    let no_keys_of = |chain: &mut Chain, name: &str| {
+        let arguments = psio::to_pssz(&(account(name),));
+        refused_by(
+            "auth-sig",
+            chain.call_started("bob", "auth-sig", "canAuthUserSys", arguments),
+            "sender does not have a public key",
+        );
+    };
+    for name in ["auth-sig+1", "auth-sig+2", "auth-sig+255"] {
+        // (the service's own number, with a number of 1 to 255 in its
+        // last byte)
+        assert_eq!(account(name).base(), account("auth-sig"));
+        assert!(account(name).is_subaccount());
+        for sender in ["alice", "bob"] {
+            // THE FAULT
+            refused_by("auth-sig", asked(&mut chain, sender, name), WORDS);
+        }
+        assert_eq!(made_on(&mut chain, name), None, "{name}");
+        no_keys_of(&mut chain, name);
+    }
+
+    // A numbered name of ANOTHER account: refused by `accounts` in the
+    // same words, whoever asks, the base itself included (who asks
+    // `accounts` here is `auth-sig`, not the base). No keys stay.
+    for sender in ["bob", "alice"] {
+        refused_by("accounts", asked(&mut chain, sender, "alice+1"), WORDS);
+        assert_eq!(made_on(&mut chain, "alice+1"), None);
+        no_keys_of(&mut chain, "alice+1");
+    }
+
+    // (and a name that is no numbered name is made as before: one that
+    // is its own number, as `newAccount` takes it)
+    const NEW: &str = "holderone";
+    assert!(!account(NEW).is_hashed());
+    assert_eq!(asked(&mut chain, "alice", NEW), Ok(Vec::new()));
+    assert_eq!(made_on(&mut chain, NEW), Some(account("auth-sig")));
+}
+
+// ---------------------------------------------------------------------
 // verify-bls: one key, several keys' sum, and the proof of possession.
 
 #[test]
