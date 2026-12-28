@@ -14048,6 +14048,142 @@ fn auth_any_makes_an_account_with_its_host_data_in_one_action() {
     assert_eq!(host_row(&chain, "hostedtri"), None);
 }
 
+// A SUBACCOUNT OF `auth-any` IS NOBODY'S TO MAKE THERE. `accounts` holds a
+// numbered name to one rule: its sender is the name's base. `auth-any`
+// makes an account by asking `accounts` as itself, so for a numbered name
+// of ITS OWN that rule would pass for whoever asked. It refuses such a
+// name itself, before anything is kept, with the words `accounts` has for
+// a numbered name.
+// FAULT (before this change, found by the second reading of it): any
+// account had `auth-any` make `auth-any+1` to `auth-any+255`, each with
+// host data of the asker's choice.
+#[test]
+fn auth_any_makes_no_subaccount_of_its_own_name() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-any-sub", &k1_key(59), &k1_key(60));
+    const WORDS: &str = "Subaccounts can only be created by the primary account";
+    for name in ["auth-any+1", "auth-any+2", "auth-any+255"] {
+        // (the service's own number, with a number of 1 to 255 in its
+        // last byte)
+        assert_eq!(account(name).base(), account("auth-any"));
+        assert!(account(name).is_subaccount());
+        // THE FAULT
+        refused_by(
+            "auth-any",
+            new_hosted(&mut chain, "alice", name, &[1, 2, 3]),
+            WORDS,
+        );
+        assert_eq!(account_made(&mut chain, name), None, "{name}");
+        assert_eq!(host_row(&chain, name), None, "{name}");
+    }
+
+    // A numbered name of ANOTHER account: refused by `accounts` in the
+    // same words, whoever asks, the base itself included (who asks
+    // `accounts` here is `auth-any`, not the base). No row stays.
+    for sender in ["bob", "alice"] {
+        refused_by(
+            "accounts",
+            new_hosted(&mut chain, sender, "alice+1", &[1, 2, 3]),
+            WORDS,
+        );
+        assert_eq!(account_made(&mut chain, "alice+1"), None);
+        assert_eq!(host_row(&chain, "alice+1"), None);
+    }
+
+    // (and a name that is no numbered name is made as before)
+    assert_eq!(
+        new_hosted(&mut chain, "alice", "hostedone", &[1, 2, 3]),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        account_made(&mut chain, "hostedone"),
+        Some((account("auth-any"), 0))
+    );
+}
+
+// WHAT ELSE A NEW NAME IS REFUSED FOR THERE. The rules of `accounts` hold
+// for a name made through `auth-any`: a name that starts with `x-` is not
+// made, by its number or by its spelling. And `newNamed` is `newAccount`
+// in every refusal of the data: none, and more than the bound. A spelling
+// is looked at before the data: one that is no name, or a name that is
+// its own number, is refused for that whatever data comes with it. (No
+// spelling is a numbered name of `auth-any`: a spelling holds no `+`, and
+// a name kept by its spelling is not `auth-any`'s.) None of these leaves
+// an account or a row.
+#[test]
+fn auth_any_refuses_a_new_name_by_its_spelling_as_by_its_number() {
+    let mut chain = auth_sig_chain_of_one_keyholder("auth-any-named", &k1_key(61), &k1_key(62));
+    const FOR_PROVIDERS: &str = "The 'x-' account prefix is reserved for infrastructure providers";
+    const NO_DATA: &str = "no host data: an account made here is left to its host";
+    const TOO_MUCH: &str = "host data is at most 2048 bytes";
+    const NO_SPELLING: &str = "expected a hashed account name";
+    // a name kept by its spelling
+    const SPELLED: &str = "abcdefghijklmnopqrstuvwx";
+    assert!(account(SPELLED).is_hashed());
+    let named = |chain: &mut Chain, name: &str, data: &[u8]| {
+        let arguments = psio::to_pssz(&(name.to_string(), data.to_vec()));
+        chain.call_started("alice", "auth-any", "newNamed", arguments)
+    };
+    let nothing_of = |chain: &mut Chain, name: &str| {
+        assert_eq!(account_made(chain, name), None, "{name}");
+        assert_eq!(host_row(chain, name), None, "{name}");
+    };
+
+    // `x-`: by its number (a name that is its own number) ...
+    const A_PROVIDERS: &str = "x-notify";
+    assert!(!account(A_PROVIDERS).is_hashed());
+    refused_by(
+        "accounts",
+        new_hosted(&mut chain, "alice", A_PROVIDERS, &[1]),
+        FOR_PROVIDERS,
+    );
+    nothing_of(&mut chain, A_PROVIDERS);
+    // ... and by its spelling
+    const A_PROVIDERS_SPELLED: &str = "x-abcdefghijklmnopqrstuv";
+    assert!(account(A_PROVIDERS_SPELLED).is_hashed());
+    refused_by(
+        "accounts",
+        named(&mut chain, A_PROVIDERS_SPELLED, &[1]),
+        FOR_PROVIDERS,
+    );
+    nothing_of(&mut chain, A_PROVIDERS_SPELLED);
+
+    // `newNamed` with no data, and with more than the bound
+    refused_by("auth-any", named(&mut chain, SPELLED, &[]), NO_DATA);
+    let more = vec![7u8; 2049];
+    refused_by("auth-any", named(&mut chain, SPELLED, &more), TOO_MUCH);
+    nothing_of(&mut chain, SPELLED);
+
+    // a spelling that is no name: a capital, a numbered name, the text of
+    // a number, nothing, and more characters than a name has. Refused for
+    // the spelling, also where the data would be refused too.
+    let no_names = [
+        "Abcdefghijklmnopqrstuvwx",
+        "abcdefghijklmnopqrstuvwx+1",
+        "auth-any+1",
+        "#aaaaaaaaaaaab",
+        "",
+        "abcdefghijklmnopqrstuvwxy",
+    ];
+    for name in no_names {
+        for data in [&[1u8, 2][..], &[], &more] {
+            refused_by("auth-any", named(&mut chain, name, data), NO_SPELLING);
+        }
+    }
+    // (nothing was kept for any of them: the one name that is a number)
+    nothing_of(&mut chain, "abcdefghijklmnopqrstuvwx+1");
+    nothing_of(&mut chain, "auth-any+1");
+    // ... and a name that is its own number, with no data
+    refused_by("auth-any", named(&mut chain, "hostedtri", &[]), NO_SPELLING);
+    nothing_of(&mut chain, "hostedtri");
+
+    // (the spelling with data is made, as before)
+    assert_eq!(named(&mut chain, SPELLED, &[5, 6]), Ok(Vec::new()));
+    assert_eq!(
+        account_made(&mut chain, SPELLED),
+        Some((account("auth-any"), 0))
+    );
+}
+
 // THE TWO OTHER SERVICES THAT PASS THE QUESTION ON: `producers`, for the
 // producers' joint account, asks each producer's own auth service; and
 // `auth-multi`, for a shared account, asks the auth service of a member
