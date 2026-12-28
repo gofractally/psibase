@@ -8994,7 +8994,7 @@ fn calls_the_code_its_data_names() -> Vec<u8> {
     .unwrap()
 }
 
-/// THE CODE THAT CLAIM'S CODE IS MADE TO CALL: handed a number of 8 bytes,
+/// THE CODE THAT CLAIM'S CODE IS MADE TO CALL: handed one `u64`,
 /// it answers 16 bytes, the number plus 1 and the number times 3. `first`
 /// is run before that. Its memory is two pages.
 fn answers_16_bytes(first: &str) -> Vec<u8> {
