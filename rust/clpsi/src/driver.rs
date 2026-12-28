@@ -3539,13 +3539,16 @@ impl Driver {
                 {
                     // How the service takes a query is not known yet: it
                     // is asked (once a session), and the call made then.
+                    // THAT REQUEST IS THE HOST'S OWN: where it fails as a
+                    // request the plugin is told as a read's failed
+                    // request is, by the same rule ([`told_the_plugin`]).
                     let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
                     tokio::spawn(async move {
                         let _ = match node.door(&call.app).await {
                             Ok(_) => tx.send(Msg::DoorKnown(call)),
                             Err(error) => tx.send(Msg::Done {
                                 id,
-                                result: Err(error),
+                                result: Err(told_the_plugin(error)),
                             }),
                         };
                     });
@@ -13231,6 +13234,30 @@ pub(crate) mod tests {
         let told = a_read_fails_as(&mut driver, &plugin, 1, "account_of", &(spelling,)).await;
         let sentence = match driver.node.read_text_as_is(names::ACCOUNTS, &asked).await {
             Ok(_) => "the node answered".to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+        assert_eq!(
+            (told, sentence.starts_with(NO_CONNECTION)),
+            (format!("host: {sentence}"), true)
+        );
+    }
+
+    /// AND SO A SUBSCRIPTION ASKED BEFORE THE SERVICE'S DOOR IS KNOWN: the
+    /// host first asks shop how it takes a query, by a request of its own,
+    /// and nothing listens where the node is. The plugin is told a failure
+    /// OF THE KIND `host`, and after the kind the node client's own
+    /// sentence, whole: a request of the host's failed, and the node said
+    /// nothing of the query. THE FAULT: that sentence handed on alone, as
+    /// the failures of this request were.
+    #[tokio::test]
+    async fn a_subscription_whose_door_was_not_reached_is_told_as_the_hosts_failure() {
+        // How the client's sentence begins where no connection was made.
+        const NO_CONNECTION: &str =
+            "error sending request for url (http://shop.psibase.localhost:1/pql-schema)";
+        let (mut driver, plugin, _home) = a_driver("door-not-reached", false);
+        let told = a_read_fails_as(&mut driver, &plugin, 1, "subscribe", &(a_query(),)).await;
+        let sentence = match driver.node.door("shop").await {
+            Ok(_) => "the door was answered".to_string(),
             Err(error) => format!("{error:#}"),
         };
         assert_eq!(
