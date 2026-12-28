@@ -9625,9 +9625,12 @@ looked at).
 - `packages/user/Supervisor/` (7): `ui/e2e/client-host.mjs`, `ui/src/host/consent.ts`,
   `ui/src/host/evidence.test.ts`, `ui/src/host/key-ids.test.ts`, `ui/src/host/key-ids.ts`,
   `ui/src/plugin/empty-bytes.test.ts`, `ui/src/supervisor.ts`
-- `packages/user/Vault/` (6): `ui/src/passkey/checker-label.test.ts`,
-  `ui/src/passkey/invite.test.ts`, `ui/src/passkey/new-form.testkit.ts`,
-  `ui/src/passkey/signing.test.ts`, `ui/src/passkey/signing.ts`, `ui/src/passkey/signup.test.ts`
+- `packages/user/Vault/`: this list had six files of it, all under `ui/src/passkey/`
+  (`checker-label.test.ts`, `invite.test.ts`, `new-form.testkit.ts`, `signing.test.ts`,
+  `signing.ts`, `signup.test.ts`). NONE OF THEM HOLDS A NAME OF THE SEARCH ANY MORE:
+  `invite.test.ts` holds none on next, where other work changed it, and the other five
+  were taken to the whole hash by the browser side. The search finds nothing under that
+  folder
 - `programs/psinode/` (4): `tests/psibase.py`, `tests/psinode.py`,
   `tests/test_psibase_types.py`, `tests/test_signer_claims.py`
 - `rust/clpsi/` (4): `src/checker.rs`, `src/checkers.rs`, `src/driver.rs`,
