@@ -29,7 +29,7 @@ use psibase::{account, tester::PRODUCER_ACCOUNT, AccountNumber, Chain, Push, Ser
 /// is), which the node counts as 80 + 12 + 25 = 117.
 const ESCROW_ROW: i64 = psibase::storage_cost(40, 40) as i64;
 
-const INVITE: AccountNumber = psibase::services::invite::SERVICE;
+const INVITE: AccountNumber = account!("invite");
 const CAROL: AccountNumber = account!("carol");
 const DAVE: AccountNumber = account!("dave");
 const RATE: u128 = 100_000;

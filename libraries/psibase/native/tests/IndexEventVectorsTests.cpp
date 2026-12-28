@@ -326,7 +326,7 @@ TEST_CASE("Index events come to what the Rust node's vectors say", "[index-event
    const auto lines = readVectors();
    // (the file as this test was written against it; a file that grows is
    // run whole)
-   REQUIRE(lines.size() >= 205);
+   REQUIRE(lines.size() >= 185);
    Bench       bench;
    std::size_t ends = 0, fails = 0;
    for (const auto& events : cases(lines))
@@ -392,9 +392,9 @@ TEST_CASE("Index events come to what the Rust node's vectors say", "[index-event
    }
    // (every line was one or the other)
    CHECK(ends + fails == lines.size());
-   // (the file of the host API switch, 319b48514a: 90 and 115)
-   CHECK(ends >= 90);
-   CHECK(fails >= 115);
+   // (the file as the refusal of every call left it, aa5def4e25: 86 and 99)
+   CHECK(ends >= 86);
+   CHECK(fails >= 99);
 }
 
 TEST_CASE("The node that produces a block marks the events that fail and keeps their rows",
@@ -464,8 +464,8 @@ TEST_CASE("An event that ends keeps what it wrote, and one that fails keeps noth
    REQUIRE(registered);
    const auto lines = readVectors();
    Bench      bench;
-   // The standard database of the service: its own account as a key, then
-   // the key the service gave
+   // The service's own rows, which it has through handle 0: its own
+   // account as a key, then the key the service gave
    auto rowKey = keyOf(service);
    rowKey.push_back('k');
    rowKey.push_back('1');
@@ -487,11 +487,12 @@ TEST_CASE("An event that ends keeps what it wrote, and one that fails keeps noth
       CHECK(result.gasUsed > 5'000);
    }
    {
-      // The same service with less gas than the put costs: the open is
-      // made, the put is not, and nothing of the event is in the database
+      // The same service with less gas than the put costs (the gas the
+      // vector of that name states): the put is not made, and nothing of
+      // the event is in the database
       const auto state  = bench.state(moduleOf(lines, "fails-out-of-gas-in-a-host-call"));
       auto       block  = blockOn(state);
-      auto       result = bench.partition.runRequests(2, block, std::vector{request(0, 5'600)});
+      auto       result = bench.partition.runRequests(2, block, std::vector{request(0, 5'000)});
       INFO(result.invalid.value_or("(valid)"));
       CHECK(!result.invalid);
       CHECK(result.failed == 1);
@@ -502,7 +503,7 @@ TEST_CASE("An event that ends keeps what it wrote, and one that fails keeps noth
       CHECK(result.log ==
             Database::WriteLog{{DbId::events2, keyOf(failedIndexEventKey(blockNum, 0))}});
       // All its gas is gone
-      CHECK(result.samples.at(0).gasUsed == 5'600);
+      CHECK(result.samples.at(0).gasUsed == 5'000);
    }
    {
       // An event that wrote and then failed: the service that makes the
@@ -1069,10 +1070,10 @@ TEST_CASE("The end of the block and the root", "[index-events][root]")
    }
 }
 
-// The vectors hold a call of another service, of itself and of another
-// action of db to "fails", each with no arguments: a node that looked at
-// nothing but the arguments would refuse those too. Here the arguments
-// are an open's, and good ones.
+// The vectors hold a call of db's open, of another service and of the
+// service itself to "fails". Here the fixture makes a call and may go on
+// after it: the arguments are an open's, and good ones, for whatever
+// service and action is named.
 namespace
 {
    const AccountNumber dbService{"db"};
@@ -1101,8 +1102,8 @@ namespace
    }
 
    // An event for the fixture that makes the call its value holds: `how`
-   // is 'o' (the call and nothing else), 'i' (it takes the handles there
-   // are and writes through handle 0) or 'b' (both)
+   // is 'o' (the call and nothing else), 'i' (it asks for the handles of a
+   // call, and writes through handle 0) or 'b' (both)
    IndexRequest calling(std::uint32_t number, char how, std::vector<char> call)
    {
       auto asked  = request(number);
@@ -1112,8 +1113,7 @@ namespace
    }
 }  // namespace
 
-TEST_CASE("The one call an index service makes is db's open, of a prefix a key may be",
-          "[index-events][open]")
+TEST_CASE("Every call an index service makes is refused, whatever it names", "[index-events][call]")
 {
    REQUIRE(registered);
    Bench      bench;
@@ -1132,69 +1132,78 @@ TEST_CASE("The one call an index service makes is db's open, of a prefix a key m
       CHECK(block.failed.test(0) == result.samples[0].failed);
       return result.samples[0].failed;
    };
-   CHECK(!fails(openCall(own)));
+   // db's open of the service's own rows, which a service's library made
+   // for its tables before every service started with handle 0
+   CHECK(fails(openCall(own)));
    // Another service that has an action of that name, and itself
    CHECK(fails(openCall(own, AccountNumber{"idxa"})));
    CHECK(fails(openCall(own, service)));
    // Another action of db
    CHECK(fails(openCall(own, dbService, MethodNumber{"close"})));
    CHECK(fails(openCall(own, dbService, MethodNumber{"index"})));
-   // The prefix is as long as a key may be, and no longer (the chain's
-   // maxKeySize; this state has no row of it: 128)
-   auto prefixOf = [&](std::size_t size)
-   {
-      auto prefix = own;
-      prefix.resize(size, 'p');
-      return prefix;
-   };
-   const std::size_t most = ConfigRow{}.maxKeySize;
-   CHECK(most == 128);
-   CHECK(!fails(openCall(prefixOf(most))));
-   CHECK(fails(openCall(prefixOf(most + 1))));
 }
 
-// An instance lives for a block and keeps its memory from event to event.
-// What the node holds for it between a call and the service taking it,
-// the handle of an open, is the event's: it is not there for the next.
-TEST_CASE("A handle an event opened and did not take is not the next event's",
-          "[index-events][open]")
+// The service has its rows without a call: handle 0 is there when an event
+// begins, in every instance of the block, and no call gives it another.
+TEST_CASE("An index service writes through the handle it starts with, and a call gives it none",
+          "[index-events][call]")
 {
    REQUIRE(registered);
    Bench      bench;
-   auto       code  = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_CALL_SERVICE_WASM);
-   const auto state = bench.state(hexOf(code));
-   const auto own   = keyOf(service);
+   auto       code   = psizam::read_wasm(PSIBASE_PSIZAM_INDEX_CALL_SERVICE_WASM);
+   const auto state  = bench.state(hexOf(code));
+   const auto own    = keyOf(service);
    auto       rowKey = own;
    rowKey.push_back('k');
    rowKey.push_back('1');
-   // One event opens, takes the handle and writes through it
+   const std::vector<char> hello{'h', 'e', 'l', 'l', 'o'};
+   // One event that makes no call: it asks for the handles of a call (there
+   // are none) and writes through handle 0
    {
-      auto block  = blockOn(state);
-      auto result = bench.partition.runRequests(
-          3, block, std::vector{calling(0, 'b', openCall(own))});
+      auto block = blockOn(state);
+      auto result =
+          bench.partition.runRequests(3, block, std::vector{calling(0, 'i', openCall(own))});
       INFO(result.invalid.value_or("(valid)"));
       REQUIRE(!result.invalid);
       REQUIRE(result.samples.size() == 1);
       CHECK(!result.samples[0].failed);
+      CHECK(!block.failed.test(0));
       REQUIRE(result.revision);
-      CHECK(bench.row(result.revision, 3, rowKey) == std::vector<char>{'h', 'e', 'l', 'l', 'o'});
+      CHECK(bench.row(result.revision, 3, rowKey) == hello);
+      CHECK(result.log == Database::WriteLog{{DbId::events3, rowKey}});
    }
-   // One event opens and takes nothing; the next, in the same instance,
-   // takes what there is and writes through handle 0: there is none
+   // One event that calls and then writes: it fails at the call, and
+   // nothing of it is in the database but the row of its failure
+   {
+      auto block = blockOn(state);
+      auto result =
+          bench.partition.runRequests(3, block, std::vector{calling(0, 'b', openCall(own))});
+      INFO(result.invalid.value_or("(valid)"));
+      REQUIRE(!result.invalid);
+      REQUIRE(result.samples.size() == 1);
+      CHECK(result.samples[0].failed);
+      CHECK(block.failed.test(0));
+      REQUIRE(result.revision);
+      CHECK(!bench.row(result.revision, 3, rowKey));
+      CHECK(bench.failedRows(result.revision, 3).size() == 1);
+      CHECK(result.log ==
+            Database::WriteLog{{DbId::events3, keyOf(failedIndexEventKey(blockNum, 0))}});
+   }
+   // One event calls and fails, and its instance is dropped; the next, in
+   // an instance of its own, writes through handle 0 and ends
    {
       auto block  = blockOn(state);
       auto result = bench.partition.runRequests(
-          3, block,
-          std::vector{calling(0, 'o', openCall(own)), calling(1, 'i', openCall(own))});
+          3, block, std::vector{calling(0, 'o', openCall(own)), calling(1, 'i', openCall(own))});
       INFO(result.invalid.value_or("(valid)"));
       REQUIRE(!result.invalid);
       REQUIRE(result.samples.size() == 2);
-      CHECK(!result.samples[0].failed);
-      CHECK(result.samples[1].failed);
-      CHECK(result.instances == 1);
-      CHECK(!block.failed.test(0));
-      CHECK(block.failed.test(1));
+      CHECK(result.samples[0].failed);
+      CHECK(!result.samples[1].failed);
+      CHECK(result.instances == 2);
+      CHECK(block.failed.test(0));
+      CHECK(!block.failed.test(1));
       REQUIRE(result.revision);
-      CHECK(!bench.row(result.revision, 3, rowKey));
+      CHECK(bench.row(result.revision, 3, rowKey) == hello);
    }
 }
