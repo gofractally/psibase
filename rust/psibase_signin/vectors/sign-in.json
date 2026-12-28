@@ -10,8 +10,10 @@
   "HMAC-SHA256(record key, 'psibase sign-in key id v1'); mac = HMAC-SHA256(record key,",
   "'psibase password record v1', a zero byte, the account's number, stretched). The",
   "host data of an account with a record is host_data_before_a_record, then key, then",
-  "mac (pSSZ of HostData { version: 1, password }). Written by vectors/make-vectors.py",
-  "from Python's hashlib and hmac, not by the crate."
+  "mac (pSSZ of HostData { version: 1, password }, a record whose declared cap is 2,048",
+  "bytes, so its header and offsets are 2 bytes wide). Written by",
+  "vectors/make-vectors.py from Python's hashlib and hmac and from the format's rule,",
+  "not by the crate."
  ],
  "scrypt": {
   "log_n": 17,
@@ -81,6 +83,6 @@
    "mac": "a38ab3061b203e6b33cdad49f809e5f648674c464fc853cca56f3d232aa024a7"
   }
  ],
- "host_data_with_no_password": "0101",
- "host_data_before_a_record": "02010228"
+ "host_data_with_no_password": "010001",
+ "host_data_before_a_record": "030001030028"
 }

@@ -11,6 +11,7 @@
 //!
 //! ```text
 //! HostData       { version: u8 = 1, password: optional<PasswordRecord> }
+//!                (pSSZ; its cap is 2,048 bytes, what `auth-any` keeps)
 //! PasswordRecord { key: [u8; 8], mac: [u8; 32] }                 (pSSZ)
 //! salt      = "psibase password v1" 0x00, the chain's id (32 bytes),
 //!             the account (u64, little endian)
@@ -103,6 +104,10 @@ impl core::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// An account's password as the chain holds it.
+///
+/// It declares no cap: it is 40 bytes, and it grows only inside the 255
+/// bytes its one-byte width holds. Another kind of record (a passkey, say)
+/// is a new optional member of [`HostData`], not a new member here.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct PasswordRecord {
     /// Under which provider's key the record stands ([`RecordKey::id`]).
@@ -112,9 +117,17 @@ pub struct PasswordRecord {
 }
 
 /// The host data of a password account: the bytes of its row at `auth-any`.
-/// Further optional members may follow `password` later; a reader that does
-/// not know them passes over them.
+///
+/// ITS CAP IS THE MOST `auth-any` KEEPS FOR AN ACCOUNT, 2,048 bytes,
+/// declared from the start and for good. The format fixes the width of a
+/// record's header and offsets from the type's largest size, for the life
+/// of the type (here 2 bytes), and host data that a chain holds is read for
+/// as long as the chain lives. So further optional members may follow
+/// `password` later, as long as the whole stays within the cap: a reader
+/// that does not know them passes over them, and a reader that knows them
+/// reads what was written before they were there.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+#[pssz(max_dynamic_data = 2048)]
 pub struct HostData {
     pub version: u8,
     pub password: Option<PasswordRecord>,

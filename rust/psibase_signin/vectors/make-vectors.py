@@ -5,9 +5,11 @@
 
 Nothing of the Rust crate is used here: the crate's tests hold it to what this
 program wrote, and a browser's or a tool's stretch is held to the same file.
-The formulas are the ones at the top of src/lib.rs. Two values are not made
-here but written down from what the Rust types pack: HOST_DATA_WITH_NO_PASSWORD
-and HOST_DATA_BEFORE_A_RECORD, the pSSZ of the host data around a record.
+The formulas are the ones at the top of src/lib.rs. The two byte strings of
+host data, HOST_DATA_WITH_NO_PASSWORD and HOST_DATA_BEFORE_A_RECORD (the pSSZ of
+the host data around a record), are built here by the format's own rule
+(external/psio/docs/pssz-spec.md, sections 3, 5.1, 5.5 and 7.2), not copied
+from what the Rust types pack.
 """
 import hashlib
 import hmac
@@ -76,10 +78,43 @@ def record(secret, account, stretched):
     }
 
 
-# HostData { version: 1, password: none }, and what stands before the record's
-# key and mac in HostData { version: 1, password: some }, as pSSZ packs them.
-HOST_DATA_WITH_NO_PASSWORD = bytes.fromhex("0101")
-HOST_DATA_BEFORE_A_RECORD = bytes.fromhex("02010228")
+# HOST DATA AS pSSZ. HostData { version: u8, password: optional<PasswordRecord> }
+# declares a cap, the most auth-any keeps for an account; PasswordRecord
+# { key: 8 bytes, mac: 32 bytes } declares none.
+VERSION = 1
+HOST_DATA_CAP = 2048
+KEY_AND_MAC = 8 + 32
+
+
+def width(largest):
+    """The bytes of a record's header and of each of its offsets: chosen from
+    the record's largest size, its declared cap where it has one (section 3)."""
+    return 1 if largest <= 0xFF else 2 if largest <= 0xFFFF else 4
+
+
+def number(value, size):
+    return value.to_bytes(size, "little")
+
+
+# A record is the size of its fixed region, the fixed region, then the payloads
+# its offsets name; an offset counts from the start of the fixed region (5.1).
+W = width(HOST_DATA_CAP)
+# PasswordRecord: all of it is fixed, and its largest size is its one size.
+W_RECORD = width(1 + KEY_AND_MAC)
+assert (W, W_RECORD) == (2, 1)
+
+# HostData { version: 1, password: none }. The fixed region is `version`
+# alone: the slot of a last member that is absent is left out (7.2).
+HOST_DATA_WITH_NO_PASSWORD = number(1, W) + number(VERSION, 1)
+
+# What stands before the record's key and mac in HostData { version: 1,
+# password: some }. The fixed region is `version` and the offset of `password`,
+# whose payload follows it at once: the record itself (5.5: no byte between),
+# which begins with the size of its own fixed region.
+FIXED = 1 + W
+HOST_DATA_BEFORE_A_RECORD = (
+    number(FIXED, W) + number(VERSION, 1) + number(FIXED, W) + number(KEY_AND_MAC, W_RECORD)
+)
 
 CHAIN_A = sha256(b"psibase sign-in vectors: chain A")
 CHAIN_B = sha256(b"psibase sign-in vectors: chain B")
@@ -126,8 +161,10 @@ ABOUT = [
     "HMAC-SHA256(record key, 'psibase sign-in key id v1'); mac = HMAC-SHA256(record key,",
     "'psibase password record v1', a zero byte, the account's number, stretched). The",
     "host data of an account with a record is host_data_before_a_record, then key, then",
-    "mac (pSSZ of HostData { version: 1, password }). Written by vectors/make-vectors.py",
-    "from Python's hashlib and hmac, not by the crate.",
+    "mac (pSSZ of HostData { version: 1, password }, a record whose declared cap is 2,048",
+    "bytes, so its header and offsets are 2 bytes wide). Written by",
+    "vectors/make-vectors.py from Python's hashlib and hmac and from the format's rule,",
+    "not by the crate.",
 ]
 
 json.dump(

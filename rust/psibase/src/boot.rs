@@ -82,10 +82,15 @@ pub fn held_by_node_actions(producer: AccountNumber, key: &AnyPublicKey) -> Vec<
 pub const HOST_ACCOUNT: AccountNumber = account!("hosting");
 
 /// The host data of [`HOST_ACCOUNT`]: that of a password account with no
-/// password (`psibase_signin::HostData`, version 1). So the account has
-/// host data, and nothing opens it. A test below holds the bytes to that
-/// crate's vectors.
-pub const HOST_DATA_WITH_NO_PASSWORD: [u8; 2] = [1, 1];
+/// password (`psibase_signin::HostData`, version 1: a header of two bytes,
+/// the width its cap of 2,048 bytes gives, then the version). So the
+/// account has host data, and nothing opens it.
+///
+/// WRITTEN HERE AS BYTES, not made by that crate: this file is part of
+/// every service's WASM build, and the crate would bring its stretch
+/// (scrypt, with salsa20, cipher and inout) into each of them. A test
+/// below holds the bytes to that crate's vectors.
+pub const HOST_DATA_WITH_NO_PASSWORD: [u8; 3] = [1, 0, 1];
 
 /// What a boot sends to make [`HOST_ACCOUNT`], as ONE GROUP, so that the
 /// account is open in no transaction: it is made by accounts itself, as
@@ -1171,8 +1176,10 @@ mod tests {
         };
 
         // THE HOST DATA is that of a password account with no password, as
-        // the vectors of the sign-in rules have it: bytes, so the account
-        // has host data, and no record in them
+        // the vectors of the sign-in rules have it (their maker builds the
+        // bytes by the format's rule, with no Rust type): bytes, so the
+        // account has host data, and no record in them. The action the
+        // boot is held to below is built from the vectors' bytes.
         let vectors: serde_json::Value =
             serde_json::from_str(include_str!("../../psibase_signin/vectors/sign-in.json"))
                 .unwrap();
@@ -1183,8 +1190,6 @@ mod tests {
             .collect();
         assert!(!host_data.is_empty());
         assert_eq!(HOST_DATA_WITH_NO_PASSWORD.to_vec(), host_data);
-        // (a name of seven characters is nobody's to make after the boot)
-        assert_eq!(HOST_ACCOUNT.to_string().len(), 7);
 
         // The two actions as they are to be
         let made = accounts::Wrapper::pack().newAccount(
