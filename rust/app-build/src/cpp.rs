@@ -49,11 +49,32 @@
 //! ready-made, and nothing that was compiled outside this build is
 //! linked but the toolchain's own libraries.
 //!
-//! Built so far: a service (the parts a deploy sets as code) that names
-//! no library and asks for the interfaces of the base services only
-//! ([`asks_for_the_base_only`]). Any other C++ part is refused in words.
+//! A PART THAT USES AN OUTSIDE LIBRARY has more commands before its own
+//! ([`Kit::outside`], [`crate::outside`]): a compile of each source of
+//! the library, by the same words as any source, with the library's own
+//! defines and its own header folder and nothing of psibase's; and one
+//! `llvm-ar` that puts those objects into `lib<name>.a` beside the
+//! part's objects. The part's own sources are given the library's header
+//! folder, and the link is given the library by its path, after the
+//! part's objects and before psibase's.
+//!
+//! ```text
+//! <toolchain>/bin/clang --target=wasm32-wasip1 --sysroot=<toolchain>/share/wasi-sysroot
+//!     -D<each define of the library> -I<the library's header folder>
+//!     <FEATURES> <COMPILE>
+//!     -o <built>/objects/<kind>/lib/<name>/<source>.o -c <the library's tree>/<source>
+//!
+//! <toolchain>/bin/llvm-ar rcs <built>/objects/<kind>/lib<name>.a <the objects>
+//! ```
+//!
+//! Built so far ([`built_so_far`]): a service (the parts a deploy sets
+//! as code) that asks for the interfaces of the base services only
+//! ([`asks_for_the_base_only`]), with the outside libraries it names. NOT
+//! BUILT YET, and refused in words: any other C++ part; a library that
+//! is a folder of the project; an outside library whose headers are
+//! asked for under another name (`include-as`).
 
-use crate::{kit, App, Language, Role, Unit};
+use crate::{kit, outside, App, Language, Origin, Role, Unit};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
@@ -271,6 +292,9 @@ pub struct Kit {
     /// then no part gets its `<kind>.wasm`, and what the link left is
     /// named as not optimised.
     pub optimiser: Option<PathBuf>,
+    /// The outside libraries the app's C++ parts use, each as it was
+    /// taken from its archive ([`outside::take`]).
+    pub outside: Vec<outside::Taken>,
 }
 
 /// psibase's service library, as every C++ part is given it unasked.
@@ -300,6 +324,11 @@ pub struct Library {
 pub enum Does {
     /// Compiles one source, named by its path in the project.
     Compile { source: String },
+    /// Compiles one source of an outside library the part uses, named
+    /// by its path in the library's tree.
+    CompileOutside { library: String, source: String },
+    /// Puts an outside library's objects into its `lib<name>.a`.
+    Archive { library: String },
     /// Links the part's objects into its module.
     Link,
     /// Optimises the module the link left.
@@ -313,18 +342,21 @@ pub struct Command {
     pub does: Does,
     pub program: PathBuf,
     pub args: Vec<String>,
-    /// The file it writes: an object, the part's module as the linker
-    /// leaves it, or the module.
+    /// The file it writes: an object, a library, the part's module as
+    /// the linker leaves it, or the module.
     pub makes: PathBuf,
 }
 
 impl Command {
-    /// The part and what is done: `[service] src/AuthAny.cpp`.
+    /// The part and what is done: `[service] src/AuthAny.cpp`; for a
+    /// library the part uses, `[service] secp256k1: src/secp256k1.c`.
     pub fn label(&self) -> String {
         let does = match &self.does {
-            Does::Compile { source } => source.as_str(),
-            Does::Link => "link",
-            Does::Optimise => "optimise",
+            Does::Compile { source } => source.clone(),
+            Does::CompileOutside { library, source } => format!("{library}: {source}"),
+            Does::Archive { library } => format!("{library}: archive"),
+            Does::Link => "link".to_string(),
+            Does::Optimise => "optimise".to_string(),
         };
         format!("[{}] {does}", self.role.table())
     }
@@ -409,23 +441,26 @@ pub(crate) fn toolchain_libraries(toolchain: &Path) -> PathBuf {
 }
 
 /// What builds the app's C++ parts, in the order of the parts: for each,
+/// the compiles and the `lib<name>.a` of every outside library it uses,
 /// a compile of every source, then the link, then (where an optimiser is
 /// named) the optimiser. The objects go to `<built>/objects/<kind>/`,
-/// each named by its source's path in the project, the linker's map goes
-/// beside them, what the link leaves to
+/// each named by its source's path in the project (a library's below
+/// `lib/<name>/`, by its path in the library's tree), the linker's map
+/// goes beside them, what the link leaves to
 /// `<built>/<kind>.not-optimised.wasm` ([`NOT_OPTIMISED`]) and the module
 /// to `<built>/<kind>.wasm` ([`Role::built`]). A part in another language
 /// has no command here.
 ///
 /// Every path is used as it is given. Nothing is run, and nothing is
 /// read: the project's folder is not looked at again, the app is as
-/// [`crate::read`] found it.
+/// [`crate::read`] found it, and an outside library as it was taken.
 pub fn commands(
     project: &Path,
     app: &App,
     built: &Path,
     kit: &Kit,
 ) -> Result<Vec<Command>, String> {
+    built_so_far(app)?;
     let mut all = Vec::new();
     for unit in &app.units {
         if let Language::Cpp { sources } = &unit.language {
@@ -433,6 +468,79 @@ pub fn commands(
         }
     }
     Ok(all)
+}
+
+/// WHAT THIS BUILD DOES NOT BUILD YET IS REFUSED, in words, by the
+/// description alone: nothing is read and nothing is run for it, so a
+/// whole build asks this before it takes any library from its archive.
+/// Refused: a C++ part that is no service whose module is set as code;
+/// a part that names a library which is a folder of the project; a part
+/// that names an outside library whose headers are asked for under
+/// another name (`include-as`); a part with no source, or with a source
+/// outside its place.
+pub fn built_so_far(app: &App) -> Result<(), String> {
+    for unit in &app.units {
+        let Language::Cpp { sources } = &unit.language else {
+            continue;
+        };
+        let table = unit.role.table();
+        if unit.role.code_of().is_none() {
+            return Err(format!(
+                "[{table}] is written in C++: of C++ parts only a service whose module is set \
+                 as code is built so far ([service], [query], [index.N], [validate])"
+            ));
+        }
+        for name in &unit.uses {
+            let origin = app
+                .libraries
+                .iter()
+                .find(|library| &library.name == name)
+                .map(|library| &library.origin);
+            match origin {
+                Some(Origin::Outside {
+                    include_as: None, ..
+                }) => {}
+                Some(Origin::Outside {
+                    include_as: Some(under),
+                    ..
+                }) => {
+                    return Err(format!(
+                        "[{table}] uses {name}, whose headers are asked for as <{under}/...> \
+                         (include-as): an outside library is built so far only where its \
+                         headers are asked for as they lie in its header folder, and the part \
+                         is not built without it"
+                    ))
+                }
+                Some(Origin::Project { folder }) => {
+                    return Err(format!(
+                        "[{table}] uses {name}, a library of the project ({folder}/): of the \
+                         libraries a C++ part names only an outside one is built so far, and \
+                         the part is not built without it"
+                    ))
+                }
+                None => {
+                    return Err(format!(
+                        "[{table}] uses {name}, and the app has no library of that name"
+                    ))
+                }
+            }
+        }
+        if sources.is_empty() {
+            return Err(format!(
+                "[{table}] has no source: a C++ part is built from the .cpp files of its place, \
+                 and none of `{}` is listed",
+                unit.source
+            ));
+        }
+        if let Some(source) = sources.iter().find(|source| !within(source, &unit.source)) {
+            return Err(format!(
+                "[{table}] lists `{source}`, which is not a file of its place `{}`: a part is \
+                 built from the files of its own place and from no other",
+                unit.source
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn part(
@@ -443,33 +551,17 @@ fn part(
     kit: &Kit,
     all: &mut Vec<Command>,
 ) -> Result<(), String> {
-    let table = unit.role.table();
-    if unit.role.code_of().is_none() {
-        return Err(format!(
-            "[{table}] is written in C++: of C++ parts only a service whose module is set as \
-             code is built so far ([service], [query], [index.N], [validate])"
-        ));
-    }
-    if !unit.uses.is_empty() {
-        return Err(format!(
-            "[{table}] uses {}: the libraries a C++ part names are not built yet, and the part \
-             is not built without them",
-            unit.uses.join(", ")
-        ));
-    }
-    if sources.is_empty() {
-        return Err(format!(
-            "[{table}] has no source: a C++ part is built from the .cpp files of its place, \
-             and none of `{}` is listed",
-            unit.source
-        ));
-    }
-    if let Some(source) = sources.iter().find(|source| !within(source, &unit.source)) {
-        return Err(format!(
-            "[{table}] lists `{source}`, which is not a file of its place `{}`: a part is built \
-             from the files of its own place and from no other",
-            unit.source
-        ));
+    // (what is not built yet was refused by `built_so_far`)
+    let mut used: Vec<&outside::Taken> = Vec::new();
+    for name in &unit.uses {
+        let Some(taken) = kit.outside.iter().find(|taken| &taken.name == name) else {
+            return Err(format!(
+                "[{}] uses {name}, and no library of that name was taken from its archive: a \
+                 part's commands are planned with every outside library it uses",
+                unit.role.table()
+            ));
+        };
+        used.push(taken);
     }
 
     let module = unit.role.built();
@@ -484,8 +576,59 @@ fn part(
         .own_headers
         .iter()
         .map(|folder| project.join(folder))
+        .chain(used.iter().map(|taken| taken.include.clone()))
         .chain(kit.library.headers.iter().cloned())
         .collect();
+
+    // Each outside library first: its sources, told what the library is
+    // told and given its own headers, and its `lib<name>.a`.
+    let mut libraries = Vec::new();
+    for taken in &used {
+        let told: Vec<String> = taken
+            .defines
+            .iter()
+            .map(|define| format!("-D{define}"))
+            .collect();
+        let given = [taken.include.clone()];
+        let mut members = Vec::new();
+        for source in &taken.sources {
+            let object = objects
+                .join("lib")
+                .join(&taken.name)
+                .join(format!("{source}.o"));
+            let (program, mut args) = compiles(&kit.toolchain, source, &told, &given);
+            args.extend([
+                "-o".to_string(),
+                object.display().to_string(),
+                "-c".to_string(),
+                taken.folder.join(source).display().to_string(),
+            ]);
+            all.push(Command {
+                role: unit.role,
+                does: Does::CompileOutside {
+                    library: taken.name.clone(),
+                    source: source.clone(),
+                },
+                program,
+                args,
+                makes: object.clone(),
+            });
+            members.push(object);
+        }
+        let library = objects.join(format!("lib{}.a", taken.name));
+        let mut args = vec!["rcs".to_string(), library.display().to_string()];
+        args.extend(members.iter().map(|object| object.display().to_string()));
+        all.push(Command {
+            role: unit.role,
+            does: Does::Archive {
+                library: taken.name.clone(),
+            },
+            program: kit.toolchain.join("bin/llvm-ar"),
+            args,
+            makes: library.clone(),
+        });
+        libraries.push(library);
+    }
 
     let mut made = Vec::new();
     for source in sources {
@@ -527,6 +670,12 @@ fn part(
     args.push(format!("{MAP}{}", objects.join(MAP_FILE).display()));
     args.extend(made.iter().map(|object| object.display().to_string()));
     args.extend(["-o".to_string(), module.display().to_string()]);
+    // (before psibase's and the toolchain's: a library asks the C library)
+    args.extend(
+        libraries
+            .iter()
+            .map(|library| library.display().to_string()),
+    );
     args.extend(LINKED.iter().map(|linked| {
         match linked {
             Linked::Library(name) => kit
