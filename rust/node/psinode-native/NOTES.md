@@ -841,10 +841,13 @@ run in two halves. `RunQueue::take` gives out the timer or the next row
 and marks the row running (a running row is not taken again; a row for a
 worker is left in the queue while the caller says no worker is free);
 `run_action` is the row's action and may run on another thread for a
-`speculative` or `verify` row (`runs_on_a_worker`), on that thread's own
-system context, under its time budget instead of a watchdog; its result
-(`ActionResult`: the trace and the token, made with the verify context of
-the state the action ran on) is plain data. `RunQueue::finish` runs the
+`speculative`, `verify` or `verifyTransaction` row (`runs_on_a_worker`),
+on that thread's own system context, under its time budget instead of a
+watchdog; its result (`ActionResult`: the trace and the token, made with
+the verify context of the state the action ran on) is plain data. A
+`verifyTransaction` row's action is not run: the row holds a pushed
+transaction, and the node checks its claims under the budget it states
+(`check_transaction`; its token is the claims' tokens, 32 bytes each). `RunQueue::finish` runs the
 continuation with it on the node thread and reports both traces;
 `run_taken` runs a taken row or the timer whole. A run on a worker that
 tries what only the node thread can do fails with a text naming the call

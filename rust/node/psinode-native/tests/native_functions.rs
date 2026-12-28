@@ -1473,7 +1473,11 @@ fn a_transactions_claim_is_checked_by_the_code_its_hash_names() {
         };
         let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
         (
-            done.token.map_err(|e| e.what()).expect("a token"),
+            done.token
+                .map_err(|e| e.what())
+                .expect("a token")
+                .try_into()
+                .expect("a token of 32 bytes"),
             done.trace.error.map(|e| e.to_string()),
         )
     };
@@ -9874,7 +9878,11 @@ fn the_work_for_a_transactions_proofs_is_within_the_budget_it_states() {
 ///   many claims there are.
 ///
 /// A check that accepted leaves the token of each claim's run, and a
-/// block's door that is handed them takes those runs and makes none.
+/// block's door that is handed them takes those runs and makes none. They
+/// reach that door as one token: the service that posted the check keeps
+/// what its continuation was handed and answers the node's
+/// `preverifyTransaction` with it, and the node reads each claim's token
+/// out of the one entry (`BlockContext::call_preverify`).
 ///
 /// Counted, not timed: the runs made and the units they drew
 /// (`claim_work`, which is this thread's).
@@ -9883,8 +9891,9 @@ fn the_work_for_a_transactions_proofs_is_within_the_budget_it_states() {
 /// under the chain's limit, as it did (claims that each fit and together
 /// do not are then all run); one that goes on after a claim that failed;
 /// one that runs anything for a transaction whose budget is under its
-/// setups; and one that leaves no token, so that a block's door runs
-/// every claim again.
+/// setups; one that leaves no token, so that a block's door runs every
+/// claim again; and a reading of the callback's answer that takes an
+/// entry for one claim's token only.
 #[test]
 fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
     use psibase::claim_gas::{self, DEFAULT_PAIR};
@@ -9893,8 +9902,6 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
     const TOGETHER: &str = "the runs together are over the budget";
     const PAGE: u64 = 250_000;
     const CLAIMS: usize = 8;
-    // The mode of the row of a transaction's check
-    const CHECK: psibase::RunMode = psibase::RunMode(4);
     let _tokens = token_tests();
     let mut chain = Chain::new("pre-check-budget");
     chain.set_privileged(true);
@@ -9916,7 +9923,7 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
         let bc = chain.block();
         let row = psibase::RunRow {
             id: 1,
-            mode: CHECK,
+            mode: psibase::RunMode::VERIFY_TRANSACTION,
             maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
             action: Action {
                 rawData: psio::to_pssz(trx),
@@ -9931,10 +9938,7 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
             done.trace.error.map(|e| e.to_string()),
             after.runs - before.runs,
             after.units - before.units,
-            done.token
-                .map(|token| token.to_vec())
-                .map_err(|e| e.what())
-                .expect("a token"),
+            done.token.map_err(|e| e.what()).expect("a token"),
         )
     };
     // A run of the burner that uses `used` in all, its page with it
@@ -10055,6 +10059,80 @@ fn a_pushed_transactions_pre_check_is_held_to_the_budget_it_states() {
     let (taken, traces, runs) = door(&tokens);
     assert_eq!((taken.runs.len(), traces, runs), (CLAIMS, 0, 0));
     assert_eq!(door(&[]), (taken, CLAIMS, CLAIMS as u64));
+
+    // HOW THE TOKENS REACH THAT DOOR: a service of the node answers
+    // `preverifyTransaction` with what the continuations of the node's
+    // own runs were handed, as it got them. `answer`: what it answers.
+    // The token of each claim, as the node reads the answer.
+    let handed = |answer: Vec<Option<psibase::RunToken>>| -> Vec<[u8; 32]> {
+        use psibase::{CodeByHashRow, DbId, NotifyRow};
+        let answer = psio::to_pssz(&Some(answer));
+        let data: String = answer.iter().map(|byte| format!("\\{byte:02x}")).collect();
+        let module = wat::parse_str(format!(
+            r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{data}")
+  ;; (the transaction it is asked about is placed at 4096)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 4096))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const {size}))))"#,
+            size = answer.len()
+        ))
+        .unwrap();
+        let service: AccountNumber = "x-tokens".parse().unwrap();
+        let by_hash = CodeByHashRow::of_module(&module, 0, 0);
+        let code = CodeRow {
+            codeNum: service,
+            flags: 0,
+            codeHash: by_hash.codeHash,
+            vmType: 0,
+            vmVersion: 0,
+        };
+        let asked = NotifyRow {
+            type_: psibase::notify_type::PREVERIFY_TRANSACTION,
+            actions: vec![Action {
+                service,
+                method: MethodNumber::from("tokens"),
+                ..Default::default()
+            }],
+        };
+        for (key, value) in [
+            (psio::to_key(&code.key()), psio::to_pssz(&code)),
+            (psio::to_key(&by_hash.key()), psio::to_pssz(&by_hash)),
+            (psio::to_key(&asked.key()), psio::to_pssz(&asked)),
+        ] {
+            chain
+                .system_context
+                .shared_database
+                .kv_put_subjective(&chain.writer, DbId::NativeSubjective, &key, &value)
+                .unwrap();
+        }
+        chain
+            .block()
+            .call_preverify(&within.transaction, &within.proofs)
+            .map_err(|e| e.what())
+            .expect("the callback's answer")
+    };
+    // The one token of the transaction's check, in one entry: the eight
+    assert_eq!(handed(vec![Some(token.clone())]), tokens);
+    // An entry is the tokens of the claims it holds, and the entries
+    // follow each other; one that is none, or whose bytes are no tokens,
+    // stands for one claim with no token (zeros)
+    let mut some = tokens.clone();
+    (some[3], some[5]) = ([0u8; 32], [0u8; 32]);
+    assert_eq!(
+        handed(vec![
+            Some(token[..3 * 32].to_vec()),
+            None,
+            Some(token[4 * 32..5 * 32].to_vec()),
+            Some(token[5 * 32..5 * 32 + 31].to_vec()),
+            Some(token[6 * 32..].to_vec()),
+        ]),
+        some
+    );
+    let (with_some, traces, runs) = door(&some);
+    assert_eq!((with_some.runs.len(), traces, runs), (CLAIMS, 2, 2));
 }
 
 /// THE PAIR A TRANSACTION IS HELD TO IS THE ONE IN FORCE AT THE BLOCK IT
@@ -10129,7 +10207,11 @@ fn pre_check_of(chain: &Chain, trx: &SignedTransaction) -> ([u8; 32], Option<Str
     };
     let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
     (
-        done.token.map_err(|e| e.what()).expect("a token"),
+        done.token
+            .map_err(|e| e.what())
+            .expect("a token")
+            .try_into()
+            .expect("a token of 32 bytes"),
         done.trace.error.map(|e| e.to_string()),
     )
 }

@@ -98,20 +98,6 @@ namespace
       return row ? row->txSequence : 0;
    }
 
-   // What the keys of a transaction signed, and what each run that checks
-   // one of its claims is handed (psibase/claims.hpp, signedHash): the
-   // hash over the tag, the whole id of the block the transaction names
-   // and the transaction's id. The block's id is the row of the node's
-   // record of recent blocks at the slot the transaction names, as the
-   // node reads it when it checks the proofs of a block. No row there:
-   // the transaction is refused, with the node's text.
-   Checksum256 signedHashOf(const Checksum256& id, std::uint8_t refBlockIndex)
-   {
-      auto row = Native::tables(KvMode::read).open<RecentBlockTable>().get(refBlockIndex);
-      check(row.has_value(), namesNoBlock);
-      return signedHash(row->blockId, id);
-   }
-
    // See TrxLifetime (RTransact.hpp)
    TrxLifetime lifetimeOf(psio::pssz_view<Transaction> trx)
    {
@@ -2484,15 +2470,24 @@ namespace
       auto claims = trx.transaction()->claims();
       auto proofs = trx.proofs();
       check(claims.size() == proofs.size(), "Claims and proofs must have the same size");
-      // (a transaction with no claim names its block to nobody: the
-      // record is read for one that has a proof to check)
-      const Checksum256 handed =
-          claims.size() ? signedHashOf(id, trx.transaction()->tapos().refBlockIndex())
-                        : Checksum256{};
-      for (std::size_t i = 0; i < claims.size(); ++i)
+      // THE CHECK OF A PUSHED TRANSACTION'S CLAIMS IS ONE RUN, AND THE
+      // NODE'S (doc/consensus/claims-build.md, 4.5): the node is handed
+      // the transaction and holds the check to the budget the
+      // transaction states, by the rule it holds it to in a block. A
+      // transaction with more claims than the gas it states pays setups
+      // for is refused with nothing run, no claim is run after one that
+      // failed, and the runs together stay within the budget. Nothing of
+      // that is counted or added up here: this service cannot get it
+      // wrong, and has no rule of its own to keep the same as the
+      // node's. What the keys signed (the block the transaction names)
+      // is the node's to find too; a transaction that names no block is
+      // refused there, in the node's words, and onVerify is told.
+      //
+      // (a transaction with no claim has nothing to check: no run)
+      if (claims.size() != 0)
       {
-         auto runid = to<XRun>().verify(handed, claims[i], proofs[i],
-                                        std::chrono::milliseconds(200), MethodNumber{"onVerify"});
+         auto runid =
+             to<XRun>().verify(trx, std::chrono::milliseconds(200), MethodNumber{"onVerify"});
          remaining.push_back(runid);
          pendingVerifies.put({.txid = id, .runid = runid});
       }

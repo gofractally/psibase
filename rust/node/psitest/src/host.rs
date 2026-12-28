@@ -193,13 +193,23 @@ fn set_error(trace: &mut TransactionTrace, error: &Error) {
 /// fails with the node's text for that, whatever else it did, as it does
 /// in the node's run queue (`run_queue::run_action`). No other mode is
 /// counted.
+///
+/// IN THE RUN MODE `verifyTransaction` NO ACTION IS RUN: the action's data
+/// is a pushed transaction, and the claims of it are checked under the
+/// budget it states by the function the node's run queue asks
+/// (`run_queue::check_pushed`), with no time limit, as nothing here has
+/// one. It is how a test runs the row `x-run::verify` posts.
 fn run_action(
     chain: &mut TestChain,
     mode: u32,
     head: bool,
     action: Action,
 ) -> HostResult<TransactionTrace> {
-    let db_mode = match u8::try_from(mode).ok().map(RunMode).map(DbMode::from) {
+    let run_mode = u8::try_from(mode).ok().map(RunMode);
+    let checks = run_mode == Some(RunMode::VERIFY_TRANSACTION);
+    let db_mode = match run_mode.map(DbMode::from) {
+        // (no action is run in it: the claims run as claims do)
+        _ if checks => DbMode::verify(),
         Some(Ok(db_mode)) => db_mode,
         Some(Err(text)) => return std_fail(text),
         None => return std_fail("Unknown RunMode"),
@@ -211,6 +221,10 @@ fn run_action(
         cause: None,
     };
     let exec = |bc: &Rc<BlockContext>, trace: &mut TransactionTrace| {
+        if checks {
+            *trace = psinode_native::run_queue::check_pushed(bc, &action.rawData, None).0;
+            return;
+        }
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), db_mode);
         let counted = db_mode.verify_by_hash();
         let result = (|| -> psinode_native::error::Result<()> {

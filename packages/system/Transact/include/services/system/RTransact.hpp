@@ -73,7 +73,10 @@ namespace SystemService
       psibase::TimePointSec ctime;
       // The place in the order the node is handed transactions in
       std::uint64_t         sequence;
-      // One for each claim/proof
+      // What the node's check of the transaction's claims gave its
+      // continuation (onVerify): one token for the transaction, kept as
+      // it came and handed back to the node (preverify). None for a
+      // transaction with no claim.
       std::vector<psibase::RunToken> verifies;
       // If missing, speculative execution succeeded
       std::optional<std::uint64_t> speculative;

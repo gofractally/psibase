@@ -692,7 +692,11 @@ impl Node {
             };
             let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
             (
-                done.token.map_err(|e| e.what()).expect("a token"),
+                done.token
+                    .map_err(|e| e.what())
+                    .expect("a token")
+                    .try_into()
+                    .expect("a token of 32 bytes"),
                 done.trace.error.map(|e| e.to_string()),
             )
         })

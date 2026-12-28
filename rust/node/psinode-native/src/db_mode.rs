@@ -114,6 +114,8 @@ impl DbMode {
         }
     }
     /// C++ `DbMode::from(RunMode)`; "Unknown RunMode" for any other number.
+    /// (`RunMode::VERIFY_TRANSACTION` is the mode of a row and of no
+    /// action: nothing is run in it, and it has no `DbMode`.)
     pub fn from(mode: RunMode) -> Result<DbMode, &'static str> {
         match mode {
             RunMode::VERIFY => Ok(DbMode::verify()),
@@ -408,7 +410,11 @@ mod tests {
         );
         assert_eq!(DbMode::from(RunMode::RPC), Ok(DbMode::rpc()));
         assert_eq!(DbMode::from(RunMode::CALLBACK), Ok(DbMode::callback()));
-        assert_eq!(DbMode::from(RunMode(4)), Err("Unknown RunMode"));
+        assert_eq!(
+            DbMode::from(RunMode::VERIFY_TRANSACTION),
+            Err("Unknown RunMode")
+        );
+        assert_eq!(DbMode::from(RunMode(5)), Err("Unknown RunMode"));
     }
 
     /// The two handles of `alice`, whose number is 09 17 8F 00 00 00 00 00
