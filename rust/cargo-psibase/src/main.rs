@@ -1420,6 +1420,13 @@ fn generated_crate_cargo(
     // The crate around the service is in a temporary directory: the
     // wrapper is told which, or cargo's hash of that path stays in.
     command.env(rustc_wrapper::GENERATED_CRATE, own);
+    // All that cargo compiles of this crate stays in its own directory. A
+    // build directory that the environment or a settings file of cargo
+    // names (CARGO_BUILD_BUILD_DIR, `build.build-dir`) is shared by many
+    // builds: this crate's path is another one every time, so each build
+    // would leave an entry there that no later one takes, and would wait
+    // for that directory's lock.
+    command.env("CARGO_BUILD_BUILD_DIR", own.join("target"));
     command
         .arg("rustc")
         .arg("--release")
