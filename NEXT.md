@@ -554,6 +554,34 @@ Red on this tip, and known:
   named; mended here with two more.
 - `rs-test-VirtualServer`, 29 tests: they count a code row by its stored length where the
   service counts it as the node does. The tests are mended on the budget's branch.
+- `the_sdks_agree` (the Rust node's tests, `rust/node/psinode-native/tests/system_services.rs`),
+  with no mark on it. The stored C++ half of the conformance pair,
+  `rust/node/psinode-native/tests/data/sdkconform-cpp.wasm`, was built before the claims of
+  the chain's record were widened to the 32 bytes of a hash, and reads today's status row in
+  the old form: at the step `status` the Rust service answers "status: ok, 13 bytes" and the
+  stored C++ module "status: NOT as expected". GREEN WHEN the stored file is the module a
+  whole build of this tip makes: the target `SdkConform` of the wasm build
+  (`packages/psibase_tests/CMakeLists.txt`, `service(SdkConform ...)`) leaves
+  `SdkConform.wasm` at the top of the build folder, and it is copied over the stored file
+  (`tools/methods/README.md`, "Refresh the node fixtures"; `tools/check-stored-modules.py`
+  names this module as the one it does not build). No build of this tip has made it yet, so
+  that the new module agrees is expected and not shown.
+- The readers of an account's stored keys, with no mark on them: they take a key's checker
+  as the 32 bytes of a hash, and two files of `auth-sig` still hold what the service
+  answered when a checker was 8 bytes: `packages/system/AuthSig/schema.bin` and the written
+  members of `packages/system/AuthSig/test/vectors/record-pql.json` (its hand-written
+  `record` members hold 32 bytes already). Red by that alone:
+  `stored_keys_are_asked_and_read_as_auth_sigs_own_vector_has_them`
+  (`rust/psibase/tests/stored_keys_vector.rs`); under `AuthSig-client-tests`, 10 tests of
+  `auth-sig-record` and 26 of `auth-sig-client-plugin`; under `plugin-components-tests`, 8
+  tests of `auth-sig`'s plugin (`helpers::tests`). Every one of these targets compiles; the
+  tests fail where they read the file's answers ("a key's checker is not the 32 bytes of a
+  hash"). GREEN WHEN the service's own test writes the two files again on a whole build of
+  this tip (`t-AuthSig-pql-test` with `PSIO_WRITE_FIXTURES=1`, one writing case a run, five
+  runs: the head of `packages/system/AuthSig/test/src/AuthSig-pql-test.cpp` has the order),
+  and that test then passes without the variable. Nobody writes those bytes by hand. After
+  the files land, the record reader's one maker of a key is narrowed to take 32 bytes and
+  nothing else by its type (`packages/system/AuthSig/record/src/lib.rs`, `key`).
 - `rs-tests`: two tests of `psio_twins` (the C++ declaration of `setcode` lacks `authEntry`,
   `holdCode`, `releaseCode` and `setEntry`). `rs-test-terminal`: one test of the vault
   process, red on Linux (#2716).
