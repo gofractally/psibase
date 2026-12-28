@@ -38,7 +38,8 @@
 //!    system stored since, told only where it is not zero net.
 //! 8. `can_push_tx() -> bool`. Asked by the queue service (`r-transact`,
 //!    which is the sender) before it offers a transaction to a block:
-//!    whether the block has room for another.
+//!    whether the block has room for another. NOT ASKED for the one
+//!    transaction that names the billing service (the next section).
 //!
 //! 2 to 5 are made for a transaction whose authority is checked: not for
 //! the transactions of a chain's first block. 6 and 7 are made for every
@@ -100,6 +101,12 @@
 //!   transaction stores after the start has returned (its record) is
 //!   told to nobody. The same action from another sender, or beside
 //!   another action, is an ordinary transaction with all its calls.
+//!   THE QUEUE SERVICE OFFERS IT TO A BLOCK FIRST AND ASKS NOBODY: once
+//!   it has passed the checks of a push (its signatures and its trial
+//!   run among them) it waits in a table of the queue's own, which the
+//!   queue reads before it asks `can_push_tx` (8). A service that fails
+//!   in that call, or never says yes, holds back every other
+//!   transaction and not this one.
 //!
 //! # The start action
 //!

@@ -7220,10 +7220,13 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
 // service (a tester gives a test no trace of a block's start), that the
 // default run limit is armed for the one transaction (a tester gives a
 // test no way to read it), and that a billing service which fails in each
-// of its calls is taken away by the one transaction (no service of this
-// build fails so). Those, and each thing this case holds, are held for
-// the Rust build of Transact, with a stand-in that aborts in each call in
-// turn, by tests of rust/node/psinode-native/tests/system_services.rs:
+// of its calls in turn is taken away by the one transaction (no service
+// of this build fails so; a billing service that fails in EVERY call is
+// taken away in the first case of the queue, below, where the row names
+// an account with no code). Those, and each thing this case holds, are
+// held for the Rust build of Transact, with a stand-in that aborts in
+// each call in turn, by tests of
+// rust/node/psinode-native/tests/system_services.rs:
 // `the_transaction_that_names_the_billing_service_makes_no_billing_call`,
 // `the_transaction_that_names_the_billing_service_is_held_to_its_authority`
 // and the six whose names begin `a_billing_service_faulty_in_`; for a
@@ -7316,6 +7319,279 @@ TEST_CASE("The transaction that names the billing service makes no billing call"
    t.startBlock();
    CHECK(Result<void>{t.pushTransaction(t.makeTransaction({transact.setBillingService(nobody)}))}
              .failed("Authorization for transact -> transact::"));
+}
+
+// THE QUEUE AND THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
+// (gofractally/psibase#3478). The queue (RTransact) asks the billing
+// service whether the block has room before it hands a transaction to the
+// node (`can_push_tx`). A billing service that fails in that call, or
+// never says yes, would so hold back the transaction that takes it away.
+// The queue therefore keeps A TABLE OF ITS OWN of the transactions of that
+// form that wait (`BillingSetTable`: an entry by the place in the order of
+// arrival, written where the transaction is queued and nowhere else), and
+// `next` reads that table first and asks nobody.
+//
+// The three cases below read that table as it lies (it is one of the
+// queue's session tables, which a test may read), and Transact's row that
+// names the billing service as it lies: a transaction that asked for it
+// would itself call the billing service.
+//
+// NOT RUN where they were written: these cases, and the code of the queue
+// they are of, were written by reading; the Linux build is their first
+// compile.
+namespace
+{
+   // The first entry of the queue's table of the transactions that name
+   // the billing service, as it lies; none: the table is empty
+   std::optional<BillingSetRow> billingSetEntry()
+   {
+      auto table = RTransact::Session{RTransact::service, KvMode::read}.open<BillingSetTable>();
+      auto index = table.getIndex<0>();
+      auto first = index.begin();
+      if (first == index.end())
+         return {};
+      return *first;
+   }
+
+   // The account Transact's row names as the billing service, as the row
+   // lies (table 1 of Transact, one row); none: there is no row
+   std::optional<AccountNumber> billingRow(TestChain& t)
+   {
+      auto key = psibase::tablePrefix(Transact::service, 1);
+      key.push_back(0);
+      auto raw = t.kvGetRaw(DbId::service, key);
+      if (!raw)
+         return {};
+      return psio::from_pssz<BillingService>(*raw).service;
+   }
+}  // namespace
+
+// HANDED OUT FIRST, AND NOBODY IS ASKED. The billing service here FAILS IN
+// EVERY CALL: Transact's row is written to name an account that has no
+// code (no service of this build fails so, and none is made for it), which
+// is what `can_push_tx` then calls too. An ordinary transaction was
+// queued before, while the billing service still answered. The one
+// transaction, queued after it, is handed out before it, is applied, and
+// takes the billing service away; the ordinary one follows.
+//
+// FAULTS this fails from: a `next` that asks the billing service before
+// it looks for the one transaction (the call fails, and the tester ends
+// the test at a `next` that fails); a `next` that hands out in the order
+// of arrival (the ordinary transaction comes first, and fails in the
+// billing service's call); the one transaction handed out a second time
+// from the queue's own pass.
+TEST_CASE(
+    "RTransact: the transaction that names the billing service is handed out first, and no billing "
+    "service is asked")
+{
+   ReplayChain          c;
+   auto&                t = c.t;
+   const AccountNumber  nobody{};
+   transactor<Transact> transact{Transact::service, Transact::service};
+   t.setAutoBlockStart(true);
+   t.setAutoRun(false);
+   // (A push is looked at in the state of the head block.)
+   t.startBlock();
+   t.finishBlock();
+   REQUIRE(billingRow(t) == VirtualServer::service);
+   REQUIRE(!billingSetEntry());
+
+   // AN ORDINARY TRANSACTION IS QUEUED, while the billing service is the
+   // billing package's own. No block takes it yet.
+   auto ordinary      = t.signTransaction(t.makeTransaction({nopOf(c.bob, 1)}, 6));
+   auto ordinaryReply = pushAt(t, "block", PsszBody{ordinary});
+   while (t.runQueueItem())
+   {
+   }
+   CHECK(!ordinaryReply.poll());
+   // (it is no transaction of the form: no entry)
+   CHECK(!billingSetEntry());
+
+   // FROM HERE THE BILLING SERVICE FAILS IN EVERY CALL: the row names
+   // alice, who has no code. (The tester writes the chain's state between
+   // blocks only.)
+   t.startBlock();
+   t.finishBlock();
+   Transact::Tables{Transact::service, KvMode::readWrite}.open<BillingServiceTable>().put(
+       BillingService{.service = c.alice});
+   tester::raw::commitState(t.nativeHandle());
+   REQUIRE(billingRow(t) == c.alice);
+   // (It does fail: an ordinary transaction is refused while it is named.)
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopOf(c.bob, 2)}, 6))}.failed(""));
+
+   // THE ONE TRANSACTION, queued after the ordinary one: kept, then tried,
+   // then queued, and its entry written there
+   auto one      = t.signTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 6));
+   auto oneReply = pushAt(t, "block", PsszBody{one});
+   CHECK(!billingSetEntry());
+   while (t.runQueueItem())
+   {
+   }
+   auto entry = billingSetEntry();
+   REQUIRE(!!entry);
+   CHECK(entry->id == trxIdOf(one));
+
+   // HANDED OUT FIRST, with the billing service asked nothing, and
+   // applied: the billing service is gone, and so is the entry
+   auto first = t.pushNextTransaction();
+   REQUIRE(!!first);
+   INFO("the first handed out: " << first->error.value_or("no error"));
+   CHECK(!first->error);
+   CHECK(hasAppliedRow(t, one));
+   CHECK(!hasAppliedRow(t, ordinary));
+   CHECK(!billingRow(t).has_value());
+   CHECK(!billingSetEntry());
+
+   // THEN THE ORDINARY ONE, which no billing service stands before now
+   auto second = t.pushNextTransaction();
+   REQUIRE(!!second);
+   INFO("the second handed out: " << second->error.value_or("no error"));
+   CHECK(!second->error);
+   CHECK(hasAppliedRow(t, ordinary));
+
+   // AND NOTHING MORE: the one transaction is handed out once
+   CHECK(!t.pushNextTransaction());
+   t.finishBlock();
+   CHECK(oneReply.get<PushReply>().outcome == "ok");
+   CHECK(ordinaryReply.get<PushReply>().outcome == "ok");
+}
+
+// AN ENTRY IS WRITTEN ONLY WHERE THE TRANSACTION IS QUEUED: after the
+// queue's own checks of the push (as many proofs as claims), the check of
+// the first action's authority, every check of a signature, and the trial
+// run. A transaction of the form that fails one of them is never queued,
+// has no entry at any time, and is never handed out; the billing service
+// stays the one that was named. The transaction carries a claim (of a key
+// its sender's authority does not ask for): every claim's proof is
+// checked, whoever asks for it.
+//
+// FAULTS this fails from: an entry written where the transaction is
+// kept, before its checks (the first read of the table in each section);
+// a transaction of the form queued without its checks (it is handed
+// out); an entry left behind by a transaction that was handed out.
+TEST_CASE(
+    "RTransact: a transaction that names the billing service has its entry only once the push's "
+    "checks have passed")
+{
+   DefaultTestChain     t;
+   const AccountNumber  nobody{};
+   transactor<Transact> transact{Transact::service, Transact::service};
+   // (as in "Test push_transaction": an account under the key the claims
+   // below are of)
+   t.addAccount("alice", aliceKeys.first);
+   t.setAutoRun(false);
+   auto signedSetter = [&]
+   {
+      return t.signTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 6),
+                               {aliceKeys});
+   };
+   REQUIRE(billingRow(t) == VirtualServer::service);
+   REQUIRE(!billingSetEntry());
+
+   SECTION("a wrong signature: not queued, no entry, nothing handed out")
+   {
+      auto trx = signedSetter();
+      trx.proofs[0].clear();
+      auto reply = pushAt(t, "block", PsszBody{trx});
+      // Kept, with its signature still to check
+      CHECK(!billingSetEntry());
+      while (t.runQueueItem())
+      {
+      }
+      CHECK(!billingSetEntry());
+      CHECK(!t.pushNextTransaction());
+      CHECK(Result<void>(awaitTrace(t, reply)).failed("signature invalid"));
+      CHECK(!billingSetEntry());
+      CHECK(billingRow(t) == VirtualServer::service);
+   }
+   SECTION("a signature that is missing: refused at once, no entry, nothing handed out")
+   {
+      auto trx = signedSetter();
+      trx.proofs.pop_back();
+      auto reply = pushAt(t, "block", PsszBody{trx}).get();
+      CHECK(reply.status == HttpStatus::internalServerError);
+      ownRefusalOf(reply, "proofs and claims must have same size");
+      CHECK(!billingSetEntry());
+      while (t.runQueueItem())
+      {
+      }
+      CHECK(!billingSetEntry());
+      CHECK(!t.pushNextTransaction());
+      CHECK(billingRow(t) == VirtualServer::service);
+   }
+   SECTION("signed rightly: an entry once it is queued, none once it is handed out")
+   {
+      auto trx   = signedSetter();
+      auto reply = pushAt(t, "block", PsszBody{trx});
+      // Kept, with its signature still to check: no entry yet
+      CHECK(!billingSetEntry());
+      while (t.runQueueItem())
+      {
+      }
+      // QUEUED: its entry is there
+      auto entry = billingSetEntry();
+      REQUIRE(!!entry);
+      CHECK(entry->id == trxIdOf(trx));
+      // HANDED OUT, and applied: no entry, and no billing service
+      auto trace = t.pushNextTransaction();
+      REQUIRE(!!trace);
+      INFO("handed out: " << trace->error.value_or("no error"));
+      CHECK(!trace->error);
+      CHECK(!billingSetEntry());
+      CHECK(!billingRow(t).has_value());
+      // and it is not handed out a second time
+      CHECK(!t.pushNextTransaction());
+      t.finishBlock();
+      CHECK(reply.get<PushReply>().outcome == "ok");
+   }
+}
+
+// AN ENTRY GOES WITH ITS TRANSACTION'S ROW IN THE QUEUE. Here the
+// transaction is queued and no block takes it; when its time has passed
+// the queue answers `expired` and drops its row, and the entry with it.
+// (The flow is that of "push_transaction: `expired` when its time passes
+// and it is in no block".) The table is read BEFORE `next` is called
+// again: `next` drops an entry whose transaction is gone when it meets
+// one, so a read after it would show nothing either way.
+//
+// FAULT this fails from: a row of the queue dropped without its entry.
+TEST_CASE(
+    "RTransact: a transaction that names the billing service and expires in the queue leaves no "
+    "entry")
+{
+   DefaultTestChain     t;
+   const AccountNumber  nobody{};
+   transactor<Transact> transact{Transact::service, Transact::service};
+   auto trx = t.signTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 5));
+   t.setAutoRun(false);
+   auto reply = pushAt(t, "block", PsszBody{trx});
+   // Tried and queued, and no block takes it
+   while (t.runQueueItem())
+   {
+   }
+   CHECK(!reply.poll());
+   auto entry = billingSetEntry();
+   REQUIRE(!!entry);
+   CHECK(entry->id == trxIdOf(trx));
+
+   auto expiration = trx.transaction->tapos().expiration().unpack();
+   t.startBlock(expiration);
+   t.finishBlock();
+   std::optional<PushReply> answer;
+   for (int i = 0; i < 8 && !answer; ++i)
+   {
+      t.startBlock();
+      t.finishBlock();
+      answer = reply.poll<PushReply>();
+   }
+   REQUIRE(!!answer);
+   CHECK(answer->outcome == "expired");
+   // ITS ROW IN THE QUEUE IS GONE, AND ITS ENTRY WITH IT
+   CHECK(!billingSetEntry());
+   // Nothing is handed out, and the billing service is the one that was
+   // named
+   CHECK(!t.pushNextTransaction());
+   CHECK(billingRow(t) == VirtualServer::service);
 }
 
 // WHAT A BLOCK'S START STORED IS KEPT FOR THE NEXT SETTLEMENT

@@ -253,11 +253,116 @@ namespace
          return std::nullopt;
       return row->service;
    }
+
+   // A pending row is taken away WITH ITS ENTRY in the table of the
+   // transactions that name the billing service (BillingSetRow), where
+   // it is one of those. (One that was handed out has no entry any more;
+   // erasing what is not there does nothing.) Every place that drops a
+   // pending row for good goes through here. Must be run in a subjective
+   // transaction.
+   void removePending(PendingTransactionTable& table, const PendingTransactionRecord& row)
+   {
+      table.remove(row);
+      if (row.namesBilling)
+         RTransact::Session{}.open<BillingSetTable>().erase(row.sequence);
+   }
+
+   // THE TRANSACTION THAT NAMES THE BILLING SERVICE IS HANDED OUT FIRST,
+   // AND NOBODY IS ASKED ABOUT IT (gofractally/psibase#3478; BillingSetRow
+   // in the header). `next` calls this before it asks the billing service
+   // whether the block has room: a billing service that fails in that
+   // call, or never says yes, holds back every other transaction and not
+   // the one that takes it away.
+   //
+   // WHAT IT COSTS A CALL OF `next` THAT FINDS NONE: one lookup, in a
+   // table that is empty but while such a transaction waits. No section
+   // (so no lock: gofractally/psibase#2276) and no scan of the queue.
+   //
+   // HANDED OUT ONCE. The entry is taken away here, and the queue's own
+   // pass in `next` steps over the transaction's row (`namesBilling`),
+   // which stays, for `preverify` and for the answers to whoever waits,
+   // until the transaction is final or has expired. The entry does not
+   // follow forks as the queue's cursor does: where the block it was
+   // handed out for is given up, this node does not offer the
+   // transaction again. (Every producer that has it holds an entry of
+   // its own; here it expires like a transaction that no block took.)
+   //
+   // AHEAD OF ITS SENDER'S OTHER TRANSACTIONS. A sequenced transaction
+   // of `transact` that waits with a lower sequence is passed by this
+   // one, and whoever waits for it is told so (`answerSuperseded`).
+   //
+   // NOTHING HERE STOPS `next`: an entry whose transaction is gone, is
+   // in the chain already or has its sequence used up is dropped and the
+   // next one looked at.
+   std::optional<SignedTransaction> nextBillingSet()
+   {
+      auto waiting = RTransact::Session{}.open<BillingSetTable>();
+      if (waiting.getIndex<0>().empty())
+         return {};
+
+      auto reverify = RTransact{}.open<ReverifySignaturesTable>();
+      auto verifyId = RTransact{}.open<VerifyIdTable>().get({}).value_or(VerifyIdRecord{}).verifyId;
+      auto applied  = Transact::Tables{Transact::service}.open<AppliedTrxTable>();
+      std::optional<SignedTransaction> result;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         // (Every pass of the body starts from no result.)
+         result.reset();
+         // The verify services changed: whatever is queued has its
+         // signatures checked again before it is handed out, as in
+         // `next`. An entry below `endSequence` is left for `requeue`,
+         // which takes it away and queues its transaction anew.
+         auto invalidated = reverify.get({}).value_or(ReverifySignaturesRecord{});
+         if (invalidated.verifyId != verifyId)
+         {
+            flushTransactions(reverify, invalidated, verifyId);
+         }
+         auto pending  = RTransact::Session{}.open<PendingTransactionTable>();
+         auto index    = waiting.getIndex<0>();
+         auto sequence = invalidated.endSequence;
+         // (Looked up anew after each entry taken away; there is one
+         // entry, or a few.)
+         while (!result)
+         {
+            auto iter = index.lower_bound(sequence);
+            if (iter == index.end())
+               break;
+            auto entry = *iter;
+            sequence   = entry.sequence + 1;
+            waiting.remove(entry);
+            auto item = pending.get(entry.id);
+            if (!item)
+               continue;
+            if (item->lastHead == 0)
+            {
+               // Not sequenced: not offered if it is in the chain already
+               if (isApplied(applied, item->expiration, item->id))
+                  continue;
+            }
+            else if (item->txSequence <= lastSequence(item->sender))
+            {
+               // Sequenced, and its sequence is used up
+               continue;
+            }
+            auto data = RTransact::Session{}.open<TransactionDataTable>().get(item->id);
+            if (!data)
+               continue;
+            result = std::move(data->trx);
+         }
+      }
+      return result;
+   }
 }  // namespace
 
 std::optional<SignedTransaction> SystemService::RTransact::next()
 {
    check(getSender() == AccountNumber{}, "Wrong sender");
+   // The one transaction that names the billing service, if one waits:
+   // before any billing service is asked (gofractally/psibase#3478).
+   if (auto first = nextBillingSet())
+   {
+      return first;
+   }
    if (auto billing = billingService())
    {
       if (!to<VirtualServer>(*billing).can_push_tx())
@@ -304,6 +409,10 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       {
          auto item = *iter;
          sequence  = item.sequence + 1;
+         // The one transaction that names the billing service is handed
+         // out by `nextBillingSet`, once, and not from here.
+         if (item.namesBilling)
+            continue;
          if (item.lastHead == 0)
          {
             // Not sequenced: offered only if it is not in the chain
@@ -337,6 +446,10 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
                auto first = *lower;
                if (first.sender != item.sender || first.txSequence >= item.txSequence)
                   break;
+               // (Not this way: see above. Its place in the order is
+               // also the key of its entry, and is not changed.)
+               if (first.namesBilling)
+                  continue;
                if (first.sequence > item.sequence)
                {
                   // (Both rows out before either goes back: a place in
@@ -615,11 +728,19 @@ namespace
       return result;
    }
 
+   // THE ONE PLACE A TRANSACTION IS TAKEN INTO THE QUEUE. It is reached
+   // only when every signature check has passed and, where the chain
+   // enforces authority, the trial run too (scheduleVerify, onVerify,
+   // onSpecTrx). `namesBilling`: it is the one transaction that names the
+   // billing service, and gets its entry here, with its row
+   // (BillingSetRow; gofractally/psibase#3478).
+   //
    // Must be run in a subjective transaction
    void queueTransaction(const Checksum256&                                       id,
                          const TrxLifetime&                                       lifetime,
                          std::vector<UnverifiedTransactionRecord::VerifyStatus>&& verifies,
-                         std::optional<std::uint64_t>                             speculative)
+                         std::optional<std::uint64_t>                             speculative,
+                         bool                                                     namesBilling)
    {
       auto pending = RTransact{}.open<PendingTransactionTable>();
       // Find the next sequence number
@@ -630,12 +751,15 @@ namespace
                    .expiration = lifetime.expiration,
                    .ctime      = std::chrono::time_point_cast<psibase::Seconds>(
                        std::chrono::system_clock::now()),
-                   .sequence    = sequence,
-                   .verifies    = resolveVerifies(std::move(verifies)),
-                   .speculative = speculative,
-                   .sender      = lifetime.sender,
-                   .txSequence  = lifetime.txSequence,
-                   .lastHead    = lifetime.lastHead});
+                   .sequence     = sequence,
+                   .verifies     = resolveVerifies(std::move(verifies)),
+                   .speculative  = speculative,
+                   .sender       = lifetime.sender,
+                   .txSequence   = lifetime.txSequence,
+                   .lastHead     = lifetime.lastHead,
+                   .namesBilling = namesBilling});
+      if (namesBilling)
+         RTransact::Session{}.open<BillingSetTable>().put({.sequence = sequence, .id = id});
 
       // Tell native that we have a transaction
       to<XTransact>().addCallback(TransactionCallbackType::nextTransaction, MethodNumber{"next"});
@@ -840,7 +964,7 @@ namespace
          {
             if (auto pending = pendingTxTable.get(id))
             {
-               pendingTxTable.remove(*pending);
+               removePending(pendingTxTable, *pending);
                cancelSpeculative(pending->speculative);
             }
             dataTable.erase(id);
@@ -2006,7 +2130,7 @@ void RTransact::onBlock()
          {  // Stop tracking a finalized tx if no client is waiting for a reply.
             if (auto pending = pendingTxTable.get(id))
             {
-               pendingTxTable.remove(*pending);
+               removePending(pendingTxTable, *pending);
                cancelSpeculative(pending->speculative);
             }
             dataTable.erase(id);
@@ -2077,7 +2201,8 @@ void RTransact::onVerify(std::uint64_t                      id,
                if (!prevVerified)
                   broadcastTxId = tx->id;
                passedTxId = tx->id;
-               queueTransaction(tx->id, tx->lifetime(), std::move(tx->verifies), std::nullopt);
+               queueTransaction(tx->id, tx->lifetime(), std::move(tx->verifies), std::nullopt,
+                                tx->namesBilling);
                unverifiedTransactions.remove(*tx);
             }
             else
@@ -2182,8 +2307,8 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                                              .verifyId)
                {
                   passedTxId = trx->id;
-                  queueTransaction(trx->id, trx->lifetime(), std::move(trx->verifies),
-                                   std::nullopt);
+                  queueTransaction(trx->id, trx->lifetime(), std::move(trx->verifies), std::nullopt,
+                                   trx->namesBilling);
                   unverified.remove(*trx);
                }
                else
@@ -2222,7 +2347,7 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
             }
             else if (auto trx = pending.get(row->txid))
             {
-               pending.remove(*trx);
+               removePending(pending, *trx);
             }
             else
             {
@@ -2309,22 +2434,27 @@ namespace
       // boundary... it rate limits the user to 1 per second dependent... or
       // forces them to group it into one transaction."
       const auto lifetime = lifetimeOf(*trx.transaction());
+      // The one transaction that names the billing service: told by its
+      // form here, where the transaction is at hand, and carried to where
+      // it is queued (gofractally/psibase#3478).
+      const bool namesBilling = isSetBillingService(*trx.transaction());
       if (claims.empty() && !speculative)
       {
-         queueTransaction(id, lifetime, std::move(remaining), std::nullopt);
+         queueTransaction(id, lifetime, std::move(remaining), std::nullopt, namesBilling);
       }
       else
       {
          UnverifiedTransactionRecord row{
-             .id          = id,
-             .expiration  = lifetime.expiration,
-             .verifies    = std::move(remaining),
+             .id         = id,
+             .expiration = lifetime.expiration,
+             .verifies   = std::move(remaining),
              // Nothing to check: only the speculative run is awaited.
-             .verified    = verified || claims.empty(),
-             .speculative = speculative,
-             .sender      = lifetime.sender,
-             .txSequence  = lifetime.txSequence,
-             .lastHead    = lifetime.lastHead,
+             .verified     = verified || claims.empty(),
+             .speculative  = speculative,
+             .sender       = lifetime.sender,
+             .txSequence   = lifetime.txSequence,
+             .lastHead     = lifetime.lastHead,
+             .namesBilling = namesBilling,
          };
          unverifiedTransactions.put(row);
       }
@@ -2909,7 +3039,7 @@ void RTransact::requeue()
                   auto data = txdata.getView(item.id);
                   check(!!data, "Missing transaction data");
 
-                  pending.remove(item);
+                  removePending(pending, item);
 
                   scheduleVerify(item.id, (*data)->trx(), true, item.speculative);
                }
