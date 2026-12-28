@@ -23,7 +23,7 @@ use psibase::DbId;
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::fork_db::{
     check_named_write_only_row, first_replicated_chunk_without_bytes, named_write_only_rows,
-    replicated_chunk_count, NOT_A_NAMED_CHUNK,
+    replicated_chunk_count, NOT_A_CHUNK_ROW, NOT_A_NAMED_CHUNK,
 };
 use psinode_storage::{DatabaseConfig, OpenMode};
 
@@ -304,12 +304,44 @@ fn a_snapshot_holds_of_the_write_only_database_the_bytes_of_the_replicated_chunk
     assert_eq!(listed(&database).unwrap(), expected);
 
     // A ROW OF THE STORE'S TABLE OF CHUNKS THAT IS NOT ONE (no service
-    // wrote it): nothing is listed, counted or taken on a guess of it.
+    // wrote it): nothing is listed, counted or taken on a guess of it,
+    // and each says which row, by its key.
+    let not_a_row = |key: &[u8]| format!("{NOT_A_CHUNK_ROW}{}", hex_upper(key));
+    let count = |database: &Database| replicated_chunk_count(database).map_err(|e| e.to_string());
     let (key, row) = small_row(&never, never.len() as u32, 1, files_format::REPLICATED);
     database
         .kv_put_raw(DbId::Service, &key, &row[..row.len() - 1])
         .unwrap();
-    assert!(listed(&database).is_err());
-    assert!(replicated_chunk_count(&database).is_err());
-    assert!(check_named_write_only_row(&database, &data_key(&never), &never).is_err());
+    assert_eq!(listed(&database).unwrap_err(), not_a_row(&key));
+    assert_eq!(count(&database), Err(not_a_row(&key)));
+    assert_eq!(
+        refused(&database, &data_key(&never), &never),
+        not_a_row(&key)
+    );
+    database.kv_remove_raw(DbId::Service, &key).unwrap();
+    assert_eq!(listed(&database).unwrap(), expected);
+
+    // A WHOLE ROW UNDER THE KEY OF ANOTHER HASH is not a chunk's row
+    // either. The row of `never`, well formed, is kept where the row of
+    // `other` belongs: a key says which chunk a row is of, and a row that
+    // names another is no row of the table. Nothing is listed or counted
+    // past it, and the bytes of neither chunk are taken on it.
+    let other = b"the chunk whose key the row is under".to_vec();
+    let (other_key, _) = small_row(&other, other.len() as u32, 1, files_format::REPLICATED);
+    database
+        .kv_put_raw(DbId::Service, &other_key, &row)
+        .unwrap();
+    assert_eq!(listed(&database).unwrap_err(), not_a_row(&other_key));
+    assert_eq!(count(&database), Err(not_a_row(&other_key)));
+    assert_eq!(
+        refused(&database, &data_key(&other), &other),
+        not_a_row(&other_key)
+    );
+    // (the chunk the row names has no row at its own key: not named)
+    assert_eq!(
+        refused(&database, &data_key(&never), &never),
+        format!("{NOT_A_NAMED_CHUNK}{}", hex_upper(&data_key(&never)))
+    );
+    database.kv_remove_raw(DbId::Service, &other_key).unwrap();
+    assert_eq!(listed(&database).unwrap(), expected);
 }
