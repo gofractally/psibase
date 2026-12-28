@@ -99,25 +99,23 @@ pub fn block_signing_hash(id: &Checksum256) -> Checksum256 {
     psibase::sha256(psibase::BlockSignatureInfo::new(id).as_ref())
 }
 
-/// The verify services the keys of a consensus's producers name, with
-/// the code hash the consensus names for each: in order of account, each
-/// once. `Err` if a key names a service the consensus does not, or none.
+/// The code the claims of a consensus's producers name, each as the
+/// entry the consensus's own list has for its hash (`Consensus::listed`):
+/// the entry's account and the hash, in order of account, each once.
+/// `Err` if a claim names code the list does not hold, or no code.
 pub fn key_services(
     consensus: &Consensus,
 ) -> Result<Vec<(psibase::AccountNumber, Checksum256)>, &'static str> {
     let mut out: Vec<(psibase::AccountNumber, Checksum256)> = Vec::new();
     for producer in consensus.data.producers() {
-        let service = producer.auth.service;
-        if service == psibase::AccountNumber::default() {
+        if producer.auth.names_no_code() {
             return Err("a producer of the chain has no key: its blocks are not signed");
         }
         let code = consensus
-            .services
-            .iter()
-            .find(|code| code.codeNum == service)
+            .listed(&producer.auth.verifier)
             .ok_or("a producer's key names a verify service the consensus does not")?;
-        if !out.iter().any(|(name, _)| *name == service) {
-            out.push((service, code.codeHash));
+        if !out.iter().any(|(_, hash)| *hash == code.codeHash) {
+            out.push((code.codeNum, code.codeHash));
         }
     }
     out.sort_by_key(|(name, _)| name.value);
@@ -228,10 +226,10 @@ pub fn check_change(
                 return Err("a change out of a crash-tolerant set has no committed header: it is proven by a block signature");
             }
             let signer = cft.producers.iter().find(|producer| producer.name == ended.producer).ok_or("the producer of a producer change's last header is not a producer of the consensus held")?;
-            if signer.auth.service == psibase::AccountNumber::default() {
+            if signer.auth.names_no_code() {
                 return Err("a producer of the chain has no key: its blocks are not signed");
             }
-            if !from.services.iter().any(|code| code.codeNum == signer.auth.service) {
+            if from.listed(&signer.auth.verifier).is_none() {
                 return Err("a producer's key names a verify service the consensus does not");
             }
             checks.push(SignatureCheck { hash: block_signing_hash(&ended.id), claim: signer.auth.clone(), signature: signature.clone() });
