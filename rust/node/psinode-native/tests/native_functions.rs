@@ -1222,8 +1222,8 @@ fn native_puts(rows: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
 /// number of no table of `native`. The first block stores the code of its
 /// services and a service stores code, and neither leaves a row under
 /// that number. A service's put there is refused as a put in any table
-/// the node does not know, and so is a row there in a state delta,
-/// whatever its bytes.
+/// the node does not know; so is its removal of a row there; and so is a
+/// row there in a state delta, whatever its bytes.
 #[test]
 fn no_code_is_bound() {
     use psibase::{CodeByHashRow, DbId};
@@ -1292,6 +1292,47 @@ fn no_code_is_bound() {
         }
         assert_eq!(under_31(&chain), none);
     }
+
+    // A SERVICE'S REMOVAL THERE IS REFUSED THE SAME WAY. Of a key with no
+    // row nothing is asked, and no put leaves a row there (above): so each
+    // of the two rows is written straight into the database, as the
+    // database of a node that bound ids held it, and a service removes
+    // it, by its key and by a range that holds it alone. Each time the
+    // removal is refused and the row is as it was. (A service without the
+    // privilege does not open `native` to write at all.)
+    chain.set_privileged(true);
+    for (key, value) in rows {
+        let bc = chain.block();
+        bc.db.kv_put_raw(DbId::Native, key, value).unwrap();
+        chain.finish(bc);
+        let mut past = key.to_vec();
+        past.push(0);
+        for (how, removal) in [
+            ("kvRemove", native_remove(key)),
+            ("kvRemoveRange", native_remove_range(key, &past)),
+        ] {
+            assert_eq!(
+                chain.run(removal).error_text().as_deref(),
+                Some(UNKNOWN),
+                "{how} of {key:?}"
+            );
+            assert_eq!(
+                chain
+                    .block()
+                    .db
+                    .kv_get_raw(DbId::Native, key)
+                    .unwrap()
+                    .as_deref(),
+                Some(value),
+                "{how} of {key:?}"
+            );
+        }
+        // (the row leaves as it came, for what is asked after it)
+        let bc = chain.block();
+        bc.db.kv_remove_raw(DbId::Native, key).unwrap();
+        chain.finish(bc);
+    }
+    assert_eq!(under_31(&chain), none);
 
     // A STATE DELTA'S ROW THERE IS REFUSED THE SAME WAY: the check every
     // row of `native` in a delta goes through, for a put of each of the
