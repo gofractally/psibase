@@ -473,6 +473,8 @@ KEY_ASKED = ("a key as the node's call for its keys takes and answers it (`/nati
 BEFORE = ('the case of a claim in the form before the whole hash, which every reader refuses: '
           'the vectors say the width that left, on purpose')
 WIDE_OF_AND_BEFORE = "the 8 bytes are an account's number; and " + BEFORE
+REFUSED_WIDTH = ('the case of a checker handed in at the width before the whole hash, 8 bytes, which is '
+                 "refused: the refusal's words, as the test asks for them, count the bytes it was given")
 BEFORE_HELD = BEFORE + '; and those cases hold the claim packed in that form'
 ROW_OF_AN_ACCOUNT = ("the 8 bytes are an account's number in a row of code entries: the account 0, which "
                      'the cases refuse, and the account of the greatest number; no claim')
@@ -494,7 +496,6 @@ LISTED = together(
         doc/consensus/vectors/join-fallback.json
         doc/consensus/vectors/peer-messages.json
         packages/local/XAdmin/ui/e2e/production-walk.mjs
-        packages/local/XAdmin/ui/wasm/src/lib.rs
         packages/system/AuthSig/test/vectors/record-pql.json
         packages/user/Bridge/live/two-chains.sh
         packages/user/Ipfs/service/src/tests/deploy.rs
@@ -533,7 +534,6 @@ LISTED = together(
         doc/src/run-infrastructure/cli/psibase.md
         doc/src/specifications/app-architecture/client-plugins/hosts.md
         packages/local/XAdmin/ui/src/lib/open-signup.ts
-        packages/local/XAdmin/ui/wasm/wit/world.wit
         packages/user/Relay/testing/src/lib.rs
         rust/cargo-psibase/src/main.rs
         rust/psibase-load/src/bin/psibase-bank.rs
@@ -607,6 +607,9 @@ LISTED = together(
         rust/psibase/src/app_deploy.rs  8 bytes or 16 hex beside code=1
         tools/check-stored-modules.py  8 bytes or 16 hex beside code=2
     ''', why=WIDE_OF),
+    listed(SET, 'none', STAYS, '''
+        packages/local/XAdmin/ui/wasm/src/lib.rs  8 bytes or 16 hex beside code=2
+    ''', why=REFUSED_WIDTH),
     listed(SET, 'none', STAYS, '''
         doc/consensus/vectors/signed-transaction.json  8 bytes or 16 hex beside a claim=1  eight bytes, none of them zero, packed before bytes=6
     ''', why=BEFORE_HELD),

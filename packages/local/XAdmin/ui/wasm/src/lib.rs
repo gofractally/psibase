@@ -292,32 +292,23 @@ fn public_key(pem: String) -> Result<AnyPublicKey, String> {
 /// and the budget 0.
 const LIMIT_TOO_SMALL: &str = "the chain's limit for proofs does not cover one signature";
 
-/// THE ID A CLAIM FOR `key` NAMES, from the bytes the page hands a builder
-/// (world.wit, `key-checker`): the id of the code that checks the key, as
-/// the page read it from the node for this one signing
-/// (doc/consensus/claims-build.md, 3.4). The chain counts a claim for a
-/// key only where its 8 bytes are that id, so nothing else is taken in its
-/// place and nothing is built from it: not bytes that are not 8, not 8
-/// zero bytes (they name no code), and not the number of the key's checker
-/// ACCOUNT, which is what a claim carried before and what the chain
-/// refuses (gofractally/psibase#3412).
-fn checker_of(given: &[u8], key: &AnyPublicKey) -> Result<CodeId, String> {
-    const WHAT: &str = "the id of the code that checks the producer's key";
-    let id: CodeId = given
+/// THE CODE A CLAIM FOR THE PRODUCER'S KEY NAMES, from the bytes the page
+/// hands a builder (world.wit, `key-checker`): the hash of the code that
+/// checks the key, all 32 bytes, as the page read it from the node for
+/// this one signing (doc/consensus/claims-build.md, 3.4 and H.2). The
+/// chain counts a claim for a key only where it names that code, so
+/// nothing else is taken in its place and nothing is built from it: not
+/// bytes that are not 32, and not 32 zero bytes (they name no code). An
+/// account's number is 8 bytes and is refused as any 8 bytes are.
+fn checker_of(given: &[u8]) -> Result<Checksum256, String> {
+    const WHAT: &str = "the hash of the code that checks the producer's key";
+    let hash: Checksum256 = given
         .try_into()
-        .map_err(|_| format!("{WHAT} is {} bytes: an id is 8 bytes", given.len()))?;
-    if id == [0; 8] {
-        return Err(format!("{WHAT} is 8 zero bytes, which name no code"));
+        .map_err(|_| format!("{WHAT} is {} bytes: a code's hash is 32 bytes", given.len()))?;
+    if hash == [0; 32] {
+        return Err(format!("{WHAT} is 32 zero bytes, which name no code"));
     }
-    // (`key.key` is the claim `AnyPublicKey::from_spki` forms: it names the
-    // default checker account of the key's type.)
-    if id == key.key.service.value.to_le_bytes() {
-        return Err(format!(
-            "{WHAT} is the number of the account {}: a claim names the code, never the account",
-            key.key.service
-        ));
-    }
-    Ok(id)
+    Ok(hash)
 }
 
 /// A sequenced transaction of `sender` (the sender of its first action)
@@ -326,9 +317,9 @@ fn checker_of(given: &[u8], key: &AnyPublicKey) -> Result<CodeId, String> {
 /// its sequence is the head's time in seconds, and its budget for proofs is
 /// the smallest that covers one setup and the check of one signature under
 /// the pair the head gives (never a pair of the page's own). The claim
-/// names the code that checks the key by its id, `checker`
+/// names the code that checks the key by its hash, `checker`
 /// ([`checker_of`]; formed by the library's `key_claim`, as every signer's
-/// is), and nothing of the id is kept: each building is given its own.
+/// is), and nothing of the hash is kept: each building is given its own.
 fn sequenced(
     sender: AccountNumber,
     key: &AnyPublicKey,
@@ -337,7 +328,7 @@ fn sequenced(
     at: &Head,
 ) -> Result<Vec<u8>, String> {
     // (Before a sequence is taken: a transaction that is not built uses none.)
-    let checker = checker_of(checker, key)?;
+    let checker = checker_of(checker)?;
     let budget = claim_gas::budget(
         claim_gas::Pair {
             limit: at.claim_gas_limit,
@@ -355,7 +346,7 @@ fn sequenced(
             )
         },
         actions,
-        claims: vec![key_claim(checker, &key.key.rawData[..])],
+        claims: vec![key_claim(&checker, &key.key.rawData[..])],
     };
     Ok(psio::to_pssz(&transaction))
 }
