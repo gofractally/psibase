@@ -53,7 +53,8 @@
 //! is where the block is named and the stamp is looked at. The fields
 //! made so: `heldBy`, `userBalances` and `token`/`tokens` (a token the
 //! wallet's tables do not hold), `tokenStats`, `addressAt`, `custody`,
-//! `acceptance`, `findToken`, `history` and `addressHistory`,
+//! `acceptance`, `findToken`, `history`, `addressHistory` and
+//! `transfersWith`,
 //! and `issuedTokens` (the plugin's own list: its first read, and the
 //! details of a token an event says the user created:
 //! `state::refresh_issued`, `state::issued_set`). `acceptances` asks the
@@ -73,10 +74,14 @@
 //! field is made of; a field asked by somebody it is not for FAILS (it is
 //! null and its reason is among the answer's errors), and nobody is ever
 //! asked anything because of a query:
-//! - the wallet's own view: every field but `heldBy`, `userBalances` and
-//!   `acceptances` (its own keyed list of balances is `balancesOf`);
+//! - the wallet's own view: every field but `heldBy`, `transfersWith`,
+//!   `userBalances` and `acceptances` (its own keyed list of balances is
+//!   `balancesOf`);
 //! - another app's plugin: `heldBy` (the rows whose trustee is THAT app,
 //!   by the broker's stamp, never an argument: no grant, as `held_by_app`);
+//!   `transfersWith` (the person's transfers THAT app took part in, kept
+//!   from the person's history by the same stamp: no grant, as
+//!   `transfers_with_app`);
 //!   `userBalances` and `acceptances` (the person's own balances and
 //!   accepted tokens: only for its own page and with the person's read
 //!   grant, as `balance_of_user` and `acceptances`; without it the field
@@ -300,6 +305,13 @@ pub enum Need {
     OwnBalance(u32),
     /// What the ASKING app holds for the user in one token.
     HeldBy(u32),
+    /// The user's transfers the ASKING app took part in, kept from a page
+    /// of the user's history. `after`: as in [`Need::History`].
+    TransfersWith {
+        token: u32,
+        first: u32,
+        after: u64,
+    },
     /// The user's own balance of one token, under the read grant.
     UserBalance(u32),
     /// The tokens the user accepted or rejected, under the read grant.
@@ -322,8 +334,10 @@ impl Need {
         match self {
             // A page of history after an entry: what is older than an
             // entry stays as it is.
-            Need::History { after, .. } if *after != 0 => 0,
-            Need::History { .. } | Need::AddressHistory { .. } => moves(),
+            Need::History { after, .. } | Need::TransfersWith { after, .. } if *after != 0 => 0,
+            Need::History { .. } | Need::AddressHistory { .. } | Need::TransfersWith { .. } => {
+                moves()
+            }
             // (The device's, and changed only by this plugin's own
             // intents: no event of the chain makes it be read again.)
             Need::OwnList(_) => OWN_LIST.with(Cell::get),
@@ -384,7 +398,7 @@ fn address(a: &Address) -> api::Address {
 /// A page of a history as a query has it: each entry's cursor is its
 /// NUMBER (the service's sequence number of the transfer), typed, where
 /// the plugin's own list writes it in decimal digits.
-fn numbered(page: pcp::Connection<api::Activity>) -> Result<Connection<api::Activity, u64>> {
+fn numbered<T>(page: pcp::Connection<T>) -> Result<Connection<T, u64>> {
     let (previous, next) = (
         page.page_info.has_previous_page,
         page.page_info.has_next_page,
@@ -507,6 +521,14 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
         },
         Need::OwnBalance(token) => kept(plugin::own_balance(*token).await?),
         Need::HeldBy(token) => asked(plugin::held_by(*token, floor).await?),
+        Need::TransfersWith {
+            token,
+            first,
+            after,
+        } => match plugin::transfers_with(*token, page(*first, *after), floor).await? {
+            AsOf::Taken(rows) => kept(numbered(rows)?),
+            AsOf::Behind => Ok(Outcome::Behind),
+        },
         Need::UserBalance(token) => asked(plugin::balance_of_user_as_of(*token, floor).await?),
         // (Of the wallet's own tables, which are of the block they are
         // at: nothing is asked of the node.)
@@ -1002,6 +1024,48 @@ impl Root<'_> {
         Ok(self
             .get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()))?
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
+    }
+
+    /// FOR ANOTHER APP'S PLUGIN: the signed-in person's transfers the
+    /// ASKING app took part in, newest first: the entries of the person's
+    /// history that are transfers in which the app that asks is the
+    /// trustee or the beneficiary of the address the funds left or of the
+    /// one they went to, each as the log holds it. Nothing of the
+    /// person's other transfers. Which app is the broker's word for who
+    /// asks, never an argument; no grant is needed, since the token
+    /// service answers each of these transfers to the app's own account
+    /// already. The call `transfers_with_app` as a field.
+    ///
+    /// `first` entries (at most 100) of the person's history are read,
+    /// after the entry whose number is `after` (not given: from the
+    /// newest), and the app's are kept from them: the answer can hold
+    /// fewer, or none, with `pageInfo.hasNextPage` true where older
+    /// entries were not read. A cursor is an entry's number in the
+    /// person's history (the cursors of `history`); `pageInfo.endCursor`
+    /// is the last entry READ: give it as the next `after`. `token` 0 is
+    /// every token. The newest page is answered again when the wallet
+    /// took a movement that names the person; a page after an entry stays
+    /// as it was read. It fails with `not-signed-in` if nobody is signed
+    /// in, and for the wallet's own view.
+    ///
+    /// (THE LAST FIELD, and a field added after it goes after it: a
+    /// compiled query names a field of this root by its place, so one
+    /// added at the end leaves every query compiled before it as it was.)
+    fn transfers_with(
+        &self,
+        token: u32,
+        first: u32,
+        after: Option<u64>,
+    ) -> std::result::Result<Option<Connection<api::AppTransfer, u64>>, String> {
+        self.app()?;
+        if host::user().is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        self.get(Need::TransfersWith {
+            token,
+            first: size(first),
+            after: after.unwrap_or_default(),
+        })
     }
 }
 

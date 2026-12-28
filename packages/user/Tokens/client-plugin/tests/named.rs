@@ -159,6 +159,7 @@ fn the_members_that_are_accounts() {
             "GroupRow.party",
             "Address.trustee",
             "Address.beneficiary",
+            "AppTransfer.by",
             "Draft.account",
             "Draft.beneficiary",
             "StandingPermission.app",

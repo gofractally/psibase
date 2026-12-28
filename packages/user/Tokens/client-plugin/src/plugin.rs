@@ -1853,6 +1853,95 @@ pub(crate) async fn held_by(
     )))
 }
 
+/// THE SIGNED-IN USER'S TRANSFERS THE ASKING APP TOOK PART IN: a page of
+/// the user's history as [`history_page_of`] reads it (the same list and
+/// cursors), of which only the transfers with the ASKING APP as a party
+/// are kept (`logic::RawHistory::with_app`), each as the log holds it.
+///
+/// WHICH app: the sender's, by the broker's stamp. There is no argument
+/// for it.
+///
+/// `at_least`: the block the page is read for ([`read_as_of`]): the block
+/// of the event an open query reads it again because of; 0, a call:
+/// whatever the node answers.
+pub(crate) async fn transfers_with(
+    token: u32,
+    page: Page,
+    at_least: u32,
+) -> Result<AsOf<Connection<api::AppTransfer>>> {
+    let app = own_data_app()?;
+    let user = host::user();
+    if user.is_empty() {
+        // (By its kind, which an app's plugin can tell apart; the
+        // sentence after it is the wallet's own.)
+        return Err(Error::of(
+            psibase_client_plugin::kind::NOT_SIGNED_IN,
+            crate::errors::ErrorType::NotSignedIn,
+        ));
+    }
+    let (size, forward) = page.size()?;
+    if !forward {
+        return Err(Error::new(
+            "an app's transfers are read from the newest back: `first` and `after`",
+        ));
+    }
+    let after = page.after.clone().unwrap_or_default();
+    let query = logic::app_history_query(&user, token, size as u32, &after)?;
+    let AsOf::Taken((answer, stamp)) = read_as_of(query, at_least).await? else {
+        return Ok(AsOf::Behind);
+    };
+    let raw = logic::history_from_json(&answer)?;
+    // (The decimal places of the tokens of the app's transfers alone.)
+    let tokens = tokens_of(raw.token_ids_with(&app)?.into_iter()).await?;
+    let precisions: BTreeMap<u32, u8> = tokens.iter().map(|(id, t)| (*id, t.precision)).collect();
+    let data = raw.with_app(&app, &precisions)?;
+    let place = |(trustee, beneficiary, kind, tag): (String, String, u8, u64)| api::Address {
+        trustee,
+        beneficiary,
+        kind,
+        tag,
+        name: String::new(),
+    };
+    let edges: Vec<psibase_client_plugin::Edge<api::AppTransfer>> = data
+        .items
+        .into_iter()
+        .map(|line| psibase_client_plugin::Edge {
+            cursor: line.seq.to_string(),
+            node: api::AppTransfer {
+                seq: line.seq,
+                // (A transfer's number has the time of its block as its
+                // high half.)
+                time: (line.seq >> 32) as u32,
+                token_id: line.token_id,
+                from: place(line.from),
+                to: place(line.to),
+                units: line.units,
+                amount: line.amount,
+                flags: line.flags,
+                by: line.by,
+                memo: line.memo,
+                data: line.data,
+                sent_memo: line.sent_memo,
+            },
+        })
+        .collect();
+    Ok(AsOf::Taken(Connection {
+        page_info: psibase_client_plugin::PageInfo {
+            has_next_page: !data.next.is_empty(),
+            has_previous_page: !after.is_empty(),
+            start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
+            // (Where older entries remain, the page goes on from the last
+            // entry the service READ, which may be one this page left out.)
+            end_cursor: match data.next.is_empty() {
+                true => edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+                false => data.next.clone(),
+            },
+        },
+        edges,
+        block: stamp.unwrap_or(data.block),
+    }))
+}
+
 async fn readers_app() -> Result<String> {
     let app = calling_app()?;
     signed_in()?;
@@ -5785,6 +5874,14 @@ impl ApiHandler for Tokens {
             end.unwrap_or_default(),
             block,
         ))
+    }
+
+    async fn transfers_with_app(
+        &self,
+        token: u32,
+        page: Page,
+    ) -> Result<Connection<api::AppTransfer>> {
+        transfers_with(token, page, 0).await?.whole()
     }
 
     async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
