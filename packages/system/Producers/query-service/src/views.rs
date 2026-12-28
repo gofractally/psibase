@@ -440,9 +440,9 @@ pub struct Settings {
 /// the accounts service. That service's own query answers it as a
 /// paged list of ALL the frozen accounts,
 /// `frozenAccounts(first: N) { edges { node { account authService } } }`,
-/// and has no read by one account yet: that read comes with the
-/// change of the accounts service that also refuses `setAuthServ`
-/// while an account is frozen.)
+/// and has no read by one account yet. While an account is in that
+/// list the accounts service refuses to set its auth service, so
+/// what the list says it had is what an unfreeze gives back.)
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::GraphqlObject)]
 pub struct Frozen {
     pub account: AccountNumber,

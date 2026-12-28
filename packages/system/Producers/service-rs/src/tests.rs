@@ -4372,24 +4372,29 @@ fn the_account_to_freeze_is_not_told_before_the_vote_carries(
     Ok(())
 }
 
-/// S40. A FREEZE THAT FREEZES NOTHING IS NOT RECORDED AS MADE (the
-/// second reading, B1). The accounts service freezes an account once:
-/// asked to freeze one it has a record of, it changes nothing. So the
-/// service holds what it asked for to what is true afterwards: a
-/// `Freeze` whose account somebody can still act as is refused, with
-/// the vote that would have carried it, and no result says it was made.
+/// S40. A FROZEN ACCOUNT GETS NO AUTH SERVICE BACK BUT BY AN UNFREEZE
+/// (the second reading, B1). The accounts service refuses `setAuthServ`
+/// sent as an account it has as frozen, so what a `Freeze` made stays
+/// made until the producers decide an `Unfreeze`.
 ///
-/// How the two records and the account come apart here: X has a
-/// sub-account, which a decision freezes; X, which runs any action as
-/// its sub-account unasked, gives it an auth service again. A second
-/// `Freeze` of the sub-account is then asked of an accounts service
-/// that already has its record.
+/// The road that was open, whole: X has a numbered sub-account, which a
+/// decision freezes; X, which runs any action as its sub-account
+/// unasked, asks transact to set the sub-account's auth service again.
+/// That is refused in the accounts service's words and nothing moves; a
+/// second `Freeze` is not needed, and is refused as that; the
+/// `Unfreeze` gives back what the freeze took, and after it X's call is
+/// taken as before.
 ///
-/// Fault it catches: the freeze not looked at after it was asked for
-/// (the second decision ends as made, the producers read that the
-/// account is frozen, and it acts as before).
+/// Fault it catches: `setAuthServ` taken from a frozen account (an
+/// accounts service without the rule: X's call succeeds, the
+/// sub-account sends again, and the producers still read it as frozen).
+///
+/// Before the accounts service had the rule this test showed the other
+/// side, which the service still holds as a guard and no test reaches
+/// now: a `Freeze` that leaves somebody acting as the account is
+/// refused ("... was not frozen: somebody still acts as it").
 #[psibase::test_case(packages("Producers"))]
-fn a_freeze_that_freezes_nothing_is_not_made(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_frozen_account_gets_no_auth_service_back(chain: psibase::Chain) -> Result<(), psibase::Error> {
     settle(&chain);
     chain.new_account(X)?;
     let sub = account!("xavier+1");
@@ -4398,23 +4403,30 @@ fn a_freeze_that_freezes_nothing_is_not_made(chain: psibase::Chain) -> Result<()
         .newAccount(sub, was, NewAccountMode::RequireNew)
         .get()?;
     chain.start_block();
+    let as_its_sub = || {
+        transact::Wrapper::push_from(&chain, X)
+            .runAs(accounts::Wrapper::pack_from(sub).setAuthServ(was), vec![])
+    };
 
     decide(&chain, Change::Freeze(sub))?;
     assert_eq!(auth_service_of(&chain, sub), AUTH_NONE);
     assert_eq!(frozen(&chain, sub), Some(was));
 
-    // X gives its sub-account an auth service again.
-    transact::Wrapper::push_from(&chain, X)
-        .runAs(accounts::Wrapper::pack_from(sub).setAuthServ(was), vec![])
-        .get()?;
+    // X asks for its sub-account's auth service back: refused.
+    as_its_sub().match_error("account xavier+1 is frozen: its auth service cannot be set")?;
     chain.start_block();
-    assert_eq!(auth_service_of(&chain, sub), was);
+    assert_eq!(auth_service_of(&chain, sub), AUTH_NONE);
     assert_eq!(frozen(&chain, sub), Some(was));
 
-    // The second freeze: asked for, it changes nothing, and is refused.
-    let second = Change::Freeze(sub);
-    propose(&chain, A, second).match_error("xavier+1 was not frozen: somebody still acts as it")?;
+    // A second freeze is not needed, and is refused as that.
+    propose(&chain, A, Change::Freeze(sub)).match_error("xavier+1 is frozen already")?;
+
+    // The way back is the producers' decision; after it the call that
+    // was refused is taken.
+    decide(&chain, Change::Unfreeze(sub))?;
     assert_eq!(auth_service_of(&chain, sub), was);
+    assert_eq!(frozen(&chain, sub), None);
+    as_its_sub().get()?;
     Ok(())
 }
 

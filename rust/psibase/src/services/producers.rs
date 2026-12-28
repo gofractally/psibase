@@ -114,16 +114,16 @@ pub enum Change {
     /// decision stays open, one of the 32, until its time passes or
     /// its proposer withdraws it.
     ///
-    /// AS THINGS ARE, the accounts service still lets an account's auth
-    /// service be set while the account is frozen, and the primary
-    /// account of a numbered sub-account acts as it. So the primary of
-    /// a frozen sub-account can put an auth service back on it, and the
-    /// sub-account sends again while this service still has it as
-    /// frozen. A second `Freeze` of it is then refused in the words
-    /// above; after an `Unfreeze` a new one is made, and can be undone
-    /// the same way. What closes it is `accounts.setAuthServ` refused
-    /// while the account is frozen: a change of the accounts service,
-    /// on a branch of its own that follows this one.
+    /// WHAT KEEPS IT FROZEN: the accounts service refuses to set the
+    /// auth service of an account it has as frozen ("account ... is
+    /// frozen: its auth service cannot be set"), whoever sends as the
+    /// account: its own code, which still runs, or the primary account
+    /// of a numbered sub-account, which acts as it unasked. So the
+    /// account keeps `auth-none` until an `Unfreeze` is decided, and
+    /// that decision is the only way back. A second `Freeze` of it is
+    /// never needed, and is refused as what it is ("... is frozen
+    /// already"). The check after the freeze, above, stays as a guard:
+    /// with that rule in the accounts service nothing reaches it.
     Freeze(AccountNumber),
     /// 12: a frozen account is unfrozen.
     Unfreeze(AccountNumber),

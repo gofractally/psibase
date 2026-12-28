@@ -1461,9 +1461,9 @@ pub mod service {
             Change::Freeze(account) => {
                 as_owned(accounts::Wrapper::pack_from(ACCOUNTS).freeze(vec![*account], None));
                 // What was asked for is held to what is true after it:
-                // the accounts service changes nothing of an account it
-                // has a record of, and no decision ends as made that
-                // left somebody acting as the account.
+                // no decision ends as made that left somebody acting as
+                // the account. A guard: an accounts service that keeps a
+                // frozen account's auth service from being set never does.
                 if auth_of(*account) != Ok(AUTH_NONE) {
                     abort_message(&format!(
                         "{account} was not frozen: somebody still acts as it"
