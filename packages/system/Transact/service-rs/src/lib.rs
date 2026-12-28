@@ -748,7 +748,7 @@ pub mod service {
     //
     // A TRANSACTION OF THIS ONE ACTION, SENT BY THIS ACCOUNT, MAKES NONE OF
     // A TRANSACTION'S CALLS TO A BILLING SERVICE (gofractally/psibase#3478;
-    // `is_set_billing_service`): a billing service that fails in its calls
+    // `is_set_billing_service`): a billing service that aborts in its calls
     // cannot stop the transaction that takes it away.
     #[action]
     fn setBillingService(service: AccountNumber) {

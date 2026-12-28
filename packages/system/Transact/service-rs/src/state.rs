@@ -203,7 +203,7 @@ pub fn billing_service() -> Option<AccountNumber> {
 // * the node's own transaction at a block's start (`is_start_block`): a
 //   call that fails there gives the block up;
 // * the one transaction that names the billing service
-//   (`is_set_billing_service`): a billing service that fails in a call
+//   (`is_set_billing_service`): a billing service that aborts in a call
 //   every transaction makes could otherwise never be taken away.
 //
 // Set when a transaction begins and cleared when it has ended.
@@ -607,7 +607,7 @@ fn is_start_block(trx: &Transaction) -> bool {
 /// (gofractally/psibase#3478): exactly one action, `setBillingService` of
 /// this service, sent by this service's account. It makes none of a
 /// transaction's calls to a billing service, to the one that is named or
-/// to the one it names, so a billing service that fails in those calls can
+/// to the one it names, so a billing service that aborts in those calls can
 /// be taken away. In everything else it is a transaction like any other:
 /// its authority is checked, the default run limit is armed for it, it is
 /// recorded as applied, and the service it names is started. Whoever sends

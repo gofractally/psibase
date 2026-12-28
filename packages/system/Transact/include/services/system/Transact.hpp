@@ -582,11 +582,22 @@ namespace SystemService
       /// (gofractally/psibase#3478), and none in THE ONE TRANSACTION THAT
       /// NAMES THE BILLING SERVICE: a transaction of exactly this one
       /// action, sent by `transact` (`isSetBillingService`). So a billing
-      /// service that fails in its calls stops no block, and the
-      /// transaction that takes it away is not stopped by it. That
-      /// transaction is a transaction in everything else: its authority
-      /// is checked, the default run limit is armed for it, it is recorded
-      /// as applied, and the service it names is started.
+      /// service that ABORTS IN ITS CALLS OR HAS NO CODE stops no block,
+      /// and the transaction that takes it away is not stopped by it.
+      /// (One that DOES NOT RETURN from a call is not held by this: the
+      /// run in which the queue asks it has no time limit in either node
+      /// program, and `setCpuLimit` has no upper bound.
+      /// gofractally/psibase#3507.) That transaction is a transaction in
+      /// everything else: its authority is checked, the default run limit
+      /// is armed for it, it is recorded as applied, and the service it
+      /// names is started.
+      ///
+      /// THE WAY OUT ON A BOOTED CHAIN IS THAT ONE TRANSACTION, SIGNED BY
+      /// ENOUGH PRODUCERS. There `transact` answers to `root`, and `root`
+      /// to the producers' strong threshold: the transaction carries the
+      /// claims of that many producers' own accounts. A PROPOSAL IS NOT A
+      /// WAY OUT: a proposal's own transactions are billed, and are
+      /// stopped by the service they mean to remove.
       ///
       /// The sender must be `transact` itself. No service turns itself on.
       ///
@@ -595,9 +606,15 @@ namespace SystemService
       /// action of the billing interface. What a billing service is called
       /// with, and what it must hold its start to, is listed in one place:
       /// the head of `rust/psibase/src/services/virtual_server.rs`. If the
-      /// start action aborts the set fails with it. What the transaction
-      /// stored up to the return of the start action is not told at its
-      /// settlement; what it stores after is.
+      /// start action aborts the set fails with it. In a transaction
+      /// that is settled (one that holds this action beside others), what
+      /// the transaction stored up to the return of the start action is
+      /// not told at its settlement, and what it stores after is. THE ONE
+      /// TRANSACTION above has no settlement. The record of its
+      /// application is written before its action runs, so a service
+      /// that counts what the chain holds in its start has counted it;
+      /// what the transaction stores after the start has returned (its
+      /// tail, after the action) is told to nobody.
       ///
       /// None calls nobody. A set from one service to another calls the new
       /// one only. A set that names the service that is set already changes

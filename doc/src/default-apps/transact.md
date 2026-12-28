@@ -335,11 +335,25 @@ transaction it is made in. Two transactions therefore call no billing service at
 - **The one transaction that names the billing service**: exactly one action,
   `transact::setBillingService`, sent by the account `transact`. None of a transaction's
   calls is made in it, to the service that is named or to the one it names, and the clock of
-  `cpu-limit` is not read. So a service that fails in one of its calls can be taken away, or
-  another named in its place. In everything else it is a transaction like any other: its
-  authority is checked, the default run limit is armed for it, it is recorded as applied, and
-  the service it names is started (`startBilling`). The same action beside another one, or
-  from another sender, is an ordinary transaction.
+  `cpu-limit` is not read. So a service that aborts in one of its calls, or has no code, can
+  be taken away, or another named in its place. In everything else it is a transaction like
+  any other: its authority is checked, the default run limit is armed for it, it is recorded
+  as applied, and the service it names is started (`startBilling`). The same action beside
+  another one, from another sender, or an action of that name on another service, is an
+  ordinary transaction.
+
+**What this does not cover.** A billing service that does not return from a call. The run
+in which the queue asks it whether a block has room has no time limit, and the limit of a
+transaction's run is the billing service's to raise without bound:
+https://github.com/gofractally/psibase/issues/3507.
+
+**The way out on a booted chain** is that one transaction, signed by enough producers. On a
+booted chain the account `transact` answers to `root`, and `root` to the producers' strong
+threshold (more than two thirds of the producers where the chain runs BFT, more than half
+where it runs CFT). So the transaction carries the claims of that many producers' own
+accounts, and is taken whatever the billing service does. A proposal is not a way out: the
+transactions that make and approve a proposal are ordinary ones, they are billed, and the
+service they mean to remove stops them.
 
 What a billing service is no longer told, and how it learns it:
 
@@ -348,7 +362,7 @@ What a billing service is no longer told, and how it learns it:
 | That a block starts, and its number (`notifyBlock`, which is no call of the interface any more) | It reads the block's number and time when it is next called. |
 | What the node's own transaction at a block's start stored (it was settled like a transaction, with `finishTx` and `sysStored`) | Transact keeps it and hands it on in the system's bytes of the next settlement: see below. Nothing is lost. |
 | What that transaction added to the write-only database (the history event of the block's start) | Not told to anybody. No charge rested on it. |
-| What the one transaction that names the billing service stored | Not told. The service that comes counts what the chain holds in its own start; what that transaction stores after the start has returned (its record) is told to nobody. |
+| What the one transaction that names the billing service stored | Not told: that transaction has no settlement. The record of its application is written before its action runs, so the service that comes, which counts what the chain holds in its own start, has counted it. What the transaction stores after the start has returned (its tail, after the action) is told to nobody. |
 
 **The bytes of a block's start.** While a billing service is named, Transact reads the node's
 counters at the end of the node's own transaction at a block's start. Where that transaction

@@ -399,11 +399,12 @@ namespace SystemService
    // THE TRANSACTION THAT NAMES THE BILLING SERVICE, WAITING TO BE HANDED
    // OUT (gofractally/psibase#3478). A billing service is asked before an
    // ordinary transaction is handed to the node (`can_push_tx`), and one
-   // that fails in that call, or says no for good, would hold back the
-   // very transaction that takes it away. So that transaction (exactly
-   // one action, `transact::setBillingService`, sent by `transact`:
-   // `isSetBillingService`) has an entry here while it waits, and `next`
-   // looks here before it asks anybody.
+   // that aborts in that call, has no code, or says no for good, would
+   // hold back the very transaction that takes it away. (One that does
+   // not return from it: gofractally/psibase#3507.) So that transaction
+   // (exactly one action, `transact::setBillingService`, sent by
+   // `transact`: `isSetBillingService`) has an entry here while it waits,
+   // and `next` looks here before it asks anybody.
    //
    // AN ENTRY IS WRITTEN WHERE THE TRANSACTION IS QUEUED AND NOWHERE ELSE
    // (`queueTransaction`): after this service's own checks of the push,

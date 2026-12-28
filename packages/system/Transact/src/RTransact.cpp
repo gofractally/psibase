@@ -270,9 +270,14 @@ namespace
    // THE TRANSACTION THAT NAMES THE BILLING SERVICE IS HANDED OUT FIRST,
    // AND NOBODY IS ASKED ABOUT IT (gofractally/psibase#3478; BillingSetRow
    // in the header). `next` calls this before it asks the billing service
-   // whether the block has room: a billing service that fails in that
-   // call, or never says yes, holds back every other transaction and not
-   // the one that takes it away.
+   // whether the block has room: a billing service that aborts in that
+   // call, has no code, or never says yes, holds back every other
+   // transaction and not the one that takes it away. (One that DOES NOT
+   // RETURN from that call holds back this one too, and everything: the
+   // run `next` is called in has no time limit in either node program.
+   // gofractally/psibase#3507.) `next` calls this before the soft limit
+   // of a block during boot as well: the one transaction is not held to
+   // that either.
    //
    // WHAT IT COSTS A CALL OF `next` THAT FINDS NONE: one lookup, in a
    // table that is empty but while such a transaction waits. No section
@@ -291,17 +296,32 @@ namespace
    // IT HOLDS, which is the node's own and no rule of a block: none of
    // the three is consensus, and each can be bettered without a fork.
    //
-   // 1. A HAND-OUT THAT IS LOST IS NOT MADE AGAIN BY THIS NODE. The
-   //    entry is session state, and nothing brings it back. Where the
-   //    block the transaction was handed out for is given up, or the
-   //    node took the transaction from `next` and no block holds it,
-   //    this node does not offer it again: it waits here until it
-   //    expires, and whoever sent it sends another. (The same one,
-   //    pushed here again, is known while its row waits and queues
-   //    nothing. Every other producer that has it holds an entry of its
-   //    own.) THAT IS LESS THAN AN ORDINARY TRANSACTION GETS: the
-   //    queue's cursor follows forks, so an ordinary one whose block is
-   //    given up is offered again.
+   // 1. A HAND-OUT THAT IS LOST IS NOT MADE AGAIN BY THIS SERVICE. The
+   //    entry is session state, and nothing here brings it back. Where
+   //    the block the transaction was handed out for is given up, or
+   //    the node took the transaction from `next` and no block holds
+   //    it, this service does not offer it again: its row waits here
+   //    until it expires, and whoever sent it sends ANOTHER.
+   //    THE SAME ONE, PUSHED HERE AGAIN, queues nothing while its row
+   //    waits, AND ITS PUSHER IS NOT TOLD that the hand-out was lost.
+   //    A push that waits for nothing is answered ok. One that waits
+   //    for the trial run is told the trial passed. One that waits for
+   //    a block, or for finality, hears nothing until the row expires.
+   //    (Every other producer that has it holds an entry of its own.)
+   //    ONE EXCEPTION: after the verify services change, `requeue`
+   //    takes every pending row queued before the change, with an
+   //    entry or without, and queues its transaction anew with a new
+   //    entry (limit 3). Then it is offered again, unless the chain
+   //    has it.
+   //    THE NODE PROGRAM ITSELF offers a transaction again only while
+   //    it leads: one that did not fit its block, and one deferred for
+   //    code not yet compiled (blocknet.hpp). When it stops leading it
+   //    drops those; the comment there, that this queue offers a
+   //    transaction again if the block it was taken in was abandoned,
+   //    is true of an ordinary transaction and NOT OF THIS ONE.
+   //    THAT IS LESS THAN AN ORDINARY TRANSACTION GETS: the queue's
+   //    cursor follows forks, so an ordinary one whose block is given
+   //    up is offered again.
    // 2. AHEAD OF ITS SENDER'S OTHER TRANSACTIONS. Where this one is
    //    sequenced, a transaction of `transact` that waits with a lower
    //    sequence is passed by it, and whoever waits for that one is

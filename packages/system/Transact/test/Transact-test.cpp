@@ -7213,8 +7213,9 @@ TEST_CASE("Transact has a default run limit, which the account transact alone se
 // package's own and does not fail. So this case reads the traces: the one
 // transaction holds no call of the billing service and none of
 // `cpu-limit`, where an ordinary transaction holds both (shown first), and
-// where the same action twice in one transaction, which is not of the
-// form, holds both too.
+// where the same action twice in one transaction, and an action of that
+// name on another service sent as `transact`, which are not of the form,
+// hold both too.
 //
 // WHAT THIS CASE DOES NOT HOLD: that a block's start calls no billing
 // service (a tester gives a test no trace of a block's start), that the
@@ -7281,6 +7282,21 @@ TEST_CASE("The transaction that names the billing service makes no billing call"
    CHECK(calls(twice, billing) > 0);
    CHECK(calls(twice, CpuLimit::service) > 0);
 
+   // NOT OF THE FORM: an action of that name on ANOTHER SERVICE, sent as
+   // `transact` (`nop` takes whatever it is sent). The form names the
+   // service as well as the sender and the method (`isSetBillingService`).
+   // An ordinary transaction, with all its calls; and nothing is set.
+   auto elsewhere =
+       t.pushTransaction(t.makeTransaction({Action{.sender  = Transact::service,
+                                                   .service = Nop::service,
+                                                   .method  = MethodNumber{"setBillingService"},
+                                                   .rawData = psio::to_pssz(std::uint32_t{7})}}));
+   INFO("on another service: " << elsewhere.error.value_or("no error"));
+   REQUIRE(!elsewhere.error);
+   CHECK(calls(elsewhere, billing) > 0);
+   CHECK(calls(elsewhere, CpuLimit::service) > 0);
+   CHECK(told() == billing);
+
    // THE ONE TRANSACTION, naming the service that is named: it is
    // applied, and nothing is called for billing
    auto one  = t.makeTransaction({transact.setBillingService(billing)});
@@ -7331,7 +7347,7 @@ TEST_CASE("The transaction that names the billing service makes no billing call"
 // arrival, written where the transaction is queued and nowhere else), and
 // `next` reads that table first and asks nobody.
 //
-// The three cases below read that table as it lies (it is one of the
+// The four cases below read that table as it lies (it is one of the
 // queue's session tables, which a test may read), and Transact's row that
 // names the billing service as it lies: a transaction that asked for it
 // would itself call the billing service.
@@ -7378,8 +7394,12 @@ namespace
 // it looks for the one transaction (the call fails, and the tester ends
 // the test at a `next` that fails); a `next` that hands out in the order
 // of arrival (the ordinary transaction comes first, and fails in the
-// billing service's call); the one transaction handed out a second time
-// from the queue's own pass.
+// billing service's call).
+//
+// WHAT THIS CASE DOES NOT HOLD: that the queue's own pass steps over the
+// one transaction's row. Here the one transaction is applied, and the
+// pass steps over an applied transaction whatever it is. The next case
+// holds that, with a hand-out that fails in its block.
 TEST_CASE(
     "RTransact: the transaction that names the billing service is handed out first, and no billing "
     "service is asked")
@@ -7416,8 +7436,10 @@ TEST_CASE(
        BillingService{.service = c.alice});
    tester::raw::commitState(t.nativeHandle());
    REQUIRE(billingRow(t) == c.alice);
-   // (It does fail: an ordinary transaction is refused while it is named.)
-   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopOf(c.bob, 2)}, 6))}.failed(""));
+   // (It does fail, in the node's words for a call of an account with no
+   // code: an ordinary transaction is refused while it is named.)
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopOf(c.bob, 2)}, 6))}.failed(
+       "service account has no code"));
 
    // THE ONE TRANSACTION, queued after the ordinary one: kept, then tried,
    // then queued, and its entry written there
@@ -7453,6 +7475,117 @@ TEST_CASE(
    CHECK(!t.pushNextTransaction());
    t.finishBlock();
    CHECK(oneReply.get<PushReply>().outcome == "ok");
+   CHECK(ordinaryReply.get<PushReply>().outcome == "ok");
+}
+
+// HANDED OUT ONCE, ALSO WHERE THE HAND-OUT FAILS IN ITS BLOCK. The one
+// transaction's row stays in the queue after it was handed out (for
+// `preverify` and for whoever waits), and where the transaction was not
+// applied nothing but the queue's own two tests of `namesBilling` keeps
+// the queue's pass from handing it out again: the one in the pass
+// itself, and the one where a sender's sequenced transactions change
+// places.
+//
+// The one transaction here names the billing package's service while that
+// service is named, so its trial changes nothing and passes. Then the
+// billing service is taken away (by a transaction pushed straight into the
+// block), and the hand-out of the one transaction fails in its block:
+// named again, the billing package's service refuses a second start. An
+// ordinary transaction was queued before it.
+//
+// * NOT SEQUENCED: the one transaction is handed out first and fails; the
+//   ordinary one follows and is applied; and nothing more is handed out.
+// * SEQUENCED, both of the account `transact`, the ordinary one with the
+//   higher sequence and queued first: the one transaction is handed out
+//   first and fails, so its sequence is not used; the ordinary one
+//   follows and is applied, in its own place.
+//
+// FAULTS this fails from: the pass handing out the one transaction's row
+// (not sequenced: it is handed out a second time, after the ordinary one,
+// where nothing more is expected); the change of places taking the one
+// transaction's row for the lower sequence whose turn is still to come
+// (sequenced: it is handed out a second time in the place of the ordinary
+// one, and fails again).
+//
+// NOT RUN where it was written, like the cases beside it.
+TEST_CASE(
+    "RTransact: the transaction that names the billing service is handed out once, also where it "
+    "fails in its block")
+{
+   ReplayChain          c;
+   auto&                t = c.t;
+   const AccountNumber  nobody{};
+   transactor<Transact> transact{Transact::service, Transact::service};
+   const bool           sequenced = GENERATE(false, true);
+   INFO("sequenced=" << sequenced);
+   const auto now = secondsOf(t);
+   t.setAutoBlockStart(true);
+   t.setAutoRun(false);
+   // (A push is looked at in the state of the head block.)
+   t.startBlock();
+   t.finishBlock();
+   REQUIRE(billingRow(t) == VirtualServer::service);
+   REQUIRE(!billingSetEntry());
+
+   // THE ORDINARY ONE FIRST, THEN THE ONE TRANSACTION, which names the
+   // service that is named: both pass their trials and are queued
+   auto ordinary = sequenced ? sequencedTrx(t, {nopOf(Transact::service, 1)}, now + 20)
+                             : t.signTransaction(t.makeTransaction({nopOf(c.bob, 1)}, 6));
+   auto one = sequenced
+                  ? sequencedTrx(t, {transact.setBillingService(VirtualServer::service)}, now + 10)
+                  : t.signTransaction(
+                        t.makeTransaction({transact.setBillingService(VirtualServer::service)}, 6));
+   auto ordinaryReply = pushAt(t, "block", PsszBody{ordinary});
+   auto oneReply      = pushAt(t, "block", PsszBody{one});
+   while (t.runQueueItem())
+   {
+   }
+   CHECK(!ordinaryReply.poll());
+   auto entry = billingSetEntry();
+   REQUIRE(!!entry);
+   CHECK(entry->id == trxIdOf(one));
+
+   // THE BILLING SERVICE IS TAKEN AWAY, by a transaction pushed straight
+   // into the block
+   auto away = t.pushTransaction(t.makeTransaction({transact.setBillingService(nobody)}, 6));
+   INFO("taken away: " << away.error.value_or("no error"));
+   REQUIRE(!away.error);
+   REQUIRE(!billingRow(t).has_value());
+
+   // HANDED OUT FIRST, AND IT FAILS IN ITS BLOCK: the service it names
+   // refuses a second start. Its entry is gone; nothing is named.
+   auto first = t.pushNextTransaction();
+   REQUIRE(!!first);
+   REQUIRE(!!first->error);
+   INFO("the first handed out: " << *first->error);
+   CHECK(first->error->find("billing was started before") != std::string::npos);
+   CHECK(!billingSetEntry());
+   CHECK(!billingRow(t).has_value());
+   if (!sequenced)
+   {
+      CHECK(!hasAppliedRow(t, one));
+      // (Whoever waits is told at once, in the block's words.)
+      CHECK(oneReply.get<PushReply>().outcome == "failed");
+   }
+
+   // THEN THE ORDINARY ONE, and not the one transaction a second time
+   auto second = t.pushNextTransaction();
+   REQUIRE(!!second);
+   INFO("the second handed out: " << second->error.value_or("no error"));
+   CHECK(!second->error);
+   if (sequenced)
+   {
+      CHECK(accountRow(t, Transact::service).txSequence == now + 20);
+   }
+   else
+   {
+      CHECK(hasAppliedRow(t, ordinary));
+   }
+
+   // AND NOTHING MORE: its row is still in the queue, and is stepped over
+   CHECK(!t.pushNextTransaction());
+   CHECK(!billingRow(t).has_value());
+   t.finishBlock();
    CHECK(ordinaryReply.get<PushReply>().outcome == "ok");
 }
 

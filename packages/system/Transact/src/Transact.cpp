@@ -56,7 +56,7 @@ namespace SystemService
       // * the node's own transaction at a block's start (`isStartBlock`):
       //   a call that fails there gives the block up;
       // * the one transaction that names the billing service
-      //   (`isSetBillingService`): a billing service that fails in a call
+      //   (`isSetBillingService`): a billing service that aborts in a call
       //   every transaction makes could otherwise never be taken away.
       //
       // Set when a transaction begins and cleared when it has ended.
@@ -1394,8 +1394,8 @@ namespace SystemService
    void Transact::systemWrite(bool enable)
    {
       // Only the service that bills, and nobody where none is set
-      auto billing = billingService();
-      check(billing && *billing == getSender(), "Wrong sender");
+      auto named = billingService();
+      check(named && *named == getSender(), "Wrong sender");
       if (enable)
          beginSystemStorage();
       else

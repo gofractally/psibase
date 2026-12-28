@@ -59,12 +59,16 @@
 //! WHAT THAT COSTS IN `vserver`. In 2, the first call of every billed
 //! transaction: two reads, of the node's status row and of its disk
 //! pricing row; no write and no call when its figures are of the block.
+//! (It keeps no mark of having looked: each of its calls, and each read
+//! and write of those figures, reads the two rows again, so what it
+//! stores does not depend on what a node does with a service's memory
+//! between two runs.)
 //! The first billed transaction after a block's start pays the roll and
 //! its writes, told as the system's. The roll is bounded whatever the
 //! number of blocks passed and whatever the time: at most 10,028 single
-//! steps and one closed step for each of its three figures (the use of
+//! steps and two closed steps for each of its three figures (the use of
 //! bandwidth, of CPU, and the rate of taking disk), and in them at most
-//! 210,029 rounds of a falling value's loop for each of the three
+//! 210,031 rounds of a falling value's loop for each of the three
 //! figures. ITS TIME IS PART OF WHAT THE BLOCK'S FIRST PAYER IS BILLED.
 //! The rounds are held by what may be set: a halving time is at most
 //! 3,818 seconds for the prices of bandwidth and CPU and 4,545 for the
@@ -75,10 +79,13 @@
 //! # Two transactions call no billing service
 //!
 //! A call that aborts fails the transaction it is made in, and a billing
-//! service is a network's own code. So that a faulty one can stop neither
-//! every block nor its own removal (gofractally/psibase#3478), two
-//! transactions make none of the calls 2 to 7. Each is known by its form
-//! alone.
+//! service is a network's own code. So that one that ABORTS IN ITS CALLS,
+//! OR HAS NO CODE, can stop neither every block nor its own removal
+//! (gofractally/psibase#3478), two transactions make none of the calls 2
+//! to 7. Each is known by its form alone. (A service that DOES NOT RETURN
+//! from a call is not held by this: the run in which the queue asks it
+//! (8) has no time limit in either node program, and `setCpuLimit` has no
+//! upper bound. gofractally/psibase#3507.)
 //!
 //! - THE NODE'S OWN TRANSACTION AT A BLOCK'S START. A billing service is
 //!   not told that a block starts: `notifyBlock(block_num)` was that
@@ -96,21 +103,34 @@
 //!   action, `transact::setBillingService`, sent by the account
 //!   `transact`. The service that is named is not called in it, and the
 //!   clock (`cpu-limit::getCpuTime`) is not read; the service it names
-//!   gets its start (1) and no other call. So a service that fails in
-//!   its calls can be taken away, and another named. What that
-//!   transaction stores after the start has returned (its record) is
-//!   told to nobody. The same action from another sender, or beside
-//!   another action, is an ordinary transaction with all its calls.
+//!   gets its start (1) and no other call. So a service that aborts in
+//!   its calls, or has no code, can be taken away, and another named.
+//!   The record of that transaction's application is written before its
+//!   action runs, so a service that counts what the chain holds in its
+//!   start has counted it; what the transaction stores after the start
+//!   has returned (its tail, after the action) is told to nobody: it has
+//!   no settlement. The same action from another sender, an action of
+//!   that name on another service, or the action beside another one, is
+//!   an ordinary transaction with all its calls.
+//!   THE WAY OUT ON A BOOTED CHAIN IS THIS ONE TRANSACTION, SIGNED BY
+//!   ENOUGH PRODUCERS: there `transact` answers to `root`, and `root` to
+//!   the producers' strong threshold, so it carries the claims of that
+//!   many producers' own accounts. A PROPOSAL IS NOT A WAY OUT: a
+//!   proposal's own transactions are billed, and are stopped by the
+//!   service they mean to remove.
 //!   THE QUEUE SERVICE OFFERS IT TO A BLOCK FIRST AND ASKS NOBODY: once
 //!   it has passed the checks of a push (its signatures and its trial
 //!   run among them) it waits in a table of the queue's own, which the
-//!   queue reads before it asks `can_push_tx` (8). A service that fails
-//!   in that call, or never says yes, holds back every other
-//!   transaction and not this one. A NODE OFFERS IT ONCE: where the
-//!   block it was offered to is given up, that node does not offer it
-//!   again, and whoever sent it sends another. (The order in which a
-//!   node offers what it holds is the node's own and no rule of a
-//!   block; `nextBillingSet` in the queue's source says the limits.)
+//!   queue reads before it asks `can_push_tx` (8). A service that
+//!   aborts in that call, or never says yes, holds back every other
+//!   transaction and not this one. A NODE'S QUEUE OFFERS IT ONCE: where
+//!   the block it was offered to is given up, the queue does not offer
+//!   it again, and whoever sent it is not told: the same transaction
+//!   pushed again queues nothing while the first waits, and is answered
+//!   as a push that was taken is. Whoever sent it sends ANOTHER. (The
+//!   order in which a node offers what it holds is the node's own and
+//!   no rule of a block; `nextBillingSet` in the queue's source says
+//!   the limits, and what a pusher is told at each level it waits for.)
 //!
 //! # The start action
 //!
