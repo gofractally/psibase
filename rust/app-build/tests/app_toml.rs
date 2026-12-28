@@ -478,6 +478,87 @@ mod real_projects {
             [("http", true), ("ipfs", true), ("setcode", true)]
         );
     }
+
+    /// The descriptions that name an entry and have NO SHELL where a build
+    /// looks for it, each with the page it has in its place. They write no
+    /// `source`, so the shell is `index.html` of the app's own folder, and
+    /// no such file is there: their pages are built by the tree's own page
+    /// build, which needs its page at `ui/index.html`, naming the script
+    /// as that build serves it. The reader takes them, and a build that
+    /// bundles has no page to put the bundle into. A name leaves this list
+    /// when its pages are laid out as the example's are, and the test
+    /// below says so: it fails for a name that is here with its shell in
+    /// place.
+    const NO_SHELL_YET: [(&str, &str); 2] = [
+        ("packages/system/AuthDelegate", "ui/index.html"),
+        ("packages/user/Permissions", "ui/index.html"),
+    ];
+
+    /// EVERY DESCRIPTION OF THE TREE, where the tree keeps its apps: each
+    /// folder of `examples/`, `packages/system/` and `packages/user/`
+    /// that holds an `app.toml`. Each is read. One that names an entry
+    /// has its shell where a build looks for it, or is on the list above
+    /// by name; none is passed over without being named there.
+    #[test]
+    fn every_description_with_an_entry_has_its_shell_or_is_named() {
+        let mut found = Vec::new();
+        for place in ["examples", "packages/system", "packages/user"] {
+            let folders =
+                fs::read_dir(tree().join(place)).unwrap_or_else(|e| panic!("{place}: {e}"));
+            for folder in folders.flatten() {
+                if folder.path().join("app.toml").is_file() {
+                    let name = folder.file_name().to_string_lossy().into_owned();
+                    found.push(format!("{place}/{name}"));
+                }
+            }
+        }
+        found.sort();
+        assert!(
+            found.iter().any(|project| project == "examples/todo"),
+            "the example is not among the descriptions found: {found:?}"
+        );
+
+        let mut without_shell = Vec::new();
+        for project in &found {
+            let app = real(project);
+            let Some(pages) = &app.pages else { continue };
+            let (Some(entry), Some(shell)) = (pages.entry.as_deref(), pages.shell()) else {
+                continue;
+            };
+            let there = tree().join(project).join(&shell).is_file();
+            let named = NO_SHELL_YET.iter().find(|(name, _)| name == project);
+            match (there, named) {
+                (true, None) => {}
+                (true, Some(_)) => panic!(
+                    "{project} has its shell now ({shell}): take it off the list of those that \
+                     have none"
+                ),
+                (false, None) => panic!(
+                    "{project} names the entry {entry}, and the page a build puts the bundle \
+                     into ({shell}) is not a file: lay its pages out as examples/todo's are, or \
+                     name it in the list of those that have no shell, with the page it has"
+                ),
+                (false, Some((_, has))) => {
+                    assert_eq!(pages.source, None, "{project}");
+                    assert_eq!(shell, "index.html", "{project}");
+                    assert!(tree().join(project).join(has).is_file(), "{project}/{has}");
+                    // What the reader says of it: a plan, with the shell
+                    // a build is to find.
+                    let plan = app_build::plan(&app);
+                    let lines = format!(
+                        "pages     bundled from {entry} by the toolkit; the bundle becomes site/\n          \
+                         the bundle's shell: index.html\n"
+                    );
+                    assert!(plan.contains(&lines), "{project}: {plan}");
+                    without_shell.push(project.as_str());
+                }
+            }
+        }
+        // A name of the list that the walk did not come to, or that names
+        // no entry any more, is not left standing in it.
+        let named: Vec<&str> = NO_SHELL_YET.iter().map(|(name, _)| *name).collect();
+        assert_eq!(without_shell, named);
+    }
 }
 
 // ---- descriptions made for a test -------------------------------------------
