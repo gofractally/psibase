@@ -109,8 +109,9 @@
 #:
 #:ENVIRONMENT:
 #:
-#:  TMPDIR   where its scratch directory is made (default /tmp); it is
-#:           removed when the script ends
+#:  TMPDIR   where its scratch directory is made (default /tmp). The script
+#:           removes the files it made there and then the directory when it
+#:           ends; a directory that holds anything else is left, and named.
 #:
 #:  The variables this script read before (INVITER, SIGNUP_CONFIG,
 #:  INVITER_FUEL, INVITER_BALANCE) are refused where they are set: each is
@@ -233,12 +234,23 @@ if said("p_name"):
     config["providers"] = [provider]
 print(json.dumps(config, separators=(",", ":")))')
 
-# Scratch files, in a directory of this run's own under TMPDIR, removed when
-# the script ends however it ends. What a failure has to show is printed
-# before that: nothing is left to look at afterwards.
+# Scratch files, in a directory of this run's own under TMPDIR. When the
+# script ends, however it ends, THE FILES IT MADE THERE ARE REMOVED ONE BY
+# ONE, BY NAME (the list below: every file this script writes there is in
+# it), and then the directory, which is empty by then. Nothing is removed
+# with what is under it: where the directory holds a file this script did
+# not make it is left as it is, and the script says where. What a failure
+# has to show is printed before that: nothing is left to look at afterwards.
 TMP=${TMPDIR:-/tmp}
 WORK=$(mktemp -d "${TMP%/}/open-signup.XXXXXX")
-trap 'rm -rf -- "$WORK"' EXIT
+MADE="config.out inviter.pem create.log push.log accept.out"
+tidy() {
+    local name
+    for name in $MADE; do rm -f -- "$WORK/$name"; done
+    rmdir -- "$WORK" 2>/dev/null \
+        || echo "open-signup.sh: its scratch directory holds what it did not make, and is left: $WORK" >&2
+}
+trap tidy EXIT
 
 A() { curl -sS --unix-socket "$SOCKET" "$@"; }
 cli() { local sub=$1; shift; "$CLI" "$sub" "$@" ${CONN[@]+"${CONN[@]}"}; }
