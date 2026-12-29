@@ -1,6 +1,6 @@
 # If you're using VSCode
 
-The default files included in the .vscode directory end in ".sample". To use them, duplicate them inside the .vscode directory, and rename the duplicates to remove the trailing ".sample" from the filename. Only the sample files should be checked into source control, allowing you to customize the real files locally to meet your personal development needs.
+The default files included in the .vscode directory end in ".sample". To use them, duplicate them inside the .vscode directory, and rename the duplicates to remove the trailing ".sample" from the filename. Only the sample files should be checked into source control, allowing you to customize the real files locally to meet your personal development needs. The exception is `extensions.json`, which is checked in directly and lists the extensions recommended for this repo.
 
 The four default files are:
 1. c_cpp_properties.json: Provides better intellisense
