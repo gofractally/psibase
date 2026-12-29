@@ -576,7 +576,7 @@ add_test(
 # NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
 # key code by the drivers (psicl-drivers) and the walks alone. In the same target folder as `rs-tests`.
 # psicl's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
-# `rust` step of the top CMakeLists.txt). On Linux that one test is red today: gofractally/psibase#2716.
+# `rust` step of the top CMakeLists.txt).
 add_test(
     NAME rs-test-terminal
     COMMAND env PSICL_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psicl -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
