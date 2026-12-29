@@ -3105,6 +3105,15 @@ namespace
          act.rawData = psio::to_pssz(std::tuple{body.account, *owner, *active});
       }
 
+      // Not signed on a head that is old by this node's clock (VaultSign.hpp,
+      // `tooOldToSignOn`): the transaction would expire `partnerSeconds`
+      // after that head's time, the chain would refuse it, and the grant
+      // would be spent for nothing. Said before anything is signed, and the
+      // grant is left (gofractally/psibase#3562).
+      if (auto old = VaultSign::tooOldToSignOn(to<Transact>().headBlock().time))
+         return fail(req, HttpStatus::serviceUnavailable,
+                     "Nothing was signed: " + *old + "; try again in a few seconds.");
+
       // Signed before the grant is spent: a vault that signs nothing now
       // leaves the grant for when it does.
       std::string why;
