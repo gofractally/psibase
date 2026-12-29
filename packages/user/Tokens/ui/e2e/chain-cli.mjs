@@ -371,20 +371,32 @@ export function findCli(port) {
      * under its fuel kind. Nothing is sent, and nothing fails, where no
      * token is named (the chain is then not asked who bills) or where the
      * chain says that nobody bills.
+     *
+     * A BILLING SERVICE THAT WAS NOT TOLD THE TOKEN TAKES NO FUEL IN IT: the
+     * token service refuses the payment ("the trustee does not offer one"),
+     * which is said here as what it is, a set-up that was not made, and is
+     * an error: the caller named this token as the one fuel is bought in.
      */
     cli.fuel = (account, units = 50_000_000, payer = "prod") => {
         const token = cli.networkToken();
         if (!token) return;
         const bills = cli.billingService();
         if (!bills) return;
-        push([
-            {
-                sender: payer,
-                service: "tokens",
-                method: "transfer",
-                data: { token_id: token, from: own(payer), to: { trustee: bills, beneficiary: account, kind: FUEL_KIND, tag: "0" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
-            },
-        ]);
+        try {
+            push([
+                {
+                    sender: payer,
+                    service: "tokens",
+                    method: "transfer",
+                    data: { token_id: token, from: own(payer), to: { trustee: bills, beneficiary: account, kind: FUEL_KIND, tag: "0" }, amount: { value: units }, memo: "fuel for a test", data: "", flags: 0, terms: 0 },
+                },
+            ]);
+        } catch (e) {
+            if (!/the trustee does not offer one/.test(`${e.stderr ?? ""}`)) throw e;
+            throw new Error(
+                `@${bills}, which the chain names as billing, offers no fuel in token #${token} (NETWORK_TOKEN_ID): it was not set up to bill in that token, or the token named is not the one it bills in. No fuel was sent to ${account}`,
+            );
+        }
     };
     /**
      * Funds an account that exists: 100.0000 of the network's token that
