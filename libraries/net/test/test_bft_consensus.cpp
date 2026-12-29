@@ -1025,6 +1025,10 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    // it takes without the proof they came with
    std::vector<Checksum256> children{plain.id()};
    Logged                   notUsed;
+   // (each of the five is dated another second after `real`: which of the
+   // seven has the greatest id is the luck of the hash and is not what
+   // this case is about)
+   int secondsLater = 0;
    for (auto [signers, what] :
         std::vector<std::pair<std::vector<std::string_view>, const char*>>{
             {{"b", "c"}, "two commits"},
@@ -1033,8 +1037,9 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
             {{"a", "f", "g"}, "the producers that the node's fork proposes"},
             {{"b", "c", "x"}, "an account that is no producer"}})
    {
-      auto fake = makeSibling(makeBlock(*f.other1, "c", 5,
-                                        BlockConfirm{num, confirmsOf(signers), std::nullopt}));
+      auto fake = makeOtherBlock(
+          makeBlock(*f.other1, "c", 5, BlockConfirm{num, confirmsOf(signers), std::nullopt}),
+          ++secondsLater);
       INFO(what);
       CHECK_NOTHROW(f.node.send(fake));
       stays(what);
@@ -1213,9 +1218,10 @@ TEST_CASE("verifyMsig counts distinct producers", "[bft][proof]")
    REQUIRE(state != nullptr);
    REQUIRE(state->producers->threshold() == 3);
 
-   auto verify = [&]<typename M>(std::type_identity<M>, std::initializer_list<std::string_view> names)
+   auto verify =
+       [&]<typename M>(std::type_identity<M>, std::initializer_list<std::string_view> names)
    {
-      n.template verifyMsig<M>(state->getProdsAuthRevision(), state->blockId(), confirmsOf(names),
+      n.template verifyMsig<M>(state->getProdsListed(), state->blockId(), confirmsOf(names),
                                *state->producers);
    };
    for (bool prepare : {false, true})
@@ -1769,15 +1775,15 @@ namespace
       auto* state = n.chain().get_state(viewChange.best_prepared);
       REQUIRE(state != nullptr);
       CHECK(viewChange.best_prepared_term == state->info.header.term);
-      CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(
-          state->getProdsAuthRevision(), state->blockId(), viewChange.prepares, *state->producers));
+      CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(state->getProdsListed(), state->blockId(),
+                                                          viewChange.prepares, *state->producers));
       bool nextBft =
           state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft;
       REQUIRE(nextBft == !!viewChange.nextPrepares);
       if (nextBft)
       {
          CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(
-             state->nextProducers->authState->revision, state->blockId(), *viewChange.nextPrepares,
+             state->nextProducers->authState->listed(), state->blockId(), *viewChange.nextPrepares,
              *state->nextProducers));
       }
    }

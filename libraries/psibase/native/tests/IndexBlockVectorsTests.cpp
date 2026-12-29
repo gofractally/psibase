@@ -42,12 +42,8 @@
 
 using namespace psibase;
 
-// KNOWN TO FAIL, gofractally/psibase#3275: the node program written in C++ has no native
-// table 31 and gives proofs 512 pages where the recorded blocks have 8
-// (doc/consensus/cpp-follows.md), so it does not come to the recorded blocks.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("The blocks the Rust node recorded are produced here byte for byte",
-          "[index-blocks][vectors][!shouldfail]")
+          "[index-blocks][vectors]")
 {
    REQUIRE(registered);
    const auto recorded = readVectors();
@@ -65,12 +61,8 @@ TEST_CASE("The blocks the Rust node recorded are produced here byte for byte",
    }
 }
 
-// KNOWN TO FAIL, gofractally/psibase#3275: the node program written in C++ has no native
-// table 31 and gives proofs 512 pages where the recorded blocks have 8
-// (doc/consensus/cpp-follows.md), so it does not come to the recorded blocks.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("A node that applies the recorded blocks holds what the file says",
-          "[index-blocks][vectors][!shouldfail]")
+          "[index-blocks][vectors]")
 {
    REQUIRE(registered);
    const auto recorded = readVectors();
@@ -147,12 +139,7 @@ TEST_CASE("The contexts psinode makes for index work", "[index-blocks][contexts]
 // without being one (nothing in a node does that with a context that has
 // an index partition; the Rust node's keep_ui_events) is held to the
 // count of its record and no more, and nothing is indexed.
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the node program written in C++ has no native
-// table 31 and gives proofs 512 pages where the recorded blocks have 8
-// (doc/consensus/cpp-follows.md), so it does not come to the recorded blocks.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
-TEST_CASE("A block that is not the chain's is not indexed", "[index-blocks][record][!shouldfail]")
+TEST_CASE("A block that is not the chain's is not indexed", "[index-blocks][record]")
 {
    REQUIRE(registered);
    const auto recorded = readVectors();
@@ -176,13 +163,8 @@ TEST_CASE("A block that is not the chain's is not indexed", "[index-blocks][reco
 // events; a block with no transaction, 61 minutes later, removes them
 // (thread 3 has no request and no end of the block to run). A node that
 // follows comes to the same block.
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the node program written in C++ has no native
-// table 31 and gives proofs 512 pages where the recorded blocks have 8
-// (doc/consensus/cpp-follows.md), so it does not come to the recorded blocks.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("A block without an index request removes the erased rows of failed events",
-          "[index-blocks][removals][!shouldfail]")
+          "[index-blocks][removals]")
 {
    REQUIRE(registered);
    const auto recorded = readVectors();
@@ -289,12 +271,8 @@ TEST_CASE("An events database is taken whole from the revision that built it",
    }
 }
 
-// KNOWN TO FAIL, gofractally/psibase#3275: the node program written in C++ has no native
-// table 31 and gives proofs 512 pages where the recorded blocks have 8
-// (doc/consensus/cpp-follows.md), so it does not come to the recorded blocks.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("A node that follows holds a block to its record of failed events at the join",
-          "[index-blocks][record][!shouldfail]")
+          "[index-blocks][record]")
 {
    REQUIRE(registered);
    const auto recorded = readVectors();

@@ -13,6 +13,8 @@
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/WebSocket.hpp>
+#include <psibase/chainLimits.hpp>
+#include <psibase/claimDraws.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/deploymentTree.hpp>
 #include <psibase/finally.hpp>
@@ -112,6 +114,110 @@ namespace psibase
    {
       if (const char* refusal = dbAccessRefusal(dbMode, db, isRead, isWrite))
          fail(Cause::refused, refusal);
+   }
+
+   WasmConfigRow wasmConfigOf(Database& db, NativeTableNum table)
+   {
+      if (auto row = db.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(table)))
+         return std::move(*row);
+      return WasmConfigRow::defaultFor(table);
+   }
+
+   std::optional<std::string> limitsRefusal(NativeTableNum table, const WasmConfigRow& row)
+   {
+      // How many services an execution other than a transaction may
+      // call, and calls in another run mode inside a transaction: at
+      // least one, and no more than every node can give memory to
+      // (WasmConfigRow::executionMemorySlots), whoever writes the row.
+      if (auto error = row.executionMemoriesError())
+         return std::string(error);
+      // No member above the lowest absolute limit of any supported
+      // engine (vmOptionCeilings): above it, nodes on different engines
+      // would not accept the same code.
+      if (auto words = vmOptionCeilingsRefusal(row.vmOptions))
+         return words;
+      // The limits for proofs have a ceiling of their own for the pages,
+      // asked after the ceilings every table has.
+      if (table == proofWasmConfigTable && row.vmOptions.max_pages > proofPagesCeiling)
+         return "wasm configuration for proofs: max_pages is " +
+                std::to_string(row.vmOptions.max_pages) + ", above its ceiling of " +
+                std::to_string(proofPagesCeiling);
+      // And one for the elements of a table, asked after that of the
+      // pages: what a claim's run is granted of them is paid by no count.
+      if (table == proofWasmConfigTable &&
+          row.vmOptions.max_table_elements > proofTableElementsCeiling)
+         return "wasm configuration for proofs: max_table_elements is " +
+                std::to_string(row.vmOptions.max_table_elements) + ", above its ceiling of " +
+                std::to_string(proofTableElementsCeiling);
+      // The floor of the stack: what an entry of a run under this table
+      // costs at the least. Under limits with less no such run is
+      // entered, whatever the code is: no claim is accepted under such
+      // limits for proofs, and under such limits for services no
+      // transaction runs, not the one that would mend them
+      // (doc/consensus/claims-build.md, 4.3, B2d).
+      if (auto words = stackFloorRefusal(
+              row.vmOptions, table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor))
+         return words;
+      // What the constructor of NativeVMOptions refuses
+      if (auto words = nativePolicyRefusal(row.vmOptions))
+         return std::string(*words);
+      return std::nullopt;
+   }
+
+   std::optional<std::string> wasmConfigRowRefusal(NativeTableNum        table,
+                                                   std::span<const char> key,
+                                                   std::span<const char> value)
+   {
+      if (!psio::validate_strict<WasmConfigRow>(psio::pssz{}, value).ok())
+         return std::string("WasmConfigRow has invalid format");
+      auto row         = psio::from_pssz<WasmConfigRow>(psio::trusted{value});
+      auto expectedKey = psio::to_key(WasmConfigRow::key(table));
+      if (key.size() != expectedKey.size() ||
+          std::memcmp(key.data(), expectedKey.data(), key.size()) != 0)
+         return std::string("WasmConfigRow has incorrect key");
+      return limitsRefusal(table, row);
+   }
+
+   std::optional<std::string> announcedLimitsRefusal(const BlockHeaderWasmConfig& held,
+                                                     const BlockHeaderWasmConfig& announced)
+   {
+      if (held == announced)
+         return std::nullopt;
+      return limitsRefusal(proofWasmConfigTable,
+                           WasmConfigRow{.numExecutionMemories = announced.numExecutionMemories,
+                                         .vmOptions            = announced.vmOptions});
+   }
+
+   void checkOwnStateLimits(const BlockHeaderWasmConfig& wasmConfig)
+   {
+      if (auto words = announcedLimitsRefusal(BlockHeaderWasmConfig{}, wasmConfig))
+         throw StoreFailure(std::string(stateLimitsNoBlockWrote) + *words);
+   }
+
+   void verifyStateLimits(Database& database)
+   {
+      for (auto table : {transactionWasmConfigTable, proofWasmConfigTable})
+      {
+         const auto key = psio::to_key(WasmConfigRow::key(table));
+         if (auto value = database.kvGetRaw(DbId::native, key))
+            if (auto words = wasmConfigRowRefusal(table, key, *value))
+               throw std::runtime_error(std::string(snapshotLimitsNoBlockWrote) + *words);
+      }
+      // The status row is a peer's bytes, and is read as such
+      const auto row = database.kvGetRaw(StatusRow::db, psio::to_key(statusKey()));
+      if (!row)
+         return;
+      if (!psio::validate_pssz<StatusRow>(*row).ok())
+         throw std::runtime_error("The status row of the snapshot is not a status row");
+      const auto status = psio::from_pssz<StatusRow>(psio::trusted{*row});
+      const auto ask    = [](const Consensus& announced)
+      {
+         if (auto words = announcedLimitsRefusal(BlockHeaderWasmConfig{}, announced.wasmConfig))
+            throw std::runtime_error(std::string(snapshotLimitsNoBlockWrote) + *words);
+      };
+      ask(status.consensus.current);
+      if (status.consensus.next)
+         ask(status.consensus.next->consensus);
    }
 
    namespace
@@ -328,11 +434,47 @@ namespace psibase
                Cause::argument, "StatusRow has incorrect key");
       }
 
+      // THE CODE UNDER A PRODUCER'S CLAIM IS HELD (doc/consensus/
+      // claims-build.md, 5.2): every hash that a claim of `consensus` names
+      // is held by an entry of that record's own list. An entry holds a
+      // hash where it has that hash; the code row of the entry's account,
+      // as `db` has it now, carries the flag isVerify, that hash and vmType
+      // 0; and a row of stored code of that hash is there (H.3). Which
+      // claims a record has is the library's to say
+      // (consensusChange::claimedCode).
+      //
+      // The node asks it of each record of the status row after a write
+      // that can make it false, and of the record a service writes: a
+      // write that leaves it false is refused. The Rust node's
+      // `claims_are_held` (rust/node/psinode-native/src/header_validation.rs).
+      bool claimsAreHeld(Database& db, const Consensus& consensus)
+      {
+         for (const auto& hash : consensusChange::claimedCode(consensus))
+         {
+            bool held = false;
+            for (const auto& entry : consensus.services)
+            {
+               if (entry.vmType != 0 || entry.codeHash != hash)
+                  continue;
+               auto row = db.kvGet<CodeRow>(CodeRow::db, codeKey(entry.codeNum));
+               if (row && (row->flags & CodeRow::isVerify) && row->codeHash == hash &&
+                   row->vmType == 0)
+               {
+                  held = true;
+                  break;
+               }
+            }
+            if (!held || !codeOfHash(db, hash))
+               return false;
+         }
+         return true;
+      }
+
       // A service writes the status row: what it may ask of the consensus
       // (doc/consensus/header-v2.md, L5). A change it asks for is one of the
       // producers: the verify services are the node's to announce, from the
-      // state. Its claims are under verify services that the consensus has
-      // and the state still has. In a block that announces the verify
+      // state. Its claims name code that the consensus lists and the state
+      // still holds under an entry of the list. In a block that announces the verify
       // services, no change of the producers is asked for. While a change
       // is pending nothing is asked (L6): the pending consensus stays as it
       // is until it is the current one. The genesis block sets both.
@@ -351,6 +493,15 @@ namespace psibase
          // The chain's debug status is the genesis record's for good
          check(!old || old->isDebug() == status.isDebug(),
                Cause::argument, "the chain's debug status does not change");
+         // What is in office (the producers, the verify services, the
+         // limits for proofs that the signatures of blocks are checked
+         // under) is the node's to write, where a change ends. A service
+         // asks for a change, and what it asks is held there: a put whose
+         // consensus in office is not the row's as it was is refused,
+         // whatever it has as the change (doc/consensus/claims-build.md,
+         // 4.3, "Where limits are held").
+         check(!old || old->consensus.current == status.consensus.current, Cause::argument,
+               currentNotWritten);
          const PendingConsensus* oldNext =
              old && old->consensus.next ? &*old->consensus.next : nullptr;
          const PendingConsensus* next = status.consensus.next ? &*status.consensus.next : nullptr;
@@ -365,29 +516,55 @@ namespace psibase
          const auto& current = status.consensus.current;
          check(!servicesDiffer(current, next->consensus), Cause::argument, changesBoth);
          check(!(bc.servicesChangeDue && producersDiffer(current, next->consensus)), Cause::argument, changesBoth);
+         // The claims rule, of the record that is written: every claim
+         // names code of the record's own list. And the rule of 5.2 of
+         // doc/consensus/claims-build.md: each such hash is held by an
+         // entry of that list, as the state's rows are now (an entry whose
+         // account lost its flag earlier in this block holds nothing).
          checkClaims(next->consensus);
-         for (auto service : claimedServices(next->consensus))
-         {
-            auto row = bc.db.kvGet<CodeRow>(CodeRow::db, codeKey(service));
-            check(row && (row->flags & CodeRow::isVerify), Cause::argument, claimWithoutService);
-         }
+         check(claimsAreHeld(bc.db, next->consensus), Cause::argument, claimWithoutService);
       }
 
-      // A verify service that a producer's claim names, of the consensus or
-      // of the change that is pending, stays one (header-v2.md, L5).
-      void checkNoClaimNames(TransactionContext& ctx, AccountNumber service)
+      // THE CODE UNDER A PRODUCER'S CLAIM STAYS (doc/consensus/
+      // claims-build.md, 5.2; header-v2.md, L5, read by hash). ONE RULE,
+      // STATED BY ITS RESULT: after every write a service makes, every hash
+      // that a claim names, of the record in office and of the pending one
+      // where a change is pending, is held by an entry of that record's own
+      // list (claimsAreHeld). A write that leaves it false is refused.
+      //
+      // It is asked AFTER the row is written or removed, of the state as
+      // the write leaves it: the put of a code row (its flag taken off, its
+      // code replaced, its vmType changed), the removal of one, and the put
+      // or the removal of a row of stored code. No list of the ways a write
+      // can break the sentence is kept: whatever was done to a row of the
+      // two tables, the sentence is asked. What is refused here fails the
+      // transaction, whose writes are undone with it.
+      //
+      // The claims are read from the status row, which the node wrote
+      // before any service ran and no service removes: a state without the
+      // row is one the node never makes, and the write is refused there,
+      // not passed.
+      //
+      // The first block is not held to it: no claim is in office, and the
+      // claims of its change name code of a list the node writes where the
+      // block ends. The Rust node's `check_claimed_code_stays`
+      // (rust/node/psinode-native/src/native_functions.rs).
+      void checkClaimedCodeStays(TransactionContext& ctx, std::span<const char> key)
       {
          using namespace consensusChange;
+         if (key.size() < sizeof(NativeTableNum))
+            return;
+         const auto table = nativeTableOf(key);
+         if (table != codeTable && table != codeByHashTable)
+            return;
          auto& bc = ctx.blockContext;
          if (bc.isGenesisBlock)
             return;
          auto status = bc.db.kvGet<StatusRow>(StatusRow::db, statusKey());
-         if (!status)
-            return;
-         auto named = [&](const Consensus& consensus)
-         { return std::ranges::binary_search(claimedServices(consensus), service); };
-         check(!named(status->consensus.current) &&
-                   !(status->consensus.next && named(status->consensus.next->consensus)),
+         check(status.has_value(), Cause::argument, noStatusRow);
+         check(claimsAreHeld(bc.db, status->consensus.current) &&
+                   (!status->consensus.next ||
+                    claimsAreHeld(bc.db, status->consensus.next->consensus)),
                Cause::argument, serviceOfAClaim);
       }
 
@@ -430,8 +607,8 @@ namespace psibase
             //ctx.incCode(oldCode.codeHash(), oldCode.vmType(), oldCode.vmVersion(), -1);
          }
          bool isAuth = code.flags() & CodeRow::isVerify;
-         if (oldIsAuth && !isAuth)
-            checkNoClaimNames(ctx, code.codeNum());
+         // (whether the code under a producer's claim stays is asked after
+         // the row is written: checkClaimedCodeStays)
          if (oldIsAuth || isAuth)
          {
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
@@ -451,7 +628,6 @@ namespace psibase
          auto code = psio::pssz_view<CodeRow>(value);
          if (code.flags() & CodeRow::isVerify)
          {
-            checkNoClaimNames(ctx, code.codeNum());
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
          }
          //ctx.incCode(code.codeHash(), code.vmType(), code.vmVersion(), -1);
@@ -559,42 +735,14 @@ namespace psibase
                                std::span<const char> key,
                                std::span<const char> value)
       {
-         check(psio::validate_strict<WasmConfigRow>(psio::pssz{}, value).ok(),
-               Cause::argument, "WasmConfigRow has invalid format");
-         auto row =
-             psio::from_pssz<WasmConfigRow>(psio::trusted{value});
-         auto expected_key = psio::to_key(row.key(table));
-         check(key.size() == expected_key.size() &&
-                   !memcmp(key.data(), expected_key.data(), key.size()),
-               Cause::argument, "WasmConfigRow has incorrect key");
-         // How many services an execution other than a transaction may
-         // call, and calls in another run mode inside a transaction: at
-         // least one, and no more than every node can give memory to
-         // (WasmConfigRow::executionMemorySlots), whoever writes the row.
-         if (auto error = row.executionMemoriesError())
-            fail(Cause::argument, error);
-         // Reject an unusable execution policy while the privileged write can
-         // still fail, rather than accepting a row that prevents its repair.
-         // No member above the lowest absolute limit of any supported
-         // engine (vmOptionCeilings): above it, nodes on different engines
-         // would not accept the same code.
-         checkVMOptionCeilings(row.vmOptions);
-         // The floor of the stack: what an entry of a run under this table
-         // costs at the least. Under limits with less no such run is
-         // entered, whatever the code is: no claim is accepted under such
-         // limits for proofs, and under such limits for services no
-         // transaction runs, not the one that would mend them
-         // (doc/consensus/claims-build.md, 4.3, B2d).
-         checkStackFloor(row.vmOptions,
-                         table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor);
-         // What the constructor of NativeVMOptions refuses, here as the
-         // refusal of a row a service writes: the argument's
-         check(row.vmOptions.max_pages <= 65536, Cause::argument,
-               "native WASM policy exceeds memory32 page limit");
-         check(row.vmOptions.max_stack_bytes <=
-                   static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()),
-               Cause::argument, "native WASM stack policy exceeds signed code-offset limit");
-         static_cast<void>(NativeVMOptions{row.vmOptions});
+         // The row's form, its key and what limits its table may hold
+         // (limitsRefusal), here as the refusal of a row that a service
+         // writes or a state delta gives: the argument's. An unusable
+         // execution policy is refused while the privileged write can
+         // still fail, rather than accepting a row that prevents its
+         // repair.
+         if (auto words = wasmConfigRowRefusal(table, key, value))
+            fail(Cause::argument, *words);
       }
 
       void verifyNotifyTableRow(std::span<const char> key, std::span<const char> value)
@@ -781,6 +929,76 @@ namespace psibase
          }
       }
 
+      // THE ROW OF THE CLAIM GAS RECORD (native table 32,
+      // doc/consensus/claims-build.md, 4.2) that `value` under `key` is:
+      // its bytes exactly a packing of the row (G1), its key the table's
+      // one key (G2). The Rust node's `verify_claim_gas_row`, and its two
+      // texts.
+      ClaimGasRow verifyClaimGasRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<ClaimGasRow>(psio::pssz{}, value).ok(), Cause::argument,
+               claimGasRowFormat);
+         auto row          = psio::from_pssz<ClaimGasRow>(psio::trusted{value});
+         auto expected_key = psio::to_key(ClaimGasRow::key());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               Cause::argument, claimGasRowKey);
+         return row;
+      }
+
+      // The record a chain is held to whose row of the claim gas record is
+      // `row`: the default record where it has none. A row that is no row
+      // of the table is one no put and no delta leaves (each is held to
+      // the row's form): it is the node's own failure and no refusal of
+      // what a service did. (The Rust node says `row does not decode: `
+      // and its reader's words.)
+      claim_gas::Record claimGasRecordOf(std::optional<std::span<const char>> row)
+      {
+         if (!row)
+            return claim_gas::defaultRecord;
+         check(psio::validate_strict<ClaimGasRow>(psio::pssz{}, *row).ok(),
+               "row does not decode: the row of the claim gas record is no ClaimGasRow");
+         return psio::from_pssz<ClaimGasRow>(psio::trusted{*row}).record();
+      }
+
+      // G6 (doc/consensus/claims-build.md, 4.2): whether the transaction a
+      // context runs may make the put that changes the claim gas pair to
+      // `put`. It has a claim, and its own proofs are accepted under the
+      // pair it writes as they were under the pair in force, by what the
+      // check of its proofs left: the runs are not made again (the
+      // library's claim_gas::changedBy). A run that is no transaction
+      // whose proofs were checked changes no pair.
+      //
+      // The rule refuses for four things, in this order: the transaction
+      // has no claim; its budget does not cover its setups under the pair
+      // written; one of its runs is over what that leaves; its runs
+      // together are. The first two need no run: a node that ran no code
+      // of the transaction's claims asks those two (ProofsOf::notRun), by
+      // the same function, with runs that used nothing; the last two it
+      // takes on the producers' word. The Rust node's
+      // `claim_gas_changed_by`.
+      void claimGasChangedBy(claim_gas::Pair put, const ProofsOf& proofs)
+      {
+         std::optional<claim_gas::NotWritten> answer;
+         switch (proofs.kind)
+         {
+            case ProofsOf::notJudged:
+               return;
+            case ProofsOf::unchecked:
+               answer = claim_gas::NotWritten{.kind = claim_gas::NotWritten::noClaim};
+               break;
+            case ProofsOf::checked:
+               answer = claim_gas::changedBy(put, proofs.budget, proofs.runs);
+               break;
+            case ProofsOf::notRun:
+               answer = claim_gas::changedBy(put, proofs.budget,
+                                             std::vector<claim_gas::Run>(proofs.claims));
+               break;
+         }
+         if (answer)
+            fail(Cause::argument, to_string(*answer));
+      }
+
       void verifyWriteConstrained(TransactionContext&               context,
                                   std::span<const char>                key,
                                   std::span<const char>                value,
@@ -810,6 +1028,16 @@ namespace psibase
          {
             if (auto refusal = indexConfigRowRefusal(key, value))
                fail(Cause::argument, *refusal);
+         }
+         else if (table == claimGasTable)
+         {
+            verifyClaimGasPut(key, value, existing, context.blockContext.current.header.blockNum);
+            // G6, after G5 and like it before the put's condition is
+            // looked at: a put whose pair differs from the record there is
+            // held to the proofs of the transaction that makes it.
+            const auto put = psio::from_pssz<ClaimGasRow>(psio::trusted{value}).record();
+            if (!(put.current == claimGasRecordOf(existing).current))
+               claimGasChangedBy(put.current, context.proofs);
          }
          else if (table == codeEntryTable)
             verifyCodeEntriesRow(key, value);
@@ -995,14 +1223,16 @@ namespace psibase
       // doc/consensus/delta-set-attestation.md, section 9) or is not a
       // table of this database: a service neither puts nor removes there.
       // An account's row of code entries (34) is put and removed by a
-      // service: an account with no entry has no row.
+      // service: an account with no entry has no row. The row of the
+      // claim gas record (32) is put by a service and removed by nothing
+      // (verifyRemoveConstrained, verifyNativeRemovalOfDelta).
       bool serviceWrittenNativeTable(NativeTableNum table)
       {
          return table == statusTable || table == codeTable || table == codeByHashTable ||
                 table == configTable || table == transactionWasmConfigTable ||
                 table == proofWasmConfigTable || table == notifyTable ||
                 table == scheduledSnapshotTable || table == indexConfigTable ||
-                table == codeEntryTable;
+                table == claimGasTable || table == codeEntryTable;
       }
 
       // The removal of a row of `native` (of a key with no row nothing is
@@ -1018,6 +1248,9 @@ namespace psibase
          check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
          check(serviceWrittenNativeTable(table), Cause::argument, "Unrecognized key in nativeConstrained");
+         // A chain that has set its pair does not fall back to the default
+         // record (doc/consensus/claims-build.md, 4.2).
+         check(table != claimGasTable, Cause::argument, claimGasRowRemoved);
          if (table == codeTable)
             verifyRemoveCodeRow(context, key, value);
          else if (table == codeByHashTable)
@@ -1122,6 +1355,28 @@ namespace psibase
       }
    }  // namespace
 
+   // A service's put of the row of the claim gas record
+   // (NativeFunctions.hpp). In this order: the row's form (G1) and its
+   // key (G2); then the record's own rule, which is the library's
+   // (claim_gas::written, G3 to G5).
+   void verifyClaimGasPut(std::span<const char>                key,
+                          std::span<const char>                value,
+                          std::optional<std::span<const char>> existing,
+                          BlockNum                             block)
+   {
+      const auto row = verifyClaimGasRow(key, value);
+      // (the key is the table's one key: `existing` is the record's row)
+      const auto before = claimGasRecordOf(existing);
+      if (auto refusal = claim_gas::written(before, row.record(), block))
+         fail(Cause::argument, to_string(*refusal));
+   }
+
+   claim_gas::Record claimGasRecord(Database& database)
+   {
+      const auto key = psio::to_key(ClaimGasRow::key());
+      return claimGasRecordOf(database.kvGetRaw(ClaimGasRow::db, key));
+   }
+
    // A row of `native` that reaches the store without a block that writes
    // it (NativeFunctions.hpp). The tables are those of
    // verifyWriteConstrained and the three the node alone writes; each is
@@ -1172,6 +1427,11 @@ namespace psibase
          verifyDeltaAttestRow(key, value);
       else if (table == recentBlockTable)
          verifyRecentBlockRow(key, value);
+      else if (table == claimGasTable)
+         // (the row alone is looked at: its form and its key. What a put
+         // in a block is held to besides needs the row before and the
+         // block, which a delta does not have.)
+         verifyClaimGasRow(key, value);
       else if (table == codeEntryTable)
          verifyCodeEntriesRow(key, value);
       else if (table == deploymentTable)
@@ -1182,7 +1442,9 @@ namespace psibase
 
    // (A row of the record of recent blocks is never removed: its table is
    // not among these. A row of the deployment tree is, where a leaf goes
-   // or a fork is taken out: it is held to its key.)
+   // or a fork is taken out: it is held to its key. The row of the claim
+   // gas record is never removed either: no block removes it, so the
+   // delta of no block has its removal.)
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;
@@ -1193,8 +1455,8 @@ namespace psibase
          verifyDeploymentRow(key, std::nullopt);
          return;
       }
-      check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
-                table == deltaAttestTable,
+      check((serviceWrittenNativeTable(table) && table != claimGasTable) ||
+                table == deltaCommitTable || table == deltaAttestTable,
             Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
@@ -1211,20 +1473,35 @@ namespace psibase
    //   fails the event; one it may call is paid in gas before anything of
    //   the call is looked at, and its bytes inside it (chargeBytes).
    //
+   // And before all of these, A CALL TO THE NODE BY VERIFY CODE THAT IS
+   // COUNTED (claimGas) is paid before the call is looked at: also one
+   // the node then refuses, and one whose arguments lie outside the
+   // caller's memory. Not an abort, which ends the run. Its bytes are
+   // paid inside it (chargeCopied), once they are found inside the memory
+   // (doc/consensus/claims-build.md, 4.1, "The node's calls"). Before
+   // the call is paid, the pages the instance grew by since it last paid
+   // for its pages are (4.1, "Memory").
+   //
    // Nothing for any other execution: one test.
-#define HOST_ENTERS(name)                                                            \
-   do                                                                                \
-   {                                                                                 \
-      if (inAlloc || transactionContext.aborting || dbMode.indexThread) [[unlikely]] \
-      {                                                                              \
-         static constexpr index_gas::Rule rule = index_gas::rule(#name);             \
-         hostEnter(#name, rule);                                                     \
-      }                                                                              \
+#define HOST_ENTERS(name)                                                                        \
+   do                                                                                            \
+   {                                                                                             \
+      if (inAlloc || transactionContext.aborting || dbMode.indexThread || claimGas) [[unlikely]] \
+      {                                                                                          \
+         static constexpr index_gas::Rule rule = index_gas::rule(#name);                         \
+         hostEnter(#name, rule);                                                                 \
+      }                                                                                          \
    } while (false)
 
    void NativeFunctions::hostEnter(std::string_view name, index_gas::Rule rule)
    {
       const bool isAbort = name == "abortMessage";
+      if (claimGas && !isAbort)
+      {
+         if (payGrownAtCall)
+            payGrownAtCall(*this);
+         claimCharge(claim_draws::call);
+      }
       if (inAlloc && !isAbort)
          fail(Cause::refused, std::string(name) + " was called while psibase_alloc runs");
       if (!isAbort && name != "emitEvent")
@@ -1249,6 +1526,26 @@ namespace psibase
       // any.)
       if (takeGas && !takeGas(*this, gas))
          fail(Cause::gas, "the event is out of gas");
+   }
+
+   void NativeFunctions::claimCharge(std::uint64_t gas)
+   {
+      // A run that has less has none from here on
+      if (takeGas && !takeGas(*this, gas))
+         failClaimRunOver();
+   }
+
+   void NativeFunctions::chargeCopied(std::uint64_t bytes)
+   {
+      if (claimGas) [[unlikely]]
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(bytes, claim_draws::byteCopied, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         claimCharge(gas);
+         return;
+      }
+      chargeBytes(bytes);
    }
 
    void NativeFunctions::chargeBytes(std::uint64_t bytes)
@@ -1296,7 +1593,7 @@ namespace psibase
       if (destSize > 0)
       {
          const auto count = std::min(bytes.size(), static_cast<std::size_t>(destSize));
-         chargeBytes(count);
+         chargeCopied(count);
          // The whole destination is the instance's, whatever is written
          auto room = bytesAt(dest, static_cast<std::uint32_t>(destSize));
          // (as memmove: what is delivered may be bytes of the same memory)
@@ -1311,7 +1608,7 @@ namespace psibase
       const auto count = std::min(bytes.size(), cap);
       if (count == 0)
          return static_cast<std::int64_t>(full) << 32;
-      chargeBytes(count);
+      chargeCopied(count);
       check(hasAlloc, Cause::alloc, "the service has no psibase_alloc");
       check(callerAlloc != nullptr && setRemainingStack != nullptr, Cause::node,
             "the engine gives a host function no way to the caller's psibase_alloc");
@@ -1492,7 +1789,7 @@ namespace psibase
    {
       HOST_ENTERS(writeConsole);
       const auto str = bytesAt(strPtr, len);
-      chargeBytes(str.size());
+      chargeCopied(str.size());
       // Console output goes to the trace and nowhere else
       if (!transactionContext.tracing)
          return;
@@ -1581,6 +1878,15 @@ namespace psibase
          if (__builtin_mul_overflow(std::uint64_t{data.size()}, index_gas::sha256Byte, &gas))
             gas = std::numeric_limits<std::uint64_t>::max();
          chargeGas(gas);
+      }
+      // A counted run of verify code: a hashed byte in place of a copied
+      // one, and nothing for the 32 bytes written
+      else if (claimGas) [[unlikely]]
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(std::uint64_t{data.size()}, claim_draws::byteHashed, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         claimCharge(gas);
       }
       // No check of the run's mode: the answer depends on the caller's
       // memory alone. The two ranges may overlap: the digest is complete
@@ -1715,7 +2021,11 @@ namespace psibase
       // the result.
       std::int32_t callService(NativeFunctions& self, const Action& act, std::uint64_t flagsRaw)
       {
-         auto& tc               = self.transactionContext;
+         auto& tc = self.transactionContext;
+         // (said before the node looks at the call: what ends the run
+         // before this line leaves no run a token could stand for)
+         if (self.dbMode.verifyOnly)
+            tc.verifyMadeCall = true;
          auto& transactionStack = tc.remainingStack;
          auto  saved            = transactionStack;
          auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};
@@ -1730,6 +2040,14 @@ namespace psibase
          {
             check(self.dbMode.isSync && !self.dbMode.isSubjective && !self.dbMode.indexThread,
                   Cause::refused, "Can only change run mode in a transaction");
+         }
+         else if (flags == CallFlags::runModeVerify)
+         {
+            // A service has a claim checked (claims-build.md, 3.5): from a
+            // transaction's run and from a node's own runs. Verify code of
+            // either kind calls verify code with no flag.
+            check(!self.dbMode.verifyOnly, Cause::refused,
+                  "Can only change run mode in a transaction");
          }
          else if (flags != CallFlags::none)
          {
@@ -1747,6 +2065,21 @@ namespace psibase
          // is then told, with what the service passed to abortMessage.
          auto run = [&](ActionTrace& trace)
          {
+            // THE GAS GOES WITH THE CALL (doc/consensus/claims-build.md,
+            // 4.4, "The order of calls"): a run that is counted has one
+            // count, across every code it enters. What the caller has left
+            // is what the callee is given, from the first operator it
+            // runs, and what the callee leaves is the caller's again,
+            // however the call ended (a callee that used it all leaves the
+            // caller none).
+            const bool counted = tc.fuel.has_value();
+            if (counted && self.gasLeft)
+               tc.fuel = self.gasLeft(self);
+            auto handBack = psibase::finally{[&]
+                                             {
+                                                if (counted && tc.fuel && self.setGas)
+                                                   self.setGas(self, *tc.fuel);
+                                             }};
             try
             {
                tc.serviceAbort = false;
@@ -1764,7 +2097,13 @@ namespace psibase
                if (!tc.serviceAbort || tc.blockContext.deferral)
                   throw;
                tc.serviceAbort = false;
-               tc.aborting     = true;
+               // The abort of code a service had asked (claims-build.md,
+               // 3.5) is an answer: the caller is told and its run goes
+               // on. The code wrote nothing and its instances are gone.
+               // The abort of any other callee fails the transaction
+               // whatever the caller does next.
+               if (flags != CallFlags::runModeVerify)
+                  tc.aborting = true;
                return true;
             }
             // A service that was told of an abort must itself abort. One
@@ -1777,7 +2116,12 @@ namespace psibase
          {
             // -size(error) - 1: negative says this is the error and not the
             // result, and an empty error (-1) is not an empty result (0).
-            setResult(self, std::vector<char>(tc.abortError));
+            // (the abort of code a service had asked is an answer: nothing
+            // of it is kept for a later abort)
+            if (flags == CallFlags::runModeVerify)
+               setResult(self, std::exchange(tc.abortError, {}));
+            else
+               setResult(self, std::vector<char>(tc.abortError));
             return -static_cast<std::int32_t>(self.result_value.size()) - 1;
          };
 
@@ -1811,7 +2155,7 @@ namespace psibase
    {
       HOST_ENTERS(call);
       const auto args = bytesAt(argsPtr, argsLen);
-      chargeBytes(args.size());
+      chargeCopied(args.size());
       // The arguments are read out of the caller's memory before anything
       // runs: the callee may be this instance, and its destination may lie
       // over them.
@@ -1837,7 +2181,7 @@ namespace psibase
    {
       HOST_ENTERS(setRetval);
       const auto data = bytesAt(dataPtr, len);
-      chargeBytes(data.size());
+      chargeCopied(data.size());
       currentActContext->actionTrace.rawRetval.assign(data.begin(), data.end());
       clearResult(*this);
    }
@@ -1923,7 +2267,9 @@ namespace psibase
    {
       HOST_ENTERS(exportHandles);
       const std::span<const char> data = bytesAt(dataPtr, len);
-      using Handles                    = std::vector<KvHandle>;
+      // (an index service is refused this call before it is looked at)
+      chargeCopied(data.size());
+      using Handles = std::vector<KvHandle>;
       check(psio::validate_strict<Handles>(psio::pssz{}, data).ok(), Cause::argument,
             "Expected list of handles");
       auto handles = psio::pssz_view<Handles>{data};
@@ -2080,8 +2426,12 @@ namespace psibase
                return;
          }
          if (write)
+         {
             database.kvPutRaw(bucketDb, {fullKey.data(), fullKey.size()},
                               {value.data(), value.size()});
+            if (bucketDb == DbId::native)
+               checkClaimedCodeStays(transactionContext, fullKey);
+         }
       }
 
       // kvRemove of a key of the handle, given whole (with the handle's
@@ -2119,6 +2469,8 @@ namespace psibase
             noteRunRemoved(transactionContext, fullKey);
          }
          database.kvRemoveRaw(bucketDb, fullKey);
+         if (bucketDb == DbId::native)
+            checkClaimedCodeStays(transactionContext, fullKey);
       }
    }  // namespace
 
@@ -2546,20 +2898,54 @@ namespace psibase
       return psio::to_pssz(transactionContext.storageUsage);
    }
 
+   // The accounts this execution has called so far in its own run mode
+   // (doc/consensus/service-count.md, "What a privileged service is told")
+   std::int64_t NativeFunctions::getCalledServices(std::uint32_t dest, std::int32_t destSize)
+   {
+      HOST_ENTERS(getCalledServices);
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "getCalledServices requires privileges");
+      const auto names = transactionContext.calledServices();
+      return deliver(names, names.size(), dest, destSize);
+   }
+
+   namespace
+   {
+      // VERIFY CODE, OF EITHER KIND, OPENS, COMMITS AND ABORTS NO SECTION OF
+      // THE NODE'S OWN DATA (doc/consensus/claims-build.md, 3.2: the table
+      // of what the run of a claim is refused, and "A producer's claim").
+      // What such code decides hangs on its arguments and on the code it
+      // calls. It could open no database of a section in any case; but
+      // the calls themselves touch the state of the node's own data, and
+      // where the context writes, the first of them takes the one lock of
+      // that data until the action ends. So the three are refused
+      // outright, by the mode alone: the code a claim names by its hash
+      // and a listed verify service alike. The Rust node's
+      // no_sections_in_verify, its words and its cause.
+      void noSectionsInVerify(const DbMode& mode)
+      {
+         check(!mode.verifyOnly, Cause::refused,
+               "subjective sections are disabled during proof verification");
+      }
+   }  // namespace
+
    void NativeFunctions::checkoutSubjective()
    {
       HOST_ENTERS(checkoutSubjective);
+      noSectionsInVerify(dbMode);
       database.checkoutSubjective();
    }
    bool NativeFunctions::commitSubjective()
    {
       HOST_ENTERS(commitSubjective);
+      noSectionsInVerify(dbMode);
       return database.commitSubjective(*transactionContext.blockContext.systemContext.sockets,
                                        transactionContext.ownedSockets);
    }
    void NativeFunctions::abortSubjective()
    {
       HOST_ENTERS(abortSubjective);
+      noSectionsInVerify(dbMode);
       database.abortSubjective();
    }
 

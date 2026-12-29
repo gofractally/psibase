@@ -251,7 +251,7 @@ namespace
       {
          std::vector<Producer> result;
          for (auto name : names)
-            result.push_back(Producer{AccountNumber{name}, key(name).get()});
+            result.push_back(Producer{AccountNumber{name}, claimOf(key(name).key())});
          return BftConsensus{std::move(result)};
       }
       // The commits of the block `id` by `names`, in the order a confirm
@@ -262,7 +262,7 @@ namespace
          std::vector<ProducerConfirm> result;
          for (auto name : names)
          {
-            const auto claim = key(name).get();
+            const auto claim = claimOf(key(name).key());
             const auto message =
                 serializeUnsignedMessage(CommitMessage{id, AccountNumber{name}, claim});
             result.push_back(
@@ -277,7 +277,7 @@ namespace
          SignedBlock copy = block.block.block->unpack();
          const auto  info = block.info();
          const auto  name = info.header.producer.str();
-         copy.signature   = key(name).prove(BlockSignatureInfo(info), key(name).get());
+         copy.signature   = key(name).prove(BlockSignatureInfo(info), claimOf(key(name).key()));
          if (aux)
             copy.auxConsensusData = std::move(*aux);
          TestBlock result{BlockMessage{copy}, block.state};

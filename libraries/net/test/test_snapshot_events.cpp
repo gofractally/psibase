@@ -366,3 +366,174 @@ TEST_CASE("a snapshot between nodes carries the databases of index threads 1 to 
       untouched();
    }
 }
+
+// A SNAPSHOT FROM A PEER WHOSE STATE HOLDS LIMITS NO BLOCK COULD HAVE
+// WRITTEN IS REFUSED (doc/consensus/claims-build.md, 4.3, "Where limits
+// are held"). The rows of a snapshot are stored as they come, with no
+// write of a service. What says they are the chain's is the producers'
+// signatures over the checksum of the state; whether this node runs code
+// under the limits of that state is the node's own to say, and it says so
+// after the state's checksum and before anything of the snapshot is its
+// own (ForkDb::apply_snapshot, verifyStateLimits): the two rows of
+// limits, and the limits for proofs the state's consensus announces,
+// those in office and those of a change that is pending.
+//
+// The states are made here by a put of the test's own hand, and are
+// signed as they are: the producers of this chain have no key. The twins:
+// a_peers_snapshot_whose_state_holds_limits_no_block_could_have_written_is_refused
+// and
+// a_peers_snapshot_whose_consensus_announces_limits_no_block_could_have_written_is_refused
+// (rust/node/psinode/tests/light_records.rs).
+TEST_CASE(
+    "a snapshot between nodes whose state holds limits no block could have written is "
+    "refused",
+    "[snapshot][limits]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+   auto&                 chain   = node.nodes[0].chain();
+   auto*                 context = node.nodes.nodes[0]->system.get();
+   auto&                 shared  = context->sharedDatabase;
+   auto                  writer  = shared.createWriter();
+   REQUIRE(chain.get_head_state()->blockNum() == 2);
+   const auto firstBlock = chain.lightHeaderOfState(chain.get_head_state());
+   // A block after the first, so that the four are the producers
+   auto block1 = makeBlock(node.headState(), "b", 5);
+   node.send(makeViewChange("b", 5));
+   node.send(makeViewChange("c", 5));
+   node.send(block1);
+   const auto* head = chain.get_head_state();
+   REQUIRE(head->blockId() == block1.id());
+   REQUIRE(head->revision);
+   const auto id = head->blockId();
+   // (a signature is a name and the claim of that producer, which is
+   // empty)
+   std::vector<snapshot::StateSignature> signatures;
+   for (const auto& [name, claim] : head->producers->activeProducers)
+      signatures.push_back({name, claim});
+
+   // What the node says to a snapshot of the head's state with `change`
+   // put into it, whole and with the checksum of that state as the signed
+   // one. "taken": every check passed, and the node, which has executed
+   // the block, has no use for the snapshot.
+   const auto applied = [&](auto&& change)
+   {
+      ConstRevisionPtr state;
+      {
+         Database db{shared, head->revision};
+         auto     session = db.startWrite(writer);
+         change(db);
+         state = db.getModifiedRevision();
+      }
+      const auto     checksum = BuildStateChecksum{state, shared}();
+      SnapshotLoader loader{std::make_unique<LightHeaderState>(context, head), id};
+      loader.revision                      = shared.emptyRevision();
+      loader.validator->records.firstBlock = firstBlock;
+      for (const auto& part : partsOf(context, state))
+         chain.add_to_snapshot(loader, part.db, part.low, part.high, part.rows);
+      REQUIRE(loader.complete());
+      REQUIRE(BuildStateChecksum{loader.revision, shared}() == checksum);
+      BlockHeaderState* loaded = nullptr;
+      auto              result =
+          refusal([&] { loaded = chain.apply_snapshot(std::move(loader), checksum, signatures); });
+      CHECK(!loaded);
+      // Nothing of a snapshot that is refused is the node's
+      CHECK(chain.get_head_state() == head);
+      CHECK(chain.get_head_state()->revision == head->revision);
+      return result;
+   };
+   const std::string refused = "Snapshot holds limits no block could have written: ";
+   const auto        putRow  = [](Database& db, NativeTableNum table, auto&& change)
+   {
+      auto row = WasmConfigRow::defaultFor(table);
+      change(row);
+      db.kvPut(WasmConfigRow::db, WasmConfigRow::key(table), row);
+   };
+   const auto putConsensus = [](Database& db, auto&& change)
+   {
+      auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(status.has_value());
+      change(status->consensus);
+      db.kvPut(StatusRow::db, statusKey(), *status);
+   };
+
+   // The state as it is, and with limits a block could have written
+   CHECK(applied([](Database&) {}) == taken);
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putRow(db, proofWasmConfigTable,
+                       [](WasmConfigRow& row) { row.vmOptions.max_pages = 512; });
+                putRow(db, transactionWasmConfigTable,
+                       [](WasmConfigRow& row) { row.vmOptions.max_pages = 513; });
+             }) == taken);
+
+   // THE TWO ROWS OF LIMITS
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putRow(db, proofWasmConfigTable,
+                       [](WasmConfigRow& row) { row.vmOptions.max_pages = 513; });
+             }) ==
+         refused + "wasm configuration for proofs: max_pages is 513, above its ceiling of 512");
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putRow(db, proofWasmConfigTable,
+                       [](WasmConfigRow& row) { row.vmOptions.max_table_elements = 8193; });
+             }) == refused +
+                       "wasm configuration for proofs: max_table_elements is 8193, above its "
+                       "ceiling of 8192");
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putRow(db, proofWasmConfigTable,
+                       [](WasmConfigRow& row) { row.vmOptions.max_stack_bytes = 47; });
+             }) == refused + "wasm configuration: max_stack_bytes is 47, under its floor of 48");
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putRow(db, transactionWasmConfigTable,
+                       [](WasmConfigRow& row) { row.vmOptions.max_stack_bytes = 0; });
+             }) == refused + "wasm configuration: max_stack_bytes is 0, under its floor of 24");
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putRow(db, transactionWasmConfigTable,
+                       [](WasmConfigRow& row) { row.numExecutionMemories = 0; });
+             }) == refused + "numExecutionMemories too small for a service to run");
+   // (a row that is no row of limits)
+   CHECK(applied(
+             [&](Database& db)
+             {
+                const auto key = psio::to_key(WasmConfigRow::key(proofWasmConfigTable));
+                db.kvPutRaw(DbId::native, key, chars("no row"));
+             }) == refused + "WasmConfigRow has invalid format");
+
+   // THE LIMITS FOR PROOFS ITS CONSENSUS ANNOUNCES: those in office
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putConsensus(db, [](JointConsensus& consensus)
+                             { consensus.current.wasmConfig.vmOptions.max_stack_bytes = 0; });
+             }) == refused + "wasm configuration: max_stack_bytes is 0, under its floor of 48");
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putConsensus(db, [](JointConsensus& consensus)
+                             { consensus.current.wasmConfig.vmOptions.max_pages = 513; });
+             }) ==
+         refused + "wasm configuration for proofs: max_pages is 513, above its ceiling of 512");
+   // and those of a change that is pending, which the headers that come
+   // with a snapshot were not asked for
+   CHECK(applied(
+             [&](Database& db)
+             {
+                putConsensus(db,
+                             [](JointConsensus& consensus)
+                             {
+                                consensus.next = PendingConsensus{consensus.current, 3};
+                                consensus.next->consensus.wasmConfig.numExecutionMemories = 65;
+                             });
+             }) == refused + "numExecutionMemories too big");
+}

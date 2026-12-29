@@ -68,8 +68,13 @@ namespace psibase::vm
       {
          return false;
       }
-      // Whether the modules of this cache count gas (WasmCache::metered).
+      // Whether the modules of this cache count an index thread's gas
+      // (WasmCache::metered); not a cache of a claim's run, which counts
+      // gas too (isForClaims).
       virtual bool           isMetered() const { return false; }
+      // Whether the modules of this cache count a claim's gas
+      // (WasmCache::forClaims).
+      virtual bool           isForClaims() const { return false; }
       virtual WasmCacheStats stats() const { return {}; }
       // Whether a compile of this code that compileAhead ran or started has
       // ended without a module, and none has been made since: this node's
@@ -218,7 +223,8 @@ namespace psibase::vm
                                               const VMOptions&    vmOptions,
                                               Memory&             memory,
                                               Cache&              cache,
-                                              AccountNumber       service);
+                                              const Named&        named,
+                                              bool                called);
       // Whether the engine can run services with debugging support (see
       // serviceDebugging). Its caches read that setting when they are made.
       bool serviceDebugging = false;
@@ -226,6 +232,11 @@ namespace psibase::vm
       // (WasmCache::metered). Null in an engine that cannot count it.
       std::shared_ptr<Cache> (*makeMeteredCache)(std::uint32_t                   cacheSize,
                                                  std::shared_ptr<NativeAotCache> artifacts) =
+          nullptr;
+      // As makeCache, for a cache whose modules count a claim's gas
+      // (WasmCache::forClaims). Null in an engine that cannot count it.
+      std::shared_ptr<Cache> (*makeClaimsCache)(std::uint32_t                   cacheSize,
+                                                std::shared_ptr<NativeAotCache> artifacts) =
           nullptr;
    };
 

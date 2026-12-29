@@ -131,10 +131,8 @@ namespace psibase
       float_profile = *profile;
       const char* only = std::getenv("PSIBASE_NATIVE_AOT_CACHE_ONLY");
       native_aot_cache_only = only && std::string_view(only) == "1";
-      if (max_pages > 65536)
-         throw std::runtime_error("native WASM policy exceeds memory32 page limit");
-      if (max_stack_bytes > std::numeric_limits<std::int32_t>::max())
-         throw std::runtime_error("native WASM stack policy exceeds signed code-offset limit");
+      if (auto words = nativePolicyRefusal(*this))
+         throw std::runtime_error(std::string(*words));
    }
 
    std::array<std::uint8_t, 32> NativeVMOptions::native_aot_identity(
@@ -171,23 +169,68 @@ namespace psibase
       if (nativeArtifacts) nativeArtifacts->store(identity, artifact);
    }
 
-   void checkVMOptionCeilings(const VMOptions& options)
+   std::optional<std::string> vmOptionCeilingsRefusal(const VMOptions& options)
    {
       for (const auto& entry : vmOptionCeilings)
          if (options.*entry.member > entry.ceiling)
-            // (of a row a service writes: the argument's)
-            fail(Cause::argument, "wasm configuration: " + std::string(entry.name) + " is " +
-                                      std::to_string(options.*entry.member) +
-                                      ", above its ceiling of " + std::to_string(entry.ceiling));
+            return "wasm configuration: " + std::string(entry.name) + " is " +
+                   std::to_string(options.*entry.member) + ", above its ceiling of " +
+                   std::to_string(entry.ceiling);
+      return std::nullopt;
+   }
+
+   void checkVMOptionCeilings(const VMOptions& options)
+   {
+      if (auto words = vmOptionCeilingsRefusal(options))
+         // (of a row a service writes: the argument's)
+         fail(Cause::argument, *words);
+   }
+
+   std::optional<std::string> stackFloorRefusal(const VMOptions& options, std::uint32_t floor)
+   {
+      if (options.max_stack_bytes < floor)
+         return "wasm configuration: max_stack_bytes is " +
+                std::to_string(options.max_stack_bytes) + ", under its floor of " +
+                std::to_string(floor);
+      return std::nullopt;
    }
 
    void checkStackFloor(const VMOptions& options, std::uint32_t floor)
    {
-      if (options.max_stack_bytes < floor)
+      if (auto words = stackFloorRefusal(options, floor))
          // (of a row a service writes: the argument's)
-         fail(Cause::argument, "wasm configuration: max_stack_bytes is " +
-                                   std::to_string(options.max_stack_bytes) +
-                                   ", under its floor of " + std::to_string(floor));
+         fail(Cause::argument, *words);
+   }
+
+   void checkStackSetting(const VMOptions& options)
+   {
+      check(std::uint64_t(options.max_stack_bytes) * entryNativeBytesPerBudget <=
+                entryNativeStackBytes,
+            Cause::node,
+            "max_stack_bytes is larger than the wasmtime engine's native stack allows");
+   }
+
+   std::optional<std::string_view> nativePolicyRefusal(const VMOptions& options)
+   {
+      if (options.max_pages > 65536)
+         return "native WASM policy exceeds memory32 page limit";
+      if (options.max_stack_bytes >
+          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
+         return "native WASM stack policy exceeds signed code-offset limit";
+      return std::nullopt;
+   }
+
+   void checkLimitsAdmitCodeByHash(const VMOptions& options)
+   {
+      if (auto words = nativePolicyRefusal(options))
+         fail(Cause::code, *words);
+   }
+
+   void checkStackEntersClaimedCode(const VMOptions& options)
+   {
+      // (the engine's words for a run that has too little stack left)
+      if (stackFloorRefusal(options, proofStackFloor))
+         fail(Cause::stack, "stack overflow");
    }
 
    VMOptions vmOptionsAtCeiling()

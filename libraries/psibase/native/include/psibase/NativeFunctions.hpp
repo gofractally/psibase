@@ -54,10 +54,38 @@ namespace psibase
       // counted (the thread of the services that cannot fail). Set by the
       // engine that counts gas.
       bool (*takeGas)(NativeFunctions&, std::uint64_t gas) = nullptr;
+      // THE INSTANCE IS OF THE ENGINES THAT COUNT A CLAIM'S GAS
+      // (WasmCache::forClaims): its calls to the node are paid from its
+      // gas (doc/consensus/claims-build.md, 4.1, "The node's calls";
+      // psibase/claimDraws.hpp). Set by the engine, once, where the
+      // context is made.
+      bool claimGas = false;
+      // The gas the running instance has left, and what it may use from
+      // here on: for the call between codes, with which the gas of a
+      // counted run goes (4.4, "The order of calls"). Nothing, and nothing
+      // set, where no gas is counted. Set by the engine that counts gas.
+      std::optional<std::uint64_t> (*gasLeft)(NativeFunctions&) = nullptr;
+      void (*setGas)(NativeFunctions&, std::uint64_t gas)       = nullptr;
+      // Draws, from the gas of the running instance, the pages its memory
+      // grew by since the run last paid for its pages (4.1, "Memory"): at
+      // a call to the node by a counted run of verify code, before the
+      // call is charged or looked at. A run that cannot pay is over its
+      // budget. Set by the engine that counts a claim's gas.
+      void (*payGrownAtCall)(NativeFunctions&) = nullptr;
       // Every host function begins here when the instance is making room
-      // (inAlloc), the transaction is aborting or the service is an index
-      // service: refused, or paid for.
+      // (inAlloc), the transaction is aborting, the service is an index
+      // service or the run is a counted claim's: refused, or paid for.
       void hostEnter(std::string_view name, index_gas::Rule rule);
+      // A counted run of verify code pays `gas` from its instance, or is
+      // over its budget (failClaimRunOver).
+      void claimCharge(std::uint64_t gas);
+      // THE BYTES THE NODE COPIES out of or into the caller's memory, in
+      // the calls verify code may make: a counted run of verify code pays
+      // claim_draws::byteCopied for each and nothing more; any other
+      // execution pays as for the bytes of any call (chargeBytes). Taken
+      // once the bytes are found inside the memory and before they are
+      // copied.
+      void chargeCopied(std::uint64_t bytes);
       // An index service enters a host function: refused, or paid for.
       void indexEnter(std::string_view name, index_gas::Rule rule);
       // An index service pays `gas`, or its event is out of gas.
@@ -246,6 +274,15 @@ namespace psibase
       // this one. For a transaction; any service. One execution is answered
       // sequenceShare times and no more.
       std::uint64_t getSequence();
+      // The accounts this execution has called so far in its own run mode
+      // (doc/consensus/service-count.md, "What a privileged service is
+      // told"; doc/consensus/host-api.md, section 10): 8 bytes each, the
+      // low byte first, the lowest number first, by the destination rule.
+      // For a privileged service: code named by its hash has no flag and
+      // is refused in the same words. An index service is refused before
+      // this (index_gas::rules). The twin of the Rust node's
+      // get_called_services.
+      std::int64_t getCalledServices(std::uint32_t dest, std::int32_t destSize);
 
       // Plain files of the calling node-local service (FileStore.hpp)
       std::int32_t fileAppend(std::uint32_t name,
@@ -286,6 +323,7 @@ namespace psibase
    //   12 scheduledSnapshot  the form, the key
    //   25 deltaCommit        the form, the key (the node alone writes
    //   26 deltaAttest        these; they are state as the others are)
+   //   32 claim gas          the form, the key (never removed)
    //   34 code entries       the canonical form (codeEntriesRowRefusal):
    //                         the form, the key, the account, the entries
    //   any other             refused
@@ -300,6 +338,42 @@ namespace psibase
    // The removal of a row of `native` likewise: the key is of one of the
    // tables above.
    void verifyNativeRemovalOfDelta(std::span<const char> key);
+
+   // THE CLAIM GAS RECORD'S ROW (native table 32,
+   // doc/consensus/claims-build.md, 4.2). The texts of a put for the
+   // row's form and its key, and of its removal; the texts of the
+   // record's own rule are the library's (claim_gas::NotWritten). The
+   // Rust node's CLAIM_GAS_ROW_FORMAT, CLAIM_GAS_ROW_KEY and
+   // CLAIM_GAS_ROW_REMOVED; `table.removed` of
+   // doc/consensus/vectors/claim-gas.json.
+   inline constexpr std::string_view claimGasRowFormat  = "ClaimGasRow has invalid format";
+   inline constexpr std::string_view claimGasRowKey     = "ClaimGasRow has incorrect key";
+   inline constexpr std::string_view claimGasRowRemoved = "the claim gas record is not removed";
+
+   // A service's put of the row of the claim gas record, in the block
+   // with the number `block`, where `existing` is the row under `key`
+   // before the put. In this order: the row's form (G1) and its key (G2);
+   // then the record's own rule, which is the library's
+   // (claim_gas::written, G3 to G5): a put that keeps the pair in force
+   // keeps the whole record, and one that changes the pair is made no
+   // sooner than 1,048,576 blocks after the last change and is the record
+   // changed in this block. No value of the limit or the setup is
+   // refused. Throws with the text of the first that fails; a refusal
+   // fails the put and its transaction. What a put that CHANGES the pair
+   // is held to besides (G6: the proofs of the transaction that makes it)
+   // is asked where the put is made, of the context that makes it. The
+   // twin is native_functions::verify_claim_gas_put, held to the same
+   // cases (`table.puts` of doc/consensus/vectors/claim-gas.json).
+   void verifyClaimGasPut(std::span<const char>                key,
+                          std::span<const char>                value,
+                          std::optional<std::span<const char>> existing,
+                          BlockNum                             block);
+
+   // The claim gas record of the state `database` reads: the row of
+   // native table 32, or the default record where the chain never wrote
+   // one. A row that is not a row of the table is an error: no put and no
+   // delta leaves one. The twin is native_functions::claim_gas_record.
+   claim_gas::Record claimGasRecord(Database& database);
 
    // WHAT A ROW COSTS in the count of storage
    // (doc/consensus/storage-billing.md): storageCost of its key and its

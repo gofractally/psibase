@@ -353,6 +353,170 @@ namespace psibase
             return {.refusal = Refusal::togetherOver};
          return {.gas = gas(pair.limit, pattern)};
       }
+
+      /// The record of a chain that never set a pair (it has no row in
+      /// native table 32, `ClaimGasRow`): the default pair as both pairs,
+      /// never changed (the Rust library's `DEFAULT_RECORD`). PROVISIONAL
+      /// as that pair is.
+      inline constexpr Record defaultRecord{.current     = defaultPair,
+                                            .previous    = defaultPair,
+                                            .changeBlock = 0};
+
+      /// Why a put of the record is refused (doc/consensus/claims-build.md,
+      /// 4.2: G3 to G6; the Rust library's `NotWritten`).
+      struct NotWritten
+      {
+         enum Kind
+         {
+            /// It keeps the pair in force and is not the record that is
+            /// there.
+            withoutPair,
+            /// It changes the pair, and the pair may not change in this
+            /// block.
+            tooSoon,
+            /// It changes the pair and is not the record changed in this
+            /// block.
+            notRecorded,
+            /// It changes the pair, and the transaction that makes it has
+            /// no claim.
+            noClaim,
+            /// It changes the pair, and the proofs of the transaction that
+            /// makes it are not accepted under the pair it writes:
+            /// `refusal` says why.
+            notAccepted,
+         };
+         Kind kind = withoutPair;
+         /// Set with `notAccepted`, and with no other kind
+         std::optional<Refusal> refusal;
+         friend bool            operator==(const NotWritten&, const NotWritten&) = default;
+      };
+
+      /// The text a node refuses with
+      inline std::string to_string(const NotWritten& why)
+      {
+         switch (why.kind)
+         {
+            case NotWritten::withoutPair:
+               return "ClaimGasRow changes its record without its pair";
+            case NotWritten::tooSoon:
+               return "the claim gas pair changed less than 1,048,576 blocks ago";
+            case NotWritten::notRecorded:
+               return "ClaimGasRow does not record its change";
+            case NotWritten::noClaim:
+               return "a transaction with no claim does not change the claim gas pair";
+            case NotWritten::notAccepted:
+               return "this transaction's proofs are not accepted under the claim gas pair it "
+                      "writes: " +
+                      std::string{why.refusal ? to_string(*why.refusal) : std::string_view{}};
+         }
+         return {};
+      }
+
+      /// Whether the record `put` may be written where the record is
+      /// `before`, in block `block` (doc/consensus/claims-build.md, 4.2: G3
+      /// to G5; the Rust library's `written`). Nothing: it may. A put that
+      /// keeps the pair in force keeps the whole record: it is the record
+      /// put again. A put that changes the pair is made where the pair may
+      /// change (`mayChange`) and is the record changed in this block
+      /// (`changed`): the pair that was in force as its previous pair, this
+      /// block as its change block. No value of a limit or a setup is
+      /// refused.
+      constexpr std::optional<NotWritten> written(const Record& before,
+                                                  const Record& put,
+                                                  std::uint32_t block)
+      {
+         if (put.current == before.current)
+         {
+            if (put == before)
+               return std::nullopt;
+            return NotWritten{.kind = NotWritten::withoutPair};
+         }
+         if (!mayChange(before, block))
+            return NotWritten{.kind = NotWritten::tooSoon};
+         if (!(put == changed(before, block, put.current)))
+            return NotWritten{.kind = NotWritten::notRecorded};
+         return std::nullopt;
+      }
+
+      /// A PAGE OF MEMORY IS PAID FOR (doc/consensus/claims-build.md, 4.1,
+      /// "Memory"): each 64 KiB page that an instance of verify code holds,
+      /// those its memory is made with and those it grows by, costs the
+      /// chain's `setup` divided by this, ROUNDED DOWN. No third number in
+      /// the chain's record: a chain that sets its `setup` sets its page. A
+      /// `setup` under 4 makes a page free. (The Rust library's
+      /// `PAGES_A_SETUP`.)
+      inline constexpr std::uint64_t pagesASetup = 4;
+
+      /// What one page costs under a `setup` (`pagesASetup`).
+      constexpr std::uint64_t page(std::uint64_t setup)
+      {
+         return setup / pagesASetup;
+      }
+
+      /// What the check of one claim keeps of its run, apart from the pair
+      /// it was made under: so that what the run used can be said again
+      /// under another pair without making the run again (`changedBy`).
+      struct Run
+      {
+         /// What the run used but for what hangs on the pair: the engine's
+         /// count and the node's charges for its calls.
+         std::uint64_t counted = 0;
+         /// How many codes it called: each drew one `setup`.
+         std::uint64_t called = 0;
+         /// How many 64 KiB pages of memory its instances held, its own
+         /// and those of the codes it called: each drew one `page`.
+         std::uint64_t pages = 0;
+
+         /// What the run used under `pair`, beyond the claim's own setup.
+         /// (Each product fits 128 bits; their sum is held at the largest
+         /// number where it does not, which is over every limit.)
+         constexpr unsigned __int128 used(Pair pair) const
+         {
+            const unsigned __int128 most  = ~static_cast<unsigned __int128>(0);
+            const unsigned __int128 calls = static_cast<unsigned __int128>(called) * pair.setup;
+            const unsigned __int128 held = static_cast<unsigned __int128>(pages) * page(pair.setup);
+            unsigned __int128       sum  = counted;
+            sum                          = calls > most - sum ? most : sum + calls;
+            sum                          = held > most - sum ? most : sum + held;
+            return sum;
+         }
+         friend bool operator==(const Run&, const Run&) = default;
+      };
+
+      /// Whether a transaction may make the put that CHANGES the pair to
+      /// `put` (doc/consensus/claims-build.md, 4.2: G6; the Rust library's
+      /// `changed_by`). Nothing: it may. A change is made by a transaction
+      /// that has a claim and whose own proofs are accepted under the pair
+      /// it writes, as they were under the pair in force: so whoever
+      /// changed the pair has shown, in the same transaction, that the same
+      /// signers can change it again. A transaction with no claim shows
+      /// nothing of what the new pair lets through, and changes none.
+      ///
+      /// `pattern` is the transaction's `claimBudget`. `runs` has, for each
+      /// of its claims in their order, what the check of 4.3 kept of its
+      /// run (`Run`). The runs are not made again: under `put` a run used
+      /// what `Run::used` says, and the budget rules are those of every
+      /// transaction (`runLimit`, `settle`).
+      constexpr std::optional<NotWritten> changedBy(Pair                 put,
+                                                    std::uint16_t        pattern,
+                                                    std::span<const Run> runs)
+      {
+         if (runs.empty())
+            return NotWritten{.kind = NotWritten::noClaim};
+         const Outcome limit = runLimit(put, pattern, runs.size());
+         if (!limit)
+            return NotWritten{.kind = NotWritten::notAccepted, .refusal = limit.refusal};
+         for (const auto& run : runs)
+            if (run.used(put) > limit.gas)
+               return NotWritten{.kind = NotWritten::notAccepted, .refusal = Refusal::runOver};
+         // (No run is over the limit here, so the sum fits its 128 bits.)
+         unsigned __int128 sum = 0;
+         for (const auto& run : runs)
+            sum += run.used(put);
+         if (sum > limit.gas)
+            return NotWritten{.kind = NotWritten::notAccepted, .refusal = Refusal::togetherOver};
+         return std::nullopt;
+      }
    }  // namespace claim_gas
 
    /// What a signer reads from the node just before it signs

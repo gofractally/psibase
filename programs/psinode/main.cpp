@@ -2778,7 +2778,8 @@ void run(const std::string&                        db_path,
          boost::asio::post(chainContext,
                            [&prover, callback = std::move(callback)]()
                            {
-                              std::vector<Claim> result;
+                              // (keys and no claims: Prover.hpp, HeldKey)
+                              std::vector<HeldKey> result;
                               prover->get(result);
                               callback([result = std::move(result)]() mutable
                                        { return jsonBody(result); });
@@ -2811,18 +2812,18 @@ void run(const std::string&                        db_path,
             return callback("Not implemented for native signing: " + key.service.str());
          // A TEST NODE's key is the one in its vault (TestVault.hpp,
          // node.block-signing): asked to make a key of that key's kind,
-         // with no key given and no device named, it answers that key's
-         // claim. No other key of the kind is made and none goes to the
+         // with no key given and no device named, it answers that key.
+         // No other key of the kind is made and none goes to the
          // config file, as on the Rust node (test_vault.py). (The fault: a
          // test node that answers a key it does not sign its blocks with.)
          // A key of another kind (verify-k1) is not the vault's: it is
          // made as on any node.
          if (test_vault && !key.rawData && (!key.device || key.device->empty()))
          {
-            std::vector<Claim> claim;
-            psibase::TestVaultProver{test_vault}.get(claim);
-            if (!claim.empty() && claim[0].service == key.service)
-               return callback([result = std::move(claim)]() mutable { return jsonBody(result); });
+            std::vector<HeldKey> held;
+            psibase::TestVaultProver{test_vault}.get(held);
+            if (!held.empty() && held[0].service == key.service)
+               return callback([result = std::move(held)]() mutable { return jsonBody(result); });
          }
          boost::asio::post(
              chainContext,
@@ -2868,14 +2869,14 @@ void run(const std::string&                        db_path,
                             "should not get here, because service should have been checked "
                             "already");
                    }
-                   std::vector<Claim> claim;
-                   result->get(claim);
+                   std::vector<HeldKey> held;
+                   result->get(held);
                    // Check for duplicates
                    if (storeConfig)
                    {
-                      std::vector<Claim> existing;
+                      std::vector<HeldKey> existing;
                       prover->get(existing);
-                      if (claim.empty() || std::ranges::find(existing, claim[0]) != existing.end())
+                      if (held.empty() || std::ranges::find(existing, held[0]) != existing.end())
                       {
                          storeConfig = false;
                       }
@@ -2907,7 +2908,7 @@ void run(const std::string&                        db_path,
                       node.on_key_update();
                       runResult.keysChanged = true;
                    }
-                   callback([result = std::move(claim)]() mutable { return jsonBody(result); });
+                   callback([result = std::move(held)]() mutable { return jsonBody(result); });
                 }
                 catch (std::exception& e)
                 {

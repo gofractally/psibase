@@ -145,12 +145,6 @@ void psibase::checkVerifier(AccountNumber service, std::span<const char> publicK
       throw std::runtime_error(service.str() + " does not verify this kind of key");
 }
 
-bool psibase::answersFor(AccountNumber proverService, const Claim& claim)
-{
-   return proverService == AccountNumber() || claim.service == proverService ||
-          isAllowedVerifier(claim.service, claim.rawData);
-}
-
 void psibase::normalizeSignature(EVP_PKEY* key, std::span<char> signature)
 {
    BIGNUM* n = nullptr;
@@ -242,7 +236,7 @@ psibase::OpenSSLProver::~OpenSSLProver()
 std::vector<char> psibase::OpenSSLProver::prove(std::span<const char> data,
                                                 const Claim&          claim) const
 {
-   if (claim.rawData == pubKey && answersFor(service, claim))
+   if (answersFor(pubKey, claim))
    {
       std::unique_ptr<EVP_MD_CTX, OpenSSLDeleter> ctx(EVP_MD_CTX_new());
       EVP_DigestSignInit(ctx.get(), nullptr, EVP_sha256(), nullptr,
@@ -275,12 +269,12 @@ std::vector<char> psibase::OpenSSLProver::prove(std::span<const char> data,
 
 bool psibase::OpenSSLProver::remove(const Claim& claim)
 {
-   return claim.rawData == pubKey && answersFor(service, claim);
+   return answersFor(pubKey, claim);
 }
 
-void psibase::OpenSSLProver::get(std::vector<Claim>& out) const
+void psibase::OpenSSLProver::get(std::vector<HeldKey>& out) const
 {
-   out.push_back({service, pubKey});
+   out.push_back(key());
 }
 
 void psibase::OpenSSLProver::get(std::vector<ClaimKey>& out) const
@@ -299,7 +293,7 @@ void psibase::OpenSSLProver::get(std::vector<ClaimKey>& out) const
    out.push_back({service, std::move(buf)});
 }
 
-psibase::Claim psibase::OpenSSLProver::get() const
+psibase::HeldKey psibase::OpenSSLProver::key() const
 {
    return {service, pubKey};
 }

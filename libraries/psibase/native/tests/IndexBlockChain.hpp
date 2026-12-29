@@ -134,7 +134,7 @@ namespace
    {
       std::vector<char> prove(std::span<const char>, const Claim&) const override { return {}; }
       bool              remove(const Claim&) override { return false; }
-      void              get(std::vector<Claim>&) const override {}
+      void              get(std::vector<HeldKey>&) const override {}
       void              get(std::vector<ClaimKey>&) const override {}
    };
 
@@ -271,7 +271,9 @@ namespace
          BlockContext context{system, revision, writer, false};
          context.keepUiEvents = ofTheChain;
          context.start(std::move(block));
-         context.execAllInBlock();
+         // (with no check of its transactions' proofs: none of them
+         // changes a claim gas pair)
+         context.execAllInBlock(std::nullopt);
          auto [after, id] = context.writeRevision(NullProver{}, Claim{});
          revision         = after;
          return id;

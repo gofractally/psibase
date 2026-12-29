@@ -90,7 +90,7 @@ namespace
       std::string       tag;
       std::string       account;
       std::vector<char> accountBytes;
-      std::string       service;
+      std::vector<char> verifier;
       std::vector<char> rawData;
       std::vector<char> claimPacked;
       std::vector<char> preimage;
@@ -115,7 +115,7 @@ namespace
       result.tag          = text(doc["tag"]);
       result.account      = text(doc["account"]);
       result.accountBytes = unhex(text(doc["accountBytes"]));
-      result.service      = text(doc["claim"]["service"]);
+      result.verifier     = unhex(text(doc["claim"]["verifier"]));
       result.rawData      = unhex(text(doc["claim"]["rawData"]));
       result.claimPacked  = unhex(text(doc["claimPacked"]));
       result.preimage     = unhex(text(doc["preimage"]));
@@ -133,14 +133,19 @@ namespace
          throw std::runtime_error("the device did not sign");
       }
       bool remove(const Claim&) override { return false; }
-      void get(std::vector<Claim>&) const override {}
+      void get(std::vector<HeldKey>&) const override {}
       void get(std::vector<ClaimKey>&) const override {}
    };
 
+   std::string hex(const Checksum256& hash)
+   {
+      return hex(std::span<const char>{reinterpret_cast<const char*>(hash.data()), hash.size()});
+   }
+
    std::string request(std::string_view account, const Claim& claim)
    {
-      return "{\"account\":\"" + std::string{account} + "\",\"claim\":{\"service\":\"" +
-             claim.service.str() + "\",\"rawData\":\"" + hex(claim.rawData) + "\"}}";
+      return "{\"account\":\"" + std::string{account} + "\",\"claim\":{\"verifier\":\"" +
+             hex(claim.verifier) + "\",\"rawData\":\"" + hex(claim.rawData) + "\"}}";
    }
 }  // namespace
 
@@ -153,15 +158,19 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
    const AccountNumber alice{v.account};
    const AccountNumber bob{"bob"};
 
-   // The vector's key (secp256k1, the 32 bytes of the scalar), signing
-   // for verify-k1. Its claim is the vector's.
+   // The vector's key (secp256k1, the 32 bytes of the scalar), of the type
+   // verify-k1 checks. Its claim under the code the vector names (the hash
+   // checkers.json gives the account verify-k1) is the vector's.
    REQUIRE(v.secretKey.size() == 32);
    WifKey wif{.compressed = true, .network = WifNetwork::mainnet};
    std::copy(v.secretKey.begin(), v.secretKey.end(), wif.secret.begin());
    const auto  key   = std::make_shared<OpenSSLProver>(wif);
-   const Claim claim = key->get();
-   CHECK(claim.service == verifierFor(KeyType::secp256k1));
-   CHECK(claim.service.str() == v.service);
+   REQUIRE(v.verifier.size() == 32);
+   Checksum256 vectorCode;
+   std::copy(v.verifier.begin(), v.verifier.end(), vectorCode.begin());
+   const Claim claim = claimOf(key->key(), vectorCode);
+   CHECK(key->key().service == verifierFor(KeyType::secp256k1));
+   CHECK(!claim.namesNoCode());
    CHECK(claim.rawData == v.rawData);
 
    // The digest: the tag, the account as 8 bytes least significant first,
@@ -194,11 +203,11 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
    REQUIRE(proved.has_value());
    CHECK(proved->first == digest);
    CHECK(proved->second.size() == v.proof.size());
-   // A key the prover does not hold, and a claim that names no service
+   // A key the prover does not hold, and a claim that names no code
    const OpenSSLProver other{verifierFor(KeyType::secp256k1)};
-   CHECK(!proveCandidateKey(*key, alice, other.get()).has_value());
+   CHECK(!proveCandidateKey(*key, alice, claimOf(other.key(), vectorCode)).has_value());
    CHECK(!proveCandidateKey(*key, alice, Claim{}).has_value());
-   CHECK(!proveCandidateKey(*key, alice, Claim{AccountNumber{}, claim.rawData}).has_value());
+   CHECK(!proveCandidateKey(*key, alice, Claim{Checksum256{}, claim.rawData}).has_value());
    CHECK(!proveCandidateKey(CompoundProver{}, alice, claim).has_value());
    // (not from a prover that answers for any claim either)
    {
@@ -206,7 +215,7 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
       const FixedProver       any{bytes};
       CHECK(proveCandidateKey(any, alice, claim).has_value());
       CHECK(!proveCandidateKey(any, alice, Claim{}).has_value());
-      CHECK(!proveCandidateKey(any, alice, Claim{AccountNumber{}, claim.rawData}).has_value());
+      CHECK(!proveCandidateKey(any, alice, Claim{Checksum256{}, claim.rawData}).has_value());
    }
 
    // The node's keys as psinode holds them: those of its configuration,
@@ -235,15 +244,14 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
       CHECK(reply.digest == digest);
       CHECK(reply.proof.size() == v.proof.size());
       // Its text: the four members in this order, bytes as hex
-      CHECK(textOf(answer.body) ==
-            "{\"account\":\"alice\",\"claim\":{\"service\":\"verify-k1\","
-            "\"rawData\":\"" +
-                hex(v.rawData) + "\"},\"digest\":\"" + hex(v.digest) + "\",\"proof\":\"" +
-                hex(reply.proof) + "\"}");
-      // digest, proof and the claim's rawData are hex with upper-case
+      CHECK(textOf(answer.body) == "{\"account\":\"alice\",\"claim\":{\"verifier\":\"" +
+                                       hex(vectorCode) + "\",\"rawData\":\"" + hex(v.rawData) +
+                                       "\"},\"digest\":\"" + hex(v.digest) + "\",\"proof\":\"" +
+                                       hex(reply.proof) + "\"}");
+      // digest, proof and the claim's two members are hex with upper-case
       // letters, two digits a byte (http-endpoints.md, keys/prove): the
-      // text above is made of these three
-      for (const auto& part : {hex(v.rawData), hex(v.digest), hex(reply.proof)})
+      // text above is made of these four
+      for (const auto& part : {hex(vectorCode), hex(v.rawData), hex(v.digest), hex(reply.proof)})
       {
          INFO(part);
          CHECK(std::ranges::all_of(
@@ -259,14 +267,15 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
       // names no service
       const std::string none{noKeyForClaim};
       CHECK(none == "this node holds no key for that claim");
-      auto answer = answerProveKey(*fromConfiguration, request("alice", other.get()));
+      auto answer =
+          answerProveKey(*fromConfiguration, request("alice", claimOf(other.key(), vectorCode)));
       CHECK(answer.status == 404);
       CHECK(textOf(answer.body) == none);
       answer = answerProveKey(CompoundProver{}, request("alice", claim));
       CHECK(answer.status == 404);
       CHECK(textOf(answer.body) == none);
-      answer = answerProveKey(*fromConfiguration,
-                              request("alice", Claim{AccountNumber{}, claim.rawData}));
+      answer =
+          answerProveKey(*fromConfiguration, request("alice", Claim{Checksum256{}, claim.rawData}));
       CHECK(answer.status == 404);
       CHECK(textOf(answer.body) == none);
       // A body that is not a request
@@ -293,13 +302,17 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
       CHECK(textOf(answer.body) == "the device did not sign");
    }
 
-   // The service: a chain whose producer has the claim from its first
+   // The service: a chain whose producer has the key from its first
    // block, so that the chain's verify services have verify-k1 with the
-   // code of the build. What verifies a producer's signature there is
-   // asked for the digest, the claim and the proof.
+   // code of the build. That code has a hash of its own, not the one the
+   // vector names, so the producer's claim there is the key under the
+   // build's code. What verifies a producer's signature there is asked
+   // for the digest, that claim and the proof: the code checks the proof
+   // against the claim's key, and the digest holds the vector's claim.
+   const Claim             onChain = claimOf(key->key());
    boost::asio::io_context ctx;
    TestNode<cft_node>      a{ctx, AccountNumber{"a"}, fromConfiguration};
-   boot(a.node, ConsensusData{CftConsensus{{Producer{AccountNumber{"a"}, claim}}}}, true);
+   boot(a.node, ConsensusData{CftConsensus{{Producer{AccountNumber{"a"}, onChain}}}}, true);
    runFor(ctx, 5s);
    // (blocks signed with the key are taken)
    REQUIRE(a.chain().commit_index() >= 3);
@@ -308,7 +321,7 @@ TEST_CASE("the proof of a candidate key is as the vector says and VerifyK1 takes
       try
       {
          a.chain().verifyAtHead(std::span<const char>{data.data(), data.size()}, AccountNumber{"a"},
-                                claim, proof);
+                                onChain, proof);
          return "taken";
       }
       catch (std::exception& e)

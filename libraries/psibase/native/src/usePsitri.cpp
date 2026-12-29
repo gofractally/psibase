@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <psibase/Failure.hpp>
+#include <psibase/chainLimits.hpp>
 #include <psibase/db.hpp>
 #include <psibase/deploymentTree.hpp>
 #include <system_error>
@@ -1776,6 +1777,10 @@ namespace psibase
          // as a node reads them when it loads the block.
          const auto& newest =
              status.consensus.next ? status.consensus.next->consensus : status.consensus.current;
+         // A state with limits for proofs that no block could have
+         // written is not made final: the failure is this node's own, and
+         // says nothing of the block (checkOwnStateLimits).
+         checkOwnStateLimits(newest.wasmConfig);
          auto     state = work.clone();
          Database source{shared, state};
          auto     reading = source.startRead();

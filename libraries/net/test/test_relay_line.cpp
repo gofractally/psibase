@@ -176,10 +176,12 @@ TEST_CASE("a line through a relay goes on", "[routing][relay-line]")
          REQUIRE(there);
       }
       {
-         auto* block = net.getBlockContext();
+         // (the code as setVerify stored it)
+         const auto code  = setVerifyCodeHash("VerifyK1.wasm");
+         auto*      block = net.getBlockContext();
          REQUIRE(block != nullptr);
-         setProducers(block,
-                      CftConsensus{{Producer{a, held[0]->get()}, Producer{b, held[1]->get()}}});
+         setProducers(block, CftConsensus{{Producer{a, claimOf(held[0]->key(), code)},
+                                           Producer{b, claimOf(held[1]->key(), code)}}});
       }
       bool ended = false;
       for (int i = 0; i < 60 && !ended; ++i)
@@ -190,7 +192,7 @@ TEST_CASE("a line through a relay goes on", "[routing][relay-line]")
          {
             const auto* head  = net[n].chain().get_head_state();
             const auto  claim = head->producers->getClaim(a);
-            ended = ended && !head->nextProducers && claim && claim->service != AccountNumber{};
+            ended             = ended && !head->nextProducers && claim && !claim->namesNoCode();
          }
       }
       REQUIRE(ended);

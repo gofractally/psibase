@@ -1,10 +1,17 @@
 #include <psibase/Prover.hpp>
 #include <psibase/block.hpp>
 #include <psio/json.hpp>
+
+#include <algorithm>
 #include <stdexcept>
 
 namespace psibase
 {
+   bool answersFor(std::span<const char> publicKey, const Claim& claim)
+   {
+      return !claim.namesNoCode() && std::ranges::equal(claim.rawData, publicKey);
+   }
+
    std::vector<char> CompoundProver::prove(std::span<const char> data, const Claim& claim) const
    {
       for (const auto& prover : provers)
@@ -36,7 +43,7 @@ namespace psibase
       provers.push_back(prover);
    }
 
-   void CompoundProver::get(std::vector<Claim>& out) const
+   void CompoundProver::get(std::vector<HeldKey>& out) const
    {
       for (const auto& prover : provers)
       {
@@ -61,13 +68,13 @@ namespace psibase
    {
       return false;
    }
-   void FixedProver::get(std::vector<Claim>&) const {}
+   void FixedProver::get(std::vector<HeldKey>&) const {}
    void FixedProver::get(std::vector<ClaimKey>&) const {}
 
    std::vector<char> CheckedProver::prove(std::span<const char> data, const Claim& claim) const
    {
       auto result = next->prove(data, claim);
-      if (result.empty() && claim.service != AccountNumber{})
+      if (result.empty() && !claim.namesNoCode())
       {
          throw std::runtime_error("No key found for " + psio::to_ijson(claim));
       }
@@ -79,7 +86,7 @@ namespace psibase
       return next->remove(claim);
    }
 
-   void CheckedProver::get(std::vector<Claim>& out) const
+   void CheckedProver::get(std::vector<HeldKey>& out) const
    {
       return next->get(out);
    }

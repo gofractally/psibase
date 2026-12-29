@@ -148,6 +148,42 @@ target_link_libraries(ExecutionMemoriesTests PRIVATE psibase Catch2::Catch2WithM
 add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
 set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
+# The limits a node runs code under and where they are held: what limits
+# a table may hold, what a missing row means, the limits a consensus
+# announces and those of a snapshot's state
+# (doc/consensus/claims-build.md, 4.1 and 4.3).
+add_executable(ChainLimitsTests ChainLimitsTests.cpp)
+target_link_directories(ChainLimitsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ChainLimitsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ChainLimitsTests COMMAND ChainLimitsTests)
+set_tests_properties(ChainLimitsTests PROPERTIES TIMEOUT 120)
+
+# The claim gas record's row (native table 32) in the node: a service's
+# put and its removal, the put that changes the pair, and the row in a
+# state delta, over doc/consensus/vectors/claim-gas.json (the Rust node
+# runs the same cases; doc/consensus/claims-build.md, 4.2).
+add_executable(ClaimGasTableTests ClaimGasTableTests.cpp)
+target_link_directories(ClaimGasTableTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ClaimGasTableTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(ClaimGasTableTests PRIVATE
+    PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+add_test(NAME ClaimGasTableTests COMMAND ClaimGasTableTests)
+set_tests_properties(ClaimGasTableTests PROPERTIES TIMEOUT 120)
+
+# What is asked of a transaction's proofs before any code of a claim is
+# run: the order of the checks and their words, by the one function that
+# asks them, through the one check every door asks and through a node's
+# own pre-check of a pushed transaction; and the cases `budget` and
+# `inForce` of doc/consensus/vectors/claim-gas.json as far as no run
+# decides them (doc/consensus/claims-build.md, 4.3).
+add_executable(BeforeRunsTests BeforeRunsTests.cpp)
+target_link_directories(BeforeRunsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(BeforeRunsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(BeforeRunsTests PRIVATE
+    PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+add_test(NAME BeforeRunsTests COMMAND BeforeRunsTests)
+set_tests_properties(BeforeRunsTests PROPERTIES TIMEOUT 120)
+
 # The node's answer to a run of `serve` that failed
 # (doc/consensus/host-api.md, section 16).
 add_executable(ServeRefusalTests ServeRefusalTests.cpp)
@@ -285,6 +321,59 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_test(NAME GasVectorsTests COMMAND GasVectorsTests)
     set_tests_properties(GasVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
+    # The table of costs of a claim's run, the node's side of it
+    # (doc/consensus/claims-build.md, 4.1): the engines a claim's code is
+    # compiled on against the table the Rust node's engine crate writes
+    # out whole and against the counts of its recorded cases, that no
+    # other engine is given a table, and the table in the key of kept
+    # code. Only wasmtime counts gas.
+    add_executable(ClaimGasCostsTests ClaimGasCostsTests.cpp)
+    target_compile_definitions(ClaimGasCostsTests PRIVATE
+        PSIBASE_CLAIM_GAS_COST_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-costs.json"
+        PSIBASE_CLAIM_GAS_UNIT_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-unit.json"
+        PSIBASE_PSIZAM_DEBUG_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-debug-service.wasm")
+    target_link_directories(ClaimGasCostsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(ClaimGasCostsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME ClaimGasCostsTests COMMAND ClaimGasCostsTests)
+    set_tests_properties(ClaimGasCostsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # The count of a claim's run (doc/consensus/claims-build.md, 4.1 and
+    # 4.4), by the node's own functions: what the code runs while it
+    # starts and what a code it calls runs, no gas until some is given,
+    # what the node takes for its calls (held to the member `node` of
+    # claim-gas-costs.json too), the setup of a called code, and what a
+    # check by the stored P-384 checker counts, held to the numbers the
+    # Rust node program pinned for the same module and signature (both
+    # read where the Rust tests and the verify-384 package have them).
+    # Only wasmtime counts gas.
+    add_executable(ClaimRunCountTests ClaimRunCountTests.cpp)
+    target_compile_definitions(ClaimRunCountTests PRIVATE
+        PSIBASE_CLAIM_GAS_COST_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-costs.json"
+        PSIBASE_VERIFY_384_WASM="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/verify-384-service.wasm"
+        PSIBASE_P384_SIGNER_VECTORS="${ROOT_SOURCE_DIR}/packages/system/VerifyP384/listing/signer-vectors.json")
+    target_link_directories(ClaimRunCountTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(ClaimRunCountTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME ClaimRunCountTests COMMAND ClaimRunCountTests)
+    set_tests_properties(ClaimRunCountTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # The budget of a transaction's proofs, held by what each claim's run
+    # used (doc/consensus/claims-build.md, 4.3: B3, B4 and what a check
+    # costs a node; 4.5), through the one check every door asks and a
+    # node's own pre-check asks: the cases `budget` of
+    # doc/consensus/vectors/claim-gas.json with code that uses what a case
+    # says, the checks in their order, the work within the budget; and
+    # what a check left handed to the run of its transaction (4.2, G6),
+    # on a chain whose transactions the conformance service's committed
+    # module runs. Only wasmtime counts gas.
+    add_executable(ClaimBudgetTests ClaimBudgetTests.cpp)
+    target_compile_definitions(ClaimBudgetTests PRIVATE
+        PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json"
+        PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm")
+    target_link_directories(ClaimBudgetTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(ClaimBudgetTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME ClaimBudgetTests COMMAND ClaimBudgetTests)
+    set_tests_properties(ClaimBudgetTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
     # Index requests (INDEX-THREADS.md, "Index requests"): which indexEvent
     # calls a node refuses, against the vectors the Rust node writes from
     # its own rule, and the three host functions as a service calls them.
@@ -298,6 +387,23 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
     set_tests_properties(IndexRefusalTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # What a privileged service is told by getCalledServices
+    # (doc/consensus/service-count.md), over
+    # doc/consensus/vectors/called-services.json (the Rust node runs the
+    # same file, with the same two modules). Its case of the code a
+    # service asks runs the conformance service's committed module, as the
+    # Rust node's test of the same does.
+    add_executable(CalledServicesVectorsTests CalledServicesVectorsTests.cpp)
+    target_compile_definitions(CalledServicesVectorsTests PRIVATE
+        PSIBASE_CALLED_SERVICES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/called-services.json"
+        PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm"
+        PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-called-services-probe.wasm"
+        PSIBASE_PSIZAM_IDLE_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-idle-service.wasm")
+    target_link_directories(CalledServicesVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(CalledServicesVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME CalledServicesVectorsTests COMMAND CalledServicesVectorsTests)
+    set_tests_properties(CalledServicesVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
     # Index events (INDEX-THREADS.md, "Vectors"): the index requests of a
     # block as an index thread runs them, what each comes to and the gas it

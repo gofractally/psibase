@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <initializer_list>
 #include <list>
 #include <map>
 #include <mutex>
@@ -23,12 +24,15 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/VmEngine.hpp>
 #include <psibase/WasmtimeHost.hpp>
+#include <psibase/claimDraws.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/db.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/log.hpp>
 #include <psizam/wasmtime_admission.hpp>
 #include <psizam/wasmtime_backend.hpp>
+#include <stdexcept>
+#include <tuple>
 
 namespace wt = psizam::wasmtime;
 
@@ -45,6 +49,12 @@ namespace psibase::vm_wasmtime
       // each nested service call adds host frames on top.
       constexpr std::uint64_t nativeStackBytes     = serviceNativeStackBytes;
       constexpr std::uint64_t nativeBytesPerBudget = 16;
+      // The setting of a set of limits is held to these two where a code
+      // is loaded and before any claim of a transaction is looked at, by
+      // one function that every engine's build has (checkStackSetting,
+      // PsizamPolicy.hpp): its two numbers are these.
+      static_assert(nativeStackBytes == entryNativeStackBytes);
+      static_assert(nativeBytesPerBudget == entryNativeBytesPerBudget);
 
       // Instance slots kept by each pooled engine. A transfer runs about
       // sixteen services, each a new instance, and a slot stays warm for the
@@ -62,7 +72,8 @@ namespace psibase::vm_wasmtime
       }
 
       // The slots of a pooled engine that counts gas: an index thread has
-      // one instance of each service it has events for in the block.
+      // one instance of each service it has events for in the block, and
+      // the verify code a transaction's claims name is a handful.
       std::uint32_t meteredPooledInstances()
       {
          return std::min<std::uint32_t>(pooledInstances(), 64);
@@ -76,14 +87,16 @@ namespace psibase::vm_wasmtime
       // adds what a developer can observe from outside the chain: the code it
       // compiles differs, what that code computes does not.
       //
-      // `metered`: the engine counts gas. Its code counts the operators it
-      // runs (wasmtime's fuel) and an instance stops when the gas it was
-      // given is used up. That is other code than an engine without makes
-      // of the same module: what counts gas has engines of its own.
+      // `counts`: what the engine's code counts as it runs (Counts). An
+      // engine that counts gas counts the operators it runs (wasmtime's
+      // fuel) and an instance stops when the gas it was given is used up.
+      // That is other code than an engine without makes of the same module:
+      // what counts gas has engines of its own, and what counts a claim's
+      // gas has its own again.
       wt::engine_options engineOptions(psizam::float_profile profile,
                                        bool                  debug,
-                                       bool                  pooled  = false,
-                                       bool                  metered = false)
+                                       bool                  pooled = false,
+                                       Counts                counts = Counts::nothing)
       {
          wt::engine_options o;
          // Mirrors NativeVMOptions; psizam's validator has the final word.
@@ -100,10 +113,18 @@ namespace psibase::vm_wasmtime
             o.backtrace_max_frames = backtraceFrames;
             o.debug_info           = true;
          }
-         o.fuel = metered;
+         o.fuel = counts != Counts::nothing;
+         // THE TABLE IS GIVEN WHERE A CLAIM'S GAS IS COUNTED AND NOWHERE
+         // ELSE (doc/consensus/claims-build.md, 4.1). Every other engine is
+         // told no table: an index thread's counts by the engine's own, as
+         // it did, and the code and the key of every other are what they
+         // were.
+         if (counts == Counts::claimGas)
+            o.operator_costs = claimOperatorCosts();
          if (pooled)
          {
-            o.pool_instances      = metered ? meteredPooledInstances() : pooledInstances();
+            o.pool_instances =
+                counts != Counts::nothing ? meteredPooledInstances() : pooledInstances();
             o.pool_table_elements = 65536;
          }
          return o;
@@ -115,23 +136,24 @@ namespace psibase::vm_wasmtime
       // engine's pool of slots.
       wt::runtime<ExecutionContextImpl> pooledRuntime(psizam::float_profile profile,
                                                       bool                  debug,
-                                                      bool                  metered)
+                                                      Counts                counts)
       {
          try
          {
-            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, true, metered)};
+            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, true, counts)};
          }
          catch (const wt::error&)
          {
             // The pool reserves address space for every slot up front. Where
             // the system refuses that, instances are created one at a time.
-            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, false, metered)};
+            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, false, counts)};
          }
       }
 
       // The engines of one debugging mode. Debugging is a property of an
       // engine, so services being debugged run on engines of their own. So is
-      // counting gas: what runs under a gas limit has its own as well.
+      // counting gas: what runs under a gas limit has its own as well, and
+      // so is the table the gas is counted by: a claim's run has its own.
       struct Runtimes
       {
          wt::runtime<ExecutionContextImpl> pooledStrict;
@@ -141,8 +163,14 @@ namespace psibase::vm_wasmtime
          wt::runtime<ExecutionContextImpl> unpooledStrict;
          wt::runtime<ExecutionContextImpl> unpooledPerformance;
 
+         // The whole table these engines count by, where they were given
+         // one (Counts::claimGas): what the engine itself says it has, the
+         // node's entries among the engine's own. It is part of the key of
+         // the code they compile (artifactKeyOf).
+         std::optional<wt::operator_cost_table> costs;
+
          // Links the host functions into every engine.
-         Runtimes(bool debug, bool metered);
+         Runtimes(bool debug, Counts counts);
 
          wt::runtime<ExecutionContextImpl>& pooled(psizam::float_profile profile)
          {
@@ -156,7 +184,44 @@ namespace psibase::vm_wasmtime
 
       // Made at first use, so a node that never debugs has no debugging
       // engines, and one that counts no gas has none that count it.
-      Runtimes& runtimes(bool debug, bool metered = false);
+      Runtimes& runtimes(bool debug, Counts counts = Counts::nothing);
+
+      psizam::float_profile profileOf(wt::float_profile profile)
+      {
+         return profile == wt::float_profile::strict ? psizam::float_profile::strict
+                                                     : psizam::float_profile::performance;
+      }
+
+      // THE WEIGHTS OF A CLAIM'S RUN: what one execution of an operator
+      // counts where it is more than 1 (the Rust node's `claim_weights`,
+      // rust/node/psizam/src/engine/config.rs, which says what each number
+      // was measured from). An entry of the engine's table is one byte.
+      namespace claimWeights
+      {
+         // A load and a store of any width and kind.
+         constexpr std::uint8_t load  = 16;
+         constexpr std::uint8_t store = 16;
+         // An integer div or rem, and an integer popcnt.
+         constexpr std::uint8_t divide = 4;
+         constexpr std::uint8_t popcnt = 4;
+         // A call: by its number, through a table, through a reference;
+         // and each as a tail call.
+         constexpr std::uint8_t call         = 64;
+         constexpr std::uint8_t callIndirect = 64;
+         constexpr std::uint8_t if_          = 8;
+         constexpr std::uint8_t brIf         = 4;
+         constexpr std::uint8_t brTable      = 8;
+         // The operator; its bytes or elements count 1 each besides.
+         constexpr std::uint8_t memoryCopy = 32;
+         constexpr std::uint8_t memoryInit = 8;
+         constexpr std::uint8_t tableCopy  = 4;
+         constexpr std::uint8_t tableInit  = 4;
+         constexpr std::uint8_t memoryFill = 128;
+         constexpr std::uint8_t elemDrop   = 8;
+         // A grow, granted or refused; nothing by its size.
+         constexpr std::uint8_t tableGrow  = 16;
+         constexpr std::uint8_t memoryGrow = 32;
+      }  // namespace claimWeights
    }  // namespace
 
    wt::engine_options serviceEngineOptions(wt::float_profile profile,
@@ -164,10 +229,134 @@ namespace psibase::vm_wasmtime
                                            bool              pooled,
                                            bool              metered)
    {
-      return engineOptions(profile == wt::float_profile::strict
-                               ? psizam::float_profile::strict
-                               : psizam::float_profile::performance,
-                           debug, pooled, metered);
+      return engineOptions(profileOf(profile), debug, pooled,
+                           metered ? Counts::indexGas : Counts::nothing);
+   }
+
+   wt::engine_options claimEngineOptions(wt::float_profile profile, bool debug, bool pooled)
+   {
+      return engineOptions(profileOf(profile), debug, pooled, Counts::claimGas);
+   }
+
+   const std::vector<wt::operator_cost>& claimOperatorCosts()
+   {
+      static const std::vector<wt::operator_cost> table = []
+      {
+         using namespace claimWeights;
+         std::vector<wt::operator_cost> entries;
+         auto weigh = [&](std::uint8_t cost, std::initializer_list<const char*> names)
+         {
+            for (const char* name : names)
+               entries.push_back({name, cost});
+         };
+         // The six operators the engine's own table counts nothing for
+         // and a claim's run counts: every operator the code executes
+         // counts. (Else and End stay at nothing: they are no instructions
+         // of their own, they mark where a block, a loop, an if or a
+         // function body ends.)
+         weigh(1, {"Nop", "Drop", "Block", "Loop", "Return", "Unreachable"});
+         // Every load the engine names, at one weight: of an integer, a
+         // float or a vector, atomic or not; and every store. (The code a
+         // claim names is to hold no float, no vector and no atomic
+         // operator, doc/consensus/claims.md, section 7. They are loads
+         // and stores all the same, and no entry is left to be thought of
+         // if that rule is ever changed.)
+         weigh(load, {"I32Load",          "I64Load",          "F32Load",         "F64Load",
+                      "I32Load8S",        "I32Load8U",        "I32Load16S",      "I32Load16U",
+                      "I64Load8S",        "I64Load8U",        "I64Load16S",      "I64Load16U",
+                      "I64Load32S",       "I64Load32U",       "I32AtomicLoad",   "I64AtomicLoad",
+                      "I32AtomicLoad8U",  "I32AtomicLoad16U", "I64AtomicLoad8U", "I64AtomicLoad16U",
+                      "I64AtomicLoad32U", "V128Load",         "V128Load8x8S",    "V128Load8x8U",
+                      "V128Load16x4S",    "V128Load16x4U",    "V128Load32x2S",   "V128Load32x2U",
+                      "V128Load8Splat",   "V128Load16Splat",  "V128Load32Splat", "V128Load64Splat",
+                      "V128Load32Zero",   "V128Load64Zero",   "V128Load8Lane",   "V128Load16Lane",
+                      "V128Load32Lane",   "V128Load64Lane"});
+         weigh(store,
+               {"I32Store",         "I64Store",        "F32Store",         "F64Store",
+                "I32Store8",        "I32Store16",      "I64Store8",        "I64Store16",
+                "I64Store32",       "I32AtomicStore",  "I64AtomicStore",   "I32AtomicStore8",
+                "I32AtomicStore16", "I64AtomicStore8", "I64AtomicStore16", "I64AtomicStore32",
+                "V128Store",        "V128Store8Lane",  "V128Store16Lane",  "V128Store32Lane",
+                "V128Store64Lane"});
+         weigh(divide, {"I32DivS", "I32DivU", "I32RemS", "I32RemU", "I64DivS", "I64DivU", "I64RemS",
+                        "I64RemU"});
+         weigh(popcnt, {"I32Popcnt", "I64Popcnt"});
+         weigh(call, {"Call", "ReturnCall"});
+         weigh(callIndirect, {"CallIndirect", "ReturnCallIndirect", "CallRef", "ReturnCallRef"});
+         weigh(if_, {"If"});
+         weigh(brIf, {"BrIf"});
+         weigh(brTable, {"BrTable"});
+         weigh(memoryCopy, {"MemoryCopy"});
+         weigh(memoryInit, {"MemoryInit"});
+         weigh(tableCopy, {"TableCopy"});
+         weigh(tableInit, {"TableInit"});
+         weigh(elemDrop, {"ElemDrop"});
+         weigh(tableGrow, {"TableGrow"});
+         weigh(memoryGrow, {"MemoryGrow"});
+         weigh(memoryFill, {"MemoryFill"});
+         // A GROW COSTS NOTHING BY ITS SIZE IN THIS TABLE, whatever is
+         // asked and whatever is granted: its operator's weight alone. A
+         // page a memory.grow is granted is paid besides, to the node and
+         // not by this table (doc/consensus/claims-build.md, 4.1,
+         // "Memory"). With a unit for each page or element here the count
+         // would hang on the engine's compiler, which counts them after
+         // the grow except where it sees their number as a constant.
+         weigh(0, {"memory_grow_per_page", "table_grow_per_element"});
+         return entries;
+      }();
+      return table;
+   }
+
+   Checksum256 costTableDigest(const wt::operator_cost_table& table)
+   {
+      auto entries = [](const std::vector<wt::operator_cost>& list)
+      {
+         std::vector<std::tuple<std::string, std::uint8_t>> result;
+         result.reserve(list.size());
+         for (const auto& entry : list)
+            result.emplace_back(entry.name, entry.cost);
+         return result;
+      };
+      return sha256(std::tuple{entries(table.operators), entries(table.by_size)});
+   }
+
+   NativeAotCache::Key artifactKeyOf(const Checksum256&             hash,
+                                     const VMOptions&               vmOptions,
+                                     std::uint8_t                   vmVersion,
+                                     const wt::engine_options&      options,
+                                     const wt::operator_cost_table* costs)
+   {
+      // An engine that was given entries counts by a table of its own, and
+      // the key of its code holds that table; no other key does.
+      if ((costs != nullptr) != !options.operator_costs.empty())
+         throw std::logic_error(
+             "the key of kept code holds a table of costs where the engine "
+             "was given one, and there alone");
+      auto fields = std::tuple{std::string("psibase-wasmtime-artifact-v5"), hash, vmOptions,
+                               vmVersion, options.features, std::uint32_t(options.fp),
+                               // Service debugging: the two debugging options an artifact is
+                               // tied to. A runtime only loads artifacts made with the same.
+                               options.backtrace_details, options.debug_info,
+                               std::string(wt::build_identity())};
+      // Code that counts gas is other code, and a runtime only loads what
+      // counts as it does. Only its key has the field: the key of every
+      // other module is the bytes it always was. And only the key of code
+      // that counts by a table of the node's has the two fields after it:
+      // the key of an index thread's module is the bytes it was too.
+      //
+      // (The code these engines compile is not yet held to the rule of the
+      // code a claim names, no float, no vector and no atomic operator.
+      // What builds that rule moves this key, or code kept before the rule
+      // would be found after it: doc/consensus/claims-build.md, 4.9.)
+      const auto digest = !options.fuel ? sha256(fields)
+                          : !costs
+                              ? sha256(std::tuple_cat(fields, std::tuple{std::string("fuel")}))
+                              : sha256(std::tuple_cat(fields, std::tuple{std::string("fuel"),
+                                                                         std::string("cost table"),
+                                                                         costTableDigest(*costs)}));
+      NativeAotCache::Key key;
+      std::copy(digest.begin(), digest.end(), key.begin());
+      return key;
    }
 
    // Compiled modules, most recently used last. A wasmtime module is shared:
@@ -228,55 +417,49 @@ namespace psibase::vm_wasmtime
       // Whether the services of this cache run with debugging support. Fixed
       // for the cache's lifetime: its modules belong to that mode's engines.
       const bool                                   debug = vm::serviceDebugging();
-      // Whether the modules of this cache count gas (WasmCache::metered).
-      // Fixed for the cache's lifetime, as `debug` is and for the same
-      // reason: such a module is of an engine that counts.
-      const bool metered;
+      // What the modules of this cache count (WasmCache::metered,
+      // WasmCache::forClaims). Fixed for the cache's lifetime, as `debug`
+      // is and for the same reason: such a module is of an engine that
+      // counts so.
+      const Counts counts;
 
       WasmCacheImpl(std::uint32_t                   cacheSize,
                     std::shared_ptr<NativeAotCache> store,
-                    bool                            metered = false)
+                    Counts                          counts = Counts::nothing)
           : cacheSize{cacheSize},
-            artifacts(store ? std::move(store) : nativeAotCacheFromEnvironment()),
-            metered{metered}
+            // (A cache of the claim engines keeps compiled code between
+            // runs only in a store it was handed: the store a node
+            // configures is the other caches'. WasmCache::claims hands
+            // none.)
+            artifacts(store                        ? std::move(store)
+                      : counts == Counts::claimGas ? nullptr
+                                                   : nativeAotCacheFromEnvironment()),
+            counts{counts}
       {
          // An engine that cannot be made is known here, not at the first
          // module. (The engines that count no gas are made as the node
          // starts: registerHostFunctions.)
-         if (metered)
+         if (counts != Counts::nothing)
             engines();
       }
 
       // The engines the modules of this cache belong to.
-      Runtimes& engines() const { return runtimes(debug, metered); }
+      Runtimes& engines() const { return runtimes(debug, counts); }
 
-      bool isMetered() const override { return metered; }
+      bool isMetered() const override { return counts == Counts::indexGas; }
+      bool isForClaims() const override { return counts == Counts::claimGas; }
 
-      // Everything that determines the compiled code: the service, the chain
-      // limits it was admitted and metered under, the engine's proposal set
-      // and float profile, the debugging options that change what is
-      // compiled, whether the code counts gas, and the wasmtime build.
+      // Everything that determines the compiled code (artifactKeyOf): the
+      // table of costs too, where these engines count by one.
       NativeAotCache::Key artifactKey(const Checksum256&    hash,
                                       const VMOptions&      vmOptions,
                                       std::uint8_t          vmVersion,
                                       psizam::float_profile profile) const
       {
-         auto options = engineOptions(profile, debug, false, metered);
-         auto fields  = std::tuple{std::string("psibase-wasmtime-artifact-v5"), hash, vmOptions,
-                                  vmVersion, options.features, std::uint32_t(options.fp),
-                                  // Service debugging: the two debugging options an artifact is
-                                  // tied to. A runtime only loads artifacts made with the same.
-                                  options.backtrace_details, options.debug_info,
-                                  std::string(wt::build_identity())};
-         // Code that counts gas is other code, and a runtime only loads
-         // what counts as it does. Only its key has the field: the key of
-         // every other module is the bytes it always was.
-         auto                digest = options.fuel
-                                          ? sha256(std::tuple_cat(fields, std::tuple{std::string("fuel")}))
-                                          : sha256(fields);
-         NativeAotCache::Key key;
-         std::copy(digest.begin(), digest.end(), key.begin());
-         return key;
+         const auto& table = engines().costs;
+         return artifactKeyOf(hash, vmOptions, vmVersion,
+                              engineOptions(profile, debug, false, counts),
+                              table ? &*table : nullptr);
       }
 
       // The module for stored code that is not in memory: from the artifact
@@ -580,11 +763,17 @@ namespace psibase::vm_wasmtime
       bool                                                   initialized = false;
       // The module's start function or its `start` export is running
       bool                                                   initializing = false;
+      // How many pages of the instance's memory a counted run of verify
+      // code has paid for: those its memory is made with, drawn where this
+      // context is made, and those the node has found it grown by since
+      // (grownPages).
+      std::uint64_t pagesPaid = 0;
 
       ExecutionContextImpl(TransactionContext& transactionContext,
                            const VMOptions&    vmOptions,
                            WasmCacheImpl&      cache,
-                           AccountNumber       service)
+                           const Named&        named,
+                           bool                called)
           : NativeFunctions{transactionContext.blockContext.db, transactionContext,
                             transactionContext.dbMode},
             vmOptions{vmOptions},
@@ -605,13 +794,30 @@ namespace psibase::vm_wasmtime
          // none) nothing is taken.
          takeGas = [](NativeFunctions& self, std::uint64_t gas)
          { return static_cast<ExecutionContextImpl&>(self).instance->charge_fuel(gas); };
-         auto [ca, db] = getCode(service);
+         // The gas of a counted run goes with a call between codes
+         // (NativeFunctions.hpp), and a claim's run pays for its calls to
+         // the node and for the pages its instance grew by.
+         gasLeft = [](NativeFunctions& self)
+         { return static_cast<ExecutionContextImpl&>(self).instance->fuel(); };
+         setGas = [](NativeFunctions& self, std::uint64_t gas)
+         { static_cast<ExecutionContextImpl&>(self).instance->set_fuel(gas); };
+         claimGas       = cache.isForClaims();
+         payGrownAtCall = [](NativeFunctions& self)
+         { static_cast<ExecutionContextImpl&>(self).drawGrownAtCall(); };
+         // Which code runs, the database its record is in and the version
+         // its stored row is under: the one place every engine asks
+         // (findCode, ExecutionContext.hpp). Code named by its hash runs by
+         // a row made up there, of version 0, whatever version its row is
+         // stored under.
+         auto found = findCode(transactionContext, named, called);
+         auto db    = found.db;
 
-         code   = std::move(ca);
+         code = std::move(found.code);
          // The two handles the instance starts with, before any of its code
          // runs: they follow from the account of its code row and the run
          // mode it is made in (doc/consensus/host-api.md, "The two handles
-         // a service starts with").
+         // a service starts with"). Code named by its hash runs in a verify
+         // run, which has none.
          buckets = BucketSet::startingWith(
              startingHandles(code.codeNum, transactionContext.dbMode));
          // The code itself is read only to compile it. It is hundreds of
@@ -620,8 +826,8 @@ namespace psibase::vm_wasmtime
          // take the compiled module from the cache, was a fifth of the time
          // a transfer spent in the chain. The record must still exist, so
          // that a node with the module cached and one without agree.
-         const auto codeRecord =
-             psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+         const auto codeRecord = psio::encode(
+             psio::key{}, codeByHashKey(code.codeHash, code.vmType, found.storedVersion));
          check(database.kvContains(db, codeRecord), Cause::code, "service code record is missing");
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
@@ -629,7 +835,7 @@ namespace psibase::vm_wasmtime
             if (!c)
             {
                c = database.kvGet<CodeByHashRow>(
-                   db, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+                   db, codeByHashKey(code.codeHash, code.vmType, found.storedVersion));
                check(c.has_value(), Cause::code, "service code record is missing");
                // The row holds the module compressed; it was held to its
                // stated size when it was written. From here on `c->code`
@@ -643,16 +849,25 @@ namespace psibase::vm_wasmtime
          auto profile = nativeFloatProfile(code.vmVersion);
          check(profile.has_value(), Cause::code, "vmVersion is not supported");
          floatProfile = *profile;
-         if (transactionContext.dbMode.verifyOnly)
+         checkStackSetting(vmOptions);
+
+         // What the node draws from this run where it is a counted run of
+         // verify code named by its hash (TransactionContext::countClaim).
+         const auto draws = transactionContext.dbMode.verifyByHash() ? transactionContext.claimDraws
+                                                                     : std::nullopt;
+         if (draws && called)
          {
-            check(code.flags & CodeRow::isVerify, Cause::refused,
-                  "service account " + service.str() + " cannot be used in verify mode");
-            // Ignore all other flags
-            code.flags &= CodeRow::isVerify;
+            // A CODE THE RUN CALLS DRAWS `setup` the first time the check
+            // enters it (doc/consensus/claims-build.md, 4.1): here, after
+            // the code was found (V2, V3) and before it is loaded. A run
+            // that cannot pay is over its budget, and nothing is loaded
+            // for it.
+            ++transactionContext.claimCalled;
+            // (which code it is, by its hash: a node's own pre-check
+            // remembers the run by them, 4.5)
+            transactionContext.claimCalledCodes.push_back(code.codeHash);
+            transactionContext.draw(draws->setup);
          }
-         check(std::uint64_t(vmOptions.max_stack_bytes) * nativeBytesPerBudget <= nativeStackBytes,
-               Cause::node,
-               "max_stack_bytes is larger than the wasmtime engine's native stack allows");
 
          auto compiled = cache.get(code.codeHash, vmOptions, code.vmVersion);
          // Loading or compiling the code is not billed to the transaction.
@@ -686,27 +901,106 @@ namespace psibase::vm_wasmtime
          }
          module   = compiled->module;
          poolless = compiled->poolless;
+         // THE PAGES AN INSTANCE IS MADE WITH ARE PAID BEFORE IT IS MADE
+         // (4.1, "Memory"): for each 64 KiB page the module's memory
+         // declares, the chain's page, drawn from the run here, before a
+         // byte of a data segment is copied and before anything runs. The
+         // number is the module's own and the same on every host: the
+         // engine's library reads it from the module, whether that was
+         // compiled here or loaded from its artifact
+         // (wt::module::memory_pages). It is asked of the module the node
+         // is about to make an instance of, and of no other code.
+         if (draws || cache.isForClaims())
+            pagesPaid = module->memory_pages();
+         if (draws)
+         {
+            transactionContext.claimPages += pagesPaid;
+            transactionContext.draw(static_cast<unsigned __int128>(pagesPaid) * draws->page);
+         }
       }
 
-      std::pair<CodeRow, DbId> getCode(AccountNumber service)
+      // What an instance that exists is given where it is entered again:
+      // what the run has left, where it states an amount. ON THE ENGINES
+      // THAT COUNT A CLAIM'S GAS A RUN THAT STATES NO AMOUNT HAS NONE, and
+      // not what an earlier run left in the instance. (An instance that
+      // is being made: `init`.)
+      std::optional<std::uint64_t> given() const
       {
-         if (dbMode.isSubjective)
-         {
-            // Check subjective first, then objective
-            auto ca = database.kvGet<CodeRow>(DbId::nativeSubjective, codeKey(service));
-            if (ca.has_value() && ca->codeHash != Checksum256{})
-            {
-               ca->flags &= CodeRow::localServiceFlags;
-               ca->flags |= ExecutionContext::isLocal;
-               return {std::move(*ca), DbId::nativeSubjective};
-            }
-         }
-         // Use objective service
-         auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
-         check(ca.has_value(), Cause::code, "unknown service account: " + service.str());
-         check(ca->codeHash != Checksum256{}, Cause::code, "service account has no code");
-         ca->flags &= CodeRow::chainServiceFlags;
-         return {std::move(*ca), DbId::native};
+         if (transactionContext.fuel)
+            return transactionContext.fuel;
+         if (cache.isForClaims())
+            return std::uint64_t{0};
+         return std::nullopt;
+      }
+
+      // What the node draws for a page of this code's instance, where its
+      // run is one that pays for memory by the page.
+      std::optional<ClaimDraws> pageDraws() const
+      {
+         return cache.isForClaims() ? transactionContext.claimDraws : std::nullopt;
+      }
+
+      // The pages the instance's memory has now beyond those the run has
+      // paid for, which are from here on taken as paid: how many.
+      std::uint64_t grownPages()
+      {
+         const std::uint64_t bytes = instance->memory().size();
+         const std::uint64_t pages =
+             bytes / claim_draws::pageBytes + (bytes % claim_draws::pageBytes != 0);
+         if (pages <= pagesPaid)
+            return 0;
+         const auto grown = pages - pagesPaid;
+         pagesPaid        = pages;
+         transactionContext.claimPages += grown;
+         return grown;
+      }
+
+      // THE PAGES AN ENTRY GREW THE MEMORY BY ARE PAID WHEN THE ENTRY ENDS
+      // (4.1, "Memory"), however it ended, where they were not paid before
+      // (drawGrownAtCall): for each 64 KiB page the instance's memory has
+      // now beyond those the run has paid for, the chain's page, drawn
+      // from what the run has left. A memory does not shrink, so its size
+      // at the end is the most it had. False: the run cannot pay, has
+      // nothing left and is over its budget, whatever else the entry did
+      // (but a run that timed out timed out: `run` says which). Called
+      // after what the instance left is in the context's `fuel`.
+      //
+      // (NOT HERE: the gate at the `memory.grow` itself, by which the Rust
+      // node ends a run at a grow it cannot cover before anything is
+      // mapped. It changes no outcome and no number of a run that is
+      // kept, the total a run is held to being the same wherever the draw
+      // is made, and it needs more of the engine's library:
+      // doc/consensus/cpp-follows.md, "The gate of grows".)
+      bool paidGrown()
+      {
+         const auto draws = pageDraws();
+         if (!draws || !instance)
+            return true;
+         const auto grown = grownPages();
+         return grown == 0 ||
+                transactionContext.pays(static_cast<unsigned __int128>(grown) * draws->page);
+      }
+
+      // THE PAGES AN INSTANCE GREW BY ARE PAID AT ITS NEXT CALL TO THE NODE
+      // (4.1, "Memory"), before the call is charged or looked at: so what
+      // the call does is done on gas that has paid for them, and a code the
+      // call enters is given what is left after them. While an instance
+      // runs the gas is the instance's: the draw is from there. A run that
+      // cannot pay has none from here on and is over its budget.
+      void drawGrownAtCall()
+      {
+         const auto draws = pageDraws();
+         if (!draws)
+            return;
+         const auto grown = grownPages();
+         if (grown == 0)
+            return;
+         const auto price = static_cast<unsigned __int128>(grown) * draws->page;
+         if (price <= std::numeric_limits<std::uint64_t>::max() &&
+             instance->charge_fuel(static_cast<std::uint64_t>(price)))
+            return;
+         instance->set_fuel(0);
+         failClaimRunOver();
       }
 
       // Instantiates the service and runs its initialization with `stack`
@@ -751,6 +1045,23 @@ namespace psibase::vm_wasmtime
                                     *module);
             unpooled();
          }
+         // AN INSTANCE OF A CLAIM ENGINE HAS NO GAS UNTIL IT IS GIVEN SOME
+         // (doc/consensus/claims-build.md, 4.4, "The order of calls"). The
+         // engine's library makes an instance of an engine that counts
+         // with all the gas there is, and what is left of that is no gas
+         // of the module's. So here, in the one function that makes an
+         // instance, straight after it is made and before anything of the
+         // module runs: on the engines that count a claim's gas the
+         // instance is set to none, whatever the run states, and then to
+         // what the run has, where it states an amount. A run that states
+         // none ends at once, in the module's start function too: it is
+         // not a run without a limit.
+         if (cache.isForClaims())
+            instance->set_fuel(0);
+         // The start function and the `start` export run under the gas of
+         // the call that needed the instance.
+         if (transactionContext.fuel)
+            instance->set_fuel(*transactionContext.fuel);
          {
             std::lock_guard lock{interruptMutex};
             interrupter.emplace(instance->make_interrupter());
@@ -765,10 +1076,6 @@ namespace psibase::vm_wasmtime
          // 16-bit memory is the one whose storage is larger than the
          // memory the module sees. Set before anything of the module runs.
          psizam_memory16 = instance->memory_storage().size() != instance->memory().size();
-         // The start function and the `start` export run under the gas of
-         // the call that needed the instance.
-         if (transactionContext.fuel)
-            instance->set_fuel(*transactionContext.fuel);
          hasAlloc = instance->has_entry(wt::entry_point::alloc);
          {
             initializing = true;
@@ -846,19 +1153,25 @@ namespace psibase::vm_wasmtime
          // this one finishes, however it finishes.
          const bool          wasInitialized = initialized;
          const std::uint32_t previousStack  = wasInitialized ? instance->stack_remaining() : 0;
-         // Gas (TransactionContext::fuel) is the instance's from where the
-         // node enters the service until that call ends. A call that comes
-         // back into the service while one of its own waits in a host
-         // function goes on with what is left.
-         const bool       entered = prev == nullptr;
-         auto             restore = psibase::finally{[&]
+         // Gas (TransactionContext::fuel) is the instance's from where it
+         // is entered until that entry ends: it is given what the run has
+         // left (`given`), and what it leaves is the run's again. So too
+         // an instance that is entered again while a call of its own
+         // waits in a host function: in a run that is counted its gas went
+         // with that call (NativeFunctions' callService), and what this
+         // entry leaves is handed back to the call that waits.
+         auto restore = psibase::finally{[&]
                                          {
                                             currentActContext = prev;
                                             if (wasInitialized)
                                                instance->set_stack_remaining(previousStack);
-                                            if (entered && transactionContext.fuel && instance)
-                                               transactionContext.fuel = instance->fuel();
                                          }};
+         // What the entry left, however it ended
+         auto left = [&]
+         {
+            if (transactionContext.fuel && instance)
+               transactionContext.fuel = instance->fuel();
+         };
          RecordActionTime timer{actionContext};
          try
          {
@@ -868,8 +1181,8 @@ namespace psibase::vm_wasmtime
             else
             {
                instance->set_stack_remaining(stack);
-               if (entered && transactionContext.fuel)
-                  instance->set_fuel(*transactionContext.fuel);
+               if (const auto gas = given())
+                  instance->set_fuel(*gas);
             }
             // (a test's: TransactionContext::engineFailsNext)
             if (transactionContext.engineFailsNext) [[unlikely]]
@@ -881,6 +1194,8 @@ namespace psibase::vm_wasmtime
          }
          catch (const accounting::Cancelled&)
          {
+            left();
+            paidGrown();
             logFailureBacktrace();
             // A synchronous storage check can observe expiry before the
             // watchdog thread has delivered asyncTimeout to this VM.
@@ -888,12 +1203,25 @@ namespace psibase::vm_wasmtime
          }
          catch (...)
          {
+            left();
+            const bool paid = paidGrown();
             logFailureBacktrace();
             if (timedOut)
                throw TimeoutException{};
             if (dbMode.indexThread)
                rethrowForIndexThread();
+            // (a run that cannot pay for the pages it grew by is over its
+            // budget, whatever the entry failed with)
+            if (!paid)
+               failClaimRunOver();
             throw;
+         }
+         left();
+         if (!paidGrown())
+         {
+            if (timedOut)
+               throw TimeoutException{};
+            failClaimRunOver();
          }
       }
 
@@ -958,13 +1286,23 @@ namespace psibase::vm_wasmtime
 
    namespace
    {
-      Runtimes::Runtimes(bool debug, bool metered)
-          : pooledStrict{pooledRuntime(psizam::float_profile::strict, debug, metered)},
-            pooledPerformance{pooledRuntime(psizam::float_profile::performance, debug, metered)},
-            unpooledStrict{engineOptions(psizam::float_profile::strict, debug, false, metered)},
+      Runtimes::Runtimes(bool debug, Counts counts)
+          : pooledStrict{pooledRuntime(psizam::float_profile::strict, debug, counts)},
+            pooledPerformance{pooledRuntime(psizam::float_profile::performance, debug, counts)},
+            unpooledStrict{engineOptions(psizam::float_profile::strict, debug, false, counts)},
             unpooledPerformance{
-                engineOptions(psizam::float_profile::performance, debug, false, metered)}
+                engineOptions(psizam::float_profile::performance, debug, false, counts)}
       {
+         if (counts == Counts::claimGas)
+         {
+            // One table for the four: each was given the same entries, and
+            // each says the same of what it counts by.
+            costs = unpooledStrict.operator_costs();
+            for (auto* runtime : {&pooledStrict, &pooledPerformance, &unpooledPerformance})
+               if (runtime->operator_costs() != costs)
+                  throw std::runtime_error(
+                      "the engines of a claim's run do not count by one table of costs");
+         }
          // The list every engine registers and admission checks imports
          // against (NativeHostFunctions.hpp). The signature wasmtime derives
          // for each must be the admission table's, or the node does not
@@ -1004,24 +1342,34 @@ namespace psibase::vm_wasmtime
          }
       }
 
-      Runtimes& runtimes(bool debug, bool metered)
+      Runtimes& runtimes(bool debug, Counts counts)
       {
-         if (metered)
+         if (counts == Counts::indexGas)
          {
             if (debug)
             {
-               static Runtimes debugging{true, true};
+               static Runtimes debugging{true, Counts::indexGas};
                return debugging;
             }
-            static Runtimes plain{false, true};
+            static Runtimes plain{false, Counts::indexGas};
+            return plain;
+         }
+         if (counts == Counts::claimGas)
+         {
+            if (debug)
+            {
+               static Runtimes debugging{true, Counts::claimGas};
+               return debugging;
+            }
+            static Runtimes plain{false, Counts::claimGas};
             return plain;
          }
          if (debug)
          {
-            static Runtimes debugging{true, false};
+            static Runtimes debugging{true, Counts::nothing};
             return debugging;
          }
-         static Runtimes plain{false, false};
+         static Runtimes plain{false, Counts::nothing};
          return plain;
       }
    }  // namespace
@@ -1111,15 +1459,24 @@ namespace psibase::vm_wasmtime
           { return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts)); },
           +[]() -> std::unique_ptr<vm::Memory> { return std::make_unique<ExecutionMemoryImpl>(); },
           +[](TransactionContext& transactionContext, const VMOptions& vmOptions, vm::Memory&,
-              vm::Cache& cache, AccountNumber service) -> std::unique_ptr<vm::Context>
+              vm::Cache& cache, const Named& named, bool called) -> std::unique_ptr<vm::Context>
           {
              return std::make_unique<ExecutionContextImpl>(
-                 transactionContext, vmOptions, static_cast<WasmCacheImpl&>(cache), service);
+                 transactionContext, vmOptions, static_cast<WasmCacheImpl&>(cache), named, called);
           },
           true,
           +[](std::uint32_t                   cacheSize,
               std::shared_ptr<NativeAotCache> artifacts) -> std::shared_ptr<vm::Cache>
-          { return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts), true); }};
+          {
+             return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts),
+                                                    Counts::indexGas);
+          },
+          +[](std::uint32_t                   cacheSize,
+              std::shared_ptr<NativeAotCache> artifacts) -> std::shared_ptr<vm::Cache>
+          {
+             return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts),
+                                                    Counts::claimGas);
+          }};
       return result;
    }
 }  // namespace psibase::vm_wasmtime

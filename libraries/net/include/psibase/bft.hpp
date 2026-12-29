@@ -196,7 +196,7 @@ namespace psibase::net
    // reaches the threshold.
    template <typename M>
    void verifyMsigOn(auto&              chain,
-                     const auto&        revision,
+                     const auto&        listed,
                      const Checksum256& id,
                      const auto&        confirms,
                      const ProducerSet& prods)
@@ -223,7 +223,7 @@ namespace psibase::net
             check(false, "Not a valid producer: " + prod.str() + " (" + prods.to_string() + ")");
          M    originalMsg{id, prod, *claim};
          auto msg = serializeUnsignedMessage(originalMsg);
-         chain.verify(revision, {msg.data(), msg.size()}, *claim, sig);
+         chain.verify(listed, {msg.data(), msg.size()}, *claim, sig);
       }
       if (distinct < prods.threshold())
          check(false, "Not enough confirmations: " + std::to_string(distinct) +
@@ -261,11 +261,11 @@ namespace psibase::net
       if (!committed)
          throw std::runtime_error("Missing committed block");
 
-      verifyMsigOn<CommitMessage>(chain, state.producers->authState->revision, committed->id(),
+      verifyMsigOn<CommitMessage>(chain, state.producers->authState->listed(), committed->id(),
                                   commits.commits, *state.producers);
       check(!!state.nextProducers, "nextProducers required during joing consensus");
       check(!!commits.nextCommits, "nextCommits required during joint consensus");
-      verifyMsigOn<CommitMessage>(chain, state.nextProducers->authState->revision, committed->id(),
+      verifyMsigOn<CommitMessage>(chain, state.nextProducers->authState->listed(), committed->id(),
                                   *commits.nextCommits, *state.nextProducers);
       return commits.blockNum;
    }
@@ -433,17 +433,17 @@ namespace psibase::net
           counts.nextCommits.value_or(0) > (next ? next->size() : 0))
          throw std::runtime_error(tooManySignatures(blockNum));
       auto commits = exactPssz<BlockConfirm>(aux);
-      auto revision = [](const ProducerSet& set)
+      auto listed  = [](const ProducerSet& set)
       {
          check(!!set.authState, "Auth services not loaded");
-         return set.authState->revision;
+         return set.authState->listed();
       };
       const Checksum256 id = idOf(commits.blockNum);
-      verifyMsigOn<CommitMessage>(chain, revision(producers), id, commits.commits, producers);
+      verifyMsigOn<CommitMessage>(chain, listed(producers), id, commits.commits, producers);
       if (next)
       {
          check(!!commits.nextCommits, "nextCommits required during joint consensus");
-         verifyMsigOn<CommitMessage>(chain, revision(*next), id, *commits.nextCommits, *next);
+         verifyMsigOn<CommitMessage>(chain, listed(*next), id, *commits.nextCommits, *next);
       }
       else
       {
@@ -496,12 +496,12 @@ namespace psibase::net
       // from at least a threshold of *distinct* producers of `prods`
       // (verifyMsigOn, which says what a list must be).
       template <typename M>
-      void verifyMsig(const auto&        revision,
+      void verifyMsig(const auto&        listed,
                       const Checksum256& id,
                       const auto&        confirms,
                       const ProducerSet& prods)
       {
-         verifyMsigOn<M>(chain(), revision, id, confirms, prods);
+         verifyMsigOn<M>(chain(), listed, id, confirms, prods);
       }
 
       // (for the node's light records, ForkDb::onConfirmVerify)
@@ -524,12 +524,12 @@ namespace psibase::net
 
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
       {
-         verifyMsig<CommitMessage>(state->getProdsAuthRevision(), state->blockId(), commits.commits,
+         verifyMsig<CommitMessage>(state->getProdsListed(), state->blockId(), commits.commits,
                                    *state->producers);
          if (state->nextProducers)
          {
             check(!!commits.nextCommits, "nextCommits required during joint consensus");
-            verifyMsig<CommitMessage>(state->nextProducers->authState->revision, state->blockId(),
+            verifyMsig<CommitMessage>(state->nextProducers->authState->listed(), state->blockId(),
                                       *commits.nextCommits, *state->nextProducers);
          }
          else
@@ -1324,13 +1324,13 @@ namespace psibase::net
          }
          try
          {
-            verifyMsig<PrepareMessage>(state->getProdsAuthRevision(), state->blockId(),
+            verifyMsig<PrepareMessage>(state->getProdsListed(), state->blockId(),
                                        info.best_message->data->prepares(), *state->producers);
             if (state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft)
             {
                if (auto nextPrepares = info.best_message->data->nextPrepares())
                {
-                  verifyMsig<PrepareMessage>(state->nextProducers->authState->revision,
+                  verifyMsig<PrepareMessage>(state->nextProducers->authState->listed(),
                                              state->blockId(), *nextPrepares,
                                              *state->nextProducers);
                }

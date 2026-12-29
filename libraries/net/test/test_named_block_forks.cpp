@@ -97,12 +97,20 @@ TEST_CASE("a transaction is taken only on the fork that has the block it was sig
    REQUIRE(named >= firstBlock);
 
    OpenSSLProver key{verifierFor(KeyType::secp256k1)};
-   const Claim   claim = key.get();
+   const Claim   claim = claimOf(key.key());
 
    Transaction t;
    t.tapos.expiration    = std::chrono::time_point_cast<Seconds>(fork1.info().header.time) + 60s;
    t.tapos.refBlockIndex = static_cast<std::uint8_t>(named & 0x7f);
    t.claims.push_back(claim);
+   // The budget for its proof: one check of a signature, in the default
+   // pair (this chain keeps none of its own). The door of a block
+   // refuses a transaction whose budget is under the setup of its claims
+   // before it runs any of them, whatever its key signed.
+   const std::vector<std::uint64_t> needs{claim_gas::signatureCheck};
+   const auto                       budget = claim_gas::budget(claim_gas::defaultPair, needs);
+   REQUIRE(budget.has_value());
+   t.tapos.claimBudget = *budget;
    const psio::shared_pssz<Transaction> packed{t};
    const auto                           id = sha256(packed.data(), packed.size());
 

@@ -351,13 +351,12 @@ namespace psibase
                                  const Claim&             claim,
                                  const std::vector<char>& signature)
       {
-         if (claim.service == psibase::AccountNumber{})
+         if (claim.namesNoCode())
             return signature.empty();
-         psibase::VerifyArgs args{hash, claim, signature};
-         psibase::Action     act{.service = claim.service,
-                                 .method  = MethodNumber{"verifySys"},
-                                 .rawData = psio::to_pssz(args)};
-         auto trace = tester::runAction(services, RunMode::verify, false, act);
+         // (the entry of a claim's code, formed in its one place:
+         // psibase/serviceEntry.hpp)
+         const auto act   = psibase::makeVerify(hash, claim, signature);
+         auto       trace = tester::runAction(services, RunMode::verify, false, act);
          return !(trace.error && !trace.error->empty());
       }
       static const Claim& getProducerKey(const std::vector<Producer>& producers, AccountNumber prod)
@@ -459,18 +458,15 @@ namespace psibase
                            const Claim&             claim,
                            const std::vector<char>& signature)
       {
-         // A claim that names no service has exactly the empty proof
+         // A claim that names no code has exactly the empty proof
          // (L4 of doc/consensus/header-v2.md)
-         if (claim.service == psibase::AccountNumber{})
+         if (claim.namesNoCode())
          {
             psibase::check(signature.empty(), psibase::noServiceProof);
             return;
          }
-         psibase::VerifyArgs args{hash, claim, signature};
-         psibase::Action     act{.service = claim.service,
-                                 .method  = MethodNumber{"verifySys"},
-                                 .rawData = psio::to_pssz(args)};
-         auto trace = tester::runAction(authServices.id, RunMode::verify, false, act);
+         const auto act   = psibase::makeVerify(hash, claim, signature);
+         auto       trace = tester::runAction(authServices.id, RunMode::verify, false, act);
 
          if (trace.error && !trace.error->empty())
          {

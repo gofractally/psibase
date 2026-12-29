@@ -325,7 +325,7 @@ struct NullProver : psibase::Prover
 {
    std::vector<char> prove(std::span<const char>, const psibase::Claim&) const { return {}; }
    bool              remove(const psibase::Claim&) { return false; }
-   void              get(std::vector<psibase::Claim>&) const {}
+   void              get(std::vector<psibase::HeldKey>&) const {}
    void              get(std::vector<psibase::ClaimKey>&) const {}
 };
 
@@ -846,8 +846,9 @@ struct test_chain
             if (!key)
                throw std::runtime_error("delta commit of " + commit.producer.str() +
                                         ": not a producer of this block");
-            psibase::BlockContext verifyBc{*sys, prev.getNextAuthRevision()};
-            psibase::VerifyProver prover{verifyBc, commit.proof};
+            auto                  listed = prev.getNextListed();
+            psibase::BlockContext verifyBc{*sys, std::move(listed.revision)};
+            psibase::VerifyProver prover{verifyBc, std::move(listed.services), commit.proof};
             try
             {
                prover.prove(
@@ -878,27 +879,10 @@ struct test_chain
       ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
       // The proofs of its transactions, as a node that verifies proofs
       // holds them (ForkDb::validateTransactionSignatures)
-      {
-         psibase::BlockContext verifyBc{*sys, head};
-         verifyBc.start(ctx.current.header.time);
-         psibase::check(!!ctx.current.proofs, "block has no proofs section");
-         for (std::size_t i = 0; i < ctx.current.transactions.size(); ++i)
-         {
-            const auto trx = ctx.current.signedTransaction(i);
-            psibase::check(trx.proofs.size() == trx.transaction->claims().size(),
-                           "proofs and claims must have same size");
-            if (!trx.proofs.empty())
-            {
-               auto verifyTokens = ctx.callPreverify(trx);
-               for (std::size_t j = 0; j < trx.proofs.size(); ++j)
-               {
-                  psibase::TransactionTrace trace;
-                  verifyBc.verifyProof(trx, trace, j, std::nullopt, nullptr, verifyTokens[j]);
-               }
-            }
-         }
-      }
-      ctx.execAllInBlock();
+      // (all the proofs of each, by the one function, which this door
+      // asks nothing before; what each check left is handed to the run
+      // of the block's transactions, which takes them by position)
+      ctx.execAllInBlock(psibase::validateTransactionSignatures(*sys, ctx, ctx.current, head));
       auto [revision, id] =
           ctx.writeRevision(psibase::FixedProver{{}}, *claim, next.getProdsAuthRevision());
       psibase::check(id == info.blockId, "the block run has another id than the row's header");
@@ -2004,15 +1988,32 @@ struct callbacks
       auto&              chain = assert_chain(chain_index);
       auto               act   = psio::from_pssz<psibase::Action>(args_packed);
 
-      auto dbMode = psibase::DbMode::from(static_cast<psibase::RunMode>(mode));
+      // IN THE RUN MODE `verifyTransaction` NO ACTION IS RUN: the action's
+      // data is the packed transaction, and the node's own check of all
+      // its claims is asked (BlockContext::checkPushed), with no time
+      // limit, as nothing here has one. The tester written in Rust does
+      // the same (rust/node/psitest/src/host.rs). NOT HELD TO THE BUDGET
+      // THE TRANSACTION STATES: the node program written in C++ has no
+      // claim gas yet (doc/consensus/cpp-follows.md).
+      const bool checks =
+          static_cast<psibase::RunMode>(mode) == psibase::RunMode::verifyTransaction;
+      // (no action is run in it: the claims run as claims do)
+      auto dbMode = checks ? psibase::DbMode::verify()
+                           : psibase::DbMode::from(static_cast<psibase::RunMode>(mode));
 
       BOOST_LOG_SCOPED_THREAD_TAG("TimeStamp", chain.getTimestamp());
       BOOST_LOG_SCOPED_THREAD_TAG("Host", chain.getName());
       psibase::TransactionTrace trace;
-      trace.actionTraces.emplace_back();
+      if (!checks)
+         trace.actionTraces.emplace_back();
 
       auto exec = [&](psibase::BlockContext& bc)
       {
+         if (checks)
+         {
+            bc.checkPushed(act.rawData, std::nullopt, false, trace);
+            return;
+         }
          psibase::SignedTransaction  trx;
          psibase::TransactionContext tc{bc, trx, trace, dbMode};
 
@@ -2057,6 +2058,10 @@ struct callbacks
          psibase::failTrace(trace, e.what());
       }
 
+      // (the trace of a run has an action's trace whatever happened)
+      if (trace.actionTraces.empty())
+         trace.actionTraces.emplace_back();
+
       if (trace.error && std::getenv("PSIBASE_TESTER_TRACE_ERRORS"))
          std::fprintf(stderr, "psitest native trace error: %s\n", trace.error->c_str());
       // Whatever a service did, the test is given a trace: one that has
@@ -2083,23 +2088,32 @@ struct callbacks
          proofBC.start(chain.blockContext->current.header.time);
          psibase::check(!proofBC.isGenesisBlock || signedTrx.proofs.empty(),
                         "Genesis block may not have proofs");
+         // THIS DOOR STILL ASKS THE COUNT BEFORE IT ENTERS THE CHECK, as the
+         // Rust tester's does (rust/node/psitest/src/host.rs, where a
+         // transaction is pushed; doc/consensus/claims-build.md, 4.3, "ONE
+         // DOOR IS NOT MENDED"): a transaction pushed in a tester that
+         // fails both B0 and B0a is refused here with B0a's words, by
+         // both testers. It goes from both when the Rust one's goes.
          psibase::check(signedTrx.proofs.size() == signedTrx.transaction->claims().size(),
                         "proofs and claims must have same size");
          // Match node admission: objective consumers may rely on verified claims.
          // Proof time is deliberately outside objective transaction timing/limits.
-         for (std::size_t i = 0; i < signedTrx.proofs.size(); ++i)
-            proofBC.verifyProof(signedTrx, trace, i, std::nullopt, nullptr, {});
-
+         // All its proofs, as a node checks them (also where it has no
+         // claim: it then states the budget 0): BlockContext::verifyProofs.
+         // What the check left is handed to the run of the transaction
+         // (G6).
+         auto checked = proofBC.verifyProofs(signedTrx, trace, std::nullopt, nullptr);
 
          if (signedTrx.subjectiveData)
          {
             chain.blockContext->isProducing = false;
             auto resetProducing = psibase::finally{[&] { chain.blockContext->isProducing = true; }};
-            chain.blockContext->replayTransaction(std::move(signedTrx), trace);
+            chain.blockContext->replayTransaction(std::move(signedTrx), trace, std::move(checked));
          }
          else
          {
-            chain.blockContext->pushTransaction(std::move(signedTrx), trace, std::nullopt);
+            chain.blockContext->pushTransaction(std::move(signedTrx), trace, std::nullopt, true,
+                                                true, std::move(checked));
          }
       }
       catch (const std::exception& e)

@@ -70,6 +70,19 @@ struct HostOfATest : psibase::NativeFunctions
       begin();
       NativeFunctions::kvRemove(handle, place(key), size(key));
    }
+   // (more << 32) | rows removed; the keys are of the handle, whole
+   std::int64_t kvRemoveRange(std::uint32_t         handle,
+                              std::span<const char> lower,
+                              std::span<const char> upper,
+                              std::uint32_t         maxRows,
+                              std::uint32_t         flags = 0)
+   {
+      begin();
+      const auto lowerAt = place(lower);
+      const auto upperAt = place(upper);
+      return NativeFunctions::kvRemoveRange(handle, lowerAt, size(lower), upperAt, size(upper),
+                                            flags, maxRows);
+   }
    void emitEvent(std::uint32_t kind, std::span<const char> event)
    {
       begin();
