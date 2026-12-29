@@ -10,6 +10,7 @@
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <services/local/NodeVault.hpp>
+#include <services/local/VaultSign.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
 #include <services/system/Accounts.hpp>
@@ -76,7 +77,9 @@
 // The transaction is not sequenced: it names the head block and expires
 // `hashSignAhead` after the head block's time, as the node's other
 // transactions do (VaultSign.hpp). The chain applies one such transaction
-// once, and not at all after that time.
+// once, and not at all after that time. So nothing is signed on a head
+// that is old by the node's clock: the request is told so and is left as
+// it was (`complete`).
 
 using namespace psibase;
 using namespace SystemService;
@@ -485,6 +488,21 @@ namespace LocalService::Handover
          // time its expiration is counted from, and the pair its budget
          // (one check of a signature) is counted in.
          auto       head   = to<Transact>().headBlock();
+         // A HEAD THAT IS OLD BY THIS NODE'S CLOCK IS NOT SIGNED ON
+         // (VaultSign.hpp, `tooOldToSignOn`): the transaction would
+         // expire `hashSignAhead` after that head's time, the chain would
+         // refuse it, and the row and the admin's consent would be used
+         // up for nothing. Said here, BEFORE the row is used and before
+         // the vault is asked for the signature: the row and the grant
+         // are as they were, and the page shows these words with its one
+         // press. (The fault: a hand-over pressed in the seconds after a
+         // node was unlocked, which had made no block since its start;
+         // gofractally/psibase#3474.)
+         if (auto old = VaultSign::tooOldToSignOn(head.time))
+            return refusal(HttpStatus::serviceUnavailable,
+                           "Nothing was signed: " + *old +
+                               ". Press \"Hand over\" again in a few seconds: a node that was "
+                               "just unlocked has made its next block by then.");
          const auto naming = to<Transact>().signingHead();
          const std::uint64_t need[] = {claim_gas::signatureCheck};
          const auto          budget = claim_gas::budget(naming.pair(), need);

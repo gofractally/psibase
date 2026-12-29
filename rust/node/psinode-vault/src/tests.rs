@@ -1078,3 +1078,65 @@ fn a_touch_is_spent_on_a_grant_of_one_bound_signature() {
 fn verify_any(spki: &[u8], digest: &[u8], signature: &[u8]) -> bool {
     signature.len() == 64 && verify(spki, digest, signature)
 }
+
+/// The gate tells whoever asked of every unlock and of every lock, with
+/// the new state there to be read, and of nothing that leaves the vault
+/// as it was. (The node's loop is woken by it: psinode, `run.rs`,
+/// gofractally/psibase#3474.)
+#[test]
+fn the_gate_tells_of_an_unlock_and_of_a_lock_and_of_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    let gate = vault.gate();
+    gate.enforce();
+    // What the gate said each time it told
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (gate, told) = (gate.clone(), told.clone());
+        vault
+            .gate()
+            .on_change(move || told.lock().unwrap().push(gate.closed()));
+    }
+    let said = || told.lock().unwrap().clone();
+    // A lock of a vault that is not unlocked changes nothing.
+    vault.lock();
+    assert_eq!(said(), [] as [bool; 0]);
+    // The first sign-in makes the vault and unlocks it: told, once, and
+    // the gate is open when it is.
+    assert_eq!(
+        vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap(),
+        Unlock::Made
+    );
+    assert_eq!(said(), [false]);
+    // A sign-in to a vault that is unlocked, and one that is refused,
+    // change nothing.
+    assert_eq!(
+        vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap(),
+        Unlock::Unlocked
+    );
+    assert_eq!(
+        vault
+            .unlock_with_secret(ALICE, "alice", &U_BOB)
+            .unwrap_err(),
+        WRONG
+    );
+    assert_eq!(said(), [false]);
+    // The lock: told, and the gate is closed when it is. Once.
+    vault.lock();
+    vault.lock();
+    assert_eq!(said(), [false, true]);
+    // A refused sign-in to a locked vault changes nothing; the right one
+    // unlocks it.
+    assert_eq!(
+        vault
+            .unlock_with_secret(ALICE, "alice", &U_BOB)
+            .unwrap_err(),
+        WRONG
+    );
+    assert_eq!(said(), [false, true]);
+    assert_eq!(
+        vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap(),
+        Unlock::Unlocked
+    );
+    assert_eq!(said(), [false, true, false]);
+}
