@@ -325,7 +325,10 @@ impl Inviter for InvitePlugin {
         Ok(i.details.invite_token)
     }
 
-    #[psibase_plugin::authorized(Medium, whitelist=["guilds"])]
+    // (No caller is let through by name: the one this list had, `guilds`,
+    // is an account no package of this tree makes, and a name nothing makes
+    // is not a reason to skip the question. gofractally/psibase#3442.)
+    #[psibase_plugin::authorized(Medium)]
     fn prepare_new_invite(num_accounts: u16, service_name: String) -> Result<InviteDetails, Error> {
         Ok(prepare_new_invite_impl(num_accounts, service_name)?.details)
     }
