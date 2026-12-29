@@ -116,7 +116,7 @@ namespace
       auto                    prover = std::make_shared<CompoundProver>();
       if (key)
          prover->add(key);
-      const Claim claim = key ? key->get() : Claim{};
+      const Claim claim = key ? claimOf(key->key()) : Claim{};
       {
          TestNode<cft_node> a{ctx,
                               AccountNumber{"a"},
@@ -473,7 +473,7 @@ namespace
             nodes.nodes.push_back(std::make_unique<TestNode<bft_node>>(
                 ctx, AccountNumber{four[i]}, prover, i == 0 ? databaseIn(dir) : TempDatabase{},
                 std::filesystem::path{}, [](bft_node& node) { node.chain().stateDeltas = true; }));
-            first.push_back(Producer{AccountNumber{four[i]}, keys[i]->get()});
+            first.push_back(Producer{AccountNumber{four[i]}, claimOf(keys[i]->key())});
          }
          nodes.connect_all();
          boot(nodes[0], ConsensusData{BftConsensus{first}}, true);
@@ -909,26 +909,8 @@ namespace
    }
 }  // namespace
 
-// THE MARK OF THE CASES OF THIS FILE THAT ARE KNOWN TO FAIL (doc/consensus/cpp-follows.md, "Test
-// cases marked as known to fail"). The tools run in the tester of the build. The Rust tester
-// runs the code a claim names by its id; the C++ tools hand it a claim's 8 bytes as an account,
-// and it answers "the claim names code this chain does not hold". The tester written in C++
-// runs the account of that number, as the tools ask (by reading: no build with that tester has
-// run these cases on this tree). So the cases fail in a build with the Rust tester alone, and
-// the tag is there in such a build alone (PSIBASE_TESTER_IS_RUST, CMakeLists.txt): in a build
-// with the other tester it would turn their pass into a failure. It goes by the build's
-// tester, whatever PSITEST_EXECUTABLE names when the program is run.
-#ifdef PSIBASE_TESTER_IS_RUST
-#define KNOWN_TO_FAIL_ON_THE_RUST_TESTER "[!shouldfail]"
-#else
-#define KNOWN_TO_FAIL_ON_THE_RUST_TESTER ""
-#endif
-
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("the snapshot tools carry the reference of the head's delta",
-          "[snapshot-tools]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools]")
 {
    using Catch::Matchers::ContainsSubstring;
    TEST_START(logger);
@@ -1047,7 +1029,7 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta",
    {
       snapshot::StateSignatureInfo info{checksum};
       return std::vector<snapshot::StateSignature>{
-          {AccountNumber{"a"}, key->get(), key->prove(info, key->get())}};
+          {AccountNumber{"a"}, claimOf(key->key()), key->prove(info, claimOf(key->key()))}};
    };
    // (the control: the same footer written by this test is loaded)
    {
@@ -1118,12 +1100,8 @@ TEST_CASE("the snapshot tools carry the reference of the head's delta",
 // of: the tools read and write rows, whatever wrote them. That a block's
 // index requests make such rows is the test of the join
 // (libraries/psibase/native/tests/IndexBlockVectorsTests.cpp).
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3",
-          "[snapshot-tools][events]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools][events]")
 {
    using Catch::Matchers::ContainsSubstring;
    TEST_START(logger);
@@ -1287,7 +1265,7 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
    {
       snapshot::StateSignatureInfo info{checksum};
       return std::vector<snapshot::StateSignature>{
-          {AccountNumber{"a"}, key->get(), key->prove(info, key->get())}};
+          {AccountNumber{"a"}, claimOf(key->key()), key->prove(info, claimOf(key->key()))}};
    };
    auto isEvents = [&](const FileRow& row) { return row.db >= first17 && row.db < first17 + 3; };
    auto at       = [&](std::uint32_t db)
@@ -1456,12 +1434,8 @@ TEST_CASE("the snapshot tools carry the events databases of index threads 1 to 3
 // Each of the three alone. The roots are in what is signed and the rows
 // are in the file when one of the three databases has a row, whichever it
 // is: 18 alone, or 19 alone, as much as 17.
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("the snapshot tools carry an events database that alone has rows",
-          "[snapshot-tools][events]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools][events]")
 {
    TEST_START(logger);
    TempDir dir{"snapshot-tools-events-one"};
@@ -1545,12 +1519,8 @@ TEST_CASE("the snapshot tools carry an events database that alone has rows",
 // data is verified with the file's headers (gofractally/psibase#2502; the
 // cases of that are with the change of consensus, in the case of L5 and
 // L6 below).
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("a snapshot file brings no row of the node's own database but the data of its blocks",
-          "[snapshot-tools][own-rows]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools][own-rows]")
 {
    using Catch::Matchers::ContainsSubstring;
    TEST_START(logger);
@@ -1884,11 +1854,8 @@ TEST_CASE("a snapshot file brings no row of the node's own database but the data
    }
 }
 
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("a load that fails leaves the place of the database as it found it",
-          "[snapshot-tools]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools]")
 {
    using Catch::Matchers::ContainsSubstring;
    TEST_START(logger);
@@ -1911,7 +1878,8 @@ TEST_CASE("a load that fails leaves the place of the database as it found it",
       other.serviceRoot[0] ^= 1;
       snapshot::StateSignatureInfo info{other};
       write(refused, withFooter(bytesOf(file), other,
-                                {{AccountNumber{"a"}, key->get(), key->prove(info, key->get())}}));
+                                {{AccountNumber{"a"}, claimOf(key->key()),
+                                  key->prove(info, claimOf(key->key()))}}));
    }
    const std::string loaded = "Snapshot successfully loaded";
    // No directory before: none after
@@ -2401,12 +2369,8 @@ TEST_CASE("a snapshot file is held to the deployment root", "[snapshot-tools][no
 // that loads one count each producer once, as the node does
 // (ForkDb::verifySnapshotSignatures), so no file is written that is not
 // loaded.
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("the snapshot tools count the producers that signed a state",
-          "[snapshot-tools][four]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools][four]")
 {
    using Catch::Matchers::ContainsSubstring;
    TEST_START(logger);
@@ -2424,7 +2388,7 @@ TEST_CASE("the snapshot tools count the producers that signed a state",
       auto pos = std::ranges::find(made.signatures, AccountNumber{four[i]},
                                    &snapshot::StateSignature::account);
       REQUIRE(pos != made.signatures.end());
-      CHECK(pos->claim == keys[i]->get());
+      CHECK(pos->claim == claimOf(keys[i]->key()));
       CHECK(!pos->rawData.empty());
       return *pos;
    };
@@ -2526,12 +2490,8 @@ TEST_CASE("the snapshot tools count the producers that signed a state",
 // services with it, or a claim under a service the consensus does not list
 // (L5), or when a header that follows it, while the change is pending,
 // announces a change (L6).
-//
-// KNOWN TO FAIL, gofractally/psibase#3275: the C++ snapshot tools name a claim's checker by
-// its account; the Rust tester reads that number as the id of code, and the chain holds none.
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
 TEST_CASE("the loader of a snapshot file holds the headers of a change of consensus to L5 and L6",
-          "[snapshot-tools][four]" KNOWN_TO_FAIL_ON_THE_RUST_TESTER)
+          "[snapshot-tools][four]")
 {
    using Catch::Matchers::ContainsSubstring;
    TEST_START(logger);
@@ -2758,7 +2718,7 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                       [](BlockHeader& header)
                       {
                          std::visit([](auto& c)
-                                    { c.producers[0].auth.service = AccountNumber{"nobody"}; },
+                                    { c.producers[0].auth.verifier = sha256("nobody", 6); },
                                     header.newConsensus->data);
                       }),
            consensusChange::claimWithoutService);

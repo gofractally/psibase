@@ -511,6 +511,14 @@ namespace
             REQUIRE(std::search(slot + 1, code.end(), marker.begin(), marker.end()) == code.end());
             std::memcpy(std::addressof(*slot), &peer.value, sizeof(peer.value));
          }
+         // A service's write of a code row is held to the claims of the
+         // state's consensus, which the status row has
+         // (checkClaimedCodeStays). The node writes that row before any
+         // service runs; this block is never started, so the fixture does.
+         {
+            psibase::StatusRow status;
+            block.db.kvPut(status.db, status.key(), status);
+         }
          for (auto account : {service, peer})
          {
             // The alt-context probes call the peer in callback and subjective
@@ -1493,7 +1501,11 @@ TEST_CASE("Preverified proof tokens skip only the matching verification request"
    NativeService fixture;
    fixture.block.active = true;
    psibase::Transaction unsignedTransaction;
-   unsignedTransaction.claims.push_back({.service = fixture.service});
+   // (the claim names the fixture's code by its hash)
+   const auto held = fixture.block.db.kvGet<psibase::CodeRow>(psibase::CodeRow::db,
+                                                              psibase::codeKey(fixture.service));
+   REQUIRE(held.has_value());
+   unsignedTransaction.claims.push_back({.verifier = held->codeHash});
    psibase::SignedTransaction transaction{
        psio::shared_pssz<psibase::Transaction>{unsignedTransaction},
        {{'p', 'r', 'o', 'o', 'f'}}};
@@ -1519,7 +1531,7 @@ TEST_CASE("Preverified proof tokens skip only the matching verification request"
    {
       return psibase::sha256(
           PreverifiedToken{true, psibase::RunMode::verify,
-                           psibase::makeVerify(transaction, handed, 0),
+                           psibase::makeVerifyByHash(transaction, handed, 0),
                            fixture.block.getVerifyContextId()});
    };
    auto token = tokenFor(handedFor(named.blockId));
@@ -2201,7 +2213,7 @@ namespace
          return {};
       }
       bool remove(const psibase::Claim&) override { return false; }
-      void get(std::vector<psibase::Claim>&) const override {}
+      void get(std::vector<psibase::HeldKey>&) const override {}
       void get(std::vector<psibase::ClaimKey>&) const override {}
    };
 
@@ -2405,7 +2417,8 @@ TEST_CASE("The host functions a service may import are a fixed table")
          "env.commitSubjective()i env.abortSubjective() env.socketOpen(ii)i "
          "env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(iiii)I "
          "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i "
-         "env.indexSetRoot(ii) env.indexGasStated()I env.getSequence()I ");
+         "env.indexSetRoot(ii) env.indexGasStated()I env.getSequence()I "
+         "env.getCalledServices(ii)I ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -2413,7 +2426,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 32);
+   CHECK(all.size() == 33);
    // (writeConsole is one of them: the rule of a debug chain)
    using psibase::AdmissionScope;
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));

@@ -425,10 +425,10 @@ TEST_CASE("exact bytes: a message with a place nobody knows is refused", "[bft][
    CHECK(bytesOf(unpackMessage<BlockMessage>(std::span<const char>{blockMessage}).block) ==
          f.plain);
    // a prepare (38): block_id 32, producer 8, then the offset of signer
-   const PrepareMessage prepare{.block_id = f.id,
-                                .producer = AccountNumber{"b"},
-                                .signer   = Claim{.service = AccountNumber{"verify-sig"},
-                                                  .rawData = {'k', 'e', 'y'}}};
+   const PrepareMessage prepare{
+       .block_id = f.id,
+       .producer = AccountNumber{"b"},
+       .signer   = Claim{.verifier = sha256("verify-sig", 10), .rawData = {'k', 'e', 'y'}}};
    const auto           prepareBody = psio::to_pssz(prepare);
    {
       auto frame = psio::to_pssz(RawSignedMessage{prepareBody, std::vector<char>(64, 5)});

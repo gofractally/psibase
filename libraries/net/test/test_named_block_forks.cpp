@@ -97,7 +97,7 @@ TEST_CASE("a transaction is taken only on the fork that has the block it was sig
    REQUIRE(named >= firstBlock);
 
    OpenSSLProver key{verifierFor(KeyType::secp256k1)};
-   const Claim   claim = key.get();
+   const Claim   claim = claimOf(key.key());
 
    Transaction t;
    t.tapos.expiration    = std::chrono::time_point_cast<Seconds>(fork1.info().header.time) + 60s;

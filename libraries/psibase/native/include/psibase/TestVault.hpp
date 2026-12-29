@@ -205,7 +205,7 @@ namespace psibase
       std::vector<char> prove(std::span<const char> data, const Claim& claim) const override;
       // (never removed: it is the node's own)
       bool remove(const Claim&) override { return false; }
-      void get(std::vector<Claim>&) const override;
+      void get(std::vector<HeldKey>&) const override;
       void get(std::vector<ClaimKey>&) const override {}
       // The key's public half as DER; nothing while the vault is locked
       std::vector<char>                publicKey() const;

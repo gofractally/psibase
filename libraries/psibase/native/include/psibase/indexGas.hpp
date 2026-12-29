@@ -90,6 +90,7 @@ namespace psibase
           {"kvOpen", {}},
           {"exportHandles", {}},
           {"kvGetStorageUsage", {}},
+          {"getCalledServices", {}},
           {"clockTimeGet", {}},
           {"getRandom", {}},
           {"setMaxCpuTime", {}},

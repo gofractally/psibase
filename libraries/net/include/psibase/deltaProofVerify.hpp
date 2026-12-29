@@ -162,7 +162,7 @@ namespace psibase::net
       const auto& last  = headers.back();
       if (!state.producers->authState)
          refuse("Auth services not loaded");
-      const auto revision  = state.producers->authState->revision;
+      const auto listed    = state.producers->authState->listed();
       const auto algorithm = state.producers->algorithm;
       if (algorithm == ConsensusAlgorithm::bft &&
           record.proofKind == DeltaRevealRecord::blockConfirm)
@@ -180,7 +180,7 @@ namespace psibase::net
             refuse("the BlockConfirm of the proof is of another block");
          try
          {
-            verifyMsigOn<CommitMessage>(chain, revision, last.blockId, confirm.commits,
+            verifyMsigOn<CommitMessage>(chain, listed, last.blockId, confirm.commits,
                                         *state.producers);
          }
          catch (std::exception& e)
@@ -201,7 +201,7 @@ namespace psibase::net
                    std::to_string(last.header.blockNum));
          try
          {
-            chain.verify(revision, BlockSignatureInfo(last), *claim, record.proof);
+            chain.verify(listed, BlockSignatureInfo(last), *claim, record.proof);
          }
          catch (std::exception& e)
          {

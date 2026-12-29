@@ -96,7 +96,7 @@ namespace psibase::net
          if (!claim)
             abortMessage(info.header.producer.str() + " is not a producer at block " +
                          loggers::to_string(info.blockId));
-         chain.verify(state.producers->authState->revision, BlockSignatureInfo(info), *claim,
+         chain.verify(state.producers->authState->listed(), BlockSignatureInfo(info), *claim,
                       sig.unpack());
       }
       return info.header.commitNum;

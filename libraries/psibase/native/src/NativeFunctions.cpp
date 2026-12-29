@@ -328,11 +328,47 @@ namespace psibase
                Cause::argument, "StatusRow has incorrect key");
       }
 
+      // THE CODE UNDER A PRODUCER'S CLAIM IS HELD (doc/consensus/
+      // claims-build.md, 5.2): every hash that a claim of `consensus` names
+      // is held by an entry of that record's own list. An entry holds a
+      // hash where it has that hash; the code row of the entry's account,
+      // as `db` has it now, carries the flag isVerify, that hash and vmType
+      // 0; and a row of stored code of that hash is there (H.3). Which
+      // claims a record has is the library's to say
+      // (consensusChange::claimedCode).
+      //
+      // The node asks it of each record of the status row after a write
+      // that can make it false, and of the record a service writes: a
+      // write that leaves it false is refused. The Rust node's
+      // `claims_are_held` (rust/node/psinode-native/src/header_validation.rs).
+      bool claimsAreHeld(Database& db, const Consensus& consensus)
+      {
+         for (const auto& hash : consensusChange::claimedCode(consensus))
+         {
+            bool held = false;
+            for (const auto& entry : consensus.services)
+            {
+               if (entry.vmType != 0 || entry.codeHash != hash)
+                  continue;
+               auto row = db.kvGet<CodeRow>(CodeRow::db, codeKey(entry.codeNum));
+               if (row && (row->flags & CodeRow::isVerify) && row->codeHash == hash &&
+                   row->vmType == 0)
+               {
+                  held = true;
+                  break;
+               }
+            }
+            if (!held || !codeOfHash(db, hash))
+               return false;
+         }
+         return true;
+      }
+
       // A service writes the status row: what it may ask of the consensus
       // (doc/consensus/header-v2.md, L5). A change it asks for is one of the
       // producers: the verify services are the node's to announce, from the
-      // state. Its claims are under verify services that the consensus has
-      // and the state still has. In a block that announces the verify
+      // state. Its claims name code that the consensus lists and the state
+      // still holds under an entry of the list. In a block that announces the verify
       // services, no change of the producers is asked for. While a change
       // is pending nothing is asked (L6): the pending consensus stays as it
       // is until it is the current one. The genesis block sets both.
@@ -365,29 +401,55 @@ namespace psibase
          const auto& current = status.consensus.current;
          check(!servicesDiffer(current, next->consensus), Cause::argument, changesBoth);
          check(!(bc.servicesChangeDue && producersDiffer(current, next->consensus)), Cause::argument, changesBoth);
+         // The claims rule, of the record that is written: every claim
+         // names code of the record's own list. And the rule of 5.2 of
+         // doc/consensus/claims-build.md: each such hash is held by an
+         // entry of that list, as the state's rows are now (an entry whose
+         // account lost its flag earlier in this block holds nothing).
          checkClaims(next->consensus);
-         for (auto service : claimedServices(next->consensus))
-         {
-            auto row = bc.db.kvGet<CodeRow>(CodeRow::db, codeKey(service));
-            check(row && (row->flags & CodeRow::isVerify), Cause::argument, claimWithoutService);
-         }
+         check(claimsAreHeld(bc.db, next->consensus), Cause::argument, claimWithoutService);
       }
 
-      // A verify service that a producer's claim names, of the consensus or
-      // of the change that is pending, stays one (header-v2.md, L5).
-      void checkNoClaimNames(TransactionContext& ctx, AccountNumber service)
+      // THE CODE UNDER A PRODUCER'S CLAIM STAYS (doc/consensus/
+      // claims-build.md, 5.2; header-v2.md, L5, read by hash). ONE RULE,
+      // STATED BY ITS RESULT: after every write a service makes, every hash
+      // that a claim names, of the record in office and of the pending one
+      // where a change is pending, is held by an entry of that record's own
+      // list (claimsAreHeld). A write that leaves it false is refused.
+      //
+      // It is asked AFTER the row is written or removed, of the state as
+      // the write leaves it: the put of a code row (its flag taken off, its
+      // code replaced, its vmType changed), the removal of one, and the put
+      // or the removal of a row of stored code. No list of the ways a write
+      // can break the sentence is kept: whatever was done to a row of the
+      // two tables, the sentence is asked. What is refused here fails the
+      // transaction, whose writes are undone with it.
+      //
+      // The claims are read from the status row, which the node wrote
+      // before any service ran and no service removes: a state without the
+      // row is one the node never makes, and the write is refused there,
+      // not passed.
+      //
+      // The first block is not held to it: no claim is in office, and the
+      // claims of its change name code of a list the node writes where the
+      // block ends. The Rust node's `check_claimed_code_stays`
+      // (rust/node/psinode-native/src/native_functions.rs).
+      void checkClaimedCodeStays(TransactionContext& ctx, std::span<const char> key)
       {
          using namespace consensusChange;
+         if (key.size() < sizeof(NativeTableNum))
+            return;
+         const auto table = nativeTableOf(key);
+         if (table != codeTable && table != codeByHashTable)
+            return;
          auto& bc = ctx.blockContext;
          if (bc.isGenesisBlock)
             return;
          auto status = bc.db.kvGet<StatusRow>(StatusRow::db, statusKey());
-         if (!status)
-            return;
-         auto named = [&](const Consensus& consensus)
-         { return std::ranges::binary_search(claimedServices(consensus), service); };
-         check(!named(status->consensus.current) &&
-                   !(status->consensus.next && named(status->consensus.next->consensus)),
+         check(status.has_value(), Cause::argument, noStatusRow);
+         check(claimsAreHeld(bc.db, status->consensus.current) &&
+                   (!status->consensus.next ||
+                    claimsAreHeld(bc.db, status->consensus.next->consensus)),
                Cause::argument, serviceOfAClaim);
       }
 
@@ -430,8 +492,8 @@ namespace psibase
             //ctx.incCode(oldCode.codeHash(), oldCode.vmType(), oldCode.vmVersion(), -1);
          }
          bool isAuth = code.flags() & CodeRow::isVerify;
-         if (oldIsAuth && !isAuth)
-            checkNoClaimNames(ctx, code.codeNum());
+         // (whether the code under a producer's claim stays is asked after
+         // the row is written: checkClaimedCodeStays)
          if (oldIsAuth || isAuth)
          {
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
@@ -451,7 +513,6 @@ namespace psibase
          auto code = psio::pssz_view<CodeRow>(value);
          if (code.flags() & CodeRow::isVerify)
          {
-            checkNoClaimNames(ctx, code.codeNum());
             ctx.blockContext.modifiedAuthAccounts.insert(code.codeNum());
          }
          //ctx.incCode(code.codeHash(), code.vmType(), code.vmVersion(), -1);
@@ -2080,8 +2141,12 @@ namespace psibase
                return;
          }
          if (write)
+         {
             database.kvPutRaw(bucketDb, {fullKey.data(), fullKey.size()},
                               {value.data(), value.size()});
+            if (bucketDb == DbId::native)
+               checkClaimedCodeStays(transactionContext, fullKey);
+         }
       }
 
       // kvRemove of a key of the handle, given whole (with the handle's
@@ -2119,6 +2184,8 @@ namespace psibase
             noteRunRemoved(transactionContext, fullKey);
          }
          database.kvRemoveRaw(bucketDb, fullKey);
+         if (bucketDb == DbId::native)
+            checkClaimedCodeStays(transactionContext, fullKey);
       }
    }  // namespace
 
@@ -2544,6 +2611,17 @@ namespace psibase
       check(code.flags & CodeRow::isPrivileged, Cause::refused,
             "kvGetStorageUsage requires privileges");
       return psio::to_pssz(transactionContext.storageUsage);
+   }
+
+   // The accounts this execution has called so far in its own run mode
+   // (doc/consensus/service-count.md, "What a privileged service is told")
+   std::int64_t NativeFunctions::getCalledServices(std::uint32_t dest, std::int32_t destSize)
+   {
+      HOST_ENTERS(getCalledServices);
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "getCalledServices requires privileges");
+      const auto names = transactionContext.calledServices();
+      return deliver(names, names.size(), dest, destSize);
    }
 
    void NativeFunctions::checkoutSubjective()

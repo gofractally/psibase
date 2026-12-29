@@ -1532,7 +1532,7 @@ namespace psibase
       try
       {
          checkActive();
-         auto act = makeVerify(trx, signedHashOf(trx, id), i);
+         auto act = makeVerifyByHash(trx, signedHashOf(trx, id), i);
          if (token != Checksum256{})
          {
             auto expectedToken =

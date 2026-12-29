@@ -211,11 +211,29 @@ namespace psibase
       return os << prods.to_string();
    }
 
+   // THE STATE A PRODUCER'S CLAIM IS CHECKED ON, AND THE LIST IT STANDS FOR,
+   // AS ONE VALUE (doc/consensus/claims-build.md, 5.3, "Where P1's list
+   // comes from"): the revision that holds the code, and the `services` of
+   // the consensus record whose producers sign. Whoever asks the check
+   // hands both, so that none hands a state without its list: the code of
+   // a claim and every code it calls is asked of the list before the state
+   // is. The Rust node's `ListedState`
+   // (rust/node/psinode-native/src/verify_prover.rs).
+   struct ListedState
+   {
+      ConstRevisionPtr                    revision;
+      std::vector<BlockHeaderAuthAccount> services;
+   };
+
    struct BlockAuthState
    {
       ConstRevisionPtr                    revision;
       std::vector<BlockHeaderAuthAccount> services;
       BlockHeaderWasmConfig               wasmConfig;
+
+      // The state with its list: THE ONE PLACE THAT PAIRS THE TWO, for
+      // every check of a producer's claim.
+      ListedState listed() const { return {revision, services}; }
 
       // Reads the next or current state
       BlockAuthState(SystemContext* systemContext, const WriterPtr& writer, Database& db)
@@ -560,26 +578,48 @@ namespace psibase
             return getProdsAuthRevision();
          }
       }
+      // The same two auth states, each with the list a producer's claim
+      // is checked under (ListedState): what a check of a signature is
+      // handed.
+      ListedState getProdsListed() const
+      {
+         check(!!producers->authState,
+               "Auth services not loaded (this should only be possible for blocks that are already "
+               "committed, which we shouldn't need signatures for...)");
+         return producers->authState->listed();
+      }
+      ListedState getNextListed() const
+      {
+         if (endsJointConsensus())
+         {
+            return nextProducers->authState->listed();
+         }
+         else
+         {
+            return getProdsListed();
+         }
+      }
       // The auth state a signature of `producer` under `claim` is
-      // verified in at this block: that of the producer set in which the
-      // producer has the claim, the current one or the one that is
-      // coming. A producer or a claim that is in neither set is refused.
-      ConstRevisionPtr getAuthRevision(AccountNumber producer, const Claim& claim) const
+      // verified in at this block, with its list: that of the producer
+      // set in which the producer has the claim, the current one or the
+      // one that is coming. A producer or a claim that is in neither set
+      // is refused.
+      ListedState getListed(AccountNumber producer, const Claim& claim) const
       {
          if (producers->getIndex(producer, claim))
          {
-            return getProdsAuthRevision();
+            return getProdsListed();
          }
          else if (nextProducers && nextProducers->getIndex(producer, claim))
          {
             check(!!nextProducers->authState, "Auth services not loaded");
-            return nextProducers->authState->revision;
+            return nextProducers->authState->listed();
          }
          else
          {
             abortMessage(producer.str() + " is not an active producer at block " +
                          loggers::to_string(info.blockId));
-            return nullptr;
+            return {};
          }
       }
       // The block that finalizes a swap to a new producer set needs to
@@ -1751,8 +1791,9 @@ namespace psibase
       // sends a correct block with the wrong signature.
       Claim validateBlockSignature(BlockHeaderState* prev, const BlockInfo& info, const auto& sig)
       {
-         BlockContext verifyBc(*systemContext, prev->getNextAuthRevision());
-         VerifyProver prover{verifyBc, psio::value_of(sig)};
+         auto         listed = prev->getNextListed();
+         BlockContext verifyBc(*systemContext, std::move(listed.revision));
+         VerifyProver prover{verifyBc, std::move(listed.services), psio::value_of(sig)};
          auto         claim = prev->getNextProducerClaim(info.header.producer);
          if (!claim)
          {
@@ -1787,8 +1828,9 @@ namespace psibase
          if (!claim)
             throw std::runtime_error("delta commit of " + commit.producer.str() +
                                      ": not a producer of this block");
-         BlockContext verifyBc(*systemContext, prev->getNextAuthRevision());
-         VerifyProver prover{verifyBc, commit.proof};
+         auto         listed = prev->getNextListed();
+         BlockContext verifyBc(*systemContext, std::move(listed.revision));
+         VerifyProver prover{verifyBc, std::move(listed.services), commit.proof};
          try
          {
             prover.prove(deltaCommitSigned(commit.producer, commit.through, commit.commit),
@@ -2103,7 +2145,7 @@ namespace psibase
          {
             check(!!producers.getIndex(sig.account, sig.claim),
                   "Not a producer " + sig.account.str());
-            verify(producers.authState->revision, preimage, sig.claim, sig.rawData);
+            verify(producers.authState->listed(), preimage, sig.claim, sig.rawData);
             signers.push_back(sig.account);
          }
          std::sort(signers.begin(), signers.end());
@@ -3863,14 +3905,27 @@ namespace psibase
             abortMessage(sig.account.str() + " is not a producer for block " +
                          loggers::to_string(id));
          }
-         auto authRevision = revision;
-         if (status.consensus.next)
+         // A STATE SIGNATURE IS CHECKED ON THE AUTH SERVICES THE BLOCK'S
+         // STATE KEEPS, AND NEVER ON THE WHOLE STATE
+         // (doc/consensus/claims-build.md, 5.3): those of the producers in
+         // office, whom the signer was held to above. Where a change is
+         // pending they are the outgoing producers'; where none is, those
+         // of the newest consensus of the block. The whole state holds
+         // every code the chain stores and the chain's own limits, which
+         // are not what a producer's check runs under. The list handed
+         // with them is that of the record in office in the block's status
+         // row. (The Rust node's `on_state_signature`.)
+         ConstRevisionPtr authRevision;
          {
             Database db{systemContext->sharedDatabase, revision};
             auto     session = db.startRead();
-            authRevision     = db.getPrevAuthServices();
+            authRevision =
+                status.consensus.next ? db.getPrevAuthServices() : db.getBaseAuthServices();
          }
-         verify(authRevision, snapshot::StateSignatureInfo{checksum}, sig.claim, sig.rawData);
+         // (the node's own: closed, and not open)
+         check(!!authRevision, "Missing auth services for state signature");
+         verify(ListedState{std::move(authRevision), status.consensus.current.services},
+                snapshot::StateSignatureInfo{checksum}, sig.claim, sig.rawData);
 
          // Check whether we already have a signature from this producers
          // and insert it if we don't.
@@ -4670,7 +4725,7 @@ namespace psibase
          check(stateIter != states.end(), "Unknown block");
          // TODO: if the producer has the same key but the authServices changed, should
          // we check the signature twice?
-         verify(stateIter->second.getAuthRevision(producer, claim), data, claim, signature);
+         verify(stateIter->second.getListed(producer, claim), data, claim, signature);
       }
 
       // Verifies a signature of a message that names no block: at the
@@ -4685,7 +4740,7 @@ namespace psibase
                         const Claim&             claim,
                         const std::vector<char>& signature)
       {
-         verify(head->getAuthRevision(producer, claim), data, claim, signature);
+         verify(head->getListed(producer, claim), data, claim, signature);
       }
 
       // For a test: under the next call of a verify service (verify,
@@ -4700,13 +4755,13 @@ namespace psibase
       };
       VerifyFault verifyFault = VerifyFault::none;
 
-      void verify(ConstRevisionPtr         revision,
+      void verify(ListedState              listed,
                   std::span<const char>    data,
                   const Claim&             claim,
                   const std::vector<char>& signature)
       {
-         BlockContext verifyBc(*systemContext, std::move(revision));
-         VerifyProver prover{verifyBc, signature};
+         BlockContext verifyBc(*systemContext, std::move(listed.revision));
+         VerifyProver prover{verifyBc, std::move(listed.services), signature};
          if (verifyFault != VerifyFault::none) [[unlikely]]
          {
             if (verifyFault == VerifyFault::engine)

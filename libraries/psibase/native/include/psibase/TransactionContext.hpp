@@ -116,12 +116,22 @@ namespace psibase
       }
       [[noreturn]] void callDepthExceeded() const;
 
-      // The services an execution calls, counted as
-      // doc/consensus/service-count.md defines: `service` receives a call.
-      // Fails, before anything is looked up or instantiated, if it is a
-      // service this execution has not called and the execution may call
-      // no more.
-      void countCall(AccountNumber service);
+      // The code an execution calls, counted as
+      // doc/consensus/service-count.md defines: the code `service` names
+      // receives a call. Fails, before anything is looked up or
+      // instantiated, if it is code this execution has not called and the
+      // execution may call no more. It is counted by what names it
+      // (Named): an account, or the hash of code named by its hash.
+      void countCall(const Named& service);
+      // The accounts of this execution's own count, as a privileged
+      // service is told them (getCalledServices): 8 bytes each, the low
+      // byte first, the lowest number first. Made when a service asks:
+      // nothing is kept for it. Not the names of calls in another run
+      // mode (theirs is the producer's own count, which a node that
+      // applies the block does not make), and not code named by its
+      // hash, which is counted beside the accounts and has no number.
+      // The twin of the Rust node's called_services.
+      std::vector<char> calledServices() const;
       // Which limit an execution's count is held to
       enum class ServiceCount
       {
@@ -145,7 +155,10 @@ namespace psibase
       void execVerifyProof(size_t i);
 
       // A claim that is not a transaction's (a block's signature, a signed
-      // message): its verify code is handed `id` as it is
+      // message): its verify code is handed `id` as it is. The check of
+      // one claim, entered as every door enters a claim's code: by the
+      // action the library's one place forms (makeVerify: claims-build.md,
+      // H.5).
       void execVerifyProof(const Checksum256& id, Claim claim, std::vector<char> proof);
       void execTransaction();
 
@@ -165,7 +178,15 @@ namespace psibase
       void execServe(const Action& act, ActionTrace& atrace);
       void execExport(std::string_view fn, const Action& action, ActionTrace& atrace);
 
-      ExecutionContext& getExecutionContext(AccountNumber service);
+      // The instance of the code `service` names in this execution, made
+      // at its first use and kept under what names it.
+      ExecutionContext& getExecutionContext(const Named& service);
+
+      // The list this context was handed, in the listed mode
+      // (DbMode::listed): the verify services of the consensus record a
+      // producer's claim is checked under. The code of the claim and every
+      // code it calls is asked of it before the store is (findCode).
+      std::vector<BlockHeaderAuthAccount> listed;
 
       std::chrono::nanoseconds getBillableTime();
 
@@ -247,6 +268,9 @@ namespace psibase
       }
 
      private:
+      // A root action entered through `called`, after the execution's
+      // limits were read.
+      void execRootCalled(uint64_t callerFlags, const Action& action, ActionTrace& atrace);
       void prepareCode(const Checksum256&                            hash,
                        std::uint8_t                                  vmVersion,
                        const std::function<std::span<const char>()>& code,
