@@ -298,6 +298,10 @@ pub enum Msg {
         app: String,
         list: Result<Vec<AccountNumber>>,
     },
+    /// Who bills on this network, as the chain says ([`who_bills`]): an
+    /// app, or nobody; or why the chain's answer could not be had, which
+    /// is neither.
+    WhoBills(Result<Option<String>>),
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
     /// The moment a view asked to be woken at ([`Driver::wake`]): the
@@ -605,6 +609,72 @@ pub fn owners_in_control(
         })
         .copied()
         .collect()
+}
+
+/// WHAT THE CHAIN IS ASKED TO LEARN WHO BILLS, the service that is asked,
+/// and the field of its answer: one field of `transact`'s query side,
+/// with no argument, whose answer is an OPTIONAL account: the account of
+/// the service's own row that names who bills, and none where no such row
+/// stands.
+pub(crate) const WHO_BILLS_QUERY: &str = "query { billingService }";
+const WHO_BILLS_FIELD: &str = "billingService";
+const WHO_BILLS_AT: &str = "transact";
+
+/// How long the task that asks the chain who bills waits for its answer:
+/// as long as the broker lets a transaction wait for the host's word. A
+/// node that does not answer costs a transaction this long (each one,
+/// for as long as it does not answer), and the task ends with it:
+/// nothing of it is left at the node's door.
+const WHO_BILLS_LIMIT: Duration = Duration::from_secs(8);
+
+/// Asks the chain who bills: [`WHO_BILLS_QUERY`], of `transact` at its own
+/// host, as every read this host makes for itself goes ([`Node::query`]):
+/// compiled against the schema the service publishes and posted to its
+/// `/pql`; as text to its `/graphql` where it publishes none, or one
+/// without the field.
+async fn who_bills(node: &Node) -> Result<Option<String>> {
+    let answer = node
+        .query(
+            WHO_BILLS_AT,
+            host::GRAPHQL,
+            WHO_BILLS_QUERY.as_bytes().to_vec(),
+        )
+        .await?;
+    who_bills_said(&answer)
+}
+
+/// WHAT AN ANSWER TO [`WHO_BILLS_QUERY`] SAYS, as the node client hands it
+/// on (the JSON a GraphQL answer is, whichever door of the service it came
+/// through): the app that bills, or `None` where the chain says that
+/// nobody does.
+///
+/// "NOBODY" IS ONLY THE CHAIN'S OWN WORD FOR IT: an answer with no errors
+/// whose data HAS the field, and the field is `null`. An app is only an
+/// account's name there. EVERYTHING ELSE IS NO ANSWER, and an error here:
+/// an answer that says `errors` (a query the service refused or does not
+/// know, a field that failed and is `null` beside its error), data
+/// without the field, a value that is no account's name, bytes that are
+/// no such answer. What is no answer is never kept as "nobody": the
+/// chain is asked again at the next transaction.
+pub(crate) fn who_bills_said(answer: &[u8]) -> Result<Option<String>> {
+    let answer: serde_json::Value = serde_json::from_slice(answer)
+        .map_err(|error| anyhow!("{WHO_BILLS_AT}'s answer is no GraphQL answer: {error}"))?;
+    if let Some(errors) = answer.get("errors").filter(|errors| !errors.is_null()) {
+        return Err(anyhow!("{WHO_BILLS_AT} refused the query: {errors}"));
+    }
+    match answer
+        .get("data")
+        .and_then(|data| data.get(WHO_BILLS_FIELD))
+    {
+        Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(app)) if account_said(app).is_some() => {
+            Ok(Some(app.clone()))
+        }
+        Some(other) => Err(anyhow!(
+            "{WHO_BILLS_AT}'s {WHO_BILLS_FIELD} is no account's name: {other}"
+        )),
+        None => Err(anyhow!("{WHO_BILLS_AT}'s answer has no {WHO_BILLS_FIELD}")),
+    }
 }
 
 /// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
@@ -1568,6 +1638,9 @@ pub struct Driver {
     module_check: Duration,
     last_module_check: Instant,
     checking_modules: bool,
+    /// How long a task that asks the chain who bills waits for its answer
+    /// ([`WHO_BILLS_LIMIT`]; a test gives a shorter one).
+    pub(crate) who_bills_limit: Duration,
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): every terminal there is was told
     /// (`Terminal::key_replaced`), and one that comes later is.
@@ -2419,14 +2492,11 @@ impl Driver {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut broker = Broker::new(user, chain);
         broker.set_loader(loads(apps.clone()));
-        // Who keeps a payer's fuel up: the network's resource app, unless
-        // `$PSICL_FUEL_APP` names another (empty: nobody is asked). Its
-        // client plugin is asked before every transaction is signed.
-        if !user.is_empty() {
-            broker.set_fuel_app(
-                &std::env::var("PSICL_FUEL_APP").unwrap_or_else(|_| "vserver".to_string()),
-            );
-        }
+        // Who keeps a payer's fuel up is the chain's to say, and this host
+        // answers the broker's question of it ([`who_bills`]): asked when
+        // a transaction first comes to be signed. The app the chain names
+        // has its client plugin asked before every transaction after.
+        broker.set_host_says_who_bills(true);
         // Which verify services an app's plugin may name in evidence is
         // read from the chain when a transaction first needs it.
         broker.set_host_lists_verifiers(true);
@@ -2457,6 +2527,7 @@ impl Driver {
             ),
             last_module_check: Instant::now(),
             checking_modules: false,
+            who_bills_limit: WHO_BILLS_LIMIT,
             key_was_replaced: false,
             sign_in_was_not_taken: false,
             renewal: Default::default(),
@@ -3047,6 +3118,29 @@ impl Driver {
                     eprintln!("psicl: {said}");
                     self.broker.set_allowed_verifiers(&app, Vec::new());
                     self.broker.forget_allowed_verifiers(&app);
+                }
+            },
+            Msg::WhoBills(said) => match said {
+                Ok(app) => {
+                    crate::dev_log(&match &app {
+                        Some(app) => format!(
+                            "fuel: the chain says that {app} bills: its client plugin is asked before a transaction is signed"
+                        ),
+                        None => "fuel: the chain says that nobody bills: no plugin is asked for fuel"
+                            .to_string(),
+                    });
+                    self.broker
+                        .who_bills_said(app.as_deref().unwrap_or_default());
+                }
+                // No answer is not "nobody": what waited goes on with no
+                // plugin asked, and the chain is asked again at the next
+                // transaction. (Said in the developer's log only: the
+                // person's transaction goes on as it was.)
+                Err(why) => {
+                    crate::dev_log(&format!(
+                        "fuel: who bills could not be read from the chain ({why:#})"
+                    ));
+                    self.broker.who_bills_not_said();
                 }
             },
             Msg::SigningHead { id, result } => match result {
@@ -3830,6 +3924,24 @@ impl Driver {
                 tokio::spawn(async move {
                     let list = verifiers_of(&node, &app).await;
                     let _ = tx.send(Msg::Verifiers { app, list });
+                });
+            }
+            // From the broker itself (no app's name is on the call): which
+            // app keeps a payer's fuel up on this network? The chain says
+            // ([`who_bills`]), on a task of its own that ends at its
+            // limit: the loop waits for no node here. A plugin that sends
+            // this name is answered as for any name the host does not
+            // have.
+            psibase_broker::broker::WHO_BILLS
+                if call.from == psibase_client_plugin::envelope::HOST && call.app.is_empty() =>
+            {
+                let (node, tx, limit) = (self.node.clone(), self.tx.clone(), self.who_bills_limit);
+                tokio::spawn(async move {
+                    let said = match tokio::time::timeout(limit, who_bills(&node)).await {
+                        Ok(said) => said,
+                        Err(_) => Err(anyhow!("no answer within {} ms", limit.as_millis())),
+                    };
+                    let _ = tx.send(Msg::WhoBills(said));
                 });
             }
             // SENDING IN THE BACKGROUND ([`crate::background`]): the three
@@ -6460,7 +6572,28 @@ pub(crate) mod tests {
 
     /// The same on the home `dir` (for a test that binds a socket in it:
     /// a socket's path has a small bound, and the test gives a short one).
+    ///
+    /// THE FUEL APP IS NAMED HERE, by the broker's setter, where somebody
+    /// is signed in: `vserver`. A host that names it is not asked who
+    /// bills, so no transaction of these tests waits for a node's word of
+    /// it. (A test of that question makes its driver without this:
+    /// [`a_driver_as_made`].)
     pub(crate) fn a_driver_at(
+        dir: PathBuf,
+        outside: bool,
+        user: &str,
+        app: &str,
+    ) -> (Driver, Fake, OwnHome) {
+        let (mut driver, plugin, home) = a_driver_as_made(dir, outside, user, app);
+        if !user.is_empty() {
+            driver.broker.set_fuel_app("vserver");
+        }
+        (driver, plugin, home)
+    }
+
+    /// [`a_driver_at`] AS `Driver::new` LEAVES ITS BROKER: nobody named
+    /// the fuel app.
+    pub(crate) fn a_driver_as_made(
         dir: PathBuf,
         outside: bool,
         user: &str,

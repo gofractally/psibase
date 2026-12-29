@@ -2540,11 +2540,21 @@ def c11_fuel(alice, bob):
             d.call('accept', {'token': node['token_id'], 'creditor': node['creditor'], 'tag': node['tag'], 'memo': ''})
     until(d, '40.0000', 'dry has 40 PSI, and next to no fuel')
     d.close()
-    # With nobody keeping fuel up ($PSICL_FUEL_APP empty) dry runs dry
-    # within a few transactions...
+    # dry's initial amount is the little bob bought (the first fuel the
+    # account was given, whoever gave it): with nothing kept on the device
+    # that is all a refill would fill to.
+    mine = dry.call('vserver', 'fuel')
+    check(mine['initial'] == '3000' and mine['capacity'] == mine['initial'] and mine['threshold_percent'] == 20
+          and dry.call('vserver', 'auto_fill')['at'] == 0,
+          'dry\'s initial amount is the 0.3 PSI of fuel bob bought it; nothing is kept on the device, so that is the level: %s' % mine['capacity_text'])
+    # dry turns its own auto-fill OFF (this device's setting, which is no
+    # transaction): nobody keeps its fuel up, and it runs dry within a few
+    # transactions...
+    sent = pushed(dry)
+    _, block = dry.call_applied('vserver', 'set_auto_fill', auto_fill(False, 20))
+    check(block == 0 and pushed(dry) == sent and dry.call('vserver', 'fuel')['threshold_percent'] == 0,
+          'dry turns its auto-fill off: no transaction is sent for it, and fuel() says it is not refilled (0%)')
     profile = json.dumps({'profile': {'display_name': 'Dry', 'bio': ''}, 'provider': None})
-    env = dry.env
-    dry.env = dict(env, PSICL_FUEL_APP='')
     # Each of these is a process of its own that knows nothing of the one
     # before, and psicl pushes ONCE: so each says the block it reads from
     # and is to be tried after, one later than the transaction before it.
@@ -2561,18 +2571,11 @@ def c11_fuel(alice, bob):
         if off.returncode != 0:
             break
         last, went = applied_block(off.stderr) or last + 1, went + 1
-    dry.env = env
     check(off.returncode != 0 and 'out-of-fuel' in off.stderr,
-          'with nobody keeping fuel up: out of fuel after a few transactions (%d applied): %s' % (went, off.stderr.strip()[:60]))
-    # dry's initial amount is the little bob bought (the first fuel the
-    # account was given, whoever gave it): with nothing kept on the device
-    # that is all a refill would fill to. dry chooses 30 PSI instead, below
-    # half: with NO FUEL AT ALL, because the setting is no transaction.
+          'with its auto-fill off: out of fuel after a few transactions (%d applied): %s' % (went, off.stderr.strip()[:60]))
+    # dry turns it on again and chooses 30 PSI, filled below half: with NO
+    # FUEL AT ALL, because the setting is no transaction.
     dry.new_session()
-    mine = dry.call('vserver', 'fuel')
-    check(mine['initial'] == '3000' and mine['capacity'] == mine['initial'] and mine['threshold_percent'] == 20
-          and dry.call('vserver', 'auto_fill')['at'] == 0,
-          'dry\'s initial amount is the 0.3 PSI of fuel bob bought it; nothing is kept on the device, so that is the level: %s' % mine['capacity_text'])
     sent = pushed(dry)
     _, block = dry.call_applied('vserver', 'set_auto_fill', auto_fill(True, 50, 300000))
     chosen = dry.call('vserver', 'fuel')

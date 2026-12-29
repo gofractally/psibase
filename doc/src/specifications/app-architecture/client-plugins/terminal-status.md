@@ -142,7 +142,9 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
 
 - Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens'
   `refuel`, the broker's question to the fuel app before a transaction is signed
-  (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
+  (the app the chain names: the terminal reads `transact`'s `billingService` when a
+  session's first transaction comes, `Broker::who_bills_said`), and the failure kind
+  `out-of-fuel`. On a chain with billing an
   account whose fuel is below its threshold has it refilled in the same transaction, whatever
   app the transaction is of. What is put first holds no account-control service's action:
   where the fuel app's plugins added one, none of what they added is put first, the log

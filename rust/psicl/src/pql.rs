@@ -251,6 +251,32 @@ pub mod tests {
         service::answer(&Upgraded, body, &Limits::default())
     }
 
+    /// TRANSACT'S QUERY SIDE AS FAR AS THIS CLIENT ASKS IT: who bills on
+    /// the network (packages/system/Transact, `billingService`: the account
+    /// of the service's own row, and none where no row stands). The root is
+    /// named as that service names its own, and the field stands where
+    /// that service has it: second, after one this client does not ask.
+    pub mod transact {
+        pub struct Query(pub Option<psibase::AccountNumber>);
+        #[psio::graphql_object]
+        impl Query {
+            async fn snapshot_info(&self) -> u32 {
+                0
+            }
+            async fn billing_service(&self) -> Option<psibase::AccountNumber> {
+                self.0
+            }
+        }
+    }
+    pub fn schema_of_transact() -> Vec<u8> {
+        service::published_schema::<transact::Query>().unwrap().0
+    }
+    /// What that service answers a request where its row names `bills`.
+    pub fn answer_of_transact(bills: Option<&str>, body: &[u8]) -> Vec<u8> {
+        let bills = bills.map(|app| psibase::AccountNumber::from_exact(app).unwrap());
+        service::answer(&transact::Query(bills), body, &Limits::default())
+    }
+
     fn compiled(schema: &[u8], text: &str) -> Compiled {
         match compile(&published(schema).unwrap(), text).unwrap() {
             Text::Compiled(compiled) => compiled,
@@ -337,6 +363,45 @@ pub mod tests {
         assert_eq!(
             json(query.answer(&answer_of_root(None, &query.body)).unwrap()),
             r#"{"data":{"owner":"alice"}}"#
+        );
+    }
+
+    /// WHO BILLS IS ASKED AND READ AS THE CHAIN'S OWN TEST OF THE FIELD HAS
+    /// IT (packages/system/Transact's test of `billingService`, which
+    /// prints the request it posts to `/pql` and the two answers it gets).
+    /// The text this client asks ([`crate::driver::WHO_BILLS_QUERY`]) is
+    /// compiled against the schema of a service made here with the field
+    /// where transact has it. THE QUERY is the one that test posted, byte
+    /// for byte AFTER ITS SIGNATURE (a request's first 8 bytes: what the
+    /// publishing service's own code says of the field, which a schema
+    /// made here does not have); and this client reads that test's two
+    /// answers as what they are: nobody, and the account `biller`. THE
+    /// FAULT: another text asked than the chain answers; an answer read as
+    /// another type than the chain writes.
+    #[test]
+    fn who_bills_is_asked_and_read_as_transacts_own_test_printed_it() {
+        const REQUEST: [u8; 18] = [
+            0x45, 0xb2, 0xce, 0x23, 0x21, 0xd5, 0xdd, 0xb8, 0x70, 0x01, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x01, 0x00,
+        ];
+        const NOBODY: [u8; 6] = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        const BILLER: [u8; 15] = [
+            0x00, 0x0a, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x28, 0x38,
+            0x5d,
+        ];
+        let query = compiled(&schema_of_transact(), crate::driver::WHO_BILLS_QUERY);
+        let read = |answer: &[u8]| match query.answer(answer) {
+            Ok(Answer::Json(json)) => String::from_utf8(json).unwrap(),
+            Ok(Answer::OtherSchema) => "other definitions".to_string(),
+            Err(why) => why,
+        };
+        assert_eq!(
+            (&query.body[8..], read(&NOBODY), read(&BILLER)),
+            (
+                &REQUEST[8..],
+                r#"{"data":{"billingService":null}}"#.to_string(),
+                r#"{"data":{"billingService":"biller"}}"#.to_string()
+            )
         );
     }
 

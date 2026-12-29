@@ -53,9 +53,11 @@ what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
 file holding WIF): the two curves the chain's signature service accepts.
 `$PSICL_MODULE_CHECK_MS` is how often a running module is compared with what
 its app has now (a minute; a changed one is started again).
-`$PSICL_FUEL_APP` names the app whose client plugin is asked, before a
-transaction is signed, to keep the payer's fuel up (default `vserver`, the
-network's resource service; empty: nobody is asked). For tests,
+Which app's client plugin is asked, before a transaction is signed, to keep
+the payer's fuel up is the chain's to say: `transact`'s `billingService`, read
+when a session's first transaction comes to be signed. Where the chain names
+nobody, nobody is asked. Where it gives no answer, nobody is asked for that
+transaction, and the chain is asked again at the next. For tests,
 `$PSICL_BREAK_QUERY=<service>:<n>` sends that service's next `n`
 subscriptions with a query it does not answer.
 psicl does not start while a variable that begins `CLPSI_` is set: it says of

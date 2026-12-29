@@ -1848,15 +1848,15 @@ mod tests {
     use crate::checker::tests::{is_record_asked, record_answer};
     use crate::checkers::tests::{checkers_answer, the_standard_checkers, CHECKERS_LINE};
     use crate::driver::tests::{
-        a_driver, a_driver_at, alice_can_sign, asks_host, has_a_locked_key, the_users_record,
-        the_view_asks, OwnHome,
+        a_driver, a_driver_as_made, a_driver_at, alice_can_sign, asks_host, has_a_locked_key,
+        the_users_record, the_view_asks, OwnHome,
     };
     use crate::node::tests::{
         a_root, a_signing_head, applied_with, body_of, head_answer, node_holding_back, FarEnd,
         HeldBack, HEAD_LINE, HELD_BACK,
     };
     use crate::views::tests::Fake;
-    use psibase_client_plugin::envelope::{CANCEL, ERROR};
+    use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, OK};
     use psibase_client_plugin::host;
     use psibase_client_plugin::stamp::Stamped;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1944,7 +1944,9 @@ mod tests {
     /// ([`Takes::the_next_pushes_go`]); with the next requests for an
     /// app's plugin file ([`Takes::the_next_plugin_files_go`]); and with
     /// the next requests for a service's door
-    /// ([`Takes::the_next_doors_go`]).
+    /// ([`Takes::the_next_doors_go`]). And who bills, as the node's
+    /// `transact` answers a compiled query of it
+    /// ([`Takes::transact_says`]).
     #[derive(Clone)]
     struct Takes(
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -1953,6 +1955,7 @@ mod tests {
         SaidOfPushes,
         Said,
         Said,
+        std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
     );
 
     /// What a test said of its node's next pushes, in the order the node
@@ -2133,9 +2136,22 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 Default::default(),
+                Default::default(),
             );
             takes.now(tokens);
             takes
+        }
+
+        /// WHO BILLS, as the node's `transact` answers a compiled query of
+        /// it from now on ([`PQL_LINE`]): this app, or nobody. (Nobody,
+        /// where the test never said.)
+        fn transact_says(&self, bills: Option<&'static str>) {
+            *self.6.lock().unwrap() = bills;
+        }
+
+        /// Who bills, as the test said last.
+        fn who_bills(&self) -> Option<&'static str> {
+            *self.6.lock().unwrap()
         }
 
         /// THE NEXT REQUESTS FOR A SERVICE'S DOOR the node gets
@@ -2253,7 +2269,10 @@ mod tests {
     /// ([`Takes::the_next_plugin_files_go`]). A SERVICE'S DOOR
     /// ([`DOOR_LINE`]): 404, the service publishes no schema, unless the
     /// test said otherwise of the next ones
-    /// ([`Takes::the_next_doors_go`]). Anything else: 404. It has an
+    /// ([`Takes::the_next_doors_go`]). A COMPILED QUERY POSTED TO TRANSACT
+    /// ([`PQL_LINE`]): as the test said of its next reads, and else what
+    /// that service answers of who bills ([`Takes::transact_says`]).
+    /// Anything else: 404. It has an
     /// event socket: the test has the node's end of each one opened
     /// ([`Played`]). And it holds a read's answer back where the test said
     /// so ([`Then::Held`]): the test has each such read as the node holds
@@ -2341,6 +2360,19 @@ mod tests {
                     Some(Then::Says(status, sign, body)) => says(status, sign, body),
                     Some(Then::Held) => (HELD_BACK, String::new(), Vec::new()),
                     _ => ("404 Not Found", String::new(), Vec::new()),
+                }
+            } else if line == PQL_LINE && the_service_asked(request) == "transact" {
+                // (A compiled query posted to transact: as the test said of
+                // its next reads, where it said; else what that service
+                // answers of who bills.)
+                match takes.said_of_this_read() {
+                    Some(Then::Says(status, sign, body)) => says(status, sign, body),
+                    Some(Then::Held) => (HELD_BACK, String::new(), Vec::new()),
+                    _ => (
+                        "200 OK",
+                        String::new(),
+                        crate::pql::tests::answer_of_transact(takes.who_bills(), &body_of(request)),
+                    ),
                 }
             } else if line.starts_with(PUSH_BEGINS) {
                 a_pushs_answer(takes.this_push_goes(request))
@@ -2528,7 +2560,20 @@ mod tests {
         noted: bool,
     ) -> (Driver, Fake, OwnHome, Played) {
         // (A home of this test's own, named apart from every other test's.)
-        let (mut driver, plugin, home) = a_driver(&format!("renewal-{name}"), false);
+        let made = a_driver(&format!("renewal-{name}"), false);
+        at_its_node(made, locked, sign_in, takes, noted).await
+    }
+
+    /// [`a_session_at_its_node`], of a driver the test made (`made`: the
+    /// driver, shop's plugin, its home).
+    async fn at_its_node(
+        made: (Driver, Fake, OwnHome),
+        locked: bool,
+        sign_in: SignIn,
+        takes: &Takes,
+        noted: bool,
+    ) -> (Driver, Fake, OwnHome, Played) {
+        let (mut driver, plugin, home) = made;
         match locked {
             true => has_a_locked_key(&mut driver, &home),
             false => alice_can_sign(&mut driver, &home),
@@ -4219,6 +4264,12 @@ mod tests {
         // (No fuel app: the broker asks no plugin for a refill before it
         // hands a transaction out.)
         driver.broker.set_fuel_app("");
+        shops_view_opens(driver)
+    }
+
+    /// [`shops_view_is_open`], and WHO KEEPS FUEL UP IS LEFT AS THE DRIVER
+    /// HAS IT.
+    fn shops_view_opens(driver: &mut Driver) -> Fake {
         let view = Fake::default();
         driver.open_view(0, "shop", Box::new(view.clone()));
         driver.settle();
@@ -8612,6 +8663,492 @@ mod tests {
         assert_eq!(
             the_fuel_app_after_two_transactions("fuel-404", Some(&[])),
             [(false, 1), (false, 1)]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // WHO BILLS IS THE CHAIN'S TO SAY (gofractally/psibase#3553). The
+    // broker asks its host when a transaction first comes to the fuel
+    // step with nobody named, and this host reads `transact`'s
+    // `billingService` ([`crate::driver::WHO_BILLS_QUERY`]).
+
+    /// A compiled query posted to a service's door, as the node gets it.
+    const PQL_LINE: &str = "POST /pql HTTP/1.1";
+
+    /// A door answered with transact's schema for pql.
+    fn transacts_schema() -> Then {
+        static SCHEMA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        Then::Says(
+            "200 OK",
+            false,
+            SCHEMA.get_or_init(crate::pql::tests::schema_of_transact),
+        )
+    }
+
+    /// What a service's text door answers the question where `meter`
+    /// bills.
+    const METER_BILLS: Then =
+        Then::Says("200 OK", false, br#"{"data":{"billingService":"meter"}}"#);
+
+    /// The service a request names by its host, as the node got it.
+    fn the_service_asked(request: &[u8]) -> String {
+        let request = String::from_utf8_lossy(request).to_ascii_lowercase();
+        request
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .and_then(|host| host.split('.').next())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The `top_up` requests a played fuel plugin was asked, by their
+    /// numbers.
+    fn top_ups(fuel: &Fake) -> Vec<u64> {
+        fuel.got()
+            .iter()
+            .filter(|e| e.in_reply_to.is_none() && e.method == psibase_broker::broker::TOP_UP)
+            .map(|e| e.request)
+            .collect()
+    }
+
+    /// How a played fuel plugin answers the `top_up` it is asked.
+    #[derive(Clone, Copy)]
+    enum Answers {
+        /// That it has nothing to add.
+        Nothing,
+        /// That it has no such method, in the words of the runtime every
+        /// plugin is built on.
+        NoSuchMethod,
+    }
+
+    /// WHAT A TEST OF WHO BILLS HAS. Alice's session at its node
+    /// ([`a_session_at_its_node`], noted), WITH ITS BROKER AS
+    /// `Driver::new` LEAVES IT ([`a_driver_as_made`]): nobody named the
+    /// fuel app. Shop's view is open and has asked shop's plugin
+    /// something. Two played plugins are started beside shop's, which say
+    /// nothing by themselves: `meter`'s, and `vserver`'s (the network's
+    /// resource app: the name a client that does not ask the chain holds
+    /// by itself).
+    struct Billed {
+        driver: Driver,
+        /// Shop's plugin, and its number of the request it serves while it
+        /// sends.
+        plugin: Fake,
+        serving: u64,
+        meter: Fake,
+        vserver: Fake,
+        /// How many `top_up` requests of each of the two the test has
+        /// answered.
+        answered: [usize; 2],
+        /// What was said on the error stream (to a terminal with no
+        /// screen).
+        told: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        played: Played,
+        _home: OwnHome,
+    }
+
+    /// What a test has after a transaction of shop's: the block its
+    /// receipt names, how often meter's and vserver's plugins were asked
+    /// `top_up` so far, and what the chain was asked so far
+    /// ([`Billed::the_chain_was_asked`]).
+    type After = (
+        std::result::Result<Option<u32>, String>,
+        (usize, usize),
+        Vec<String>,
+    );
+
+    impl Billed {
+        async fn at(name: &str, takes: &Takes) -> Billed {
+            let dir = std::env::temp_dir().join(format!(
+                "psicl-driver-test-{}-renewal-{name}",
+                std::process::id()
+            ));
+            let made = a_driver_as_made(dir, false, "alice", "shop");
+            let (mut driver, plugin, home, played) =
+                at_its_node(made, false, SignIn::Gives, takes, true).await;
+            let [meter, vserver] = ["meter", "vserver"].map(|app| {
+                let fuel = Fake::default();
+                assert!(driver.broker.add_plugin(app, Box::new(fuel.clone())));
+                fuel
+            });
+            let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let to = told.clone();
+            driver.to_error_stream =
+                Box::new(move |line| to.lock().unwrap().push(line.to_string()));
+            let view = shops_view_opens(&mut driver);
+            let serving = the_view_asks(&mut driver, &plugin, &view, 0);
+            Billed {
+                driver,
+                plugin,
+                serving,
+                meter,
+                vserver,
+                answered: [0, 0],
+                told,
+                played,
+                _home: home,
+            }
+        }
+
+        /// SHOP'S PLUGIN SENDS A TRANSACTION as its request `number`, and
+        /// the driver runs until the plugin has its answer: the block its
+        /// receipt names. A fuel plugin that is asked `top_up` meanwhile
+        /// answers at once, as `how` says.
+        async fn shop_sends(
+            &mut self,
+            number: u64,
+            how: Answers,
+        ) -> std::result::Result<Option<u32>, String> {
+            sends(&mut self.driver, &self.plugin, self.serving, number);
+            let fuel = [
+                ("meter", self.meter.clone()),
+                ("vserver", self.vserver.clone()),
+            ];
+            let end = Instant::now() + Duration::from_secs(60);
+            while self.plugin.replies(number).is_empty() && Instant::now() < end {
+                for (at, (app, fuel)) in fuel.iter().enumerate() {
+                    let asked = top_ups(fuel);
+                    if asked.len() == self.answered[at] {
+                        continue;
+                    }
+                    for request in &asked[self.answered[at]..] {
+                        let (method, body) = match how {
+                            Answers::Nothing => (OK, psio::to_pssz(&String::new())),
+                            Answers::NoSuchMethod => {
+                                let no_such = psibase_client_plugin::Error::unknown_method(
+                                    psibase_broker::broker::TOP_UP,
+                                );
+                                (ERROR, psio::to_pssz(&no_such.to_string()))
+                            }
+                        };
+                        fuel.will_say(Envelope {
+                            instance: fuel.instance(),
+                            in_reply_to: Some(*request),
+                            method: method.to_string(),
+                            body,
+                            ..Envelope::default()
+                        });
+                    }
+                    self.answered[at] = asked.len();
+                    self.driver.broker.notify(app, "poke", vec![]);
+                    self.driver.settle();
+                }
+                if self.plugin.replies(number).is_empty() {
+                    self.driver.step(Duration::from_millis(50)).await;
+                }
+            }
+            the_block_of(the_answer(&self.plugin, number))
+        }
+
+        /// [`Billed::shop_sends`], and what the test has after it.
+        async fn after(&mut self, number: u64, how: Answers) -> After {
+            let receipt = self.shop_sends(number, how).await;
+            let asked = (top_ups(&self.meter).len(), top_ups(&self.vserver).len());
+            (receipt, asked, self.the_chain_was_asked())
+        }
+
+        /// What the chain was asked at a service's query doors so far, in
+        /// the order the node got it: the service the request's host
+        /// names, and the door; and for a text door THE TEXT the request
+        /// carried. (Without the signer's reads of alice's record, which
+        /// every transaction makes.)
+        fn the_chain_was_asked(&self) -> Vec<String> {
+            let requests = self.played.requests.lock().unwrap();
+            requests
+                .iter()
+                .filter_map(|request| {
+                    let line = the_line_of(request);
+                    if is_record_asked(&line, request) {
+                        return None;
+                    }
+                    let door = [DOOR_LINE, PQL_LINE, READ_LINE]
+                        .into_iter()
+                        .find(|door| *door == line)?;
+                    let path = door.split(' ').nth(1)?;
+                    let service = the_service_asked(request);
+                    Some(match door == READ_LINE {
+                        true => {
+                            let text = body_of(request);
+                            format!("{service} {path} {}", String::from_utf8_lossy(&text))
+                        }
+                        false => format!("{service} {path}"),
+                    })
+                })
+                .collect()
+        }
+    }
+
+    /// What transact is asked where it is asked who bills once: for its
+    /// schema, and the compiled question.
+    fn asked_once() -> Vec<String> {
+        vec![
+            "transact /pql-schema".to_string(),
+            "transact /pql".to_string(),
+        ]
+    }
+
+    /// THE APP THE CHAIN NAMES IS ASKED TO TOP UP, AND THE CHAIN IS ASKED
+    /// ONCE. The chain says that `meter` bills. Shop's plugin sends two
+    /// transactions: before each is signed meter's plugin is asked
+    /// `top_up`, and vserver's is asked nothing; transact was asked for
+    /// its schema and with the compiled question ONCE, at the first; both
+    /// are applied. THE FAULT: a name this client holds by itself (the
+    /// network's resource app) in place of the chain's; the chain asked
+    /// before every transaction.
+    #[tokio::test]
+    async fn the_app_the_chain_says_bills_is_asked_to_top_up_and_the_chain_is_asked_once() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[transacts_schema()]);
+        takes.transact_says(Some("meter"));
+        let mut billed = Billed::at("bills-meter", &takes).await;
+        let first = billed.after(5, Answers::Nothing).await;
+        let second = billed.after(6, Answers::Nothing).await;
+        assert_eq!(
+            (first, second),
+            (
+                (Ok(Some(70)), (1, 0), asked_once()),
+                (Ok(Some(70)), (2, 0), asked_once())
+            )
+        );
+    }
+
+    /// WHERE THE CHAIN SAYS THAT NOBODY BILLS, NO PLUGIN IS ASKED, AND THE
+    /// CHAIN IS NOT ASKED AGAIN. Transact's row names nobody. Shop's plugin
+    /// sends two transactions: each is applied as it was, with neither
+    /// plugin asked anything; and transact was asked ONCE, at the first:
+    /// "nobody" is the chain's answer, and is kept as one. THE FAULT:
+    /// "nobody" taken as a name this client holds by itself, whose plugin
+    /// is then asked; "nobody" not kept, and the chain asked before every
+    /// transaction.
+    #[tokio::test]
+    async fn where_the_chain_says_nobody_bills_no_plugin_is_asked_and_it_is_not_asked_again() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[transacts_schema()]);
+        takes.transact_says(None);
+        let mut billed = Billed::at("bills-nobody", &takes).await;
+        let first = billed.after(5, Answers::Nothing).await;
+        let second = billed.after(6, Answers::Nothing).await;
+        assert_eq!(
+            (first, second),
+            (
+                (Ok(Some(70)), (0, 0), asked_once()),
+                (Ok(Some(70)), (0, 0), asked_once())
+            )
+        );
+    }
+
+    /// A BILLING APP WHOSE PLUGIN HAS NO `top_up` IS ASKED ONCE, AND NOBODY
+    /// AFTER IT. The chain says that `meter` bills, and meter's plugin
+    /// answers `top_up` as the runtime answers a name it does not have.
+    /// The first transaction asks it and is applied as it was; the second
+    /// asks no plugin, AND THE CHAIN IS NOT ASKED AGAIN (it has said who
+    /// bills); nothing is said on the error stream, and no terminal is led
+    /// anywhere. THE FAULT: a plugin with no such method asked before
+    /// every transaction; the chain asked again because the app it named
+    /// was given up; the person told of any of it.
+    #[tokio::test]
+    async fn an_app_that_bills_and_has_no_top_up_is_asked_once_and_nobody_after_it() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[transacts_schema()]);
+        takes.transact_says(Some("meter"));
+        let mut billed = Billed::at("bills-no-top-up", &takes).await;
+        let first = billed.after(5, Answers::NoSuchMethod).await;
+        let second = billed.after(6, Answers::NoSuchMethod).await;
+        let told = billed.told.lock().unwrap().clone();
+        assert_eq!(
+            (first, second, told, led_to(&billed.driver)),
+            (
+                (Ok(Some(70)), (1, 0), asked_once()),
+                (Ok(Some(70)), (1, 0), asked_once()),
+                vec![],
+                (false, false, false)
+            )
+        );
+    }
+
+    /// A CHAIN THAT DOES NOT SAY WHO BILLS IN TIME IS ASKED AGAIN AT THE
+    /// NEXT TRANSACTION. The node holds transact's door back and never
+    /// answers it. The task that asks gives up at ITS OWN LIMIT (which
+    /// this test makes short), well before the broker's: the first
+    /// transaction is applied with no plugin asked. That was no answer,
+    /// and is not kept as "nobody": the second transaction asks transact
+    /// again, is told that `meter` bills, and meter's plugin is asked.
+    /// THE FAULT: a task with no limit of its own, which waits at the
+    /// node's door for as long as the node keeps it there; "no answer"
+    /// kept as "nobody bills" for the session.
+    #[tokio::test]
+    async fn a_chain_that_does_not_say_who_bills_in_time_is_asked_again_at_the_next_transaction() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[Then::Held, transacts_schema()]);
+        takes.transact_says(Some("meter"));
+        let mut billed = Billed::at("bills-late", &takes).await;
+        billed.driver.who_bills_limit = Duration::from_millis(200);
+        let began = Instant::now();
+        let first = billed.after(5, Answers::Nothing).await;
+        let before_the_brokers_limit = began.elapsed() < Duration::from_secs(5);
+        let second = billed.after(6, Answers::Nothing).await;
+        let door = "transact /pql-schema".to_string();
+        assert_eq!(
+            (first, before_the_brokers_limit, second),
+            (
+                (Ok(Some(70)), (0, 0), vec![door.clone()]),
+                true,
+                (
+                    Ok(Some(70)),
+                    (1, 0),
+                    vec![door.clone(), door, "transact /pql".to_string()]
+                )
+            )
+        );
+    }
+
+    /// WHAT IS NO ANSWER ABOUT WHO BILLS IS NEVER "NOBODY", AND THE CHAIN
+    /// IS ASKED AGAIN. Each of these is a first transaction's question
+    /// that the chain did not answer:
+    /// - transact publishes no schema (404), and its text door does not
+    ///   know the field;
+    /// - transact publishes a schema WITHOUT the field, and has no text
+    ///   door;
+    /// - the node's gate refuses the door and the question (401 with no
+    ///   sign: a network that lets a visitor ask transact nothing);
+    /// - transact publishes its schema, and the compiled question is
+    ///   refused (401 with no sign).
+    /// In each the first transaction is applied with no plugin asked; and
+    /// the SECOND asks the chain again, is told that `meter` bills, and
+    /// meter's plugin is asked. THE FAULT: any of them taken as the
+    /// chain's word that nobody bills, and kept: the billing app's plugin
+    /// is never asked in that session.
+    #[tokio::test]
+    async fn what_is_no_answer_about_who_bills_is_never_nobody_and_the_chain_is_asked_again() {
+        const NO_SUCH_FIELD: Then = Then::Says(
+            "200 OK",
+            false,
+            br#"{"errors":[{"message":"no field billingService"}]}"#,
+        );
+        const NO_TEXT_DOOR: Then = Then::Says("404 Not Found", false, b"");
+        let (schema, pql) = ("transact /pql-schema", "transact /pql");
+        let text = "transact /graphql query { billingService }";
+        // (The test's name; the node's answers to the next requests for a
+        // door, and to the next reads; what the chain was asked after the
+        // first transaction, and after the second.)
+        type Kind = (&'static str, Vec<Then>, Vec<Then>, [Vec<&'static str>; 2]);
+        let kinds: [Kind; 4] = [
+            (
+                "bills-no-schema",
+                vec![],
+                vec![NO_SUCH_FIELD, METER_BILLS],
+                [vec![schema, text], vec![schema, text, text]],
+            ),
+            (
+                "bills-no-field",
+                vec![a_schema(false)],
+                vec![NO_TEXT_DOOR, METER_BILLS],
+                [vec![schema, text], vec![schema, text, text]],
+            ),
+            (
+                "bills-gate",
+                vec![THE_GATES_401, transacts_schema()],
+                vec![THE_GATES_401],
+                [vec![schema, text], vec![schema, text, schema, pql]],
+            ),
+            (
+                "bills-pql-refused",
+                vec![transacts_schema()],
+                vec![THE_GATES_401],
+                [vec![schema, pql], vec![schema, pql, pql]],
+            ),
+        ];
+        let (mut found, mut wanted) = (Vec::new(), Vec::new());
+        for (name, doors, reads, asked) in kinds {
+            let takes = Takes::of(&[OLD]);
+            takes.the_next_doors_go(&doors);
+            takes.the_next_reads_go(&reads);
+            takes.transact_says(Some("meter"));
+            let mut billed = Billed::at(name, &takes).await;
+            let first = billed.after(5, Answers::Nothing).await;
+            let second = billed.after(6, Answers::Nothing).await;
+            found.push((name, first, second));
+            let [after_one, after_two] = asked.map(|doors| {
+                doors
+                    .iter()
+                    .map(|door| door.to_string())
+                    .collect::<Vec<_>>()
+            });
+            wanted.push((
+                name,
+                (Ok(Some(70)), (0, 0), after_one),
+                (Ok(Some(70)), (1, 0), after_two),
+            ));
+        }
+        assert_eq!(found, wanted);
+    }
+
+    /// ONLY `null` SAYS THAT NOBODY BILLS, AND ONLY AN ACCOUNT'S NAME SAYS
+    /// WHO ([`crate::driver::who_bills_said`]). Of these answers the first
+    /// names `meter`; the second and the third are the chain's word that
+    /// nobody bills (the field is there, it is `null`, and no error is
+    /// said); and EVERY OTHER IS NO ANSWER: a field that failed and is
+    /// `null` BESIDE ITS ERROR, a query the service refused, data with no
+    /// such field or none, a value that is no account's name, and what is
+    /// no such answer at all. THE FAULT: a missing field, a failed one or
+    /// an empty name read as "nobody bills", which a session keeps: the
+    /// billing app's plugin is not asked again in it.
+    #[test]
+    fn only_null_says_nobody_bills_and_only_an_accounts_name_says_who() {
+        let said = |answer: &str| match crate::driver::who_bills_said(answer.as_bytes()) {
+            Ok(Some(app)) => format!("{app} bills"),
+            Ok(None) => "nobody bills".to_string(),
+            Err(_) => "no answer".to_string(),
+        };
+        let answers = [
+            r#"{"data":{"billingService":"meter"}}"#,
+            r#"{"data":{"billingService":null}}"#,
+            r#"{"data":{"billingService":null},"errors":null}"#,
+            r#"{"data":{"billingService":null},"errors":[{"message":"the row cannot be read","path":["billingService"]}]}"#,
+            r#"{"data":{"billingService":null},"errors":[]}"#,
+            r#"{"errors":[{"message":"no field billingService"}]}"#,
+            r#"{"errors":[{"message":"no field billingService"}],"data":null}"#,
+            r#"{"data":{"thread":{"id":7}}}"#,
+            r#"{"data":null}"#,
+            r#"{"billingService":null}"#,
+            "{}",
+            "null",
+            "",
+            "sign-in required",
+            r#"{"data":{"billingService":""}}"#,
+            r#"{"data":{"billingService":"Not A Name"}}"#,
+            r#"{"data":{"billingService":7}}"#,
+            r#"{"data":{"billingService":["meter"]}}"#,
+            r#"{"data":{"billingService":{"account":"meter"}}}"#,
+        ];
+        let mut wanted = vec!["meter bills", "nobody bills", "nobody bills"];
+        wanted.resize(answers.len(), "no answer");
+        assert_eq!(answers.map(said).to_vec(), wanted);
+    }
+
+    /// ONLY THE BROKER ASKS ITS HOST WHO BILLS. Shop's plugin asks the
+    /// host `who_bills` as a request of its own: it is told at once that
+    /// the host has no such method, in the runtime's words, as for any
+    /// name the host does not answer to. THE FAULT: the call taken by its
+    /// name alone, for the broker's: the chain is asked for a plugin's
+    /// request, and the plugin is never answered.
+    #[tokio::test]
+    async fn a_plugin_that_asks_who_bills_is_told_that_the_host_has_no_such_method() {
+        let takes = Takes::of(&[OLD]);
+        let mut billed = Billed::at("bills-a-plugin-asks", &takes).await;
+        let who_bills = psibase_broker::broker::WHO_BILLS;
+        asks_host(
+            &mut billed.driver,
+            &billed.plugin,
+            "shop",
+            None,
+            9,
+            who_bills,
+            &(),
+        );
+        assert_eq!(
+            the_answer(&billed.plugin, 9),
+            Err("no such method: who_bills".to_string())
         );
     }
 
