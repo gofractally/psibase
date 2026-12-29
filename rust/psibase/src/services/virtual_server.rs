@@ -635,7 +635,9 @@ mod service {
     }
 
     /// Records the inviter of a new account. From `invite` alone, and
-    /// only for an account that has no inviter: it is set once. A tenth
+    /// only for an account that has no inviter: it is set once. `invite`
+    /// is the id of the invite the account was created through, which
+    /// the inviter's list of its accounts is grouped by. A tenth
     /// (the commission rate) of the fees `account` pays from then on is
     /// commission, paid each time `account`'s fuel is refilled: a tenth
     /// of it (the same rate) to the inviter's own inviter, if it has
@@ -644,7 +646,7 @@ mod service {
     /// its balance where that lands and otherwise into
     /// [`super::commission_address`].
     #[action]
-    fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
+    fn set_inviter(account: AccountNumber, inviter: AccountNumber, invite: u32) {
         unimplemented!()
     }
 

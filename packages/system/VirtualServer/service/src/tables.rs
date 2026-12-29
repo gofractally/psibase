@@ -504,18 +504,65 @@ pub mod tables {
         /// one was created through (`set_inviter`, by `invite`, once).
         /// The account numbered 0: it has none.
         pub inviter: AccountNumber,
-        /// COMMISSION DUE TO THE INVITER, in the billing token's smallest
-        /// unit: the commission rate of the fees this account has paid
-        /// since its fuel was last refilled. Settlement adds to it and
-        /// moves no token; a refill of the account's fuel pays all of it
-        /// and sets it to zero. The tokens are in this service's balance
-        /// until then.
-        pub commission: u64,
+        /// THE FEES THIS ACCOUNT HAS PAID SINCE ITS FUEL WAS LAST REFILLED,
+        /// in the billing token's smallest unit, while it has an inviter:
+        /// the count the inviter's commission is taken of. Settlement
+        /// adds a transaction's fees to it and moves no token; a refill
+        /// of the account's fuel pays `fees x commission_ppm / 1,000,000`
+        /// of it, rounded down once, and sets it to zero. The tokens of
+        /// that commission are in this service's balance until then,
+        /// held back from the fee receiver as the count grew.
+        pub fees: u64,
         /// THE INVITER'S OWN INVITER, copied from the inviter's row when
         /// `inviter` is set and never changed after: the commission rate
         /// of what is paid at a refill is for it, and the rest for the
         /// inviter. The account numbered 0: the inviter has none.
         pub inviter2: AccountNumber,
+        /// THE RATE `fees` IS COUNTED AT, in parts per million: the
+        /// commission rate as it was when the count began. The same rate
+        /// holds the commission back from the fee receiver at each
+        /// settlement and pays it at the refill, so the two are equal
+        /// whatever `set_commission` does in between. A count that
+        /// begins (from zero) takes the rate then in force.
+        pub commission_ppm: u32,
+        /// THE INVITE this account was created through, as `invite`
+        /// named it (`set_inviter`). Meaningful only with an inviter.
+        pub invite: u32,
+        /// ALL THE COMMISSION EVER PAID TO THE INVITER on this account's
+        /// fees: the inviter's own share of each payment, added by the
+        /// refill that pays it, in the same write as the fuel.
+        pub commission_paid: u64,
+    }
+
+    /// AN INVITER'S ACCOUNTS: one row for each account created through
+    /// an invite, keyed by its inviter, the invite and the account, and
+    /// holding nothing else. Written once, by `set_inviter`, and never
+    /// again. It is the list `invited` reads a page of; what each account
+    /// has earned its inviter is in the account's own row.
+    #[table(name = "InvitedTable", index = 14)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Invited {
+        pub inviter: AccountNumber,
+        pub invite: u32,
+        pub account: AccountNumber,
+    }
+    impl Invited {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32, AccountNumber) {
+            (self.inviter, self.invite, self.account)
+        }
     }
 
     /// THE POOL OF FREED BYTES (gofractally/psibase#2445): bytes removed

@@ -75,12 +75,12 @@ pub(super) fn holds_what_it_owes(chain: &Chain, token: TID) -> bool {
         .into_iter()
         .map(|row| row.amount)
         .sum();
-    // Commission due to inviters, counted in each payer's own row and
-    // paid at the payer's next refill (the design book's "A commission
+    // Commission due to inviters: the rate of the fees counted in each
+    // payer's own row, rounded down once, paid at the payer's next refill (the design book's "A commission
     // to the inviter": "what backs it").
     let commission: u64 = (&chain.open::<_, DiskAccountTable>().get_index_pk())
         .into_iter()
-        .map(|row| row.commission)
+        .map(|row| (row.fees as u128 * row.commission_ppm as u128 / 1_000_000) as u64)
         .sum();
     if held != fuel + reserves + collateral + fees + commission {
         println!("the service holds {held}: fuel {fuel}, reserves' fuel {reserves}, collateral {collateral}, fees owed {fees}, commission due {commission}");

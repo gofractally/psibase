@@ -894,15 +894,19 @@ impl Disk {
         }
         if let Some(row) = self.account {
             // The disk's figures return to the transaction's copy of the
-            // row; its fuel, its choice of events, its inviter and the
-            // commission due are not this code's.
+            // row; its fuel, its choice of events, its inviter, its
+            // invite and the figures of its commission are not this
+            // code's.
             account::update(row.account, |kept| {
                 *kept = DiskAccountRow {
                     fuel: kept.fuel,
                     events: kept.events,
                     inviter: kept.inviter,
-                    commission: kept.commission,
+                    fees: kept.fees,
                     inviter2: kept.inviter2,
+                    commission_ppm: kept.commission_ppm,
+                    invite: kept.invite,
+                    commission_paid: kept.commission_paid,
                     ..row.clone()
                 };
             });

@@ -639,12 +639,16 @@ namespace SystemService
       void set_commission(uint32_t rate_ppm);
 
       /// Records the inviter of a new account. From `invite` alone, and only
-      /// for an account that has no inviter: it is set once. A tenth (the
+      /// for an account that has no inviter: it is set once. `invite` is the
+      /// id of the invite the account was created through, which the
+      /// inviter's list of its accounts is grouped by. A tenth (the
       /// commission rate) of the fees `account` pays from then on is
       /// commission, paid each time `account`'s fuel is refilled: a tenth of
       /// it to the inviter's own inviter, if it has one, and the rest to
       /// `inviter`; each share half as fuel and half as billing tokens.
-      void set_inviter(psibase::AccountNumber account, psibase::AccountNumber inviter);
+      void set_inviter(psibase::AccountNumber account,
+                       psibase::AccountNumber inviter,
+                       uint32_t               invite);
 
       /// The inviter of `account`, if it has one. For anyone.
       std::optional<psibase::AccountNumber> get_inviter(psibase::AccountNumber account);
@@ -765,7 +769,7 @@ namespace SystemService
                 method(setBillableAcc, account),
                 method(set_billing_params, history_price, quiet_discount_ppm),
                 method(set_commission, rate_ppm),
-                method(set_inviter, account, inviter),
+                method(set_inviter, account, inviter, invite),
                 method(get_inviter, account),
                 method(set_billing_events, events),
                 method(serveSys, request, socket, user))
