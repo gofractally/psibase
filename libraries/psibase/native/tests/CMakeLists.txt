@@ -338,10 +338,13 @@ if(vm_default_engine STREQUAL "WASMTIME")
     # What a privileged service is told by getCalledServices
     # (doc/consensus/service-count.md), over
     # doc/consensus/vectors/called-services.json (the Rust node runs the
-    # same file, with the same two modules).
+    # same file, with the same two modules). Its case of the code a
+    # service asks runs the conformance service's committed module, as the
+    # Rust node's test of the same does.
     add_executable(CalledServicesVectorsTests CalledServicesVectorsTests.cpp)
     target_compile_definitions(CalledServicesVectorsTests PRIVATE
         PSIBASE_CALLED_SERVICES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/called-services.json"
+        PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm"
         PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-called-services-probe.wasm"
         PSIBASE_PSIZAM_IDLE_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-idle-service.wasm")
     target_link_directories(CalledServicesVectorsTests PRIVATE ${ICU_LIBRARY_DIR})

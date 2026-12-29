@@ -12,6 +12,8 @@
 //
 // The services are the two modules of the Rust test, assembled from the
 // same text: psizam-called-services-probe.wat and psizam-idle-service.wat.
+// (The last case has a third, the conformance service's committed module,
+// as the Rust test it follows has.)
 //
 // Where the C++ answer differs from the file, the C++ is wrong.
 
@@ -19,6 +21,7 @@
 
 #include <rapidjson/document.h>
 #include <psibase/BlockContext.hpp>
+#include <psibase/Failure.hpp>
 #include <psibase/Prover.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/TransactionContext.hpp>
@@ -563,4 +566,287 @@ TEST_CASE("A privileged service is told the names its execution has called", "[c
                      probeAsksAs(privileged, probeCall(0, 0, runModeVerify, bytesOf(unknown))))
                 .error.has_value());
    }
+}
+
+namespace
+{
+   // The idle service with a memory that begins with `pages` pages, and
+   // the same module in every other byte. Its memory section is one
+   // memory, with no maximum, of one page (05 03 01 00 01); the sections
+   // before it are stepped over by their sizes, each one byte in a module
+   // this small.
+   std::vector<std::uint8_t> idleOfPages(std::vector<std::uint8_t> module, std::uint8_t pages)
+   {
+      REQUIRE(pages < 0x80);
+      std::size_t at = 8;
+      while (at + 2 <= module.size() && module[at] != 5)
+      {
+         REQUIRE(module[at + 1] < 0x80);
+         at += 2 + module[at + 1];
+      }
+      REQUIRE(at + 5 <= module.size());
+      REQUIRE(std::vector<std::uint8_t>(module.begin() + at, module.begin() + at + 5) ==
+              std::vector<std::uint8_t>{5, 3, 1, 0, 1});
+      module[at + 4] = pages;
+      return module;
+   }
+}  // namespace
+
+// A SERVICE'S QUESTION RUNS UNDER THE LIMITS FOR PROOFS, AND WHERE A CHAIN
+// WROTE NONE THEY ARE THE DEFAULT OF THEIR TABLE: 8 PAGES
+// (doc/consensus/claims-build.md, 4.1, "The limits for proofs"; the Rust
+// node's wasm_config_of, by which its exec_verify_call reads them). Code
+// whose memory begins with a ninth page is not run for a service that
+// asks on such a chain: the question ends as on a chain whose row says
+// the same 8 pages, with the node's refusal, which ends the run of the
+// service that asked. A chain's row is what holds where there is one:
+// under a row of 9 pages that code is run, and code of 10 pages is not.
+// The Rust node's test of the same, with the same words of the refusal:
+// the_limits_for_proofs_allow_8_pages_where_a_chain_wrote_none
+// (rust/node/psinode-native/tests/native_functions.rs), "THE CODE A
+// SERVICE ASKS ABOUT".
+//
+// The refusal is of the question's limits and of nothing else of the
+// code: the same code called with no flag runs, under the limits of
+// transactions, and the question that follows ends as the one before.
+TEST_CASE("A service's question is held to 8 pages where a chain wrote no limits for proofs",
+          "[called-services][limits]")
+{
+   REQUIRE(registered);
+   const auto probe     = psizam::read_wasm(PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM);
+   const auto idle      = psizam::read_wasm(PSIBASE_PSIZAM_IDLE_SERVICE_WASM);
+   const auto probeCode = codeRowOfModule(probe, 0, 0);
+   // The service that asks, which has no privilege and needs none, and
+   // the accounts whose code's memory begins with 8, 9 and 10 pages
+   const AccountNumber asker{0x1'0000'0000};
+   const auto          account = [](std::uint8_t pages) { return AccountNumber{0x0100u + pages}; };
+   const auto          codeOf  = [&](std::uint8_t pages)
+   { return codeRowOfModule(idleOfPages(idle, pages), 0, 0); };
+   REQUIRE(codeOf(1).codeHash == codeRowOfModule(idle, 0, 0).codeHash);
+   REQUIRE(codeOf(8).codeHash != codeOf(9).codeHash);
+   const auto stored = [](Database& db)
+   { return db.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable)); };
+   // A chain that holds them. Its limits for proofs: none, as a chain
+   // that wrote none has none, or a row of that many pages, put by the
+   // node's own hand
+   const auto chainOf = [&](std::optional<std::uint32_t> maxPages)
+   {
+      auto chain = std::make_unique<Chain>(
+          genesisServiceOfModule(transactionServiceNum, CodeRow::isPrivileged, 0, idle));
+      chain->inBlock(
+          [&](BlockContext& block)
+          {
+             chain->giveCode(block, asker, 0, probeCode);
+             for (std::uint8_t pages : {8, 9, 10})
+                chain->giveCode(block, account(pages), 0, codeOf(pages));
+             REQUIRE(!stored(block.db));
+             if (maxPages)
+             {
+                auto limits                = WasmConfigRow::defaultFor(proofWasmConfigTable);
+                limits.vmOptions.max_pages = *maxPages;
+                block.db.kvPut(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable), limits);
+             }
+          });
+      // (what the head holds, after the block)
+      BlockContext head{chain->system, chain->database.getHead(), chain->writer, true};
+      const auto   row = stored(head.db);
+      REQUIRE(row.has_value() == maxPages.has_value());
+      if (row)
+         REQUIRE(row->vmOptions.max_pages == *maxPages);
+      return chain;
+   };
+   // What the run of the service that asks ends with: the words it
+   // failed with, or that it ended
+   const std::string answered = "(it ended)";
+   const auto        runs     = [&](Chain& chain, std::vector<char> script)
+   {
+      return chain
+          .act(DbMode::transaction(), Action{.sender  = asker,
+                                             .service = asker,
+                                             .method  = MethodNumber{probeRuns},
+                                             .rawData = std::move(script)})
+          .error.value_or(answered);
+   };
+   // ... when it asks the code of that many pages by its hash ...
+   const auto asks = [&](Chain& chain, std::uint8_t pages)
+   {
+      const auto hash = codeOf(pages).codeHash;
+      return runs(chain, probeCall(0, 0, runModeVerify,
+                                   {reinterpret_cast<const char*>(hash.data()), hash.size()}));
+   };
+   // ... and when it calls the account of that code with no flag
+   const auto calls = [&](Chain& chain, std::uint8_t pages)
+   { return runs(chain, probeCall(account(pages).value, 0, 0, {})); };
+   const auto over = [](std::uint32_t pages, std::uint32_t limit)
+   {
+      return "native WASM exceeds max_pages: " + std::to_string(pages) + " is more than " +
+             std::to_string(limit);
+   };
+
+   {
+      INFO("a chain that wrote no limits for proofs");
+      const auto chain = chainOf(std::nullopt);
+      CHECK(asks(*chain, 8) == answered);
+      CHECK(asks(*chain, 9) == over(9, 8));
+      CHECK(asks(*chain, 10) == over(10, 8));
+      // The code itself runs, under the limits of transactions, and the
+      // question after that run ends as the one before it
+      CHECK(calls(*chain, 9) == answered);
+      CHECK(asks(*chain, 9) == over(9, 8));
+      CHECK(asks(*chain, 8) == answered);
+   }
+   {
+      INFO("a chain whose row says the 8 pages");
+      const auto chain = chainOf(8);
+      CHECK(asks(*chain, 8) == answered);
+      CHECK(asks(*chain, 9) == over(9, 8));
+      CHECK(calls(*chain, 9) == answered);
+      CHECK(asks(*chain, 9) == over(9, 8));
+   }
+   {
+      INFO("a chain whose row says 9 pages");
+      const auto chain = chainOf(9);
+      CHECK(asks(*chain, 9) == answered);
+      CHECK(asks(*chain, 10) == over(10, 9));
+      CHECK(calls(*chain, 10) == answered);
+      CHECK(asks(*chain, 10) == over(10, 9));
+   }
+}
+
+namespace
+{
+   // A script of the conformance service (rust/node/conformance), op by
+   // op: the 8 bytes every script begins with, then the number of each
+   // operation, 4 bytes, the least significant first. The three that make
+   // the section calls take no argument.
+   constexpr std::uint32_t opCheckoutSubjective = 22;
+   constexpr std::uint32_t opCommitSubjective   = 23;
+   constexpr std::uint32_t opAbortSubjective    = 24;
+   std::vector<char>       conformanceScript(std::initializer_list<std::uint32_t> ops)
+   {
+      std::vector<char> made{'P', 'S', 'I', 'C', 'O', 'N', 'F', 2};
+      for (const auto op : ops)
+         put(made, op);
+      return made;
+   }
+}  // namespace
+
+// THE CODE A SERVICE ASKS IS REFUSED THE THREE SECTION CALLS
+// (doc/consensus/claims-build.md, 3.2 and 3.5). Code a service asks with
+// `call` and the flag value 3 is verify code, whoever asked: a caller with
+// the privilege, in a transaction or in a node's own run, gives it nothing
+// of its own. So checkoutSubjective, commitSubjective and abortSubjective
+// are refused it as they are refused the run of a claim, in the same words
+// and with the same cause, and the refusal is the node's: it ends the run
+// of the service that asked.
+//
+// The Rust node's test of the same, which this follows in its three rows
+// of those calls and in its three modes of the service that asks:
+// the_code_a_service_asks_is_held_to_what_verify_code_may_ask
+// (rust/node/psinode-native/tests/native_functions.rs). As there, the
+// asked code is the conformance service's module, which runs the script it
+// is handed, and it is admitted as verify code by limits for proofs of 512
+// pages, put by the node's own hand.
+//
+// The refusal hangs on the mode of the question and on nothing else of the
+// code: with no section call the same question is answered, and the same
+// code called with no flag, under the account whose code it is, is told
+// what any service is told of the three calls.
+TEST_CASE("The code a service asks is refused the three section calls",
+          "[called-services][sections]")
+{
+   REQUIRE(registered);
+   const std::string noSections  = "subjective sections are disabled during proof verification";
+   const auto        probe       = psizam::read_wasm(PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM);
+   const auto        idle        = psizam::read_wasm(PSIBASE_PSIZAM_IDLE_SERVICE_WASM);
+   const auto        conformance = psizam::read_wasm(PSIBASE_CONFORMANCE_WASM);
+   const auto        probeCode   = codeRowOfModule(probe, 0, 0);
+   const auto        askedCode   = codeRowOfModule(conformance, 0, 1);
+   Chain chain{genesisServiceOfModule(transactionServiceNum, CodeRow::isPrivileged, 0, idle)};
+   // The service that asks, which has the privilege, and the account whose
+   // code the asked code also is
+   const AccountNumber asker{0x1'0000'0000}, holder{0x0100};
+   chain.inBlock(
+       [&](BlockContext& block)
+       {
+          chain.giveCode(block, asker, CodeRow::isPrivileged, probeCode);
+          chain.giveCode(block, holder, 0, askedCode);
+          auto limits                = WasmConfigRow::defaultFor(proofWasmConfigTable);
+          limits.vmOptions.max_pages = 512;
+          block.db.kvPut(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable), limits);
+       });
+   // What the run of the service that asks ends with, in this mode: that
+   // it ended, or the words it failed with and the node's cause for them
+   const std::string answered = "(it ended)";
+   const auto        said     = [](const std::string& words, Cause cause)
+   { return words + " (cause " + std::to_string(static_cast<std::uint32_t>(cause)) + ")"; };
+   const auto runs = [&](DbMode mode, std::vector<char> script) -> std::string
+   {
+      BlockContext block{chain.system, chain.database.getHead(), chain.writer, true};
+      block.start();
+      SignedTransaction  none;
+      TransactionTrace   trace;
+      TransactionContext context{block, none, trace, mode};
+      auto               session = block.db.startWrite(chain.writer);
+      ActionTrace        atrace;
+      try
+      {
+         context.execNonTrxAction(0,
+                                  Action{.sender  = asker,
+                                         .service = asker,
+                                         .method  = MethodNumber{probeRuns},
+                                         .rawData = std::move(script)},
+                                  atrace);
+         return answered;
+      }
+      catch (const Failure& failure)
+      {
+         return said(failure.what(), failure.cause);
+      }
+      catch (const std::exception& e)
+      {
+         return std::string{e.what()} + " (no cause)";
+      }
+   };
+   const auto run = MethodNumber{"run"}.value;
+   // ... when it asks the code by its hash to run these operations ...
+   const auto asks = [&](DbMode mode, std::initializer_list<std::uint32_t> ops)
+   {
+      std::vector<char> data{askedCode.codeHash.begin(), askedCode.codeHash.end()};
+      const auto        inner = conformanceScript(ops);
+      data.insert(data.end(), inner.begin(), inner.end());
+      return runs(mode, probeCall(0, run, runModeVerify, data));
+   };
+   // ... and when it calls the account of that code with no flag
+   const auto calls = [&](DbMode mode, std::initializer_list<std::uint32_t> ops)
+   { return runs(mode, probeCall(holder.value, run, 0, conformanceScript(ops))); };
+
+   const auto refused = said(noSections, Cause::refused);
+   struct Mode
+   {
+      const char* name;
+      DbMode      mode;
+   };
+   for (const auto& [name, mode] :
+        {Mode{"a transaction", DbMode::transaction()}, Mode{"a query", DbMode::rpc()},
+         Mode{"a callback", DbMode::callback()}})
+   {
+      INFO("the service that asks runs in " << name);
+      CHECK(asks(mode, {opCheckoutSubjective}) == refused);
+      CHECK(asks(mode, {opCommitSubjective}) == refused);
+      CHECK(asks(mode, {opAbortSubjective}) == refused);
+      // (and the asked code is run at all: with no section call the
+      // question is answered)
+      CHECK(asks(mode, {}) == answered);
+   }
+   // The same code under its account, called with no flag in a
+   // transaction: what any service is told
+   CHECK(calls(DbMode::transaction(), {}) == answered);
+   CHECK(calls(DbMode::transaction(), {opCheckoutSubjective}) == answered);
+   CHECK(calls(DbMode::transaction(), {opCommitSubjective}) ==
+         said("commitSubjective requires checkoutSubjective", Cause::refused));
+   CHECK(calls(DbMode::transaction(), {opAbortSubjective}) ==
+         said("abortSubjective requires checkoutSubjective", Cause::refused));
+   // ... and the question after those calls ends as the ones before
+   CHECK(asks(DbMode::transaction(), {opCheckoutSubjective}) == refused);
 }
