@@ -1213,9 +1213,10 @@ TEST_CASE("verifyMsig counts distinct producers", "[bft][proof]")
    REQUIRE(state != nullptr);
    REQUIRE(state->producers->threshold() == 3);
 
-   auto verify = [&]<typename M>(std::type_identity<M>, std::initializer_list<std::string_view> names)
+   auto verify =
+       [&]<typename M>(std::type_identity<M>, std::initializer_list<std::string_view> names)
    {
-      n.template verifyMsig<M>(state->getProdsAuthRevision(), state->blockId(), confirmsOf(names),
+      n.template verifyMsig<M>(state->getProdsListed(), state->blockId(), confirmsOf(names),
                                *state->producers);
    };
    for (bool prepare : {false, true})
@@ -1769,15 +1770,15 @@ namespace
       auto* state = n.chain().get_state(viewChange.best_prepared);
       REQUIRE(state != nullptr);
       CHECK(viewChange.best_prepared_term == state->info.header.term);
-      CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(
-          state->getProdsAuthRevision(), state->blockId(), viewChange.prepares, *state->producers));
+      CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(state->getProdsListed(), state->blockId(),
+                                                          viewChange.prepares, *state->producers));
       bool nextBft =
           state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft;
       REQUIRE(nextBft == !!viewChange.nextPrepares);
       if (nextBft)
       {
          CHECK_NOTHROW(n.template verifyMsig<PrepareMessage>(
-             state->nextProducers->authState->revision, state->blockId(), *viewChange.nextPrepares,
+             state->nextProducers->authState->listed(), state->blockId(), *viewChange.nextPrepares,
              *state->nextProducers));
       }
    }

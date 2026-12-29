@@ -246,6 +246,15 @@ namespace psibase
       // this one. For a transaction; any service. One execution is answered
       // sequenceShare times and no more.
       std::uint64_t getSequence();
+      // The accounts this execution has called so far in its own run mode
+      // (doc/consensus/service-count.md, "What a privileged service is
+      // told"; doc/consensus/host-api.md, section 10): 8 bytes each, the
+      // low byte first, the lowest number first, by the destination rule.
+      // For a privileged service: code named by its hash has no flag and
+      // is refused in the same words. An index service is refused before
+      // this (index_gas::rules). The twin of the Rust node's
+      // get_called_services.
+      std::int64_t getCalledServices(std::uint32_t dest, std::int32_t destSize);
 
       // Plain files of the calling node-local service (FileStore.hpp)
       std::int32_t fileAppend(std::uint32_t name,

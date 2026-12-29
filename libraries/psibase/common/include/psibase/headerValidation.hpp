@@ -18,6 +18,7 @@
 #include <psibase/check.hpp>
 #include <psibase/nativeTables.hpp>
 #include <ranges>
+#include <set>
 #include <vector>
 
 namespace psibase
@@ -32,7 +33,8 @@ namespace psibase
       // A change of consensus that changes both sides (L5).
       inline constexpr const char changesBoth[] =
           "a change of consensus changes the producers or the verify services, not both";
-      // A claim under a service that is not one of the verify services (L5).
+      // A claim that names code the record's verify services do not list
+      // (L5; by the hash of the code: doc/consensus/claims-build.md, 5.2).
       inline constexpr const char claimWithoutService[] =
           "a producer's claim names a verify service the chain does not have yet";
       // A header announces a change while one is pending (L6).
@@ -41,6 +43,13 @@ namespace psibase
       // a change of the services inside the rule).
       inline constexpr const char serviceOfAClaim[] =
           "a producer's claim names this verify service";
+      // A service's write is one that is held to the status row (the put or
+      // the removal of a code row or of a row of stored code, of which it
+      // is asked whether the code under a producer's claim stays), and the
+      // state has no status row. The node never makes such a state, and
+      // nothing is passed on it.
+      inline constexpr const char noStatusRow[] =
+          "the state has no status row: the node writes one before any service runs";
 
       inline const std::vector<Producer>& producersOf(const ConsensusData& data)
       {
@@ -48,26 +57,60 @@ namespace psibase
              [](const auto& c) -> const std::vector<Producer>& { return c.producers; }, data);
       }
 
-      // The verify services that the claims of `consensus` name: of each
-      // producer's key, of its key for finality, and the service of
-      // aggregate finality. A claim with no service names none. Sorted,
-      // each once.
-      inline std::vector<AccountNumber> claimedServices(const Consensus& consensus)
+      // WHICH ENTRIES OF A LIST ARE LISTED CODE (doc/consensus/claims-build.md,
+      // 5.2): those of vmType 0, under a hash that names code. 32 zero bytes
+      // name no code, and nothing is listed under them; an entry of another
+      // vmType is not listed code. The Rust library's
+      // `Consensus::listed_code` (rust/psibase/src/block.rs).
+      inline bool isListedCode(const BlockHeaderAuthAccount& entry)
       {
-         std::vector<AccountNumber> result;
+         return entry.vmType == 0 && entry.codeHash != Checksum256{};
+      }
+
+      // LISTED CODE, BY ITS HASH: the entry of `services` that is listed
+      // code under `hash`, or null. All 32 bytes are compared, and nothing
+      // of an entry's account. Where two entries have the hash (two accounts
+      // that hold one code), the first in the list's order. The one place
+      // that says what a list holds under a hash (`Consensus::listed_in`).
+      inline const BlockHeaderAuthAccount* listed(
+          const std::vector<BlockHeaderAuthAccount>& services,
+          const Checksum256&                         hash)
+      {
+         for (const auto& entry : services)
+            if (isListedCode(entry) && entry.codeHash == hash)
+               return &entry;
+         return nullptr;
+      }
+
+      // THE CODE THE CLAIMS OF `consensus` NAME: of each producer's key, of
+      // its key for finality where it has one, and the code of aggregate
+      // finality, in that order of the record, each hash once. A claim of 32
+      // zero bytes names no code and gives none. The one place that says
+      // which claims a record has (`Consensus::claimed_code`): the claims
+      // rule below is asked of these, and so is whatever holds the code
+      // under a producer's claim in place.
+      //
+      // What it costs grows with the record and not with its square: a
+      // node asks this of a record a peer sent before it has checked any
+      // signature.
+      inline std::vector<Checksum256> claimedCode(const Consensus& consensus)
+      {
+         std::vector<Checksum256> named;
+         std::set<Checksum256>    seen;
+         auto                     name = [&](const Checksum256& hash)
+         {
+            if (hash != Checksum256{} && seen.insert(hash).second)
+               named.push_back(hash);
+         };
          for (const auto& producer : producersOf(consensus.data))
          {
-            result.push_back(producer.auth.service);
+            name(producer.auth.verifier);
             if (producer.finality)
-               result.push_back(producer.finality->service);
+               name(producer.finality->verifier);
          }
          if (consensus.aggregateFinality)
-            result.push_back(*consensus.aggregateFinality);
-         std::erase(result, AccountNumber{});
-         std::ranges::sort(result);
-         auto repeated = std::ranges::unique(result);
-         result.erase(repeated.begin(), repeated.end());
-         return result;
+            name(*consensus.aggregateFinality);
+         return named;
       }
 
       // Whether the two differ on the side of the producers: their names,
@@ -84,21 +127,32 @@ namespace psibase
          return a.services != b.services || a.wasmConfig != b.wasmConfig;
       }
 
-      // Every claim of `consensus` is under one of its verify services.
+      // THE CLAIMS RULE (doc/consensus/claims-build.md, 5.2; header-v2.md,
+      // L5): every claim of `consensus` names listed code of the record's
+      // own list, or names no code (`Consensus::claims_are_listed`). The
+      // list is read once, into a set of the hashes it holds code under.
+      inline bool claimsAreListed(const Consensus& consensus)
+      {
+         std::set<Checksum256> held;
+         for (const auto& entry : consensus.services)
+            if (isListedCode(entry))
+               held.insert(entry.codeHash);
+         return std::ranges::all_of(claimedCode(consensus),
+                                    [&](const auto& hash) { return held.contains(hash); });
+      }
+
+      // The claims rule, refused with its text.
       inline void checkClaims(const Consensus& consensus)
       {
-         for (auto service : claimedServices(consensus))
-            check(std::ranges::any_of(consensus.services,
-                                      [&](const auto& s) { return s.codeNum == service; }),
-                  claimWithoutService);
+         check(claimsAreListed(consensus), claimWithoutService);
       }
    }  // namespace consensusChange
 
    // header-v2.md, L5: what a header's newConsensus may be, against the
    // consensus `current` it changes from (the one in force for the block,
    // not one that is pending). It changes the producers or the verify
-   // services, not both, and every claim is under a verify service it
-   // lists. The first change of a chain, from the consensus with no
+   // services, not both, and every claim names code that its verify
+   // services list. The first change of a chain, from the consensus with no
    // producers that a chain starts with, is not held to it. Throws with
    // the text. The vectors: doc/consensus/vectors/consensus-change.json.
    inline void checkConsensusChange(const Consensus& current, const Consensus& announced)

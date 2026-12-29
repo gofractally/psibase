@@ -325,7 +325,7 @@ struct NullProver : psibase::Prover
 {
    std::vector<char> prove(std::span<const char>, const psibase::Claim&) const { return {}; }
    bool              remove(const psibase::Claim&) { return false; }
-   void              get(std::vector<psibase::Claim>&) const {}
+   void              get(std::vector<psibase::HeldKey>&) const {}
    void              get(std::vector<psibase::ClaimKey>&) const {}
 };
 
@@ -846,8 +846,9 @@ struct test_chain
             if (!key)
                throw std::runtime_error("delta commit of " + commit.producer.str() +
                                         ": not a producer of this block");
-            psibase::BlockContext verifyBc{*sys, prev.getNextAuthRevision()};
-            psibase::VerifyProver prover{verifyBc, commit.proof};
+            auto                  listed = prev.getNextListed();
+            psibase::BlockContext verifyBc{*sys, std::move(listed.revision)};
+            psibase::VerifyProver prover{verifyBc, std::move(listed.services), commit.proof};
             try
             {
                prover.prove(
@@ -2004,15 +2005,32 @@ struct callbacks
       auto&              chain = assert_chain(chain_index);
       auto               act   = psio::from_pssz<psibase::Action>(args_packed);
 
-      auto dbMode = psibase::DbMode::from(static_cast<psibase::RunMode>(mode));
+      // IN THE RUN MODE `verifyTransaction` NO ACTION IS RUN: the action's
+      // data is the packed transaction, and the node's own check of all
+      // its claims is asked (BlockContext::checkPushed), with no time
+      // limit, as nothing here has one. The tester written in Rust does
+      // the same (rust/node/psitest/src/host.rs). NOT HELD TO THE BUDGET
+      // THE TRANSACTION STATES: the node program written in C++ has no
+      // claim gas yet (doc/consensus/cpp-follows.md).
+      const bool checks =
+          static_cast<psibase::RunMode>(mode) == psibase::RunMode::verifyTransaction;
+      // (no action is run in it: the claims run as claims do)
+      auto dbMode = checks ? psibase::DbMode::verify()
+                           : psibase::DbMode::from(static_cast<psibase::RunMode>(mode));
 
       BOOST_LOG_SCOPED_THREAD_TAG("TimeStamp", chain.getTimestamp());
       BOOST_LOG_SCOPED_THREAD_TAG("Host", chain.getName());
       psibase::TransactionTrace trace;
-      trace.actionTraces.emplace_back();
+      if (!checks)
+         trace.actionTraces.emplace_back();
 
       auto exec = [&](psibase::BlockContext& bc)
       {
+         if (checks)
+         {
+            bc.checkPushed(act.rawData, std::nullopt, false, trace);
+            return;
+         }
          psibase::SignedTransaction  trx;
          psibase::TransactionContext tc{bc, trx, trace, dbMode};
 
@@ -2056,6 +2074,10 @@ struct callbacks
       {
          psibase::failTrace(trace, e.what());
       }
+
+      // (the trace of a run has an action's trace whatever happened)
+      if (trace.actionTraces.empty())
+         trace.actionTraces.emplace_back();
 
       if (trace.error && std::getenv("PSIBASE_TESTER_TRACE_ERRORS"))
          std::fprintf(stderr, "psitest native trace error: %s\n", trace.error->c_str());

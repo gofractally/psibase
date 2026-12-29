@@ -1,5 +1,4 @@
 #pragma once
-#include <stdexcept>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -7,6 +6,9 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string_view>
+#include <variant>
 #include <vector>
 
 #include <psibase/block.hpp>
@@ -350,6 +352,54 @@ namespace psibase
    // failure from the service's answer.
    [[noreturn]] void rethrowForIndexThread();
 
+   // WHAT NAMES THE CODE A RUN ENTERS (doc/consensus/claims-build.md, H.5,
+   // "The key of a run's instances"): an account's number for code named
+   // by an account, the 32-byte hash for code named by its hash. A run
+   // keeps one instance for each, and whatever else it keeps for each code
+   // it entered, under this. The two kinds never share a key: code named
+   // by its hash has no account, and it shares no instance with an account
+   // that holds code of that very hash. The Rust node's `Named`
+   // (rust/node/psinode-native/src/execution_context.rs).
+   using Named = std::variant<AccountNumber, Checksum256>;
+
+   // The texts of doc/consensus/claims-build.md, H.3: a transaction's claim
+   // names its checker by the hash of its code. The Rust node's, so that a
+   // test of either node reads the same.
+   inline constexpr std::string_view claimNamesNoCode = "a transaction's claim names no code";
+   inline constexpr std::string_view claimCodeNotHeld =
+       "the claim names code this chain does not hold";
+   inline constexpr std::string_view claimNotAccepted = "the claim's code did not accept the proof";
+   inline constexpr std::string_view verifyCallsNotHeld =
+       "verify code calls code this chain does not hold";
+   // The texts of 5.3 and 5.4 of the same notes, for a producer's claim:
+   // the hash it names is not in the list the check was handed (P1), and
+   // listed code calls a hash that is not (C1). Each is asked of the list
+   // before the store is.
+   inline constexpr std::string_view claimCodeNotListed =
+       "a producer's claim names code the consensus does not list";
+   inline constexpr std::string_view listedCallsNotListed =
+       "listed verify code calls code that is not listed";
+   // P2, and the same for a callee: the list has the hash and the state the
+   // check was handed has no code of it. The node's own failure
+   // (EngineFailure), which says nothing of a signature: an auth state is
+   // made from headers that carried the code.
+   inline constexpr std::string_view listedCodeNotInState =
+       "the state a producer's claim is checked on holds no code of a hash its list has";
+
+   // THE CODE A HASH NAMES (claims-build.md, H.3): the first row of stored
+   // code, in the order of the keys, whose key is table 3, the hash and
+   // vmType 0. What is given is the version that row is stored under, the
+   // key's last byte, which decides nothing but where the bytes are read.
+   // Nothing: the state holds no code of that hash. It is read from the
+   // state every time, so that a node which has the module compiled and one
+   // which has not agree. The Rust node's `code_of_hash`.
+   std::optional<std::uint8_t> codeOfHash(Database& database, const Checksum256& codeHash);
+
+   // V1 and V3 for the code a transaction's claim names, with the claim's
+   // texts: made before the code is counted or loaded. The Rust node's
+   // `check_claimed_code`.
+   void checkClaimedCode(Database& database, const Checksum256& named);
+
    struct DbMode
    {
       bool isSubjective;
@@ -362,6 +412,16 @@ namespace psibase
       // database of the chain, and its host calls are held to
       // index_gas::rules.
       std::optional<std::uint8_t> indexThread = {};
+      // Verify mode for a producer's claim: the checker is listed code of
+      // the consensus record, and the context that runs it is handed the
+      // record's list (TransactionContext::listed). The list is asked
+      // before the store, for the claim's code and for every code it calls
+      // (claims-build.md, 5.3, P1; 5.4, C1).
+      bool listed = false;
+      // Verify mode for a transaction's claim (and whatever else enters
+      // code by its hash on the chain's own state): the code is found by
+      // H.3 alone.
+      constexpr bool verifyByHash() const { return verifyOnly && !listed; }
       // If true, a write session for the database is not required
       constexpr bool          isReadOnly() const { return !isSubjective && !isSync && !sockets; }
       static constexpr DbMode transaction() { return {false, true, true, false}; }
@@ -373,6 +433,12 @@ namespace psibase
       }
       static constexpr DbMode speculative() { return {false, true, false, false}; }
       static constexpr DbMode verify() { return {false, false, false, true}; }
+      static constexpr DbMode verifyListed()
+      {
+         DbMode mode = verify();
+         mode.listed = true;
+         return mode;
+      }
       static constexpr DbMode callback() { return {true, true, true, false}; }
       static constexpr DbMode rpc() { return {true, false, true, false}; }
       static constexpr DbMode from(RunMode mode)
@@ -398,15 +464,44 @@ namespace psibase
    // Throws with the reason if the access is refused.
    void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite);
 
+   // Which code runs for what names it, the database its record is in, and
+   // the version its stored row is under (for an account the row's own).
+   struct CodeFound
+   {
+      CodeRow      code;
+      DbId         db;
+      std::uint8_t storedVersion;
+   };
+   // The one place that finds the code a run enters, for every engine.
+   //
+   // CODE NAMED BY ITS HASH (claims-build.md, H.3, H.5) has no account and
+   // no flag: the row it runs by is made up here, with no number, and with
+   // vmVersion 0, the strict profile, whatever version its row was stored
+   // under.
+   //
+   // IN THE LISTED MODE THE LIST IS ASKED BEFORE THE STORE (5.3, P1; 5.4,
+   // C1), for the code of a producer's claim and for every code it calls
+   // (`called`), whatever state the check was handed: where the list lacks
+   // the hash the signature is refused, in the words of each. The list has
+   // it and the state has no code of it: the node's own failure (P2).
+   //
+   // No entry of a verify run names an account: each takes the hash out of
+   // its action, by the library's one function. An account named there is
+   // refused here, the lock behind them. The Rust node's `get_code`.
+   CodeFound findCode(TransactionContext& transactionContext, const Named& named, bool called);
+
    struct ExecutionContextImpl;
    struct ExecutionContext
    {
       std::unique_ptr<ExecutionContextImpl> impl;
 
+      // `called`: in a verify run, the code is one the code that was named
+      // called.
       ExecutionContext(TransactionContext& transactionContext,
                        const VMOptions&    vmOptions,
                        ExecutionMemory&    memory,
-                       AccountNumber       service);
+                       const Named&        named,
+                       bool                called);
       ExecutionContext(ExecutionContext&&);
       ~ExecutionContext();
 

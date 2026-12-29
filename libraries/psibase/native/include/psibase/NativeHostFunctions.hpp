@@ -57,7 +57,8 @@
    X(indexEvent)                        \
    X(indexSetRoot)                      \
    X(indexGasStated)                    \
-   X(getSequence)
+   X(getSequence)                       \
+   X(getCalledServices)
 
 // Host functions that only a node-local service may import. They are not
 // part of the chain's rules: a chain service that imports one is refused

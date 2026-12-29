@@ -15,7 +15,7 @@ foreach(fixture policy service memory16-service debug-service index-service inde
         index-call-service index-sequence-service
         callback-transact callback-says-ok callback-aborts-no callback-aborts-theirs
         callback-aborts-mine callback-told-aborts callback-told-returns callback-goeson
-        callback-traps)
+        callback-traps called-services-probe idle-service)
     set(built "${WORK_DIR}/psizam-${fixture}.wasm")
     # The debugging tests look for the service's function names.
     set(names)

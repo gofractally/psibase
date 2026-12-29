@@ -657,18 +657,9 @@ LISTED = together(
     listed(SET, 'Hc', FORMS, '''
     '''),
     listed(CPP, CPP_FOLLOWS, FORMS, '''
-        libraries/net/test/test_exact_bytes.cpp
-        libraries/psibase/native/src/TransactionContext.cpp
-        libraries/psibase/native/tests/ExecutionMemoriesTests.cpp
-        libraries/psibase/native/tests/PsizamTests.cpp
-        libraries/psibase/native/tests/StorageTimeoutTests.cpp
         packages/system/Producers/src/Producers.cpp
-        programs/snapshot/LightValidator.hpp
-        programs/snapshot/create-snapshot.cpp
-        programs/snapshot/load-snapshot.cpp
     '''),
     listed(CPP, CPP_FOLLOWS, TEXT, '''
-        libraries/net/test/test_snapshot_tools.cpp
     '''),
     listed(BROWSER, 'Hc', FORMS, '''
     '''),
