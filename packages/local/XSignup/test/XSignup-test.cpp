@@ -318,11 +318,24 @@ namespace
       PSIO_REFLECT(AccountReply, data)
    };
 
-   // A chain with an invite service: the default packages (the billing
-   // service and the token service are among them) and InviteService.
+   // A chain with an invite service: the default packages (the token
+   // service is among them, and Explorer, which names the billing service's
+   // package: its account `vserver` is the one `transact` names as the
+   // service that bills) and InviteService.
    std::vector<std::string> fundedPackages()
    {
       auto packages = DefaultTestChain::defaultPackages();
+      packages.push_back("InviteService");
+      return packages;
+   }
+
+   // A chain with an invite service and NO BILLING SERVICE: the same less
+   // Explorer. No package of it names a billing service's, the account
+   // `vserver` holds no code, and `transact` names nobody.
+   std::vector<std::string> unbilledPackages()
+   {
+      auto packages = DefaultTestChain::defaultPackages();
+      std::erase(packages, std::string{"Explorer"});
       packages.push_back("InviteService");
       return packages;
    }
@@ -336,12 +349,56 @@ namespace
    // `inviterPaid` (of a funded network): whether the inviting account was
    // paid. Without it the account is there with the node's key and holds
    // nothing: no fuel, no acceptance of the token, no balance.
+   //
+   // `Unbilled`: a network with an invite service where NOBODY BILLS
+   // (`transact` names the null account), with an inviting account that
+   // exists with the node's key and holds nothing, as it needs nothing
+   // there. `codeThere`: the billing service's package is installed all
+   // the same and `transact` was then told that nobody bills, so its
+   // account holds code and bills nobody; without it the chain has no
+   // billing service at all, and an action sent to its account would fail.
    struct Fixture
    {
       std::unique_ptr<DefaultTestChain> chain;
       DefaultTestChain&                 t;
       int                               sent  = 0;
       std::uint32_t                     token = 0;
+
+      struct Unbilled
+      {
+         bool codeThere = false;
+      };
+      explicit Fixture(Unbilled unbilled)
+          : chain(std::make_unique<DefaultTestChain>(unbilled.codeThere ? fundedPackages()
+                                                                        : unbilledPackages())),
+            t(*chain)
+      {
+         nextBlock();
+         if (unbilled.codeThere)
+            REQUIRE(t.from(Transact::service)
+                        .to<Transact>()
+                        .setBillingService(AccountNumber{})
+                        .succeeded());
+         REQUIRE(t.kvGet<CodeRow>(CodeRow::db, codeKey(VirtualServer::service)).has_value() ==
+                 unbilled.codeThere);
+         REQUIRE(t.from(producer).to<Transact>().getBillingService().returnVal() ==
+                 AccountNumber{});
+         // A node that invites, with the development provider. It names no
+         // gift and no fuel.
+         configure(R"("open":true,"dev_provider":true)");
+         auto info = t.http(XSignup::service).get<InviterInfo>("/inviter");
+         REQUIRE(info.account == inviter);
+         REQUIRE(!info.ready);
+         // What an operator does here: the account, with the key the node
+         // signs as it with. Nothing more: there is no fuel to give it and
+         // no token for it to accept.
+         SubjectPublicKeyInfo key{AuthSig::parseSubjectPublicKeyInfo(info.key)};
+         REQUIRE(t.from(producer)
+                     .to<AuthSig::AuthSig>()
+                     .newAccount(inviter, KeySpec::of(key), KeySpec::of(key), std::nullopt)
+                     .succeeded());
+         REQUIRE(t.http(XSignup::service).get<InviterInfo>("/inviter").ready);
+      }
 
       explicit Fixture(bool funded = false, bool inviterPaid = true)
           : chain(funded ? std::make_unique<DefaultTestChain>(fundedPackages())
@@ -2847,4 +2904,204 @@ TEST_CASE("x-signup: what it says an invite service answers is what the invite s
    // An id that never was an invite: nothing, by either statement.
    CHECK(!f.t.from(producer).to<Asks::InviteInterface>().getGift(made.id + 1000).returnVal());
    CHECK(!f.t.from(producer).to<Asks::InviteInterface>().getInvite(made.id + 1000).returnVal());
+}
+
+// WHERE NOBODY BILLS (gofractally/psibase#3559). Who bills is `transact`'s
+// to say (`getBillingService`), and a default chain of the base system has
+// no billing service: `transact` names the null account. This service names
+// no billing account of its own. On such a network a node invites all the
+// same: its invite carries no fuel and no gift (there is no token to give
+// either in), making it takes nothing from the inviting account, and
+// nothing is asked of any billing account.
+//
+// Each case runs on a chain with no billing service (an action sent to the
+// account `vserver` would fail its transaction there: that it does not is
+// the proof nothing was sent) and on one where the billing service's code
+// is installed and `transact` names nobody (the code being there is not its
+// billing).
+//
+// NOT HELD HERE: a billing service under another name than `vserver`. The
+// only billing service of this tree answers at that one account (its
+// `startBilling` refuses unless `transact` names `vserver`), and no service
+// is written here to stand for one. Nor a read of who bills that FAILS: no
+// chain of this tree has a `transact` without the read.
+//
+// (The faults: "the account `vserver` holds code" taken for "this network
+// bills", and no invite given where it holds none; terms that need a token
+// and a fuel where there is neither; a payment into a deposit, in a token
+// there is not, put into the transaction that makes the invite.)
+TEST_CASE("x-signup: where nobody bills the node invites with no fuel, no gift and no token, and the account is made")
+{
+   for (bool codeThere : {false, true})
+   {
+      INFO((codeThere ? "the billing service's code is there, and transact names nobody"
+                      : "no billing service on the chain"));
+      Fixture f{Fixture::Unbilled{codeThere}};
+
+      // THE FIRST PAGE: open, with no reason to say; and nothing is said of
+      // what an invite carries, there being no token to say it in.
+      {
+         auto now = f.t.http(XSignup::service).get<Why>("/status");
+         CHECK(now.open);
+         CHECK(now.why.empty());
+         auto told = f.status();
+         CHECK(told.inviter == inviter);
+         CHECK(told.gift.empty());
+         CHECK(told.fuel.empty());
+         CHECK(told.unit.empty());
+      }
+      // The configuration the fixture wrote named no gift: none is kept
+      // ("0"), where on a network that bills the default is.
+      CHECK(f.t.http(XSignup::service).get<ConfigView>("/config").gift == "0");
+
+      // WHAT THE OPERATOR IS TOLD: the account is ready, and no figure of
+      // what it holds or of what an invite takes is given: it takes nothing.
+      {
+         auto told = f.t.http(XSignup::service).get<InviterFunds>("/inviter");
+         CHECK(told.ready);
+         CHECK(!told.balance.has_value());
+         CHECK(!told.deposit.has_value());
+         CHECK(!told.fuel.has_value());
+         CHECK(!told.invite_cost.has_value());
+         CHECK(!told.unit.has_value());
+         CHECK(!told.covers.has_value());
+      }
+
+      // THE INVITE, made by the node as its inviting account: a host's,
+      // with no token, no fuel and no gift on its record.
+      Key  inviteKey, owner, active;
+      auto name   = AccountNumber{"invited01"};
+      auto ticket = f.begun("dev").ticket;
+      auto made   = f.invited(ticket, inviteKey);
+      CHECK(made.id != 0);
+      auto record = f.gift(made.id);
+      CHECK(record.inviter == inviter);
+      CHECK(record.fromHost);
+      CHECK(record.token == 0);
+      CHECK(record.fuel.value == 0);
+      CHECK(record.gift.value == 0);
+      CHECK(record.favor == 0);
+      CHECK(record.state == GiftState::open);
+      CHECK(f.inviterInfo().made_total == 1);
+
+      // WHOEVER HOLDS ITS KEY MAKES THE ACCOUNT, which stands by the
+      // inviting account as any invited account does.
+      CHECK(!f.taken("invited01"));
+      f.accept(inviteKey, name, owner, active);
+      auto account = f.record(name);
+      CHECK(account.owner.key == owner.pub);
+      CHECK(account.active.key == active.pub);
+      CHECK(account.partner == inviter);
+      CHECK(f.gift(made.id).state == GiftState::used);
+
+      // Another sign-in is given another invite: the account that invites
+      // is never out of what an invite takes, since it takes nothing.
+      {
+         Key  k;
+         auto next = f.begun("dev").ticket;
+         CHECK(f.invited(next, k).id != made.id);
+         CHECK(f.inviterInfo().made_total == 2);
+         CHECK(f.t.http(XSignup::service).get<Why>("/status").open);
+      }
+   }
+}
+
+// WHAT BECOMES OF SUCH INVITES is what becomes of any: a used one's row and
+// credential are deleted, an unused one is taken back when it has expired.
+// Neither held anything, so nothing is paid back.
+//
+// (The fault: a payment of nothing, in a token there is not, put into the
+// transaction that closes them. That transaction fails whole: the used
+// invite's row stays and the expired one is never taken back.)
+TEST_CASE("x-signup: where nobody bills an unused invite is taken back and a used one deleted, and nothing is paid")
+{
+   Fixture f{Fixture::Unbilled{}};
+   Key     usedKey, unusedKey, owner, active;
+   auto    used   = f.invited(f.begun("dev").ticket, usedKey);
+   auto    unused = f.invited(f.begun("dev").ticket, unusedKey);
+   f.accept(usedKey, AccountNumber{"usedone01"}, owner, active);
+   CHECK(f.inviterInfo().unfinished == 2);
+   auto exists = [&](std::uint32_t id)
+   { return f.t.from(producer).to<Invite>().getInvite(id).returnVal().has_value(); };
+   CHECK(exists(used.id));
+   CHECK(exists(unused.id));
+
+   // A week and a little later: the next invite that is asked for looks at
+   // those two.
+   f.t.startBlock((7 * 24 * 60 * 60 + 60) * 1000);
+   Key  k;
+   auto next = f.invited(f.begun("dev").ticket, k);
+   f.settle();
+   CHECK(!exists(used.id));
+   CHECK(f.gift(used.id).state == GiftState::used);
+   CHECK(!exists(unused.id));
+   CHECK(f.gift(unused.id).state == GiftState::expired);
+   CHECK(exists(next.id));
+   CHECK(f.gift(next.id).state == GiftState::open);
+   CHECK(f.inviterInfo().unfinished == 1);
+}
+
+// A GIFT NEEDS A TOKEN, AND FUEL A SERVICE THAT BILLS. Where nobody bills
+// there is neither, and an administrator who sets a gift or a fuel above
+// nothing is told so WHEN THE SETTING IS WRITTEN, in words, and not by a
+// sign-up that later gives less than the setting says.
+//
+// (The faults: the setting taken, and a visitor promised a gift the network
+// cannot give; "`gift` and `fuel` cannot both be 0" said where both can
+// only be 0; the inviting account's acceptance of "the network's token"
+// answered as if a token were only not set up yet.)
+TEST_CASE("x-signup: where nobody bills a gift or a fuel above nothing is refused when it is set, in words")
+{
+   Fixture f{Fixture::Unbilled{}};
+   auto    put = [&](const std::string& json)
+   { return f.t.http(XSignup::service).put<HttpReply>("/config", RawJson{json}); };
+   auto gift = [&] { return f.t.http(XSignup::service).get<ConfigView>("/config").gift; };
+
+   for (const std::string bad :
+        {R"({"inviter":"signupsvc","open":true,"gift":"100"})",
+         R"({"inviter":"signupsvc","open":true,"gift":"0.5"})",
+         R"({"inviter":"signupsvc","open":true,"gift":"0","fuel":"7"})",
+         R"({"inviter":"signupsvc","open":true,"fuel":"0.0001"})"})
+   {
+      INFO(bad);
+      auto reply = put(bad);
+      CHECK(reply.status == HttpStatus::badRequest);
+      auto said = errorOf(reply);
+      INFO(said);
+      CHECK(said.find("Nobody bills on this network") != std::string::npos);
+      CHECK(said.find("\"0\"") != std::string::npos);
+   }
+   // (Nothing of them was kept.)
+   CHECK(gift() == "0");
+   CHECK(f.status().open);
+
+   // Nothing, said in any of its ways, is the setting here, and the node
+   // goes on inviting.
+   for (const std::string good :
+        {R"({"inviter":"signupsvc","open":true,"dev_provider":true,"gift":"0"})",
+         R"({"inviter":"signupsvc","open":true,"dev_provider":true,"gift":"0.0","fuel":"0"})",
+         R"({"inviter":"signupsvc","open":true,"dev_provider":true})"})
+   {
+      INFO(good);
+      auto reply = put(good);
+      INFO(textOf(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(unitsIn(gift()) == 0);
+      CHECK(f.status().open);
+   }
+   {
+      Key k;
+      CHECK(f.invited(f.begun("dev").ticket, k).id != 0);
+   }
+
+   // THERE IS NO TOKEN FOR THE INVITING ACCOUNT TO ACCEPT, and that is what
+   // is said.
+   {
+      auto reply = f.t.http(XSignup::service).post<HttpReply>("/inviter/accept", RawJson{"{}"});
+      CHECK(reply.status == HttpStatus::serviceUnavailable);
+      auto said = errorOf(reply);
+      INFO(said);
+      CHECK(said.find("Nobody bills on this network") != std::string::npos);
+      CHECK(said.find("no token") != std::string::npos);
+   }
 }
