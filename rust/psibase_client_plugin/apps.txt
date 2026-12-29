@@ -19,6 +19,7 @@ bridge | Token Bridge | Send tokens to an account on another network.
 relay | Networks | The other networks this one is connected to.
 ipfs | Files | Keep files and folders on the network, and share them by a link.
 profiles | Profile | Your name and picture, as other accounts see them.
+invite | Invite | Bring someone in: a new account with fuel and a welcome gift from you.
 vserver | Resources | Your fuel, and what the network charges for it.
 accounts | Accounts | The service your account runs, and which apps may update it or publish your pages.
 auth-sig | Sign-in & security | Your keys and recovery partner, and the people you can help.

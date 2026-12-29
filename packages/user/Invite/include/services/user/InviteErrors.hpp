@@ -32,6 +32,9 @@ namespace UserService
       constexpr std::string_view tooManyAccounts =
           "Invite with this many accounts is too expensive to create";
       constexpr std::string_view giftEmpty = "A gift invite gives fuel or a gift: both are zero";
+      constexpr std::string_view nothingToGiveIn =
+          "Nobody bills on this network, so it has no fuel and names no token: an invite gives "
+          "nothing here, and its fuel and its gift are both zero";
       constexpr std::string_view giftTooLarge =
           "The fuel and the gift together are more than the favor service records as one amount";
       constexpr std::string_view giftFinerThanFavor =

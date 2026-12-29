@@ -103,6 +103,23 @@ mod tests {
         assert_eq!(name_of("auth-sig"), "Sign-in & security");
     }
 
+    /// THE INVITE APP IS OF THIS TREE (packages/user/Invite), so it has its
+    /// line: the name a person reads, and its place in the order apps are
+    /// shown in, which is the place it had: after the profile, before the
+    /// billing app. The fault this catches: the app back in the tree and
+    /// shown by its account's name, last of all.
+    #[test]
+    fn the_invite_app_has_its_line_at_its_place() {
+        assert_eq!(name_of("invite"), "Invite");
+        let listed: Vec<&str> = all().map(|app| app.account).collect();
+        let at = |account: &str| listed.iter().position(|listed| *listed == account);
+        assert_eq!(
+            (at("profiles"), at("invite"), at("vserver")),
+            (Some(4), Some(5), Some(6)),
+            "{listed:?}"
+        );
+    }
+
     #[test]
     fn an_account_without_a_name_is_shown_as_it_is() {
         assert_eq!(name_of("someapp"), "someapp");
@@ -117,7 +134,7 @@ mod tests {
     #[test]
     fn an_app_kept_in_a_repository_of_its_own_has_no_line() {
         let elsewhere = [
-            "favor", "mining", "contacts", "forum", "invite", "cli", "chat", "teams", "mail",
+            "favor", "mining", "contacts", "forum", "cli", "chat", "teams", "mail",
         ];
         let listed: Vec<&str> = elsewhere
             .into_iter()

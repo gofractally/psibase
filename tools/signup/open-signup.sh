@@ -6,22 +6,28 @@
 # (x-signup) makes one, as an account the operator controls, for a visitor a
 # sign-in provider vouches for; what a new account starts with is what that
 # invite carries, paid out of the inviting account's own balance. This does
-# what an operator does for that, on a chain that bills in a token:
+# what an operator does for that:
 #
 #   1. PUT x-signup/config: open, the inviting account, and what else is given
 #   2. the account, created with the key the node signs as it with
 #      (GET x-signup/inviter)
-#   3. fuel for it, paid by --from into what --billing holds for it
+#   and, ON A CHAIN THAT BILLS IN A TOKEN:
+#   3. fuel for it, paid by --from into what the billing service holds for it
 #   4. its acceptance of the token, which only the node can sign
 #      (POST x-signup/inviter/accept)
 #   5. tokens for it to give, paid by --from
 #
-# It names no billing service and no paying account of its own choosing:
-# the network it is run on has its own, and the caller says which.
+# It names no billing service and no paying account of its own choosing.
+# WHO BILLS IS THE CHAIN'S TO SAY: `transact` is asked (getBillingService),
+# unless the caller says it with --billing. WHERE THE CHAIN SAYS NOBODY
+# BILLS (a default chain of the base system) steps 3 to 5 are left out:
+# there is no fuel and no token there, an invite gives nothing, and the
+# inviting account needs nothing to make one. An answer that did not come
+# or cannot be read is never taken for "nobody bills": the script stops.
 #
 #:USAGE
 #:
-#:  open-signup.sh --billing <account> --from <account> [options]
+#:  open-signup.sh --from <account> [--billing <account>] [options]
 #:                 <socket> <host> <psibase> [connection arguments...]
 #:
 #:  <socket>   the node's own socket: what only its admin may ask goes over it
@@ -31,12 +37,24 @@
 #:
 #:REQUIRED, with no default:
 #:
+#:  --from <account>      the account the psibase command sends as (with the
+#:                        connection arguments): it asks the chain who bills,
+#:                        and on a chain that bills it pays the inviting
+#:                        account its fuel and its tokens, out of its own
+#:                        balance of the token
+#:
+#:WHO BILLS:
+#:
 #:  --billing <account>   the chain's billing service: the account that holds
 #:                        every account's fuel, and that says which token
-#:                        resources are billed in
-#:  --from <account>      the account that pays the inviting account its fuel
-#:                        and its tokens: it holds the token, and the psibase
-#:                        command sends as it (with the connection arguments)
+#:                        resources are billed in. LEFT OUT: THE CHAIN IS
+#:                        ASKED (transact.getBillingService, sent by --from).
+#:                        Given, it is used as given and the chain is not
+#:                        asked: for a caller that knows its chain, and for a
+#:                        psibase command whose trace does not show the
+#:                        answer. Where the chain says nobody bills, nothing
+#:                        is paid, no token is asked for, and --token,
+#:                        --inviter-fuel and --inviter-balance are not used.
 #:
 #:THE TOKEN AND THE INVITING ACCOUNT:
 #:
@@ -109,8 +127,9 @@
 #:
 #:ENVIRONMENT:
 #:
-#:  TMPDIR   where its scratch directory is made (default /tmp); it is
-#:           removed when the script ends
+#:  TMPDIR   where its scratch directory is made (default /tmp). The script
+#:           removes the files it made there and then the directory when it
+#:           ends; a directory that holds anything else is left, and named.
 #:
 #:  The variables this script read before (INVITER, SIGNUP_CONFIG,
 #:  INVITER_FUEL, INVITER_BALANCE) are refused where they are set: each is
@@ -126,6 +145,8 @@ for old in INVITER SIGNUP_CONFIG INVITER_FUEL INVITER_BALANCE; do
     case "$(env | grep -c "^$old=" || true)" in 0) ;; *) refuse "the variable $old is no longer read: say it by an argument";; esac
 done
 BILLING= FROM= TOKEN= INVITER=signupsvc INVITER_FUEL=10000000 INVITER_BALANCE=1000000000
+# Set where the chain was asked who bills and said nobody
+NOBODY=
 GIFT= FUEL= MAX_PER_DAY= MAX_TOTAL= DEV=0
 P_NAME= P_LABEL= P_CLIENT_ID= P_AUTHORIZE_URL= P_TOKEN_URL= P_USER_URL= P_SCOPE= P_ID_FIELD= P_HANDLE_FIELD= P_TOKEN_AUTH=
 
@@ -181,7 +202,7 @@ account() { # the argument's name, its value
 whole() { # the argument's name, its value
     case "$2" in ''|*[!0-9]*) refuse "$1: \"$2\" is not a whole number";; esac
 }
-account --billing "$BILLING"
+[ -z "$BILLING" ] || account --billing "$BILLING"
 account --from "$FROM"
 account --inviter "$INVITER"
 whole --inviter-fuel "$INVITER_FUEL"
@@ -233,12 +254,23 @@ if said("p_name"):
     config["providers"] = [provider]
 print(json.dumps(config, separators=(",", ":")))')
 
-# Scratch files, in a directory of this run's own under TMPDIR, removed when
-# the script ends however it ends. What a failure has to show is printed
-# before that: nothing is left to look at afterwards.
+# Scratch files, in a directory of this run's own under TMPDIR. When the
+# script ends, however it ends, THE FILES IT MADE THERE ARE REMOVED ONE BY
+# ONE, BY NAME (the list below: every file this script writes there is in
+# it), and then the directory, which is empty by then. Nothing is removed
+# with what is under it: where the directory holds a file this script did
+# not make it is left as it is, and the script says where. What a failure
+# has to show is printed before that: nothing is left to look at afterwards.
 TMP=${TMPDIR:-/tmp}
 WORK=$(mktemp -d "${TMP%/}/open-signup.XXXXXX")
-trap 'rm -rf -- "$WORK"' EXIT
+MADE="config.out inviter.pem create.log push.log accept.out"
+tidy() {
+    local name
+    for name in $MADE; do rm -f -- "$WORK/$name"; done
+    rmdir -- "$WORK" 2>/dev/null \
+        || echo "open-signup.sh: its scratch directory holds what it did not make, and is left: $WORK" >&2
+}
+trap tidy EXIT
 
 A() { curl -sS --unix-socket "$SOCKET" "$@"; }
 cli() { local sub=$1; shift; "$CLI" "$sub" "$@" ${CONN[@]+"${CONN[@]}"}; }
@@ -255,9 +287,41 @@ A -f "http://x-signup.$HOST/inviter" | python3 -c "import json,sys;open('$WORK/i
 cli create -k "$WORK/inviter.pem" "$INVITER" > "$WORK/create.log" 2>&1 \
     || { echo "creating the account $INVITER failed (it may exist already):" >&2; tail -5 "$WORK/create.log" >&2; }
 
+# WHO BILLS: the chain says, where the caller did not. `transact` is asked
+# by a transaction --from sends, and the answer is read out of its trace:
+# an account's name, or the empty name of the null account, which is
+# NOBODY. Only an answer that is there and is one of the two is taken: a
+# push that failed, a trace without the answer and an answer of another
+# form all stop the script. None of them is "nobody bills".
+if [ -z "$BILLING" ]; then
+    asked=$(printf '[{"sender":"%s","service":"transact","method":"getBillingService","data":{}}]' "$FROM" | cli push --trace json - 2> "$WORK/push.log") \
+        || { echo "the chain could not be asked who bills (transact.getBillingService, sent by $FROM):" >&2; tail -5 "$WORK/push.log" >&2
+             echo "--billing <account> says it without asking." >&2; exit 1; }
+    said=$(printf '%s' "$asked" | python3 -c '
+import json, re, sys
+def walk(x):
+    if isinstance(x, dict):
+        a = x.get("action")
+        if isinstance(a, dict) and a.get("method") == "getBillingService" and isinstance(x.get("retval"), str) \
+                and re.fullmatch("[a-z0-9-]*", x["retval"]):
+            print("bills=" + x["retval"]); raise SystemExit(0)
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+try:
+    walk(json.load(sys.stdin))
+except ValueError:
+    pass
+raise SystemExit(1)') \
+        || { echo "the chain was asked who bills (transact.getBillingService, sent by $FROM) and its answer could not be read: the trace shows no account's name for it." >&2
+             echo "--billing <account> says it without asking." >&2; exit 1; }
+    BILLING=${said#bills=}
+    [ -n "$BILLING" ] || NOBODY=1
+fi
+
 # The token resources are billed in: the billing service says which, where
 # the caller did not.
-if [ -z "$TOKEN" ]; then
+if [ -z "$NOBODY" ] && [ -z "$TOKEN" ]; then
     TOKEN=$(printf '[{"sender":"%s","service":"%s","method":"get_billing_token","data":{}}]' "$FROM" "$BILLING" | cli push --trace json - 2>/dev/null | python3 -c '
 import json, sys
 def walk(x):
@@ -278,7 +342,7 @@ pay() { # to (an address, JSON), amount, memo
         "$FROM" "$TOKEN" "$(own "$FROM")" "$1" "$2" "$3" | push
 }
 # (What the billing service holds for an account as fuel: its kind 31.)
-pay "{\"trustee\":\"$BILLING\",\"beneficiary\":\"$INVITER\",\"kind\":31,\"tag\":\"0\"}" "$INVITER_FUEL" "fuel for the sign-up service"
+[ -n "$NOBODY" ] || pay "{\"trustee\":\"$BILLING\",\"beneficiary\":\"$INVITER\",\"kind\":31,\"tag\":\"0\"}" "$INVITER_FUEL" "fuel for the sign-up service"
 
 # The node sees the account once it has the block.
 for _ in $(seq 1 120); do
@@ -286,14 +350,22 @@ for _ in $(seq 1 120); do
     sleep 0.5
 done
 [ "${ready:-}" = 1 ] || { echo "the account $INVITER does not exist with this node's key. Creating it said:" >&2; tail -5 "$WORK/create.log" >&2; exit 1; }
-code=$(A -o "$WORK/accept.out" -w '%{http_code}' -X POST "http://x-signup.$HOST/inviter/accept" -H "Content-Type: application/json" -d '{}')
-[ "$code" = 200 ] || { echo "$INVITER could not accept the network's token ($code): $(cat "$WORK/accept.out")" >&2; exit 1; }
-# (The acceptance is in a block before the payment is sent: a payment to an
-# account that has not accepted the token waits, and would have to be claimed.)
-sleep 4
-pay "$(own "$INVITER")" "$INVITER_BALANCE" "for the sign-up service to give"
+if [ -n "$NOBODY" ]; then
+    # Nothing to accept and nothing to pay: the account that exists with the
+    # node's key is all an invite takes here.
+    echo "nobody bills on this chain (transact names no billing service): $INVITER is paid no fuel and no tokens, and an invite gives nothing."
+    [ -z "$TOKEN" ] || echo "NOTE: --token $TOKEN is not used: where nobody bills an invite gives in no token."
+else
+    code=$(A -o "$WORK/accept.out" -w '%{http_code}' -X POST "http://x-signup.$HOST/inviter/accept" -H "Content-Type: application/json" -d '{}')
+    [ "$code" = 200 ] || { echo "$INVITER could not accept the network's token ($code): $(cat "$WORK/accept.out")" >&2; exit 1; }
+    # (The acceptance is in a block before the payment is sent: a payment to an
+    # account that has not accepted the token waits, and would have to be claimed.)
+    sleep 4
+    pay "$(own "$INVITER")" "$INVITER_BALANCE" "for the sign-up service to give"
+fi
 
-# (Open only once the account can pay for an invite: the payments above.)
+# (Open only once the account can pay for an invite: the payments above.
+# Where nobody bills it needs none.)
 for _ in $(seq 1 20); do
     STATUS=$(A "http://x-signup.$HOST/status" || true)
     case "$STATUS" in *'"open":true'*)

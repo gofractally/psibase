@@ -49,7 +49,8 @@ namespace UserService
 
          /// The escrow type, of this service's own, of an inviter's deposit:
          /// `invite.<inviter>.<kindDeposit>` in the token resources are billed in
-         /// (`VirtualServer::get_billing_token`). An inviter pays for invites by
+         /// (`get_billing_token` of the account that bills: this service names
+         /// none, it asks `transact` which service bills). An inviter pays for invites by
          /// transferring into it; `createInvite` draws on it, what an invite did not
          /// use comes back to it, and the inviter withdraws from it when they like.
          static constexpr UserService::TokensKind kindDeposit = UserService::TokensKind::own(0);
@@ -73,10 +74,12 @@ namespace UserService
          /// resources are billed in, so that an inviter's transfer into their
          /// deposit opens it. Anybody may call it, any number of times: send it
          /// ahead of the first deposit (the plugin sends it with every invite).
+         /// Refused where there is no such token (nobody bills, or whoever
+         /// bills has named none): there is nothing to open a deposit in.
          void openDeposits();
 
          /// Returns the current minimum cost of creating an invite that can create the specified number of
-         /// accounts.
+         /// accounts. Nothing where billing is off, and where nobody bills.
          Quantity getInvCost(uint16_t numAccounts);
 
          /// Creates and stores a new invite object that can be used to create new accounts
@@ -94,6 +97,9 @@ namespace UserService
          ///               the caller's deposit with this service (`kindDeposit`), which must
          ///               hold at least that much. Use the query interface to check the resources
          ///               required for an invite of the specified number of accounts.
+         ///               WHERE BILLING IS OFF, AND WHERE NOBODY BILLS, nothing is
+         ///               taken and nothing is reserved: the invite is made and used
+         ///               with no fuel, and no billing account is asked anything.
          ///
          /// If `useHooks` is true, the caller must be an account with a service deployed on it
          /// that implements the InviteHooks interface.
@@ -107,8 +113,9 @@ namespace UserService
          /// sender shows the new account. Returns the invite's id.
          ///
          /// - `inviteId`, `payload`: as for `createInvite`
-         /// - `fuel`: what the new account is given as fuel (`vserver.<account>.fuel`),
-         ///   all of it, however much a standard buffer costs at the time
+         /// - `fuel`: what the new account is given as fuel (what the account
+         ///   that bills holds for it: `VirtualServer::fuelAddress` with that
+         ///   account), all of it, however much a standard buffer costs at the time
          /// - `gift`: what the new account is given to spend. It WAITS for the
          ///   account, as every payment to an account that has not accepted the
          ///   token does (`tokens`: nothing lands in a balance without the account's
@@ -142,6 +149,12 @@ namespace UserService
          /// set aside for the creating transaction is not given back: it is the
          /// fuel of the invite's credential, which the billing service keeps.
          ///
+         /// WHERE NOBODY BILLS (`transact` names no billing service) there is no
+         /// fuel and no token to give in: the invite is made with `fuel` 0 and
+         /// `gift` 0, and with those only (`nothingToGiveIn` otherwise). Nothing
+         /// is taken from a deposit, its record holds token 0 and no amount,
+         /// and it makes its one account like any other.
+         ///
          /// The record of it (`getGift`) holds no secret.
          uint32_t giftInvite(uint32_t              inviteId,
                              std::vector<uint8_t>  payload,
@@ -162,7 +175,7 @@ namespace UserService
 
          /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the fuel
          /// of the invite's credential, which pays for the transaction that creates
-         /// the account. Nothing where billing is off.
+         /// the account. Nothing where billing is off, and where nobody bills.
          Quantity getGiftCost();
 
          /// Called by an invite credential (not a user account) to create the specified

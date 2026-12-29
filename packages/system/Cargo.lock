@@ -691,6 +691,7 @@ name = "credentials"
 version = "0.29.0"
 dependencies = [
  "credentials-pkg",
+ "p256",
  "psibase",
  "psibase-system-workspace-hack",
  "psibase_macros",

@@ -551,6 +551,35 @@ namespace
       return native.open<CodeTable>().get(account).has_value();
    }
 
+   // WHO BILLS ON THIS NETWORK: `transact` says (`getBillingService`), and
+   // this service names no billing account of its own. The null account:
+   // NOBODY BILLS. A default chain of the base system is such a network:
+   // it has no billing service, no fuel, and no token resources are billed
+   // in. Whether some account holds a billing service's code says nothing
+   // of this: an account bills when `transact` names it.
+   //
+   // The account named is asked by the resource service's interface
+   // (VirtualServer.hpp), whatever its name: here `get_billing_token`,
+   // `is_billing_enabled`, `std_buffer_cost` and, as the inviting account,
+   // `get_resources`. The one list of what the invite road asks of a
+   // billing service is in packages/user/Invite/src/Invite.cpp.
+   //
+   // Only where chainIsBooted. (A call that fails aborts the request: a
+   // read of who bills that fails is never taken for "nobody bills".)
+   AccountNumber whoBills()
+   {
+      return to<Transact>().getBillingService();
+   }
+   constexpr auto nobodyBillsGift =
+       "Nobody bills on this network, so it names no token to give a gift in: `gift` is \"0\" "
+       "here, or is left out.";
+   constexpr auto nobodyBillsFuel =
+       "Nobody bills on this network, so it has no fuel to give: `fuel` is \"0\" here, or is "
+       "left out.";
+   constexpr auto nobodyBillsAccept =
+       "Nobody bills on this network, so it names no token: there is nothing for the inviting "
+       "account to accept, and it needs nothing to invite.";
+
    bool inviterReady(const SignupConfig& config);
    AccountNumber madeBy(const SignupConfig& config, std::uint32_t id);
 
@@ -1570,8 +1599,16 @@ namespace
 
    // What an invite made now carries and what making it takes, in the
    // smallest unit of the token resources are billed in.
+   //
+   // WHERE NOBODY BILLS (`billing` is the null account) there is no such
+   // token and no fuel: the invite carries nothing and making it takes
+   // nothing. Every other member is then as it is made here: 0, and no unit.
    struct Terms
    {
+      // The account that bills (whoBills); the null account: nobody
+      AccountNumber billing;
+      bool          billed() const { return billing != AccountNumber{}; }
+
       std::uint32_t token     = 0;
       std::uint8_t  precision = 0;
       // What the token is called: its issuer's name of it, whole
@@ -1599,19 +1636,33 @@ namespace
    // `why`, the reason none can be made, in words for a person.
    std::optional<Terms> termsNow(const SignupConfig& config, std::string& why)
    {
-      // What terms need of the network: its billing service, an invite
-      // service and the token service. NOT a `favor` service: a network
-      // without one gives the fuel and the gift all the same, and no favor
-      // is recorded of the invite. (None is of the invites this node makes
-      // on any network: `hostInvite`.)
-      if (!hasCode(VirtualServer::service) || !hasCode(Invite::service) ||
-          !hasCode(Tokens::service))
+      // What terms need of the network: an invite service, and, WHERE A
+      // SERVICE BILLS, that service and the token service. NOT a `favor`
+      // service: a network without one gives the fuel and the gift all the
+      // same, and no favor is recorded of the invite. (None is of the
+      // invites this node makes on any network: `hostInvite`.)
+      if (!hasCode(Invite::service))
       {
          why = "This network has no invites to give.";
          return std::nullopt;
       }
-      auto token = to<VirtualServer>().get_billing_token();
-      if (!token || !to<VirtualServer>().is_billing_enabled())
+      // WHERE NOBODY BILLS AN INVITE IS GIVEN ALL THE SAME, and carries
+      // nothing: no fuel, since nothing is charged for, and no gift, since
+      // there is no token to give one in. Whatever the configuration says
+      // of the two is not read (an administrator who sets either above
+      // nothing is told so when the setting is written: PUT /config).
+      // Nothing is asked of any billing account.
+      auto billing = whoBills();
+      if (billing == AccountNumber{})
+         return Terms{};
+      if (!hasCode(billing) || !hasCode(Tokens::service))
+      {
+         why = "This network has no invites to give.";
+         return std::nullopt;
+      }
+      auto bills = to<VirtualServer>(billing);
+      auto token = bills.get_billing_token();
+      if (!token || !bills.is_billing_enabled())
       {
          why = "This network bills in no token yet: an invite would have nothing to give.";
          return std::nullopt;
@@ -1622,12 +1673,13 @@ namespace
          why = "This network bills in no token yet: an invite would have nothing to give.";
          return std::nullopt;
       }
-      Terms terms{.token     = *token,
+      Terms terms{.billing   = billing,
+                  .token     = *token,
                   .precision = row->precision,
                   .unit      = tokenLabel(*token, row->issuer)};
       auto gift = unitsOf(config.gift, terms.precision);
       auto fuel = config.fuel ? unitsOf(*config.fuel, terms.precision)
-                              : std::optional{to<VirtualServer>().std_buffer_cost().value};
+                              : std::optional{bills.std_buffer_cost().value};
       // (What an invite may give at most, on a network with a `favor`
       // service and on one without: `Invite::favorMax`.)
       if (!gift || !fuel || *gift > Invite::favorMax || *fuel > Invite::favorMax)
@@ -1713,22 +1765,45 @@ namespace
    //                                 what came back, never a float
    //   invite.hostInvite             the invite, with the fuel and the gift
    //
-   // `refund`: what `replaced` holds (its fuel and gift), nothing without it.
-   // If more comes back than the new invite takes (the operator lowered what
-   // an invite gives), the rest is paid out of the deposit again.
+   // `refund`: what `replaced` holds (its fuel and gift), nothing without it,
+   // in the token it was made in (`refundToken`). If more comes back than
+   // the new invite takes (the operator lowered what an invite gives), the
+   // rest is paid out of the deposit again.
+   //
+   // WHERE NOBODY BILLS the transaction is `invite.hostInvite` with no fuel
+   // and no gift, after `invite.delInvite(replaced)` if there is one to
+   // take back: no deposit is opened (there is no token to open one in)
+   // and nothing is paid.
+   //
+   // What a replaced invite gives back counts toward the new one only where
+   // it is in the token the new one is paid in. Where it is not (the
+   // network bills in another token since, or nobody bills now) it is paid
+   // out of the deposit whole, in its own token.
    std::vector<Action> inviteActions(AccountNumber                       inviter,
                                      const Terms&                        terms,
                                      std::uint32_t                       id,
                                      const std::vector<std::uint8_t>&    fingerprint,
                                      const std::string&                  sealed,
                                      std::optional<std::uint32_t>        replaced,
-                                     std::uint64_t                       refund)
+                                     std::uint64_t                       refund,
+                                     std::uint32_t                       refundToken)
    {
       std::vector<Action> actions;
-      actions.push_back(actionAs(inviter, Invite::service, "openDeposits", psio::to_pssz(std::tuple{})));
+      if (terms.billed())
+         actions.push_back(
+             actionAs(inviter, Invite::service, "openDeposits", psio::to_pssz(std::tuple{})));
       if (replaced)
          actions.push_back(
              actionAs(inviter, Invite::service, "delInvite", psio::to_pssz(std::tuple{*replaced})));
+      // What came back in another token than this invite's is no part of
+      // the reckoning below: it leaves the deposit as it came.
+      std::uint64_t elsewhere = 0;
+      if (refund > 0 && !(terms.billed() && refundToken == terms.token))
+      {
+         elsewhere = refund;
+         refund    = 0;
+      }
+      // (All three are 0 where nobody bills: nothing is paid in.)
       auto takes = terms.fuel + terms.gift + terms.cost;
       if (takes > refund)
          actions.push_back(pay(inviter, terms.token, TokensAddress::own(inviter),
@@ -1743,6 +1818,9 @@ namespace
       if (refund > takes)
          actions.push_back(pay(inviter, terms.token, depositOf(inviter),
                                 TokensAddress::own(inviter), refund - takes));
+      if (elsewhere > 0)
+         actions.push_back(pay(inviter, refundToken, depositOf(inviter),
+                                TokensAddress::own(inviter), elsewhere));
       return actions;
    }
 
@@ -1798,6 +1876,8 @@ namespace
          // this one, is not this account's to close.)
          if (!gift || gift->inviter != config.inviter)
             continue;
+         // (Nothing for an invite made where nobody billed: it has no
+         // token, and no payment of nothing is put into the transaction.)
          auto held  = gift->fuel.value + gift->gift.value;
          auto exists = to<Invite>().getInvite(row.id).has_value();
          if (gift->state == GiftState::used)
@@ -1815,10 +1895,11 @@ namespace
          {
             actions.push_back(
                 actionAs(config.inviter, Invite::service, "reclaim", psio::to_pssz(std::tuple{row.id})));
-            actions.push_back(pay(config.inviter, gift->token, depositOf(config.inviter),
-                                   TokensAddress::own(config.inviter), held));
+            if (held > 0)
+               actions.push_back(pay(config.inviter, gift->token, depositOf(config.inviter),
+                                      TokensAddress::own(config.inviter), held));
          }
-         else if (gift->state == GiftState::expired)
+         else if (gift->state == GiftState::expired && held > 0)
             actions.push_back(pay(config.inviter, gift->token, depositOf(config.inviter),
                                    TokensAddress::own(config.inviter), held));
          // (Cancelled: this node took it back when it made the one after
@@ -2091,15 +2172,17 @@ namespace
       // transaction that makes the new one: the browser that had its
       // secret is gone, and the secret with it.
       std::optional<std::uint32_t> replaced;
-      std::uint64_t                refund = 0;
+      std::uint64_t                refund      = 0;
+      std::uint32_t                refundToken = 0;
       if (settled.invite)
          if (auto old = giftOf(*settled.invite);
              old && old->inviter == config.inviter &&
              old->state == AsksInvite::GiftState::open &&
              to<Invite>().getInvite(*settled.invite))
          {
-            replaced = settled.invite;
-            refund   = old->fuel.value + old->gift.value;
+            replaced    = settled.invite;
+            refund      = old->fuel.value + old->gift.value;
+            refundToken = old->token;
          }
 
       // The limits, and the invite's place under them, in one step with
@@ -2181,9 +2264,9 @@ namespace
       // (A vault locked since the check above signs nothing: the request
       // then waits out its time and is told the invite was not made.)
       std::string unsigned_;
-      submitAsInviter(
-          inviteActions(config.inviter, *terms, id, fingerprint, body.sealed, replaced, refund),
-          unsigned_);
+      submitAsInviter(inviteActions(config.inviter, *terms, id, fingerprint, body.sealed,
+                                    replaced, refund, refundToken),
+                      unsigned_);
       // And what there is to do about the invites made before.
       sweep(config);
       return InviteOutcome{.hold = true};
@@ -2826,6 +2909,10 @@ namespace
       auto        terms = termsNow(config, why);
       if (!terms)
          return {};
+      // Where nobody bills an invite is given and carries nothing: there
+      // is no amount to say, and no token to say one in.
+      if (!terms->billed())
+         return Offered{.can = true};
       return Offered{.can  = true,
                      .gift = decimalOf(terms->gift, terms->precision),
                      .fuel = decimalOf(terms->fuel, terms->precision),
@@ -3235,7 +3322,9 @@ namespace
    // What the inviting account holds and what one invite takes of it, in
    // the smallest unit of the token of `terms`; and how many more invites
    // that pays for (InviterInfo::covers says how it is reckoned). Only
-   // where inviterReady: the account is asked as itself.
+   // where inviterReady: the account is asked as itself. And only for terms
+   // of a network where a service bills (`terms.billed()`): its fuel is
+   // asked of that service, and an invite takes something there.
    struct Funds
    {
       std::uint64_t balance = 0;
@@ -3256,8 +3345,7 @@ namespace
               inviter, Tokens::service, "getEscrow",
               psio::to_pssz(std::tuple{terms.token, depositOf(inviter)}))
               .amount.value;
-      auto held = askAsInviter<VirtualServer::Fuel>(inviter, VirtualServer::service,
-                                                    "get_resources",
+      auto held = askAsInviter<VirtualServer::Fuel>(inviter, terms.billing, "get_resources",
                                                     psio::to_pssz(std::tuple{inviter}));
       funds.fuel   = held.fuel + held.escrow;
       funds.each   = terms.fuel + terms.gift + terms.cost;
@@ -3269,20 +3357,30 @@ namespace
 
    // How many invites the inviting account can pay for now; none where no
    // terms can be given. Only where inviterReady.
+   //
+   // WHERE NOBODY BILLS an invite takes nothing, so there is no end to how
+   // many the account can make, and NOTHING IS ASKED: not of a billing
+   // service, and not of the token service as the inviting account (the
+   // three asks the vault signs where a service bills).
    std::uint64_t invitesCovered(const SignupConfig& config)
    {
       std::string why;
       auto        terms = termsNow(config, why);
       if (!terms)
          return 0;
+      if (!terms->billed())
+         return std::numeric_limits<std::uint64_t>::max();
       return fundsNow(config, *terms).covers;
    }
 
+   // (Where nobody bills the figures are left out, as they are while there
+   // is no token: the account holds nothing an invite is paid from, and an
+   // invite takes nothing.)
    void tellFunds(const SignupConfig& config, InviterInfo& info)
    {
       std::string why;
       auto        terms = termsNow(config, why);
-      if (!terms)
+      if (!terms || !terms->billed())
          return;
       auto funds       = fundsNow(config, *terms);
       info.balance     = decimalOf(funds.balance, terms->precision);
@@ -3403,12 +3501,26 @@ namespace
    }
 
    // The configuration `input` asks for, or, in `why`, what is wrong with it.
-   std::optional<SignupConfig> configOf(ConfigInput input, std::string& why)
+   //
+   // `nobodyBills`: the node is on a network where `transact` names no
+   // billing service. A GIFT NEEDS A TOKEN AND FUEL A SERVICE THAT BILLS,
+   // and there is neither: a `gift` or a `fuel` above nothing is refused
+   // here, when it is written, in words that say why; a `gift` that is
+   // left out is "0" (not the default of a network that bills); and
+   // nothing for both is the one setting there is, so it is not refused.
+   // (A node with no chain cannot know who bills: what it is sent is kept
+   // as on a network that bills. Whatever is kept, an invite made where
+   // nobody bills carries nothing: termsNow.)
+   std::optional<SignupConfig> configOf(ConfigInput input, bool nobodyBills, std::string& why)
    {
+      // An amount as text that is above nothing (of the shape of one, and
+      // not zero in every place)
+      auto aboveNothing = [](const std::string& text)
+      { return decimalShape(text) && unitsOf(text, 0) != std::optional<std::uint64_t>{0}; };
       SignupConfig config;
       config.open         = input.open.value_or(config.open);
       config.inviter      = input.inviter.value_or(config.inviter);
-      config.gift         = input.gift.value_or(config.gift);
+      config.gift         = input.gift.value_or(nobodyBills ? std::string{"0"} : config.gift);
       config.fuel         = std::move(input.fuel);
       config.max_per_day  = input.max_per_day.value_or(config.max_per_day);
       config.max_total    = input.max_total;
@@ -3421,7 +3533,12 @@ namespace
       else if (config.fuel && !decimalShape(*config.fuel))
          why = "`fuel` is an amount as a decimal, such as \"10\"; leave it out for one standard "
                "buffer.";
-      else if (config.fuel && unitsOf(*config.fuel, 0) == 0 && unitsOf(config.gift, 0) == 0)
+      else if (nobodyBills && aboveNothing(config.gift))
+         why = nobodyBillsGift;
+      else if (nobodyBills && config.fuel && aboveNothing(*config.fuel))
+         why = nobodyBillsFuel;
+      else if (!nobodyBills && config.fuel && unitsOf(*config.fuel, 0) == 0 &&
+               unitsOf(config.gift, 0) == 0)
          why = "An invite gives fuel, a gift, or both: `gift` and `fuel` cannot both be 0.";
       if (!why.empty())
          return std::nullopt;
@@ -3483,6 +3600,9 @@ namespace
          auto        terms = termsNow(config, why);
          if (!terms)
             return refused(why);
+         // Where nobody bills there is no token to accept
+         if (!terms->billed())
+            return refused(nobodyBillsAccept);
          if (!submitAsInviter(
                  {actionAs(config.inviter, Tokens::service, "accept",
                            psio::to_pssz(std::tuple{terms->token})),
@@ -3528,7 +3648,7 @@ namespace
             if (auto record = recordOf(config.inviter))
                info.account_key = AuthSig::SubjectPublicKeyInfoText::text(record->active.key);
             std::string noTerms;
-            if (auto terms = termsNow(config, noTerms))
+            if (auto terms = termsNow(config, noTerms); terms && terms->billed())
             {
                info.token     = terms->token;
                info.precision = terms->precision;
@@ -3572,7 +3692,8 @@ namespace
             return reply;
          }
          std::string why;
-         auto        parsed = configOf(std::move(input), why);
+         auto        parsed =
+             configOf(std::move(input), chainIsBooted() && whoBills() == AccountNumber{}, why);
          if (!parsed)
          {
             auto reply    = failNoCors(HttpStatus::badRequest, why);

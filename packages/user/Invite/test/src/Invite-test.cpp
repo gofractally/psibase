@@ -73,7 +73,9 @@ namespace
    // invite service's own package. The tester's default chain has no invite
    // service (the base system has none of its own: a network names the
    // package in its own set), so each case boots a chain that names it.
-   // Its billing service is there already: Credentials brings VirtualServer.
+   // A billing service is there, and `transact` names it: Explorer, one of
+   // the default packages, names the resource service's package, whose
+   // installation tells `transact` that its account bills.
    // No package of a favor service is named, and the tree has none: the
    // account `favor` holds no code unless a case puts some there.
    std::vector<std::string> invitePackages()
@@ -916,4 +918,268 @@ TEST_CASE("The use of a gift invite of a network with no favor service makes the
       // It makes one account and no second.
       CHECK(c.use(AccountNumber{"alexander"}).failed(outOfNewAccounts));
    }
+}
+
+// WHO BILLS IS `transact`'S TO SAY, AND IT MAY SAY NOBODY.
+//
+// The invite service names no billing account. It asks `transact`
+// (`getBillingService`) and calls the account that names, by the list in
+// Invite.cpp ("what an invite service asks of the service that bills").
+// Where `transact` names the null account NOBODY BILLS: an invite is made
+// and used with no fuel and no reserve, an account is made, and nothing is
+// asked of any billing account. That is a default chain of the base system:
+// one with no billing service at all.
+//
+// THE CASES ABOVE are the ones where an account is named: on their chain
+// the resource service's package is installed, its account `vserver` is the
+// one `transact` names, and every fuel, reserve and inviter they read is
+// read there.
+//
+// NO CASE NAMES A SECOND BILLING ACCOUNT, and this is what stops one. The
+// only billing service of this tree is the resource service, and its code
+// answers at one account: its `startBilling` (the call `transact` makes
+// from inside `setBillingService`) refuses unless `transact` names the
+// account `vserver`, and where it holds fuel it holds it as `vserver`. The
+// same code put at another account cannot be named, and a service written
+// here to stand for one would test itself. What does run for another
+// account is the address a transfer of fuel is sent to: the last case.
+namespace
+{
+   // The account the resource service's package installs it at. These
+   // cases name it to ask whether it holds code and what it was told; the
+   // invite service does not name it.
+   constexpr auto resourceAccount = VirtualServer::service;
+
+   // The tester's default packages without the one that names the resource
+   // service's package (Explorer), and the invite service's own: a chain of
+   // these has NO billing service.
+   std::vector<std::string> nobodyBillsPackages()
+   {
+      auto packages = DefaultTestChain::defaultPackages();
+      std::erase(packages, std::string{"Explorer"});
+      packages.push_back("InviteService");
+      return packages;
+   }
+
+   bool holdsCode(DefaultTestChain& t, AccountNumber account)
+   {
+      return t.kvGet<CodeRow>(CodeRow::db, codeKey(account)).has_value();
+   }
+
+   AccountNumber whoBills(DefaultTestChain& t, AccountNumber asker)
+   {
+      return t.from(asker).to<Transact>().getBillingService().returnVal();
+   }
+
+   // Whoever holds the invite's key makes the account `name` with it.
+   auto useInvite(DefaultTestChain& t, AccountNumber name)
+   {
+      return t.from(Credentials::CREDENTIAL_SENDER)
+          .with(KeyList{{invPub, invPriv}})
+          .to<Invite>()
+          .createAccount(name, userPub);
+   }
+
+   // The inviter on the new account's own record (`auth-sig`).
+   std::optional<AccountNumber> partnerOf(DefaultTestChain& t, AccountNumber asker,
+                                          AccountNumber account)
+   {
+      auto record = t.from(asker).to<AuthSig::AuthSig>().getRecord(account).returnVal();
+      if (!record)
+         return std::nullopt;
+      return record->partner;
+   }
+}  // namespace
+
+// A chain with no billing service: no code at `vserver`, so an action sent
+// there fails its transaction. Every step below is therefore also the
+// proof that nothing was sent there.
+//
+// (The faults: the invite service asking `vserver` whether billing is on,
+// what an invite costs or which token it is paid in, as it did while it
+// named that account: no invite could be made on such a chain; the new
+// account's inviter told to `vserver`: no invite could be used.)
+TEST_CASE("Where nobody bills an invite is made and used, and nothing is asked of a billing account")
+{
+   DefaultTestChain t{nobodyBillsPackages()};
+   auto             alice = t.addAccount("alice"_a);
+   auto             a     = t.from(alice).to<Invite>();
+
+   REQUIRE(!holdsCode(t, resourceAccount));
+   REQUIRE(whoBills(t, alice) == AccountNumber{});
+
+   // An invite costs nothing
+   auto cost = a.getInvCost(1);
+   REQUIRE(cost.succeeded());
+   CHECK(cost.returnVal().value == 0);
+   auto giftCost = a.getGiftCost();
+   REQUIRE(giftCost.succeeded());
+   CHECK(giftCost.returnVal().value == 0);
+
+   // It is made
+   auto made = createInvite(a, invPub);
+   INFO(made.trace().error.value_or(""));
+   REQUIRE(made.succeeded());
+   CHECK(sentTo(made.trace(), resourceAccount) == nullptr);
+
+   // and used: the account is there, and stands by its inviter
+   auto newcomer = AccountNumber{"alexandria"};
+   auto used     = useInvite(t, newcomer);
+   INFO(used.trace().error.value_or(""));
+   REQUIRE(used.succeeded());
+   CHECK(sentTo(used.trace(), resourceAccount) == nullptr);
+   CHECK(partnerOf(t, alice, newcomer) == std::optional<AccountNumber>{alice});
+
+   // It makes one account and no second
+   CHECK(useInvite(t, AccountNumber{"alexander"}).failed(outOfNewAccounts));
+
+   // An invite nobody used is taken back by its maker, and gives back nothing
+   auto second = createInvite(a, thrdPub);
+   REQUIRE(second.succeeded());
+   auto taken = a.delInvite(second.returnVal());
+   INFO(taken.trace().error.value_or(""));
+   REQUIRE(taken.succeeded());
+   CHECK(taken.returnVal().value == 0);
+   CHECK(sentTo(taken.trace(), resourceAccount) == nullptr);
+
+   // There is no token to put on deposit, and that is said in words
+   CHECK(a.openDeposits().failed(billingTokenDNE));
+}
+
+// A gift invite where nobody bills GIVES NOTHING, and is made: there is no
+// fuel on such a network and no token to give in. An amount above 0 is
+// refused in words that say why, when the invite is made and not later.
+//
+// (The faults: the invite refused because it gives nothing, as it is where
+// somebody bills: a host's sign-up could bring nobody in; an amount above 0
+// taken, with no token it could be in; a favor reckoned of nothing.)
+TEST_CASE("Where nobody bills a gift invite gives nothing: made with no amounts, used, and an amount refused")
+{
+   for (bool fromHost : {false, true})
+   {
+      INFO((fromHost ? "a host's invite" : "a person's invite"));
+      DefaultTestChain t{nobodyBillsPackages()};
+      auto             alice = t.addAccount("alice"_a);
+      auto             a     = t.from(alice).to<Invite>();
+      // A favor service is there: nothing is reckoned of nothing all the same
+      t.addService(favorAccount, "Nop.wasm");
+
+      REQUIRE(!holdsCode(t, resourceAccount));
+      REQUIRE(whoBills(t, alice) == AccountNumber{});
+
+      auto make = [&](const AuthSig::SubjectPublicKeyInfo& pubKey, std::uint64_t fuel,
+                      std::uint64_t given)
+      {
+         if (fromHost)
+            return a.hostInvite(++inviteId, payloadOf(pubKey), Quantity{fuel}, Quantity{given});
+         return a.giftInvite(++inviteId, payloadOf(pubKey), Quantity{fuel}, Quantity{given});
+      };
+
+      CHECK(make(thrdPub, 1, 0).failed(nothingToGiveIn));
+      CHECK(make(thrdPub, 0, 1).failed(nothingToGiveIn));
+
+      auto made = make(invPub, 0, 0);
+      INFO(made.trace().error.value_or(""));
+      REQUIRE(made.succeeded());
+      CHECK(sentTo(made.trace(), resourceAccount) == nullptr);
+      auto record = a.getGift(made.returnVal()).returnVal();
+      REQUIRE(record.has_value());
+      CHECK(record->inviter == alice);
+      CHECK(record->token == 0);
+      CHECK(record->fuel.value == 0);
+      CHECK(record->gift.value == 0);
+      CHECK(record->favor == 0);
+      CHECK(record->fromHost == fromHost);
+      CHECK(record->state == GiftState::open);
+
+      auto newcomer = AccountNumber{"alexandria"};
+      auto used     = useInvite(t, newcomer);
+      INFO(used.trace().error.value_or(""));
+      REQUIRE(used.succeeded());
+      CHECK(sentTo(used.trace(), resourceAccount) == nullptr);
+      CHECK(sentTo(used.trace(), favorAccount) == nullptr);
+      CHECK(partnerOf(t, alice, newcomer) == std::optional<AccountNumber>{alice});
+
+      record = a.getGift(made.returnVal()).returnVal();
+      REQUIRE(record.has_value());
+      CHECK(record->state == GiftState::used);
+      CHECK(record->account == newcomer);
+   }
+}
+
+// THE CODE OF A BILLING SERVICE BEING THERE IS NOT ITS BILLING. On this
+// chain the resource service is installed, and `transact` is then told
+// that nobody bills (the null account). The invite service goes by what
+// `transact` says: it asks the resource service nothing, though an action
+// sent there would be answered.
+//
+// (The faults: the account `vserver` named in the invite service, as it
+// was: it was asked whether billing is on and told the new account's
+// inviter whoever `transact` named; "does `vserver` hold code" taken for
+// who bills.)
+TEST_CASE("Where transact names nobody the resource service is asked nothing, though its code is there")
+{
+   DefaultTestChain t{invitePackages()};
+   auto             alice = t.addAccount("alice"_a);
+   auto             a     = t.from(alice).to<Invite>();
+
+   REQUIRE(holdsCode(t, resourceAccount));
+   REQUIRE(whoBills(t, alice) == resourceAccount);
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(AccountNumber{}).succeeded());
+   REQUIRE(whoBills(t, alice) == AccountNumber{});
+
+   auto made = createInvite(a, invPub);
+   INFO(made.trace().error.value_or(""));
+   REQUIRE(made.succeeded());
+   CHECK(sentTo(made.trace(), resourceAccount) == nullptr);
+
+   auto newcomer = AccountNumber{"alexandria"};
+   auto used     = useInvite(t, newcomer);
+   INFO(used.trace().error.value_or(""));
+   REQUIRE(used.succeeded());
+   CHECK(sentTo(used.trace(), resourceAccount) == nullptr);
+   CHECK(partnerOf(t, alice, newcomer) == std::optional<AccountNumber>{alice});
+   // Nobody was told who invited whom: there are no fees to share
+   CHECK(t.from(alice).to<VirtualServer>().get_inviter(newcomer).returnVal() ==
+         std::optional<AccountNumber>{});
+
+   // A gift invite gives nothing here either
+   auto gift = a.giftInvite(++inviteId, payloadOf(thrdPub), Quantity{0}, Quantity{0});
+   INFO(gift.trace().error.value_or(""));
+   REQUIRE(gift.succeeded());
+   CHECK(sentTo(gift.trace(), resourceAccount) == nullptr);
+   CHECK(a.giftInvite(++inviteId, payloadOf(userPub), Quantity{1}, Quantity{0})
+             .failed(nothingToGiveIn));
+}
+
+// WHERE FUEL IS SENT, for whichever account bills: the fuel of an account
+// and a named reserve of it are held BY THE ACCOUNT THAT BILLS (the trustee
+// of the address), under the same two kinds and the same tag whoever that
+// is. This is the widest seam that runs for an account of another name (see
+// the note above the three cases).
+//
+// (The faults: the trustee left as `vserver` whatever account is given; a
+// kind or a tag that changes with the account that bills.)
+TEST_CASE("Fuel and a reserve are addressed to whichever account bills, by the same kinds and tag")
+{
+   auto other = AccountNumber{"fuel"};
+   auto alice = AccountNumber{"alice"};
+   REQUIRE(other != resourceAccount);
+
+   auto ownThere = VirtualServer::fuelAddress(other, alice, {});
+   auto ownHere  = VirtualServer::fuelAddress(alice);
+   CHECK(ownThere.trustee == other);
+   CHECK(ownHere.trustee == resourceAccount);
+   CHECK(ownThere.beneficiary == alice);
+   CHECK(ownThere.kind == ownHere.kind);
+   CHECK(ownThere.tag == ownHere.tag);
+
+   auto reserveThere = VirtualServer::fuelAddress(other, Credentials::CREDENTIAL_SENDER, "7");
+   auto reserveHere  = VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, "7");
+   CHECK(reserveThere.trustee == other);
+   CHECK(reserveHere.trustee == resourceAccount);
+   CHECK(reserveThere.beneficiary == Credentials::CREDENTIAL_SENDER);
+   CHECK(reserveThere.kind == reserveHere.kind);
+   CHECK(reserveThere.tag == reserveHere.tag);
+   CHECK(reserveThere.kind != ownThere.kind);
 }

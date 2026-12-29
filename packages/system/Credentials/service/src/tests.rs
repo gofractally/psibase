@@ -203,4 +203,251 @@ mod tests {
         );
         Ok(())
     }
+
+    // ------------------------------------------------------------------
+    // WHO BILLS (gofractally/psibase#3553, #3559). This service names no
+    // billing account. What is a billing service's (a credential's reserve
+    // billed for the transaction the credential signs; that reserve
+    // emptied when the credential is consumed) is asked of the account
+    // `transact` names as the service that bills (`getBillingService`),
+    // whatever account that is; where it names nobody, nothing is asked of
+    // anybody and a credential works all the same.
+    //
+    // The credential in these cases is issued by the account `accounts`
+    // for its action `exists`: an account that holds a service on every
+    // chain, and an action anybody may send, so the transaction the
+    // credential signs is a whole one (its authority checked by this
+    // service, its action run) and no service is written for the test.
+    //
+    // NOT HELD HERE: a billing service under ANOTHER NAME than `vserver`.
+    // The base has one billing service, and its code refuses to be started
+    // unless `transact` names the account `vserver`
+    // (packages/system/VirtualServer/service/src/lib.rs, `startBilling`),
+    // so no second account can be named with real code on a chain of this
+    // tree. And a reserve that IS billed (billing switched on, the
+    // reserve funded): packages/system/Credentials/service/cpp/test.
+
+    use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
+    use psibase::services::transact;
+    use psibase::tester::PRODUCER_ACCOUNT;
+    use psibase::{ActionTrace, InnerTraceEnum, MethodNumber, TransactionTrace};
+
+    const CRED_SYS: AccountNumber = crate::CRED_SYS;
+    const ISSUER: AccountNumber = accounts::SERVICE;
+    const VSERVER: AccountNumber = account!("vserver");
+
+    /// A P-256 key, and its DER SubjectPublicKeyInfo (the point compressed):
+    /// what a claim for the key carries.
+    fn key(seed: u8) -> (SigningKey, Vec<u8>) {
+        let signing = SigningKey::from_slice(&[seed; 32]).unwrap();
+        // SubjectPublicKeyInfo { id-ecPublicKey, prime256v1 }, compressed point
+        let mut public = vec![
+            0x30, 0x39, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x22, 0x00,
+        ];
+        public.extend_from_slice(signing.verifying_key().to_encoded_point(true).as_bytes());
+        (signing, public)
+    }
+
+    /// `accounts` issues a credential for the key, for its action `exists`.
+    fn issue(chain: &Chain, public: &[u8]) -> u32 {
+        crate::Wrapper::push_from(chain, ISSUER)
+            .issue(
+                psibase::sha256(public),
+                None,
+                vec![MethodNumber::from("exists")],
+            )
+            .get()
+            .unwrap()
+    }
+
+    /// THE TRANSACTION A CREDENTIAL SIGNS: `accounts.exists`, sent as
+    /// `cred-sys`, with the claim for the credential's key and the key's
+    /// proof. Its authority is this service's to check (`checkAuthSys`,
+    /// called by `transact` for the transaction's first action).
+    fn use_credential(chain: &Chain, signing: &SigningKey, public: &[u8]) -> TransactionTrace {
+        chain.start_block();
+        let mut transaction = Transaction {
+            tapos: Default::default(),
+            actions: vec![Accounts::pack_from(CRED_SYS).exists(ORDINARY)],
+            claims: vec![chain.key_claim(public)],
+        };
+        chain.fill_tapos(&mut transaction, 2);
+        let verifier = psibase::verifier_for(public).expect("a key of a known type");
+        transaction.tapos.claimBudget = chain.signature_budget(&[verifier]);
+        let packed = psio::to_pssz(&transaction);
+        let signature: Signature = signing.sign_prehash(&chain.signed_hash(&packed)).unwrap();
+        // (The verifiers take the low-S form only.)
+        let proof = signature
+            .normalize_s()
+            .unwrap_or(signature)
+            .to_bytes()
+            .to_vec();
+        let trace = chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(packed),
+            proofs: vec![proof.into()],
+            subjectiveData: None,
+        });
+        chain.start_block();
+        trace
+    }
+
+    /// Every action a trace holds that was sent to `service`, at any depth:
+    /// (its sender, its method).
+    fn sent_to(trace: &TransactionTrace, service: AccountNumber) -> Vec<(AccountNumber, String)> {
+        fn walk(
+            action: &ActionTrace,
+            service: AccountNumber,
+            out: &mut Vec<(AccountNumber, String)>,
+        ) {
+            if action.action.service == service {
+                out.push((action.action.sender, action.action.method.to_string()));
+            }
+            for inner in &action.inner_traces {
+                if let InnerTraceEnum::ActionTrace(below) = &inner.inner {
+                    walk(below, service, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for action in &trace.action_traces {
+            walk(action, service, &mut out);
+        }
+        out
+    }
+
+    fn who_bills(chain: &Chain) -> AccountNumber {
+        transact::Wrapper::push_from(chain, ORDINARY)
+            .getBillingService()
+            .get()
+            .unwrap()
+    }
+
+    /// NOBODY BILLS, AND THE NAME `vserver` IS NO ACCOUNT: a chain of this
+    /// package alone. A credential is issued, signs a transaction and is
+    /// consumed.
+    ///
+    /// FAULT: this service asked the account `vserver` by its name whether
+    /// billing is on, at every transaction a credential signs, and told it
+    /// to empty the reserve of every credential consumed. An action sent
+    /// to an account that holds no code fails its transaction: on a chain
+    /// without that account no credential could be used or consumed, so no
+    /// invite either. (And the package named VirtualServer among its
+    /// dependencies, so a chain with credentials always had the account.)
+    #[psibase::test_case(packages("Credentials"))]
+    fn a_credential_is_used_and_consumed_where_nobody_bills(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        chain.new_account(ORDINARY)?;
+        assert_eq!(
+            (
+                who_bills(&chain),
+                Accounts::push(&chain).exists(VSERVER).get()?,
+                chain.code_hash_of(VSERVER)
+            ),
+            (AccountNumber::new(0), false, None),
+            "(who bills, whether `vserver` is an account, its code) on a chain of this package"
+        );
+
+        let (signing, public) = key(7);
+        let id = issue(&chain, &public);
+        let used = use_credential(&chain, &signing, &public);
+        assert_eq!(
+            used.error_text(),
+            None,
+            "the transaction the credential signed"
+        );
+
+        crate::Wrapper::push_from(&chain, ISSUER)
+            .consume(id)
+            .get()?;
+        chain.start_block();
+        // It is gone: no transaction is signed with it again.
+        let again = use_credential(&chain, &signing, &public);
+        assert!(
+            again
+                .error_text()
+                .is_some_and(|text| text.contains("Claim uses an invalid credential")),
+            "after it was consumed: {:?}",
+            again.error_text()
+        );
+        Ok(())
+    }
+
+    /// THE ACCOUNT `transact` NAMES IS ASKED, AND NO OTHER. On a chain with
+    /// the billing package, first while `transact` names its account, then
+    /// after `transact` was told that nobody bills: the account `vserver`
+    /// still holds its code then, and is sent nothing.
+    ///
+    /// FAULT: the billing account called by its name, whoever `transact`
+    /// names: a consumed credential's reserve was emptied at `vserver`
+    /// (and a credential's transaction asked `vserver`) on a chain where
+    /// it bills nobody.
+    #[psibase::test_case(packages("Credentials", "VirtualServer", "StagedTx"))]
+    fn what_is_a_billing_services_is_asked_of_the_account_transact_names(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        chain.new_account(ORDINARY)?;
+        assert_eq!(who_bills(&chain), VSERVER, "who bills after the boot");
+
+        // While it is named: the reserve of a consumed credential is
+        // emptied there, as `cred-sys`.
+        let (signing, public) = key(7);
+        let id = issue(&chain, &public);
+        let used = use_credential(&chain, &signing, &public);
+        assert_eq!(
+            used.error_text(),
+            None,
+            "a credential's transaction, `vserver` named"
+        );
+        let consumed = crate::Wrapper::push_from(&chain, ISSUER).consume(id);
+        assert_eq!(
+            consumed.trace.error_text(),
+            None,
+            "consume, `vserver` named"
+        );
+        assert_eq!(
+            sent_to(&consumed.trace, VSERVER)
+                .into_iter()
+                .filter(|(_, method)| method == "del_res_sub")
+                .collect::<Vec<_>>(),
+            vec![(CRED_SYS, "del_res_sub".to_string())],
+            "what consume sent the billing service"
+        );
+        chain.start_block();
+
+        // `transact` is told that nobody bills.
+        chain
+            .propose::<transact::Wrapper>(PRODUCER_ACCOUNT, transact::SERVICE)
+            .setBillingService(AccountNumber::new(0))
+            .get()?;
+        chain.start_block();
+        assert_eq!(
+            (who_bills(&chain), chain.code_hash_of(VSERVER).is_some()),
+            (AccountNumber::new(0), true),
+            "(who bills, whether `vserver` still holds code)"
+        );
+
+        let (signing, public) = key(8);
+        let id = issue(&chain, &public);
+        let used = use_credential(&chain, &signing, &public);
+        assert_eq!(
+            used.error_text(),
+            None,
+            "a credential's transaction, nobody named"
+        );
+        assert_eq!(
+            sent_to(&used, VSERVER),
+            vec![],
+            "what a credential's transaction sent `vserver`, which bills nobody"
+        );
+        let consumed = crate::Wrapper::push_from(&chain, ISSUER).consume(id);
+        assert_eq!(consumed.trace.error_text(), None, "consume, nobody named");
+        assert_eq!(
+            sent_to(&consumed.trace, VSERVER),
+            vec![],
+            "what consume sent `vserver`, which bills nobody"
+        );
+        Ok(())
+    }
 }
