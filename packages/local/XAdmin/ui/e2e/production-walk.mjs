@@ -32,10 +32,10 @@
 //                  to this node" gets no answer, and one of its readings of
 //                  the vault is answered 503, as from a node too busy to
 //                  answer: the boot has to go on to its end all the same
-//   HAND_OVER=1    at the end, also pay the miner's pot and HAND THE PRODUCER'S
-//                  ACCOUNT OVER to keys the walk makes (standing for the keys of
-//                  a person's passkey), at Configuration → Sign-up, "Producer
-//                  account" (two more touches). It does not need OPEN_SIGNUP
+//   HAND_OVER=1    at the end, also HAND THE PRODUCER'S ACCOUNT OVER to keys
+//                  the walk makes (standing for the keys of a person's
+//                  passkey), at Configuration → Sign-up, "Producer account"
+//                  (one more touch). It does not need OPEN_SIGNUP
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -105,16 +105,9 @@
 // nobody's way in);
 // `close()` stops the node by its PID and cleans up.
 //
-// WHAT THE WALK STILL ASKS OF APPS THIS TREE DOES NOT CARRY. The steps
-// named here are as they were written, for a chain that has both; none of
-// them was rewritten when the apps left, and on a chain of this tree's
-// packages alone they were run nowhere:
-//   - THE MINING SERVICE (kept in a repository of its own), for the miner's
-//     pot: `payMinerPot`, and with HAND_OVER=1 the steps "before the
-//     hand-over the operator can still pay the miner's pot", "after the
-//     hand-over the page offers none of what the chain would refuse" and "a
-//     transaction as the producer's account SIGNED THROUGH THE NODE'S VAULT
-//     is refused by the chain".
+// WHAT THE WALK STILL ASKS OF AN APP THIS TREE DOES NOT CARRY. As it was
+// written, for a chain that has it; not rewritten when the app left, and
+// on a chain of this tree's packages alone run nowhere:
 //   - A NODE'S INVITES: the chain's invite service (one of the packages a
 //     launched network adds), through which the node's sign-up service
 //     (x-signup) invites: the step of OPEN_SIGNUP=1 (with SIGNUP_GIFT,
@@ -132,6 +125,18 @@
 // BOOT OPENED SIGN-UP BY ITSELF". In their place the walk holds that after
 // Boot the node has a chain whose producer is the one named, and that the
 // boot leaves sign-up off.
+//
+// WHAT LEFT THE WALK WITH THE FAUCET PANEL (the same issue: the admin page
+// has no "Pay the miner's pot", the mining service being kept in a
+// repository of its own). Gone: `payMinerPot`, and of HAND_OVER=1 the
+// steps "before the hand-over the operator can still pay the miner's pot",
+// "after the hand-over the page offers none of what the chain would
+// refuse" and "a transaction as the producer's account SIGNED THROUGH THE
+// NODE'S VAULT is refused by the chain". THAT LAST ONE IS NOT SHOWN BY
+// THIS WALK ANY MORE: on a chain of this tree's packages the page has no
+// control left that sends as the producer's account. What the chain says
+// of the account that held the node's key (it is on auth-none) is still
+// held, in the step "THE CHAIN: …".
 //
 // WHAT IS NOT SHOWN: a real passkey device (the authenticator is
 // Chromium's virtual one), Safari, a real sign-in provider (GitHub cannot
@@ -723,42 +728,6 @@ export const removeSecret = async (label) => {
         await W.page.click(`[data-testid="secret-remove-${label}"]`);
         await W.page.waitForFunction(async (l) => !(await (await fetch("/vault", { credentials: "same-origin", cache: "no-store" })).json()).secrets.includes(l), label, { timeout: T });
     });
-};
-
-/**
- * THE FAUCET: the operator pays the miner's pot at Sign-up ("Pay the miner's pot"), `amount` of the network's
- * token from the producer's account, with ONE touch. Answers what the page says the pot holds before and after
- * (the mining service's own word, which the page reads), and `pushed`: the body of every transaction the page
- * pushed for it, as the page sent it (`claimOfPushed` reads one).
- */
-export const payMinerPot = async (amount) => {
-    await openTab("Sign-up");
-    await W.page.waitForSelector('[data-testid="miner-pot-pay"]:not([disabled])', { timeout: T });
-    const holds = async () => (await W.page.locator('[data-testid="miner-pot-holds"]').innerText()).trim();
-    const before = await holds();
-    const pushed = [];
-    const push = (r) => r.method() === "POST" && new URL(r.url()).pathname === "/push_transaction" && pushed.push(r.postDataBuffer());
-    W.page.on("request", push);
-    try {
-        await changed(`pay ${amount} to the miner's pot`, async () => {
-            await W.page.fill('[data-testid="miner-pot-amount"]', String(amount));
-            await W.page.click('[data-testid="miner-pot-pay"]');
-            try {
-                await W.page.waitForSelector('[data-testid="miner-pot-said"]:text-is("The pot is paid.")', { timeout: 120000 });
-            } catch (e) {
-                throw new Error(`the page said: ${(await W.page.locator('[data-testid="miner-pot-said"]').innerText().catch(() => "")) || e.message}`);
-            }
-        });
-    } finally {
-        W.page.off("request", push);
-    }
-    // (The page asks the mining service again every few seconds, and at once after the payment.)
-    let after = await holds();
-    for (const until = Date.now() + 30000; Date.now() < until && after === before; ) {
-        await pause(500);
-        after = await holds();
-    }
-    return { before, after, pushed };
 };
 
 /**
@@ -2089,35 +2058,6 @@ export const partOne = async (options = {}) => {
         const short = (hex) => createHash("sha256").update(Buffer.from(hex, "hex")).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
         const block = () => W.page.locator('[data-testid="producer-account"]');
         const HANDOVER = '[data-testid="handover-page"]';
-        /**
-         * THE CLAIM OF A PAYMENT THE PAGE PUSHED AS THE PRODUCER'S ACCOUNT, held to the node's list of key checkers
-         * as that list is NOW (`GET /common/checkers`): its 32 bytes are the hash of code the list holds, and
-         * do not begin with the number of an account in it. (gofractally/psibase#3412: the page named the checker's
-         * ACCOUNT. The chain counts such a claim for no key, so it refused the page's payments whoever held the
-         * producer's account.)
-         */
-        const claimAsListed = async (body, what) => {
-            const claim = claimOfPushed(body);
-            const listed = checkersOf(await askChain(`transact.${host}`, "/common/checkers", { headers: { Accept: "application/octet-stream" } }));
-            expect(!listed.some((checker) => claim.names.startsWith(checker.account)), `${what}: its claim's 32 bytes begin with a checker's ACCOUNT (${claim.names}), which the chain counts for no key`);
-            expect(listed.some((checker) => checker.codeHash === claim.names), `${what}: its claim names ${claim.names}, the hash of no code in the node's list of key checkers: ${JSON.stringify(listed)}`);
-            return claim;
-        };
-        /** The claim of the payment the chain TOOK before the hand-over: what the refusal after it is held against. */
-        let taken;
-
-        await step("before the hand-over the operator can still pay the miner's pot from this page (the boot paid it already): 1000 more, as the producer's account, with one touch; its claim is the node's vault's key, checked by the code the node lists", async () => {
-            // (The faults: the page's own way of paying the pot lost while the node holds the account; a claim that
-            // names the checker's account, which the chain takes from nobody.)
-            const said = await payMinerPot("1000");
-            expect(/^The pot holds 1,001,000 /.test(said.after), `after the payment the page said: ${said.after}`);
-            same(said.pushed.length, 1, "transactions the page pushed for the payment");
-            const claim = await claimAsListed(said.pushed[0], "the payment before the hand-over");
-            // (The key: the vault's for the producer's account, asked as the page asks it. A public key: no touch.)
-            const vaultKey = await W.page.evaluate(async () => (await (await fetch("/vault/account-key", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: "node.account.producer" }) })).json()).publicKey);
-            same(claim.key, Buffer.from(String(vaultKey), "base64url").toString("hex"), "the key of the payment's claim, against the vault's key for the producer's account");
-            taken = claim;
-        });
 
         await step(`Producer account: the page says ${W.producer} is held by this node and offers ONE thing, "Take ${W.producer} with your passkey"; there is no field to paste keys into and no other way`, async () => {
             // (The fault: a second way to hand the account over, by keys typed or pasted, which nothing checks: no
@@ -2178,15 +2118,6 @@ export const partOne = async (options = {}) => {
             same((await chainSays("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-none", "the auth service of the account that held the node's key");
         });
 
-        await step("after the hand-over the page offers none of what the chain would refuse: no Open sign-up or Pay the account, no Pay the miner's pot; each says to send from the Wallet", async () => {
-            // (The fault: a button whose transaction the chain refuses, and an operator who does not know why.)
-            await openTab("Sign-up");
-            const sentence = `The producer account is yours now: send from your Wallet as ${W.producer}.`;
-            same((await W.page.locator('[data-testid="miner-pot-instead"]').innerText({ timeout: T })).trim(), sentence, "what the Faucet block says");
-            same((await W.page.locator('[data-testid="signup-instead"]').innerText({ timeout: T })).trim(), sentence, "what the sign-up account's block says");
-            same(await W.page.locator('[data-testid="miner-pot-pay"], [data-testid="miner-pot-amount"], [data-testid="signup-open-chain"], [data-testid="signup-fund-balance"]').count(), 0, "bootstrap controls still offered");
-        });
-
         await step("a transaction as the producer's account SIGNED BY THE PERSON'S KEY is taken by the chain", async () => {
             // (The fault: an account handed to keys that cannot act as it.)
             const file = path.join(chainDir, "walk-person-active.pem");
@@ -2201,48 +2132,6 @@ export const partOne = async (options = {}) => {
             );
             same(touches(), before, "touches of the admin's passkey for the person's own transaction");
             console.log(`     the command line: ${out.split("\n").filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? "(no words)"}`);
-        });
-
-        await step("a transaction as the producer's account SIGNED THROUGH THE NODE'S VAULT is refused by the chain, and for the hand-over alone: it is the payment the chain took before, claim for claim", async () => {
-            // (The fault: the node's key still an authority of the account after it was handed over.)
-            // The page no longer offers such a transaction. It is made to: its question to the chain about the
-            // account's auth service is answered HERE, as it was before the hand-over, so that the Faucet block
-            // shows its button again; the press then goes the whole way (a touch, the vault's signature, the push).
-            //
-            // WHY THE CHAIN REFUSES IT is held too (gofractally/psibase#3412). "Authorization for … failed" is what
-            // the chain says of ANY transaction whose claims count for no key of the sender, and while the page
-            // named the checker's account in its claim that was every transaction it sent: this step passed on a
-            // chain that would have refused the same payment before the hand-over. So the refused payment is held
-            // to its green twin, the payment the chain TOOK before the hand-over (the step above): the same key,
-            // the same 32 bytes naming its checker, which are still the hash of code the node lists, and the vault's
-            // signature. What differs between the two is the account's authority and nothing else.
-            expect(taken, "the payment before the hand-over was not taken (the step above): there is no claim to hold this refusal against");
-            const accounts = `https://accounts.${host}:${W.port}/graphql`;
-            const allowed = { "Access-Control-Allow-Origin": `https://x-admin.${host}:${W.port}`, "Access-Control-Allow-Credentials": "true", "Access-Control-Allow-Headers": "authorization, content-type, accept", "Access-Control-Allow-Methods": "POST, GET, OPTIONS" };
-            await W.context.route(accounts, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: allowed, body: route.request().method() === "OPTIONS" ? "" : JSON.stringify({ data: { getAccount: { authService: "auth-delg" } } }) }));
-            const pushed = [];
-            const push = (r) => r.method() === "POST" && new URL(r.url()).pathname === "/push_transaction" && pushed.push(r.postDataBuffer());
-            W.page.on("request", push);
-            try {
-                await W.page.waitForSelector('[data-testid="miner-pot-pay"]:not([disabled])', { timeout: 30000 });
-                const before = touches();
-                await W.page.fill('[data-testid="miner-pot-amount"]', "1");
-                await W.page.click('[data-testid="miner-pot-pay"]');
-                await W.page.waitForFunction(() => /authoriz|refused|failed|nothing was signed/i.test(document.querySelector('[data-testid="miner-pot-said"]')?.textContent ?? "") || document.querySelector('[data-testid="miner-pot-said"]')?.textContent?.trim() === "The pot is paid.", null, { timeout: 120000 });
-                const said = (await W.page.locator('[data-testid="miner-pot-said"]').innerText()).trim();
-                expect(said !== "The pot is paid.", "a payment signed by the node's vault was taken after the hand-over");
-                same(touches().get - before.get, 1, "touches: the vault did sign");
-                same(pushed.length, 1, `transactions the page pushed (it said: ${said.slice(0, 200)})`);
-                const claim = await claimAsListed(pushed[0], "the payment after the hand-over");
-                same(claim, taken, "the claim of the payment the chain refuses, against the claim of the payment it took before the hand-over");
-                // (The authority's own words, for this account and this action: not a limit, a sequence or a proof.)
-                expect(said.includes(`Authorization for ${W.producer} -> tokens::transfer failed`), `the chain's refusal, as the page says it: ${said}`);
-                console.log(`     the chain said: ${said.slice(0, 200)}`);
-            } finally {
-                W.page.off("request", push);
-                await W.context.unroute(accounts);
-            }
-            await W.page.locator('[data-testid="miner-pot-instead"]').waitFor({ timeout: 30000 });
         });
     }
 
