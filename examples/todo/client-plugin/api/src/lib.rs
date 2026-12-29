@@ -50,15 +50,16 @@ interface! {
 
         // ---- for another app's plugin ----
 
-        /// Adds "add this item" to a transaction that ANOTHER app's plugin
-        /// opened (`tx` is its handle) and sends nothing. The other app
-        /// sends the transaction; the person is asked before it is signed,
-        /// because it changes something that is theirs in this app.
+        /// Adds "add this item" to the transaction that the app whose
+        /// plugin asks has open, and sends nothing. No handle is passed:
+        /// the client knows which transaction it is by who asked. The other
+        /// app sends the transaction; the person is asked before it is
+        /// signed, because it changes something that is theirs in this app.
         ///
         /// The answer is the sentence that describes the action in plain
         /// words, so the asking app can say what it is about to do:
         /// `Add "Collect the parcel" to your to-do list`.
-        fn add_to(tx: u64, text: String) -> String;
+        fn add_to(text: String) -> String;
 
         // ---- one-line commands, for a terminal or a script ----
         // A method named `cmd_<word>` is a command of the app:

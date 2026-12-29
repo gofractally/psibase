@@ -322,6 +322,12 @@ crate::interface! {
         fn tx_add_allowed(handle: u64, actions: Vec<Action>, how: u8);
         fn tx_submit(handle: u64) -> Applied;
         fn tx_drop(handle: u64);
+        /// The handle of the transaction the caller was asked into: the
+        /// one open for the request it is serving, found by the chain of
+        /// requests above it. None: nobody above opened one. Use
+        /// [`callers_transaction`]. A host without it answers "no such
+        /// method".
+        fn tx_callers() -> Option<u64>;
         /// Attaches evidence to a transaction the caller opened or was
         /// handed, and no action. Use [`SharedTransaction::evidence`]. A
         /// host without it answers "no such method".
@@ -1583,12 +1589,13 @@ impl Transaction {
 /// make it a token's icon" is one transaction or none.
 ///
 /// The plugin that opens it (while serving a request) adds actions of its
-/// own service and may pass [`SharedTransaction::handle`] as an argument to
-/// another app's plugin. That plugin [`join_transaction`]s and adds actions
-/// of ITS own service; the broker accepts them only while it is serving a
-/// request the opener made. Only the opener submits. The transaction ends
-/// with the request its opener was serving: when that is answered, times
-/// out or is dropped, the handle is nothing.
+/// own service and asks another app's plugin, which takes
+/// [`callers_transaction`] and adds actions of ITS own service. The broker
+/// decides which transaction that is by the chain of requests: the plugin
+/// that is asked joins the one its asker has open, and no number passes
+/// between plugins. No plugin reads what another added. Only the opener
+/// submits. The transaction ends with the request its opener was serving:
+/// when that is answered, times out or is dropped, it is nothing.
 #[derive(Debug)]
 pub struct SharedTransaction {
     handle: u64,
@@ -1639,6 +1646,21 @@ pub async fn open_transaction() -> Result<SharedTransaction> {
     Ok(SharedTransaction {
         handle: proxy().tx_open().await?,
     })
+}
+
+/// The transaction this plugin was asked into: the one open for the request
+/// it is serving, opened by the plugin that asked it or by one further up
+/// the chain of requests (the nearest, where several are open). None:
+/// nobody above opened one.
+///
+/// The broker finds it by who asked whom. A method that adds to its
+/// caller's transaction therefore takes no handle as an argument, and a
+/// plugin joins only a transaction it was asked under.
+pub async fn callers_transaction() -> Result<Option<SharedTransaction>> {
+    Ok(proxy()
+        .tx_callers()
+        .await?
+        .map(|handle| SharedTransaction { handle }))
 }
 
 /// A transaction another plugin opened and handed over by its handle.
