@@ -341,11 +341,16 @@ if(vm_default_engine STREQUAL "WASMTIME")
     # 4.4), by the node's own functions: what the code runs while it
     # starts and what a code it calls runs, no gas until some is given,
     # what the node takes for its calls (held to the member `node` of
-    # claim-gas-costs.json too), and the setup of a called code. Only
-    # wasmtime counts gas.
+    # claim-gas-costs.json too), the setup of a called code, and what a
+    # check by the stored P-384 checker counts, held to the numbers the
+    # Rust node program pinned for the same module and signature (both
+    # read where the Rust tests and the verify-384 package have them).
+    # Only wasmtime counts gas.
     add_executable(ClaimRunCountTests ClaimRunCountTests.cpp)
     target_compile_definitions(ClaimRunCountTests PRIVATE
-        PSIBASE_CLAIM_GAS_COST_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-costs.json")
+        PSIBASE_CLAIM_GAS_COST_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-costs.json"
+        PSIBASE_VERIFY_384_WASM="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/verify-384-service.wasm"
+        PSIBASE_P384_SIGNER_VECTORS="${ROOT_SOURCE_DIR}/packages/system/VerifyP384/listing/signer-vectors.json")
     target_link_directories(ClaimRunCountTests PRIVATE ${ICU_LIBRARY_DIR})
     target_link_libraries(ClaimRunCountTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME ClaimRunCountTests COMMAND ClaimRunCountTests)

@@ -26,6 +26,9 @@
 //    what the instance then has.
 // 7. What the node takes for its calls is what the recorded file says
 //    (the member `node` of doc/consensus/vectors/claim-gas-costs.json).
+// 8. What a check by the stored P-384 checker counts is, to the unit,
+//    what the Rust node program pinned for the same module and the same
+//    signature.
 //
 // NOT HERE: the gate at a grow, by which the Rust node ends a run at a
 // grow it cannot cover before anything is mapped
@@ -52,7 +55,10 @@
 // where the pages an instance grew by are drawn; and with a case more,
 // of the pages the node draws by at making held to those the instance
 // then has); and of the engine (rust/node/psizam/tests/engine.rs)
-// an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some.
+// an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some; and of
+// the stored checkers
+// (rust/node/psinode-native/tests/claim_gas_checkers.rs) the line of the
+// P-384 checker of what_the_stored_checkers_use.
 #include <psibase/BlockContext.hpp>
 #include <psibase/ExecutionContext.hpp>
 #include <psibase/Failure.hpp>
@@ -67,7 +73,9 @@
 #include <rapidjson/document.h>
 #include <catch2/catch_test_macros.hpp>
 
+#include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
@@ -1409,4 +1417,168 @@ TEST_CASE("What the node takes of a claim's run is what the vectors record")
        {"pageBytes", claim_draws::pageBytes},
    };
    CHECK(recorded == here);
+}
+
+// THE STORED P-384 CHECKER COUNTS, TO THE UNIT, WHAT THE RUST NODE PROGRAM
+// PINNED (rust/node/psinode-native/tests/claim_gas_checkers.rs:
+// what_the_stored_checkers_use, its line "P-384 verifySys" and the last
+// row of its table PINNED). The inputs are that test's, read where they
+// lie: the module the Rust tests store for verify-384
+// (PSIBASE_VERIFY_384_WASM) and the vectors of verify-384's signer
+// (PSIBASE_P384_SIGNER_VECTORS: for each a key, the 32 bytes that were
+// signed and the proof, in hexadecimal). Accepted: the first vector.
+// Refused: its key and its proof over what the second vector's key signed.
+//
+// THE CHECK IS RUN AS THAT TEST RUNS IT: in a context of the mode verify,
+// by the action the library forms for a claim (makeVerify), counted under
+// the default pair with far more gas than it uses; and, where it was
+// accepted, once more in the same context, on the instance the first run
+// made. NOT THROUGH THE CHECK OF A TRANSACTION'S PROOFS: that hands a
+// claim's code the id of its transaction, and no transaction has the id a
+// vector's key signed.
+TEST_CASE("The stored P-384 checker counts what the Rust node program pinned")
+{
+   // What the Rust test pins for this module: an accepted check with the
+   // instance's `start`, the same check on the instance once made, and a
+   // refused check; each with its calls to the node and without the pages
+   constexpr std::uint64_t accepted      = 127'950'060;
+   constexpr std::uint64_t onItsInstance = 127'943'891;
+   constexpr std::uint64_t refused       = 127'944'644;
+   // The 64 KiB pages the check's instance holds when the check ends:
+   // the one page its memory is made with, a check grows none (the Rust
+   // test pins it too, in its PAGES). And so what the node draws for the
+   // accepted check in all, the count and a page under the default pair
+   // (the builders' text, 4.1)
+   constexpr std::uint64_t pages = 1;
+   constexpr std::uint64_t inAll = 128'200'060;
+
+   const auto fileOf = [](const char* path)
+   {
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in);
+      return std::vector<char>{std::istreambuf_iterator<char>{in}, {}};
+   };
+   const auto code = fileOf(PSIBASE_VERIFY_384_WASM);
+   REQUIRE(code.size() == 206'524);
+   const auto          text = fileOf(PSIBASE_P384_SIGNER_VECTORS);
+   rapidjson::Document file;
+   file.Parse(text.data(), text.size());
+   REQUIRE(!file.HasParseError());
+   REQUIRE(file.HasMember("verifier"));
+   REQUIRE(file["verifier"].IsString());
+   REQUIRE(std::string{file["verifier"].GetString()} == "verify-384");
+   REQUIRE(file.HasMember("vectors"));
+   const auto& vectors = file["vectors"];
+   REQUIRE(vectors.IsArray());
+   REQUIRE(vectors.Size() == 8);
+   // The bytes a member of a vector stands for
+   const auto of = [&](rapidjson::SizeType vector, const char* member)
+   {
+      REQUIRE(vectors[vector].IsObject());
+      REQUIRE(vectors[vector].HasMember(member));
+      const auto& value = vectors[vector][member];
+      REQUIRE(value.IsString());
+      const std::string_view digits{value.GetString(), value.GetStringLength()};
+      REQUIRE(digits.size() % 2 == 0);
+      std::vector<char> bytes;
+      for (std::size_t i = 0; i < digits.size(); i += 2)
+      {
+         unsigned   byte  = 0;
+         const auto first = digits.data() + i;
+         const auto read  = std::from_chars(first, first + 2, byte, 16);
+         REQUIRE(read.ec == std::errc{});
+         REQUIRE(read.ptr == first + 2);
+         bytes.push_back(static_cast<char>(byte));
+      }
+      return bytes;
+   };
+   const auto signedBy = [&](rapidjson::SizeType vector)
+   {
+      const auto bytes = of(vector, "txid");
+      REQUIRE(bytes.size() == 32);
+      Checksum256 hash;
+      std::memcpy(hash.data(), bytes.data(), bytes.size());
+      return hash;
+   };
+   const auto key   = of(0, "publicKey");
+   const auto proof = of(0, "proof");
+
+   AChain chain;
+   // (stored under version 1, as the Rust test's first block stores it; a
+   // code named by its hash is run alike whatever version its row is
+   // under)
+   const auto row = codeRowOfModule(code, 0, 1);
+   chain.block->db.kvPut(row.db, row.key(), row);
+   const Claim claim{.verifier = row.codeHash, .rawData = key};
+   const auto  draws = ClaimDraws::of(claim_gas::defaultPair);
+
+   // One check of what `hash` is: what it ended with and answered, all
+   // the node drew for it, the pages its instance held, the codes it
+   // called, the run that is kept; and what the same check drew on the
+   // instance once made, where the first was accepted
+   struct Checked
+   {
+      std::string                   said;
+      std::vector<char>             answer;
+      std::uint64_t                 drawn  = 0;
+      std::uint64_t                 held   = 0;
+      std::size_t                   called = 0;
+      std::optional<claim_gas::Run> run;
+      std::optional<std::uint64_t>  again;
+   };
+   const auto check = [&](const Checksum256& hash)
+   {
+      SignedTransaction  none;
+      TransactionTrace   trace;
+      TransactionContext context{*chain.block, none, trace, DbMode::verify()};
+      context.countClaim(ample, draws);
+      const Action action = makeVerify(hash, claim, proof);
+      Checked      checked;
+      checked.said =
+          saidBy([&] { context.execNonTrxAction(0, action, trace.actionTraces.emplace_back()); });
+      REQUIRE(context.fuel);
+      checked.drawn  = ample - *context.fuel;
+      checked.held   = context.claimPages;
+      checked.called = context.claimCalledCodes.size();
+      checked.run    = context.claimRun();
+      if (checked.said == itEnded)
+      {
+         checked.answer   = trace.actionTraces.back().rawRetval;
+         context.fuel     = ample;
+         const auto again = saidBy(
+             [&] { context.execNonTrxAction(0, action, trace.actionTraces.emplace_back()); });
+         REQUIRE(again == itEnded);
+         REQUIRE(context.fuel);
+         checked.again = ample - *context.fuel;
+      }
+      return checked;
+   };
+
+   // ACCEPTED, the first check of the module in this process (which
+   // compiles it or finds it compiled) and one after it: the same count
+   for (int time = 0; time < 2; ++time)
+   {
+      INFO("accepted, time " << time);
+      const auto good = check(signedBy(0));
+      CHECK(good.said == itEnded);
+      CHECK(good.answer == std::vector<char>{1});
+      // (the checker calls no other code: nothing but pages is drawn
+      // beside the count)
+      CHECK(good.called == 0);
+      CHECK(good.held == pages);
+      CHECK(good.drawn - good.held * draws.page == accepted);
+      CHECK(good.drawn == inAll);
+      CHECK(good.run == claim_gas::Run{.counted = accepted, .called = 0, .pages = pages});
+      // (on the instance once made: no `start` of the instance, and no
+      // page drawn)
+      CHECK(good.again == std::optional{onItsInstance});
+   }
+   // REFUSED: no signature over what another key signed
+   {
+      const auto bad = check(signedBy(1));
+      CHECK(bad.said == "signature invalid");
+      CHECK(bad.called == 0);
+      CHECK(bad.held == pages);
+      CHECK(bad.drawn - bad.held * draws.page == refused);
+   }
 }
