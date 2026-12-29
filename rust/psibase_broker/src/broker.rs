@@ -190,6 +190,16 @@ pub const DISMISS: &str = "dismiss";
 /// transaction that waits for it goes on: its body is the packed name of
 /// the fuel app. The host answers with [`Broker::fuel_loaded`].
 pub const LOAD_FUEL: &str = "load_fuel";
+/// The host call (a notification from the broker itself, with an empty
+/// body) by which the broker asks a host that said it answers
+/// ([`Broker::set_host_says_who_bills`]) WHICH APP KEEPS A PAYER'S FUEL UP
+/// ON THIS NETWORK: the network's billing service, which the chain names
+/// and no plugin does. Asked when a transaction first comes to the fuel
+/// step with nobody named; that transaction, and any that follow it
+/// meanwhile, wait for the answer, [`FUEL_TIMEOUT_MS`] at most. The host
+/// answers with [`Broker::who_bills_said`] (an app, or nobody), or with
+/// [`Broker::who_bills_not_said`] where it could not be read.
+pub const WHO_BILLS: &str = "who_bills";
 /// The host call, a notification from the broker itself, that asks a host
 /// which adds plugins in its own time ([`Broker::set_host_loads_plugins`])
 /// to add the client plugin of the app a module ADDRESSED and that is not
@@ -376,6 +386,27 @@ struct FuelWait {
     confirm: bool,
     handle: u64,
     evidence: Vec<Evidence>,
+}
+
+/// How the fuel app's plugin answered `top_up`.
+#[derive(Clone, Copy, PartialEq)]
+enum TopUp {
+    Answered,
+    /// It failed, trapped or was late: it stays the fuel app.
+    Failed,
+    /// It has no such method: it is no fuel app's plugin.
+    NoSuchMethod,
+}
+
+/// Whether a failure's body is a plugin's word that it has no `top_up`,
+/// in the one form the library gives it
+/// ([`psibase_client_plugin::Error::unknown_method`]) and for THAT
+/// method: a plugin whose `top_up` called a method another plugin does
+/// not have failed, and has one.
+fn has_no_top_up(body: &[u8]) -> bool {
+    psio::from_pssz::<String>(body).map_or(false, |why| {
+        why == psibase_client_plugin::Error::unknown_method(TOP_UP).message()
+    })
 }
 
 /// A call to an app whose plugin the host was asked to add
@@ -624,9 +655,22 @@ pub struct Broker {
     /// Apps for which events to views also go outside (`psicl call` is the view).
     listening: Vec<String>,
     /// The app whose plugin is asked, before a transaction is signed,
-    /// whether it adds anything to keep the payer's fuel up. A host
-    /// setting ([`Broker::set_fuel_app`]); none: nobody is asked.
+    /// whether it adds anything to keep the payer's fuel up. The host's
+    /// word, by its setting ([`Broker::set_fuel_app`]) or by its answer
+    /// ([`Broker::who_bills_said`]); none: nobody is asked.
     fuel_app: Option<String>,
+    /// The host said who that is (an app, or nobody), by either. Until it
+    /// has, `fuel_app` being none says nothing of the network; and it
+    /// stays so when the app is given up for having no plugin here.
+    fuel_said: bool,
+    /// The host answers [`WHO_BILLS`]
+    /// ([`Broker::set_host_says_who_bills`]); the transactions that wait
+    /// for its answer; and when that wait ends (0: nothing waits).
+    host_says_who_bills: bool,
+    who_bills_parked: Vec<FuelWait>,
+    who_bills_deadline: u64,
+    /// It was said that the host could not say who bills: said once.
+    who_bills_not_said_said: bool,
     /// It was said that its plugin cannot be fetched now ([`not_now`]):
     /// said once, however often the loader says so after.
     fuel_not_now_said: bool,
@@ -689,6 +733,11 @@ impl Broker {
             outside: Vec::new(),
             listening: Vec::new(),
             fuel_app: None,
+            fuel_said: false,
+            host_says_who_bills: false,
+            who_bills_parked: Vec::new(),
+            who_bills_deadline: 0,
+            who_bills_not_said_said: false,
             fuel_not_now_said: false,
             fuel_waits: HashMap::new(),
             host_loads: false,
@@ -718,16 +767,19 @@ impl Broker {
         self.loader = Some(loader);
     }
 
-    /// Names the app that keeps a payer's fuel up (the network's resource
-    /// service: `vserver`). Before a transaction is handed out to be
-    /// signed, that app's client plugin is asked `top_up(tx)`: it, and the
-    /// plugins it calls for it (the wallet's, for the transfer), may add
-    /// actions of their own services to the handle `tx`; they go FIRST in
-    /// the transaction. What they add is not what the user is asked about:
-    /// the user's own setting on the device (auto-fill: one row of that
-    /// plugin's own table, which the host keeps for the user; changing it
-    /// is no transaction) is their word for it, and the plugin acts only
-    /// on that.
+    /// Names the app that keeps a payer's fuel up: the network's billing
+    /// service, whichever account the chain names for it (empty: nobody
+    /// bills here). It is the host's own word and stands for the broker's
+    /// life: a host that names it here is not asked ([`WHO_BILLS`]), and
+    /// what waited for its answer goes on by this.
+    /// Before a transaction is handed out to be signed, that app's client
+    /// plugin is asked `top_up(tx)`: it, and the plugins it calls while it
+    /// serves that, may add actions to the handle `tx`, each stamped as
+    /// any action a plugin adds is; they go FIRST in the transaction. THE
+    /// BROKER ASKS NOBODY ABOUT WHAT THEY ADD: it does not count towards
+    /// the user's word for the transaction it leads, and the host is told
+    /// how many lead ([`HostCall::fuel`]). Whether the person agreed to
+    /// what leads is the matter of the plugins that added it.
     /// WHAT GOES FIRST HOLDS NO ACTION OF AN ACCOUNT-CONTROL SERVICE
     /// ([`guarded`]): such an action is approved in a page of its owning
     /// app, and nobody is asked about what leads. Where what was added
@@ -738,15 +790,100 @@ impl Broker {
     /// THE APP HAS NO PLUGIN is believed for the session: nobody is asked
     /// for fuel again. ONE THAT COULD NOT FETCH IT NOW ([`not_now`]) says
     /// nothing of the app: it stays named and its plugin is asked for
-    /// again at the next transaction (the log says so once). Not asked for
-    /// the fuel app's own transactions, nor for one that already has an
-    /// action of its service.
+    /// again at the next transaction (the log says so once). A PLUGIN THAT
+    /// HAS NO `top_up` (it answers as the library answers a method a
+    /// plugin does not declare) is not one that failed: it was asked
+    /// once, and nobody is asked for fuel again (the log says so once).
+    /// Not asked for the fuel app's own transactions, nor for one that
+    /// already has an action of its service.
     pub fn set_fuel_app(&mut self, app: &str) {
         self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
+        self.fuel_said = true;
+        self.release_who_bills(true);
     }
 
     pub fn fuel_app(&self) -> Option<&str> {
         self.fuel_app.as_deref()
+    }
+
+    /// The host can say who bills on this network (it reads the chain's
+    /// own row), in its own time. Where no fuel app was named
+    /// ([`Broker::set_fuel_app`]), the first transaction that comes to the
+    /// fuel step then WAITS while the host is asked, once, by the host
+    /// call [`WHO_BILLS`]. A host says this only if it answers: one that
+    /// does not is never asked, and the fuel app is the one it named
+    /// itself, or nobody.
+    pub fn set_host_says_who_bills(&mut self, says: bool) {
+        self.host_says_who_bills = says;
+    }
+
+    /// The host's answer to [`WHO_BILLS`]: the app that keeps a payer's
+    /// fuel up on this network (empty: nobody bills here). The first
+    /// answer stands FOR THE BROKER'S LIFE, as a name given by
+    /// [`Broker::set_fuel_app`] does: the host is not asked again, and an
+    /// answer after it changes nothing. It is taken whenever it comes,
+    /// also after the wait for it ended. A text that is no account's name
+    /// ([`valid_app`]) is no answer ([`Broker::who_bills_not_said`]). The
+    /// transactions that waited go on, each through the fuel step.
+    pub fn who_bills_said(&mut self, app: &str) {
+        if !app.is_empty() && !valid_app(app) {
+            return self.who_bills_not_said();
+        }
+        if !self.fuel_said {
+            self.fuel_app = Some(app.to_string()).filter(|app| !app.is_empty());
+            self.fuel_said = true;
+        }
+        self.release_who_bills(true);
+    }
+
+    /// The host could not read who bills (its node did not answer, or has
+    /// no such row to ask for). NOT SAID IS NOT "NOBODY": nothing is kept,
+    /// the transactions that waited go on as they were, with nobody asked
+    /// for fuel, and the next transaction asks the host again. The same
+    /// where the host says nothing for [`FUEL_TIMEOUT_MS`]. The log says
+    /// it once.
+    pub fn who_bills_not_said(&mut self) {
+        if !self.fuel_said && !std::mem::replace(&mut self.who_bills_not_said_said, true) {
+            self.log.push(
+                "fuel is not kept up while the host cannot say who bills: it is asked again at each transaction"
+                    .to_string(),
+            );
+        }
+        self.release_who_bills(false);
+    }
+
+    /// The transactions that waited for the host's word on who bills go
+    /// on: through the fuel step (`ask`: the word is there), or as they
+    /// were, with nobody asked for fuel (it is not: the fuel step would
+    /// only ask the host again). The wait is nobody's deadline any more.
+    fn release_who_bills(&mut self, ask: bool) {
+        self.who_bills_deadline = 0;
+        for wait in std::mem::take(&mut self.who_bills_parked) {
+            // Still wanted? (Its asker may have ended meanwhile.)
+            if !self.pending.contains_key(&wait.call.id) {
+                continue;
+            }
+            let wait = if ask {
+                self.ask_for_fuel(
+                    wait.call,
+                    wait.actions,
+                    wait.own,
+                    wait.confirm,
+                    wait.evidence,
+                )
+            } else {
+                Some(wait)
+            };
+            if let Some(wait) = wait {
+                self.hand_out(
+                    wait.call,
+                    wait.actions,
+                    wait.own,
+                    wait.confirm,
+                    wait.evidence,
+                );
+            }
+        }
     }
 
     /// The host adds plugins itself, not at once (a browser: loading is
@@ -1300,7 +1437,14 @@ impl Broker {
         // The broker's own question to the fuel app.
         if self.fuel_waits.contains_key(&id) {
             if method != NEXT {
-                self.fuel_answered(id, method == OK);
+                let answer = if method == OK {
+                    TopUp::Answered
+                } else if has_no_top_up(&body) {
+                    TopUp::NoSuchMethod
+                } else {
+                    TopUp::Failed
+                };
+                self.fuel_answered(id, answer);
             }
             return;
         }
@@ -2642,6 +2786,33 @@ impl Broker {
             handle: 0,
             evidence,
         };
+        if !self.fuel_said && self.host_says_who_bills && wait.actions.len() + 2 <= MAX_ACTIONS {
+            // WHO BILLS IS THE HOST'S TO SAY, and it has not said: the
+            // transaction waits while it is asked, once for all that wait.
+            // (A transaction with no room for what would lead is asked
+            // about fuel under no name, so it asks nothing.)
+            if self.who_bills_parked.is_empty() {
+                self.host_calls.push(HostCall {
+                    id: 0,
+                    from: HOST.to_string(),
+                    app: String::new(),
+                    kind: Kind::Plugin,
+                    origin: String::new(),
+                    root: 0,
+                    asker: Asker::Nobody,
+                    method: WHO_BILLS.to_string(),
+                    body: Vec::new(),
+                    notification: true,
+                    confirm: false,
+                    under: None,
+                    joined: Vec::new(),
+                    fuel: 0,
+                });
+                self.who_bills_deadline = self.now + FUEL_TIMEOUT_MS;
+            }
+            self.who_bills_parked.push(wait);
+            return None;
+        }
         let Some(fuel) = self.fuel_app.clone() else {
             return Some(wait);
         };
@@ -2757,12 +2928,15 @@ impl Broker {
     /// transaction goes to the driver, with what was added for fuel first.
     /// A failure adds nothing, and neither does an answer whose additions
     /// hold an action of an account-control service ([`guarded`]): keeping
-    /// fuel up never fails the transaction it travels with.
-    fn fuel_answered(&mut self, id: u64, ok: bool) {
+    /// fuel up never fails the transaction it travels with. A plugin that
+    /// has no `top_up` ([`TopUp::NoSuchMethod`]) is given up as the fuel
+    /// app: it was asked once.
+    fn fuel_answered(&mut self, id: u64, answer: TopUp) {
         let Some(mut wait) = self.fuel_waits.remove(&id) else {
             return;
         };
-        self.pending.remove(&id);
+        let asked = self.pending.remove(&id).map(|pending| pending.callee);
+        let ok = answer == TopUp::Answered;
         let added = self
             .txs
             .remove(&wait.handle)
@@ -2807,6 +2981,17 @@ impl Broker {
                 let mut all = added;
                 all.append(&mut actions);
                 actions = all;
+            }
+        } else if answer == TopUp::NoSuchMethod {
+            // It answered, and what it said is that it keeps nobody's fuel
+            // up: nobody is asked again in this broker's life. Said once
+            // (a second transaction that waited on it finds it given up).
+            if asked.is_some() && self.fuel_app == asked {
+                if let Some(fuel) = self.fuel_app.take() {
+                    self.log.push(format!(
+                        "fuel is not kept up: the fuel app {fuel}'s client plugin has no {TOP_UP}"
+                    ));
+                }
             }
         } else if !ok {
             self.log.push(format!(
@@ -3266,7 +3451,8 @@ impl Broker {
     /// Fails the requests whose time is up. A module that is waited on by a
     /// person is not timed: `paused_ms` is how long a question was open
     /// since the last call, and every WAIT moves by it (the time a module
-    /// has to answer another, and the fuel app's). What is HELD does not
+    /// has to answer another, the fuel app's, and the host's to say who
+    /// bills). What is HELD does not
     /// move: a request that waits for the user's decision in a presented
     /// view, and the requests it was made for, have the life of what was
     /// offered ([`PRESENTATION_TIMEOUT_MS`]), and that ends on real time
@@ -3308,6 +3494,14 @@ impl Broker {
                 "timed out",
             );
         }
+        // The host's word on who bills has the fuel step's own time: a
+        // host that says nothing for that long has not said.
+        if self.who_bills_deadline != 0 {
+            self.who_bills_deadline += paused_ms;
+            if now_ms >= self.who_bills_deadline {
+                self.who_bills_not_said();
+            }
+        }
     }
 
     /// When the next request times out, if any is timed.
@@ -3317,6 +3511,7 @@ impl Broker {
             .filter(|p| p.deadline != 0)
             .map(|p| p.deadline)
             .chain(self.load_parked.iter().map(|w| w.deadline))
+            .chain(Some(self.who_bills_deadline).filter(|at| *at != 0))
             .min()
     }
 
@@ -10252,6 +10447,512 @@ mod tests {
         broker.fuel_loaded(true);
         assert_eq!(broker.pump()[0].method, SUBMIT);
         assert_eq!(broker.fuel_app(), None);
+    }
+
+    // ---- who bills: the host's word, asked at the first transaction ----
+
+    /// How often `plugin` was asked to top up.
+    fn top_ups(plugin: &Fake) -> usize {
+        plugin.seen().iter().filter(|e| e.method == TOP_UP).count()
+    }
+
+    /// The host calls of one pump, by their methods.
+    fn methods(calls: &[HostCall]) -> Vec<&str> {
+        calls.iter().map(|call| call.method.as_str()).collect()
+    }
+
+    /// Every line of the broker's log about fuel.
+    fn all_said_of_fuel(broker: &Broker) -> Vec<&str> {
+        broker
+            .log
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.starts_with("fuel"))
+            .collect()
+    }
+
+    /// The transactions of one pump: each one's actions, and how many of
+    /// them lead for fuel.
+    fn each_submitted(calls: &[HostCall]) -> Vec<(Vec<String>, u32)> {
+        calls
+            .iter()
+            .map(|call| (submitted(call), call.fuel))
+            .collect()
+    }
+
+    /// One pump in words: the one transaction it handed out, or what else.
+    fn handed_out(calls: &[HostCall]) -> String {
+        match calls {
+            [call] if call.method == SUBMIT => format!(
+                "[{}] with {} leading",
+                submitted(call).join(" + "),
+                call.fuel
+            ),
+            calls => format!("host calls [{}]", methods(calls).join(" ")),
+        }
+    }
+
+    /// WHO BILLS IS THE HOST'S TO SAY, ASKED AT THE FIRST TRANSACTION. No
+    /// fuel app is named and the host said it answers. The first
+    /// transaction is not handed out: the host is asked ([`WHO_BILLS`], a
+    /// notification from the broker with an empty body), and a second
+    /// transaction meanwhile waits without a second question. The host
+    /// names `meter`: THAT app's plugin is asked `top_up` for both, what
+    /// it adds leads, and the plugin of another billing app that is
+    /// started here (`vserver`) is asked nothing. A third transaction
+    /// asks the plugin and not the host: the answer is kept.
+    #[test]
+    fn the_host_is_asked_who_bills_once_and_the_app_it_names_is_asked_to_top_up() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let (meter, vserver) = (Fake::default(), Fake::default());
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| (
+                    call.method.as_str(),
+                    call.notification,
+                    call.from.as_str(),
+                    call.body.len()
+                ))
+                .collect::<Vec<_>>(),
+            [(WHO_BILLS, true, "host", 0)]
+        );
+        assert!(sends_again(&mut broker, &tokens, 9).is_empty());
+        broker.who_bills_said("meter");
+        assert_eq!(
+            (
+                methods(&broker.pump()),
+                top_ups(&meter),
+                top_ups(&vserver),
+                broker.fuel_app()
+            ),
+            (vec![], 2, 0, Some("meter"))
+        );
+        let asked: Vec<Envelope> = meter
+            .seen()
+            .into_iter()
+            .filter(|e| e.method == TOP_UP)
+            .collect();
+        let (handle,): (u64,) = psio::from_pssz(&asked[0].body).unwrap();
+        meter.send_next(host_request(
+            "tx_add",
+            3,
+            psio::to_pssz(&(handle, action("refresh_res"))),
+            asked[0].request,
+        ));
+        for asked in &asked {
+            meter.send_next(Envelope {
+                in_reply_to: Some(asked.request),
+                method: "ok".into(),
+                ..Envelope::default()
+            });
+        }
+        let calls = poke(&mut broker, "meter");
+        assert_eq!(
+            each_submitted(&calls),
+            [
+                (
+                    vec![
+                        "meter.refresh_res".to_string(),
+                        "tokens.transfer".to_string()
+                    ],
+                    1
+                ),
+                (vec!["tokens.transfer".to_string()], 0)
+            ]
+        );
+        // Kept: the next transaction asks the plugin, and the host nothing.
+        assert!(sends_again(&mut broker, &tokens, 11).is_empty());
+        assert_eq!((top_ups(&meter), top_ups(&vserver)), (3, 0));
+    }
+
+    /// THE HOST SAYS NOBODY BILLS, AND THAT IS KEPT. The transaction that
+    /// waited is handed out as it was. The next is handed out at once: the
+    /// host is not asked again, no plugin is asked anything, and nothing
+    /// is said of it.
+    #[test]
+    fn a_host_that_says_nobody_bills_is_believed_and_not_asked_again() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let vserver = Fake::default();
+        broker.add_plugin("vserver", Box::new(vserver.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(methods(&calls), [WHO_BILLS]);
+        broker.who_bills_said("");
+        assert_eq!(
+            each_submitted(&broker.pump()),
+            [(vec!["tokens.transfer".to_string()], 0)]
+        );
+        let calls = sends_again(&mut broker, &tokens, 9);
+        assert_eq!(
+            (
+                methods(&calls),
+                top_ups(&vserver),
+                broker.fuel_app(),
+                all_said_of_fuel(&broker)
+            ),
+            (vec![SUBMIT], 0, None, Vec::<&str>::new())
+        );
+    }
+
+    /// A PLUGIN WITHOUT `top_up` IS NOT ONE THAT DID NOT ANSWER. The fuel
+    /// app's plugin answers the broker's question as a plugin built on the
+    /// library answers a method it does not declare: it is asked ONCE,
+    /// then nobody is for the broker's life (the app is no longer the fuel
+    /// app), and the log says so once, not that it "did not answer". One
+    /// that fails in any other words (here: a plugin IT called has no such
+    /// method) stays named and is asked again at the next transaction.
+    #[test]
+    fn a_fuel_app_whose_plugin_has_no_top_up_is_asked_once_and_one_that_failed_is_asked_again() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("meter");
+        let meter = Fake::knows_no_method();
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(
+            each_submitted(&calls),
+            [(vec!["tokens.transfer".to_string()], 0)]
+        );
+        let calls = sends_again(&mut broker, &tokens, 9);
+        assert_eq!(
+            (
+                methods(&calls),
+                top_ups(&meter),
+                broker.fuel_app(),
+                all_said_of_fuel(&broker)
+            ),
+            (
+                vec![SUBMIT],
+                1,
+                None,
+                vec!["fuel is not kept up: the fuel app meter's client plugin has no top_up"]
+            )
+        );
+
+        let mut broker = Broker::new("alice", "c");
+        broker.set_fuel_app("meter");
+        let meter = Fake::default();
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert!(calls.is_empty());
+        meter.send_next(Envelope {
+            in_reply_to: Some(meter.last().request),
+            method: "error".into(),
+            body: psio::to_pssz(&"no such method: refuel".to_string()),
+            ..Envelope::default()
+        });
+        assert_eq!(methods(&poke(&mut broker, "meter")), [SUBMIT]);
+        let calls = sends_again(&mut broker, &tokens, 9);
+        assert_eq!(
+            (
+                methods(&calls),
+                top_ups(&meter),
+                broker.fuel_app(),
+                all_said_of_fuel(&broker)
+            ),
+            (
+                vec![],
+                2,
+                Some("meter"),
+                vec!["fuel: nothing added to tokens's transaction (the fuel app did not answer)"]
+            )
+        );
+    }
+
+    /// NO ANSWER IS NOT "NOBODY BILLS". The host is asked and says nothing:
+    /// the transaction waits the fuel step's own time and no longer
+    /// ([`FUEL_TIMEOUT_MS`]), then goes on as it was, with nobody asked
+    /// for fuel. NOTHING IS KEPT: the second transaction asks the host
+    /// again. This time the host says it could not read it: what waited
+    /// goes on at once, still nothing is kept, and the log has said once
+    /// that the host cannot say. Then its answer comes, late, with nothing
+    /// waiting for it: it is the host's word all the same, and the third
+    /// transaction asks that app's plugin and the host nothing.
+    #[test]
+    fn a_host_that_does_not_say_who_bills_in_time_is_asked_again_at_the_next_transaction() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let meter = Fake::default();
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(methods(&calls), [WHO_BILLS]);
+        broker.expire(FUEL_TIMEOUT_MS - 1, 0);
+        assert!(broker.pump().is_empty());
+        broker.expire(FUEL_TIMEOUT_MS + 1, 0);
+        assert_eq!(
+            each_submitted(&broker.pump()),
+            [(vec!["tokens.transfer".to_string()], 0)]
+        );
+        // Not kept as "nobody": the host is asked again.
+        let calls = sends_again(&mut broker, &tokens, 9);
+        assert_eq!(
+            (methods(&calls), broker.fuel_app()),
+            (vec![WHO_BILLS], None)
+        );
+        broker.who_bills_not_said();
+        assert_eq!(methods(&broker.pump()), [SUBMIT]);
+        assert_eq!(
+            all_said_of_fuel(&broker),
+            ["fuel is not kept up while the host cannot say who bills: it is asked again at each transaction"]
+        );
+        // Its late answer is kept.
+        broker.who_bills_said("meter");
+        assert!(broker.pump().is_empty());
+        let calls = sends_again(&mut broker, &tokens, 11);
+        assert_eq!((methods(&calls), top_ups(&meter)), (vec![], 1));
+    }
+
+    /// THE WAIT FOR THE HOST'S WORD IS AMONG THE DEADLINES THE HOST IS
+    /// TOLD, AND A QUESTION OPEN TO THE PERSON MOVES IT, as it moves the
+    /// fuel app's own time: a host that sleeps until the broker's next
+    /// deadline wakes for it, the time a question stood open is not
+    /// counted, and once the wait ended it is nobody's deadline any more.
+    #[test]
+    fn the_wait_for_who_bills_is_among_the_deadlines_and_moves_by_a_pause() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(methods(&calls), [WHO_BILLS]);
+        assert_eq!(broker.next_deadline(), Some(FUEL_TIMEOUT_MS));
+        // A question stood open for 100 ms of this time.
+        broker.expire(FUEL_TIMEOUT_MS + 1, 100);
+        assert_eq!(
+            (methods(&broker.pump()), broker.next_deadline()),
+            (vec![], Some(FUEL_TIMEOUT_MS + 100))
+        );
+        broker.expire(FUEL_TIMEOUT_MS + 100, 0);
+        assert_eq!(methods(&broker.pump()), [SUBMIT]);
+        assert!(
+            broker
+                .next_deadline()
+                .map_or(true, |at| at > FUEL_TIMEOUT_MS + 100),
+            "{:?}",
+            broker.next_deadline()
+        );
+    }
+
+    /// AN ANSWER THAT IS NO ACCOUNT'S NAME IS NO ANSWER: what waited goes
+    /// on with nobody asked for fuel, nothing is kept, and the next
+    /// transaction asks the host again.
+    #[test]
+    fn a_host_answer_that_is_no_accounts_name_is_not_kept() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let (_view, tokens, calls) = a_send(&mut broker);
+        assert_eq!(methods(&calls), [WHO_BILLS]);
+        broker.who_bills_said("Meter/view");
+        assert_eq!(methods(&broker.pump()), [SUBMIT]);
+        assert_eq!(methods(&sends_again(&mut broker, &tokens, 9)), [WHO_BILLS]);
+    }
+
+    /// A HOST THAT NAMED THE FUEL APP ITSELF IS NOT ASKED WHO BILLS, though
+    /// it said it answers: neither where it named an app (that app's
+    /// plugin is asked at once) nor where it named nobody (handed out at
+    /// once). AND A HOST THAT NEVER SAID IT ANSWERS IS NEVER ASKED: where
+    /// it named an app, that app's plugin is asked at once, as it always
+    /// was (a host that knows the name and has no answer to give); where
+    /// it named nobody, its transaction is handed out at once, with
+    /// nobody asked for fuel.
+    #[test]
+    fn a_host_that_named_the_fuel_app_or_never_said_it_answers_is_not_asked_who_bills() {
+        let mut seen = Vec::new();
+        for (case, says, named) in [
+            ("names an app", true, Some("meter")),
+            ("names nobody", true, Some("")),
+            ("names an app, never said it answers", false, Some("meter")),
+            ("never said it answers", false, None),
+        ] {
+            let mut broker = Broker::new("alice", "c");
+            broker.set_host_says_who_bills(says);
+            if let Some(app) = named {
+                broker.set_fuel_app(app);
+            }
+            let meter = Fake::default();
+            broker.add_plugin("meter", Box::new(meter.clone()));
+            let (_view, _tokens, calls) = a_send(&mut broker);
+            seen.push(format!(
+                "{case}: host calls [{}], meter asked {}",
+                methods(&calls).join(" "),
+                top_ups(&meter)
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                "names an app: host calls [], meter asked 1",
+                "names nobody: host calls [submit], meter asked 0",
+                "names an app, never said it answers: host calls [], meter asked 1",
+                "never said it answers: host calls [submit], meter asked 0",
+            ]
+        );
+    }
+
+    /// A host that adds plugins itself and says who bills (a browser's) is
+    /// asked the one after the other: who bills, then to add THAT app's
+    /// plugin.
+    #[test]
+    fn a_host_that_says_who_bills_and_adds_plugins_itself_is_asked_for_that_apps_plugin() {
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        broker.set_host_loads(true);
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        assert_eq!(methods(&calls), [WHO_BILLS]);
+        broker.who_bills_said("meter");
+        assert_eq!(
+            broker
+                .pump()
+                .iter()
+                .map(|call| (
+                    call.method.clone(),
+                    psio::from_pssz::<String>(&call.body).unwrap_or_default()
+                ))
+                .collect::<Vec<_>>(),
+            [(LOAD_FUEL.to_string(), "meter".to_string())]
+        );
+    }
+
+    /// WHAT HOLDS FOR A FUEL APP THE HOST NAMED BY ITS SETTING HOLDS FOR
+    /// ONE IT NAMED BY ITS ANSWER. Three rounds, each with a broker of its
+    /// own whose host is asked and says `meter`, compared as one table:
+    ///   - meter's own transaction: nobody is asked to top up (it would
+    ///     be asking itself);
+    ///   - the wallet's transaction that already holds an action of
+    ///     meter's service: nobody is asked;
+    ///   - the wallet's transaction, for which meter's plugin has the
+    ///     plugin of `accounts` add the action of the service it fronts:
+    ///     NOTHING leads, and the log names the service.
+    #[test]
+    fn a_fuel_app_the_host_named_by_its_answer_is_held_as_one_named_by_its_setting() {
+        let mut seen = Vec::new();
+
+        // meter's own transaction.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let meter = Fake::default();
+        meter.send_next(Envelope {
+            to: "host".into(),
+            method: "submit".into(),
+            request: 4,
+            body: psio::to_pssz(&(action("buy_disk"),)),
+            ..Envelope::default()
+        });
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        let asked = methods(&broker.pump()).join(" ");
+        broker.who_bills_said("meter");
+        seen.push(format!(
+            "its own: host asked [{asked}]; handed out {}; meter asked {}",
+            handed_out(&broker.pump()),
+            top_ups(&meter)
+        ));
+
+        // The wallet opens a transaction, adds its action, has meter's
+        // plugin add one of meter's service, and submits.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let (view, tokens, meter) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        view.send_next(request("tokens", "send", 1));
+        broker.add_view("tokens", Box::new(view));
+        broker.pump();
+        let at_tokens = tokens.last().request;
+        tokens.send_next(host_request("tx_open", 1, vec![], at_tokens));
+        poke(&mut broker, "tokens");
+        let handle: u64 = psio::from_pssz(&answer_to(&tokens, 1).body).unwrap();
+        tokens.send_next(host_request(
+            "tx_add",
+            2,
+            psio::to_pssz(&(handle, action("transfer"))),
+            at_tokens,
+        ));
+        tokens.send_next(Envelope {
+            on_behalf_of: Some(at_tokens),
+            ..request("meter", "charge", 3)
+        });
+        poke(&mut broker, "tokens");
+        let at_meter = meter.last().request;
+        meter.send_next(host_request(
+            "tx_add",
+            5,
+            psio::to_pssz(&(handle, action("charge"))),
+            at_meter,
+        ));
+        poke(&mut broker, "meter");
+        tokens.send_next(host_request(
+            "tx_submit",
+            9,
+            psio::to_pssz(&(handle,)),
+            at_tokens,
+        ));
+        let asked = methods(&poke(&mut broker, "tokens")).join(" ");
+        broker.who_bills_said("meter");
+        seen.push(format!(
+            "holds its service's action: host asked [{asked}]; handed out {}; meter asked {}",
+            handed_out(&broker.pump()),
+            top_ups(&meter)
+        ));
+
+        // meter's plugin, asked to top up, has accounts add the action of
+        // the service it fronts, adds its own and answers.
+        let mut broker = Broker::new("alice", "c");
+        broker.set_host_says_who_bills(true);
+        let (meter, accounts) = (Fake::default(), Fake::default());
+        broker.add_plugin("meter", Box::new(meter.clone()));
+        broker.add_plugin("accounts", Box::new(accounts.clone()));
+        let (_view, _tokens, calls) = a_send(&mut broker);
+        let asked = methods(&calls).join(" ");
+        broker.who_bills_said("meter");
+        broker.pump();
+        let top_up = meter.seen().into_iter().find(|e| e.method == TOP_UP);
+        if let Some(top_up) = top_up {
+            let (handle,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+            meter.send_next(Envelope {
+                on_behalf_of: Some(top_up.request),
+                ..request("accounts", "set_code", 7)
+            });
+            poke(&mut broker, "meter");
+            accounts.send_next(host_request(
+                "tx_add",
+                5,
+                psio::to_pssz(&(handle, for_service("setcode", "setCode"))),
+                accounts.last().request,
+            ));
+            poke(&mut broker, "accounts");
+            meter.send_next(host_request(
+                "tx_add",
+                8,
+                psio::to_pssz(&(handle, action("refresh_res"))),
+                top_up.request,
+            ));
+            meter.send_next(Envelope {
+                in_reply_to: Some(top_up.request),
+                method: "ok".into(),
+                ..Envelope::default()
+            });
+            let calls = poke(&mut broker, "meter");
+            seen.push(format!(
+                "adds an account-control action: host asked [{asked}]; handed out {}; said [{}]",
+                handed_out(&calls),
+                all_said_of_fuel(&broker).join(" | ")
+            ));
+        } else {
+            seen.push(format!(
+                "adds an account-control action: host asked [{asked}]; meter was not asked to top up"
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                "its own: host asked [who_bills]; handed out [meter.buy_disk] with 0 leading; meter asked 0",
+                "holds its service's action: host asked [who_bills]; handed out [tokens.transfer + meter.charge] with 0 leading; meter asked 0",
+                "adds an account-control action: host asked [who_bills]; handed out [tokens.transfer] with 0 leading; \
+                 said [fuel: the fuel app's plugins added an action of setcode: nothing is added in front of tokens's transaction]",
+            ]
+        );
     }
 
     /// The exchange's view asks its plugin, which asks the wallet's while serving that: the two fakes and what the plugin is serving.
