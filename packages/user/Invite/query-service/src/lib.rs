@@ -798,9 +798,18 @@ mod service {
         /// What a gift invite costs beyond what it gives, and what
         /// `inviter` has on deposit with the invite service to pay for one.
         fn quote(&self, inviter: AccountNumber) -> Quote {
-            let Some(token) = virtual_server::Wrapper::call()
-                .get_billing_token()
-                .filter(|_| virtual_server::Wrapper::call().is_billing_enabled())
+            // WHOEVER BILLS is asked: the account `transact` names
+            // (`getBillingService`; the null account: nobody), by the
+            // resource service's actions, which the invite service's own
+            // list states (packages/user/Invite/src/Invite.cpp). No billing
+            // account is named here. Where nobody bills there is no token
+            // and no cost: the quote says so.
+            let billing = transact::Wrapper::call().getBillingService();
+            let bills = || virtual_server::Wrapper::call_to(billing);
+            let Some(token) = (billing.value != 0)
+                .then(|| bills().get_billing_token())
+                .flatten()
+                .filter(|_| bills().is_billing_enabled())
             else {
                 return Quote {
                     billing: false,

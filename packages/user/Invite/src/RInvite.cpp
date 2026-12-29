@@ -3,6 +3,7 @@
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
 #include <services/system/HttpServer.hpp>
+#include <services/system/Transact.hpp>
 #include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
 #include <services/user/Tokens.hpp>
@@ -18,6 +19,23 @@ namespace UserService
    namespace InviteNs
    {
       using namespace psibase;
+
+      // The token resources are billed in, asked of WHOEVER BILLS: the
+      // account `transact` names (`Transact::getBillingService`), by the
+      // action the invite service's own list states (Invite.cpp, "what an
+      // invite service asks of the service that bills"). Nothing where
+      // nobody bills, and before whoever bills has named a token. No
+      // billing account is named here.
+      namespace
+      {
+         std::optional<std::uint32_t> tokenBilledIn()
+         {
+            auto billing = to<SystemService::Transact>().getBillingService();
+            if (billing == AccountNumber{})
+               return std::nullopt;
+            return to<SystemService::VirtualServer>(billing).get_billing_token();
+         }
+      }  // namespace
 
       struct InviteEvent
       {
@@ -93,17 +111,14 @@ namespace UserService
 
          /// The token an invite is paid for in: the one resources are billed in. Its
          /// number in the token service on `tokens`; nothing where billing is not
-         /// initialized.
-         std::optional<std::uint32_t> billingToken() const
-         {
-            return to<SystemService::VirtualServer>().get_billing_token();
-         }
+         /// initialized, and where nobody bills.
+         std::optional<std::uint32_t> billingToken() const { return tokenBilledIn(); }
 
          /// This query returns the current cost of creating an invite, with a 50% buffer added to account for possible
          /// resource cost increases between when the query is made and when the invite is created.
          auto getInviteCost(uint16_t numAccounts) const
          {
-            auto id    = to<SystemService::VirtualServer>().get_billing_token();
+            auto id    = tokenBilledIn();
             auto token = id ? to<Tokens>().getToken(*id) : std::optional<TokensToken>{};
             if (!token.has_value())
             {

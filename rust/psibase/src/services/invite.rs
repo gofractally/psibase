@@ -65,7 +65,9 @@ pub struct GiftRecord {
     pub id: u32,
     /// Who made the invite and paid for it
     pub inviter: AccountNumber,
-    /// The token `fuel` and `gift` are in: the one resources are billed in
+    /// The token `fuel` and `gift` are in: the one resources were billed in
+    /// when the invite was made. 0 where nobody billed then: there was no
+    /// token, and both amounts are 0.
     pub token: u32,
     /// What the new account is given as fuel, in the token's smallest unit
     pub fuel: crate::services::token_types::Quantity,
@@ -201,6 +203,11 @@ mod service {
     /// record holds no favor (0) and nothing is called when it is used. An
     /// invite nobody used gives `fuel + gift` back to the sender's deposit:
     /// by `delInvite`, or, once it has expired, by anybody's `reclaim`.
+    ///
+    /// WHERE NOBODY BILLS (`transact` names no billing service) there is no
+    /// fuel and no token to give in: the invite is made with `fuel` 0 and
+    /// `gift` 0, and with those only. Nothing is taken from a deposit, its
+    /// record holds token 0, and it makes its one account like any other.
     #[action]
     fn giftInvite(inviteId: u32, payload: Vec<u8>, fuel: Quantity, gift: Quantity) -> u32 {
         unimplemented!()
@@ -215,7 +222,8 @@ mod service {
     }
 
     /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the
-    /// fuel of the invite's credential. Nothing where billing is off.
+    /// fuel of the invite's credential. Nothing where billing is off, and
+    /// where nobody bills.
     #[action]
     fn getGiftCost() -> Quantity {
         unimplemented!()

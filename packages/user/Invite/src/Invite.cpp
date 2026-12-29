@@ -64,6 +64,91 @@ namespace
       return Native::tables(KvMode::read).open<CodeTable>().get(Favor::service).has_value();
    }
 
+   // WHAT AN INVITE SERVICE ASKS OF THE SERVICE THAT BILLS: the one list.
+   //
+   // No billing account is named in this service, in its query services,
+   // in the credential service or in a node's sign-up service. WHICH
+   // ACCOUNT BILLS IS `transact`'S TO SAY (`Transact::getBillingService`;
+   // the null account: nobody), and whatever account it names is called by
+   // the actions below. They are the resource service's own
+   // (VirtualServer.hpp declares them, and its account is used nowhere
+   // here). `transact` calls the same account by BillingInterface.hpp;
+   // these TEN ACTIONS ARE BEYOND THAT INTERFACE, and no interface file
+   // states them: a service that bills on a network with invites answers
+   // every one, with these names, arguments and answers.
+   //
+   //   asked by `invite` (this file, RInvite.cpp, the query service):
+   //     is_billing_enabled() -> bool
+   //     get_billing_token() -> optional<u32>     the token of `tokens` an
+   //                                              invite is paid for in
+   //     std_buffer_cost() -> Quantity            a new account's fuel, for
+   //                                              an invite that names none
+   //     get_net_cost(bytes: u64) -> Quantity     what the transaction that
+   //     get_cpu_cost(ns: u64) -> Quantity        uses an invite is expected
+   //     get_disk_cost(bytes: u64) -> Quantity    to cost
+   //     set_inviter(account, inviter)            taken from `invite` alone,
+   //                                              once for a new account
+   //   asked by `credential`, as `cred-sys` (packages/system/Credentials):
+   //     bill_to_sub(sub_account: string)         the running transaction is
+   //                                              billed to that reserve
+   //     del_res_sub(sub_account: string)         the reserve of a consumed
+   //                                              credential is emptied
+   //   asked by a node's sign-up service, as its inviting account
+   //   (packages/local/XSignup):
+   //     get_resources(user) -> {fuel: u64, escrow: u64}
+   //
+   // AND WHERE IT HOLDS FUEL, by these numbers of the `tokens` service
+   // (`VirtualServer::fuelAddress`, with the billing account as trustee):
+   //
+   //     an account's fuel      {billing, account, kind 31, no tag}
+   //     a named reserve of it  {billing, account, kind 32, tag}: the tag is
+   //                            the first 8 bytes of the sha-256 of the
+   //                            name as a little-endian number, 1 where
+   //                            that is 0. A credential's reserve is
+   //                            `cred-sys`'s, named by the credential's
+   //                            number in decimal.
+   //
+   //   It has accepted its billing token and offers both kinds in it, so
+   //   that anybody's transfer into either lands (what `init_billing`
+   //   leaves).
+   //
+   // WHERE NOBODY BILLS none of this is asked of anybody: an invite is made
+   // and used with no fuel and no reserve, nothing is charged, and nobody
+   // is told who invited whom. There is no token then either (the token an
+   // invite gives in is the one resources are billed in), so an invite
+   // gives nothing: `makeGift`.
+   struct Billing
+   {
+      // The account that bills; the null account where nobody does.
+      AccountNumber account;
+
+      // Asked of `transact`, now. (A call that fails aborts the action: a
+      // read that fails is never taken for "nobody bills".)
+      static Billing now() { return Billing{to<Transact>().getBillingService()}; }
+
+      // Whether anybody bills
+      bool named() const { return account != AccountNumber{}; }
+      // The account that bills, by the actions of the list above
+      Actor<VirtualServer> service() const { return to<VirtualServer>(account); }
+      // Whether resources are charged for: somebody bills, and has
+      // switched billing on.
+      bool enabled() const { return named() && service().is_billing_enabled(); }
+      // The token resources are billed in: what an invite is paid for in.
+      // Nothing where nobody bills, and before whoever bills has named one.
+      std::optional<std::uint32_t> token() const
+      {
+         if (!named())
+            return std::nullopt;
+         return service().get_billing_token();
+      }
+      // Where the account that bills holds the fuel of `owner`, or the
+      // reserve of it that is named. Only where somebody bills.
+      TokensAddress fuelOf(AccountNumber owner, std::string_view reserve = {}) const
+      {
+         return VirtualServer::fuelAddress(account, owner, reserve);
+      }
+   };
+
    TimePointSec currentTime()
    {
       return std::chrono::time_point_cast<Seconds>(getStatus().current.time);
@@ -115,7 +200,7 @@ void Invite::init()
 
 namespace
 {
-   Quantity get_create_action_reserve()
+   Quantity get_create_action_reserve(const Billing& billing)
    {
       // The basic action previously measured 293 network bytes and 318
       // billed storage bytes. Allow for a string argument up to 24 bytes,
@@ -127,32 +212,33 @@ namespace
       const uint64_t CREATE_ACTION_CPU_NS     = 7000000;
       const uint64_t CREATE_ACTION_DISK_BYTES = 320 + extraDisk;
 
-      auto virtualServer = to<VirtualServer>();
-      auto net_cost      = virtualServer.get_net_cost(CREATE_ACTION_NET_BYTES);
-      auto cpu_cost      = virtualServer.get_cpu_cost(CREATE_ACTION_CPU_NS);
-      auto disk_cost     = virtualServer.get_disk_cost(CREATE_ACTION_DISK_BYTES);
+      auto bills     = billing.service();
+      auto net_cost  = bills.get_net_cost(CREATE_ACTION_NET_BYTES);
+      auto cpu_cost  = bills.get_cpu_cost(CREATE_ACTION_CPU_NS);
+      auto disk_cost = bills.get_disk_cost(CREATE_ACTION_DISK_BYTES);
 
       auto create_act_cost = (net_cost + cpu_cost + disk_cost);
       create_act_cost += create_act_cost / 10;  // 10% buffer for additional resource leeway
       return create_act_cost;
    }
 
-   Quantity get_std_buffer_reserve()
+   Quantity get_std_buffer_reserve(const Billing& billing)
    {
-      return to<VirtualServer>().std_buffer_cost();
+      return billing.service().std_buffer_cost();
    }
 
 }  // namespace
 
 Quantity Invite::getInvCost(uint16_t numAccounts)
 {
-   if (!to<VirtualServer>().is_billing_enabled())
+   auto billing = Billing::now();
+   if (!billing.enabled())
    {
       return 0;
    }
 
-   auto create_action_reserve = get_create_action_reserve();
-   auto buffer_reserve        = get_std_buffer_reserve();
+   auto create_action_reserve = get_create_action_reserve(billing);
+   auto buffer_reserve        = get_std_buffer_reserve(billing);
 
    Quantity reserve_per_account = create_action_reserve + buffer_reserve;
    return reserve_per_account * numAccounts;
@@ -161,9 +247,11 @@ Quantity Invite::getInvCost(uint16_t numAccounts)
 namespace
 {
    // The token resources are billed in: what an invite is paid for in.
-   std::uint32_t billingToken()
+   // Refused where there is none: nobody bills, or whoever bills has
+   // named no token yet.
+   std::uint32_t billingToken(const Billing& billing)
    {
-      auto token = to<VirtualServer>().get_billing_token();
+      auto token = billing.token();
       check(token.has_value(), billingTokenDNE.data());
       return *token;
    }
@@ -194,7 +282,7 @@ namespace
 
 void Invite::openDeposits()
 {
-   auto token = billingToken();
+   auto token = billingToken(Billing::now());
    using Terms = Tokens::Terms;
    // This service accepts the billing token: a trustee holds only a token
    // it has accepted, and offers nothing in one it has not.
@@ -219,7 +307,8 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
    auto              fingerprint = invPayload.fingerprint;
 
    auto sender    = getSender();
-   auto isBilling = to<VirtualServer>().is_billing_enabled();
+   auto billing   = Billing::now();
+   auto isBilling = billing.enabled();
 
    check(fingerprint.size() == 32, fprintInvalid.data());
    Checksum256 fingerprint_checksum;
@@ -232,9 +321,9 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
    if (isBilling)
    {
-      auto token                 = billingToken();
-      auto create_action_reserve = get_create_action_reserve();
-      auto gas_tank_reserve      = get_std_buffer_reserve();
+      auto token                 = billingToken(billing);
+      auto create_action_reserve = get_create_action_reserve(billing);
+      auto gas_tank_reserve      = get_std_buffer_reserve(billing);
       auto sum                   = create_action_reserve + gas_tank_reserve;
       if (numAccounts > 0)
       {
@@ -259,10 +348,11 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
          // The rest of the resources go to the credential, to subsidize the `create` action,
          // which could (via hooks) require more resources than the simple default `createAccount` action.
-         // A credential's fuel is the reserve of `cred-sys` under the credential's number.
+         // A credential's fuel is the reserve of `cred-sys` under the credential's number,
+         // with the account that bills.
          auto credential_resources = resources - resource_buffers_reserve;
          moveFunds(token, deposit,
-              VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, std::to_string(cid)),
+              billing.fuelOf(Credentials::CREDENTIAL_SENDER, std::to_string(cid)),
               credential_resources, "");
       }
    }
@@ -317,7 +407,8 @@ namespace
 
 Quantity Invite::getGiftCost()
 {
-   if (!to<VirtualServer>().is_billing_enabled())
+   auto billing = Billing::now();
+   if (!billing.enabled())
       return 0;
    // The gift transaction before adding the full account name and its
    // index (64 extra billed bytes at most) measured in the tester
@@ -333,15 +424,15 @@ Quantity Invite::getGiftCost()
    const uint64_t GIFT_CPU_NS     = 20000000;
    const uint64_t GIFT_DISK_BYTES = 2048;
 
-   auto virtualServer = to<VirtualServer>();
-   auto cost          = virtualServer.get_net_cost(GIFT_NET_BYTES) +
-                        virtualServer.get_cpu_cost(GIFT_CPU_NS) +
-                        virtualServer.get_disk_cost(GIFT_DISK_BYTES);
+   auto bills = billing.service();
+   auto cost  = bills.get_net_cost(GIFT_NET_BYTES) + bills.get_cpu_cost(GIFT_CPU_NS) +
+                bills.get_disk_cost(GIFT_DISK_BYTES);
    // Half as much again: the invite may be used a week from now, at other
    // prices. What the transaction does not use is not given back (it is the
    // credential's fuel, which the billing service keeps when the credential
    // is consumed); if prices rose beyond this, anybody may add to the
-   // credential's fuel (`vserver.cred-sys.<reserve of the credential's id>`).
+   // credential's fuel (the reserve of `cred-sys` under the credential's
+   // id, with the account that bills).
    cost += cost / 2;
    return cost;
 }
@@ -386,13 +477,27 @@ namespace
       auto              invPayload  = psio::from_pssz<InvPayload>(payloadChars);
       auto              fingerprint = invPayload.fingerprint;
       auto              sender      = getSender();
-      auto              token       = billingToken();
+      auto              billing     = Billing::now();
+      // The token the invite gives in: the one resources are billed in.
+      // Where somebody bills there must be one (asked first, as it always
+      // was); where nobody bills there is none, and the record holds 0.
+      std::uint32_t token = billing.named() ? billingToken(billing) : 0;
 
       check(fingerprint.size() == 32, fprintInvalid.data());
       Checksum256 fingerprint_checksum;
       std::memcpy(fingerprint_checksum.data(), fingerprint.data(), 32);
 
-      check(fuel.value > 0 || gift.value > 0, giftEmpty.data());
+      // WHERE NOBODY BILLS THE INVITE GIVES NOTHING, AND IS MADE: there is
+      // no fuel on such a network, and no token to give in. So both
+      // amounts are 0 there, and an amount above 0 is refused in words of
+      // its own; the record holds token 0 and no amount, nothing is taken
+      // from a deposit, no reserve is paid, and nothing is asked of any
+      // billing account. Where somebody bills, an invite gives something,
+      // as it always did.
+      if (billing.named())
+         check(fuel.value > 0 || gift.value > 0, giftEmpty.data());
+      else
+         check(fuel.value == 0 && gift.value == 0, nothingToGiveIn.data());
       check(fuel.value <= Invite::favorMax && gift.value <= Invite::favorMax, giftTooLarge.data());
       uint64_t total = fuel.value + gift.value;
       // The favor as `favor` will record it: reckoned now, and an amount it
@@ -402,8 +507,10 @@ namespace
       // and its gift, its record holds 0, and nothing is called when it is
       // used (`redeem` goes by the record). Nothing is reckoned then, so
       // the token's places are not asked either.
+      // (An invite that gives nothing records none either: where nobody
+      // bills there is no amount to record, and no token to ask the places of.)
       uint64_t favor = 0;
-      if (!fromHost && keepsFavors())
+      if (!fromHost && total > 0 && keepsFavors())
          favor = toFavorUnits(token, total);
 
       auto inviteTable = self.open<InviteTable>(KvMode::readWrite);
@@ -416,18 +523,22 @@ namespace
       auto expires = to<Credentials>().get_expiry_date(cid);
       check(expires.has_value(), inviteCorrupted.data());
 
-      // The escrows opened below take their settings from these offers
-      self.openDeposits();
-      auto reserve = self.getGiftCost();
-      auto deposit = depositOf(sender);
-      check(to<Tokens>().getEscrow(token, deposit).amount >= total + reserve.value,
-            notEnoughDeposited.data());
-      // The fuel and the gift are held for the new account; nothing else is.
-      moveFunds(token, deposit, heldFor(sender, inviteId), Quantity{total}, "");
-      // The credential's fuel pays for the transaction that creates the account.
-      moveFunds(token, deposit,
-                VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, std::to_string(cid)),
-                reserve, "");
+      if (billing.named())
+      {
+         // The escrows opened below take their settings from these offers
+         self.openDeposits();
+         auto reserve = self.getGiftCost();
+         auto deposit = depositOf(sender);
+         check(to<Tokens>().getEscrow(token, deposit).amount >= total + reserve.value,
+               notEnoughDeposited.data());
+         // The fuel and the gift are held for the new account; nothing else is.
+         moveFunds(token, deposit, heldFor(sender, inviteId), Quantity{total}, "");
+         // The credential's fuel pays for the transaction that creates the
+         // account: its reserve with the account that bills.
+         moveFunds(token, deposit,
+                   billing.fuelOf(Credentials::CREDENTIAL_SENDER, std::to_string(cid)), reserve,
+                   "");
+      }
 
       inviteTable.put(InviteRecord{
           .id          = inviteId,
@@ -501,10 +612,16 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
    else
       to<AuthSig::AuthSig>().newAccount(newAccount, owner, active, invite->inviter);
    // The new account's inviter, for the inviter's commission on the fees the
-   // account pays (`vserver`): told once, here, for a gift invite and a plain
-   // one alike, and whether or not billing is on. The inviter is the account
-   // that made the invite, so it exists and is never `vserver` itself.
-   to<VirtualServer>().set_inviter(newAccount, invite->inviter);
+   // account pays: told to the account that bills, once, here, for a gift
+   // invite and a plain one alike, and whether or not it has switched
+   // billing on. The inviter is the account that made the invite, so it
+   // exists (the billing service refuses itself as one). WHERE NOBODY BILLS
+   // NOBODY IS TOLD: there are no fees, and so no commission on them; the
+   // new account's inviter is on its own record all the same (`auth-sig`:
+   // its recovery partner) and on the invite's.
+   auto billing = Billing::now();
+   if (billing.named())
+      billing.service().set_inviter(newAccount, invite->inviter);
 
    auto giftTable = Tables().open<GiftTable>();
    auto gift      = giftTable.get(invite->id);
@@ -512,8 +629,13 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
    {
       auto held = heldFor(invite->inviter, invite->id);
       // All of the fuel is the new account's fuel: nothing is measured against
-      // a standard buffer and nothing goes back to the inviter.
-      moveFunds(gift->token, held, VirtualServer::fuelAddress(newAccount), gift->fuel, "");
+      // a standard buffer and nothing goes back to the inviter. It is paid to
+      // whoever bills NOW. Where nobody does and the invite holds fuel (it
+      // was made while a service billed) the fuel is paid to nobody: it
+      // stays with the invite, and returns to the inviter's deposit when the
+      // invite is closed (`closeInvite`).
+      if (billing.named())
+         moveFunds(gift->token, held, billing.fuelOf(newAccount), gift->fuel, "");
       // The gift WAITS for the account (`{invite, account, pending}`): it has
       // not accepted the token, and nothing lands in a balance without its
       // owner's act. It accepts the token and takes it.
@@ -538,9 +660,9 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
       gift->account = newAccount;
       giftTable.put(*gift);
    }
-   else if (to<VirtualServer>().is_billing_enabled())
+   else if (billing.enabled())
    {
-      auto token   = billingToken();
+      auto token   = billingToken(billing);
       auto held    = heldFor(invite->inviter, invite->id);
       auto balance = to<Tokens>().getEscrow(token, held).amount;
 
@@ -548,11 +670,11 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
       // for the new account, only use what's needed - This leaves more resources available per
       // account for the rest.
       uint64_t per_account     = balance.value / (invite->numAccounts + 1);
-      uint64_t std_buffer_cost = to<VirtualServer>().std_buffer_cost().value;
+      uint64_t std_buffer_cost = billing.service().std_buffer_cost().value;
       uint64_t amount          = std::min(per_account, std_buffer_cost);
 
       // The new account's fuel
-      moveFunds(token, held, VirtualServer::fuelAddress(newAccount), Quantity{amount}, "");
+      moveFunds(token, held, billing.fuelOf(newAccount), Quantity{amount}, "");
 
       if (invite->numAccounts == 0)
       {
@@ -593,8 +715,25 @@ namespace
    Quantity closeInvite(Invite& self, const InviteRecord& invite, uint8_t unusedState,
                         std::string_view event)
    {
+      auto giftTable = self.open<GiftTable>(KvMode::readWrite);
+      auto gift      = giftTable.get(invite.id);
+
+      // THE TOKEN WHAT THE INVITE HOLDS IS IN. A gift invite's record says
+      // it: the token the invite was made in, whoever bills now (0: it was
+      // made where nobody billed, and holds nothing). A plain invite has no
+      // record of it: what it holds is in the token resources are billed in
+      // now, and where nobody bills now nothing is looked for.
+      std::optional<std::uint32_t> token;
+      if (gift.has_value())
+      {
+         if (gift->token != 0)
+            token = gift->token;
+      }
+      else
+         token = Billing::now().token();
+
       Quantity refund = 0;
-      if (auto token = to<VirtualServer>().get_billing_token())
+      if (token)
       {
          // What the invite still holds goes back to the inviter's deposit
          auto held = heldFor(invite.inviter, invite.id);
@@ -603,8 +742,7 @@ namespace
                    "Unused invite resources returned");
       }
 
-      auto giftTable = self.open<GiftTable>(KvMode::readWrite);
-      if (auto gift = giftTable.get(invite.id); gift.has_value() && gift->state == GiftState::open)
+      if (gift.has_value() && gift->state == GiftState::open)
       {
          gift->state = unusedState;
          giftTable.put(*gift);
@@ -672,7 +810,7 @@ Quantity Invite::getDeposit(AccountNumber inviter)
    // An inviter's deposit is theirs and this service's to read: only this
    // service's own accounts (its query services) are told.
    check(getSender().base() == Invite::service, "permission denied: a deposit is read by the invite service's own query service");
-   auto token = to<VirtualServer>().get_billing_token();
+   auto token = Billing::now().token();
    if (!token)
       return 0;
    return to<Tokens>().getEscrow(*token, depositOf(inviter)).amount;

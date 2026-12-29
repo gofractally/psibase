@@ -67,6 +67,14 @@ cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its 
          `del_res_sub` when a credential is consumed). It calls the account `transact`
          names (`getBillingService`), and none where `transact` names nobody
          (gofractally/psibase#3553, #3559)
+cut      c++: packages/user/Invite/src/Invite.cpp, RInvite.cpp and the query service
+         (query-service/src/lib.rs) called `vserver` by its name: whether billing is on,
+         the billing token, the prices an invite is reckoned from, `set_inviter`, and the
+         fuel addresses with `vserver` as trustee. They ask the account `transact` names;
+         where it names nobody an invite is made and used with no fuel, no reserve and no
+         token, and gives nothing. Invite.cpp holds THE ONE LIST of what the invite road
+         asks of a billing service: ten actions beyond the interface `transact` sends, and
+         the two fuel addresses. An open contract: no interface file states it
 
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
