@@ -436,7 +436,28 @@
 // right is red for another expectation by construction, so such a run shows that the two lines were REACHED and
 // what was read at each. It does not show that a fault of the pages would be seen at them.
 //
-//   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1] [PLANTS=1]
+// HOME'S HOST REFUSING TO END ITS SESSION (HOME_REFUSES=1). OPEN: WRITTEN BY READING AND NOT RUN YET; no line of it
+// is shown until a run is made. With the switch the walk plants a refusal ahead of the "Sign out" of 2.1 and of 6.4,
+// in the browser, as sign-out-every-app.mjs plants one for another app's host: the request that tells Home's host to
+// drop its session cookie is answered 500 and never reaches the node. Home's own frame cannot do the sign-out then,
+// and Home's page sends the tab to the sign-in page, which asks. HELD AT 2.1 AND AT 6.4 THEN: the refusal was met;
+// the sign-in page asked, once, BEFORE Home was nobody's, and its question names the account (read from the
+// question's own element); the refusal is lifted before the question is answered, and Home is nobody's after the
+// press. THE SIGN-OUT IS THEN THE SIGN-IN PAGE'S PRESS (Supervisor ui src/sign-in/leave-press.ts: for the dock, open
+// as an account, the person's sign-out), AND THE LINES AFTER IT HOLD OF THAT PRESS WHAT THEY HOLD OF HOME'S OWN
+// "SIGN OUT": 2.2 to 2.5, and 6.5 and 6.6. 6.1 is left to Home's own frame, so that 6.2 and 6.3 stand on what they
+// stood on.
+// EXPECTED BY READING, until it is run:
+//   - 2.2 and 2.3 HOLD in such a run, and are not on the open list for it (`OPEN_ON_HEAD`): a sign-in page has been
+//     opened by then, the question's, and its press ends the session at the wallet's host itself (the wallet was
+//     entered by a round of the sign-in page, so the sign-in pages' record lists it).
+//   - 2.4, 2.5, 6.5 and 6.6 hold as they do without the switch.
+//   - NOT KNOWN: what the lines of 7 to 9 show after such a 6.4, and whether 9.6 counts the planted answers among
+//     the requests that failed.
+// WHAT A RUN OF IT NEEDS: the chain named above, the keeper's, where a new person gets an account from the network's
+// front page (walk-lib `signUp`: the sign-in page's way to a new account, the sign-up service's page, a passkey).
+//
+//   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1] [PLANTS=1] [HOME_REFUSES=1]
 //       node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs
 import { ROOT, handOff, originOf } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
 import { atRest } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
@@ -445,7 +466,7 @@ import { kindOf, numberText } from "../../../Tokens/ui/e2e/names.mjs";
 
 const SWITCHES = ["VAULT_PARTITIONED", "FRAMES_PARTITIONED", "VAULT_APPROVE"];
 if (ENGINE !== "chromium" || SWITCHES.some((name) => process.env[name] !== "1")) {
-    console.error(`usage: ${SWITCHES.map((name) => `${name}=1`).join(" ")} [HASHED_USER=1] [PLANTS=1] node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs\n(Chromium only: the loader is packages/user/Vault/e2e/partitioned.mjs, and the chain is the keeper's)`);
+    console.error(`usage: ${SWITCHES.map((name) => `${name}=1`).join(" ")} [HASHED_USER=1] [PLANTS=1] [HOME_REFUSES=1] node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs\n(Chromium only: the loader is packages/user/Vault/e2e/partitioned.mjs, and the chain is the keeper's)`);
     process.exit(2);
 }
 
@@ -466,6 +487,10 @@ if (ENGINE !== "chromium" || SWITCHES.some((name) => process.env[name] !== "1"))
 //        takes the arrival up, and such an account comes back by itself (8.2). The state still arises wherever that
 //        login is not taken, and for an account made before #3413 that has met no sign-in page since.
 const OPEN_ON_HEAD = { "2.2": "2831", "2.3": "2831", "9.3": "3208" }; // prettier-ignore
+// WITH HOME_REFUSES=1 (the head of this file; not run yet) 2.2 and 2.3 are taken off the list: by reading, they hold in
+// such a run, a sign-in page having been opened and its press having ended the session at the wallet's host.
+const HOME_REFUSES = process.env.HOME_REFUSES === "1";
+if (HOME_REFUSES) for (const id of ["2.2", "2.3"]) delete OPEN_ON_HEAD[id];
 
 // THE WRONG-EXPECTATION LINES (PLANTS=1): the head of this file says what they are and what they do not show.
 const PLANTS = process.env.PLANTS === "1";
@@ -953,25 +978,72 @@ try {
     await again(["1.3", "1.4"], windowOfA, A);
 
     // ====================================================================== 2
-    /** `who` goes to Home in `tab` and presses its "Sign out": Home is nobody's. What the browser holds then, by name. */
-    const signedOutAtHome = async (tab, who) => {
+    /**
+     * HOME_REFUSES=1 (the head of this file: OPEN, not run yet). From here until `stop`, the request that tells Home's
+     * host to drop its session cookie is answered 500 in the browser and never reaches the node, as
+     * sign-out-every-app.mjs plants it for another app's host. `refused`: when each was.
+     */
+    const homeRefuses = async () => {
+        const refused = [];
+        const theDrop = (to) => to.host === AT.home && to.pathname === "/common/set-host-cookie";
+        const refusing = (route) => {
+            if (route.request().method() !== "POST") return route.fallback();
+            refused.push(Date.now());
+            return route.fulfill({ status: 500, contentType: "text/plain", headers: { "access-control-allow-origin": originOf("supervisor"), "access-control-allow-credentials": "true" }, body: "refused (planted by the walk)" });
+        };
+        let stopped = false;
+        await p.context.route(theDrop, refusing);
+        return {
+            refused,
+            stop: async () => {
+                if (stopped) return;
+                stopped = true;
+                await p.context.unroute(theDrop, refusing);
+            },
+        };
+    };
+    /**
+     * `who` goes to Home in `tab` and presses its "Sign out": Home is nobody's. What the browser holds then, by name.
+     * `refusing` (HOME_REFUSES=1, at 2.1 and 6.4): Home's host refuses to end its session until the sign-in page has
+     * asked, so that the sign-out is that page's press. Held then: the refusal was met, and the sign-in page asked,
+     * once, before Home was nobody's, naming `who`.
+     */
+    const signedOutAtHome = async (tab, who, refusing = false) => {
         p.page = tab;
         await tab.goto(`${HOME}/`).catch(() => {});
         await until(`Home as ${who.name}`, async () => hostOf(tab) === AT.home && names((await homeState(tab)).account, who));
-        await press(p, tab, tab, (await accountMenu(p)).locator('[data-do="sign-out"]'), 'Home\'s account menu: "Sign out"');
+        const planted = refusing ? await homeRefuses() : undefined;
         // (Where Home's own frame could not do it the tab goes to the sign-in page, which asks: answered, once, and said.)
         let asks = 0;
-        await until(`Home as nobody after "Sign out"`, async () => {
-            if (hostOf(tab) === AT.home) return tab.evaluate(() => !!window.__home && window.__home.account === null).catch(() => false);
-            if (!asks && hostOf(tab) === AT.signIn && (await tab.locator("#leave-go").isVisible().catch(() => false))) {
-                asks += 1;
-                await press(p, tab, tab, "#leave-go", 'the sign-in page\'s question: "Log out"');
-            }
-            return false;
-        });
-        return `Home is nobody's; the sign-in page asked ${asks} time(s) on the way; the browser's cookies (their names) then, for Home's host: ${await cookiesFor("home")}; for the wallet's host: ${await cookiesFor(WALLET)}; for the sign-in pages' host: ${await cookiesFor("supervisor")}`;
+        let question = "";
+        try {
+            await press(p, tab, tab, (await accountMenu(p)).locator('[data-do="sign-out"]'), 'Home\'s account menu: "Sign out"');
+            await until(`Home as nobody after "Sign out"`, async () => {
+                if (hostOf(tab) === AT.home) return tab.evaluate(() => !!window.__home && window.__home.account === null).catch(() => false);
+                if (!asks && hostOf(tab) === AT.signIn && (await tab.locator("#leave-go").isVisible().catch(() => false))) {
+                    asks += 1;
+                    if (planted) {
+                        // (The refusal is over before the question is answered: the press is to be done whole.)
+                        await planted.stop();
+                        question = words(await tab.locator("#leave-title").innerText().catch(() => ""));
+                    }
+                    await press(p, tab, tab, "#leave-go", 'the sign-in page\'s question: "Log out"');
+                }
+                return false;
+            });
+        } finally {
+            await planted?.stop();
+        }
+        let met = "";
+        if (planted) {
+            check(planted.refused.length > 0, `the refusal planted here was never met: nothing told Home's host to drop its session`);
+            check(asks === 1, `Home took the sign-out as done and is nobody's, with nothing asked, while its host had refused ${planted.refused.length} time(s) to end its session`);
+            check(who.spellings.some((spelling) => question.includes(spelling)), `the sign-in page's question does not name ${who.name}: it reads "${question}"`);
+            met = `; Home's host refused ${planted.refused.length} time(s) to end its session, the sign-in page asked "${question}", and the refusal was lifted before its press`;
+        }
+        return `Home is nobody's; the sign-in page asked ${asks} time(s) on the way${met}; the browser's cookies (their names) then, for Home's host: ${await cookiesFor("home")}; for the wallet's host: ${await cookiesFor(WALLET)}; for the sign-in pages' host: ${await cookiesFor("supervisor")}`;
     };
-    await walked("2.1", `${A.name} goes to Home and presses its "Sign out": Home is nobody's`, () => signedOutAtHome(windowOfA, A));
+    await walked("2.1", `${A.name} goes to Home and presses its "Sign out": Home is nobody's`, () => signedOutAtHome(windowOfA, A, HOME_REFUSES));
     /** The wallet's own address opened with nobody signed in, to where the tab rests: what stands there. */
     const openedByNobody = async (what) => {
         const from = said.length;
@@ -1335,7 +1407,7 @@ try {
         check(asked.some((one) => one === "get@vault"), `Home is ${B.name}'s again and the passkey was asked ${asked.join(", ") || "nothing"}`);
         return `the sign-in page offered "${led.row.text}"; on the way: ${met}; Home as ${B.name}`;
     });
-    await walked("6.4", `${B.name} presses Home's "Sign out" again: Home is nobody's`, () => signedOutAtHome(tabOfB, B));
+    await walked("6.4", `${B.name} presses Home's "Sign out" again: Home is nobody's`, () => signedOutAtHome(tabOfB, B, HOME_REFUSES));
     const secondOut = { asked: p.asked.length, approvals };
     let offered;
     await walked(
