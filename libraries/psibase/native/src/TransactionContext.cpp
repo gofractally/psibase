@@ -1000,10 +1000,10 @@ namespace psibase
       {
          check(byHash.refusal.empty(), Cause::argument, byHash.refusal);
          // V1 and V3, with the claim's texts; then the limits for proofs,
-         // read from the state at this call
+         // read from the state at this call (a chain that wrote none has
+         // the default of their table, as for a claim: wasmConfigOf)
          checkClaimedCode(db, byHash.codeHash);
-         const auto limits = db.kvGetOrDefault<WasmConfigRow>(
-             WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable));
+         const auto limits = wasmConfigOf(db, proofWasmConfigTable);
          // (the caller's context comes back when this is destroyed,
          // however the call ends)
          VerifyCallOpen open{*this, limits};

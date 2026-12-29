@@ -2847,20 +2847,43 @@ namespace psibase
       return deliver(names, names.size(), dest, destSize);
    }
 
+   namespace
+   {
+      // VERIFY CODE, OF EITHER KIND, OPENS, COMMITS AND ABORTS NO SECTION OF
+      // THE NODE'S OWN DATA (doc/consensus/claims-build.md, 3.2: the table
+      // of what the run of a claim is refused, and "A producer's claim").
+      // What such code decides hangs on its arguments and on the code it
+      // calls. It could open no database of a section in any case; but
+      // the calls themselves touch the state of the node's own data, and
+      // where the context writes, the first of them takes the one lock of
+      // that data until the action ends. So the three are refused
+      // outright, by the mode alone: the code a claim names by its hash
+      // and a listed verify service alike. The Rust node's
+      // no_sections_in_verify, its words and its cause.
+      void noSectionsInVerify(const DbMode& mode)
+      {
+         check(!mode.verifyOnly, Cause::refused,
+               "subjective sections are disabled during proof verification");
+      }
+   }  // namespace
+
    void NativeFunctions::checkoutSubjective()
    {
       HOST_ENTERS(checkoutSubjective);
+      noSectionsInVerify(dbMode);
       database.checkoutSubjective();
    }
    bool NativeFunctions::commitSubjective()
    {
       HOST_ENTERS(commitSubjective);
+      noSectionsInVerify(dbMode);
       return database.commitSubjective(*transactionContext.blockContext.systemContext.sockets,
                                        transactionContext.ownedSockets);
    }
    void NativeFunctions::abortSubjective()
    {
       HOST_ENTERS(abortSubjective);
+      noSectionsInVerify(dbMode);
       database.abortSubjective();
    }
 
