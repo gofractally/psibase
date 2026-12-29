@@ -460,12 +460,15 @@ namespace LocalService
    /// pages is readable by the supervisor's pages only (CORS).
    ///
    /// - `GET /status`: what is offered, and the caller's own state:
-   ///   `{open, providers: [{name, label}], guest, recovery: {account,
+   ///   `{open, why, providers: [{name, label}], guest, recovery: {account,
    ///   valid_seconds} | null, inviter, gift, fuel, unit}`. `open`: the
-   ///   node invites, its inviting account is ready and the network bills
-   ///   in a token. `gift` and `fuel`: what an invite made now would carry,
-   ///   as decimals (empty when it cannot be said); `unit`: what the token
-   ///   is called.
+   ///   node invites, its inviting account is ready and can pay for an
+   ///   invite, and the network bills in a token. `why`: where it is not
+   ///   open for a reason a visitor can be told (the node's vault is
+   ///   locked; the inviting account cannot pay for an invite), that
+   ///   reason in words; empty otherwise. `gift` and `fuel`: what an invite
+   ///   made now would carry, as decimals (empty when it cannot be said);
+   ///   `unit`: what the token is called.
    /// - `GET /check_name?name=`: `{ok, problem, taken}`.
    /// - `POST /oauth/start {provider, browser, resume, purpose: "recover",
    ///   account}`: begins a provider sign-in by which the calling guest

@@ -59,6 +59,11 @@ namespace
    constexpr auto lockedText =
        "Sign-up is not available right now: this node is waiting for its administrator to sign "
        "in.";
+   // What a visitor is told while the inviting account cannot pay for one
+   // invite (gofractally/psibase#3561)
+   constexpr auto unfundedText =
+       "Sign-up is not available right now: the account this node invites with cannot pay for "
+       "an invite. Ask someone who has an account to invite you, or come back later.";
    constexpr auto          devProvider     = "dev";
    constexpr auto          devProviderLabel = "Development sign-in (no identity check)";
    // How many development sign-ups are looked through for the one an account
@@ -826,6 +831,9 @@ namespace
       std::string unit;
    };
    Offered offeredNow(const SignupConfig& config);
+   // (invitesCovered is below, with what the operator is told the inviting
+   // account holds: the one reckoning of it.)
+   std::uint64_t invitesCovered(const SignupConfig& config);
 
    struct Status
    {
@@ -873,6 +881,17 @@ namespace
          status.open  = config.open && offered.can && inviterReady(config);
          if (config.open && !status.open && !NodeVault::unlocked())
             status.why = lockedText;
+         // NOT OPEN WHILE THE INVITING ACCOUNT CANNOT PAY FOR ONE INVITE
+         // (gofractally/psibase#3561). A visitor told "open" goes to a
+         // provider and back before the invite is asked for, and that
+         // request was the first to fail. Asked only where all else is in
+         // order, so the account is there and the vault unlocked; by the
+         // reckoning the operator is shown (GET /inviter: `covers`).
+         if (status.open && invitesCovered(config) == 0)
+         {
+            status.open = false;
+            status.why  = unfundedText;
+         }
          status.gift  = offered.gift;
          status.fuel  = offered.fuel;
          status.unit  = offered.unit;
@@ -3204,35 +3223,65 @@ namespace
       return gift ? gift->account : AccountNumber{};
    }
 
+   // What the inviting account holds and what one invite takes of it, in
+   // the smallest unit of the token of `terms`; and how many more invites
+   // that pays for (InviterInfo::covers says how it is reckoned). Only
+   // where inviterReady: the account is asked as itself.
+   struct Funds
+   {
+      std::uint64_t balance = 0;
+      std::uint64_t deposit = 0;
+      std::uint64_t fuel    = 0;
+      std::uint64_t each    = 0;
+      std::uint64_t covers  = 0;
+   };
+   Funds fundsNow(const SignupConfig& config, const Terms& terms)
+   {
+      auto  inviter = config.inviter;
+      Funds funds;
+      funds.balance = askAsInviter<Quantity>(inviter, Tokens::service, "getBalance",
+                                             psio::to_pssz(std::tuple{terms.token, inviter}))
+                          .value;
+      funds.deposit =
+          askAsInviter<UserService::TokensEscrow>(
+              inviter, Tokens::service, "getEscrow",
+              psio::to_pssz(std::tuple{terms.token, depositOf(inviter)}))
+              .amount.value;
+      auto held = askAsInviter<VirtualServer::Fuel>(inviter, VirtualServer::service,
+                                                    "get_resources",
+                                                    psio::to_pssz(std::tuple{inviter}));
+      funds.fuel   = held.fuel + held.escrow;
+      funds.each   = terms.fuel + terms.gift + terms.cost;
+      funds.covers = (funds.balance + funds.deposit) / funds.each;
+      if (terms.cost)
+         funds.covers = std::min(funds.covers, funds.fuel / terms.cost);
+      return funds;
+   }
+
+   // How many invites the inviting account can pay for now; none where no
+   // terms can be given. Only where inviterReady.
+   std::uint64_t invitesCovered(const SignupConfig& config)
+   {
+      std::string why;
+      auto        terms = termsNow(config, why);
+      if (!terms)
+         return 0;
+      return fundsNow(config, *terms).covers;
+   }
+
    void tellFunds(const SignupConfig& config, InviterInfo& info)
    {
       std::string why;
       auto        terms = termsNow(config, why);
       if (!terms)
          return;
-      auto inviter = config.inviter;
-      auto balance = askAsInviter<Quantity>(inviter, Tokens::service, "getBalance",
-                                            psio::to_pssz(std::tuple{terms->token, inviter}))
-                         .value;
-      auto deposit =
-          askAsInviter<UserService::TokensEscrow>(
-              inviter, Tokens::service, "getEscrow",
-              psio::to_pssz(std::tuple{terms->token, depositOf(inviter)}))
-              .amount.value;
-      auto held = askAsInviter<VirtualServer::Fuel>(inviter, VirtualServer::service,
-                                                    "get_resources",
-                                                    psio::to_pssz(std::tuple{inviter}));
-      auto fuel = held.fuel + held.escrow;
-      auto each = terms->fuel + terms->gift + terms->cost;
-      info.balance     = decimalOf(balance, terms->precision);
-      info.deposit     = decimalOf(deposit, terms->precision);
-      info.fuel        = decimalOf(fuel, terms->precision);
-      info.invite_cost = decimalOf(each, terms->precision);
+      auto funds       = fundsNow(config, *terms);
+      info.balance     = decimalOf(funds.balance, terms->precision);
+      info.deposit     = decimalOf(funds.deposit, terms->precision);
+      info.fuel        = decimalOf(funds.fuel, terms->precision);
+      info.invite_cost = decimalOf(funds.each, terms->precision);
       info.unit        = terms->unit;
-      auto covers      = (balance + deposit) / each;
-      if (terms->cost)
-         covers = std::min(covers, fuel / terms->cost);
-      info.covers = covers;
+      info.covers      = funds.covers;
    }
 
    // A configuration as an administrator writes it: what is left out has

@@ -862,6 +862,7 @@ add_client_plugin_tests(AuthSig auth-sig-client-plugin auth-sig-record)
 add_client_plugin_tests(Bridge bridge-client-plugin)
 add_client_plugin_tests(Hosts hosts-client-plugin)
 add_client_plugin_tests(Home home-client-plugin)
+add_client_plugin_tests(Invite invite-client-plugin)
 add_client_plugin_tests(Nft nft-client-plugin)
 add_client_plugin_tests(Relay relay-client-plugin)
 if(RUST_HOST_TRIPLE)
@@ -883,13 +884,27 @@ endif()
 # The terminal views' own tests (each view with a played client and plugin), in one invocation.
 # NOT bridge-cli-view: one red test, gofractally/psibase#2733 (tests/screen.rs:757, the address of the bridge's page).
 add_user_workspace_tests(TerminalViews-tests
-    auth-multi-cli-view auth-sig-cli-view hosts-cli-view)
+    auth-multi-cli-view auth-sig-cli-view hosts-cli-view invite-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
     bridge-core event-wire merkle-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-nft r-tokens)
+# The invite service's query service (packages/user/Invite/query-service, the account `invite+2`): the same
+# kind of tests, of a crate that is a workspace of its own with its own lock file, as the top build's
+# cargo_psibase_service asks of a Rust service a C++ package carries. So it has an entry and a target folder
+# of its own.
+add_test(
+    NAME Invite-query-host-tests
+    COMMAND cargo test -r --locked --no-fail-fast
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Invite/query-service/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/invite-query-host-tests
+)
+set_tests_properties(Invite-query-host-tests PROPERTIES TIMEOUT 1800)
+if(NPROC)
+    set_tests_properties(Invite-query-host-tests PROPERTIES PROCESSORS ${NPROC})
+endif()
 # x-files and the node's file store, against stand-ins for the node's calls that can refuse (its chain tests are
 # rs-test-XFiles; a chain test cannot make a node's file store refuse).
 add_user_workspace_tests(XFiles-host-tests x-files)
@@ -933,6 +948,19 @@ add_test(
     COMMAND cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p aes@${packages_workspace_version} -p auth-sig -p host-db -p host-http -p host-prompt -p setcode -p transact -p transact-admin
 )
 set_tests_properties(plugin-components-tests PROPERTIES TIMEOUT 1800)
+
+# The invite plugin's own test (packages/user/Invite/plugin/tests/read.rs): what a read of an
+# invite came to, from what the post of its query came back with. It includes `src/read.rs` and
+# links nothing of the component's bindings, so the one test target is named (`--test read`), as
+# `--test logic` is for auth-multi's plugin above; nothing else of this plugin has been built for
+# the host, which is why it is not in the list of plugin-components-tests.
+add_test(
+    NAME plugin-invite-tests
+    COMMAND cargo test -r
+        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml
+        --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests
+        -p invite --test read
+)
 
 # The login prompt plugin's own test (packages/user/Host/LoginPrompt/plugin/tests/prompt.rs):
 # what `can-create-account`, `create-account` and `connect-account` answer where nobody is logged

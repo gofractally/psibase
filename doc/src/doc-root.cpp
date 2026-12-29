@@ -12,4 +12,6 @@
 #include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
 #include <services/user/Events.hpp>
+#include <services/user/Invite.hpp>
+#include <services/user/InviteTables.hpp>
 #include <services/user/Sites.hpp>

@@ -31,9 +31,10 @@
 // gift; where a network has no favor service, no favor is recorded of an
 // invite and that part of a gift is none.
 //
-// Nothing here is checked against an invite service in this tree: there is
-// none. It is held to the service where the service lives
-// (tools/basesdk/untested-in-the-base.txt).
+// It is held to the invite service's own headers, where a tree has them, by
+// a test: the last case of packages/local/XSignup/test/XSignup-test.cpp
+// compares the constants, reads each record as the other side packed it,
+// and makes the three calls through both statements.
 
 #include <cstdint>
 #include <optional>

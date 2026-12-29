@@ -1,0 +1,119 @@
+package invite:plugin;
+
+interface types {
+
+    /// This is the information tracked about an invite.
+    /// 
+    /// Fields:
+    /// * `inviter` - The account responsible for generating the invite
+    /// * `expiry` - The UTC timestamp of the invite's expiration
+    record invite {
+        inviter: string,
+        expiry: string,
+    }
+
+    record invite-details {
+        invite-token: string,
+        invite-id: u32,
+        payload: list<u8>,
+    }
+
+    type invite-token = string;
+    type url = string;
+    type pubkey-der = list<u8>;
+}
+
+
+/// Functionality exposed for the inviter
+interface inviter {
+    use host:types/types.{error};
+    use types.{invite-details, invite-token};
+
+    /// Allows a user to generate an invite token that can be used to invite someone (with 
+    /// or without a preexisting account) to an application.
+    /// 
+    /// The generator of the invite will be charged the minimum cost of creating the invite, which 
+    /// is used to pay for the resources needed when the recipient responds to the invite.
+    /// 
+    /// Successful return value:
+    ///  * `invite-token` - This token can be imported on another device to redeem the invite.
+    generate-invite: func() -> result<invite-token, error>;
+
+    /// Will prepare the information necessary to generate a new invite, but will 
+    /// not actually generate it. This is used when an app wants to control the invite 
+    /// creation in more detail, for example by creating the invite server-side and 
+    /// registering the creator service to receive hooks when the invite gets updated.
+    /// 
+    /// IMPORTANT: This plugin function WILL charge the logged-in user for the cost of the 
+    /// invite, and the amount will be credited to the caller app.
+    /// 
+    /// Parameters
+    /// * `num-accounts`: The number of accounts that will be created using the invite
+    /// * `service-name`: The name of the service that will ultimately be used to create the invite
+    ///
+    /// Returns:
+    /// * `invite-token` - should be kept private, can be used to accept the invite
+    /// * `invite-id` - An id that must be used when calling create-invite
+    /// * `payload` - A packed payload containing various important invite data, must be passed through
+    ///               to the service when calling create-invite
+    prepare-new-invite: func(num-accounts: u16, service-name: string) -> result<invite-details, error>;
+
+    /// Used by the creator of an invite to delete it. Deleted invites are removed
+    /// from the database.
+    /// 
+    /// Parameters
+    /// * `token`: The token that was generated during the creation of the invite.
+    delete-invite: func(token: string) -> result<_, error>;
+}
+
+
+/// Functionality exposed for the recipient of an invite (the invitee)
+interface invitee {
+    use host:types/types.{error};
+
+    use types.{invite};
+
+    /// Imports the invite token
+    /// 
+    /// This will make the invite available for the active application.
+    /// When an invite is available, the next account connected to the
+    ///   active application will "accept" the invite.
+    /// Invites also usually allow the accepter to create a new account if 
+    ///   they don't yet have one.
+    import-invite-token: func(token: string) -> result<u32, error>;
+
+    /// Returns whether or not an invite is available for the active application
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, the answer is the
+    ///   error, in the plugin's words for the failure. It is never `false`: that would say
+    ///   that there is no invite when none was read.
+    is-active-invite: func() -> result<bool, error>;
+
+    /// If there is an invite available for the active application, reject it.
+    /// This will make it unavailable on this device unless and until it
+    ///   is re-imported.
+    ///
+    /// Where the invite has to be read from the node and that read FAILS, the answer is the
+    ///   error, in the plugin's words for the failure, and nothing is rejected. A caller
+    ///   that is not allowed to reject is answered an error too.
+    reject-active-invite: func() -> result<_, error>;
+}
+
+/// Interface that makes authorized queries to this app's http server.
+interface authorized {
+    use host:types/types.{error};
+
+    /// Executes a GraphQL query against this app's http server.
+    ///
+    /// Arguments
+    /// * `query` - GraphQL query to execute
+    ///
+    /// Returns the result of the query as a string.
+    graphql: func(query: string) -> result<string, error>;
+}
+
+world imports {
+    import inviter;
+    import invitee;
+    import authorized;
+}
