@@ -4,6 +4,9 @@
 ;;
 ;; What it does is in the bytes of the transaction it is given: each marker
 ;; "IDX!" is followed by one command, and the commands are run in order.
+;; The same of the bytes of an action it is called with: that is how it is
+;; entered as the code of a claim, named by its hash, with the commands in
+;; the proof.
 ;;   'e'  gas u64, thread u32, service u64, key pointer u32, key length u32,
 ;;        value pointer u32, value length u32, flags u32:
 ;;        indexEvent with exactly these arguments (the pointers are into this
@@ -176,6 +179,9 @@
   (func (export "start") (param i64))
   (func (export "processTransaction") (param $bytes i32) (param $size i32)
     local.get $size call $run)
+  ;; The action's bytes are at 4096 too (psibase_alloc). A call that holds
+  ;; no marker runs nothing.
   (func (export "called")
     (param $sender i64) (param $service i64) (param $method i64)
-    (param $bytes i32) (param $size i32)))
+    (param $bytes i32) (param $size i32)
+    local.get $size call $run))

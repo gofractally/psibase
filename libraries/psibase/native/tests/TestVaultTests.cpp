@@ -607,17 +607,20 @@ TEST_CASE("test vault: the node's block signing key")
 {
    auto               vault = std::make_shared<SharedTestVault>();
    TestVaultProver    prover{vault};
-   std::vector<Claim> claims;
-   prover.get(claims);
-   REQUIRE(claims.size() == 1);
-   const Claim claim = claims[0];
-   // the claim is the vault's key node.block-signing, with the verifier
-   // of its kind of key
-   CHECK(claim.rawData == vault->handle("node", true, ask("spki", "block-signing")).bytes);
-   CHECK(claim.rawData !=
-         vault->handle("x-admin", true, ask("account-key", "node.account.a")).bytes);
-   CHECK(claim.service == *verifierFor(std::span<const char>(claim.rawData)));
-   CHECK(isAllowedVerifier(claim.service, claim.rawData));
+   std::vector<HeldKey> held;
+   prover.get(held);
+   REQUIRE(held.size() == 1);
+   const HeldKey key = held[0];
+   // the key is the vault's key node.block-signing, with the name of its
+   // kind of key
+   CHECK(key.rawData == vault->handle("node", true, ask("spki", "block-signing")).bytes);
+   CHECK(key.rawData != vault->handle("x-admin", true, ask("account-key", "node.account.a")).bytes);
+   CHECK(key.service == *verifierFor(std::span<const char>(key.rawData)));
+   CHECK(isAllowedVerifier(key.service, key.rawData));
+   // a claim of the key names the code that checks it by the code's hash,
+   // which the chain has and the vault does not: the prover answers for
+   // the key under whatever code a claim names
+   const Claim claim{sha256("the code of a chain", 19), key.rawData};
    // it signs the SHA-256 of what it is given
    const std::string data  = "a block's signed part";
    auto              proof = prover.prove(data, claim);
@@ -628,11 +631,13 @@ TEST_CASE("test vault: the node's block signing key")
                       &length, EVP_sha256(), nullptr) == 1);
    CHECK(verifies(claim.rawData, digest, proof));
    CHECK(static_cast<unsigned char>(proof[32]) < 0x80);
-   // not for another key, whatever its service
-   CHECK(prover.prove(data, Claim{claim.service, {1, 2, 3}}).empty());
+   // not for another key, whatever its code
+   CHECK(prover.prove(data, Claim{claim.verifier, {1, 2, 3}}).empty());
    CHECK(prover.prove(data, Claim{}).empty());
-   // the same claim under another allowed verifier's name is still this key
-   CHECK(prover.prove(data, Claim{AccountNumber{}, claim.rawData}) == proof);
+   // the key under other code is still this key
+   CHECK(prover.prove(data, Claim{sha256("other code", 10), claim.rawData}) == proof);
+   // a claim that names no code has no proof, whatever key it holds
+   CHECK(prover.prove(data, Claim{Checksum256{}, claim.rawData}).empty());
    std::vector<ClaimKey> keys;
    prover.get(keys);
    CHECK(keys.empty());
@@ -640,10 +645,10 @@ TEST_CASE("test vault: the node's block signing key")
    // a service cannot reach the key: `node.` is not its name to ask under
    CHECK(errorOf(vault->handle("node", false, ask("sign", "block-signing", "", digestOf(1)))) ==
          "node is the node's own name in the vault: a service does not ask under it");
-   // locked: no claim and no signature
+   // locked: no key and no signature
    vault->handle("x-admin", true, ask("lock"));
-   claims.clear();
-   prover.get(claims);
-   CHECK(claims.empty());
+   held.clear();
+   prover.get(held);
+   CHECK(held.empty());
    CHECK(prover.prove(data, claim).empty());
 }

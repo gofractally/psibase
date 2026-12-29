@@ -37,13 +37,13 @@ namespace
    // Starts executions of every kind in `system`, as a node's thread does:
    // a transaction, the node's own transaction at the start of a block,
    // the verification of a proof, a query. Each reads its limits and starts
-   // its count, which is where the pool was resized. There is no service to
+   // its count, which is where the pool was resized. There is no code to
    // run, so each fails at its first call, after that.
    void startExecutions(SystemContext& system, SharedDatabase& database)
    {
       BlockContext block{system, database.getHead(), database.createWriter(), true};
       Transaction  trx;
-      trx.claims.push_back({.service = AccountNumber{"nobody"}});
+      trx.claims.push_back({.verifier = sha256("nobody", 6)});
       SignedTransaction signedTransaction{psio::shared_pssz<Transaction>{trx}, {{'p'}}};
       Transaction       start;
       start.actions.push_back(

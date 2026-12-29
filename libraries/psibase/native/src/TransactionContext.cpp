@@ -213,20 +213,21 @@ namespace psibase
       std::atomic<bool>&                        vmTimedOut;
       const bool                                vmTimedOutBefore;
       psizam::detail::stack_manager             altStack;
-      std::map<AccountNumber, ExecutionContext> executionContexts = {};
+      // (kept under what names the code: an account or a hash, Named)
+      std::map<Named, ExecutionContext> executionContexts = {};
       // alt execution contexts are used when executing in a different
       // run mode. They are always run in a subjective mode, and
       // may be reset when not currently executing.
       bool                                      altMode         = false;
-      std::map<AccountNumber, ExecutionContext> altExecContexts = {};
+      std::map<Named, ExecutionContext>         altExecContexts = {};
 
       // doc/consensus/service-count.md: the names this execution has
       // called, and those called inside calls in another run mode (which
       // a node applying a block does not make as the producer did: theirs
       // is the producer's own bound and never a consensus outcome). How
       // many each may hold is set where the execution starts.
-      boost::container::flat_set<AccountNumber> calledServices;
-      boost::container::flat_set<AccountNumber> altCalledServices;
+      boost::container::flat_set<Named>         calledServices;
+      boost::container::flat_set<Named>         altCalledServices;
       std::uint32_t                             serviceLimit    = 0;
       std::uint32_t                             altServiceLimit = 0;
       // The limit is the chain's, on a transaction: its message names it.
@@ -512,26 +513,96 @@ namespace psibase
       startServiceCount(ServiceCount::verify);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
-      VerifyArgs data{
-          .transactionHash = id,
-          .claim           = std::move(claim),
-          .proof           = std::move(proof),
+      const Action action = makeVerify(id, claim, proof);
+      execRootCalled(0, action, transactionTrace.actionTraces.emplace_back());
+   }
+   catch (const accounting::Cancelled&)
+   {
+      throw TimeoutException{};
+   }
+
+   namespace
+   {
+      // What an action enters in a verify run: the code its first 32 bytes
+      // name, and the action that code is handed.
+      //
+      // WHAT CODE NAMED BY ITS HASH IS HANDED AS ITS ACTION
+      // (doc/consensus/claims-build.md, H.5, "What a trace records, and
+      // what the code is handed"): no sender, no name of its own, the
+      // method, and as data the arguments alone, the bytes after the 32 of
+      // the hash, which the library's one function gave (codeNamed,
+      // verifyRunNames). The trace keeps the action as it was entered.
+      struct EnteredByHash
+      {
+         explicit EnteredByHash(const Action& entered, const CodeNamed& code)
+             : codeHash{code.codeHash}, refusal{code.refusal}
+         {
+            if (code)
+               handed = Action{.sender  = {},
+                               .service = {},
+                               .method  = entered.method,
+                               .rawData = {code.arguments.begin(), code.arguments.end()}};
+         }
+         Checksum256      codeHash;
+         std::string_view refusal;
+         Action           handed;
       };
-      Action action{
-          .sender  = {},
-          .service = data.claim.service,
-          .method  = MethodNumber{"verifySys"},
-          .rawData = psio::to_pssz(data),
-      };
-      auto& atrace     = transactionTrace.actionTraces.emplace_back();
+   }  // namespace
+
+   // THE ROOT OF A VERIFY RUN IS AN ACTION BY HASH, whichever door led here
+   // (claims-build.md, H.5, "The root has a rule"): its `service` is 0, its
+   // `sender` is 0 and its data begins with the 32 bytes of the code's
+   // hash, each refused in its own words before anything is counted or
+   // loaded. The rule is the library's (verifyRunNames). The trace records
+   // the action as it was entered; the code is handed it without the 32
+   // bytes.
+   //
+   // For the code of a transaction's claim V1 and V3 follow, with the
+   // claim's texts, before the code is counted or loaded (H.3). For a
+   // producer's claim the list is asked where the code is looked for (P1:
+   // findCode).
+   //
+   // In both verify modes the root is the code of a claim, a transaction's
+   // or a producer's, and it accepts by returning the one byte 01 (H.3,
+   // V5; 5.3, P4). That is asked here and nowhere else, so that no entry
+   // which leads here goes round it. The Rust node's `exec_root_called`.
+   void TransactionContext::execRootCalled(uint64_t      callerFlags,
+                                           const Action& action,
+                                           ActionTrace&  atrace)
+   {
       if (tracing) atrace.action = action;
-      ActionContext ac = {*this, action, atrace};
+      std::optional<EnteredByHash> byHash;
+      if (dbMode.verifyOnly)
+         byHash.emplace(action, verifyRunNames(action));
+      ActionContext ac = {*this, byHash && byHash->refusal.empty() ? byHash->handed : action,
+                          atrace};
       try
       {
-         countCall(action.service);
-         auto& ec = getExecutionContext(action.service);
-         ec.execCalled(0, ac);
+         Named named = action.service;
+         if (byHash)
+         {
+            check(byHash->refusal.empty(), Cause::argument, byHash->refusal);
+            named = byHash->codeHash;
+            if (dbMode.verifyByHash())
+               checkClaimedCode(blockContext.db, byHash->codeHash);
+         }
+         CallProfile::Scope profile{action.service};
+         auto               before = impl->executionContexts.size() + impl->altExecContexts.size();
+         auto               t0     = profile.on ? CallProfile::now() : 0;
+         countCall(named);
+         auto& ec = getExecutionContext(named);
+         if (profile.on)
+         {
+            profile.ctx = CallProfile::now() - t0;
+            profile.created =
+                impl->executionContexts.size() + impl->altExecContexts.size() != before;
+         }
+         ec.execCalled(callerFlags, ac);
          failIfAborting();
+         // The code a claim names accepts by returning the one byte 01
+         // and in no other way
+         check(!dbMode.verifyOnly || (atrace.rawRetval.size() == 1 && atrace.rawRetval[0] == 1),
+               Cause::refused, claimNotAccepted);
       }
       catch (std::exception& e)
       {
@@ -539,10 +610,6 @@ namespace psibase
          reportError(*this, atrace);
          throw;
       }
-   }
-   catch (const accounting::Cancelled&)
-   {
-      throw TimeoutException{};
    }
 
    void TransactionContext::execNonTrxAction(uint64_t      callerFlags,
@@ -564,29 +631,7 @@ namespace psibase
                                               : ServiceCount::transaction);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
-      if (tracing) atrace.action = action;
-      ActionContext ac = {*this, action, atrace};
-      try
-      {
-         CallProfile::Scope profile{action.service};
-         auto               before = impl->executionContexts.size() + impl->altExecContexts.size();
-         auto               t0     = profile.on ? CallProfile::now() : 0;
-         countCall(action.service);
-         auto&              ec     = getExecutionContext(action.service);
-         if (profile.on)
-         {
-            profile.ctx     = CallProfile::now() - t0;
-            profile.created = impl->executionContexts.size() + impl->altExecContexts.size() != before;
-         }
-         ec.execCalled(callerFlags, ac);
-         failIfAborting();
-      }
-      catch (std::exception& e)
-      {
-         atrace.error = e.what();
-         reportError(*this, atrace);
-         throw;
-      }
+      execRootCalled(callerFlags, action, atrace);
    }
    catch (const accounting::Cancelled&)
    {
@@ -616,14 +661,30 @@ namespace psibase
       // Propagate this request's budget/cancellation into synchronous storage-owner jobs.
       auto storageAccounting = impl->watchdog->accountingScope();
       if (tracing) atrace.action = action;
-      ActionContext ac       = {*this, action, atrace};
+      // A CALL BY VERIFY CODE NAMES ITS CALLEE BY HASH (claims-build.md,
+      // H.5, place 2): `service` 0 and the 32 bytes before the arguments,
+      // each refused in its own words, by the library's one function. The
+      // trace has the action as the caller wrote it; the callee is handed
+      // it without the 32 bytes, and told nothing of its caller (whose own
+      // number is 0: the rule of every call held the sender to it).
+      std::optional<EnteredByHash> byHash;
+      if (dbMode.verifyOnly)
+         byHash.emplace(action, codeNamed(action));
+      ActionContext ac = {*this, byHash && byHash->refusal.empty() ? byHash->handed : action,
+                          atrace};
       try
       {
+         Named named = action.service;
+         if (byHash)
+         {
+            check(byHash->refusal.empty(), Cause::argument, byHash->refusal);
+            named = byHash->codeHash;
+         }
          CallProfile::Scope profile{action.service};
          auto               before = impl->executionContexts.size() + impl->altExecContexts.size();
          auto               t0     = profile.on ? CallProfile::now() : 0;
-         countCall(action.service);
-         auto&              ec     = getExecutionContext(action.service);
+         countCall(named);
+         auto& ec = getExecutionContext(named);
          if (profile.on)
          {
             profile.ctx     = CallProfile::now() - t0;
@@ -870,7 +931,7 @@ namespace psibase
       }
    }
 
-   void TransactionContext::countCall(AccountNumber service)
+   void TransactionContext::countCall(const Named& service)
    {
       auto& called = impl->altMode ? impl->altCalledServices : impl->calledServices;
       if (called.contains(service))
@@ -892,7 +953,7 @@ namespace psibase
                              std::to_string(config.callDepthLimit()) + " nested calls");
    }
 
-   ExecutionContext& TransactionContext::getExecutionContext(AccountNumber service)
+   ExecutionContext& TransactionContext::getExecutionContext(const Named& service)
    {
       auto& executionContexts = impl->altMode ? impl->altExecContexts : impl->executionContexts;
       {
@@ -945,7 +1006,11 @@ namespace psibase
                                          impl->altExecContexts.size() - 1
                                    : impl->executionContexts.size();
       auto& memory = blockContext.systemContext.executionMemories[memidx];
-      ExecutionContext             execContext{*this, impl->wasmConfig.vmOptions, memory, service};
+      // In a verify run the first code a check enters is the one that was
+      // named; every other is code it called (for a producer's claim it is
+      // asked of the list in other words: findCode).
+      const bool       called = dbMode.verifyOnly && !executionContexts.empty();
+      ExecutionContext execContext{*this, impl->wasmConfig.vmOptions, memory, service, called};
       std::unique_lock<std::mutex> guard{impl->mutex};
       if (impl->timedOut)
          throw TimeoutException{};

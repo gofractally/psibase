@@ -218,7 +218,8 @@ namespace psibase::vm
                                               const VMOptions&    vmOptions,
                                               Memory&             memory,
                                               Cache&              cache,
-                                              AccountNumber       service);
+                                              const Named&        named,
+                                              bool                called);
       // Whether the engine can run services with debugging support (see
       // serviceDebugging). Its caches read that setting when they are made.
       bool serviceDebugging = false;

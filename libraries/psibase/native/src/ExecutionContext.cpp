@@ -425,7 +425,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
                            const VMOptions&     vmOptions,
                            ExecutionMemoryImpl& memory,
                            WasmCacheImpl&       wasmCache,
-                           AccountNumber        service)
+                           const Named&         named,
+                           bool                 called)
           : NativeFunctions{transactionContext.blockContext.db, transactionContext,
                             transactionContext.dbMode},
             wasmCache{wasmCache},
@@ -449,13 +450,20 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
             static_cast<ExecutionContextImpl&>(self).backend.backend->get_context().set_max_call_depth(
                 stack);
          };
-         auto [ca, db] = getCode(service);
+         // Which code runs, the database its record is in and the version
+         // its stored row is under: the one place every engine asks
+         // (findCode, ExecutionContext.hpp). Code named by its hash runs by
+         // a row made up there, of version 0, whatever version its row is
+         // stored under.
+         auto found = findCode(transactionContext, named, called);
+         auto db    = found.db;
 
-         code   = std::move(ca);
+         code = std::move(found.code);
          // The two handles the instance starts with, before any of its code
          // runs: they follow from the account of its code row and the run
          // mode it is made in (doc/consensus/host-api.md, "The two handles
-         // a service starts with").
+         // a service starts with"). Code named by its hash runs in a verify
+         // run, which has none.
          buckets = BucketSet::startingWith(
              startingHandles(code.codeNum, transactionContext.dbMode));
          // The code itself is read only to compile it. It is hundreds of
@@ -464,8 +472,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          // take the compiled module from the cache, was a fifth of the time
          // a transfer spent in the chain. The record must still exist, so
          // that a node with the module cached and one without agree.
-         const auto codeRecord =
-             psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+         const auto codeRecord = psio::encode(
+             psio::key{}, codeByHashKey(code.codeHash, code.vmType, found.storedVersion));
          check(database.kvContains(db, codeRecord), Cause::code, "service code record is missing");
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
@@ -473,7 +481,7 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
             if (!c)
             {
                c = database.kvGet<CodeByHashRow>(
-                   db, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+                   db, codeByHashKey(code.codeHash, code.vmType, found.storedVersion));
                check(c.has_value(), Cause::code, "service code record is missing");
                // The row holds the module compressed; it was held to its
                // stated size when it was written. From here on `c->code`
@@ -487,13 +495,6 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          auto profile = nativeFloatProfile(code.vmVersion);
          check(profile.has_value(), Cause::code, "vmVersion is not supported");
          this->vmOptions.float_profile = *profile;
-         if (transactionContext.dbMode.verifyOnly)
-         {
-            check(code.flags & CodeRow::isVerify, Cause::refused,
-                  "service account " + service.str() + " cannot be used in verify mode");
-            // Ignore all other flags
-            code.flags &= CodeRow::isVerify;
-         }
          rethrowVMExcept(
              [&]
              {
@@ -568,27 +569,6 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       }
 
       psizam::detail::stack_manager& getAltStack() { return transactionContext.getAltStack(); }
-
-      std::pair<CodeRow, DbId> getCode(AccountNumber service)
-      {
-         if (dbMode.isSubjective)
-         {
-            // Check subjective first, then objective
-            auto ca = database.kvGet<CodeRow>(DbId::nativeSubjective, codeKey(service));
-            if (ca.has_value() && ca->codeHash != Checksum256{})
-            {
-               ca->flags &= CodeRow::localServiceFlags;
-               ca->flags |= ExecutionContext::isLocal;
-               return {std::move(*ca), DbId::nativeSubjective};
-            }
-         }
-         // Use objective service
-         auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
-         check(ca.has_value(), Cause::code, "unknown service account: " + service.str());
-         check(ca->codeHash != Checksum256{}, Cause::code, "service account has no code");
-         ca->flags &= CodeRow::chainServiceFlags;
-         return {std::move(*ca), DbId::native};
-      }
 
       void init()
       {
@@ -849,19 +829,18 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
    const vm::Engine& engine()
    {
       static const vm::Engine result{
-          PSIBASE_VM_ENGINE_NAME,
-          &registerHostFunctions,
+          PSIBASE_VM_ENGINE_NAME, &registerHostFunctions,
           +[](std::uint32_t                   cacheSize,
               std::shared_ptr<NativeAotCache> artifacts) -> std::shared_ptr<vm::Cache>
           { return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts)); },
           +[]() -> std::unique_ptr<vm::Memory> { return std::make_unique<ExecutionMemoryImpl>(); },
           +[](TransactionContext& transactionContext, const VMOptions& vmOptions,
-              vm::Memory& memory, vm::Cache& cache,
-              AccountNumber service) -> std::unique_ptr<vm::Context>
+              vm::Memory& memory, vm::Cache& cache, const Named& named,
+              bool called) -> std::unique_ptr<vm::Context>
           {
              return std::make_unique<ExecutionContextImpl>(
                  transactionContext, vmOptions, static_cast<ExecutionMemoryImpl&>(memory),
-                 static_cast<WasmCacheImpl&>(cache), service);
+                 static_cast<WasmCacheImpl&>(cache), named, called);
           }};
       return result;
    }

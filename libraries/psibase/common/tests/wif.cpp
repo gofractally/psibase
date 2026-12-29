@@ -170,13 +170,19 @@ TEST_CASE("wif: the node's signer")
       auto key = wifDecode(str(v["wif"]));
       REQUIRE(key.has_value());
       OpenSSLProver prover{*key};
-      auto          claim = prover.get();
+      auto          held = prover.key();
       auto          expected =
           spki(unhex(str(v[key->compressed ? "publicKeyCompressed" : "publicKeyUncompressed"])));
       // (Which code the claim names is not this test's: a claim names its
       // code by the hash of the code, which a signer has from a chain and
       // a key alone does not give.)
-      CHECK(std::vector<unsigned char>(claim.rawData.begin(), claim.rawData.end()) == expected);
+      CHECK(std::vector<unsigned char>(held.rawData.begin(), held.rawData.end()) == expected);
+      // The claim the prover is asked to sign for: this key, under a code
+      // hash that is any 32 bytes but zero (the prover signs for its key
+      // whatever code the claim names).
+      Checksum256 anyCode;
+      anyCode.fill(0x11);
+      const Claim claim{anyCode, held.rawData};
 
       std::string_view message   = "a block";
       auto             signature = prover.prove(message, claim);

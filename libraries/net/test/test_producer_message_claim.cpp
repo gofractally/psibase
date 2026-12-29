@@ -100,7 +100,7 @@ TEST_CASE("producer message: it is taken under the schedule's claim alone",
           "[producer-message][claim]")
 {
    const auto key = [](char tag)
-   { return Claim{AccountNumber{"verify-sig"}, std::vector<char>(33, tag)}; };
+   { return Claim{sha256("verify-sig", 10), std::vector<char>(33, tag)}; };
    const auto set = [](std::vector<Producer> producers)
    { return ProducerSet{ConsensusData{CftConsensus{std::move(producers)}}}; };
    const auto name = [](std::string_view text) { return AccountNumber{text}; };
@@ -180,7 +180,9 @@ TEST_CASE("producer message: one of someone who is not the producer is dropped",
    net.connect(A, R);
    net.connect(B, R);
    net.connect(X, R);
-   boot(net[A], ConsensusData{CftConsensus{{Producer{a, keyA->get()}, Producer{b, keyB->get()}}}},
+   boot(net[A],
+        ConsensusData{
+            CftConsensus{{Producer{a, claimOf(keyA->key())}, Producer{b, claimOf(keyB->key())}}}},
         true);
    runFor(net.ctx, 20s);
    // Two producers with keys: nothing is irreversible without what b
@@ -193,13 +195,13 @@ TEST_CASE("producer message: one of someone who is not the producer is dropped",
    {
       const auto* head = net[n].chain().get_head_state();
       REQUIRE(!head->nextProducers);
-      REQUIRE(head->producers->getClaim(a) == std::optional{keyA->get()});
-      REQUIRE(head->producers->getClaim(b) == std::optional{keyB->get()});
+      REQUIRE(head->producers->getClaim(a) == std::optional{claimOf(keyA->key())});
+      REQUIRE(head->producers->getClaim(b) == std::optional{claimOf(keyB->key())});
    }
-   CHECK(keyA->get().service != AccountNumber{});
-   CHECK(keyX->get().service == keyA->get().service);
-   CHECK(keyX->get() != keyA->get());
-   CHECK(keyX->get() != keyB->get());
+   CHECK(!claimOf(keyA->key()).namesNoCode());
+   CHECK(claimOf(keyX->key()).verifier == claimOf(keyA->key()).verifier);
+   CHECK(claimOf(keyX->key()) != claimOf(keyA->key()));
+   CHECK(claimOf(keyX->key()) != claimOf(keyB->key()));
    REQUIRE(net[X].network().is_reachable(a));
    REQUIRE(net[A].network().is_reachable(b));
 
@@ -211,8 +213,8 @@ TEST_CASE("producer message: one of someone who is not the producer is dropped",
    };
    const std::vector<Form> forms{
        {"naming someone who is no producer, with the sender's own claim and signature", mallory,
-        keyX->get()},
-       {"naming a producer, with the sender's own claim and signature", a, keyX->get()},
+        claimOf(keyX->key())},
+       {"naming a producer, with the sender's own claim and signature", a, claimOf(keyX->key())},
        {"naming someone who is no producer, with no claim and no signature", mallory, Claim{}},
        {"naming a producer, with no claim and no signature", a, Claim{}},
    };
@@ -281,10 +283,10 @@ TEST_CASE("producer message: one of someone who is not the producer is dropped",
           net.peerOf(R, A),
           SignedMessage<WasmProducerMessage>{
               WasmProducerMessage{
-                  .data = bytes("x says it is b"), .producer = b, .signer = keyB->get()},
+                  .data = bytes("x says it is b"), .producer = b, .signer = claimOf(keyB->key())},
               std::vector<char>{1, 2, 3}});
-      auto other = net[B].network().sign_message(
-          WasmProducerMessage{.data = bytes("from b"), .producer = b, .signer = keyB->get()});
+      auto other = net[B].network().sign_message(WasmProducerMessage{
+          .data = bytes("from b"), .producer = b, .signer = claimOf(keyB->key())});
       REQUIRE(!other.signature.empty());
       other.signature.back() ^= 1;
       net[R].network().async_send(net.peerOf(R, A), other);
@@ -301,8 +303,9 @@ TEST_CASE("producer message: one of someone who is not the producer is dropped",
       net[B].consensus().send_producer_data(bytes("from b"));
       net[R].network().async_send(
           net.peerOf(R, A),
-          net[B].network().sign_message(WasmProducerMessage{
-              .data = bytes("from b, handed on bare"), .producer = b, .signer = keyB->get()}));
+          net[B].network().sign_message(WasmProducerMessage{.data = bytes("from b, handed on bare"),
+                                                            .producer = b,
+                                                            .signer   = claimOf(keyB->key())}));
       runFor(net.ctx, 2s);
       const auto after = counts();
       CHECK(at(after, A, received) - at(before, A, received) == 2);
