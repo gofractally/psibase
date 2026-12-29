@@ -11,6 +11,8 @@
 #include <services/system/commonErrors.hpp>
 #include <services/user/Invite.hpp>
 #include <services/user/InviteErrors.hpp>
+#include <tuple>
+#include <variant>
 #include "psibase/crypto.hpp"
 
 using namespace UserService;
@@ -66,6 +68,40 @@ namespace
        "-----END PRIVATE KEY-----\n");
 
    uint32_t inviteId = 1;
+
+   // THE CHAIN THESE CASES RUN ON: the tester's default packages and the
+   // invite service's own package. The tester's default chain has no invite
+   // service (the base system has none of its own: a network names the
+   // package in its own set), so each case boots a chain that names it.
+   // Its billing service is there already: Credentials brings VirtualServer.
+   // No package of a favor service is named, and the tree has none: the
+   // account `favor` holds no code unless a case puts some there.
+   std::vector<std::string> invitePackages()
+   {
+      auto packages = DefaultTestChain::defaultPackages();
+      packages.push_back("InviteService");
+      return packages;
+   }
+
+   // Whether anything in a trace was sent to `service`: an action of the
+   // transaction, or any action called beneath one.
+   const ActionTrace* sentTo(const ActionTrace& trace, AccountNumber service)
+   {
+      if (trace.action.service == service)
+         return &trace;
+      for (const auto& inner : trace.innerTraces)
+         if (auto* called = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = sentTo(*called, service))
+               return found;
+      return nullptr;
+   }
+   const ActionTrace* sentTo(const TransactionTrace& trace, AccountNumber service)
+   {
+      for (const auto& top : trace.actionTraces)
+         if (auto* found = sentTo(top, service))
+            return found;
+      return nullptr;
+   }
 }  // namespace
 
 // Helper functions for tests
@@ -89,7 +125,7 @@ SCENARIO("Auth")
 {
    GIVEN("Chain with initialized invite system")
    {
-      DefaultTestChain t;
+      DefaultTestChain t{invitePackages()};
 
       auto alice    = t.from(t.addAccount("alice"_a));
       auto a        = alice.to<Accounts>();
@@ -111,7 +147,7 @@ SCENARIO("Creating an invite")
 {
    GIVEN("Chain with initialized invite system")
    {
-      DefaultTestChain t;
+      DefaultTestChain t{invitePackages()};
 
       auto alice   = t.from(t.addAccount("alice"_a));
       auto bob     = t.from(t.addAccount("bob"_a));
@@ -151,7 +187,7 @@ SCENARIO("Deleting an invite")
 {
    GIVEN("Chain with initialized invite system")
    {
-      DefaultTestChain t;
+      DefaultTestChain t{invitePackages()};
 
       auto alice = t.from(t.addAccount("alice"_a));
       auto bob   = t.from(t.addAccount("bob"_a));
@@ -188,7 +224,7 @@ SCENARIO("Expired invites")
 {
    GIVEN("Chain with initialized invite system")
    {
-      DefaultTestChain t;
+      DefaultTestChain t{invitePackages()};
       t.setAutoBlockStart(false);
 
       auto alice   = t.from(t.addAccount("alice"_a));
@@ -254,7 +290,7 @@ SCENARIO("Accepting an invite")
 {
    GIVEN("Chain with initialized invite system")
    {
-      DefaultTestChain t;
+      DefaultTestChain t{invitePackages()};
 
       auto alice   = t.from(t.addAccount("alice"_a));
       auto bob     = t.from(t.addAccount("bob"_a));
@@ -417,7 +453,7 @@ SCENARIO("Accepting an invite")
 // (`/proxy/invite/...`), whoever is signed in there, are refused.
 TEST_CASE("An invite's history is answered to its inviter alone")
 {
-   DefaultTestChain t;
+   DefaultTestChain t{invitePackages()};
 
    auto alice   = t.from(t.addAccount("alice"_a));
    auto bob     = t.from(t.addAccount("bob"_a));
@@ -482,7 +518,8 @@ TEST_CASE("An invite's history is answered to its inviter alone")
 
 // GIFT INVITES, AND THE FAVOR ONE RECORDS.
 //
-// A gift invite's favor is `fuel + gift` in the smallest steps of the `favor`
+// ON A NETWORK THAT KEEPS FAVORS (the account `favor` holds code), a gift
+// invite's favor is `fuel + gift` in the smallest steps of the `favor`
 // service's unit `PSI`, which has the network token's own 4 decimal places
 // (`Invite::favorDecimals`). `favor` records the number it is given and
 // scales nothing, so the number is made right here or nowhere: in a token of
@@ -490,6 +527,11 @@ TEST_CASE("An invite's history is answered to its inviter alone")
 // scaled up exactly, and in a token of more places no gift invite is made
 // (nothing is rounded). `Invite::favorMax` is the most `favor` records as one
 // amount, counted in those steps.
+//
+// ON A NETWORK WITH NO FAVOR SERVICE (the base system has none) a gift
+// invite gives its fuel and its gift all the same: its record holds no
+// favor (0), and using it calls nothing at `favor`. The cases for that are
+// the last three of this file.
 namespace
 {
    // One PSI in the steps of favor's unit: also one of a token of 4 places.
@@ -512,28 +554,41 @@ namespace
       return std::vector<uint8_t>(packed.begin(), packed.end());
    }
 
+   // The account a favor service answers at.
+   constexpr auto favorAccount = AccountNumber{"favor"};
+
    // A chain whose billing token has `places` decimal places. The inviter
    // issues it and has `deposit` of it (the token's smallest unit, and all
    // there is of it) on deposit with the invite service.
    //
-   // THIS FILE HAD NO TOKEN BEFORE: no gift invite was tested in it. The
-   // network's own token (the Genesis package's) has 4 places and no other,
-   // so the token is made here with the tokens service's own actions, and
-   // named as the billing token by `vserver` (`init_billing`). Billing is
-   // NOT switched on: nothing is charged for a transaction, and a gift invite
-   // takes its fuel and its gift from the deposit and nothing more
-   // (`getGiftCost` is 0).
+   // THE TOKEN IS MADE HERE: the base system has no token of its own. It is
+   // made with the tokens service's own actions, and named as the billing
+   // token by `vserver` (`init_billing`). Billing is NOT switched on:
+   // nothing is charged for a transaction, and a gift invite takes its fuel
+   // and its gift from the deposit and nothing more (`getGiftCost` is 0).
+   //
+   // `keepsFavors`: whether the account `favor` holds code. The invite
+   // service asks no more of it when an invite is made, and calls its
+   // `invite_favor` when the invite is used. No favor service is in this
+   // tree, so what is put there is the service that does nothing whatever it
+   // is sent (Nop.wasm): the number the invite service reckons and what it
+   // sends are the invite service's own, and those are what is read here.
    struct GiftChain
    {
-      DefaultTestChain t;
+      DefaultTestChain t{invitePackages()};
       AccountNumber    inviter;
       std::uint32_t    token = 0;
 
       auto invite() { return t.from(inviter).to<Invite>(); }
 
-      GiftChain(const char* name, std::uint8_t places, std::uint64_t deposit)
+      GiftChain(const char*   name,
+                std::uint8_t  places,
+                std::uint64_t deposit,
+                bool          keepsFavors = true)
           : inviter(t.addAccount(name))
       {
+         if (keepsFavors)
+            t.addService(favorAccount, "Nop.wasm");
          auto tokens = t.from(inviter).to<Tokens>();
          token       = tokens.create(Precision{places}, Quantity{deposit}).returnVal();
          // What `init_billing` asks of a token: its issuer gave up taking,
@@ -578,6 +633,17 @@ namespace
       std::optional<GiftRecord> record(std::uint32_t id)
       {
          return invite().getGift(id).returnVal();
+      }
+
+      // Whoever holds the invite's key makes the account `name` with it:
+      // the one action, sent as the credentials' account and signed with
+      // that key. The account's own key is `userPub`.
+      auto use(AccountNumber name)
+      {
+         return t.from(Credentials::CREDENTIAL_SENDER)
+             .with(KeyList{{invPub, invPriv}})
+             .to<Invite>()
+             .createAccount(name, userPub);
       }
    };
 }  // namespace
@@ -722,5 +788,132 @@ TEST_CASE("A host's invite of one step more than favor records is refused")
       GiftChain c{name, 4, Invite::favorMax + 1};
 
       CHECK(c.host(invPub, Invite::favorMax + 1, 0).failed(giftTooLarge));
+   }
+}
+
+// WHERE A NETWORK KEEPS FAVORS, the use of a person's gift invite tells
+// `favor` once: the account made, its inviter, and the number the invite's
+// record holds.
+//
+// (The faults: nothing sent; the number reckoned again when the invite is
+// used, at another token's places; the two accounts the other way round.)
+TEST_CASE("The use of a gift invite tells favor the newcomer, the inviter and the record's number")
+{
+   GiftChain c{"alice", 4, 1000 * psi};
+   auto      made = c.gift(invPub, 100 * psi + 1, 50 * psi);
+   REQUIRE(made.succeeded());
+   auto newcomer = AccountNumber{"alexandria"};
+
+   auto used = c.use(newcomer);
+   INFO(used.trace().error.value_or(""));
+   REQUIRE(used.succeeded());
+   auto told = sentTo(used.trace(), favorAccount);
+   REQUIRE(told != nullptr);
+   CHECK(told->action.sender == Invite::service);
+   CHECK(told->action.method == MethodNumber{"invite_favor"});
+   // (its arguments, in the order the invite service declares them)
+   auto sent = psio::from_pssz<std::tuple<AccountNumber, AccountNumber, std::uint64_t>>(
+       told->action.rawData);
+   CHECK(std::get<0>(sent) == newcomer);
+   CHECK(std::get<1>(sent) == c.inviter);
+   CHECK(std::get<2>(sent) == 150 * psi + 1);
+
+   auto record = c.record(made.returnVal());
+   REQUIRE(record.has_value());
+   CHECK(record->state == GiftState::used);
+   CHECK(record->favor == 150 * psi + 1);
+}
+
+// A NETWORK WITH NO FAVOR SERVICE: the account `favor` holds no code. A
+// person's gift invite is made all the same, with what it gives and no
+// favor on its record.
+//
+// (The faults: the invite refused for want of a favor service, as it was
+// until this case; a favor reckoned and put on the record though nothing
+// will ever keep it, which a page then shows as a favor on record.)
+TEST_CASE("On a network with no favor service a gift invite is made, and its record holds no favor")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, 1000 * psi, false};
+
+      auto made = c.gift(invPub, 100 * psi + 1, 50 * psi);
+      REQUIRE(made.succeeded());
+      auto record = c.record(made.returnVal());
+      REQUIRE(record.has_value());
+      CHECK(record->inviter == c.inviter);
+      // A person's invite, not a host's: it is the network that keeps no favors.
+      CHECK(!record->fromHost);
+      CHECK(record->fuel.value == 100 * psi + 1);
+      CHECK(record->gift.value == 50 * psi);
+      CHECK(record->favor == 0);
+      CHECK(record->state == GiftState::open);
+   }
+}
+
+// With no favor to record there is nothing to round: the invite is made in
+// a token of any number of places. Each of the two amounts is still held
+// to the bound (`makeGift`), and an invite still gives something.
+//
+// (The faults: a token of more places than favor's unit refused where no
+// favor is recorded; the bound on each amount dropped with the favor.)
+TEST_CASE("With no favor service a gift invite is made in a token of any number of places")
+{
+   for (std::uint8_t places : {0, 5, 8})
+   {
+      INFO("the token has " << int{places} << " places");
+      GiftChain c{"alice", places, 1'000'000'000, false};
+
+      auto made = c.gift(invPub, 3, 2);
+      REQUIRE(made.succeeded());
+      auto record = c.record(made.returnVal());
+      REQUIRE(record.has_value());
+      CHECK(record->favor == 0);
+
+      CHECK(c.gift(thrdPub, Invite::favorMax + 1, 0).failed(giftTooLarge));
+      CHECK(c.gift(thrdPub, 0, Invite::favorMax + 1).failed(giftTooLarge));
+      CHECK(c.gift(thrdPub, 0, 0).failed(giftEmpty));
+   }
+}
+
+// THE USE OF SUCH AN INVITE makes the account and sends nothing to `favor`.
+// An action sent to an account that holds no code fails its transaction: an
+// invite whose use called `favor` could make no account on this network.
+//
+// (The faults: `favor` called whenever the invite is a person's, as it was;
+// the account made but the record left open, or the account not told to
+// the invite's own maker.)
+TEST_CASE("The use of a gift invite of a network with no favor service makes the account and calls nothing at favor")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, 1000 * psi, false};
+      auto      made = c.gift(invPub, 100 * psi, 50 * psi);
+      REQUIRE(made.succeeded());
+      auto newcomer = AccountNumber{"alexandria"};
+
+      auto used = c.use(newcomer);
+      INFO(used.trace().error.value_or(""));
+      REQUIRE(used.succeeded());
+      CHECK(sentTo(used.trace(), favorAccount) == nullptr);
+
+      // The account is there, and stands by its inviter as any invited account does.
+      auto account = c.t.from(c.inviter).to<AuthSig::AuthSig>().getRecord(newcomer).returnVal();
+      REQUIRE(account.has_value());
+      CHECK(account->partner == c.inviter);
+      CHECK(c.t.from(c.inviter).to<VirtualServer>().get_inviter(newcomer).returnVal() ==
+            std::optional<AccountNumber>{c.inviter});
+
+      // The invite's record: used, the account told to its maker, no favor.
+      auto record = c.record(made.returnVal());
+      REQUIRE(record.has_value());
+      CHECK(record->state == GiftState::used);
+      CHECK(record->account == newcomer);
+      CHECK(record->favor == 0);
+
+      // It makes one account and no second.
+      CHECK(c.use(AccountNumber{"alexander"}).failed(outOfNewAccounts));
    }
 }
