@@ -70,17 +70,31 @@ const WAIT = 2;
  * field each throw, in words that say the node did not answer. There is no
  * account to fall back to.
  *
- * `socket`: the node's socket; `host`: the network's host name.
+ * `socket`: the node's socket; `host`: the network's host name; `token`:
+ * who asks, as `psibase login` said it (the token alone). A NODE THAT
+ * SERVES ONLY ITS OWN USERS ANSWERS NOBODY ELSE, over its socket as through
+ * its port ("sign-in required"), so a chain booted by boot-chain.sh is
+ * asked with one. The token goes to curl on its standard input: it is on
+ * no command line and in no error's words.
  */
-export function whoBills({ socket, host }) {
+export function whoBills({ socket, host, token }) {
     const unanswered = (why) => new Error(`the node did not answer which service bills (query { billingService } at transact.${host}): ${why}`);
+    // (curl's own file of options, read from its standard input: a value in quotes, `\` and `"` escaped.)
+    const quoted = (text) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    const options = [
+        `url = ${quoted(`http://transact.${host}/graphql`)}`,
+        `unix-socket = ${quoted(socket)}`,
+        'request = "POST"',
+        'header = "Content-Type: application/graphql"',
+        ...(token ? [`header = ${quoted(`Authorization: Bearer ${token}`)}`] : []),
+        'data-binary = "query { billingService }"',
+        "silent",
+        "show-error",
+        "max-time = 30",
+    ];
     let said;
     try {
-        said = execFileSync(
-            "curl",
-            ["-sS", "--max-time", "30", "--unix-socket", socket, "-H", "Content-Type: application/graphql", "--data-binary", "query { billingService }", `http://transact.${host}/graphql`],
-            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-        );
+        said = execFileSync("curl", ["-K", "-"], { input: `${options.join("\n")}\n`, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
     } catch (e) {
         throw unanswered(`${e.stderr ?? ""}`.trim().split("\n").pop()?.slice(0, 160) || e.message);
     }
@@ -324,9 +338,22 @@ export function findCli(port) {
      * The account the chain names as billing (`whoBills`), asked ONCE a
      * run; `null`: nobody bills. A chain that does not answer throws, each
      * time it is asked.
+     *
+     * ASKED AS `prod`, SIGNED IN FOR THE QUESTION (`psibase login`, with
+     * the producer's account's key on a chain booted with one): a node that
+     * serves only its own users answers a query of nobody else. The token
+     * is kept nowhere and printed nowhere.
      */
     cli.billingService = () => {
-        if (billing === undefined) billing = whoBills({ socket: `${dir}/socket`, host: process.env.PSIBASE_HOST ?? "psibase.localhost" });
+        if (billing !== undefined) return billing;
+        const host = process.env.PSIBASE_HOST ?? "psibase.localhost";
+        let token;
+        try {
+            token = run(["login", ...(producerKey ? ["--sign", producerKey] : []), "prod"]).trim().split("\n").pop().replace(/^bearer\s+/i, "");
+        } catch (e) {
+            throw new Error(`the node was not asked which service bills: \`prod\` could not sign in to ask (${`${e.stderr ?? ""}`.trim().split("\n").pop()?.slice(0, 160) || "psibase login failed"})`);
+        }
+        billing = whoBills({ socket: `${dir}/socket`, host, token });
         return billing;
     };
     // (A tag is a number of 64 bits, which an action's JSON carries as its decimal digits in a text; "0": none.)
