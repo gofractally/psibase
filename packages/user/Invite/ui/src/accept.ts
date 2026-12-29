@@ -41,6 +41,7 @@ type Record = {
     inviter: string;
     fuel: string;
     gift: string;
+    /** The favor the invite's record holds: the bare number of steps, in digits; "": none. Never drawn as an amount (rows.ts `giveRows`). */
     favor: string;
     state: string;
     /** The account it made, in the document its inviter is given; empty for everybody else. Not read here. */

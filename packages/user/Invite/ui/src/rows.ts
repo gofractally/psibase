@@ -16,8 +16,12 @@ export type Invite = {
     fuel: string;
     gift: string;
     label: string;
+    /**
+     * The favor on record once the invite is used: the bare number of steps, in digits, and "" where there is none
+     * (a host's sign-up; an invite of a network with no favor service). Never drawn: a row says THAT a favor is on
+     * record (`hasFavor`), and wording the steps is Favor's own.
+     */
     favor: string;
-    favor_symbol: string;
     state: string;
     account: string;
     expires: number;
@@ -64,12 +68,20 @@ export type Row = {
  */
 export const FAVOR_AT_ACCEPT = "A record of good will. It binds nobody; good will should balance out in time.";
 
+/**
+ * Whether an invite's record holds a favor, from the bare steps the plugin and the invite's own document give
+ * (digits; "": none). DECIDED ON THE TEXT: digits only, one of them above zero. No number is made of the steps: they
+ * can be more than a number of this language holds whole. Anything else (a decimal, a unit's letters, a sign, a
+ * space) is no favor here, and the page says nothing of one.
+ */
+export const hasFavor = (favor: string): boolean => /^[0-9]+$/.test(favor) && /[1-9]/.test(favor);
+
 // ------------------------------------------------- the acceptance page
 //
 // AN INVITE IS A PERSON'S OR A HOST'S (the invite's record: `fromHost`, read from the invite service). A person's
-// names them, and a favor comes of it. A HOST'S is what a network's own sign-up gives everyone it lets in: it names
-// THE HOST, as the visitor's address shows it, never the account that host signs people up as, and nothing is said
-// of a favor, because there is none (the person may not even have the Favor app).
+// names them, and a favor comes of it where its record holds one. A HOST'S is what a network's own sign-up gives
+// everyone it lets in: it names THE HOST, as the visitor's address shows it, never the account that host signs
+// people up as, and nothing is said of a favor, because there is none (the person may not even have the Favor app).
 
 /**
  * The host's name as the visitor reaches it: the network's own host name, from this page's address
@@ -99,14 +111,19 @@ export const headOf = (fromHost: boolean, inviter: string, state: string, title:
     return inviter && state !== "unknown" ? { account: inviter, words: title } : { account: "", words: title };
 };
 
-/** The rows under the first line: what the invite gives, and for a person's invite the favor that comes of it. A host's has none: `hostGives` says it. */
+/**
+ * The rows under the first line: what the invite gives, and for a person's invite the favor that comes of it WHERE
+ * ITS RECORD HOLDS ONE (`hasFavor`). That row says that there is a favor and from whom, and no amount: the steps are
+ * of a unit of Favor's own. Where the record holds none (a network with no favor service is one case) there is no
+ * such row. A host's has no rows: `hostGives` says it.
+ */
 export const giveRows = (fromHost: boolean, record: { inviter: string; fuel: string; gift: string; favor: string }): { name: string; note: string; amount: string }[] =>
     fromHost
         ? []
         : [
               ...(record.fuel ? [{ name: "Fuel to get started", note: "", amount: record.fuel }] : []),
               ...(record.gift ? [{ name: "Welcome gift", note: "", amount: record.gift }] : []),
-              { name: `Favor from @${record.inviter}`, note: FAVOR_AT_ACCEPT, amount: record.favor },
+              ...(hasFavor(record.favor) ? [{ name: `Favor from @${record.inviter}`, note: FAVOR_AT_ACCEPT, amount: "" }] : []),
           ];
 
 /**
@@ -120,13 +137,9 @@ export const outOfFuel = (fromHost: boolean, inviter: string): string =>
         : `The account was not created: the fuel this invitation carries for creating it did not cover the cost. Ask ${inviter ? `@${inviter}` : "whoever invited you"} for a new invitation.`;
 
 /**
- * Whether a favor came of an invite, for the list of one's own invites: a host's invite records none, and the plugin
- * writes nothing of the favor's unit by Favor's rule ("0.00" of PSI; "0" of a unit of no places). The favor itself is
- * shown AS THE PLUGIN WROTE IT ("200.00"): the page puts no rule of its own to it.
+ * One row of "Your invites". `day`: how a time (seconds since 1970) is said. Of a used invite whose record holds a
+ * favor (`hasFavor`) the row says that one is on record, and no amount.
  */
-export const hasFavor = (favor: string): boolean => Number(favor) > 0;
-
-/** One row of "Your invites". `day`: how a time (seconds since 1970) is said. */
 export const rowOf = (invite: Invite, day: (seconds: number) => string): Row => {
     const { whom, state, account } = invite;
     const given = gives(invite);
@@ -138,7 +151,7 @@ export const rowOf = (invite: Invite, day: (seconds: number) => string): Row => 
     const lead = whom && given ? `${given}. ` : "";
     const about =
         state === "used"
-            ? `${whom ? lead : `Made @${account}. `}${hasFavor(invite.favor) ? `A favor of ${invite.favor} ${invite.favor_symbol} is on record.` : ""}`.trim()
+            ? `${whom ? lead : `Made @${account}. `}${hasFavor(invite.favor) ? "A favor is on record." : ""}`.trim()
             : state === "open"
               ? `${lead}Good until ${day(invite.expires)}${invite.secret ? "" : ". Its link was made on another device."}`
               : invite.reclaimable

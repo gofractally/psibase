@@ -107,7 +107,6 @@ const problem = (text: string) => {
 const drawSums = (): boolean => {
     const ready = !!quote?.available;
     for (const label of document.querySelectorAll(".label")) label.textContent = quote?.label ?? "";
-    $("me").textContent = state.user ? `@${state.user}` : "you";
     let ok = ready && !busy;
     let says = "";
     if (quote && !quote.available) says = "This network has no token for fuel yet, so there is nothing an invite could give.";
@@ -119,7 +118,6 @@ const drawSums = (): boolean => {
         if (f === undefined || g === undefined) {
             ok = false;
             says = `An amount is digits, with at most ${quote.precision} decimal places.`;
-            $("favor").textContent = "";
             $("total").textContent = "";
             $("from").textContent = "";
         } else {
@@ -128,8 +126,6 @@ const drawSums = (): boolean => {
                 says = "An invite gives fuel, a gift, or both.";
             }
             const total = f + g + cost;
-            // The favor is what they are given: the fuel and the gift. Shown as what leaves you, as the fee is.
-            $("favor").textContent = `−${decimal(f + g, quote.precision)} ${quote.label}`;
             $("total").textContent = `${decimal(total, quote.precision)} ${quote.label}`;
             const fromDeposit = deposit < total ? deposit : total;
             $("from").textContent =
