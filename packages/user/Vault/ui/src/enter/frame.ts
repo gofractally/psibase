@@ -46,7 +46,7 @@ import { isAppName, keysFor, leaveOtk, take } from "../transit";
 import { decodeGrant } from "./grant";
 import { epochs } from "./epoch";
 import { dropPending, newRequest, pendingRequest } from "./request";
-import { believed } from "./believed";
+import { believed, chainHex } from "./believed";
 import { isStatement } from "./statement";
 import { openWith } from "./transport";
 
@@ -68,11 +68,6 @@ const appOf = (origin: string): string | undefined => {
 };
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-/** This network's chain id, hex; nothing if it could not be asked. */
-const chainHex = async (): Promise<string | undefined> => {
-    const chain = await fetch("/common/chainid").then((r) => (r.ok ? r.json() : undefined));
-    return typeof chain === "string" ? chain.toLowerCase() : undefined;
-};
 
 /**
  * The accounts whose grants for `app` are kept here and still stand, the one
