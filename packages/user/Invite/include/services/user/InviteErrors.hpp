@@ -38,8 +38,6 @@ namespace UserService
           "The token the fuel and the gift are in has more decimal places than the favor service's "
           "unit PSI: a gift invite's favor is recorded exactly, never rounded, so none is made in "
           "this token";
-      constexpr std::string_view favorDNE =
-          "The favor service is not installed: a gift invite's favor is recorded there";
       constexpr std::string_view notExpired = "The invite has not expired: only its inviter can delete it";
       constexpr std::string_view notGiftInvite = "Not a gift invite";
    }  // namespace Errors

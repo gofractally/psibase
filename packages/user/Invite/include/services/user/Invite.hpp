@@ -120,13 +120,21 @@ namespace UserService
          /// the transaction that creates the account is expected to cost
          /// (`getGiftCost`): the deposit must hold `fuel + gift + getGiftCost()`.
          ///
-         /// When the invite is used, the `favor` service records the favor shown:
-         /// `fuel + gift` in the sender's favor on a line between the two, in its
-         /// unit `PSI` (`favorDecimals` places). A token of fewer places is
-         /// scaled up to them exactly; in a token of more places no gift invite
-         /// is made (`giftFinerThanFavor`): nothing is rounded. Nor is one made
-         /// of more than `favorMax` (`giftTooLarge`). It is an accounting of
-         /// good will, which nothing enforces.
+         /// ON A NETWORK THAT KEEPS FAVORS (the account `favor` holds code when
+         /// the invite is made): when the invite is used, the `favor` service
+         /// records the favor shown: `fuel + gift` in the sender's favor on a
+         /// line between the two, in its unit `PSI` (`favorDecimals` places). A
+         /// token of fewer places is scaled up to them exactly; in a token of
+         /// more places no gift invite is made (`giftFinerThanFavor`): nothing
+         /// is rounded. Nor is one made of more than `favorMax` in all
+         /// (`giftTooLarge`). It is an accounting of good will, which nothing
+         /// enforces.
+         ///
+         /// ON A NETWORK WITH NO FAVOR SERVICE (the base system has none) the
+         /// invite is made all the same and gives what it gives: its record
+         /// holds no favor (0), nothing is called when it is used, and the
+         /// token may have any number of places. `fuel` and `gift` are each
+         /// held to `favorMax` on every network.
          ///
          /// An invite nobody used gives `fuel + gift` back to
          /// the sender's deposit: when the sender deletes it (`delInvite`), or,

@@ -72,7 +72,9 @@ pub struct GiftRecord {
     /// What the new account is given to spend, in the token's smallest unit
     pub gift: crate::services::token_types::Quantity,
     /// The favor shown, as the `favor` service records it:
-    /// `fuel + gift` in the smallest steps of favor's unit `PSI` (4 decimal places)
+    /// `fuel + gift` in the smallest steps of favor's unit `PSI` (4 decimal places).
+    /// 0 where none is recorded: a host's invite, and every invite made on a
+    /// network with no favor service
     pub favor: u64,
     /// From when on the invite cannot be used
     pub expires: crate::TimePointSec,
@@ -194,7 +196,9 @@ mod service {
     /// that creates the account.
     ///
     /// When the invite is used, the `favor` service records the favor shown:
-    /// `fuel + gift` in the sender's favor, in its denomination `PSI`. An
+    /// `fuel + gift` in the sender's favor, in its denomination `PSI`. On a
+    /// network with no favor service the invite is made all the same, its
+    /// record holds no favor (0) and nothing is called when it is used. An
     /// invite nobody used gives `fuel + gift` back to the sender's deposit:
     /// by `delInvite`, or, once it has expired, by anybody's `reclaim`.
     #[action]

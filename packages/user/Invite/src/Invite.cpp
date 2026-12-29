@@ -40,7 +40,11 @@ namespace
    // kinds of invite credentials.
    constexpr std::array redemptionMethods{"createAccount"_m, "newAccount"_m, "newNamed"_m};
 
-   // What this service calls of `favor` (packages/user/Favor, written in Rust).
+   // What this service calls of `favor`, ON A NETWORK THAT HAS ONE. The base
+   // system has no favor service: a network installs its own at that
+   // account. Where the account holds no code nothing of this is asked
+   // (`keepsFavors`): a gift invite is made with no favor and its use calls
+   // nothing.
    // The action is declared and never defined: Actor<> reads its signature
    // and nothing calls it, which the compiler cannot know of a function in
    // an unnamed namespace.
@@ -53,6 +57,12 @@ namespace
    };
 #pragma clang diagnostic pop
    PSIO_REFLECT(Favor, method(invite_favor, newcomer, inviter, amount))
+
+   // Whether this network keeps favors: the account `favor` holds code.
+   bool keepsFavors()
+   {
+      return Native::tables(KvMode::read).open<CodeTable>().get(Favor::service).has_value();
+   }
 
    TimePointSec currentTime()
    {
@@ -385,15 +395,16 @@ namespace
       check(fuel.value > 0 || gift.value > 0, giftEmpty.data());
       check(fuel.value <= Invite::favorMax && gift.value <= Invite::favorMax, giftTooLarge.data());
       uint64_t total = fuel.value + gift.value;
-      // The favor as `favor` will record it: refused now, not when the invite is used.
-      // A host's invite carries none.
+      // The favor as `favor` will record it: reckoned now, and an amount it
+      // cannot record is refused now, not when the invite is used.
+      // A host's invite carries none. NOR DOES ANY INVITE OF A NETWORK WITH NO
+      // FAVOR SERVICE: the invite is made all the same and gives its fuel
+      // and its gift, its record holds 0, and nothing is called when it is
+      // used (`redeem` goes by the record). Nothing is reckoned then, so
+      // the token's places are not asked either.
       uint64_t favor = 0;
-      if (!fromHost)
-      {
+      if (!fromHost && keepsFavors())
          favor = toFavorUnits(token, total);
-         check(Native::tables(KvMode::read).open<CodeTable>().get(Favor::service).has_value(),
-               favorDNE.data());
-      }
 
       auto inviteTable = self.open<InviteTable>(KvMode::readWrite);
       check(!inviteTable.get(inviteId).has_value(), inviteIdTaken.data());
@@ -514,8 +525,13 @@ void Invite::redeem(AccountNumber newAccount, optional<string> spelling,
       // and only for the account `auth-sig` has just made above: the inviter
       // is the invite's own record of who paid, the newcomer never an account
       // that existed.
-      // (Not for a host's invite: `hostInvite`.)
-      if (!gift->fromHost)
+      // BY THE RECORD: called where the invite's record holds a favor, and
+      // not otherwise. It holds none (0) for a host's invite (`hostInvite`)
+      // and for every invite made while the network kept no favors
+      // (`makeGift`): nothing is sent to `favor` then, an account that may
+      // hold no code. (A favor a person's invite records is never 0: the
+      // invite gives something, and the number is that amount or more.)
+      if (gift->favor > 0)
          Actor<Favor>{Invite::service, Favor::service}.invite_favor(newAccount, invite->inviter,
                                                                    gift->favor);
       gift->state   = GiftState::used;

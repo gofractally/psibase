@@ -86,7 +86,9 @@ namespace UserService
          /// The favor shown, as the `favor` service records it: `fuel + gift`
          /// in the smallest steps of favor's unit `PSI`, which has the network
          /// token's own 4 decimal places (`Invite::favorDecimals`): 200 PSI is
-         /// 2,000,000
+         /// 2,000,000. 0 WHERE NONE IS RECORDED: a host's invite, and every
+         /// invite made on a network with no favor service. `favor` is told
+         /// of the invite's use where this is not 0, and not otherwise.
          uint64_t favor;
 
          /// From when on the invite cannot be used
