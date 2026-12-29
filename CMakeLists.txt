@@ -627,9 +627,9 @@ if(DEFINED WASI_SDK_PREFIX)
     # where it packs the Rust form, the default build leaves no C++ module
     # of that service.
     set(SERVICES CommonApi
-        DynLd Events EventIndex Explorer
+        DynLd Events EventIndex Explorer Invite
         Nop Packages HttpServer Sites RAccounts
-        RAuthSig RAuthDelegate RDynLd REvents RPackages
+        RAuthSig RAuthDelegate RDynLd REvents RInvite RPackages
         RHttpServer RSetCode RTransact
         VerifyBr1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex
@@ -899,7 +899,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts ../system/Producers:producers)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Relay:relay Bridge:bridge Invite:invite Home:home Hosts:hosts KeyRoots:key-roots ../system/Accounts:accounts ../system/Producers:producers)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -923,7 +923,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each): what psicl, the terminal client, runs from each app's site;
 # no page of the base runs one. Each goes beside its app's client
 # plugin (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Hosts:hosts ../system/Accounts:accounts)
+set(CLI_VIEW_APPS Tokens:tokens Profiles:profiles Bridge:bridge Invite:invite Hosts:hosts ../system/Accounts:accounts)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -987,6 +987,7 @@ add_rs_component_workspace(packages/:Plugins
     setcode
     clientdata
     explorer
+    invite
     packages
     permissions
     sites
@@ -2185,6 +2186,50 @@ psibase_package(
     PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
+# `invite+2`: the invite service's pql queries, and each invite's own address
+# (`/i/<id>`: the document a link preview reads, and its picture). It is a
+# Rust service (packages/user/Invite/query-service) beside the two C++ ones,
+# in the invite service's own package: `invite+1` hands it `/pql`,
+# `/pql-schema` and `/i/`. Built as the query service of Producers is, by
+# cargo_psibase_service: its crate is a workspace of its own, with its own
+# lock file. The package carries the schema of its queries as text.
+cargo_psibase_service(InvitePql
+    MANIFEST packages/user/Invite/query-service/Cargo.toml
+    CRATE r-invite-pql
+    WASM INVITE_PQL_WASM
+    SCHEMA INVITE_PQL_SCHEMA
+    QUERY_SCHEMA INVITE_PQL_QUERY
+)
+# The invite SERVICE, without the app: the two C++ services and the query
+# service. No default set of the base but DevDefault names it, and Minimal
+# never does: a network that wants sign-up by invitation names the package
+# in its own set. The app (its page, its client plugin, its terminal view
+# and the older plugin) is another package, Invite, which no line of this
+# file declares yet.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/InviteService.psi
+    NAME InviteService
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
+    # Credentials: the service issues, reads and consumes a credential for
+    # every invite (Invite.cpp `to<Credentials>()`); without `cred-sys` no
+    # invite can be made or used.
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)"
+    SERVICE invite
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/Invite.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Invite-schema.json
+        SERVER invite+1
+        INIT
+    SERVICE invite+1
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/RInvite.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RInvite-schema.json
+    SERVICE invite+2
+        WASM ${INVITE_PQL_WASM}
+        SCHEMA ${INVITE_PQL_SCHEMA}
+        QUERY_SCHEMA ${INVITE_PQL_QUERY}
+    DEPENDS wasm InvitePql
+)
+
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Supervisor.psi
     NAME Supervisor
@@ -2551,8 +2596,13 @@ psibase_package(
     # Roles, MultiAuth (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
+    # InviteService: the invite service without its app, so that a
+    # development chain can sign people up by invitation (x-signup makes
+    # the invites). In this set ONLY: not in ProdDefault, not in
+    # PrivDefault, never in Minimal. A network names the package in its
+    # own set.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db Merkle Relay
-                    Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs Events Explorer Host HostLoginPrompt HttpServer InviteService Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
@@ -2756,7 +2806,7 @@ endfunction()
 # its name (`psibase install --local`), and a name is found in this index.
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
+    Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2800,6 +2850,7 @@ install(
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
+          ${SERVICE_DIR}/InviteService.psi
           ${SERVICE_DIR}/Kdf.psi
           ${SERVICE_DIR}/Kvtests.psi
           ${SERVICE_DIR}/Merkle.psi

@@ -126,8 +126,6 @@ packages/user/SimpleService/
 packages/user/SingleProd/
 packages/user/WebCrypto/
 packages/user/Www/
-# The page of the documents made from the invite service's C++ headers.
-doc/src/default-apps/invite.md
 # The production walk (packages/local/XAdmin/ui/e2e/production-walk.mjs) still asks for a
 # node's invites, which go through the invite service, and for the miner's pot of the mining
 # app (packages/user/Mining/, below). Its head lists the steps; they stay as written.
