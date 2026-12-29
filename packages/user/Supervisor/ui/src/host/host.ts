@@ -13,6 +13,10 @@
 //   submit           a transaction, handed to whoever holds the user's key
 //                    (`deps.submit`): the host never sees a key. Before
 //                    that, THE CHECK (consent.ts) on its packed bytes.
+//   who_bills        the broker asks which app keeps a payer's fuel up on
+//                    this network: the chain's answer (billing.ts)
+//   load_fuel        the broker asks for that app's plugin (and the
+//                    wallet's, which it calls) before a transaction
 //   table_*          the plugin's persistent tables (tables.ts)
 //   sleep, present, dismiss, ask
 //   background, background_ask, wake_at   sending with no press, for an
@@ -37,8 +41,8 @@ import { ownAnswers } from "./answers";
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type WhoBills, readWhoBills, whoBillsKept } from "./billing";
-import { type ConsentStores, type Evidence, checkSubmit, readAutoFill } from "./consent";
+import { type WhoBills, readWhoBills, toldToBroker, whoBillsKept } from "./billing";
+import { type ConsentStores, type Evidence, WALLET_APP, checkSubmit, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
@@ -1198,6 +1202,10 @@ export class ClientHost {
             )
             .then((broker) => {
                 this.broker = broker;
+                // A signed-in user's fuel is kept up by the plugin of the app that bills on this network, asked by
+                // the broker itself. WHICH app that is, is this host's to say, from the chain (`who_bills` below):
+                // no name is written here. Nobody signed in: no transaction, and the read is a signed-in person's.
+                if (this.deps.user) broker.saysWhoBills();
                 // Which verify services an app's plugin may name in evidence is this host's to say, from
                 // the chain (`verifiers` below). Nobody signed in: no transaction, so nothing is listed.
                 if (this.deps.user) broker.listsVerifiers();
@@ -1332,9 +1340,10 @@ export class ClientHost {
      * node has said (`pluginFor`):
      *   - for THE PAGE'S OWN APP;
      *   - for every app whose plugin runs here WITH NO PAGE OF ITS OWN (no attached channel is its app's): one that
-     *     another app's plugin addressed (`load_plugin`). It has no page that could connect, so any page's connect
-     *     is its moment: a person with only one app open has the new plugin of an app it calls after loading the
-     *     open app again. A plugin that HAS a page is left to that page's connect.
+     *     another app's plugin addressed (`load_plugin`), the billing app's, the wallet's (`load_fuel`). It has no
+     *     page that could connect, so any page's connect is its moment: a person with only one app open has the new
+     *     plugin of an app it calls after loading the open app again. A plugin that HAS a page is left to that
+     *     page's connect.
      * TWO PAGES THAT CONNECT AT ONCE ASK ONCE: the answer on its way is the second page's too, unless the node told
      * of a later change after it was asked for.
      */
@@ -2229,6 +2238,37 @@ export class ClientHost {
                     this.listing.delete(app);
                     if (list === undefined) this.deps.log(`${app}: which verify services are its own could not be read: evidence is refused`);
                     if (!this.ended) this.process(this.broker!.setVerifiers(app, list, this.deps.now()));
+                });
+            }
+            case "who_bills": {
+                // The broker asks which app keeps a payer's fuel up on this network; the transaction that came to
+                // its fuel step waits for the answer. It is THE CHAIN'S (`whoBills`: this host's own reading, the
+                // one its check of a fuel prefix goes by), with nothing of a plugin's in it: an app's name, or
+                // nobody, each kept by the broker for its life; or no answer, which is said as that: what waited
+                // goes on with no refill, and the next transaction asks again.
+                // ONLY THE BROKER ASKS: its own notification (`from` "host"). A plugin can send a host call of this
+                // name too (the broker hands on what it does not keep): it is stamped with that plugin's own
+                // module and is refused here, so no plugin has the broker told who bills by asking the host.
+                if (!call.notification || call.from !== "host") return call.notification || this.fail(id, failure("host", "who_bills: only the broker asks who bills"));
+                return void this.whoBills().then((bills) => {
+                    if (bills === undefined) this.deps.log("who bills on this network could not be read: this transaction goes on with no refill");
+                    if (!this.ended) this.process(this.broker!.whoBills(toldToBroker(bills), this.deps.now()));
+                });
+            }
+            case "load_fuel": {
+                // The plugin of the app that bills, and the wallet's, which it calls for the transfer. WHICH APP:
+                // the one the BROKER stamped on its own notification (`call.app`, `from` "host"), which it has
+                // from this host's answer to `who_bills` and from nowhere else. A plugin's host call of this name
+                // is stamped with its own module and is refused, as `load_plugin` is.
+                if (!call.notification || call.from !== "host") return call.notification || this.fail(id, failure("host", "load_fuel: only the broker asks for the billing app's plugin"));
+                const app = call.app;
+                const add = Promise.all([app, WALLET_APP].map((one) => this.plugin(one))).then(
+                    (there) => there.every(Boolean),
+                    () => false,
+                );
+                return void add.then((added) => {
+                    if (!added) this.deps.log(`fuel is not kept up: the client plugin of ${app}, or the wallet's, could not be loaded`);
+                    if (!this.ended) this.process(this.broker!.fuelLoaded(added, this.deps.now()));
                 });
             }
             case "load_plugin": {

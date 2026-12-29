@@ -57,6 +57,14 @@ export const readWhoBills = async (ask: (service: string, query: string) => Prom
 };
 
 /**
+ * THE HOST'S ANSWER TO ITS BROKER, which asks who bills when a transaction first comes to its fuel step (./host.ts
+ * `who_bills`), in the broker's form (JSON): the app's name; "" where the chain says nobody bills (the broker keeps
+ * either until it ends); null where there is NO ANSWER (the broker keeps nothing, what waited goes on with nobody
+ * asked for fuel, and it asks again at the next transaction).
+ */
+export const toldToBroker = (bills: WhoBills): string => JSON.stringify(bills === undefined ? null : (bills ?? ""));
+
+/**
  * ONE PLACE'S OWN READING, kept. An app's name, or that nobody bills, is kept for the place's life: who bills is the
  * network's rule, and a page that outlives a change of it is loaded again. NO ANSWER is never kept: the next asking
  * reads again (asked by what needs it then, never by a timer). While one reading is under way, who asks is given

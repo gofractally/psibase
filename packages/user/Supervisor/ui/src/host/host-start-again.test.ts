@@ -37,6 +37,7 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
     const log: string[] = [];
     const held: (() => void)[] = [];
     const broker = {
+        saysWhoBills: () => undefined,
         listsVerifiers: () => undefined,
         loadsPlugins: () => undefined,
         listen: () => undefined,

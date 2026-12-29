@@ -92,6 +92,10 @@ type Exports = {
     start(user: number, userLen: number, chain: number, chainLen: number): void;
     add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
     listen(app: number, appLen: number): void;
+    /** (A broker built before it asked its host who bills has not the first two; one built before it obtained fuel has none.) */
+    host_says_who_bills?(): void;
+    who_bills?(json: number, jsonLen: number, now: bigint): bigint;
+    fuel_loaded?(added: number, now: bigint): bigint;
     /** (A broker built before evidence has neither.) */
     host_lists_verifiers?(): void;
     set_verifiers?(app: number, appLen: number, json: number, jsonLen: number, now: bigint): bigint;
@@ -204,6 +208,38 @@ export class Broker {
     listen(app: string) {
         const [a, al] = this.put(app);
         this.exports.listen(a, al);
+    }
+
+    /**
+     * Says that this host answers the host call `who_bills`: which app keeps
+     * a payer's fuel up on this network, as the chain says it. The first
+     * transaction that comes to the broker's fuel step then waits for
+     * `whoBills`, and where an app bills the broker asks this host
+     * (`load_fuel`) to add that app's plugin. No name is given here: a host
+     * that says this names nobody by itself. False: this broker cannot (an
+     * older one); it is never asked, and no transaction gets a fuel prefix.
+     */
+    saysWhoBills(): boolean {
+        if (!this.exports.host_says_who_bills || !this.exports.who_bills || !this.exports.fuel_loaded) return false;
+        this.exports.host_says_who_bills();
+        return true;
+    }
+
+    /**
+     * The answer to `who_bills`, as JSON (./billing.ts `toldToBroker`): the
+     * app's name, or "": nobody bills here; the broker keeps either until it
+     * ends. Or null: it could not be read; the broker keeps nothing, what
+     * waited goes on with nobody asked for fuel, and it asks again at the
+     * next transaction.
+     */
+    whoBills(json: string, now: number): Outcome {
+        const [j, jl] = this.put(json);
+        return this.outcome(this.exports.who_bills!(j, jl, BigInt(Math.floor(now))));
+    }
+
+    /** The answer to `load_fuel`: the billing app's plugin (and those it calls) were added, or cannot be. */
+    fuelLoaded(added: boolean, now: number): Outcome {
+        return this.outcome(this.exports.fuel_loaded!(added ? 1 : 0, BigInt(Math.floor(now))));
     }
 
     /**
