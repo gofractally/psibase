@@ -169,7 +169,7 @@ const ROWS = "rows";
  * Tables in IndexedDB (database `HOST_TABLES_DB` of the supervisor's
  * origin): a row's key is [chain id, user, app, table, key hex]. Rows of one
  * user or one network are never read as another's: both are part of every
- * key. `clearHostState()` (storage-keys.ts) removes the database.
+ * key. `eraseHostKept()` (storage-keys.ts) removes the database.
  */
 export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = indexedDB) => {
     let opened: Promise<IDBDatabase> | undefined;
@@ -179,8 +179,8 @@ export const indexedDbBackend = (chain: string, user: string, idb: IDBFactory = 
             request.onupgradeneeded = () => request.result.createObjectStore(ROWS);
             request.onsuccess = () => {
                 const made = request.result;
-                // Somebody is deleting the database (`clearHostState`: the
-                // browser is being signed out) or changing it: this
+                // Somebody is deleting the database (`eraseHostKept`: the
+                // person erases what this browser kept) or changing it: this
                 // connection is closed AT ONCE, so that they are not held
                 // up, and the next call opens what is there then. What the
                 // tables held is gone; a plugin reads them again when it

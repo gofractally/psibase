@@ -132,8 +132,9 @@ navigation.
 
 - **Browser:** IndexedDB of the supervisor's origin, database
   `psibase-client-host-outside`, key `[chain id, user, app, via, host]`, value
-  `{ at }` (`host/outside-store.ts`). No credential. Removed by `clearHostState` with
-  everything else the host keeps (one app's rows where one app is cleared).
+  `{ at }` (`host/outside-store.ts`). No credential. Removed by `eraseHostKept` ("Erase
+  what this browser kept") with everything else the apps saved on the device, and by
+  nothing else: not a sign-out, and not a network that is another chain now.
 - **psicl:** `<home>/<chain id>/<user>/outside.json` (0600), the same rows
   (`rust/psicl/src/outside.rs`).
 - **Safari:** storage of the framed supervisor is per top-level site (`storage-keys.ts`,

@@ -8,7 +8,8 @@ import { REASON_MAX } from "./background";
 import { type BackgroundStore, type Told, idbBackground, memoryBackground } from "./background-store";
 import { fakeIndexedDb } from "./idb-fake";
 import { idbOutside } from "./outside-store";
-import { HOST_BACKGROUND_DB, HOST_BACKGROUND_STORE, HOST_OUTSIDE_DB, clearHostState, eraseHostKept, forgetHostSession } from "./storage-keys";
+import { settleSwitch } from "../sign-in/network-record";
+import { HOST_BACKGROUND_DB, HOST_BACKGROUND_STORE, HOST_OUTSIDE_DB, eraseHostKept, forgetHostSession } from "./storage-keys";
 
 const CHAIN = "c0ffee";
 const WHY = "To cancel an order at its time.";
@@ -198,16 +199,13 @@ describe("signing out, erasing, and the background switch (storage-keys.ts, on t
         }
     });
 
-    it("a network that is another chain now removes it too", async () => {
+    it("A NETWORK THAT IS ANOTHER CHAIN NOW KEEPS IT (the sign-in pages' switch, on this browser's own stores): the switches are as they were", async () => {
         const { switches } = await browser();
-        await clearHostState();
-        expect(await switches()).toEqual([]);
-    });
-
-    it("one app cleared: that app's switch goes, of every account; another app's stays", async () => {
-        const { switches } = await browser();
-        await clearHostState("ex");
-        expect(await switches()).toEqual(["tokens off"]);
+        const record = new Map([["network", "ab".repeat(32)]]);
+        const changed = await settleSwitch({ record: { getItem: (key) => record.get(key) ?? null, setItem: (key, id) => void record.set(key, id) }, key: "network", chainId: async () => new Uint8Array(32).fill(0xcd), signIn: () => undefined });
+        expect(changed).toBe(true);
+        // FAULT (the switch erases what the apps saved, as it did): red here, none left.
+        expect(await switches()).toEqual(["ex on", "tokens off", "ex on"]);
     });
 
     it("who watches the switches is told when they are erased", async () => {

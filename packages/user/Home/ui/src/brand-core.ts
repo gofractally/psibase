@@ -62,7 +62,12 @@ export const imageType = (bytes: Uint8Array): "image/png" | "image/jpeg" | "imag
     return undefined;
 };
 
-/** What is kept on the device of the network's branding (it is the network's, nobody's account's): for the first picture of the next load. */
+/**
+ * What is kept on the device of the network's branding (it is the network's, nobody's account's): for the first
+ * picture of the next load. NOT FILED BY NETWORK IN ITS NAME, as the other things the dock keeps are
+ * (by-network.ts): the bar's first picture is drawn before this load's id is in and does not wait for it. The
+ * chain's id is INSIDE the record instead, and the record is held to it (`brandKeeper`).
+ */
 export const BRAND_KEY = "home.brand";
 export interface Brand {
     /** The profile document's id this was read from. */
@@ -70,6 +75,8 @@ export interface Brand {
     name?: string;
     /** The logo, as a `data:` address (checked against its id when it was fetched). */
     logo?: string;
+    /** The chain this was read on: its whole id, 64 small hex letters. A record kept before records carried one has none. */
+    network?: string;
 }
 export const keptBrand = (kept: string | null): Brand | undefined => {
     try {
@@ -77,8 +84,54 @@ export const keptBrand = (kept: string | null): Brand | undefined => {
         if (!brand || typeof brand.profile !== "string" || !digestOf(brand.profile)) return undefined;
         const name = typeof brand.name === "string" && brand.name.length <= MAX_NAME ? brand.name : undefined;
         const logo = typeof brand.logo === "string" && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo) && brand.logo.length < MAX_LOGO * 2 ? brand.logo : undefined;
-        return { profile: brand.profile, ...(name ? { name } : {}), ...(logo ? { logo } : {}) };
+        const network = typeof brand.network === "string" && /^[0-9a-f]{64}$/.test(brand.network) ? brand.network : undefined;
+        return { profile: brand.profile, ...(name ? { name } : {}), ...(logo ? { logo } : {}), ...(network ? { network } : {}) };
     } catch {
         return undefined;
     }
+};
+
+/**
+ * THE RECORD AND THE BAR'S PICTURE. A host name can come to stand for ANOTHER CHAIN, and that chain's name and logo
+ * are not the ones this device kept. So the picture starts as the record's, and the record is held to this load's
+ * id as soon as its outcome is said (`network`; undefined: not had in this load):
+ *
+ *   the record is this chain's            it stays, and the bar is not drawn again;
+ *   it is another chain's, or has no id   it is dropped from the device and the bar is drawn again without it;
+ *   the id is not had in this load        the picture stands and nothing is written.
+ *
+ * A READING OF THIS LOAD (`took`; undefined: the network has no profile) is taken only after that: it is this
+ * chain's own, so it is shown, and it is kept, with the id in it, only where the id is had.
+ * `device`: the one item on the device. `redraw`: the picture became another.
+ */
+export const brandKeeper = (device: { read(): string | null; write(text: string): void; drop(): void }, redraw: () => void) => {
+    let now = keptBrand(device.read());
+    let id: string | undefined;
+    let said = false;
+    return {
+        /** What the bar shows of the network's own. */
+        get now(): Brand | undefined {
+            return now;
+        },
+        /** This load's id is in, or is not had. Said once for a load. */
+        network(mine: string | undefined): void {
+            if (said) return;
+            said = true;
+            id = mine;
+            if (id === undefined || !now || now.network === id) return;
+            now = undefined;
+            device.drop();
+            redraw();
+        },
+        took(next: Omit<Brand, "network"> | undefined): void {
+            if (!said) return;
+            if (next?.profile === now?.profile && next?.name === now?.name && next?.logo === now?.logo) return;
+            now = next && { ...next, ...(id === undefined ? {} : { network: id }) };
+            if (id !== undefined) {
+                if (now) device.write(JSON.stringify(now));
+                else device.drop();
+            }
+            redraw();
+        },
+    };
 };

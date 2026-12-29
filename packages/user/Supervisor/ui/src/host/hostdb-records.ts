@@ -340,7 +340,7 @@ export const hostRecords = (rows: RowStore, sealer: Sealer) => {
 /**
  * "Sign out of this browser" with the host's rows on the node
  * (PLAN-HOSTDB-HOST-SIDE C.6): the node's rows first, then everything kept
- * in this browser (`clearLocal`: `clearHostState` of storage-keys.ts, which
+ * in this browser (`clearLocal`: a remover of storage-keys.ts, which
  * imports nothing and is given, not imported, for the same reason). The
  * local state is cleared WHATEVER the node answered, and what is returned
  * says whether rows remain on the node.

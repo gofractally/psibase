@@ -10,6 +10,7 @@ import {
 } from "./guest-session";
 import { DownloadFailed } from "./errors";
 import { notTaken } from "./host/not-taken";
+import { notesOf } from "./host/signed-log";
 import { keepFile } from "./plugin/file-cache";
 
 export const wasmFromUrl = async (url: string, keep = false) => {
@@ -86,10 +87,12 @@ export const setQueryToken = (token: string | undefined) =>
     (queryToken = token);
 
 export let chainId: string | undefined;
+/** Asked of the node itself, never out of the browser's cache (`no-store`: host/chain-id.ts says why); the frame's notes of what it sends are told it. */
 const getChainId = (): Promise<string> => {
     if (!chainId) {
-        return getJson("/common/chainid").then((id: string) => {
+        return getJson("/common/chainid", { cache: "no-store" }).then((id: string) => {
             chainId = id;
+            notesOf(id);
             return id;
         });
     }

@@ -13,13 +13,17 @@ const CHAIN = "0A1B2C3D4E5F60718293A4B5C6D7E8F900112233445566778899AABBCCDDEEFF"
 
 describe("who this host is entered as, for a sign-in page", () => {
     const asked: string[] = [];
+    /** What each request said of the browser's cache. */
+    const cache: (RequestCache | undefined)[] = [];
     let chain: { ok: boolean; status: number };
     beforeEach(() => {
         asked.length = 0;
+        cache.length = 0;
         reader.read.mockReset();
         chain = { ok: true, status: 200 };
-        vi.stubGlobal("fetch", async (url: string) => {
+        vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
             asked.push(url);
+            cache.push(init?.cache);
             return { ...chain, json: async () => CHAIN };
         });
     });
@@ -28,6 +32,9 @@ describe("who this host is entered as, for a sign-in page", () => {
         reader.read.mockResolvedValue({ ok: true, session: { user: "alice", accounts: ["alice", "bob"] }, names: undefined });
         expect(await enteredHereAs()).toBe("alice");
         expect(asked).toEqual(["/common/chainid"]);
+        // THE NODE'S ANSWER, NOW: never one the browser kept from before (host/chain-id.ts).
+        // FAULT (a request that leaves the cache mode to the browser, as it was): red here, undefined.
+        expect(cache).toEqual(["no-store"]);
         expect(reader.read).toHaveBeenCalledTimes(1);
         expect(reader.read.mock.calls[0].slice(0, 2)).toEqual(["supervisor", CHAIN]);
         // (This document's own storage is what is read.)

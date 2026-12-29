@@ -37,6 +37,7 @@ import {
     type PasskeyOp,
     type TerminalNote,
 } from "../../../../Vault/ui/src/passkey/wire";
+import { notesOf } from "../host/signed-log";
 import { forgetAskerLeft } from "../left-list";
 import type { SignsInBy } from "../opened-by";
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
@@ -685,11 +686,18 @@ export const discardPasskey = (credentialId: string) =>
         (e) => console.warn("Could not remove the passkey", e),
     );
 
+/**
+ * The chain's id, 32 bytes, ASKED OF THE NODE ITSELF: never out of the browser's cache (`no-store`; host/chain-id.ts
+ * says why), since a page forgets its session where this is another id than the last time (network-record.ts). The
+ * page's notes of what it sends are told it, as the node wrote it (host/signed-log.ts `notesOf`).
+ */
 export const fetchChainId = async (): Promise<Uint8Array> => {
-    const res = await fetch("/common/chainid");
+    const res = await fetch("/common/chainid", { cache: "no-store" });
     if (!res.ok) throw new Error("Could not reach the network.");
-    const id = hexToBytes((await res.json()) as string);
+    const said = (await res.json()) as string;
+    const id = hexToBytes(said);
     if (id.length !== 32) throw new Error("Unexpected network id.");
+    notesOf(said);
     return id;
 };
 

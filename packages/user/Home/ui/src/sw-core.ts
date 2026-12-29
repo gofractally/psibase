@@ -120,6 +120,12 @@ export const personalise = (manifest: Record<string, unknown>, meta: Meta): Reco
     return made;
 };
 
+// THE WORKER'S CACHES ARE NOT FILED BY NETWORK (by-network.ts). They hold the dock's own build (its files, named by
+// the hash of their content, and replaced by whichever build the node serves), the node's shared scripts as last
+// answered (read only when the network cannot be reached), and the name and scheme the page told for the manifest.
+// Nothing in them is an account's or something a person arranged: a chain that comes to answer under this host
+// serves its own build, and the page tells the worker its own name.
+
 /** The name of the cache of one build of the shell. */
 export const SHELL_PREFIX = "home-shell-";
 export const shellCache = (version: string) => `${SHELL_PREFIX}${version}`;

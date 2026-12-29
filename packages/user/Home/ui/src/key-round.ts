@@ -40,7 +40,7 @@ import type { Keeper } from "./kept-fragment";
 /** Why this device could not sign: the supervisor's two words. */
 export type KeyWhy = "locked" | "no-key";
 
-/** Where the tab keeps the accounts it was taken to the passkey for, by itself: a list of their names as text, the oldest first. */
+/** Where the tab keeps the accounts it was taken to the passkey for, by itself: a list of their names as text, the oldest first. Filed by network (by-network.ts): the keeper handed in is the dock's door for this tab. */
 export const KEY_MARK = "psibase-home-key-round";
 /** How many accounts that list holds at most: for one more, the oldest is let go. */
 export const KEY_MARKS = 16;

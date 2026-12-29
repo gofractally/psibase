@@ -1,11 +1,12 @@
 // @vitest-environment node
 // WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER, and what only "Erase what this browser kept" removes
-// (storage-keys.ts `forgetHostSession`, `eraseHostKept`, `clearHostState`).
+// (storage-keys.ts `forgetHostSession`, `eraseHostKept`). What goes where the network at this address is another
+// chain now: ../sign-in/network-record.test.ts.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDb } from "./idb-fake";
-import { HOST_TABLES_DB, type HostKept, clearHostState, eraseHostKept, forgetHostSession } from "./storage-keys";
+import { HOST_TABLES_DB, type HostKept, eraseHostKept, forgetHostSession } from "./storage-keys";
 
 /** Each part of what the host keeps, noting that it was removed. */
 const parts = () => {
@@ -26,11 +27,6 @@ describe("signing out of the browser, and erasing what it kept, are two acts", (
         const { kept, removed } = parts();
         await eraseHostKept(kept);
         expect(removed).toEqual(["rows", "outside", "signed", "tables"]);
-    });
-    it("a network that is another chain now: everything, both groups", async () => {
-        const { kept, removed } = parts();
-        await clearHostState(undefined, kept);
-        expect([...removed].sort()).toEqual(["floors", "habits", "identity", "outside", "rows", "signed", "tables"]);
     });
     it("ERASE SAYS WHAT IT COULD NOT EMPTY: nothing, where every part went", async () => {
         const { kept } = parts();
@@ -109,9 +105,6 @@ describe("the sign-in page (sign-in/main.ts)", () => {
         expect(body("signOutEverywhere")).toMatch(/forgetArrivals\(\);\s*(?:\/\/[^\n]*\n\s*)*await nobodyInFront\(\)\.catch\(/);
         const front = readFileSync(new URL("../sign-in/front.ts", import.meta.url), "utf8");
         expect(front).toMatch(/const \{ keepPreferences \} = await import\("@psibase\/common-lib"\);\s*keepPreferences\(null\);/);
-    });
-    it("a network that is another chain still removes everything", () => {
-        expect(body("forgetOtherNetwork")).toMatch(/await clearHostState\(\);/);
     });
     it('"Erase what this browser kept" is no act of the sign-in page, at the top or in a frame: nothing in it is given the erasing (the host frame under Home does it: erase-dock.ts)', () => {
         expect(main.match(/eraseHostKept/g)).toBeNull();

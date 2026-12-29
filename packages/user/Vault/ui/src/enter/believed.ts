@@ -11,9 +11,13 @@ import type { Pending } from "./request";
 import { AHEAD_S, GOOD_FOR_S, decodeStatement, digestOf, transitOf } from "./statement";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-/** This network's chain id, hex; nothing if it could not be asked. */
-const chainHex = async (): Promise<string | undefined> => {
-    const chain = await fetch("/common/chainid").then((r) => (r.ok ? r.json() : undefined));
+/**
+ * This network's chain id, hex; nothing if it could not be asked. ASKED OF THE NODE ITSELF, never out of the
+ * browser's cache (`no-store`: ../session.ts `chainId` says why). The one question of the vault's frames in an
+ * app's entering page (enter/frame.ts asks by it too).
+ */
+export const chainHex = async (): Promise<string | undefined> => {
+    const chain = await fetch("/common/chainid", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
     return typeof chain === "string" ? chain.toLowerCase() : undefined;
 };
 

@@ -457,11 +457,13 @@ const homeNote = async (tab) => {
 };
 /**
  * THE ACCOUNTS HOME'S TAB KEEPS AS TAKEN TO THE PASSKEY BY ITSELF (Home ui key-round.ts `KEY_MARK`: a list in the
- * tab's own storage under Home's pages), as the walk names them.
+ * tab's own storage under Home's pages), as the walk names them. KEPT BY NETWORK (Home ui by-network.ts
+ * `filedName`): under the list's name, `@`, and the chain's id in small letters, which the page asks of the node as
+ * Home does.
  */
 const keyMarks = async (tab) => {
     check(atHome(tab), `the tab is at ${tab.url()}: what it keeps under Home's pages cannot be read there`);
-    const kept = await tab.evaluate(() => window.sessionStorage.getItem("psibase-home-key-round"));
+    const kept = await tab.evaluate(async () => window.sessionStorage.getItem(`psibase-home-key-round@${(await (await fetch("/common/chainid", { cache: "no-store" })).json()).toLowerCase()}`));
     const list = kept ? JSON.parse(kept) : [];
     check(Array.isArray(list), `Home's tab keeps ${kept} where its list of accounts is`);
     return list.map(spelled);

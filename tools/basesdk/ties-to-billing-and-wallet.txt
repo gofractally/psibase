@@ -105,6 +105,6 @@ browser  Supervisor ui/src: 0 / 1. supervisor.ts named the billing plugin to swi
          that was not answered: cut. Only the key directory is asked. sign-in/device.ts
          entered `tokens` as whoever the browser is signed in as, with no question: cut.
          Only the dock is entered so; every other app asks which account it is to see
-browser  Home: 3 / 6, and 2 by the same command for "appstore". Host: 0 / 1
+browser  Home: 2 / 4, and 2 by the same command for "appstore". Host: 0 / 1
 browser  Vault: 0 / 0. Its passkey page signed a new account's first transaction, two actions
          of `tokens`, for the invitation's page that opened it: cut. It signs no transaction now

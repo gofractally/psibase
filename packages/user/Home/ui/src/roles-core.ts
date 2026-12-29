@@ -333,6 +333,13 @@ export const settingsOwner = (person: string, path: RolePath): { person: string;
 export const settingsSlot = (person: string, path: RolePath): string => (path.length ? `${person}/roles/${path[path.length - 1].account}` : person);
 
 /**
+ * The name the stack of `account` is kept under across a reload of the dock's page, in THIS TAB's store. The dock
+ * reads and writes it through its door by network (by-network.ts): an account of another chain under the same name
+ * finds no stack here.
+ */
+export const ROLE_KEY = (account: string) => `psibase-home-role:${account}`;
+
+/**
  * The role stack as Home keeps it across a reload of its page, read strictly; anything else is no stack. (A rung is an
  * account, by the tree's one rule for its name, packages/shared-ui/lib/account-form.ts: it may begin with a digit.)
  */
