@@ -322,6 +322,43 @@ namespace psibase
    /// Throws as checkVMOptionCeilings does if max_stack_bytes of `options`
    /// is under `floor`, naming both.
    void checkStackFloor(const VMOptions& options, std::uint32_t floor);
+
+   /// WHAT A SET OF LIMITS IS REFUSED FOR WITH NO BYTE OF ANY CODE READ, BY
+   /// THE PATH THAT LOADS AND ENTERS A CODE. Each is asked where that path
+   /// asks it, and of the limits for proofs once for a transaction with
+   /// claims before any code of a claim is looked for
+   /// (BlockContext::beforeRuns; doc/consensus/claims-build.md, 4.3, B2a,
+   /// B2c and B2d; B2b is checkRoomForClaimedCode, TransactionContext.hpp).
+   /// A block's write of a row of limits is held to all of them, so each
+   /// refuses only a row put into a state by hand: a second guard.
+   ///
+   /// The native stack of one entry into a service, and the native bytes
+   /// the engine is given for a byte of the budget (max_stack_bytes): the
+   /// budget has to be what runs out first. Together they say that
+   /// max_stack_bytes is at most 16 MiB, its ceiling above. (The Rust node
+   /// has 10 bytes in 160 MiB: the same bound.)
+   inline constexpr std::uint64_t entryNativeStackBytes     = std::uint64_t(256) << 20;
+   inline constexpr std::uint64_t entryNativeBytesPerBudget = 16;
+   /// B2a, the stack setting against the engine: the node's own refusal
+   /// (Cause::node). The Rust node's check_stack_setting.
+   void checkStackSetting(const VMOptions& options);
+   /// The words the first stage of admission refuses a set of limits with
+   /// (the constructor of NativeVMOptions, which reads no byte of a
+   /// module): max_pages above the 65,536 pages a memory of 32-bit
+   /// addresses has, then max_stack_bytes that does not fit a signed
+   /// 32-bit number. Nothing where it takes them.
+   std::optional<std::string_view> nativePolicyRefusal(const VMOptions& options);
+   /// B2c, what that stage says of limits for code named by its hash: the
+   /// code's refusal (Cause::code), as where a code is admitted. The Rust
+   /// node's check_limits_admit_code_by_hash.
+   void checkLimitsAdmitCodeByHash(const VMOptions& options);
+   /// B2d, the stack the entry of a claim's code costs at the least
+   /// (proofStackFloor): under limits for proofs with less, the run of
+   /// every claim ends where its entry is entered, as a stack overflow.
+   /// Said here in those words (Cause::stack), from the limits alone;
+   /// limits with exactly that much pass. The Rust node's
+   /// check_stack_enters_claimed_code.
+   void checkStackEntersClaimedCode(const VMOptions& options);
    /// Every member at its ceiling.
    VMOptions vmOptionsAtCeiling();
 

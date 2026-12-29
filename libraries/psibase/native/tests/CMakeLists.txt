@@ -170,6 +170,20 @@ target_compile_definitions(ClaimGasTableTests PRIVATE
 add_test(NAME ClaimGasTableTests COMMAND ClaimGasTableTests)
 set_tests_properties(ClaimGasTableTests PROPERTIES TIMEOUT 120)
 
+# What is asked of a transaction's proofs before any code of a claim is
+# run: the order of the checks and their words, by the one function that
+# asks them, through the one check every door asks and through a node's
+# own pre-check of a pushed transaction; and the cases `budget` and
+# `inForce` of doc/consensus/vectors/claim-gas.json as far as no run
+# decides them (doc/consensus/claims-build.md, 4.3).
+add_executable(BeforeRunsTests BeforeRunsTests.cpp)
+target_link_directories(BeforeRunsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(BeforeRunsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(BeforeRunsTests PRIVATE
+    PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+add_test(NAME BeforeRunsTests COMMAND BeforeRunsTests)
+set_tests_properties(BeforeRunsTests PROPERTIES TIMEOUT 120)
+
 # The node's answer to a run of `serve` that failed
 # (doc/consensus/host-api.md, section 16).
 add_executable(ServeRefusalTests ServeRefusalTests.cpp)

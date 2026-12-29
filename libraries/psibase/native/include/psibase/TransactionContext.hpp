@@ -334,4 +334,17 @@ namespace psibase
    // abort (its destructor marks the trace) and the node's (12) if not.
    // The Rust node's twin is `fail_trace` in psinode-native's error.rs.
    void failTrace(TransactionTrace& trace, std::string_view what);
+
+   // ROOM FOR THE CODE A CLAIM NAMES, UNDER THE LIMITS FOR PROOFS
+   // (doc/consensus/claims-build.md, 4.3, B2b): the node's own refusal
+   // (Cause::node) of limits under which the count of a claim's check
+   // has room for no code, in the words of that count. It reads the
+   // limits and a constant of the node, and no byte of any code. Asked
+   // once for a transaction with claims before any code of a claim is
+   // looked for (BlockContext::beforeRuns); where a claim's code is then
+   // run its count cannot fail for the code the claim names, and fails
+   // only for a code that code calls. A block's write of the limits is
+   // held to a floor of 1, so this refuses only a row put into a state by
+   // hand: a second guard. The Rust node's check_room_for_claimed_code.
+   void checkRoomForClaimedCode(const WasmConfigRow& limits);
 }  // namespace psibase

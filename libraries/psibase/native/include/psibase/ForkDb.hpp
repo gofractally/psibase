@@ -1878,17 +1878,16 @@ namespace psibase
          for (std::size_t i = 0; i < b.transactions.size(); ++i)
          {
             const auto trx = b.signedTransaction(i);
-            check(trx.proofs.size() == trx.transaction->claims().size(),
-                  "proofs and claims must have same size");
-            if (!trx.proofs.empty())
-            {
-               auto verifyTokens = bc.callPreverify(trx);
-               for (std::size_t i = 0; i < trx.proofs.size(); ++i)
-               {
-                  TransactionTrace trace;
-                  verifyBc.verifyProof(trx, trace, i, std::nullopt, nullptr, verifyTokens[i]);
-               }
-            }
+            // All its proofs, by the one function, of every transaction,
+            // also one with no claim (doc/consensus/claims-build.md,
+            // 4.3). THIS DOOR ASKS NOTHING OF THE TRANSACTION FIRST: the
+            // count of its proofs is the check's to ask, in its place,
+            // and the node's pre-check is asked through the check, which
+            // asks it once and only for a transaction with claims that
+            // nothing before a run refuses.
+            TransactionTrace trace;
+            verifyBc.verifyProofs(trx, trace, std::nullopt, nullptr,
+                                  [&] { return bc.callPreverify(trx); });
          }
       }
       // \pre the state of prev has been set
@@ -4155,9 +4154,6 @@ namespace psibase
                trace.error = "Node is not connected to any psibase network.";
             else
             {
-               check(trx.proofs.size() == trx.transaction->claims().size(),
-                     "proofs and claims must have same size");
-
                if (!bc->fitsAlone(trx))
                {
                   // No block can take it. It is failed here, with a trace
@@ -4178,14 +4174,20 @@ namespace psibase
                BlockContext proofBC{*systemContext, revisionAtBlockStart};
                proofBC.start(bc->current.header.time);
 
-               if (!trx.proofs.empty())
-               {
-                  auto verifyTokens = bc->callPreverify(trx);
-                  for (size_t i = 0; i < trx.proofs.size(); ++i)
-                  {
-                     proofBC.verifyProof(trx, trace, i, proofWatchdogLimit, bc, verifyTokens[i]);
-                  }
-               }
+               // All its proofs, by the one function
+               // (doc/consensus/claims-build.md, 4.3). THIS DOOR ASKS
+               // NOTHING OF THE TRANSACTION FIRST. It asked the count of
+               // proofs here, and a count that failed left as this
+               // function's own error, which is how a failure of the
+               // producer is answered. A refused transaction is one that
+               // was not taken: the check answers it so, with its trace
+               // for whoever waits (it tells `bc`), and the queue goes on.
+               // The node's pre-check is asked through the check too; a
+               // failure of that question is the node's own, leaves the
+               // check with no trace, and leaves here as this function's
+               // error.
+               proofBC.verifyProofs(trx, trace, proofWatchdogLimit, bc,
+                                    [&] { return bc->callPreverify(trx); });
 
                bc->pushTransaction(std::move(trx), trace, std::nullopt);
             }

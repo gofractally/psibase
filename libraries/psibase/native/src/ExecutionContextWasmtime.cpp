@@ -45,6 +45,12 @@ namespace psibase::vm_wasmtime
       // each nested service call adds host frames on top.
       constexpr std::uint64_t nativeStackBytes     = serviceNativeStackBytes;
       constexpr std::uint64_t nativeBytesPerBudget = 16;
+      // The setting of a set of limits is held to these two where a code
+      // is loaded and before any claim of a transaction is looked at, by
+      // one function that every engine's build has (checkStackSetting,
+      // PsizamPolicy.hpp): its two numbers are these.
+      static_assert(nativeStackBytes == entryNativeStackBytes);
+      static_assert(nativeBytesPerBudget == entryNativeBytesPerBudget);
 
       // Instance slots kept by each pooled engine. A transfer runs about
       // sixteen services, each a new instance, and a slot stays warm for the
@@ -651,9 +657,7 @@ namespace psibase::vm_wasmtime
          auto profile = nativeFloatProfile(code.vmVersion);
          check(profile.has_value(), Cause::code, "vmVersion is not supported");
          floatProfile = *profile;
-         check(std::uint64_t(vmOptions.max_stack_bytes) * nativeBytesPerBudget <= nativeStackBytes,
-               Cause::node,
-               "max_stack_bytes is larger than the wasmtime engine's native stack allows");
+         checkStackSetting(vmOptions);
 
          auto compiled = cache.get(code.codeHash, vmOptions, code.vmVersion);
          // Loading or compiling the code is not billed to the transaction.

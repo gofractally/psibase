@@ -12,6 +12,7 @@
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/Watchdog.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/indexRequests.hpp>
 #include <psibase/log.hpp>
 #include <psibase/trace.hpp>
@@ -320,7 +321,7 @@ namespace psibase
          std::chrono::nanoseconds   time{0};
       };
       // The check a row of the mode verifyTransaction asks for
-      // (BlockContext.cpp)
+      // (BlockContext.cpp): checkProofs as a pre-check
       PushedChecked checkPushed(std::span<const char>             packed,
                                 std::optional<RunClock::duration> limit,
                                 bool                              withTokens,
@@ -404,6 +405,137 @@ namespace psibase
       // refused (namesNoBlock).
       Checksum256 signedHashOf(const SignedTransaction& trx, const Checksum256& id);
 
+      // What a transaction was found to be by the checks made before any
+      // code of a claim is run (beforeRuns).
+      struct BeforeRuns
+      {
+         // No claim and no proof, and the budget 0: accepted, with nothing
+         // to run. The members below are of a transaction with claims.
+         bool noClaim = true;
+         // What the keys of its claims signed
+         Checksum256 signedHash = {};
+         // The pair it is held to, the budget it states, and what that
+         // leaves the runs after the setups (`R`)
+         claim_gas::Pair pair   = {};
+         std::uint16_t   budget = 0;
+         std::uint64_t   limit  = 0;
+      };
+      // WHAT 4.3 ASKS OF A TRANSACTION BEFORE ANY CODE OF A CLAIM IS RUN
+      // (doc/consensus/claims-build.md, 4.3), in its order: that this
+      // context is one a check is made on (`block is not active`) and
+      // that the bytes are a transaction (`invalid transaction: ` and the
+      // reader's words); B1 of a transaction with no claim and no proof;
+      // of every other B0, B0a, B2 and B2a to B2d. They read the
+      // transaction and the chain's state and no proof.
+      //
+      // THIS IS THE ONE PLACE THAT DECIDES THEIR ORDER AND THEIR WORDS. No
+      // door asks any of them before it enters here, so a transaction
+      // that fails two of them is refused for the same one at every
+      // door. The Rust node's before_runs.
+      //
+      // `transaction`: the packed Transaction. `id`: its sha-256.
+      // `proofs`: how many proofs it came with; none where its block came
+      // without its proofs section (no program written in C++ takes such
+      // a block yet): there is then nothing to count, a transaction with
+      // no claim is one with no proof, and B0a is not asked.
+      //
+      // B2a to B2d are of the chain's limits for proofs: what the path
+      // that loads and enters a claim's code refuses by reading those
+      // limits alone, asked here by the functions that path asks with
+      // (checkStackSetting, checkRoomForClaimedCode,
+      // checkLimitsAdmitCodeByHash, checkStackEntersClaimedCode).
+      BeforeRuns beforeRuns(std::span<const char>      transaction,
+                            const Checksum256&         id,
+                            std::optional<std::size_t> proofs);
+
+      // What the check of all the proofs of a transaction answers where
+      // it accepts: the transaction's id, the budget it states, and `gas`,
+      // the whole stated amount under the pair it is held to (0 with no
+      // claim), which is what its sender is billed.
+      //
+      // NOT YET what each claim's run counted (the Rust node's
+      // ProofsChecked::runs): no run here is counted
+      // (doc/consensus/cpp-follows.md, "The budget of a transaction's
+      // proofs, the node's half").
+      struct ProofsChecked
+      {
+         Checksum256   id     = {};
+         std::uint64_t gas    = 0;
+         std::uint16_t budget = 0;
+      };
+      // For each claim what a pre-check of this node left, zeros for
+      // none: the answer of callPreverify.
+      using TokensQuestion = std::function<std::vector<Checksum256>()>;
+      // THE CHECK OF ALL THE PROOFS OF ONE TRANSACTION
+      // (doc/consensus/claims-build.md, 4.3): the one function every door
+      // asks, of every transaction, also one with no claim, on a context
+      // at the state of the start of the block. A block that is applied
+      // (ForkDb::validateTransactionSignatures), a producer's queue
+      // (ForkDb::pushTransaction) and the tester's two doors made the
+      // check of one claim at a time in loops of their own, and asked the
+      // count of proofs themselves first; they ask this now and nothing
+      // before it. In its order, the first that fails refusing the
+      // transaction: everything beforeRuns asks; then each claim in the
+      // order of the claims, its code found and run (verifyProof's run).
+      //
+      // B3 AND B4 ARE NOT HELD TO A COUNT YET: no engine of this program
+      // counts a claim's gas, so a run is held to the clock alone, and
+      // the transaction is accepted where every claim's code accepts.
+      //
+      // `tokens`: THE QUESTION of a door that has a pre-check of the node
+      // to ask (4.5). It is asked ONCE, AFTER EVERYTHING beforeRuns ASKS
+      // HAS PASSED and before the first claim is looked at; not of a
+      // transaction that one of those refuses, nor of one with no claim.
+      // So nothing is asked or run for a transaction that a count
+      // refuses. A FAILURE OF THE QUESTION IS THE NODE'S OWN: it leaves
+      // here as it was thrown, no trace is made of it and nobody is told
+      // that the transaction was refused.
+      //
+      // A REFUSAL OF THE TRANSACTION leaves here as the exception that
+      // refused it, after its words and who failed it were written into
+      // `trace` (failTrace) and `errorContext`, where there is one, was
+      // told (callOnTransaction). `trace` has the actions of the claims
+      // whose code was run, in their order.
+      //
+      // `watchdogLimit`: a producer's own time limit for one proof, which
+      // decides no block.
+      ProofsChecked verifyProofs(const SignedTransaction&          trx,
+                                 TransactionTrace&                 trace,
+                                 std::optional<RunClock::duration> watchdogLimit,
+                                 BlockContext*                     errorContext,
+                                 const TokensQuestion&             tokens = {});
+      // verifyProofs, for the doors (`preCheck` none) and for a node's own
+      // pre-check of a pushed transaction (checkPushed), which counts its
+      // runs and their time in `preCheck` and, with `withTokens`, makes
+      // the token of each run there. One function, so the rules, their
+      // order and their words are the same at both. The Rust node's
+      // check_proofs.
+      ProofsChecked checkProofs(const SignedTransaction&          trx,
+                                TransactionTrace&                 trace,
+                                std::optional<RunClock::duration> watchdogLimit,
+                                BlockContext*                     errorContext,
+                                const TokensQuestion&             tokens,
+                                PushedChecked*                    preCheck,
+                                bool                              withTokens);
+      // The run of the code of claim `i` of `trx`, whose keys signed
+      // `signedHash`: its action is added to `trace`. A `token` that is
+      // this run's on this state stands for it, and the code is not run.
+      // The failure of the run leaves here as it was thrown.
+      void runClaim(const SignedTransaction&          trx,
+                    TransactionTrace&                 trace,
+                    std::size_t                       i,
+                    const Checksum256&                signedHash,
+                    std::optional<RunClock::duration> watchdogLimit,
+                    const Checksum256&                token,
+                    PushedChecked*                    preCheck,
+                    bool                              withTokens);
+
+      // THE CHECK OF ONE CLAIM, BY ITSELF: checkActive, B0 and the run of
+      // claim `i` (runClaim), with the refusal written and told as
+      // verifyProofs does. NO DOOR ASKS IT: it asks neither the count of
+      // proofs nor anything of the budget. It stays for the tests that
+      // hold one claim's run (PsizamTests, VmConsensusReplay, the tests
+      // of libraries/net).
       void verifyProof(const SignedTransaction&                 trx,
                        TransactionTrace&                        trace,
                        size_t                                   i,

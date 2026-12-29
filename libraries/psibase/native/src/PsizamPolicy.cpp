@@ -131,10 +131,8 @@ namespace psibase
       float_profile = *profile;
       const char* only = std::getenv("PSIBASE_NATIVE_AOT_CACHE_ONLY");
       native_aot_cache_only = only && std::string_view(only) == "1";
-      if (max_pages > 65536)
-         throw std::runtime_error("native WASM policy exceeds memory32 page limit");
-      if (max_stack_bytes > std::numeric_limits<std::int32_t>::max())
-         throw std::runtime_error("native WASM stack policy exceeds signed code-offset limit");
+      if (auto words = nativePolicyRefusal(*this))
+         throw std::runtime_error(std::string(*words));
    }
 
    std::array<std::uint8_t, 32> NativeVMOptions::native_aot_identity(
@@ -202,6 +200,37 @@ namespace psibase
       if (auto words = stackFloorRefusal(options, floor))
          // (of a row a service writes: the argument's)
          fail(Cause::argument, *words);
+   }
+
+   void checkStackSetting(const VMOptions& options)
+   {
+      check(std::uint64_t(options.max_stack_bytes) * entryNativeBytesPerBudget <=
+                entryNativeStackBytes,
+            Cause::node,
+            "max_stack_bytes is larger than the wasmtime engine's native stack allows");
+   }
+
+   std::optional<std::string_view> nativePolicyRefusal(const VMOptions& options)
+   {
+      if (options.max_pages > 65536)
+         return "native WASM policy exceeds memory32 page limit";
+      if (options.max_stack_bytes >
+          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
+         return "native WASM stack policy exceeds signed code-offset limit";
+      return std::nullopt;
+   }
+
+   void checkLimitsAdmitCodeByHash(const VMOptions& options)
+   {
+      if (auto words = nativePolicyRefusal(options))
+         fail(Cause::code, *words);
+   }
+
+   void checkStackEntersClaimedCode(const VMOptions& options)
+   {
+      // (the engine's words for a run that has too little stack left)
+      if (stackFloorRefusal(options, proofStackFloor))
+         fail(Cause::stack, "stack overflow");
    }
 
    VMOptions vmOptionsAtCeiling()

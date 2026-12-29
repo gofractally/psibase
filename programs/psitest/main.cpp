@@ -886,17 +886,11 @@ struct test_chain
          for (std::size_t i = 0; i < ctx.current.transactions.size(); ++i)
          {
             const auto trx = ctx.current.signedTransaction(i);
-            psibase::check(trx.proofs.size() == trx.transaction->claims().size(),
-                           "proofs and claims must have same size");
-            if (!trx.proofs.empty())
-            {
-               auto verifyTokens = ctx.callPreverify(trx);
-               for (std::size_t j = 0; j < trx.proofs.size(); ++j)
-               {
-                  psibase::TransactionTrace trace;
-                  verifyBc.verifyProof(trx, trace, j, std::nullopt, nullptr, verifyTokens[j]);
-               }
-            }
+            // (all its proofs, by the one function, which this door asks
+            // nothing before: BlockContext::verifyProofs)
+            psibase::TransactionTrace trace;
+            verifyBc.verifyProofs(trx, trace, std::nullopt, nullptr,
+                                  [&] { return ctx.callPreverify(trx); });
          }
       }
       ctx.execAllInBlock();
@@ -2105,13 +2099,19 @@ struct callbacks
          proofBC.start(chain.blockContext->current.header.time);
          psibase::check(!proofBC.isGenesisBlock || signedTrx.proofs.empty(),
                         "Genesis block may not have proofs");
+         // THIS DOOR STILL ASKS THE COUNT BEFORE IT ENTERS THE CHECK, as the
+         // Rust tester's does (rust/node/psitest/src/host.rs, where a
+         // transaction is pushed; doc/consensus/claims-build.md, 4.3, "ONE
+         // DOOR IS NOT MENDED"): a transaction pushed in a tester that
+         // fails both B0 and B0a is refused here with B0a's words, by
+         // both testers. It goes from both when the Rust one's goes.
          psibase::check(signedTrx.proofs.size() == signedTrx.transaction->claims().size(),
                         "proofs and claims must have same size");
          // Match node admission: objective consumers may rely on verified claims.
          // Proof time is deliberately outside objective transaction timing/limits.
-         for (std::size_t i = 0; i < signedTrx.proofs.size(); ++i)
-            proofBC.verifyProof(signedTrx, trace, i, std::nullopt, nullptr, {});
-
+         // All its proofs, as a node checks them (also where it has no
+         // claim: it then states the budget 0): BlockContext::verifyProofs.
+         proofBC.verifyProofs(signedTrx, trace, std::nullopt, nullptr);
 
          if (signedTrx.subjectiveData)
          {

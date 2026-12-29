@@ -122,6 +122,35 @@ namespace
 
 namespace psibase
 {
+   namespace
+   {
+      // How many codes an execution under a row of limits may enter: the
+      // row's number, and no more than every node can honour.
+      std::uint32_t codeLimitOf(const WasmConfigRow& limits)
+      {
+         return std::min(limits.numExecutionMemories, WasmConfigRow::maxExecutionMemories);
+      }
+      // Whether an execution that has counted `counted` codes and may
+      // enter `limit` has room for one it has not counted.
+      bool hasRoom(std::size_t counted, std::uint32_t limit)
+      {
+         return counted < limit;
+      }
+      // What a count with no room refuses with (3.2's words)
+      constexpr std::string_view noRoomForCode = "exceeded maximum number of running services";
+   }  // namespace
+
+   // B2b (doc/consensus/claims-build.md, 4.3). The check of a claim is an
+   // execution of its own whose count starts at nothing
+   // (startServiceCount), and the code the claim names is the first it
+   // counts (countCall): this is that count's question, of that first
+   // code, by the same two functions. Limits with room for no code refuse
+   // it, whatever the code is.
+   void checkRoomForClaimedCode(const WasmConfigRow& limits)
+   {
+      check(hasRoom(0, codeLimitOf(limits)), Cause::node, noRoomForCode);
+   }
+
    template <typename T>
    struct ScopedAtomic
    {
@@ -301,8 +330,7 @@ namespace psibase
          // The call's own count; what it runs is counted in the group of
          // the service that asks as well (countCall).
          impl.verifyCall.emplace();
-         impl.verifyCall->limit =
-             std::min(limits.numExecutionMemories, WasmConfigRow::maxExecutionMemories);
+         impl.verifyCall->limit = codeLimitOf(limits);
          impl.verifyCall->alt = altMode;
          std::lock_guard guard{impl.mutex};
          assert(impl.asideExecutionContexts.empty() && impl.asideAltExecContexts.empty());
@@ -1081,8 +1109,7 @@ namespace psibase
       // WasmConfigRow::executionMemorySlots slots, which is room for the
       // execution's own services and those of the other run modes
       // whatever the rows say.
-      auto nodeBound =
-          std::min(impl->wasmConfig.numExecutionMemories, WasmConfigRow::maxExecutionMemories);
+      auto nodeBound        = codeLimitOf(impl->wasmConfig);
       impl->altServiceLimit = nodeBound;
       switch (kind)
       {
@@ -1120,12 +1147,12 @@ namespace psibase
       {
          if (called.contains(service))
             return;
-         if (called.size() >= limit)
+         if (!hasRoom(called.size(), limit))
          {
             if (!alt && impl->serviceLimitIsChains)
                fail(Cause::limit, "service limit exceeded: at most " + std::to_string(limit) +
                                       " services in one transaction");
-            fail(Cause::node, "exceeded maximum number of running services");
+            fail(Cause::node, noRoomForCode);
          }
          called.insert(service);
       };
@@ -1135,8 +1162,7 @@ namespace psibase
       if (call.codes.contains(service))
          return;
       // The call's own count is asked first, with 3.2's words
-      check(call.codes.size() < call.limit, Cause::node,
-            "exceeded maximum number of running services");
+      check(hasRoom(call.codes.size(), call.limit), Cause::node, noRoomForCode);
       countInGroup();
       call.codes.insert(service);
    }

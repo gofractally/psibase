@@ -158,11 +158,8 @@ namespace psibase
               row.vmOptions, table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor))
          return words;
       // What the constructor of NativeVMOptions refuses
-      if (row.vmOptions.max_pages > 65536)
-         return std::string("native WASM policy exceeds memory32 page limit");
-      if (row.vmOptions.max_stack_bytes >
-          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
-         return std::string("native WASM stack policy exceeds signed code-offset limit");
+      if (auto words = nativePolicyRefusal(row.vmOptions))
+         return std::string(*words);
       return std::nullopt;
    }
 
