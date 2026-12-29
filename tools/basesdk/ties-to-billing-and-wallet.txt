@@ -3,7 +3,7 @@
 # (`nft`) and the store (AppStore: `appstore`). A list, not a design. Lines are of the tree
 # this file entered with; a commit that cuts a tie changes its line here.
 #   cut      a package or plugin tie, or a service's tie by name, cut in this branch
-#   service  needs a change in a service's own code (Transact's and CpuLimit's are made)
+#   service  needs a change in a service's own code (all made: no such line is left)
 #   browser  the browser side's files
 #   stays    psinet's content living in this tree until it has a home; not of the smallest set
 #   c++      a C++ source: a service's goes with its change (gofractally/psibase#3467); else listed
@@ -52,8 +52,13 @@ cut      packages/system/CpuLimit (both forms) took `setCpuLimit` from `vserver`
          from the account that row of Transact names (gofractally/psibase#3471). The action
          is gone: a transaction's limits are Transact's, and the service reads no row of
          Transact's and includes no header of it (gofractally/psibase#3478)
-service  packages/user/Ipfs/query-service/src/lib.rs:594-634, `billed` and `quote`: whether
-         `vserver` has code, and its price when it has. Without it: no price, no fault
+cut      packages/user/Ipfs/query-service/src/lib.rs:593-629, `billing` and `quote`, asked
+         whether `vserver` has code, and its price when it had. They ask Transact which
+         service bills (`getBillingService`) and ask that account: no account is named
+         (gofractally/psibase#3553). Transact names nobody: no price, no fault. What they
+         ask the named account (`is_billing_enabled`, `get_disk_cost`) is `vserver`'s own
+         interface, not src/services/billing.rs: a billing service without the two
+         fails the query that asks a price
 no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of tests only
 no tie   no install or boot script of a package of the closure calls one of the four
 
@@ -79,7 +84,7 @@ stays    the node's own services (packages/local): x-admin's Create page boots o
 
 NAMES. `vserver` (7 characters), `tokens` (6), `terms` (5), `nft` (3) are under the 8 that
 the accounts service gives to whoever asks: on every chain only `accounts` itself makes them.
-Code of the base still asks `vserver` by name (the Files query service)
+No code of the base asks `vserver` by name any more (the Files query service did, the last),
 and pages ask `tokens`: both are lines of rust/reserved-names/generic-names.txt since the
 cut, so the sets with the reserved names hold them and their look-alikes once no package
 makes them. Only tests name `nft` or `terms`. `appstore` (8): anybody may take it on a chain
