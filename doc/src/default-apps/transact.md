@@ -376,6 +376,11 @@ action every billing service answers are listed in one place, the head of
 `services/system/BillingInterface.hpp`): a billing service is written against that list,
 with no change to Transact.
 
+A client reads which service bills from the chain, at `transact`'s host: `POST /pql`, the field
+`billingService` of the query root (https://github.com/gofractally/psibase/issues/3553). The
+answer is the account the row names, or none: nobody bills. The schema the query is compiled
+against is at `GET /pql-schema`, and the same field answers GraphQL text at `/graphql`.
+
 Transact makes two calls for a transaction. `startTransaction` comes before the first
 authority is checked, with who pays, the size, the gas stated for the claims and the block;
 its answer is the transaction's run limit (none: the default stays). `endTransaction` comes
