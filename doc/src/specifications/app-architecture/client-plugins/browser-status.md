@@ -132,7 +132,7 @@ and `packages/user/Chat/ui/src/identity.ts`.
   and loads nothing otherwise.
 - The shared worker (plan A): two tabs of one user are one host and one session; a
   transaction is signed by the frame of a tab that has a page of the app that started it.
-- **Not built in the browser:** the elected tab (plan B); the vault signing the transaction it is shown (`ks/sign-tx`); the question to the user for a transaction that crosses
+- **Not built in the browser:** the elected tab (plan B); the host packing the transaction itself, without the legacy `transact` plugin (the vault keeps signing a hash: it is never shown a transaction); the question to the user for a transaction that crosses
   apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
   "a kept grant needs its app's session": before any request of one app is delivered to
   another app's plugin, the host checks that the user is signed in to that other app in

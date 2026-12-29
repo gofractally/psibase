@@ -75,7 +75,9 @@ device be able to revoke it?
 ## Engineering tasks
 
 - **Replace the legacy browser signing bridge.** Move from `Supervisor.hostSubmit`
-  to `ks/sign-tx`, so the vault receives the transaction itself from the broker.
+  and the legacy `transact` plugin to a host that packs and hashes the transaction
+  itself, from the actions it checked. The vault keeps signing a hash (`ks/sign`):
+  it never receives a transaction, and knows nothing of any application.
   Plan removal of the legacy `transact` dependency and its [proof limit](evidence.md).
   Resolve the [frame policy](#signing-and-frame-policy) as part of that work.
 

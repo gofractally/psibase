@@ -1460,12 +1460,6 @@ pub struct ToSign {
     pub signed_hash: [u8; 32],
 }
 
-/// What a signer says where the chain's whole limit for one transaction's
-/// proofs does not pay for the check of one signature (the signers that
-/// run in a node refuse in the same words).
-pub const LIMIT_COVERS_NO_SIGNATURE: &str =
-    "the chain's limit for proofs does not cover one signature";
-
 /// `transaction`, whose claims are complete, as it is signed for
 /// `sign_for`: its header states the smallest budget that covers one
 /// signature check for each claim under that pair (none: 0); then its id,
@@ -1484,13 +1478,8 @@ pub fn to_sign(mut transaction: psibase::Transaction, sign_for: &SignFor) -> Res
         bail!("{}", psibase::NOT_THE_HEADS_BLOCK);
     }
     let needs = vec![psibase::claim_gas::SIGNATURE_CHECK; transaction.claims.len()];
-    transaction.tapos.claimBudget =
-        psibase::claim_gas::budget(sign_for.pair, &needs).ok_or_else(|| match needs.len() {
-            1 => anyhow!("{LIMIT_COVERS_NO_SIGNATURE}"),
-            claims => {
-                anyhow!("the chain's limit for proofs does not cover {claims} signatures")
-            }
-        })?;
+    transaction.tapos.claimBudget = psibase::claim_gas::budget(sign_for.pair, &needs)
+        .ok_or_else(|| anyhow!("{}", psibase::limit_does_not_cover(needs.len())))?;
     let packed = psio::to_pssz(&transaction);
     let id = psibase::sha256(&packed);
     let signed_hash = psibase::signed_hash(&sign_for.block_id, &id);

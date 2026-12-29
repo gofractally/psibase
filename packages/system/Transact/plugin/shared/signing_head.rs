@@ -24,16 +24,6 @@ pub fn head_of(packed: &[u8]) -> Result<SigningHead, String> {
     SigningHead::of_packed(packed).map_err(|why| why.to_string())
 }
 
-/// What is said where the chain's limit for a transaction's proofs does not
-/// cover the checks of `claims` signatures. Such a transaction is not made:
-/// it is never signed with a budget of 0 in the place of the one it needs.
-pub fn limit_does_not_cover(claims: usize) -> String {
-    match claims {
-        1 => "the chain's limit for proofs does not cover one signature".to_string(),
-        claims => format!("the chain's limit for proofs does not cover {claims} signatures"),
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -115,20 +105,6 @@ pub mod tests {
                 Err("its 68 bytes are not the record".to_string()),
                 Err("with head 390 its index 4 does not name block 387, or the id is not that block's"
                     .to_string()),
-            ]
-        );
-    }
-
-    /// THE FAULT: the words for one signature said of several, or the
-    /// other way round.
-    #[test]
-    fn the_limits_words_count_the_signatures() {
-        assert_eq!(
-            [1, 2, 3].map(limit_does_not_cover),
-            [
-                "the chain's limit for proofs does not cover one signature",
-                "the chain's limit for proofs does not cover 2 signatures",
-                "the chain's limit for proofs does not cover 3 signatures",
             ]
         );
     }
