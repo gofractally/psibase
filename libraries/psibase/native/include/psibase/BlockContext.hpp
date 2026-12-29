@@ -11,6 +11,7 @@
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvent.hpp>
 #include <psibase/UiEvents.hpp>
+#include <psibase/Watchdog.hpp>
 #include <psibase/indexRequests.hpp>
 #include <psibase/log.hpp>
 #include <psibase/trace.hpp>
@@ -308,6 +309,22 @@ namespace psibase
       std::vector<Checksum256>                 callPreverify(const SignedTransaction& trx);
       // False if the row's continuation failed, also when given the
       // outcome alone: the row is then removed, by the node.
+      // What the check of a pushed transaction made (checkPushed): the
+      // tokens of the claims' runs, 32 bytes each in the order of the
+      // claims (none where the transaction was refused, or where none
+      // were asked for), how many claims were run, and their time.
+      struct PushedChecked
+      {
+         std::vector<unsigned char> tokens;
+         std::uint64_t              runs = 0;
+         std::chrono::nanoseconds   time{0};
+      };
+      // The check a row of the mode verifyTransaction asks for
+      // (BlockContext.cpp)
+      PushedChecked checkPushed(std::span<const char>             packed,
+                                std::optional<RunClock::duration> limit,
+                                bool                              withTokens,
+                                TransactionTrace&                 trace);
       bool callRun(psio::pssz_view<RunRow> row,
                    std::optional<std::chrono::microseconds> proofTimeout = std::nullopt);
       void reportSpeculativeCompile(std::uint64_t run, std::chrono::nanoseconds time);
