@@ -87,6 +87,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Host/LoginPrompt/ui"\
     },\
     {\
+      "name": "@psibase/invite-ui",\
+      "reference": "workspace:packages/user/Invite/ui"\
+    },\
+    {\
       "name": "@psibase/ipfs-ui",\
       "reference": "workspace:packages/user/Ipfs/ui"\
     },\
@@ -134,6 +138,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/home-ui", ["workspace:packages/user/Home/ui"]],\
     ["@psibase/host-login-prompt-ui", ["workspace:packages/user/Host/LoginPrompt/ui"]],\
     ["@psibase/host-stores", ["workspace:packages/local/XFiles/stores"]],\
+    ["@psibase/invite-ui", ["workspace:packages/user/Invite/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:packages/user/Ipfs/ui"]],\
     ["@psibase/page-queries-example-ui", ["workspace:tools/page-queries-example/ui"]],\
     ["@psibase/permissions-ui", ["workspace:packages/user/Permissions/ui"]],\
@@ -3206,6 +3211,20 @@ const RAW_RUNTIME_STATE =
           ["@psibase/host-stores", "workspace:packages/local/XFiles/stores"],\
           ["@types/node", "npm:22.19.21"],\
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/invite-ui", [\
+      ["workspace:packages/user/Invite/ui", {\
+        "packageLocation": "./packages/user/Invite/ui/",\
+        "packageDependencies": [\
+          ["@psibase/invite-ui", "workspace:packages/user/Invite/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:1b9da703f95005782b45e55765c9aaa1ff550bc44a1726361b20b98f6366b734defb091bc057c5382c3fa5bedb3a2f8fb1fff6ab7a458db289efd9048cef8921#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\

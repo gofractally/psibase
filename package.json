@@ -26,6 +26,7 @@
             "packages/user/AppStore/ui",
             "packages/user/Bridge/ui",
             "packages/user/Relay/ui",
+            "packages/user/Invite/ui",
             "packages/user/Profiles/ui",
             "packages/user/Home/ui",
             "packages/user/Vault/ui",

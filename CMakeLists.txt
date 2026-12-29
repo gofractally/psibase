@@ -2204,8 +2204,7 @@ cargo_psibase_service(InvitePql
 # service. No default set of the base but DevDefault names it, and Minimal
 # never does: a network that wants sign-up by invitation names the package
 # in its own set. The app (its page, its client plugin, its terminal view
-# and the older plugin) is another package, Invite, which no line of this
-# file declares yet.
+# and the older plugin) is another package, Invite, below.
 psibase_package(
     OUTPUT ${SERVICE_DIR}/InviteService.psi
     NAME InviteService
@@ -2228,6 +2227,40 @@ psibase_package(
         SCHEMA ${INVITE_PQL_SCHEMA}
         QUERY_SCHEMA ${INVITE_PQL_QUERY}
     DEPENDS wasm InvitePql
+)
+
+# The app: its page and the accept page's script and style (ui/dist), its
+# client plugin, its terminal view, and the older plugin. The accept page is
+# for somebody who is signed in to nothing: the app is public
+# (postinstall.json), and the dock may frame its own page
+# (site-settings/_csp).
+# THE SITE IS KEPT IN FILES (`SITE`: the folder `site` of `invite`'s files in
+# `ipfs`, which the service's server names, RInvite.cpp `serveSite`);
+# `sites` is deprecated and nothing is put there
+# (packages/user/Ipfs/SITES.md).
+# No package of a favor service is named: the base has none. In DevDefault
+# only, as InviteService is.
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/Invite.psi
+    NAME Invite
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
+    SERVICE invite
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/ui/dist/* /
+        SITE ${ClientPlugin_FILE_invite} /client/client-plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/client-plugin/dist/cli/cli.wasm /cli/cli.wasm
+        SITE ${Plugins_OUTPUT_FILE_invite} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/site-settings/_csp /_csp
+        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
+        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
+        # listing/profile.json. An install lists in the postinstall, a boot in the postboot.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/profile.json /profile.json
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore /appstore
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postinstall.json
+        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postboot.json
+    DEPENDS ${Invite_js_DEP} ${Plugins_DEP} ClientPlugins
+            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore/img/icon.svg
 )
 
 psibase_package(
@@ -2596,13 +2629,13 @@ psibase_package(
     # Roles, MultiAuth (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
-    # InviteService: the invite service without its app, so that a
+    # InviteService and Invite: the invite service and its app, so that a
     # development chain can sign people up by invitation (x-signup makes
     # the invites). In this set ONLY: not in ProdDefault, not in
-    # PrivDefault, never in Minimal. A network names the package in its
+    # PrivDefault, never in Minimal. A network names the packages in its
     # own set.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db Merkle Relay
-                    Docs Events Explorer Host HostLoginPrompt HttpServer InviteService Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs Events Explorer Host HostLoginPrompt HttpServer Invite InviteService Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
 )
@@ -2806,7 +2839,7 @@ endfunction()
 # its name (`psibase install --local`), and a name is found in this index.
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
+    Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2850,6 +2883,7 @@ install(
           ${SERVICE_DIR}/HttpServer.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
+          ${SERVICE_DIR}/Invite.psi
           ${SERVICE_DIR}/InviteService.psi
           ${SERVICE_DIR}/Kdf.psi
           ${SERVICE_DIR}/Kvtests.psi
