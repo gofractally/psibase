@@ -87,11 +87,18 @@ namespace
    const std::string namesNoCode = "a transaction's claim names no code";
    const std::string codeNotHeld = "the claim names code this chain does not hold";
 
+   // (3.2: what the run of a claim may not ask, the three section calls;
+   // and what a service that may is told of a section it did not open)
+   const std::string noSections     = "subjective sections are disabled during proof verification";
+   const std::string commitNeedsOne = "commitSubjective requires checkoutSubjective";
+   const std::string abortNeedsOne  = "abortSubjective requires checkoutSubjective";
+
    // The node's cause codes (doc/consensus/host-api.json, `causes`)
-   constexpr int causeStack = 2;
-   constexpr int causeGas   = 6;
-   constexpr int causeCode  = 10;
-   constexpr int causeNode  = 12;
+   constexpr int causeStack   = 2;
+   constexpr int causeGas     = 6;
+   constexpr int causeRefused = 7;
+   constexpr int causeCode    = 10;
+   constexpr int causeNode    = 12;
 
    // What something was refused with and the node's cause for it, or
    // nothing (it was taken). A refusal whose place gave no cause is the
@@ -510,6 +517,141 @@ namespace
    Module calling(const Checksum256& asks, unsigned char mark)
    {
       return moduleOf({1}, asks, mark);
+   }
+
+   // CODE THAT MAKES SECTION CALLS AND THEN ACCEPTS, assembled as the
+   // code above is:
+   //
+   //   (module
+   //     (import "env" "setRetval" (func (param i32 i32)))
+   //     (import "env" "checkoutSubjective" (func))
+   //     (import "env" "commitSubjective" (func (result i32)))
+   //     (import "env" "abortSubjective" (func))
+   //     (memory (export "memory") 1)
+   //     (data (i32.const 0) "\01")
+   //     (func (export "psibase_alloc") (param i32) (result i32) (i32.const 49152))
+   //     (func (export "called") (param i64 i64 i64 i32 i32)
+   //       ;; each of CALLS in its order: (call 1), (drop (call 2)), (call 3)
+   //       (call 0 (i32.const 0) (i32.const 1))))
+   //
+   // (the value of a call is the index of its import)
+   enum class SectionCall : unsigned char
+   {
+      checkout = 1,
+      commit   = 2,
+      abort    = 3,
+   };
+   Module sectionCalls(const std::vector<SectionCall>& calls, unsigned char mark)
+   {
+      constexpr unsigned char i32 = 0x7f, i64 = 0x7e;
+      Module                  module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+      // types: 0 setRetval's, 1 psibase_alloc's, 2 called's, 3 of no
+      // argument and no result, 4 commitSubjective's
+      section(module, 1, {5,   0x60, 2,   i32, i32, 0, 0x60, 1, i32, 1,    i32, 0x60, 5,
+                          i64, i64,  i64, i32, i32, 0, 0x60, 0, 0,   0x60, 0,   1,    i32});
+      Module imports{4};
+      named(imports, "env");
+      named(imports, "setRetval");
+      imports.insert(imports.end(), {0, 0});
+      named(imports, "env");
+      named(imports, "checkoutSubjective");
+      imports.insert(imports.end(), {0, 3});
+      named(imports, "env");
+      named(imports, "commitSubjective");
+      imports.insert(imports.end(), {0, 4});
+      named(imports, "env");
+      named(imports, "abortSubjective");
+      imports.insert(imports.end(), {0, 3});
+      section(module, 2, imports);
+      // functions 4 and 5, of the types 1 and 2; one memory of one page
+      section(module, 3, {2, 1, 2});
+      section(module, 5, {1, 0, 1});
+      Module exports{3};
+      named(exports, "memory");
+      exports.insert(exports.end(), {2, 0});
+      named(exports, "psibase_alloc");
+      exports.insert(exports.end(), {0, 4});
+      named(exports, "called");
+      exports.insert(exports.end(), {0, 5});
+      section(module, 7, exports);
+      Module alloc{0};
+      constant(alloc, 0x41, 49152);
+      alloc.push_back(0x0b);
+      Module called{0};
+      for (const auto call : calls)
+      {
+         called.insert(called.end(), {0x10, static_cast<unsigned char>(call)});
+         if (call == SectionCall::commit)
+            called.push_back(0x1a);
+      }
+      constant(called, 0x41, 0);
+      constant(called, 0x41, 1);
+      called.insert(called.end(), {0x10, 0, 0x0b});
+      Module code{2};
+      uleb(code, alloc.size());
+      code.insert(code.end(), alloc.begin(), alloc.end());
+      uleb(code, called.size());
+      code.insert(code.end(), called.begin(), called.end());
+      section(module, 10, code);
+      Module data{1, 0};
+      constant(data, 0x41, 0);
+      data.insert(data.end(), {0x0b, 1, 1});
+      section(module, 11, data);
+      section(module, 0, {1, 'm', mark});
+      return module;
+   }
+
+   // What a run of something other than a transaction's claim ended with
+   template <typename F>
+   Said saidBy(F&& run)
+   {
+      try
+      {
+         run();
+         return taken;
+      }
+      catch (const Failure& failure)
+      {
+         return {failure.what(), static_cast<int>(failure.cause)};
+      }
+      catch (const std::exception& e)
+      {
+         return {e.what(), causeNode};
+      }
+   }
+   // A producer's claim on `state`, checked by the code of `hash` as
+   // listed code: what a block's signature is checked by (VerifyProver)
+   Said listedOf(AState& state, const Checksum256& hash)
+   {
+      SignedTransaction none;
+      TransactionTrace  trace;
+      return saidBy(
+          [&]
+          {
+             TransactionContext context{*state.block, none, trace, DbMode::verifyListed()};
+             context.listed = {BlockHeaderAuthAccount{.codeNum   = AccountNumber{"verify"},
+                                                      .codeHash  = hash,
+                                                      .vmType    = 0,
+                                                      .vmVersion = 0}};
+             context.execVerifyProof(sha256("signed", 6), Claim{.verifier = hash}, {'p'});
+          });
+   }
+   // The code of `hash` as the code of an account, run as an ordinary
+   // action of that service in a transaction
+   Said actionOf(AState& state, const Checksum256& hash)
+   {
+      const AccountNumber account{"sections"};
+      CodeRow             row{.codeNum = account, .codeHash = hash};
+      state.block->db.kvPut(row.db, row.key(), row);
+      SignedTransaction none;
+      TransactionTrace  trace;
+      return saidBy(
+          [&]
+          {
+             TransactionContext context{*state.block, none, trace, DbMode::transaction()};
+             const Action       action{.sender = account, .service = account};
+             context.execNonTrxAction(0, action, trace.actionTraces.emplace_back());
+          });
    }
 
    // What this node's own pre-check of a pushed transaction leaves on a
@@ -1335,4 +1477,74 @@ TEST_CASE("The vectors' pair in force at the block a transaction names")
    }
    CHECK(named == 9);
    CHECK(unnamed == 3);
+}
+
+// WHAT A CLAIM'S RUN MAY NOT ASK, THE THREE SECTION CALLS (the builders'
+// text, 3.2: the row of the table that is new with it; the Rust node's
+// no_sections_in_verify). Verify code of either kind opens, commits and
+// aborts no section of the node's own data. The calls read no row, since
+// such code can open no database of them, but they touch the state of the
+// node's own data, which no check of a proof may hang on. THE REFUSAL
+// HANGS ON THE MODE ALONE: the same code, run as an ordinary action of a
+// service, is answered as it always was.
+TEST_CASE("A claim's run is refused the three section calls, and no other run is")
+{
+   using enum SectionCall;
+   const Said refused{noSections, causeRefused};
+   struct Row
+   {
+      std::string              name;
+      std::vector<SectionCall> calls;
+      // (what the same code is told as an ordinary action of a service)
+      Said asAnAction;
+   };
+   const std::vector<Row> rows = {
+       {"checkoutSubjective", {checkout}, taken},
+       {"commitSubjective", {commit}, {commitNeedsOne, causeRefused}},
+       {"abortSubjective", {abort}, {abortNeedsOne, causeRefused}},
+       {"a section opened and committed", {checkout, commit}, taken},
+       {"a section opened and aborted", {checkout, abort}, taken},
+   };
+   unsigned char mark = 0;
+   for (const auto& row : rows)
+   {
+      INFO(row.name);
+      const auto module = sectionCalls(row.calls, ++mark);
+      {
+         // The code a transaction's claim names by its hash: at the one
+         // check, and at this node's own pre-check, which leaves no token
+         AState     state;
+         const auto hash    = state.holdCode(module);
+         const auto trx     = made(held, one(), {hash});
+         const auto checked = checkOf(state, trx);
+         CHECK(checked.thrown == refused);
+         CHECK(checked.actions == 1);
+         const auto pre = preCheckOf(state, trx);
+         CHECK(pre.traced == refused);
+         CHECK(pre.runs == 1);
+         CHECK(pre.tokens.empty());
+      }
+      {
+         // A listed verify service, as at a block's signature
+         AState     state;
+         const auto hash = state.holdCode(module);
+         CHECK(listedOf(state, hash) == refused);
+      }
+      {
+         // The same code as an ordinary action of a service: answered
+         AState     state;
+         const auto hash = state.holdCode(module);
+         CHECK(actionOf(state, hash) == row.asAnAction);
+      }
+   }
+   // (and the code of these cases is run at all: with no section call it
+   // accepts, in each of the three runs)
+   {
+      const auto module = sectionCalls({}, ++mark);
+      AState     state;
+      const auto hash = state.holdCode(module);
+      CHECK(checkOf(state, made(held, one(), {hash})).thrown == taken);
+      CHECK(listedOf(state, hash) == taken);
+      CHECK(actionOf(state, hash) == taken);
+   }
 }
