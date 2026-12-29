@@ -442,7 +442,11 @@ fn action_report(row: &RunRow, done: &ActionResult) -> String {
     )
 }
 
-fn finish_trace(tc: &TransactionContext, result: &Result<()>) -> TransactionTrace {
+/// THE TRACE OF A POSTED RUN THAT HAS ENDED, as the node hands it on: the
+/// trace the run made, with one empty action where the run made none, and
+/// the error where it failed. The replay tool asks this too for a run it
+/// makes again: it has no second form of it.
+pub fn finish_trace(tc: &TransactionContext, result: &Result<()>) -> TransactionTrace {
     if result.is_err() {
         tc.set_failed();
     }
@@ -728,6 +732,20 @@ pub fn check_pushed(
             Default::default(),
         ),
     };
+    (check_trace(traces, &verdict), made)
+}
+
+/// THE ONE TRACE OF A CHECK OF A TRANSACTION'S PROOFS, as a node answers a
+/// transaction it is pushed: the actions of the claims that were run, in
+/// their order, and what the check ended with (the refusal's words, where
+/// it refused). A check that refused before any run has the one empty
+/// action a posted run's trace always has (`finish_trace`).
+///
+/// `traces`, `verdict`: what the check gave
+/// (`BlockContext::pre_check_proofs`, `BlockContext::verify_proofs`).
+/// The replay tool asks this too, for the trace of a transaction that was
+/// refused at this door: it has no second form of it.
+pub fn check_trace<T>(traces: Vec<TransactionTrace>, verdict: &Result<T>) -> TransactionTrace {
     let mut trace = TransactionTrace {
         action_traces: Vec::new(),
         error: None,
@@ -739,13 +757,13 @@ pub fn check_pushed(
         trace.error = of_claim.error;
         trace.cause = of_claim.cause;
     }
-    if let (Err(e), None) = (&verdict, &trace.error) {
+    if let (Err(e), None) = (verdict, &trace.error) {
         crate::error::fail_trace(&mut trace, e);
     }
     if trace.action_traces.is_empty() {
         trace.action_traces.push(empty_action_trace());
     }
-    (trace, made)
+    trace
 }
 
 /// Of a pre-check that made a call and accepted: the chain's limit of

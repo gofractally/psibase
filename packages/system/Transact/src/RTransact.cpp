@@ -21,6 +21,7 @@
 #include <psibase/exactPssz.hpp>
 #include <psibase/jwt.hpp>
 #include <psibase/serveGraphQL.hpp>
+#include <psibase/servePql.hpp>
 #include <psibase/verifier.hpp>
 #include <ranges>
 
@@ -3873,8 +3874,15 @@ struct TransactQuery
 
       return {};
    }
+
+   // The service that bills, or nothing where none is named
+   // (gofractally/psibase#3553): what a client reads to learn it from the
+   // chain. It is the reading this service makes for itself, the helper of
+   // this name at the head of the file, and no second one. (`::`: inside
+   // this type the name alone is this method.)
+   auto billingService() const -> std::optional<AccountNumber> { return ::billingService(); }
 };
-PSIO_REFLECT(TransactQuery, method(snapshotInfo));
+PSIO_REFLECT(TransactQuery, method(snapshotInfo), method(billingService));
 PSIO_TYPE_ATTRS(TransactQuery, psio::graphql::name_as{"Query"})
 
 std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpRequest> packedRequest,
@@ -4352,6 +4360,11 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       psio::to_ijson(stats, reply.body);
       return reply;
    }
+   // The query root answers a compiled query (pql: `POST /pql`, and its
+   // schema at `GET /pql-schema`) beside GraphQL text, from the one object.
+   // Each reads `request.body`, which was copied above.
+   else if (auto answer = servePql(request, TransactQuery{}))
+      return answer;
    else if (auto result = serveGraphQL(request, TransactQuery{}))
       return result;
 

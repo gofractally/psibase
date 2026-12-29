@@ -4,7 +4,7 @@
 // never come out as "nobody", nor as anybody.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { enteredHereAs } from "./device";
+import { enteredAppAs, enteredHereAs } from "./device";
 
 const reader = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("../host/session-reader", () => ({ readSession: reader.read }));
@@ -55,5 +55,16 @@ describe("who this host is entered as, for a sign-in page", () => {
         chain = { ok: false, status: 503 };
         await expect(enteredHereAs()).rejects.toThrow(/chain id could not be read \(503\)/);
         expect(reader.read).not.toHaveBeenCalled();
+    });
+
+    it("AND WHO ANOTHER APP IS ENTERED AS (`enteredAppAs`): the account in the record of THAT app, read the same way", async () => {
+        reader.read.mockResolvedValue({ ok: true, session: { user: "bob", accounts: ["bob"] }, names: undefined });
+        expect(await enteredAppAs("wallet")).toBe("bob");
+        expect(reader.read.mock.calls.map((call) => call.slice(0, 2))).toEqual([["wallet", CHAIN]]);
+    });
+
+    it("no answer is not nobody there either: said as that, with the app's name", async () => {
+        reader.read.mockResolvedValue({ ok: false, why: "the record of who the app is entered as does not open" });
+        await expect(enteredAppAs("wallet")).rejects.toThrow("who the app wallet is entered as could not be read: the record of who the app is entered as does not open");
     });
 });

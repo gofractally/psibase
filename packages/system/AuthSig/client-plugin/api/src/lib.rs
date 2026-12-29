@@ -38,6 +38,13 @@
 //!
 //! What only the account's owner key may sign is not sent from here: it is
 //! done where that key is (the sign-in page's "Account & keys").
+//!
+//! AN ACCOUNT IS MADE FROM HERE: `new_account`, for whoever makes accounts
+//! for other people on a chain where nobody signs up by themselves. It is
+//! ONE action of auth-sig (`newAccount`), in a transaction of the signed-in
+//! account's own, on two public keys the person handed over as text; no
+//! key file is read. THE MAKER BECOMES THE NEW ACCOUNT'S RECOVERY PARTNER:
+//! see the call. For auth-sig's own view, as everything here.
 
 pub mod live;
 
@@ -120,6 +127,20 @@ pub struct Applied {
     pub block: u32,
 }
 
+/// What became of `new_account`: the account was made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Created {
+    /// The new account's name, as the call gave it.
+    pub account: String,
+    /// The id of the transaction that made it, in hex, as the host says
+    /// it.
+    pub transaction: String,
+    /// The block it was made in; 0: the node did not say. What a live
+    /// query says of the maker's accounts is as of this block or a later
+    /// one, once it is answered again.
+    pub block: u32,
+}
+
 interface! {
     pub trait Api = "auth-sig" {
         fn login(user: String, service: String, chain: String);
@@ -174,5 +195,48 @@ interface! {
         /// The set of new keys `request_id` of `account` is dropped
         /// (`rejectRecovery`).
         fn reject_recovery(account: String, request_id: u32) -> Applied;
+
+        /// MAKES THE ACCOUNT `name` ON TWO PUBLIC KEYS: one action of
+        /// auth-sig (`newAccount`), sent as the signed-in account. For
+        /// whoever makes accounts for other people on a chain where
+        /// nobody signs up by themselves: the person hands over two
+        /// public keys as text, and no key file is read.
+        ///
+        /// WHOEVER MAKES AN ACCOUNT HERE BECOMES ITS RECOVERY PARTNER.
+        /// The signed-in account is written into the new account as its
+        /// recovery partner. No argument names another, and none leaves
+        /// it out. So the maker gets the recovery road into every
+        /// account it makes: when such an account is frozen, the maker
+        /// decides which new keys let it back in, and may put in keys
+        /// of its own choosing; and while a change the account asked
+        /// for is pending (a new owner key, another recovery partner or
+        /// none, other waits), the maker may confirm it or drop it. The
+        /// account's owner key can ask for another partner; until that
+        /// has taken effect the maker is the partner.
+        ///
+        /// `owner_key` and `active_key`: each the text that
+        /// `psicl key public <name>` prints, a block from the line
+        /// `-----BEGIN PUBLIC KEY-----` to the line
+        /// `-----END PUBLIC KEY-----` that holds a P-256 or a secp256k1
+        /// key. White space and line breaks around the block and inside
+        /// it do not matter. They must be two different keys. Each is
+        /// stored with the sequence value 0 and with the default
+        /// checker of its kind.
+        ///
+        /// REFUSED IN WORDS, WITH NOTHING SENT: a caller that is not
+        /// auth-sig's own view; nobody signed in; a `name` that is no
+        /// account's name at all; text that is no such key (which of
+        /// the two, and what is wrong with it); one key given twice; a
+        /// `name` whose account is being made by a call that has no
+        /// answer yet. What a name may be is the chain's rule and is not
+        /// kept here: every other name is sent, and the chain's refusal
+        /// is handed on in its own words (the failure's kind is
+        /// `chain`), except that of a name that exists, which is said
+        /// as `The name <name> is already taken. Choose another.`
+        ///
+        /// Answered when the account was made. The maker's open live
+        /// queries that list its accounts, or show the new account, are
+        /// then answered again, as of that block.
+        fn new_account(name: String, owner_key: String, active_key: String) -> Created;
     }
 }

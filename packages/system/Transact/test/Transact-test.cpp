@@ -35,6 +35,12 @@
 #include <services/system/BillingInterface.hpp>
 #include <services/test/Nest.hpp>
 
+#include <psibase/schema.hpp>
+#include <psio/graphql/pql_client.hpp>
+#include <psio/json.hpp>
+#include <psio/json_value.hpp>
+#include <span>
+
 using namespace psibase;
 using namespace SystemService;
 using namespace TestService;
@@ -9565,4 +9571,399 @@ TEST_CASE("The records of the billing interface are the bytes of the vectors")
          FAIL("no grown form of that record");
    }
    CHECK(grownSeen == 3);
+}
+
+// WHICH SERVICE BILLS, AS A QUERY ANSWERS IT (gofractally/psibase#3553).
+// `getBillingService` is an action, and a page or a terminal client calls
+// no action to read. The query service (`r-transact`, which answers at
+// `transact`'s host) has the field `billingService` in its query root: the
+// account Transact's row names, and nothing where there is no row. It
+// answers the field compiled (pql: `POST /pql`, against the schema of
+// `GET /pql-schema`) and as GraphQL text, from one root.
+//
+// The cases ask as a client does, over HTTP, and the service's own text
+// door besides: over HTTP the node itself answers `/graphql` of a service
+// that publishes a pql schema (it compiles the text and asks `/pql`), so
+// that answer is not the text engine's.
+//
+// FAULTS these fail from: a field that answers none while a service is
+// named, or a service that is named no more; a field the schema does not
+// publish; a door that is given no body; a field that one door has and
+// another has not.
+//
+// NOT RUN where they were written.
+namespace who_bills
+{
+   namespace pql = psio::graphql::pql;
+
+   // The field, selected alone: the text a client compiles, or posts
+   constexpr std::string_view billingQuery = "query { billingService }";
+
+   // `name(arg,arg)` of each field of an object type, in slot order; a
+   // slot with no field is `<hidden>`
+   std::string fieldsOf(const pql::object_type& type)
+   {
+      std::string out;
+      for (const auto& slot : type.slots)
+      {
+         if (!out.empty())
+            out += ' ';
+         if (!slot)
+         {
+            out += "<hidden>";
+            continue;
+         }
+         out += slot->name;
+         if (!slot->args.empty())
+         {
+            out += '(';
+            for (std::size_t i = 0; i < slot->args.size(); ++i)
+               out += (i ? "," : "") + slot->args[i].name;
+            out += ')';
+         }
+      }
+      return out;
+   }
+
+   // What a GraphQL response says of the field: `null`, or the account's
+   // name in quotes. The case ends where the response has no such member.
+   std::string billingIn(const std::string& response)
+   {
+      INFO(response);
+      const auto parsed = psio::from_ijson<psio::json_value>(
+          std::span<const char>{response.data(), response.size()});
+      CHECK(parsed.find("errors") == nullptr);
+      const auto* data = parsed.find("data");
+      REQUIRE(data != nullptr);
+      const auto* field = data->find("billingService");
+      REQUIRE(field != nullptr);
+      return psio::to_ijson(*field);
+   }
+
+   // The query service of `transact`, asked at each of its doors
+   struct Doors
+   {
+      TestChain& t;
+
+      // The schema `GET /pql-schema` publishes
+      pql::published_schema published()
+      {
+         auto reply = t.get(Transact::service, "/pql-schema");
+         INFO("GET /pql-schema: " << static_cast<int>(reply.status) << " " << reply.contentType);
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/octet-stream");
+         auto schema = pql::read_schema(reply.body);
+         INFO((schema ? std::string{} : schema.error()));
+         REQUIRE(schema.has_value());
+         return std::move(*schema);
+      }
+
+      // What `text` compiles to against `schema`: the body a client POSTs
+      // to `/pql`
+      std::vector<char> compile(const pql::published_schema& schema,
+                                std::string_view             text,
+                                pql::compiled_query&         compiled)
+      {
+         const auto handlers = psibase::psibase_types();
+         auto       made = pql::compile(schema, text, pql::compile_options{.handlers = &handlers});
+         INFO(text << ": " << (made ? std::string{} : made.error().to_string()));
+         REQUIRE(made.has_value());
+         compiled  = std::move(*made);
+         auto body = compiled.request();
+         REQUIRE(body.has_value());
+         return std::move(*body);
+      }
+
+      // What `POST /pql` answers those bytes, as bytes
+      std::vector<char> post(std::vector<char> body)
+      {
+         auto reply = t.post(Transact::service, "/pql",
+                             RawBody{"application/octet-stream", std::move(body)});
+         INFO("POST /pql: " << static_cast<int>(reply.status) << " " << reply.contentType);
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/octet-stream");
+         return std::move(reply.body);
+      }
+
+      // ... and those bytes read as the JSON of a GraphQL response
+      std::string read(const pql::published_schema& schema,
+                       const pql::compiled_query&   compiled,
+                       const std::vector<char>&     bytes)
+      {
+         const auto handlers = psibase::psibase_types();
+         auto json = pql::read_answer(schema, compiled, bytes,
+                                      pql::read_options{.handlers = &handlers, .plain = true});
+         INFO((json ? std::string{} : json.error()));
+         REQUIRE(json.has_value());
+         return std::move(*json);
+      }
+
+      // The answer to `text` at `/graphql`, as a page posts it
+      std::string nodeText(std::string_view text)
+      {
+         auto reply = t.post(Transact::service, "/graphql", GraphQLBody{text});
+         INFO("POST /graphql: " << statusAndText(reply));
+         REQUIRE(reply.status == HttpStatus::ok);
+         return replyText(reply);
+      }
+
+      // The answer to `text` at the service's OWN text door: `serveSys` as
+      // the HTTP service sends it (no socket, nobody signed in), run as a
+      // query is, on the state of the head block.
+      std::string ownText(std::string_view text)
+      {
+         // (what was pushed before this is in a finished block now)
+         t.startBlock();
+         auto packed = psio::to_pssz(HttpRequest{.host        = "transact.psibase.io",
+                                                 .method      = "POST",
+                                                 .target      = "/graphql",
+                                                 .contentType = "application/graphql",
+                                                 .body        = {text.begin(), text.end()}});
+         transactor<RTransact> asked{HttpServer::service, RTransact::service};
+         Action act = asked.serveSys(psio::pssz_view<HttpRequest>{packed},
+                                     std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
+         auto   trace = psibase::tester::runAction(t.nativeHandle(), RunMode::rpc, true, act);
+         INFO(trace.error.value_or(""));
+         REQUIRE(!trace.error);
+         REQUIRE(!trace.actionTraces.empty());
+         auto reply =
+             psio::from_pssz<std::optional<HttpReply>>(trace.actionTraces.front().rawRetval);
+         REQUIRE(reply.has_value());
+         INFO("serveSys /graphql: " << statusAndText(*reply));
+         REQUIRE(reply->status == HttpStatus::ok);
+         return replyText(*reply);
+      }
+   };
+}  // namespace who_bills
+
+// THE FIELD IS PUBLISHED, AND EVERY DOOR ANSWERS IT THE SAME. The chain is
+// the default one, whose billing package named its own service when it was
+// installed: that account is answered, and none after the account
+// `transact` set the null account.
+TEST_CASE("r-transact publishes billingService in its pql schema and answers it at each door")
+{
+   namespace pql = psio::graphql::pql;
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   who_bills::Doors doors{t};
+
+   // IN THE SCHEMA, after the field the root had. (The engine leaves a
+   // field whose type it cannot write out of the schema it publishes, with
+   // no compile error: so the list is held here.)
+   const auto schema = doors.published();
+   REQUIRE(schema.query < schema.objects.size());
+   CHECK(who_bills::fieldsOf(schema.objects[schema.query]) == "snapshotInfo billingService");
+
+   // The compiled query at `/pql`, the text at `/graphql` as a page posts
+   // it, and the text at the service's own door, in that order
+   auto atEachDoor = [&]
+   {
+      pql::compiled_query compiled;
+      const auto answer = doors.post(doors.compile(schema, who_bills::billingQuery, compiled));
+      return std::vector<std::string>{who_bills::billingIn(doors.read(schema, compiled, answer)),
+                                      who_bills::billingIn(doors.nodeText(who_bills::billingQuery)),
+                                      who_bills::billingIn(doors.ownText(who_bills::billingQuery))};
+   };
+
+   // What the action answers is what the query answers
+   const AccountNumber told = t.from(alice).to<Transact>().getBillingService().returnVal();
+   REQUIRE(told == VirtualServer::service);
+   CHECK(atEachDoor() == std::vector<std::string>(3, "\"" + told.str() + "\""));
+
+   // NONE, where the row is taken away: null at each door
+   REQUIRE(t.from(Transact::service).to<Transact>().setBillingService(AccountNumber{}).succeeded());
+   CHECK(atEachDoor() == std::vector<std::string>(3, "null"));
+}
+
+// NONE, THE SERVICE THAT IS NAMED, NONE AGAIN. The chain is one of the
+// smallest package set (`Minimal`), which installs no billing package: a
+// fresh chain names nobody. The service named here is the stand-in of the
+// case "What an end stores is handed to the next end, and to nobody twice"
+// (it answers the start action a set calls, as a billing service must).
+//
+// The query's text, what it compiles to, and the answer's bytes with
+// nobody named and with the stand-in named are printed: a client is
+// written against them.
+TEST_CASE("r-transact answers which service bills: none, the one transact named, none again")
+{
+   namespace pql = psio::graphql::pql;
+   const std::vector<std::string> smallest{"Minimal"};
+   DefaultTestChain               t{smallest};
+   who_bills::Doors               doors{t};
+   // (the null account: none)
+   const AccountNumber nobody{};
+   auto                set = [&](AccountNumber service)
+   { return t.from(Transact::service).to<Transact>().setBillingService(service); };
+
+   // The one request of this case: the query, compiled once
+   const auto          schema = doors.published();
+   pql::compiled_query compiled;
+   const auto          request = doors.compile(schema, who_bills::billingQuery, compiled);
+   std::printf("billingService, the query: %.*s\n",
+               static_cast<int>(who_bills::billingQuery.size()), who_bills::billingQuery.data());
+   std::printf("billingService, POST /pql, the request: %s\n",
+               hexOfBytes({request.data(), request.size()}).c_str());
+   // What an answer's bytes say of the field
+   auto billing = [&](const std::vector<char>& answer)
+   {
+      REQUIRE(!answer.empty());
+      // 0: data and field errors (1: refused, 2: compiled for other fields)
+      CHECK(answer[0] == 0);
+      return who_bills::billingIn(doors.read(schema, compiled, answer));
+   };
+
+   // A FRESH CHAIN: no row, and the answer is none
+   REQUIRE(!billingRow(t));
+   const auto none = doors.post(request);
+   std::printf("billingService, nobody named, the answer: %s\n",
+               hexOfBytes({none.data(), none.size()}).c_str());
+   CHECK(billing(none) == "null");
+
+   // THE SERVICE THE ACCOUNT `transact` NAMED
+   auto       biller = t.addAccount("biller");
+   const auto stated = notCompressed(storesInItsEnd);
+   REQUIRE(t.from(biller)
+               .to<SetCode>()
+               .setCode(biller, 0, 0, stated.inflatedSize, stated.code)
+               .succeeded());
+   REQUIRE(set(biller).succeeded());
+   REQUIRE(billingRow(t) == biller);
+   const auto named = doors.post(request);
+   std::printf("billingService, `biller` named, the answer: %s\n",
+               hexOfBytes({named.data(), named.size()}).c_str());
+   CHECK(billing(named) == "\"biller\"");
+   // (in the answer the account is the bytes of its number, not its name)
+   const auto number = psio::to_pssz(biller);
+   CHECK(std::search(named.begin(), named.end(), number.begin(), number.end()) != named.end());
+
+   // SET BACK TO THE NULL ACCOUNT: none again, in the bytes of the first
+   REQUIRE(set(nobody).succeeded());
+   REQUIRE(!billingRow(t));
+   const auto again = doors.post(request);
+   CHECK(billing(again) == "null");
+   CHECK(again == none);
+}
+
+// WHAT A PAGE THAT ASKS `snapshotInfo` IS ANSWERED NOW. This service
+// publishes a pql schema since it has the field above, so over HTTP it is
+// the node that answers `/graphql` at `transact`'s host: it compiles the
+// text, asks `/pql`, and writes the JSON itself. Until then the service's
+// own text door wrote it. Two pages ask: one reads `lastSnapshot` as text
+// and `snapshotInterval` as a number, the other the number alone.
+//
+// The row is the one every chain has: the first start of a block wrote it,
+// with the time of the block before it and no interval. `setSnapTime` sets
+// the interval alone, here to a day. A block is started before the row is
+// read: a start that finds the row a day old moves its time, and that is
+// then done there, not between two asks.
+//
+// What is compared is the parsed value of each member, written again by
+// one writer: neither spacing nor the order of the members tells two
+// answers apart. Both bodies are printed, and the one that says who bills.
+//
+// FAULTS this fails from: a time the node writes as a number, or in
+// another form than the service's own door does; an interval that is no
+// number, or another number; a member only one of the two answers; a
+// billing service the node's answer does not name.
+//
+// NOT RUN where it was written.
+TEST_CASE("r-transact's snapshotInfo is the same JSON over HTTP as at its own text door")
+{
+   namespace pql = psio::graphql::pql;
+   DefaultTestChain t;
+   who_bills::Doors doors{t};
+   // (as the page that shows the time and the interval writes it)
+   constexpr std::string_view snapshotQuery = "{ snapshotInfo { lastSnapshot snapshotInterval } }";
+   constexpr std::uint32_t    aDay          = 86400;
+
+   // The row as it lies (table 6 of Transact, one row); none: no row
+   auto snapshotRow = [&]() -> std::optional<SnapshotInfo>
+   {
+      auto key = psibase::tablePrefix(Transact::service, 6);
+      key.push_back(0);
+      auto raw = t.kvGetRaw(DbId::service, key);
+      if (!raw)
+         return {};
+      return psio::from_pssz<SnapshotInfo>(*raw);
+   };
+   // `data.snapshotInfo` of a response that has no errors, parsed
+   auto snapshotIn = [](const std::string& response)
+   {
+      INFO(response);
+      const auto parsed = psio::from_ijson<psio::json_value>(
+          std::span<const char>{response.data(), response.size()});
+      CHECK(parsed.find("errors") == nullptr);
+      const auto* data = parsed.find("data");
+      REQUIRE(data != nullptr);
+      const auto* info = data->find("snapshotInfo");
+      REQUIRE(info != nullptr);
+      return *info;
+   };
+   // One member of it, written again from the parsed value
+   auto member = [](const psio::json_value& info, std::string_view name)
+   {
+      const auto* found = info.find(name);
+      return found ? psio::to_ijson(*found) : std::string{"<no such member>"};
+   };
+
+   REQUIRE(t.from(Transact::service).to<Transact>().setSnapTime(aDay).succeeded());
+   t.startBlock();
+   const auto row = snapshotRow();
+   REQUIRE(row.has_value());
+   REQUIRE(row->snapshotInterval.count() == std::int64_t{aDay});
+
+   // OVER HTTP, as a page's request comes in, and AT THE SERVICE'S OWN DOOR
+   const auto overHttp = doors.nodeText(snapshotQuery);
+   std::printf("snapshotInfo, POST /graphql over HTTP, the body: %s\n", overHttp.c_str());
+   const auto atOwnDoor = doors.ownText(snapshotQuery);
+   std::printf("snapshotInfo, POST /graphql at the service's own door, the body: %s\n",
+               atOwnDoor.c_str());
+   const auto http = snapshotIn(overHttp);
+   const auto own  = snapshotIn(atOwnDoor);
+   // (no start of a block between the two asks moved the row's time)
+   const auto after = snapshotRow();
+   REQUIRE(after.has_value());
+   REQUIRE(psibase::secondsOf(after->lastSnapshot) == psibase::secondsOf(row->lastSnapshot));
+
+   // EACH: the two members and no other; the time is a string, and the
+   // row's time as text; the interval is the number that was set
+   const auto rowTime = psio::to_ijson(row->lastSnapshot);
+   const std::pair<std::string_view, const psio::json_value*> answers[] = {{"over HTTP", &http},
+                                                                           {"its own door", &own}};
+   for (const auto& [door, info] : answers)
+   {
+      INFO(door);
+      REQUIRE(info->is_object());
+      CHECK(info->as_object()->size() == 2);
+      const auto* last = info->find("lastSnapshot");
+      REQUIRE(last != nullptr);
+      CHECK(last->is_string());
+      CHECK(member(*info, "lastSnapshot") == rowTime);
+      const auto* interval = info->find("snapshotInterval");
+      REQUIRE(interval != nullptr);
+      REQUIRE(interval->is_number());
+      CHECK(interval->as_number()->text == std::to_string(aDay));
+   }
+   // THE SAME VALUE at both
+   for (std::string_view name : {"lastSnapshot", "snapshotInterval"})
+      CHECK(member(http, name) == member(own, name));
+
+   // IT IS THE NODE THAT ANSWERED OVER HTTP: the text compiles against the
+   // schema this service publishes. (Where a field is not in that schema,
+   // the node hands the text on to the service's own door, and the two
+   // bodies above are that one door's: this is then the only red line of
+   // the case.)
+   {
+      const auto schema   = doors.published();
+      const auto handlers = psibase::psibase_types();
+      auto made = pql::compile(schema, snapshotQuery, pql::compile_options{.handlers = &handlers});
+      INFO((made ? std::string{} : made.error().to_string()));
+      CHECK(made.has_value());
+   }
+
+   // AND WHO BILLS, by the same way in: the account the row names, a string
+   REQUIRE(billingRow(t) == VirtualServer::service);
+   const auto billing = doors.nodeText("{ billingService }");
+   std::printf("billingService, POST /graphql over HTTP, the body: %s\n", billing.c_str());
+   CHECK(who_bills::billingIn(billing) == "\"" + VirtualServer::service.str() + "\"");
 }

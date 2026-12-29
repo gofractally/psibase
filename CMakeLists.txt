@@ -2644,7 +2644,7 @@ psibase_package(
         #   packages/system/AuthDelegate/plugin/src/logic.rs:25
         #   packages/system/AuthSig/plugin/src/lib.rs:451
         #   packages/system/MultiAuth/plugin/src/lib.rs:129
-        # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:245
+        # and the broker's name for the dock, rust/psibase_broker/src/broker.rs:255
         home
         # Let through by the plugins at
         #   packages/system/SetCode/plugin/src/lib.rs:90

@@ -26,7 +26,13 @@
 //! the plugin ([`Host::submitted`]) and applied in the node's next block,
 //! or refused as the test says ([`Host::refusals`]). The host sends it as
 //! the signed-in account's own, to the plugin's own service: an action as
-//! a plugin hands it over has a name and arguments, and nothing else.
+//! a plugin hands it over has a name and arguments, and nothing else. A
+//! test may have the node keep its answer back ([`Host::hold_transactions`])
+//! and give it when the test says ([`Host::answer_transaction`]).
+//!
+//! A PUBLIC KEY is written here by its layout ([`spki`]), on the base
+//! points of the two curves, and its text is the PEM block a person hands
+//! over ([`pem`]).
 //!
 //! ONE HOST A TEST. What the plugin holds is the plugin's own (a test has
 //! a thread, and so a plugin, of its own); a second host in one test would
@@ -245,6 +251,88 @@ pub fn checker_list(entries: &[(&str, &str)]) -> Vec<u8> {
     out
 }
 
+// ------------------------------------------------------------- the keys
+
+/// `AlgorithmIdentifier { id-ecPublicKey, prime256v1 }` in DER: what
+/// every P-256 key's SubjectPublicKeyInfo has after its own two bytes.
+/// Written out here, as the two below, and taken from nothing that is
+/// tested.
+pub const P256: [u8; 21] = [
+    0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48,
+    0xce, 0x3d, 0x03, 0x01, 0x07,
+];
+/// `AlgorithmIdentifier { id-ecPublicKey, secp256k1 }` (1.3.132.0.10).
+pub const K1: [u8; 18] = [
+    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04,
+    0x00, 0x0a,
+];
+/// `AlgorithmIdentifier { id-ecPublicKey, secp384r1 }` (1.3.132.0.34): a
+/// key of a kind no account is made on from here.
+pub const P384: [u8; 18] = [
+    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04,
+    0x00, 0x22,
+];
+
+/// The base point of P-256, X and Y in hex (SEC 2, 2.4.2). Y is odd.
+pub const P256_G: (&str, &str) = (
+    "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+    "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+);
+/// The base point of secp256k1, X and Y in hex (SEC 2, 2.4.1). Y is even.
+pub const K1_G: (&str, &str) = (
+    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+);
+
+/// A point written whole (SEC 1, 2.3.3): 04, X, Y. 65 bytes.
+pub fn whole(point: (&str, &str)) -> Vec<u8> {
+    let mut out = vec![0x04];
+    out.extend(unhex(point.0));
+    out.extend(unhex(point.1));
+    out
+}
+
+/// The same point written short: 02 where Y is even, 03 where it is odd,
+/// then X. 33 bytes.
+pub fn short(point: (&str, &str)) -> Vec<u8> {
+    let odd = unhex(point.1).last().expect("a Y") & 1;
+    let mut out = vec![0x02 | odd];
+    out.extend(unhex(point.0));
+    out
+}
+
+/// The OTHER point of the curve with that X (the point's negative: its Y
+/// has the other parity), written short. Another key.
+pub fn short_of_the_other(point: (&str, &str)) -> Vec<u8> {
+    let mut out = short(point);
+    out[0] ^= 1;
+    out
+}
+
+/// A SubjectPublicKeyInfo written by its layout: SEQUENCE { `algorithm`,
+/// BIT STRING { no unused bits, `point` } }, each length in one byte.
+pub fn spki(algorithm: &[u8], point: &[u8]) -> Vec<u8> {
+    let mut body = algorithm.to_vec();
+    body.extend([0x03, u8::try_from(point.len() + 1).expect("one byte"), 0x00]);
+    body.extend(point);
+    let mut der = vec![0x30, u8::try_from(body.len()).expect("one byte")];
+    der.extend(body);
+    der
+}
+
+/// A key's text as a person hands it over (what `psicl key public`
+/// prints): the PEM block of its bytes, base64 in lines of 64 characters.
+/// Written by the record crate's writer of that text, which its own test
+/// holds to the text the chain's libraries write.
+pub fn pem(der: &[u8]) -> String {
+    auth_sig_record::Key {
+        checker: [0; 32],
+        key: der.to_vec(),
+        seq: 0,
+    }
+    .pem()
+}
+
 // ------------------------------------------------------------ the host
 
 /// The id the host answers for the `nth` transaction it was handed (from
@@ -323,6 +411,12 @@ pub struct Host {
     pub refusals: VecDeque<String>,
     /// The node does not say which block a transaction was applied in.
     pub says_no_block: bool,
+    /// A transaction is not answered when it is handed over: it is on its
+    /// way until the test has the node answer it (`answer_transaction`).
+    pub hold_transactions: bool,
+    /// The transactions that are on their way, the oldest first: the
+    /// plugin's request, and how many were handed over until then.
+    on_their_way: VecDeque<(u64, usize)>,
     /// Every other request to the host, by method.
     pub other: Vec<String>,
     /// Every subscription the plugin made: its request and its query.
@@ -486,19 +580,12 @@ impl Host {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
                         self.submitted.push(a.actions);
                         self.handed += 1;
-                        if let Some(refusal) = self.refusals.pop_front() {
-                            broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&refusal));
-                            continue;
+                        if self.hold_transactions {
+                            self.on_their_way.push_back((envelope.request, self.handed));
+                        } else {
+                            self.node_answers(envelope.request, self.handed);
                         }
-                        self.block += 1;
-                        psio::to_pssz(&host::Applied {
-                            id: transaction_id(self.handed),
-                            block: match self.says_no_block {
-                                true => None,
-                                false => Host::stamp(self.block),
-                            },
-                            answers: None,
-                        })
+                        continue;
                     }
                     (None, "subscribe") => {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
@@ -519,6 +606,37 @@ impl Host {
             }
         }
         panic!("the plugin never came to rest");
+    }
+
+    /// What the node says to the transaction the plugin handed over with
+    /// `request`, the `nth` it handed over: the next refusal the test gave,
+    /// or that it was applied in the node's next block.
+    fn node_answers(&mut self, request: u64, nth: usize) {
+        if let Some(refusal) = self.refusals.pop_front() {
+            broker::reply(plugin, request, ERROR, psio::to_pssz(&refusal));
+            return;
+        }
+        self.block += 1;
+        let applied = host::Applied {
+            id: transaction_id(nth),
+            block: match self.says_no_block {
+                true => None,
+                false => Host::stamp(self.block),
+            },
+            answers: None,
+        };
+        broker::reply(plugin, request, OK, psio::to_pssz(&applied));
+    }
+
+    /// The node answers the oldest transaction that is on its way
+    /// (`hold_transactions`), as it answers one at once.
+    pub fn answer_transaction(&mut self) {
+        let (request, nth) = self
+            .on_their_way
+            .pop_front()
+            .expect("a transaction that is on its way");
+        self.node_answers(request, nth);
+        self.serve();
     }
 
     /// The node's next message on the plugin's newest subscription.
