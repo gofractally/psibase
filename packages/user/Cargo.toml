@@ -6,7 +6,6 @@ members = [
     "Branding/plugin",
     "BrotliSvc",
     "BrotliSvc/service",
-    "Invite/query-service",
     "KeyRoots",
     "KeyRoots/core",
     "KeyRoots/service",
@@ -154,6 +153,9 @@ exclude = [
     "Host/plugin/types",
     "Host/LoginPrompt/plugin",
     "Invite/plugin",
+    # The invite service's query service: a workspace of its own, which the top build's cargo_psibase_service
+    # builds (as the query service of Producers, under packages/system).
+    "Invite/query-service",
     "Kdf/plugin",
     "KvTests/plugin",
     "Sites/plugin",

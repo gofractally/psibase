@@ -1,15 +1,30 @@
+# The invite service's query service: what the package InviteService holds
+# as the account `invite+2`, built by the top build's
+# `cargo_psibase_service`. A workspace of its own, with its own lock file
+# beside this manifest: that is what the build asks of every Rust service
+# a C++ package carries (tools/build-time/check-rust-services.py), as of
+# the query service of Producers. It was a member of the workspace
+# packages/user, and its release profile below is that workspace's.
 [package]
 name = "r-invite-pql"
 description = "The invite service's pql queries"
-version.workspace = true
-rust-version.workspace = true
-edition.workspace = true
-publish.workspace = true
+version = "0.29.0"
+rust-version = "1.64"
+edition = "2021"
+publish = false
 
 [dependencies]
-psio.workspace = true
-psibase.workspace = true
-psibase_service.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-psibase-user-workspace-hack.workspace = true
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
+psibase_service = { path = "../../../../rust/psibase_service", version = "0.29.0" }
+serde = { version = "1.0.208", features = ["derive"] }
+serde_json = { version = "1.0.120", features = ["preserve_order"] }
+
+[workspace]
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+debug = false
+strip = true
+lto = true
