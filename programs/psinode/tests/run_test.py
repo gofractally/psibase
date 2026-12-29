@@ -3,11 +3,14 @@
 import sys
 import argparse
 import unittest
+from pathlib import Path
 import testutil
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def main():
     parser = argparse.ArgumentParser(description='Run psibase tests')
-    parser.add_argument('--psinode', default='/root/psibase/build/psinode',
+    parser.add_argument('--psinode', default=str(REPO_ROOT / 'build' / 'psinode'),
                         help='Path to the psinode executable')
     parser.add_argument('--log-filter', metavar='FILTER', help='Filter for log messages')
     parser.add_argument('--log-format', metavar='FORMAT', help='Format for log messages')
