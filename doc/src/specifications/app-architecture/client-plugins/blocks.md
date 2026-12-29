@@ -77,8 +77,8 @@
   re-subscribes; the new answer replaces what was held whatever its block.
 - **A plugin never reads again to learn of its own write.** When its transaction is applied
   it changes what it holds from what it wrote, tagged with that block. Where a service emits
-  an event for the change, the event does it. Where a service emits none (Profiles'
-  `setProfile`, `vserver`'s fuel being used) that is a gap in the SERVICE: a service whose
+  an event for the change, the event does it. Where a service emits none
+  that is a gap in the SERVICE: a service whose
   state a client shows emits a UI event when it changes.
 - **Reading one's own write from another process** (`psicl call` after `psicl call`): the
   first says the block its transaction was applied in, the second passes it
