@@ -26,7 +26,7 @@ const EventQueryRequest = record("EventQueryRequest", {
     method: optional(utf8),
     contentType: optional(utf8),
     // The request's body as it is: GraphQL text, or a pql request's bytes. (The node's record says a
-    // string, which it never reads as text; a string and bytes are packed alike: codec.test.ts.)
+    // string, which it never reads as text; a string and bytes are packed alike: host-pql.test.ts.)
     body: optional(bytes),
     mask: optional(u64),
     kinds: optional(u8),

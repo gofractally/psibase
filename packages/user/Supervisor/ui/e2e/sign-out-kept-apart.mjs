@@ -53,7 +53,7 @@
 //   6.6  B goes in again: THE PASSKEY IS ASKED FOR before Home is B's. The line ends when Home ACTS as B, AND THE NOTE
 //        THAT THE DOCK WAS LEFT (`__Host-ASKERLEFT`, written by 6.4's "Sign out") IS GONE THEN: the log-in is one B
 //        pressed for (gofractally/psibase#3452). How long after the node named B Home acted is told, not held.
-//        (THE NOTE WAS TOLD HERE, NOT HELD, until #3452. HELD SINCE BY READING, NOT RUN ON A CHAIN: see 7.15.)
+//        (The same note where the frame under Home's page is held back: 7.15.)
 //   A WAY INTO HOME ENDS WHEN HOME ACTS AS THE ACCOUNT, NOT AT THE NODE'S WORD: 6.6, and the sign-ups from Home (3.1,
 //   8.1). Home names the account as soon as the node has answered. The supervisor's frame under its page enters the
 //   dock as that account a moment later, and that entry drops the note that the dock was left (Supervisor ui
@@ -169,9 +169,7 @@
 //   Not walked here. The person's own press of "Try again" on that screen, which now does what the page did by
 //   itself, is walked where frames share storage (home-signed-in.mjs).
 //   LOGGED IN AGAIN BY A PRESS, AND THE TAB LEFT HOME BEFORE ITS FRAME HAD ENTERED (gofractally/psibase#3452).
-//   7.15 NOT RUN: THIS LINE IS WRITTEN BY READING AND NO BROWSER HAS WALKED IT. Nothing of it is held until the
-//        first take on a chain whose pages carry #3452's mend.
-//        B is brought into Home and presses its "Sign out" (the note that the dock was left stands: the line's own
+//   7.15 B is brought into Home and presses its "Sign out" (the note that the dock was left stands: the line's own
 //        preparation, held as that); B presses Home's "Sign in", and the sign-in page offers "Log in as B".
 //        THE WALK THEN HOLDS BACK DOCUMENTS, TO MAKE A STATE (as 9.1 refuses one request): until the tab has left
 //        Home, every document of the supervisor's host that a FRAME asks for under Home's own page is answered
@@ -195,7 +193,7 @@
 //        stands or by a load of that step's own address, which says neither `asked` nor `quiet`; the vault's
 //        passkey page is sent that address to come back to and adds only its own marks; so the load that comes
 //        back, in which the note is dropped, finds neither word and no note of a quiet round.
-//        NOT SHOWN BY IT, even once it has run: the same for a row's "Continue as", for an account made or brought
+//        NOT SHOWN BY IT: the same for a row's "Continue as", for an account made or brought
 //        in on the sign-in page, and for a sign-up that ends in the dock (the arriving frame's drop).
 //   WHAT A SIGN-UP LEAVES IN THIS BROWSER (gofractally/psibase#3413). Where the frames are kept apart, the frame that
 //   takes the new account in at the app (Supervisor arrive.ts) sends the tab ROUND BY A SIGN-IN PAGE AT ONCE, in the
@@ -423,7 +421,7 @@
 // AND SINCE: 3.1, 6.6 and 8.1 end when Home ACTS as the account (at 6.6, above), and `safariEnded` knows where Safari
 // is still as the walk ended it (at 8.3). No hold line of the product changed with either; what 7.2, 7.8 and 8.2
 // say beside what they hold is told and held nowhere.
-// AND gofractally/psibase#3452 (7.15, and the note at 6.6), WRITTEN BY READING, NOT RUN ON A CHAIN: no fault has been
+// AND gofractally/psibase#3452 (7.15, and the note at 6.6): no fault has been
 // planted against these, and none is claimed. By reading, with the Supervisor's sign-in page as it was before that
 // mend (sign-in/main.ts `signIn` telling the vault of the choice and dropping nothing) 7.15 fails at the note, which
 // stands, every time, since the frame that would drop it is held back; and 6.6 holds all the same, for there the
@@ -1371,7 +1369,7 @@ try {
                 throw e;
             });
             const after = Date.now() - named;
-            // HELD SINCE gofractally/psibase#3452 (by reading, NOT RUN: the head of this file): the note that the dock
+            // HELD (gofractally/psibase#3452): the note that the dock
             // was left, written by the "Sign out" of 6.4, is gone once Home acts as B. The log-in is one B pressed for
             // ("Log in as", 6.5's row): the sign-in page drops the note at that press, and the frame's own drop has
             // come by now besides. (How long after the node's word Home acted stays told, not held.)
@@ -2206,7 +2204,7 @@ try {
     };
     await walked(
         "7.15",
-        `NOT RUN (written by reading; gofractally/psibase#3452). ${B.name} presses Home's "Sign out", then Home's "Sign in" and "Log in as ${B.name}" with the passkey, WHILE THE WALK HOLDS BACK EVERY DOCUMENT OF THE SUPERVISOR'S THAT A FRAME ASKS FOR UNDER HOME'S PAGE, TO MAKE A STATE: the log-in ends at the node's word and the frame under Home's page cannot enter. The note that the dock was left is gone all the same, dropped at ${B.name}'s press; the tab leaves Home, Safari ends and is started again, and Home, opened by its address, acts as ${B.name} by itself: nothing is pressed and nothing is asked of the passkey`,
+        `(gofractally/psibase#3452) ${B.name} presses Home's "Sign out", then Home's "Sign in" and "Log in as ${B.name}" with the passkey, WHILE THE WALK HOLDS BACK EVERY DOCUMENT OF THE SUPERVISOR'S THAT A FRAME ASKS FOR UNDER HOME'S PAGE, TO MAKE A STATE: the log-in ends at the node's word and the frame under Home's page cannot enter. The note that the dock was left is gone all the same, dropped at ${B.name}'s press; the tab leaves Home, Safari ends and is started again, and Home, opened by its address, acts as ${B.name} by itself: nothing is pressed and nothing is asked of the passkey`,
         async () => {
             // (WHATEVER THE LINE BEFORE LEFT: B is brought into Home as a person would come.)
             await backInHome(tabOfB, B, `Home as ${B.name}, before its "Sign out"`);

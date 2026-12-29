@@ -9133,7 +9133,6 @@ signer, a reader or a page says it, of what it will not form or read.
 | `a claim names its checker by the 32 bytes of a hash, and was given N` | `programs/psinode/tests/psibase.py`, where a claim is made | `test_psibase_types.py`, `test_transaction`, which holds the refusal and not its words |
 | `a code's hash is 32 bytes that are not all zero` (the row above said "nowhere") | the same file, `key_claim` | `test_psibase_types.py`, `test_checkers` |
 | `this chain has no checker for that type of key (its node lists no code for X): no producer can have such a key here` | `programs/psinode/tests/psinode.py`, `producer_claim` | `test_signer_claims.py`, `test_no_claim_without_the_hash` |
-| `a key's checker is not the 32 bytes of a hash` | `packages/system/AuthSig/record/src/lib.rs`: a checker handed in at another width than 32. IT GOES when the record's one maker of a key takes `[u8; 32]`, after the key service's schema file is written again (H.10) | that crate's own tests, in the same file |
 | `a key came without the 32 bytes that name its checker` | `packages/system/AuthSig/cli-view/src/lib.rs`; the view writes a checker as its 64 hex digits, in sixteen groups of four | `cli-view/tests/screen.rs` |
 | `The node did not answer its block-signing key.` | `packages/local/XAdmin/ui/src/lib/vault-key.ts`: what the node's call for its keys answers is a key, and the page names it one | `ui/test/create-flow.test.mjs` |
 
@@ -9745,18 +9744,18 @@ looked at).
 `rust/clpsi` IS ANOTHER KEEPER'S, AND IT IS COMPILED WITH THE TOOL. It is a member of the
 Rust workspace (`rust/Cargo.toml`) and is built by the same command as `psibase`
 (`CMakeLists.txt`: `cargo build -r --bin psibase --bin clpsi`). Before the commit that
-turns it, it forms a `psibase::Claim` with the member `service`, an account made from 8
-bytes, and reads that member back (`src/checker.rs`; read), and its `code_id` gives 8
-bytes. So it does not compile once the member is widened, and "no edit of it is planned
+turned it, it formed a `psibase::Claim` with the member `service`, an account made from 8
+bytes, and read that member back (`src/checker.rs`; read then), and its `code_id` gave 8
+bytes. So it did not compile once the member was widened, and "no edit of it is planned
 here", as this text had it, could not stand. IT CHANGES IN Hc, BY A COMMIT OF ITS OWN,
-WHICH RIDES IN Hc'S LANDING (RULED). In that commit the two have the names of the width:
+WHICH RIDES IN Hc'S LANDING (RULED). Its two members have the names of the width now:
 the claim's member is `verifier`, and what gave 8 bytes as `code_id` gives the 32 bytes
-of the hash as `code_hash` (that commit's names; not read here, the commit being on its
-own line until the landing). The browser side keeps it, and nobody of this set edits it. Its keeper
-is told before Hc's first commit, with this list and the library's new names (H.7); and
-Hc does not land without that commit, which the check holds (below). By a search three
-of its sources hold about 110 lines that name an id or the member, some for another
-reason; with its tests it is about 300 lines.
+of the hash as `code_hash` (its keeper's names, taken here on its keeper's word: that
+commit was not read for this text). The browser side keeps it, and nobody of this set
+edits it. Its keeper is told before Hc's first commit, with this list and the library's
+new names (H.7); and Hc does not land without that commit, which the check holds (below).
+By a search three of its sources hold about 110 lines that name an id or the member, some
+for another reason; with its tests it is about 300 lines.
 
 BEYOND THE ID. The type of the claim's first member changes under every file that forms,
 holds or reads a claim, whether or not it names an id. A second search, for the claim's
@@ -10040,11 +10039,9 @@ stored. `vectors/README.md` names the reader of each on both sides.
 THE LIST AS IT STANDS AT THE END OF Hc, by the check (`tools/check-code-by-hash.py`, which
 holds every file with its keeper and its kind, and for a file that may stay the count of
 each pattern and the reason). Of this set's files, what still FORMS OR SIGNS a claim in
-the form that left is five files, and each waits for a program this set cannot run where
+the form that left is four files, and each waits for a program this set cannot run where
 it was built:
 
-- `packages/system/AuthSig/test/vectors/record-pql.json`, with `schema.bin`: the one write
-  run of the C++ test on the running service (above);
 - `rust/node/psinode-prover/fixtures/keys.json` and `prover-check.json`, with the
   recording: taken again by `capture/prover_check.py` on a chain the Rust node program
   boots (above). The script is turned: it forms each claim with the hash it reads on that
@@ -10053,6 +10050,15 @@ it was built:
   packages name code by the hash. Its tests wait under a mark that expects them to fail;
 - `doc/consensus/vectors/join-fallback.json`: written again by the test of the node program
   written in C++ (`cpp-follows.md`).
+
+`packages/system/AuthSig/test/vectors/record-pql.json` was a fifth, with `schema.bin`. BOTH
+ARE WRITTEN, as a Linux build of this branch wrote them in the write run of the C++ test
+(above; commit 60a8ceaf7e), and every checker in them is the 32 bytes of a hash. The record
+crate's one maker of a key takes `[u8; 32]` by its type since
+(`packages/system/AuthSig/record/src/lib.rs`, `key`), and the words that refused another
+width are said nowhere. The check keeps the vector among the files that may stay: its rule
+5 says an account's number is 8 bytes, on the line that names
+`rust/psibase/src/checkers.rs`.
 
 READ AT Hc, AND WHAT EACH IS:
 

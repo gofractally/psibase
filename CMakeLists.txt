@@ -226,6 +226,17 @@ if(PSIBASE_CARGO_PSIBASE)
     add_custom_target(cargo-psibase DEPENDS "${PSIBASE_CARGO_PSIBASE}")
 else()
     set(PSIBASE_CARGO_PSIBASE ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase)
+    # FIRST INTO ITS TARGET DIRECTORY. <build>/rust is the target directory
+    # of rust/'s workspace, and five other steps build into it: gen-cpp-doc,
+    # md2man, SupervisorWasm, reserved-names and rust. cargo lets one build
+    # at a time into a target directory and gives its lock to whichever asks
+    # first, and every packaging step and every Rust service's build waits
+    # for cargo-psibase. So each of the five is built after it
+    # (`add_dependencies(<step> cargo-psibase)`, beside each of them). That
+    # is an order and no more: nothing of cargo-psibase becomes an input of
+    # theirs, and none of them is made again because cargo-psibase was. Its
+    # cost: asked for alone, one of the five builds cargo-psibase first.
+    # tools/build-time/check-rust-services.py holds a configured build to it.
     ExternalProject_Add(
         cargo-psibase
         SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
@@ -292,7 +303,6 @@ elseif(${CMAKE_HOST_SYSTEM_NAME} STREQUAL "Linux")
 endif()
 
 if(DEFINED WASI_SDK_PREFIX)
-    ProcessorCount(NUM_PROCS)
     # Botan is used by verify-r1 and by the key libraries of AuthSig (Spki,
     # PrivateKeyInfo) and XKeys. The kinds of keys supported need to be
     # configured here.  We use a minimized build to keep the size of the services
@@ -336,24 +346,28 @@ if(DEFINED WASI_SDK_PREFIX)
         list(JOIN CMAKE_C_COMPILER_LAUNCHER " " wasm_c_launcher)
         set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
     endif()
-    # See wasm/CMakeLists.txt
-    set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
-        "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, and the archives of the other wasm libraries are kept, for every build directory configured with it")
+    # PSIBASE_WASM_DEPS_DIR: the directory the wasm libraries are kept in for
+    # every build directory of a machine, or OFF. PSIBASE_WASM_DEPS_JOBS: the
+    # number of jobs of the build of one of them (Botan and BearSSL below;
+    # zlib, gmp and OpenSSL in the wasm project). That file says which, and
+    # how many.
+    include(cmake/WasmDeps.cmake)
 
     # wasm_archive(<variable> <url> <file name> <sha256>)
     #
     # The archive one of the projects below is made from, as its URL.
-    # Without a shared directory (PSIBASE_WASM_DEPS_DIR) that is the url:
-    # each build directory downloads the archive when it is built, as before.
+    # Without a shared directory (PSIBASE_WASM_DEPS_DIR is OFF) that is the
+    # url: each build directory downloads the archive when it is built.
     # With one the archive is fetched into it here, when CMake runs, unless
     # it is there with this hash, and <variable> is that file: every build
     # directory unpacks its own sources from the one copy, and a new build
     # directory downloads nothing.
     #
     # Two build directories that are configured at once are safe. An archive
-    # is fetched under a lock, under another name, and gets its name when it
-    # is whole and has the hash; a file with the name is never written to, so
-    # a build that unpacks it at that moment reads a whole file.
+    # is fetched under a lock, by download (cmake/WasmDeps.cmake): under
+    # another name, and it gets its name when it is whole and has the hash. A
+    # file with the name is never written to, so a build that unpacks it at
+    # that moment reads a whole file.
     function(wasm_archive variable url name sha256)
         if(NOT PSIBASE_WASM_DEPS_DIR)
             set(${variable} ${url} PARENT_SCOPE)
@@ -362,25 +376,7 @@ if(DEFINED WASI_SDK_PREFIX)
         set(path ${PSIBASE_WASM_DEPS_DIR}/${name})
         file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
         file(LOCK ${PSIBASE_WASM_DEPS_DIR}/archives.lock GUARD FUNCTION)
-        set(have)
-        if(EXISTS ${path})
-            file(SHA256 ${path} have)
-        endif()
-        if(NOT have STREQUAL sha256)
-            message(STATUS "Downloading ${url}")
-            file(DOWNLOAD ${url} ${path}.part
-                STATUS status
-                EXPECTED_HASH SHA256=${sha256}
-                TIMEOUT 600
-                TLS_VERIFY ON)
-            list(GET status 0 code)
-            if(NOT code EQUAL 0)
-                list(GET status 1 why)
-                file(REMOVE ${path}.part)
-                message(FATAL_ERROR "Download ${url} failed. ${why}")
-            endif()
-            file(RENAME ${path}.part ${path})
-        endif()
+        download(${url} ${path} ${sha256})
         set(${variable} ${path} PARENT_SCOPE)
     endfunction()
 
@@ -417,7 +413,7 @@ if(DEFINED WASI_SDK_PREFIX)
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
         CONFIGURE_COMMAND python3 <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
-        BUILD_COMMAND make -j${NUM_PROCS}
+        BUILD_COMMAND make -j${PSIBASE_WASM_DEPS_JOBS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
         COMMAND cp -RL <BINARY_DIR>/build/include/internal <INSTALL_DIR>/include/botan-3-internal
@@ -443,6 +439,15 @@ if(DEFINED WASI_SDK_PREFIX)
 
     # The verification table is 2^(window-1) * 64 bytes. A window of 8 (8 KiB)
     # is within 10% of the fastest setting and keeps the service in one page.
+    #
+    # The library's own default callbacks print with fprintf before they
+    # abort, and a module that links them links the C library's printing,
+    # which holds floating-point code: a claim's code may hold none, so the
+    # Rust node refuses such a verifier. The library is therefore told to take
+    # its two callbacks from the module that links it
+    # (SECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS). EVERY SOURCE THAT INCLUDES
+    # <secp256k1.h> INCLUDES <psibase/secp256k1Callbacks.hpp>, which defines
+    # them; a module that links the library without them does not link.
     set(WASM_SECP256K1_SHA256 785bb98e7d6705c51c8dfa8ac3af6aa2ccfa3774714d51c0b9e28fac1146e9f1)
     wasm_archive(wasm_secp256k1_archive
         https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz
@@ -474,6 +479,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DSECP256K1_ECMULT_WINDOW_SIZE=8
             -DSECP256K1_ECMULT_GEN_KB=2
             -DSECP256K1_TEST_OVERRIDE_WIDE_MULTIPLY=int128
+            -DSECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS=ON
             -DSECP256K1_ASM=OFF
             -DSECP256K1_VALGRIND=OFF
             -DSECP256K1_BUILD_BENCHMARK=OFF
@@ -516,7 +522,7 @@ if(DEFINED WASI_SDK_PREFIX)
         BUILD_IN_SOURCE 1
         TEST_EXCLUDE_FROM_MAIN 1
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND make -j${NUM_PROCS} lib
+        BUILD_COMMAND make -j${PSIBASE_WASM_DEPS_JOBS} lib
             "CC=${wasm_cc}"
             AR=${WASI_SDK_PREFIX}/bin/llvm-ar
             BUILD=build-wasm
@@ -615,14 +621,32 @@ if(DEFINED WASI_SDK_PREFIX)
         RAuthSig RAuthDelegate RDynLd REvents RPackages
         RHttpServer RSetCode RTransact SetCode
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
-        PSubjectiveService CounterService AsyncQueryService
-        SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk XSendFiles ServerId
-        UiEmitter VerifyMirror Nest Calls GraphqlProxy)
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex
+        GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
     endforeach()
+    # The test services that the test packages pack (below, test-packages/).
+    # They are not built by the default build of the wasm project but by its
+    # target wasm-tests, with every other test service and test program:
+    # the step wasm-tests-step, after the project itself.
+    set(TEST_SERVICES PSubjectiveService CounterService AsyncQueryService
+        SubjectiveCounterService KeepSocketService Loop XSocketListService
+        XDelay XVaultAsk XSendFiles ServerId UiEmitter VerifyMirror Nest Calls)
+    set(WASM_TEST_BYPRODUCTS)
+    foreach(s ${TEST_SERVICES})
+        list(APPEND WASM_TEST_BYPRODUCTS
+            ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
+    endforeach()
+    # The few of them that the Rust node's own crate tests read: the service
+    # the test package WSEcho packs, and MarkedOutletWriter.wasm, which no
+    # package packs. The wasm project's target wasm-node-tests builds these
+    # alone: the step wasm-node-tests-step.
+    set(WASM_NODE_TEST_BYPRODUCTS
+        ${CMAKE_CURRENT_BINARY_DIR}/WSEcho.wasm
+        ${CMAKE_CURRENT_BINARY_DIR}/WSEcho-schema.json
+        ${CMAKE_CURRENT_BINARY_DIR}/MarkedOutletWriter.wasm)
 
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
@@ -659,13 +683,60 @@ if(DEFINED WASI_SDK_PREFIX)
             -DPSIBASE_BUILD_CPP_NODE=${PSIBASE_BUILD_CPP_NODE}
             -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
+            # (the directory or OFF, as cmake/WasmDeps.cmake left it: the wasm
+            # project is handed what this one uses, whatever was or was not set)
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
+            -DPSIBASE_WASM_DEPS_JOBS=${PSIBASE_WASM_DEPS_JOBS}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
         BUILD_BYPRODUCTS ${WASM_BYPRODUCTS}
     )
     file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"wasm\")\n")
     ExternalProject_Add_StepTargets(wasm test)
+
+    # What only the tests need is not part of the default build
+    # (gofractally/psibase#3523; wasm/CMakeLists.txt says what leaves it).
+    # This step builds it in the wasm project. It is not part of `all`: the
+    # target wasm-tests (below, with the test packages) asks for it, and so
+    # does a test package by the service it packs. The wasm project is asked
+    # as its own build step asks it: by make's own variable where make
+    # builds, so that the jobs of `make -j` go on into it, else by
+    # `cmake --build`, whose number of jobs is CMAKE_BUILD_PARALLEL_LEVEL.
+    if(CMAKE_GENERATOR MATCHES "Make")
+        set(wasm_tests_build $(MAKE) wasm-tests)
+        set(wasm_node_tests_build $(MAKE) wasm-node-tests)
+    else()
+        set(wasm_tests_build ${CMAKE_COMMAND} --build . --target wasm-tests)
+        set(wasm_node_tests_build ${CMAKE_COMMAND} --build . --target wasm-node-tests)
+    endif()
+    add_custom_target(wasm-tests-step
+        COMMAND ${wasm_tests_build}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wasm
+        BYPRODUCTS ${WASM_TEST_BYPRODUCTS}
+        COMMENT "Building the test programs and test services of the wasm project"
+        VERBATIM
+    )
+    add_dependencies(wasm-tests-step wasm)
+    # The same for the few that the Rust node's own crate tests read. The
+    # step of all of them comes after this one: the two build in one
+    # directory, and never at once.
+    add_custom_target(wasm-node-tests-step
+        COMMAND ${wasm_node_tests_build}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wasm
+        BYPRODUCTS ${WASM_NODE_TEST_BYPRODUCTS}
+        COMMENT "Building the test services that the Rust node's crate tests read"
+        VERBATIM
+    )
+    add_dependencies(wasm-node-tests-step wasm)
+    add_dependencies(wasm-tests-step wasm-node-tests-step)
+    # `wasm-test` runs the wasm project's own ctest, which has no entry that
+    # builds: the test programs are built before it.
+    ExternalProject_Add_StepDependencies(wasm test wasm-tests-step)
+    # t-psibase-common-tests runs a test program too, and the directory that
+    # adds the entry is shared (libraries/psibase/common/tests): its fixture
+    # is said here. (ctest reads this file after the wasm project's.)
+    file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake
+        "set_tests_properties(t-psibase-common-tests PROPERTIES FIXTURES_REQUIRED wasm-tests)\n")
     install(CODE "include(${CMAKE_CURRENT_BINARY_DIR}/wasm/cmake_install.cmake)" COMPONENT libpsibase)
 else()
     message(WARNING "WASI_SDK_PREFIX isn't defined; skipping wasm")
@@ -688,6 +759,9 @@ ExternalProject_Add(
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(gen-cpp-doc cargo-psibase)
+add_dependencies(md2man cargo-psibase)
 
 function(ADD_BOOK_FILES path extension)
     file(COPY ${CMAKE_CURRENT_SOURCE_DIR}${path} DESTINATION ${CMAKE_CURRENT_BINARY_DIR}${path})
@@ -775,6 +849,8 @@ ExternalProject_Add(SupervisorWasm
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(SupervisorWasm cargo-psibase)
 
 # The signer module of the verify-384 key type (gofractally/psibase#2554):
 # `signer.wasm`, the one program that makes a P-384 public key and proof, in
@@ -1435,8 +1511,20 @@ cargo_psibase_package(
 # - The module is removed first: cargo-psibase keeps
 #   a module whose library has not changed, and a module left by an earlier
 #   link must not be taken for this one's.
-# - The target directory is the crate's own, in the build directory (the
-#   crate is a member of no workspace but its own).
+# - ONE TARGET DIRECTORY FOR ALL OF THEM, in the build directory
+#   (PSIBASE_RUST_SERVICES_TARGET). Each crate is a workspace of its own
+#   with a lock file of its own, and nearly all that one of them compiles,
+#   about 240 crates, the next compiles too: with a directory each, every
+#   one built all of it again (gofractally/psibase#3523: verify-k1 147 s in
+#   an empty directory, 3 s in the one auth-sig was built in, the same
+#   bytes). cargo keeps the builds of a directory apart by what each is
+#   made from (the crate, its version and features, the profile, the
+#   flags), so a crate that two lock files name in different versions is
+#   there twice, and cargo-psibase gives a crate the same identity whatever
+#   directory it is built in (rust/cargo-psibase/src/rustc_wrapper.rs):
+#   tools/check-stored-modules.py builds these crates into one directory
+#   too and gets the stored bytes. What a crate leaves is named for the
+#   crate (<crate>.wasm), so no two of them may have one name.
 # - The lock file is the one checked in (`--locked`, as the build's other
 #   cargo commands have it). `cargo-psibase build` hands no argument on to
 #   cargo, so the check is the `cargo metadata --locked` that runs first (as
@@ -1454,10 +1542,13 @@ cargo_psibase_package(
 #   depends on by path (rust/psibase, psio, ...), with their workspaces'
 #   manifests and lock files; cargo-psibase; and the tester, which writes
 #   the schema. So a change in the SDK builds the service again.
-# - One of these commands runs at a time (the pool): each is a cargo build
-#   of its own in a target directory of its own, and ninja would otherwise
-#   start all of them at once.
+# - One of these commands runs at a time (the pool): cargo lets one build
+#   at a time into a target directory, and ninja would otherwise start all
+#   of them at once, each holding one of its places while it waits.
+# tools/build-time/check-rust-services.py holds a configured build to these
+# (the ctest entry rust-services-one-target-folder).
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS cargo_psibase_service=1)
+set(PSIBASE_RUST_SERVICES_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/rust-services-target)
 function(cargo_psibase_service target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "" "MANIFEST;CRATE;WASM;SCHEMA;UI_EVENTS;QUERY_SCHEMA" "")
     if(ARG_UNPARSED_ARGUMENTS OR NOT ARG_MANIFEST OR NOT ARG_CRATE OR NOT ARG_WASM OR NOT ARG_SCHEMA)
@@ -1465,8 +1556,7 @@ function(cargo_psibase_service target)
     endif()
     get_filename_component(manifest ${ARG_MANIFEST} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
     get_filename_component(crate-dir ${manifest} DIRECTORY)
-    file(RELATIVE_PATH crate-path ${CMAKE_CURRENT_SOURCE_DIR} ${crate-dir})
-    set(target-dir ${CMAKE_CURRENT_BINARY_DIR}/${crate-path}/target)
+    set(target-dir ${PSIBASE_RUST_SERVICES_TARGET})
     set(wasm ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.wasm)
     set(schema ${target-dir}/wasm32-wasip1/release/${ARG_CRATE}.schema.json)
     # (written again by every run of the command: the module is removed
@@ -2711,7 +2801,7 @@ psibase_package(
         FLAGS isPrivileged
         SERVER psubj
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # With LLVM a service takes seconds to compile, the largest tens of seconds,
@@ -2741,7 +2831,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CounterService-schema.json
         SERVER counter
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2756,7 +2846,7 @@ psibase_package(
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/psibase_tests/src/AsyncQueryService.json
         FLAGS isPrivileged
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2770,7 +2860,7 @@ psibase_package(
         SERVER s-counter
         FLAGS isPrivileged allowSubjectiveMode allowCallbackMode
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2783,7 +2873,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/KeepSocketService-schema.json
         SERVER s-keepsock
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)"
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2794,7 +2884,7 @@ psibase_package(
     SERVICE loop
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Loop.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Loop-schema.json
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2808,7 +2898,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSocketListService-schema.json
         SERVER x-socklist
         FLAGS isPrivileged
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2819,7 +2909,7 @@ psibase_package(
     SERVICE ui-emitter
         WASM ${CMAKE_CURRENT_BINARY_DIR}/UiEmitter.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/UiEmitter-schema.json
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # One service under thirteen names: calls nested within one service and
@@ -2838,7 +2928,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Calls itself and its copies, as deep and as wide as asked, for tests"
     ${NEST_SERVICES}
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2851,7 +2941,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/WSEcho.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/WSEcho-schema.json
         SERVER x-echo
-    DEPENDS wasm
+    DEPENDS wasm-node-tests-step
 )
 
 psibase_package(
@@ -2864,7 +2954,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XDelay.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XDelay-schema.json
         SERVER x-delay
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # Asks the node's vault what a test hands it (the host function `vault`)
@@ -2878,7 +2968,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk-schema.json
         SERVER x-vaultask
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # Keeps files and answers with the send-file header a test asks for
@@ -2892,7 +2982,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XSendFiles-schema.json
         SERVER x-sendfile
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 psibase_package(
@@ -2908,7 +2998,7 @@ psibase_package(
     SERVICE x-r-server
         WASM ${CMAKE_CURRENT_BINARY_DIR}/ServerId.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/ServerId-schema.json
-        DEPENDS wasm
+        DEPENDS wasm-tests-step
     PACKAGE_DEPENDS "XHttp(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2925,7 +3015,7 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/VerifyMirror-schema.json
         FLAGS isVerify
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
 # One service under 37 names, which makes the calls a tree describes: the
@@ -2948,10 +3038,29 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Makes the calls a tree describes, in any run mode, for tests"
     ${CALLS_SERVICES}
-    DEPENDS wasm
+    DEPENDS wasm-tests-step
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XSendFiles XWithServer UiEmitter VerifyMirror Nest Calls)
+# The test packages and their index are not part of the default build
+# either (gofractally/psibase#3523). The target wasm-tests builds them, and
+# with them every test program and test service of the wasm project
+# (wasm-tests-step, above). ctest builds it before an entry that reads any
+# of these: the entry build-wasm-tests of rust/CMakeLists.txt, the setup of
+# the fixture wasm-tests.
+set(TEST_PACKAGES PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList
+    WSEcho XDelay XVaultAsk XSendFiles XWithServer UiEmitter VerifyMirror Nest Calls)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 ${TEST_PACKAGES})
+set_target_properties(${TEST_PACKAGES} test-index PROPERTIES EXCLUDE_FROM_ALL ON)
+add_custom_target(wasm-tests)
+add_dependencies(wasm-tests wasm-tests-step ${TEST_PACKAGES} test-index)
+# The target wasm-node-tests builds the few of these that the Rust node's own
+# crate tests read (rust/CMakeLists.txt, rust-node-crates), and no test
+# program: the test package WSEcho, and MarkedOutletWriter.wasm by the step.
+# It is the setup of the fixture of the same name (build-wasm-node-tests).
+# wasm-tests builds them too.
+add_custom_target(wasm-node-tests)
+add_dependencies(wasm-node-tests wasm-node-tests-step WSEcho)
+add_dependencies(wasm-tests wasm-node-tests)
 
 ExternalProject_Add(
     reserved-names
@@ -2962,6 +3071,8 @@ ExternalProject_Add(
     BUILD_ALWAYS 1
     INSTALL_COMMAND ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(reserved-names cargo-psibase)
 
 # `psibase`, and the terminal client `clpsi` beside it: one cargo command, so
 # what the two share is built once. clpsi runs its vault in a process of its
@@ -2983,6 +3094,8 @@ ExternalProject_Add(
     BUILD_ALWAYS 1
     INSTALL_COMMAND ""
 )
+# (cargo-psibase is the first built into <build>/rust: see where it is added.)
+add_dependencies(rust cargo-psibase)
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase TYPE BIN COMPONENT Client)
 install(FILES ${VERIFY_P384_SIGNER_SHARE}/signer.wasm ${VERIFY_P384_SIGNER_SHARE}/signer-vectors.json
         DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase/signers/verify-384 COMPONENT Client)

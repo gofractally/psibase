@@ -249,7 +249,10 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
  *
  * NOT INSIDE `forgetAccountKey`: its other callers take away a key that is no longer the account's, and sign nobody out.
  *
- * EACH OF THE THREE IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
+ * A FOURTH, which the passkey does not bring back: a vault's secret that is held here from its backup file, waiting
+ * for the passkey, is held no longer (store.ts `dropRestoresOf`; gofractally/psibase#3461). The file brings it back.
+ *
+ * EACH OF THEM IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
  * does not leave the others undone: a key that could not be deleted still has its vault locked (it then signs nothing:
  * `signWithKept`) and its grants dropped, and a vault that could not be locked still has its key deleted. AND EACH
  * VAULT UNDER THE NAME IS TRIED whatever became of the lock of another. The sign-out fails once all were tried, with
@@ -263,6 +266,9 @@ export const signedOutHere = async (account: string): Promise<void> => {
     await tried(async () => {
         for (const id of await store.vaultIdsOf(account)) await tried(() => store.lock(id, false));
     });
+    // AND WHAT IS HELD FROM A BACKUP FILE FOR A VAULT OF THE ACCOUNT'S, waiting for its passkey (session.ts
+    // `restoreVault`; gofractally/psibase#3461), is held no longer: whoever gave the file has left.
+    await tried(() => store.dropRestoresOf(account));
     if (failures.length) throw failures[0];
 };
 
@@ -725,7 +731,8 @@ const appKey = async (account: string, app: string, direct: boolean, epochs: Epo
     appOf(app);
     const chain = await chainId();
     if (direct) {
-        const v = await store.recall(store.vaultId(bytesToHex(chain), account));
+        // (Of the account's OWN vault, as everything that makes a key for an app: store.ts `recallOwn`.)
+        const v = await store.recallOwn(store.vaultId(bytesToHex(chain), account));
         if (!v) throw new VaultError("locked", "the vault is locked", { account });
         const key = await settingsKeyOf(account, app, v).finally(() => v.fill(0));
         if (!key) throw noPortable(account);
@@ -773,7 +780,8 @@ const chainKeyOf = async (account: string): Promise<string | undefined> => {
 
 /**
  * What the account's key roots and its keys in every app are made from, for the functions of session.ts that take a
- * vault: V of `account`'s vault where the vault's own storage is; under the DOCK's pages in a browser that keeps
+ * vault: V of `account`'s own vault where the vault's own storage is (store.ts `recallOwn`: of a vault that carries
+ * the mark of a new account's making, nothing); under the DOCK's pages in a browser that keeps
  * that storage apart, P ITSELF from the dock's grant (enter/grant.ts, version 2; enter/kept.ts `vaultSecretKept`
  * says when that grant stands). Under any other app's pages there is nothing to make one from. The caller wipes it.
  */
@@ -798,7 +806,7 @@ const vaultForRoots = async (account: string, direct: boolean, epochs: Epochs): 
         p.fill(0);
         return held;
     }
-    const v = await store.recall(store.vaultId(bytesToHex(await chainId()), account));
+    const v = await store.recallOwn(store.vaultId(bytesToHex(await chainId()), account));
     if (!v) throw new VaultError("locked", "the vault is locked", { account });
     return v;
 };

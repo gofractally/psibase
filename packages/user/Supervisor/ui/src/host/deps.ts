@@ -114,6 +114,15 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     // preflight comes of it: these requests are preflighted already (their content type, the token), and
     // the node allows whatever header a preflight asks for.
     const floor = (atLeast: number | undefined): Record<string, string> => (blockNumber(atLeast) ? { [AT_LEAST_BLOCK]: String(atLeast) } : {});
+    // THE REQUEST ITSELF FAILED: a failure of the kind `host` (the host could not do what was asked of it), the
+    // sentence of what was thrown after it as it is. A sentence with no kind before it is read by a client plugin as
+    // the answering module's own word (rust/psibase_client_plugin `failure_parts`), and the browser's "the network is
+    // away" is no word of a service. WHICH FAILURES ARE THESE is decided by where the request ended, never by a word
+    // of the sentence: the two awaits of `send` that are the request (the node was not reached: `fetch` threw; a
+    // 200's body broke off while it came). An answer of the node is not one, whatever its status. THE FAILURE CARRIES
+    // THE MARK OF ONE (failure.ts `failedAsRequest`), for those that put words of their own over a failed read of an
+    // answer.
+    const requestFailed = (e: unknown) => Object.assign(new Error(failure("host", String((e as Error)?.message ?? e))), { requestFailed: true });
     // A query AS IT IS, to the door of its content type. (What a plugin or the host asks goes through
     // `post` below, which compiles GraphQL text for a service that takes pql.)
     const send = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number) => {
@@ -131,7 +140,9 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
                       headers: { "Content-Type": to?.contentType ?? contentType, ...under, ...floor(atLeast) },
                       body: body as BodyInit,
                   },
-        );
+        ).catch((e: unknown) => {
+            throw requestFailed(e);
+        });
         // THE SIGN-IN IS NOT TAKEN (`notTaken`): what came with the answer, a 200's body too, was made for nobody
         // and is not handed on.
         if (notTaken(res, under)) {
@@ -151,7 +162,11 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         const waited = res.headers.get(WAITED);
         return {
             ...(waited !== null && /^[0-9]{1,9}$/.test(waited.trim()) ? { waited: Number(waited.trim()) } : {}),
-            body: new Uint8Array(await res.arrayBuffer()),
+            body: new Uint8Array(
+                await res.arrayBuffer().catch((e: unknown) => {
+                    throw requestFailed(e);
+                }),
+            ),
             block: Number.isSafeInteger(block) && block > 0 ? block : 0,
             id: /^[0-9a-fA-F]{64}$/.test(id) ? id.toLowerCase() : "",
         };
@@ -169,7 +184,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     });
     const post = pql.post;
     /**
-     * THE SIGN-IN IS NOT TAKEN (`notTaken`), AT A FILE OF AN APP'S SITE (its client plugin, its terminal view): the
+     * THE SIGN-IN IS NOT TAKEN (`notTaken`), AT A FILE OF AN APP'S SITE (its client plugin): the
      * answer is NO ANSWER ABOUT THE FILE, WHATEVER ITS STATUS. It is not the file (a 2xx), and it is not "the app has
      * none" (a 404). A site's stored file is the same for everyone and never carries the node's sign; an answer at a
      * file's path that does came from a server that is told who asks, and it was told "nobody". So this is read

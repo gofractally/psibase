@@ -1,6 +1,6 @@
 // @vitest-environment node
-// What the host is given (deps.ts): how an app's `/client/client-plugin.wasm` and
-// its `/cli/cli.wasm` are asked for, and what each answer of the node means.
+// What the host is given (deps.ts): how an app's `/client/client-plugin.wasm` is
+// asked for, and what each answer of the node means.
 //
 // AN ANSWER THAT CARRIES THE NODE'S SIGN IS NO ANSWER ABOUT THE FILE, WHATEVER ITS STATUS (host/not-taken.ts): it is
 // not the file (2xx) and it is not "the app has none" (404). A site's stored file never carries the sign; an answer

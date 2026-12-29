@@ -99,14 +99,12 @@ impl Side {
             Some(chain) => chain.clone(),
             None => node.chain_id().await?,
         };
-        let apps = Apps {
-            engine: crate::wasm::engine()?,
-            dev: setup.dev.clone(),
-            node: args,
-            home: setup.home.clone(),
-            nobody: false,
-            running: Default::default(),
-        };
+        let apps = Apps::at(
+            crate::wasm::engine()?,
+            setup.dev.clone(),
+            args,
+            setup.home.clone(),
+        );
         let mut driver = Driver::new(
             apps,
             node,

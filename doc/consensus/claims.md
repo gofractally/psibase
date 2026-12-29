@@ -155,9 +155,19 @@ the binding (`claims-build.md`, H.4). The node program written in C++ never kept
 and owes nothing for it (`cpp-follows.md`). What holds without it:
 
 - 32 zero bytes name no code (a producer without a key has such a claim, with the empty
-  proof);
+  proof). A transaction's claim that has them is refused: `a transaction's claim names no
+  code`;
 - a claim that names code whose bytes are not stored is refused until someone stores the
-  same bytes again.
+  same bytes again: `the claim names code this chain does not hold`;
+- a hash finds only a row of `vmType` 0 in the chain's state (table 3, below). Bytes that
+  are stored under another `vmType` only are not held. Where rows of several `vmVersion`s
+  hold the hash, the lowest is the one that is read, and its version decides nothing but
+  where the bytes are read: the code runs by the rules of section 6 whatever version it
+  is stored under. The claim is taken while any such row is there;
+- the node asks both of the state in every check, in that order and before the code is
+  counted or loaded, whether or not it holds the compiled form: a node that holds it and
+  one that does not agree.
+
 (The file of the id and of its binding has left the tree with native table 31, which no
 node keeps: `claims-build.md`, H.4. What names code is in `vectors/code-hash.json`.)
 
@@ -167,16 +177,17 @@ tests) stores the `codeHash` beside each key and accepts a claim only if `verifi
 `rawData` are that pair.
 It holds the code of that hash, so that the code stays stored (section 5, "Who keeps the
 bytes"). Moving a key to newer verify code is the account's own act; no upload by anyone else
-can reach such a key. A key that no service stored with an id (a credential's key, a key
-under `auth-recover`) is checked by the code its checker's account holds when the key is
-used: that follows the chain's own authority over those accounts, not this rule
-(`claims-build.md`, 3.3). In both cases an account counts as a standard checker only where
-it carries the flag `isVerify`, which the chain's authority alone sets: a name is not
-enough, because anybody can make an account that a chain does not have.
+can reach such a key. A key that no service stored with a `codeHash` (a credential's key)
+is checked by the code its checker's account holds when the key is used: that follows the
+chain's own authority over those accounts, not this rule (`claims-build.md`, 3.3; the
+service `auth-recover`, which kept such keys too, is retired: its package has left the
+tree). In both cases an account counts as a standard checker only where it carries the
+flag `isVerify`, which the chain's authority alone sets: a name is not enough, because
+anybody can make an account that a chain does not have.
 
 **How a shared account counts keys** (`auth-multi`; `claims-build.md`, 3.3, "how approvals
-are counted"). In a transaction of the account's own, one key is one member, whatever ids
-it is claimed under and in whichever of its forms: one signature counts once. On a
+are counted"). In a transaction of the account's own, one key is one member, whatever
+hashes it is claimed under and in whichever of its forms: one signature counts once. On a
 proposal no claim is read at all: approvals are counted by seat, each the act of the
 member account that sent `approve`, so one key that stands behind two member accounts
 approves once as each and is two approvals. That is the owner's rule of 26 December 2026
@@ -195,7 +206,7 @@ record, its keys included. The account's own rejection is final, whatever the ac
 question that names no action asks about every action: it is answered at the larger of
 the two numbers, and the account's own word is not taken as an acceptance of it (its own
 rejection is taken, as always). A key that a definer service answers
-for a shared account was never stored by `auth-multi`: it counts only while the id it is
+for a shared account was never stored by `auth-multi`: it counts only while the hash it is
 answered with is that of the code a standard checker for its type of key holds then.
 
 Where `auth-multi` stands (a Rust build only): built, and run in the node's tests, 23 of
@@ -259,7 +270,11 @@ the compiled form of a code does not read its row again: "Other ways", below).
   A chain's own `maxModuleBytes` (8 MiB unless the chain set another) is lower or equal, and
   the admission rule applies it to code the chain runs. Two limits that were there before
   hold as well: the row is a value like any other, so at most the chain's `maxValueSize`
-  (itself at most 15 MiB), and an upload has to fit in a transaction.
+  (itself at most 15 MiB), and an upload has to fit in a transaction. A producer takes a
+  transaction only if, with its proofs, it fits in a block (the chain's `maxBlockSize`,
+  itself at most 8 MiB): `transaction is N bytes with its proofs; a block holds at most M
+  (maxBlockSize)`. That is a producer's rule for what it takes: a node that receives a
+  block of one transaction does not refuse the block for its size.
 - To compare deployed code with a build, inflate and compare the modules, never the hashes: two
   encoders, or two versions of one, may write different streams for the same module.
 
@@ -378,14 +393,24 @@ count costs the account that pays is the billing service's rule, and not part of
 | Where | Held to | Counted |
 |---|---|---|
 | a put whose condition does not hold (nothing is written) | checks 1 to 4 | no |
-| `kvRemove`, and each row of a `kvRemoveRange` | nothing | no: a code row is never counted as removed |
+| `kvRemove`, and each row of a `kvRemoveRange` | one rule, asked after the row is gone: code under a producer's claim stays (below) | no: a code row is never counted as removed |
 | the first block: the code of each service its first action names | checks 5 to 7 (below); the node writes the rows itself | no |
 | a node-local service's own `kvPut` (the node-local database) | checks 1 to 7, admission by the rule for the node's own code | never |
-| the services a node installs for itself when it starts | admission of each module as it was built, by the rule for the node's own code; then the node compresses it and writes its row itself (no check 2 to 6 there); held to the last line of this table when first compiled | never |
+| the services a node installs for itself when it starts | admission of each module as it was built, by the rule for the node's own code; the node compiles it there, from the module as it was built, with no check 5 or 6 (below); then it compresses the module and writes its row itself (no check 2 to 6 there); a later compile is held to the last line of this table | never |
 | a row in a state delta a node applies | checks 2 to 6 | no |
-| a row of a snapshot a node is started on | nothing row by row (below) | no |
+| a code row of a snapshot a node is started on | nothing by itself; other rows of a snapshot are checked (below) | no |
 | verify code a block header carries | see "Headers" below | no |
 | code a node is about to compile | checks 5 and 6 again, then admission again (below) | |
+
+**Code under a producer's claim stays.** One rule is asked after every write and every
+removal a service makes of an account's code row (table 2 of `native`) or of a row of
+stored code, in any block but the first: every hash that a producer's claim names, in
+office or pending, is still held by a listed verify service. A write or a removal that
+leaves it false is refused, and its transaction with it: `a producer's claim names this
+verify service`. So the code a producer signs with is not removed or replaced, and its
+account does not lose the flag `isVerify`, while a claim names it and no other listed
+account holds the same code. The rule is written once, with what "held" is, in
+`header-v2.md` (L5, the table of what a block does).
 
 **The node's admin service** (`x-admin`, node-local; in the C++ half, not built yet).
 `PUT /services/<name>` takes a module as it was built (`application/wasm`): the service puts
@@ -403,23 +428,36 @@ action names each service with its flags, `vmType`, `vmVersion`, `inflatedSize` 
 (`GenesisService`: `inflatedSize` is the member after `vmVersion`). For each, in order: the
 account's primary is not 0 (`an account whose primary is 0 is no account`: the numbers 0 to
 255, the primary being the number with its lowest 8 bits made zero) and the account has no
-row yet (`account already created`); its row is written; the code is held to checks 5 and 6
-and, where `vmType` is 0, to check 7 by the chain's rule; then the account's row is given
-the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN (0 is not turned into the
-chain's default there: whoever makes the first block names the version), and the code's row
-is written unless a row with that key is there already (two services of the first block
-with the same code: the second keeps the first one's row).
+row yet (`account already created`); a service that carries the flag `isVerify` names
+`vmVersion` 0 or 1 (`verify code is stored without tail calls: name version 1`, asked
+before its code is looked at: `tail-calls.md`, section 1); its row is written; the code is
+held to checks 5 and 6 and, where `vmType` is 0, to check 7 by the chain's rule; then the
+account's row is given the code's hash, with `vmType` and `vmVersion` AS THEY WERE GIVEN
+(0 is not turned into the chain's default there: whoever makes the first block names the
+version), and the code's row is written unless a row with that key is there already (two
+services of the first block with the same code: the second keeps the first one's row).
 
 **A state delta.** A code row a delta brings is held to checks 2 to 6, as a write in a block
 is, without admission and without a count: every code row a node holds from a block or from
 a delta states the size of its code. The refusal is `state delta: native table 3: ` and the
 check's own text.
 
-**A snapshot.** A node that is started on a snapshot takes the snapshot's rows as they are:
-no row of it is checked by itself. What holds them is the state checksum the snapshot
-carries and the producers' signatures on it, which need only the lower of the chain's two
-thresholds (`vectors/snapshot-signature-threshold.json`). A code row in a signed state that
-no block could have written is therefore possible only if that many producers signed it.
+**A snapshot.** A node that is started on a snapshot takes the snapshot's rows as they
+come: no row of STORED CODE is checked by itself. Some other rows are, of a snapshot from
+a file and of one from a peer alike. The status row must be there and name a head; the
+head's header must be the header of the head's block id; and the root row of the
+deployment tree must be the root that header names (`deployment-directory.md`). The two
+rows of limits, and the limits for proofs that the status row's consensus announces, are
+held to what a block could have written: `Snapshot holds limits no block could have
+written: ` and the check's own text. Of a snapshot file two things more. The status row's
+consensus is the one its head's header names (`Consensus state does not match block
+header`). And every account's code row is read: those that carry the flag `isVerify` must
+be exactly the verify services of that consensus, of the pending one where a change is
+pending (`Auth services in chain state do not match block header`). What holds the rows
+of stored code is the state checksum the snapshot carries and the producers' signatures
+on it, which need only the lower of the chain's two thresholds
+(`vectors/snapshot-signature-threshold.json`). A code row in a signed state that no block
+could have written is therefore possible only if that many producers signed it.
 
 **Code a node is about to compile.** The first time a transaction uses a service, the node
 checks that the code's row IS THERE, whether it holds the code's compiled form or not
@@ -442,6 +480,11 @@ was applied when the row was written in a block, by every node that ran that blo
 that got the row in a state delta or a snapshot never applies it: what holds such a row to
 the chain's rule is that the nodes which signed that state ran the block. Code whose stream
 or size is wrong does not compile, and so does not run on a node that has to compile it.
+One compile reads no row and makes neither check: that of a node's own (node-local)
+services where the node installs them. It compiles each from the module as it was built,
+after admission and before the row is written; the stream of that row is the node's own
+work. A later compile of such code (under other limits, or where the install compiled
+nothing) reads the row and is held to checks 5 and 6.
 
 **Code that is already stored.** Where the same bytes are stored already for the same
 `vmType` and `vmVersion` (another account holds them, or they are staged), no row is
@@ -479,13 +522,21 @@ it is (nothing is written and nothing is told). Otherwise, in this order:
 
 - the account lets go of the code it ran (`Missing reference count` where `setcode` holds
   no count for that code, which happens only before `init`, below);
-- where the account is a verify service and a change of the producers is pending that was
+- where the account is a verify service and a change of consensus is pending that was
   not made in this same block, the action aborts: `Cannot update verify services while a
-  consensus update is pending`;
+  consensus update is pending`. Any pending change counts, of the producers or of the
+  verify services: a change of a verify service's code is itself a change of consensus,
+  so the next one waits until that one has ended;
 - the account's row is written, or removed where the account then has neither code nor
   flags, and the change is told;
 - the new code gains a holder (`Integer overflow` where the count would wrap), and the
   code's row is written only where the code had no holder.
+
+The node holds the account's row to two rules of its own, whichever service writes it. A
+row that carries the flag `isVerify` names `vmVersion` 0 or 1: a put of one that names 2,
+or a version the node does not know, is refused with `verify code is stored without tail
+calls: name version 1` (`tail-calls.md`, section 1). And code under a producer's claim
+stays ("Other ways", above).
 
 An account with no row whose code is removed is not "left as it is" unless the version
 comes to 0: the version is the one named, or the chain's default where 0 is named, and the
@@ -495,11 +546,12 @@ missing row's is 0. So with the default at 1 the change is told, and no row is w
   and states no size. A staged code counts as a holder. When the account takes it, the
   staged row's hold becomes the account's; where the account already runs exactly that
   code, the staged row's hold is given back (gofractally/psibase#3296).
-- `init` builds the holders' counts again: every account's code row (table 2 of `native`)
-  and every staged row is one holder of the code it names. The size beside a count is the
-  one in the code's own row (0 where no such row is stored, which is the case for the hash
-  of no code: accounts that have flags and no code are counted under it). `init` may be
-  called by anyone and gives the same counts each time.
+- `init` builds the holders' counts again: every account's code row (table 2 of `native`),
+  every staged row and every hold (a row of `holdCode`: "Who keeps the bytes", below) is
+  one holder of the code it names. The size beside a count is the one in the code's own
+  row (0 where no such row is stored, which is the case for the hash of no code: accounts
+  that have flags and no code are counted under it). `init` may be called by anyone and
+  gives the same counts each time.
 - **`init` has to run in the boot, before any transaction of a person.** The code of the
   first block is stored by the node before `setcode` runs, so until `init` has run
   `setcode` holds no count for it, and what it then does with that code is NOT what this
@@ -521,11 +573,11 @@ missing row's is 0. So with the default at 1 the change is told, and no row is w
     block stores a version as it was given; staged code is under the resolved one. Where
     the two differ the account does not "run it already", and the bullet before applies.)
 
-  None of this can happen once `init` has run: it counts every account's row and every
-  staged row. The system's own package marks `setcode` to be initialised, so its boot runs
-  `init` in the boot's own transactions and no transaction of a person comes first.
-  `setcode` does not itself refuse to act before `init`: a boot that leaves `init` out is
-  not caught by it ("Built, and not yet").
+  None of this can happen once `init` has run: it counts every account's row, every
+  staged row and every hold. The system's own package marks `setcode` to be initialised,
+  so its boot runs `init` in the boot's own transactions and no transaction of a person
+  comes first. `setcode` does not itself refuse to act before `init`: a boot that leaves
+  `init` out is not caught by it ("Built, and not yet").
 
 It does not matter which service writes the row or where the bytes came from: an action's
 own data, an action inside a proposal that runs days later, or a file. A stated size that
@@ -541,7 +593,7 @@ installed again by the same tool stores nothing twice. A package that holds its 
 already compressed would be a change of tooling, not of these rules, and is not part of
 this set.
 
-An id names the stored bytes, which are the compressed ones. The same program compressed
+A hash names the stored bytes, which are the compressed ones. The same program compressed
 in another place (another encoder, another version or another build of one: the tools'
 library runs natively and, in a browser, as wasm) or at another setting can have other
 bytes and so another hash, and that is accepted (above, "The compressed form": what must
@@ -579,16 +631,17 @@ there. It puts the module in a stream as it is: meta-blocks that are not compres
 bytes before every 64 KiB and one byte at the end (`code_not_compressed` of
 `rust/psibase_code`; for no bytes, the one byte `06`). That is code like any other, and
 its row is counted the same (4 times the module). Of a module that compresses, a
-compressor gives other bytes, and so another hash and id. Not of every module: the tools'
+compressor gives other bytes, and so another hash. Not of every module: the tools'
 compressor keeps a module as it is too when compressing gains nothing, and where it then
 states the same window (2^16: a module of up to 65,520 bytes) it can give these very
 bytes, which are then one code with one hash (a test of `rust/psibase_code` holds that both
-settings do for bytes that do not compress, at six sizes from 1 to 65,520 bytes). Two
-services do so today: the file store's `deploy`, which sets an app's code from the code
-file of its folder, and PowerPlay, whose miners compare the hash of the same form. Two
-plugins send that form in a transaction too, where a module comes from a file on the
-device: Accounts' (a file the person chose) and Workshop's. The hash an app's account
-consents to for a deploy is therefore of that stream (`app_deploy::deployed_code_hash`).
+settings do for bytes that do not compress, at six sizes from 1 to 65,520 bytes). One
+service does so today: the file store's `deploy`, which sets an app's code from the code
+file of its folder. One plugin sends that form in a transaction too, where a module comes
+from a file on the device: Accounts' (a file the person chose). (PowerPlay, whose miners
+compared the hash of the same form, and Workshop, whose plugin sent it, are retired:
+their packages have left the tree.) The hash an app's account consents to for a deploy
+is therefore of that stream (`app_deploy::deployed_code_hash`).
 C++ code that runs as a wasm and forms code (a test chain's first block and package
 install, the node's admin service installing a module) writes the same few lines in C++:
 no compressor, no decoder, and nothing of the other language. So that every writer of this
@@ -621,7 +674,9 @@ names no chain and writes nothing. A chain service cannot ask: it is not a call 
 Measured on three service modules of 207 to 284 KB (one core, optimized): the admission check
 a node already runs at the write costs 3.2 ms per MB of module; inflating costs 3.0 ms per MB
 of module. A usual upload therefore gains under 1 ms on the main thread, beside a check of
-the same size that is there today.
+the same size that is there today. (The two figures came into this text on 25 December
+2026, from a measurement whose record is not in the tree: no program that measures them
+is kept, and what kind of machine it ran on was not written down.)
 
 An earlier draft had the size checked off the main thread, by a standard checker reading the
 code out of the transaction through a claim. It is withdrawn: a checker sees only the
@@ -638,17 +693,17 @@ admission. Verify code reading its transaction is therefore not part of this set
 | the binding of code ids, native table 31: GONE (`claims-build.md`, H.4) | taken out: the node keeps no such table | nothing owed: that node never kept it |
 | a transaction's claim checked by the code it names, by the whole 32-byte hash: the node (`claims-build.md`, H.3; by id it was 3.2). Of the services in the rows below, `auth-sig`, `auth-multi`, `credentials`, `producers` (`claims-build.md`, 5.5) and the checkers `verify-k1`, `verify-r1`, `verify-bls` and `verify-384` are built by the whole hash | built | not yet: the library written in C++ has the claim of 32 bytes, and the node program's half is owed (`cpp-follows.md`) |
 | the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig`, `setcode`'s hold of code, `producers`' use of a checker's answer, `credentials`' `get_active` | built | not yet |
-| the same in `credentials`' `checkAuthSys`, in `auth-recover` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3) | changed and compiled, not run: their tests need the tester (those of `verify-384` and `auth-recover` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
+| the same in `credentials`' `checkAuthSys` and in the checkers `verify-384`, `verify-fn5`, `verify-mld`, each of which has a Rust build only (`claims-build.md`, 3.3). (`auth-recover` stood in this row; it is retired, and its package has left the tree) | changed and compiled, not run: their tests need the tester (those of `verify-384` that sign a transaction name the checker by the hash of its code, through the tester library's `Chain::key_claim`; not run either) | no C++ build (the C++ test of `credentials`: not yet) |
 | the same in `auth-multi`, for a member that is a key (a Rust build only; `claims-build.md`, 3.3) | built, and run in the node's tests: in a transaction of the account's own one key is one member, as before; a proposal's approvals are counted by seat, each the act of one member account, and no claim is read for them; from a walk of who stands behind whom (`transact::runAs`, the staged-transaction service) at most one seat is counted. The service's own tests need the tester: changed and compiled, not run. What no test shows is said above, under "How a shared account counts keys" | no C++ build |
 | a checker's answer `true` in `verify-br1` (a C++ build only) and in the C++ builds of `verify-k1`, `verify-r1`, `verify-bls`; the C++ callers by account that take `true` only; the C++ service library's `checkerAccepts` (`claims-build.md`, 3.3 and 3.5) | no Rust build of `verify-br1`; the rest built | written, not built or run |
 | the same in the relay and its checker `verify-rly` (with step 5) and in the node-local services that check a signature themselves (`claims-build.md`, 3.3) | not yet | not yet |
 | the signers (`claims-build.md`, 3.4; by the whole hash, H.9 and H.10) | built: the Rust library, the Rust tester library, the node tests' Python signer and the plugins of `auth-sig`, `auth-multi` and `transact` form a claim from the 32 bytes of the code's hash, read from the node's list (`key_claim`; `claims-build.md`, H.9). The pages and the terminal client are their keepers' | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
-| Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
+| Rust callers of the two actions: the file store's deploy (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode and Packages plugins; their tests; the node's Python tests. (PowerPlay and the Workshop plugin stood in this row; both are retired) | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
 | vectors for a header that carries code and for a first block | not yet | not yet |
 | `setcode` refusing its other actions until `init` has run (what holds without it is said above) | not built | not built |
-| PowerPlay's page: a miner compares the hash of its program in the stored form | built (TypeScript); its tests are run with the pages' tests, not yet | |
+| PowerPlay's page: a miner compared the hash of its program in the stored form | RETIRED: PowerPlay's package has left the tree, and its page with it | |
 
 (`vectors/stored-code.json`: streams that are code and that are not; stated sizes that are
 accepted and refused; the limit; the data of a `setCode`; the row; rows wrong in their form,
@@ -657,7 +712,7 @@ hash or key; what rows are counted as, written and removed.)
 ### Uploading verify code
 
 Nothing special: `setCode` on any account the uploader controls, as for any service. No flag,
-nobody's approval, no change of consensus. The id is known before the upload (hash the
+nobody's approval, no change of consensus. The hash is known before the upload (hash the
 compressed file).
 Claims can name it from the block after the one that stored it, for as long as its row is
 stored: while some account runs it, has staged it, or holds it (`holdCode`, below).
@@ -677,6 +732,12 @@ checked by it. Moving a key to the newer checker is offered to its owner, never 
 this costs (code found to be wrong is not withdrawn by replacing an account's code) is said
 in `claims-build.md`, 3.3.
 
+`holdCode` names the code by its hash, its `vmType` and the `vmVersion` it is stored under
+(0 is not read as the chain's default there). It refuses the hash of no code, and code
+that is not stored under that type and version: `the code to hold is not stored`. A hold
+the sender already has changes nothing. `releaseCode` of a hold the sender does not have
+aborts: `the sender does not hold that code`.
+
 ## 6. What verify code is given and may do
 
 It is entered with the action
@@ -684,7 +745,8 @@ It is entered with the action
 ```
 sender 0, service 0, method "verifySys",
 rawData = its own codeHash (32 bytes) | VerifyArgs
-VerifyArgs = { signedHash: 32 bytes, claim: Claim, proof: bytes }
+VerifyArgs = { transactionHash: 32 bytes, claim: Claim, proof: bytes }
+             transactionHash is the member's name; it holds signedHash (section 3)
 ```
 
 The node finds the code by the first 32 bytes of the data. The code is handed the words 0,
@@ -692,21 +754,68 @@ The node finds the code by the first 32 bytes of the data. The code is handed th
 reads no hash before them. It is told no name of its own and nothing of who called it
 (`claims-build.md`, H.5).
 
-It accepts only by returning the value `true` from `verifySys` (packed: the one byte `01`).
-Returning nothing, returning anything else, or aborting refuses. So code that does not
-understand the call refuses: "did not refuse" can never be the result of "did not understand"
-(#3152), which matters now that a claim may name any code. The bytes of `VerifyArgs` are what
-they were (its first member was called `transactionHash`; it now holds `signedHash`).
+The node forms that action itself for a transaction's claim. A run that is handed to it
+in another form (a row of the node's own queue of runs, a tool) is refused before anything
+is counted or loaded, in this order: where `service` is not 0 (`an action that names code
+by its hash has service 0`); where `sender` is not 0 (`a verify run has sender 0`); where
+the data is shorter than 32 bytes (`an action that names code has the code's 32-byte hash
+before its arguments`). Next, of a transaction's claim, come the two refusals of section
+5: it names code, and code the chain holds. Before any of this a transaction has as many
+proofs as claims (`proofs and claims must have same size`: section 7 has the order of
+what is asked before a run).
+
+It accepts only where the value of its action is `true` when the action ends (packed: the
+one byte `01`). That value is what the node reads, and all it reads. `verifySys` sets it
+by returning `true`. A module's start function, or its `start` export, may have set it
+before: the node runs both before `called`, in the same action, the first time a check
+enters the code (`start` is handed 0), and the last value set counts. So code whose
+start function or `start` left `01`, and whose `verifySys` returns nothing, accepts. No
+value, any other value, or an abort in any of the three refuses: an abort with the
+code's own text, the others with `the claim's code did not accept the proof`. So code
+that does not understand the call refuses: "did not refuse" can never be the result of
+"did not understand" (#3152), which matters now that a claim may name any code. The bytes
+of `VerifyArgs` are what they were. Its first member is still NAMED `transactionHash`: in
+the Rust library, in the library written in C++, and as the first parameter of every
+checker's `verifySys`. The name stayed and the content changed: it HOLDS `signedHash`,
+where it held the transaction's id.
 
 - No database, no clock, no randomness, no sockets: the answer depends on its arguments and
-  on the code it calls, nothing else.
+  on the code it calls, nothing else. No event, no file and no section of the node's own
+  data either (`checkoutSubjective`, `commitSubjective` and `abortSubjective` are refused
+  outright: `subjective sections are disabled during proof verification`). It is given
+  neither of the two handles a service starts with and can open none (`kvOpen`: `service
+  may not open databases`), so every call that uses a handle finds none. Every call of
+  the node, with what verify code is told for it, is listed in `claims-build.md`, 3.2.
 - It may call other verify code, and nothing else: `call` with `sender` 0, `service` 0 and
   the callee's `codeHash`, 32 bytes, before the arguments in `rawData`. The callee is entered
   as above, runs under the same rules and draws on the same budget. Which hash it calls is
   its own matter: a constant in its code, or part of the claim's data. The depth limit is the
-  chain's call depth.
+  chain's call depth. A call in another form is refused, in this order and each in its own
+  words: with a flag (`Can only change run mode in a transaction` for a run mode,
+  `Invalid call flags: N` for any other value); with a `sender` other than 0 (`service is
+  not authorized to call as another sender`); with a `service` other than 0, or data
+  shorter than 32 bytes (the two texts of the entry, above); where the check has no room
+  for one more code (next point); of code the chain does not hold (`verify code calls
+  code this chain does not hold`). A callee that aborts refuses the claim, whatever its
+  caller does after it. (A run that ended accepted and had recorded the answer of a
+  subjective call would be refused all the same, `proof called a subjective service`: a
+  second guard, since verify code makes no call with a flag.)
+- How many different codes one check runs, the claim's own among them, is limited:
+  `numExecutionMemories` of the chain's limits for proofs, which is 64 at the most. A
+  code is counted before it is looked for, and one more than the limit is refused:
+  `exceeded maximum number of running services`. The rule is `service-count.md`'s
+  ("Every execution has its own count": the verification of one proof); section 7 has
+  what is asked of that limit before any run.
 - It runs under one fixed profile of the engine (the strict, deterministic one), whatever
-  profile the account that holds the bytes was deployed with: one id, one behaviour.
+  profile the account that holds the bytes was deployed with: one hash, one behaviour.
+  It is judged by the rules of that profile's code version, 0, where a node loads it to
+  run it by its hash, and under the chain's limits FOR PROOFS, not those for transactions
+  under which it was stored. Code those limits do not admit refuses every claim that
+  names it, in admission's words, though the chain holds it (section 5, "Code a node is
+  about to compile"). Code with a tail-call instruction in it is refused, though a row of
+  version 2 may hold it: `code named by its hash has a tail call: it is run by the rules
+  of code version 0, which have none` (`tail-calls.md`, section 1). And so is code that
+  holds a float, a vector or an atomic operator (section 7, which has that rule).
 - It cannot learn or rely on an account name for itself: it has none.
 
 ## 7. The budget
@@ -1227,8 +1336,8 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 - the code's row and what an upload states (`inflatedSize`); the limit of 15 MiB; what a
   code row is counted as when it is written;
 - the 16-bit pattern, `TOP`, the rounding; one budget for a transaction; billed as stated;
-- what verify code is given (`VerifyArgs`, the action), that it accepts only by returning
-  `true`, and that it has no database.
+- what verify code is given (`VerifyArgs`, the action), that it accepts only by the value
+  `true` of its action (section 6), and that it has no database.
 
 **May still move** (none of it changes the bytes of a transaction):
 
@@ -1252,9 +1361,9 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
   `verify-bls`, `auth-sig`, the hold of code in `setcode`, `credentials`' `get_active`,
   and `auth-multi`: a member that is a key, the direct path with one key one member as
   before, and a proposal's approvals counted by seat. Changed and compiled, not run:
-  `auth-recover`, `credentials`' `checkAuthSys`, the three checkers that have a Rust
-  build only, and `auth-multi`'s own tests, which need the tester. `claims-build.md`,
-  3.1 to 3.3.);
+  `credentials`' `checkAuthSys`, the three checkers that have a Rust build only, and
+  `auth-multi`'s own tests, which need the tester; `auth-recover` stood here and is
+  retired. `claims-build.md`, 3.1 to 3.3.);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 
@@ -1269,11 +1378,12 @@ to the upload that wrote the row; nothing counted at removal.
 **The producers' own signatures** change in three things, written out as step 5 of
 `claims-build.md` and not built. A producer's claim names its checker by the whole hash of
 its code, which must be code the consensus record lists: the code of an account that
-carries the flag `isVerify`. That code accepts only by returning `true` and is run by the
-rules of code named by its hash, as the code of a transaction's claim is. And it calls
-listed code only. The list stays in the consensus record, and it is the only verify code a
-header ever carries. A check of a producer's signature is counted, under one ceiling that
-is the same on every node; it states no budget, draws on none and is billed to nobody.
+carries the flag `isVerify`. That code accepts only by the value `true` of its action and
+is run by the rules of code named by its hash, as the code of a transaction's claim is
+(section 6). And it calls listed code only. The list stays in the consensus record, and it
+is the only verify code a header ever carries. A check of a producer's signature is
+counted, under one ceiling that is the same on every node; it states no budget, draws on
+none and is billed to nobody.
 
 THAT LAST SENTENCE IS TURNED BY THE OWNER'S WORD (24 December 2026: "a white listed set
 has no gas limit"; applied to this step on 27 December 2026): the check programs the

@@ -75,6 +75,25 @@ export const readRecord = async (name: string): Promise<ChainRecord | undefined>
     return recordOf(await res.json());
 };
 
+/**
+ * WHICH WAY A READ FAILED, for a page that says what became of it. The node REFUSED it, not knowing this browser
+ * (`NotSignedIn`): asking again asks the same and is refused the same, and signing in is what mends it. Or it COULD
+ * NOT BE ASKED (the node failed or was not reached, or what came back is no answer about an account): asking again may
+ * do.
+ */
+export type Failed = "refused" | "unread";
+
+/**
+ * HOW A READ OF AN ACCOUNT'S RECORD ENDED (`read`: `readRecord`'s answer, or a caller's own reader's). `chain`: the
+ * record; nothing where the chain has no key record for the name, and nothing where the read failed. `failed`: there
+ * only where it failed, and which way. It never throws.
+ */
+export const readEnded = <R>(read: Promise<R | undefined>): Promise<{ chain: R | undefined; failed?: Failed }> =>
+    read.then(
+        (chain) => ({ chain }),
+        (e: unknown): { chain: undefined; failed: Failed } => ({ chain: undefined, failed: e instanceof NotSignedIn ? "refused" : "unread" }),
+    );
+
 /** A public key however it is written (PEM, or the hex of its DER), as its curve and point. */
 export const keyId = (key: string): string => idOfPublic(key.includes("BEGIN") ? pemBody(key) : hexToBytes(key));
 

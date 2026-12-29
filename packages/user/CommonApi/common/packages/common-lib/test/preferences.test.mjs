@@ -119,6 +119,76 @@ test("a device LEARNS what an account keeps only where it has nothing of that ac
     assert.equal(withLearned(none, "Not An Account", { appearance: "light" }), undefined);
 });
 
+// ---- THE RECORD OF WHAT IS KEPT IS READ BY AN ACCOUNT'S NAME, AND ONLY AN ENTRY OF THE RECORD'S OWN IS AN ACCOUNT'S.
+// An account may bear a name every object has a member of. `constructor` is the one such name that has an account's
+// form; the others (`toString`, `hasOwnProperty`, `__proto__`) reach the record only where a name is not held to that
+// form first, which is `preferencesOf`, and are an entry only of a Kept made by hand.
+/** A Kept made by hand: `entries` are its record's own, whatever their names. */
+const byHand = (now, entries = []) => ({ now, of: Object.fromEntries(entries) });
+/** A Kept made by hand whose record INHERITS alice's entry and has none of its own. */
+const inheriting = () => ({ now: "", of: Object.create({ alice: { appearance: "dark", motion: "reduced" } }) });
+
+test("with nothing kept, an account named `constructor` is learnt like any other", () => {
+    for (const account of ["constructor", "alice"])
+        for (const [how, none] of [
+            ["from a parsed cookie", parseKept("")],
+            ["from a Kept made by hand", byHand("")],
+        ])
+            // FAULT CAUGHT: a member every object has is taken for "this device has the account's", and nothing is learnt.
+            assert.deepEqual(withLearned(none, account, { appearance: "light" }), { now: account, of: { [account]: { appearance: "light" } } }, `${account}, ${how}`);
+});
+
+test("once this device keeps the choice of an account named `constructor` it stands, as any other's", () => {
+    for (const account of ["constructor", "alice"]) {
+        const chosen = withPreferences(parseKept(""), account, { appearance: "dark" });
+        for (const [how, kept] of [
+            ["as it was chosen", chosen],
+            ["through the cookie", parseKept(cookieOf(chosen))],
+            ["in a Kept made by hand", byHand("", [[account, { appearance: "dark" }]])],
+        ])
+            // FAULT CAUGHT: the entry the record has of its own is not found, and what the device has is learnt over.
+            assert.equal(withLearned(kept, account, { appearance: "light" }), undefined, `${account}, ${how}`);
+    }
+});
+
+test("a round through the cookie gives an account named `constructor` its chosen appearance back, and a later choice keeps what else it has", () => {
+    for (const account of ["constructor", "alice"]) {
+        const kept = parseKept(cookieOf(withPreferences(parseKept(""), account, { appearance: "dark" })));
+        // FAULT CAUGHT: the account's own entry is not found where its preferences are read: the defaults.
+        assert.deepEqual([preferencesOf(kept), preferencesOf(kept, account)], [{ appearance: "dark" }, { appearance: "dark" }], account);
+        const later = parseKept(`${PREFERENCES_COOKIE}=${encodeURIComponent(JSON.stringify({ now: account, of: { [account]: { appearance: "dark", motion: "reduced" } } }))}`);
+        // FAULT CAUGHT: the account's own entry is not found where a choice is added to it: what else it had is dropped.
+        assert.deepEqual(withPreferences(later, account, { appearance: "light" }).of[account], { appearance: "light", motion: "reduced" }, account);
+    }
+});
+
+test("whatever the name, the preferences of an account are its own entry in the record: none, the defaults; another's is not its", () => {
+    for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__", "alice"]) {
+        // FAULT CAUGHT: an entry of the record's own under that name is not found.
+        assert.deepEqual([preferencesOf(byHand("", [[name, { appearance: "dark" }]]), name), preferencesOf(byHand(name, [[name, { appearance: "light" }]]))], [{ appearance: "dark" }, { appearance: "light" }], name);
+        // FAULT CAUGHT: another account's entry is handed back for a name the record has no entry of.
+        assert.deepEqual(preferencesOf(byHand("", [["bob", { appearance: "dark" }]]), name), { appearance: "auto" }, name);
+    }
+});
+
+// AN ENTRY THE RECORD INHERITS IS NOBODY'S. (Where an account's preferences are read, and where a choice is added to
+// what it has, none of the four names changes an answer: a member that is a function, or the bare prototype, holds
+// no appearance and nothing to merge. An entry the record inherits does, so these rows hold those two reads.)
+test("an entry the record inherits is not read as an account's preferences", () => {
+    // FAULT CAUGHT: `preferencesOf` reads the record by index.
+    assert.deepEqual(preferencesOf(inheriting(), "alice"), { appearance: "auto" });
+});
+
+test("nothing of an entry the record inherits is merged into an account's choice", () => {
+    // FAULT CAUGHT: `withPreferences` reads the record by index.
+    assert.deepEqual(withPreferences(inheriting(), "alice", { appearance: "light" }), { now: "alice", of: { alice: { appearance: "light" } } });
+});
+
+test("an entry the record inherits is not taken for what this device has of an account: the account is learnt", () => {
+    // FAULT CAUGHT: `withLearned` reads the record by index.
+    assert.deepEqual(withLearned(inheriting(), "alice", { appearance: "light" }), { now: "alice", of: { alice: { appearance: "light" } } });
+});
+
 // ---- A sheet that is a file is answered in the frame it first counts in (`makeSheetWatch`).
 /** A page whose frames are run by hand: `frame()` runs what was asked for before the next frame's styles. */
 const framed = ({ forced = true, patience, tail } = {}) => {

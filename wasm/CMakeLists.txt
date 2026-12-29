@@ -66,13 +66,69 @@ endif()
 function(native_test N)
 endfunction()
 
+# What only the tests need is not part of the default build
+# (gofractally/psibase#3523): the test programs, the test services and the
+# schema generators of those services. A build is mostly made for the
+# packages, and these were half of its work. The target wasm-tests builds
+# them all; each one keeps its own target too (Accounts-test, Nest, ...).
+#
+# The main project has a target of the same name, which builds this one and
+# the test packages, and ctest builds that before any entry that reads a
+# test program, a test service or a test package: such an entry requires the
+# fixture wasm-tests (its setup is the entry build-wasm-tests of
+# rust/CMakeLists.txt). By hand, in the main build directory:
+#   cmake --build . --target wasm-tests
+#
+# wasm-node-tests is a few of them: the test services that the Rust node's
+# own crate tests read (rust/CMakeLists.txt, rust-node-crates; the services
+# are named in packages/CMakeLists.txt). Those tests run no test program,
+# and their fixture, wasm-node-tests, builds no more than these. Each of
+# them is built by wasm-tests as well.
+#
+# wasm_test_only(<target>...): the targets leave `all` and join wasm-tests.
+add_custom_target(wasm-tests)
+add_custom_target(wasm-node-tests)
+function(wasm_test_only)
+    set_target_properties(${ARGN} PROPERTIES EXCLUDE_FROM_ALL ON)
+    add_dependencies(wasm-tests ${ARGN})
+endfunction()
+
+# wasm_test_only_service(<service>): a test service, with its schema
+# generator and its schema where it has them (psibase_schema).
+function(wasm_test_only_service service)
+    wasm_test_only(${service})
+    if(TARGET ${service}-schema)
+        wasm_test_only(${service}-schema-gen ${service}-schema)
+    endif()
+endfunction()
+
+# wasm_test_only_directory(<directory>): every target of a directory that
+# holds nothing but tests, and of the directories below it. Call it after
+# the add_subdirectory of that directory.
+function(wasm_test_only_directory directory)
+    get_property(targets DIRECTORY ${directory} PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+        get_target_property(type ${target} TYPE)
+        # (an interface library is headers and options: nothing is built)
+        if(NOT type STREQUAL "INTERFACE_LIBRARY")
+            wasm_test_only(${target})
+        endif()
+    endforeach()
+    get_property(below DIRECTORY ${directory} PROPERTY SUBDIRECTORIES)
+    foreach(subdirectory IN LISTS below)
+        wasm_test_only_directory(${subdirectory})
+    endforeach()
+endfunction()
+
 function(add_wasm_test N)
     add_test(
         NAME t-${N}
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} -v ${N}.wasm -s
     )
-    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}")
+    set_tests_properties(t-${N} PROPERTIES
+        ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}"
+        FIXTURES_REQUIRED wasm-tests)
 endfunction()
 
 function(add_wasm_test_release N)
@@ -87,7 +143,9 @@ function(native_and_wasm_test N)
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} ${N}.wasm -s
     )
-    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}")
+    set_tests_properties(t-${N} PROPERTIES
+        ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}"
+        FIXTURES_REQUIRED wasm-tests)
 endfunction()
 
 function(copy_headers from to)
@@ -220,70 +278,12 @@ set(ZLIB_EXTRACTED zlib-1.2.13)
 set(ZLIB_SHA256 b3a24de97a8fdbc835b9833169501030b8977031bcb54b3b3ac13740f846ab30)
 set(DEP_PREFIX ${CMAKE_BINARY_DIR}/deps)
 
-# zlib, gmp and OpenSSL as they are built for wasm, and the sources of Boost,
-# are the same in every build directory of a machine, and making them is most
-# of the time it takes to configure a new one. With a directory given here
-# they are made in it once, and each build directory configured with it takes
-# its copy from there. Without one (the default) each build directory makes
-# its own, in itself.
-#
-# What is in the directory is never changed once it is whole: a library is
-# filed under a hash of what decides its bytes (build_dep below), so another
-# version, flag or compiler is another entry beside it, and the directory can
-# be removed at any time that no cmake is running. Two build directories
-# that are configured at once are safe: whoever makes an entry holds the lock
-# of the directory, and an entry without its mark (a run that was cut short)
-# is made again.
-set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
-    "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, for every build directory configured with it")
-
-function(download url archive hash)
-    # An archive that is there and has the hash is not fetched again; one that
-    # a download cut short left behind is. (file(DOWNLOAD) looks at the hash.)
-    if(NOT EXISTS ${archive})
-        message("Downloading ${url}")
-    endif()
-    file(DOWNLOAD ${url} ${archive}
-        STATUS download_status
-        EXPECTED_HASH SHA256=${hash}
-        TIMEOUT 600
-        SHOW_PROGRESS
-        TLS_VERIFY ON)
-    list(POP_BACK download_status BOOST_DOWNLOAD_STATUS_MSG)
-    if(NOT download_status EQUAL 0)
-        file(REMOVE ${archive})
-        message(FATAL_ERROR "Download ${url} failed. ${BOOST_DOWNLOAD_STATUS_MSG}")
-    endif()
-endfunction()
-
-# dep_archive(<variable> <archive> <sha256>)
-#
-# Fetches an archive of DEP_URL unless it is there, and sets <variable> to
-# where it is: in the shared directory if there is one (under its lock), else
-# in DEP_PREFIX.
-function(dep_archive variable archive sha256)
-    if(PSIBASE_WASM_DEPS_DIR)
-        set(path ${PSIBASE_WASM_DEPS_DIR}/${archive})
-        file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
-        file(LOCK ${PSIBASE_WASM_DEPS_DIR} DIRECTORY GUARD FUNCTION)
-    else()
-        set(path ${DEP_PREFIX}/${archive})
-    endif()
-    download(${DEP_URL}/${archive} ${path} ${sha256})
-    set(${variable} ${path} PARENT_SCOPE)
-endfunction()
-
-# The number of jobs of the builds below. "make -j" without a number starts
-# every job that is ready at once, which for OpenSSL is some hundreds of
-# compilers. It is the number a build was asked to keep to
-# (CMAKE_BUILD_PARALLEL_LEVEL), else the number of processors.
-include(ProcessorCount)
-ProcessorCount(DEP_BUILD_JOBS)
-if("$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" MATCHES "^[1-9][0-9]*$")
-    set(DEP_BUILD_JOBS $ENV{CMAKE_BUILD_PARALLEL_LEVEL})
-elseif(DEP_BUILD_JOBS LESS 1)
-    set(DEP_BUILD_JOBS 1)
-endif()
+# The directory the libraries below are kept in for every build directory of
+# a machine (PSIBASE_WASM_DEPS_DIR), the number of jobs of the build of one
+# (PSIBASE_WASM_DEPS_JOBS, <JOBS> in the scripts below), and the functions
+# that fetch and build them: download, dep_archive and build_dep. A build
+# that fails stops CMake.
+include(${ROOT_SOURCE_DIR}/cmake/WasmDeps.cmake)
 
 # The compiler, as far as a library built in the shared directory is filed
 # under it. Where it is and the sysroot are in the library's script; this is
@@ -296,79 +296,6 @@ if(PSIBASE_WASM_DEPS_DIR)
         string(APPEND DEP_COMPILER_VERSION "${wasi_sdk_version}")
     endif()
 endif()
-
-# build_dep(<name> <archive> <sha256> <installed file> <script>)
-#
-# Builds a library from an archive of DEP_URL so that <installed file> is in
-# DEP_PREFIX, unless it is there. This is done at generation time so cmake's
-# find_* commands can find the library.
-#
-# <script> is run by bash. In it <ARCHIVE> stands for the archive, <PREFIX>
-# for where the library is installed, <CC> and <CXX> for the compilers with
-# the launcher of the build, and <JOBS> for the number of jobs.
-#
-# Without a shared directory the library is built in DEP_PREFIX and installed
-# there. With one it is built and installed in a directory of its own there,
-# <name>-<hash>, and its lib and include are copied to DEP_PREFIX. The hash
-# is over what decides the result: the hash of the archive, the script as it
-# is run (so the version, every flag, the compilers' paths and the sysroot)
-# apart from the launcher, the number of jobs and the prefix, which is that
-# directory; and the compiler's version. A build directory remembers which
-# entry it has its copy from, and takes the other one when that changes.
-function(build_dep name archive sha256 installed script)
-    string(REPLACE "<CC>" "${CMAKE_C_COMPILER}" decides "${script}")
-    string(REPLACE "<CXX>" "${CMAKE_CXX_COMPILER}" decides "${decides}")
-    string(REPLACE "<CC>" "${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}" script "${script}")
-    string(REPLACE "<CXX>" "${CMAKE_CXX_COMPILER_LAUNCHER} ${CMAKE_CXX_COMPILER}" script "${script}")
-    string(REPLACE "<JOBS>" "${DEP_BUILD_JOBS}" script "${script}")
-
-    if(NOT PSIBASE_WASM_DEPS_DIR)
-        if(NOT EXISTS ${DEP_PREFIX}/${installed})
-            download(${DEP_URL}/${archive} ${DEP_PREFIX}/${archive} ${sha256})
-            message("building ${name}")
-            string(REPLACE "<ARCHIVE>" "${DEP_PREFIX}/${archive}" script "${script}")
-            string(REPLACE "<PREFIX>" "${DEP_PREFIX}" script "${script}")
-            execute_process(WORKING_DIRECTORY ${DEP_PREFIX} COMMAND bash -c "${script}")
-        endif()
-        return()
-    endif()
-
-    string(SHA256 key "${sha256}\n${decides}\n${DEP_COMPILER_VERSION}")
-    string(SUBSTRING ${key} 0 16 key)
-    set(shared ${PSIBASE_WASM_DEPS_DIR}/${name}-${key})
-    set(taken_from)
-    if(EXISTS ${DEP_PREFIX}/${name}.shared)
-        file(READ ${DEP_PREFIX}/${name}.shared taken_from)
-    endif()
-    if(taken_from STREQUAL shared AND EXISTS ${DEP_PREFIX}/${installed})
-        return()
-    endif()
-
-    file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
-    file(LOCK ${PSIBASE_WASM_DEPS_DIR} DIRECTORY GUARD FUNCTION)
-    if(NOT EXISTS ${shared}/complete)
-        file(REMOVE_RECURSE ${shared})
-        file(MAKE_DIRECTORY ${shared})
-        download(${DEP_URL}/${archive} ${PSIBASE_WASM_DEPS_DIR}/${archive} ${sha256})
-        message("building ${name} in ${shared}")
-        string(REPLACE "<ARCHIVE>" "${PSIBASE_WASM_DEPS_DIR}/${archive}" script "${script}")
-        string(REPLACE "<PREFIX>" "${shared}" script "${script}")
-        execute_process(WORKING_DIRECTORY ${shared} COMMAND bash -c "${script}" RESULT_VARIABLE result)
-        if(NOT result EQUAL 0 OR NOT EXISTS ${shared}/${installed})
-            # (as without a shared directory: what needs the library says so)
-            message(WARNING "${name} was not built in ${shared} (${result}); cmake tries again when it runs again")
-            return()
-        endif()
-        # The mark, with what the entry was filed under for whoever looks
-        file(WRITE ${shared}/complete "${sha256}\n${decides}\n${DEP_COMPILER_VERSION}")
-    endif()
-    message("${name}: from ${shared}")
-    # (copies with the time of the copy: what was compiled against another
-    # entry's headers is compiled again)
-    execute_process(COMMAND ${CMAKE_COMMAND} -E copy_directory ${shared}/lib ${DEP_PREFIX}/lib)
-    execute_process(COMMAND ${CMAKE_COMMAND} -E copy_directory ${shared}/include ${DEP_PREFIX}/include)
-    file(WRITE ${DEP_PREFIX}/${name}.shared "${shared}")
-endfunction()
 
 build_dep(${ZLIB_EXTRACTED} ${ZLIB_ARCHIVE} ${ZLIB_SHA256} lib/libz.a "\
        rm -rf ${ZLIB_EXTRACTED}                                             \
@@ -459,5 +386,6 @@ if(BUILD_RELEASE_WASM)
         COMMAND ${PSIBASE_TESTER_EXECUTABLE} TransferBench-test.wasm -s
     )
     set_tests_properties(t-TransferBench-test-one-pool-slot PROPERTIES
-        ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1;${PSIBASE_TESTER_ENVIRONMENT}")
+        ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1;${PSIBASE_TESTER_ENVIRONMENT}"
+        FIXTURES_REQUIRED wasm-tests)
 endif()

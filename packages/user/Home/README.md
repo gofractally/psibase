@@ -12,7 +12,7 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | Part | Where |
 |---|---|
 | The page: the one bar, its two panels, the stage, the approval panel, the notes | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
-| Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
+| Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), the welcome's steps | `ui/src/desk.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
 | The network's panel as drawn: the open apps with their closes, Home, "Get more apps" | `ui/src/net-panel.ts` |
 | The stage under an open panel of the bar: it takes no key and is not read aloud until the panel is put away | `ui/src/panel-stage.ts` |
@@ -50,7 +50,8 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   cannot hear it.
 - **One bar, and it is the dock's alone.** It shows only what the dock and
   the supervisor know: the network, which app is open, the account (with
-  its fuel as a thin line under the name), and, in a tab of a browser,
+  the words "No network" under the name while the page's own host is not
+  connected), and, in a tab of a browser,
   the dock's one offer of a better way to reach the network (decision
   38: the level is the dock's own knowledge). No app puts a title, a
   breadcrumb, a section or anything else in it: nothing a frame says is
@@ -133,15 +134,14 @@ Each with the alternative that was not taken.
    belong.
 4. **The dock is ONE BAR across the top, 44 pt high, on every screen.** Left:
    `Network ▾ / <the open app's icon and name>`. Right: the account's
-   button (picture, name, fuel under the name), which opens the account's
-   panel: who it is; the fuel section, which is one link to the Resources
-   app; the balance of the system token and of no other; the accounts of
+   button (picture, name), which opens the account's
+   panel: who it is; the accounts of
    this device to switch to; "＋ New account" and "＋ New shared account"
    (each an auth service's own page that makes one) and "Log in to another
    account"; Profile, Account & keys,
    Settings, Sign out. On a phone (up to 700 px wide): the network's icon at
    the left, the open app's icon and name CENTRED ON THE SCREEN, the
-   account's picture at the right with the fuel under it; Apple's sizes
+   account's picture at the right; Apple's sizes
    (17 pt text, every control at least 44 x 44 pt, rows at least 44 pt);
    the device's safe areas are left clear (`viewport-fit=cover`,
    `env(safe-area-inset-*)`), and the app's frame is everything between
@@ -266,41 +266,36 @@ Each with the alternative that was not taken.
     address ("an address is not the visitor's wish", Supervisor
     `sign-in/account.ts`), so the dock cannot fill it in.
 
-17. **The bar's two figures are read from the apps that own them, on
-    channels the dock opens as those apps' views** (2026-12-10; the owner
-    confirmed it). The account's fuel and its balance of the system token
-    are the account's own: a service answers them only to the account
-    itself, and the dock's page holds no token and may ask no app's host as
-    the user (`/proxy/<service>/` asks as nobody). So the dock asks the
-    resource app's client plugin (`vserver`: `fuel()`) and the wallet's
-    (`tokens`: `token(id)`, `balances(page)`) through the one supervisor,
-    each on a channel of its own that it opens as that app's view
-    (`carry.ts ask`, channels `dock/<app>`, which no page's channel can be
-    named), and shows what they answer. WHY THIS IS RIGHT AND NOT A
-    STOPGAP: both are bundled apps of the network, and any app may act as a
-    view of another app where the query permission is granted, because it
-    only reports what the source app says. The dock is admitted by the
-    supervisor to name the app a channel is the view of (Supervisor
-    `host/shell.ts`). A NON-BUNDLED app that wanted to show another app's
-    figures this way would need that query permission granted by the user
-    first. What the dock works out itself is one number: FUEL IN PERCENT is
-    the fuel tank's balance over its capacity, both whole numbers of the
-    billing token's smallest unit, rounded down (`desk.ts fuelPercent`).
-    Fuel is one tank that CPU time, network use and disk writes are all
-    charged to at their prices, so there is a real single figure and no
-    "scarcest of several" is taken. THE SYSTEM TOKEN is the token the
-    network bills in, as the resource service says (`fuel().token`); its
-    amount is written by the wallet's plugin with the token's own decimals
-    and shown with the token's own label; no name is written in the dock.
-    On a network that does not bill there is no fuel line, no fuel section
-    and (the system token then being unknown to the dock) no balance row.
-    The figures are asked for when the dock starts as an account, each time
-    the account's panel is opened, and when either plugin says something
-    changed (`billed`, `balance_changed`); nothing polls. Alternative not
-    taken: a new request of the supervisor's own ("the account's summary")
-    answered by the host; it would put two apps' figures into the host's
-    code. Also not taken: the landing page's `card()` convention; a card is
-    lines of text for a person, and the bar needs a number.
+17. **What the dock shows that another app owns is read from that app,
+    on a channel the dock opens as that app's view.** Such a value is
+    asked for as the account, and
+    the dock's page holds no token and may ask no app's host as the user
+    (`/proxy/<service>/` asks as nobody: the registry of roles, which
+    answers only the signed-in account, refuses it). So the dock asks the
+    owning app's client plugin through the one supervisor, on a channel of its
+    own that it opens as that app's view (`carry.ts ask`, channels
+    `dock/<app>`, which no page's channel can be named), and shows what it
+    answers. WHAT IS ASKED SO (`hooks-live.ts`): the accounts the person
+    may act as (`roles`: `roles_of`), the keys that changed (`key-roots`:
+    `changed_keys`), who claims a host (`hosts`), the node an account
+    names (`profiles`), the store's lists and cards (`appstore`), and the
+    dock's own settings file (`home`: `settings_read`). WHY THIS IS RIGHT
+    AND NOT A STOPGAP: these are
+    bundled apps of the network, and any app may act as a view of another
+    app where the query permission is granted, because it only reports
+    what the source app says. The dock is admitted by the supervisor to
+    name the app a channel is the view of (Supervisor `host/shell.ts`). A
+    NON-BUNDLED app that wanted to show another app's values this way
+    would need that query permission granted by the user first. A value
+    is asked for when its watch is opened, and again for the account that
+    is signed in when that changes; the node an account names and what
+    the store answers are live queries, answered again by their plugins;
+    nothing polls. THE ACCOUNT'S
+    FUEL AND ITS BALANCE ARE NOT IN THIS HOME: the bar and the account's
+    panel show neither, and the dock asks no app for them. Alternative
+    not taken: a new request of the
+    supervisor's own ("the account's summary") answered by the host; it
+    would put other apps' values into the host's code.
 18. **When the dock's account changes, every app's frame is loaded anew, at
     the same address.** Switching to another account of this device, or
     adding one, is the network's own round at the top, and it comes back to
@@ -318,16 +313,12 @@ Each with the alternative that was not taken.
     dock keeps on this device of where each app was, not a setting. (Which
     apps are favourites was a third until 2026-12-20: decision 3.)
     Alternative not taken: a link to an app of settings; there is none.
-20. **The fuel link opens "Get resources" in the Resources app,
-    `/@vserver/#get`** (`main.ts GET_RESOURCES`; 2026-12-10). That section
-    is the first of the app's one page: the account's fuel, "Fill now" and
-    auto-fill on or off, with the figures its plugin reports and no other
-    (`packages/system/VirtualServer/ui/src/components/get.tsx`). A fragment
-    and not a path: the app's host has no routes, and `/get` answers 404.
-    The app's page focuses its button when it is the page that has the
-    keyboard, and THE DOCK GIVES THE KEYBOARD TO THE APP IN FRONT
-    (`main.ts keyboardTo`: the frame is focused when the app is shown and
-    when its page says hello; the same makes the Terminal typeable on
+20. **The dock gives the keyboard to the app in front.** (This decision's
+    first subject, the account panel's fuel link, is not in this Home.)
+    A browser lets a framed page of another site move the focus to one of
+    its own fields only while its frame has the focus, so the dock hands
+    the frame the focus (`main.ts keyboardTo`: when the app is shown and
+    when its page says hello; this makes the Terminal typeable on
     arrival). Alternative not taken: `allow="focus-without-user-activation"`
     on the dock's frames. That would let every app's page, in front or not,
     take the keyboard whenever it liked; here the dock decides, and only
@@ -430,7 +421,7 @@ Each with the alternative that was not taken.
     entry has none shows none; nothing else is said of an app. (`apps.txt`
     names the apps of this tree and no other. An app a network adds is named
     by its listing in the app store, not by that file; and since decision 36
-    the store, not the file, says which apps a dock has.) The search
+    the account's own list, not the file, says which apps a dock has.) The search
     looks at the name, the line and the account. This replaced the grid of
     tiles headed "Your apps". The approved drawing grouped the apps under
     "Start here" and "More apps"; the dock has nothing that says which apps
@@ -557,10 +548,10 @@ Each with the alternative that was not taken.
     approved.
 
 26. **After a switch of account everything reads as the account again,
-    with no reload** (2026-12-10; the owner, after making an account by an
-    invite and switching back: Resources said "permission denied:
-    '<account>' must authorize your app to make this query" and the bar
-    showed no fuel). THE CAUSE: an account switched away from gives up its
+    with no reload** (2026-12-10; met after an account was made by an
+    invite and switched back: Resources said "permission denied:
+    '<account>' must authorize your app to make this query"). THE CAUSE:
+    an account switched away from gives up its
     sign-in for the dock (`host:auth`), and the node answers a request that
     carries a token given up AS NOBODY, not with a refusal. The supervisor's
     host for that account (a SharedWorker, one per user) lives on while any
@@ -573,9 +564,7 @@ Each with the alternative that was not taken.
     node whose the token is (`/common/whoami` with the token alone, at most
     once in five seconds); if it is no longer the user's, the frames are
     asked for the token from the key store, and what pages call meanwhile
-    waits for it. And the dock asks again for a figure it could not read
-    (`main.ts readFigures`: a few times, a little later each) and says why
-    on the console (`dock: the fuel of … was not read: …`). Alternatives not
+    waits for it. Alternatives not
     taken: the node refusing a token given up with 401 (the host then
     renews by itself; a change of the node's answer to every caller, and
     the anonymous answer is deliberate for a page of another app);
@@ -645,7 +634,7 @@ Each with the alternative that was not taken.
     the dock, decision 2 part 4, sees what it saw), and no round is added
     anywhere. Home's site is public on a gated network, so the kept shell
     is nothing a visitor could not load. Alternative not taken: keeping
-    answers (the list of apps, the fuel) to show something while offline;
+    answers (the list of apps) to show something while offline;
     they are an account's, they go stale, and offline the dock can do
     nothing with them.
 30. **A new build takes over at once when nobody is in the way, and
@@ -841,9 +830,10 @@ Each with the alternative that was not taken.
     (`localStorage`) is the first picture; the file is read when the
     supervisor's frame says it runs as the dock's account, and again when
     the person comes back to the page (not more than every 30 s once
-    read). A change is written once, 1.5 s after the last of a burst, from
-    the account's fuel, with no question. NOTHING HERE EVER STOPS OR ASKS:
-    a locked vault, no fuel, no folder: the device's copy stands, Settings
+    read). A change is written once, 1.5 s after the last of a burst, as
+    a transaction of the account's, with no question. NOTHING HERE EVER
+    STOPS OR ASKS: a locked vault, no fuel, no folder: the device's copy
+    stands, Settings
     says "Kept on this device, for @you only" instead of "Kept in your
     files, sealed with your passkey", and the next load tries again.
     WHY A CLIENT PLUGIN (the dock had none): the design book has an app
@@ -864,49 +854,40 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
-36. **Which apps are in a dock is the app store's answer, and the landing
-    page is the store's front** (2026-12-11; the owner: "the app store is
-    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
-    apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
-    `appstore`'s `my_apps` for the account: the apps the network pre-adds
-    plus the ones the account added, in the account's order, each with the
-    name and picture of its listing. It is asked on the store's own
-    channel (`carry.ask("appstore", "my_apps")`, decision 17: the dock
-    opens a channel as that app's view), so "signed in to Home" is enough
-    and no app is opened to learn it. The last answer is kept on the
-    device per account (`home.dock.v1`) and is the first picture of the
-    next load; the store's answer replaces it.
-    THE LANDING PAGE under the account's own apps is discovery: the
-    store's categories, its featured apps and its list, each row with
-    "Add" (one call, `add`, on the same channel; the dock redraws on the
-    store's `changed`) or "Open". A row's name opens the store's page of
-    that app in the frame. "Get more apps" in the network's panel opens
-    the store. PICTURES are the
-    store's own door for a listing's picture, asked through the dock
-    (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
-    so a gated network needs no exception. A picture that fails is the
-    app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
-    whose site is still in Sites) is in the dock by its account, named
-    from the network's `apps.txt` where that file has a row for it; with
-    neither a listing nor a row it is not in the dock (`dockOf` in
-    `ui/src/store.ts`). WITH THE STORE ON A NETWORK THE STORE
-    ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
-    dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
-    package has an empty dock and a line saying the store is waited for.
-    AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
-    added it (the store is asked about that one account, once); it is in
-    no list until it is added. An account the store does not list gets
-    the line and the link to a tab of its own, as before. The search
-    field looks in both parts and says `No app matches "..."` once, when
-    neither has it.
-    The worker (decision 29) keeps none of this: `/proxy/...` and the
-    store's queries are never cached.
-    ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
-    service itself through `/proxy`: answered as nobody, so it cannot say
-    whose apps; (b) (was about the panel's "All apps", which is gone:
-    decision 3); (c) an
-    exception in the gate for the store's pictures: the dock's own session
-    already serves them.
+36. **Which apps are in a dock is the account's own list, one of its
+    settings; an account that never changed it has the network's starting
+    grid.** `ui/src/grid.ts` (the rules, tested apart) and `main.ts`.
+    THE DOCK'S LIST is `apps` of the account's settings (decision 35). AN
+    ACCOUNT THAT NEVER ADDED OR REMOVED AN APP has the network's starting
+    grid, asked of the chain at each load (`roles-hooks.ts`
+    `startingGrid`). THE LIST IS KNOWN ONCE IT IS READ: the first reading
+    of the settings has ended and, where the account has no list of its
+    own, the chain has answered the starting grid (`main.ts` `listRead`).
+    Until then what this device kept of the list is drawn and NO APP IS
+    FRAMED FROM IT (`arrive.ts` `waitsForList`).
+    ADD AND REMOVE ARE ONE WRITE OF THE ACCOUNT'S SETTINGS EACH, AND THE
+    STORE IS TOLD NOTHING (`grid.ts` `added`, `removed`; `main.ts`
+    `addApp`, `removeApp`). "Add" is on the dock's own row under the home
+    screen, "Add an app", on a row of the store's list, and in the dock's
+    line over the store's page of an app that is not on the list, "Add to
+    Home" (`arrive.ts` `carriedAdd`); "Remove" is on the home screen and
+    on the dock's note over an app that cannot open inside the page. ONLY
+    THE PERSON'S PRESS ADDS: an address, a link or a page's message can
+    bring that line up, and can do no more (`arrive.ts` `carriedPress`).
+    Remove also takes away what the account gave that
+    app. The first Add or Remove makes the list the account's own: what is
+    written is the starting grid as it is then, with the one change.
+    WHAT THE DOCK ASKS THE STORE FOR, each a live query of the store's own
+    view (decision 17; `hooks.ts` `apps`, `featured`, `app`,
+    `categories`): a page of its list, its featured apps, one app asked
+    about by name, and its categories. THE STORE IS NOT ASKED WHICH APPS
+    ARE THE ACCOUNT'S, AND SAYS NOTHING OF IT. An app of the list is
+    called by its listing's name and picture where the store has handed
+    the dock its card, by `apps.txt` where that file has a row of it, and
+    by its account otherwise (`store.ts` `calledBy`; `grid.ts` `gridOf`).
+    A listing's picture is asked through the dock's own host (`store.ts`
+    `pictureOf`: `/proxy/appstore/listing/...`); the worker (decision 29)
+    keeps nothing under `/proxy/`.
 
 37. **An app's link to another app of the dock is shown IN THE DOCK,
     whatever window the link asked for** (2026-12-11; the owner, in the
@@ -1272,7 +1253,7 @@ Each with the alternative that was not taken.
     `standingOf`, `arrive.ts` `isNetworksOwn`). The accounts service's
     page, "Account settings" in the account's menu, is shown that way, at
     `/@accounts/<account>/<tab>`. An app the store lists is the person's
-    to add, whoever speaks for it (decision 45). ONE EXCEPTION: an app
+    to add, whoever speaks for it. ONE EXCEPTION: an app
     that a row of the dock's own account menu offers a page of (the one
     list, `roles-hooks.ts` `makeAccountWays`; `menuOffers`) is framed by
     the same rule WHETHER THE STORE LISTS IT OR NOT: the dock's own row

@@ -359,6 +359,11 @@ namespace psibase
       // delta is made or checked.
       bool                         makeDelta = false;
       std::optional<StateDeltaRef> previousDelta;
+      // The root of the deployment tree in the header of the block before
+      // this one, and for a chain's first block the root of the tree with
+      // no leaf: what the end of this block starts from (start sets it;
+      // doc/consensus/deployment-directory.md, 6.3)
+      Checksum256                  deploymentPrevious = {};
       std::vector<unsigned char>   delta;
       StateDeltaRef                deltaRef{};
       void                         makeStateDelta();

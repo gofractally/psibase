@@ -197,6 +197,35 @@ describe("a plugin's file that was not given (utils.ts `wasmFromUrl`)", () => {
         expect(posted.mock.calls).toEqual([]);
     });
 
+    // A FILE IS ASKED FOR ONLY AT AN ADDRESS OF THIS NETWORK (guest-session.ts `isNetworkUrl`: the network's root or a
+    // host under it, at this document's port). What comes by this road is code the frame runs, and both who ask by
+    // it (a plugin's file, plugin/plugin.ts; the component parser's, `parser`) make their address for a host of this
+    // network: any other address has no asker of its own. So NO REQUEST IS MADE for it, under no token and under
+    // none, and the file is not had, as where a host does not give it.
+    it.each([
+        { why: "another host", url: "https://outside.example/plugin.wasm" },
+        // A host of this network is only the START of this host's name.
+        { why: "a network host as a prefix", url: "https://chess.psibase.localhost.outside.example/plugin.wasm" },
+        // This host's name ends with the letters of the network's root, with no dot before them.
+        { why: "the root as a bare ending", url: "https://outsidepsibase.localhost/plugin.wasm" },
+        { why: "a network host, another port", url: "https://chess.psibase.localhost:8443/plugin.wasm" },
+    ])("AN ADDRESS THAT IS NOT OF THIS NETWORK ($why) IS NOT ASKED FOR, whoever is signed in: no request is made, the file is not had, nothing is kept and nobody is asked for a sign-in", async ({ url }) => {
+        played.node = { status: 200, challenges: null, etag: '"v1"' };
+        const asked = () =>
+            frame.wasmFromUrl(url, true).then(
+                (bytes) => ({ bytes: [...bytes] }),
+                (failure: { name?: string; url?: string }) => ({ failed: failure.name, url: failure.url }),
+            );
+        const came = [await asked()];
+        guest();
+        came.push(await asked());
+        frame.setQueryToken("account-token");
+        came.push(await asked());
+        const notHad = { failed: "DownloadFailed", url };
+        // FAULT CAUGHT: the address is asked: under the account's token, or under none.
+        expect({ came, left: played.left, kept: played.kept, posted: posted.mock.calls }).toEqual({ came: [notHad, notHad, notHad], left: [], kept: [], posted: [] });
+    });
+
     it("THE COMPONENT PARSER'S FILE COMES BY THE SAME ROAD (`parser`), so the same holds of it: under an account's token a 2xx with the sign is not it, and the page above is asked", async () => {
         frame.setQueryToken("account-token");
         played.node = { status: 200, challenges: SIGN, etag: null };

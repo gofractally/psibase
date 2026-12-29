@@ -271,6 +271,128 @@ add_test(
 )
 set_tests_properties(schema-docs-unit PROPERTIES TIMEOUT 300)
 
+# The Rust builds of the system services share one target folder and run
+# one at a time (gofractally/psibase#3523): the second builds its own crate
+# and not, once more, the 240 crates all of them use. And the packages
+# `cargo-psibase package` builds into one target folder are packed one at
+# a time, in a pool of that folder: started all at once, each would hold
+# one of ninja's places while it waits for cargo's lock on the folder.
+# tools/build-time/check-rust-services.py says what is held to. It reads
+# the build.ninja of the configured build and builds nothing, so the entry
+# is there for a build made with ninja. -unit is the rules' own cases, on
+# text made up there: no build is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME rust-services-one-target-folder
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-rust-services.py
+                ${CMAKE_BINARY_DIR}
+    )
+    set_tests_properties(rust-services-one-target-folder PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME rust-services-one-target-folder-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-rust-services.py
+            --self-test
+)
+set_tests_properties(rust-services-one-target-folder-unit PROPERTIES TIMEOUT 300)
+
+# The tests of tools/build-time/set-members.py (one line for every file in
+# every package of a folder, so that the packages of two builds are compared
+# with `diff`: the judge of a change to the build that must not change what
+# is shipped), on made-up packages in a temporary folder the test removes:
+# no build is needed.
+add_test(
+    NAME set-members-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/test/test_set_members.py
+)
+set_tests_properties(set-members-unit PROPERTIES TIMEOUT 300)
+
+# What only the tests need is built when a test is run and not by the
+# default build (gofractally/psibase#3523): the C++ test programs, the test
+# services with their schema generators, and the test packages. The target
+# wasm-tests (the top CMakeLists.txt) builds them all. This entry builds
+# that target, and an entry that reads any of them requires the fixture
+# wasm-tests: `ctest` still runs every test with nothing built by hand, and
+# `ctest -R <one such entry>` builds the target first. Where the target is
+# built the entry finds nothing to do.
+# The number of jobs is the one the build is asked for
+# (CMAKE_BUILD_PARALLEL_LEVEL in ctest's environment), else the build
+# tool's own. It runs alone (RUN_SERIAL): it is a build in the build
+# directory, as rust-node-build-cpp-tester and the
+# n-psibase-does-not-compile entries are, and two of those at once write
+# the same files.
+# The wasm project's own test file (`ctest` in <build>/wasm) has no such
+# entry: the target wasm-test of the build builds the tests first.
+add_test(
+    NAME build-wasm-tests
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target wasm-tests
+)
+set_tests_properties(build-wasm-tests PROPERTIES
+    FIXTURES_SETUP wasm-tests
+    RUN_SERIAL TRUE
+    TIMEOUT 7200
+)
+
+# The Rust node's own crate tests (rust-node-crates, below) run no test
+# program. Of what only the tests need they read two things by name, the
+# test package WSEcho and MarkedOutletWriter.wasm, and for those alone the
+# whole of wasm-tests is not built: the target wasm-node-tests builds the
+# two, this entry builds that target, and it is the setup of a fixture of
+# its own. An entry requires one of the two fixtures, never both.
+# It is a build in the build directory, as build-wasm-tests is: alone
+# (RUN_SERIAL), with the jobs the build is asked for. Where the default
+# build is done it has the two services to compile; the time allowed is
+# for a build directory in which it is not.
+add_test(
+    NAME build-wasm-node-tests
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target wasm-node-tests
+)
+set_tests_properties(build-wasm-node-tests PROPERTIES
+    FIXTURES_SETUP wasm-node-tests
+    RUN_SERIAL TRUE
+    TIMEOUT 3600
+)
+
+# The default build builds nothing of the tests, and an entry that runs a
+# test program requires the fixture (tools/build-time/check-default-build.py
+# says what is held to). The configured build is asked with
+# `ninja -t inputs`, `ninja -t query` and `ctest --show-only` (the lists
+# are the same from ninja 1.11 as from a later one): nothing is built, and
+# the first build has to have configured the wasm project. Only ninja can be
+# asked, so the entry is there for a build made with it. -unit is the
+# rules' own cases, on lists made up there: no build is needed.
+if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(
+        NAME default-build-has-no-tests
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-default-build.py
+                ${CMAKE_BINARY_DIR} --ninja ${CMAKE_MAKE_PROGRAM} --ctest ${CMAKE_CTEST_COMMAND}
+    )
+    set_tests_properties(default-build-has-no-tests PROPERTIES TIMEOUT 300)
+endif()
+add_test(
+    NAME default-build-has-no-tests-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/build-time/check-default-build.py
+            --self-test
+)
+set_tests_properties(default-build-has-no-tests-unit PROPERTIES TIMEOUT 300)
+
+# The directory the wasm libraries are kept in for every build directory of
+# a machine (PSIBASE_WASM_DEPS_DIR, cmake/WasmDeps.cmake): which directory
+# it is for each value and environment; that two build directories
+# configured at once build a library once; that what a run that was cut
+# short or a build that failed left is made again, and a failed build stops
+# CMake; that half an archive is never taken; and the jobs of a build
+# (PSIBASE_WASM_DEPS_JOBS). A cmake script with a made-up library
+# (tests/cmake/wasm-deps/run.cmake): no compiler, no network, no build is
+# needed. What it makes is in a directory of its own in the build
+# directory, which it removes when every check passes.
+add_test(
+    NAME wasm-deps-directory
+    COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_BINARY_DIR}
+            -P ${CMAKE_SOURCE_DIR}/tests/cmake/wasm-deps/run.cmake
+)
+set_tests_properties(wasm-deps-directory PROPERTIES TIMEOUT 300)
+
 # The build step that prepares a page's queries (web-apps.cmake,
 # psibase_page_queries), on its example (tools/page-queries-example).
 # t-page-queries-example-test: the example page's `tsc` (the generated types
@@ -923,6 +1045,16 @@ set_tests_properties(rust-node-capture-corpus rust-node-capture-kept PROPERTIES
 set_tests_properties(rust-node-capture-logs PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
 )
+# Every module that the build directory holds. It names none: the tests it
+# feeds run each module that is there. So it does not have the test
+# programs built (it is a setup of what rust-node-crates requires, and the
+# whole of wasm-tests is not built for the Rust node's crate tests). In a
+# run that builds them all the same, it comes after that (DEPENDS orders
+# two entries of one run and asks for nothing), and copies them too.
+set_tests_properties(rust-node-capture-modules PROPERTIES
+    FIXTURES_REQUIRED "wasm-node-tests"
+    DEPENDS build-wasm-tests
+)
 set_tests_properties(rust-node-capture-corpus rust-node-capture-kept rust-node-capture-logs rust-node-capture-modules PROPERTIES
     FIXTURES_SETUP rust-node-capture
     LABELS rust-node
@@ -1008,7 +1140,14 @@ set_tests_properties(rust-node-socket-paths PROPERTIES
     TIMEOUT 60
 )
 
-# Every crate of the node workspace.
+# Every crate of the node workspace. wasm-node-tests: psinode-http's tests
+# read test-packages/WSEcho.psi and MarkedOutletWriter.wasm, and that
+# fixture builds the two and no test program. psizam's engine tests run
+# every module that is directly in the build directory
+# (PSINODE_VM_MODULES) and name none: in a run that builds the test
+# programs too, this entry comes after that (DEPENDS) and they are among
+# the modules; run by itself it has the modules of the default build and
+# the two.
 add_test(
     NAME rust-node-crates
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} ${rust_node_softhsm_env}
@@ -1016,7 +1155,8 @@ add_test(
             ${rust_node_softhsm_features}
 )
 set_tests_properties(rust-node-crates PROPERTIES
-    FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump"
+    FIXTURES_REQUIRED "rust-node-capture;rust-node-state-dump;wasm-node-tests"
+    DEPENDS build-wasm-tests
     RESOURCE_LOCK rust-node-target
     LABELS rust-node
     TIMEOUT 10800
@@ -1056,6 +1196,28 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
     TIMEOUT 3600
 )
 
+# The C++ verify-k1 that this build's wasm project makes (VerifyK1.wasm, in
+# the build directory; it is built by default) is code the Rust node admits
+# for a claim, and a K1 check on it answers: the ignored test
+# the_verify_k1_that_is_named_is_admitted_and_answers of
+# psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
+# admitted (a module that holds a float is refused in the rule's words), an
+# accepted check answers the byte 01, and every refusal is the one the
+# stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
+# THE FILE IS NOT THERE: the test reads it and says so.
+add_test(
+    NAME rust-node-cpp-verify-k1
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} CLAIM_GAS_VERIFY_K1=${CMAKE_BINARY_DIR}/VerifyK1.wasm
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test claim_gas_checkers
+            -- --ignored --exact the_verify_k1_that_is_named_is_admitted_and_answers --nocapture
+)
+set_tests_properties(rust-node-cpp-verify-k1 PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.
 if(PSIBASE_BUILD_CPP_NODE)
@@ -1088,7 +1250,7 @@ if(PSIBASE_BUILD_CPP_NODE)
                 -p psizam --features engine --test engine_differential -- --ignored live_reference
     )
     set_tests_properties(rust-node-vm-live PROPERTIES
-        FIXTURES_REQUIRED "rust-node-vm-reference"
+        FIXTURES_REQUIRED "rust-node-vm-reference;wasm-tests"
         RESOURCE_LOCK rust-node-target
         LABELS rust-node
         TIMEOUT 7200
@@ -1103,7 +1265,7 @@ if(PSIBASE_BUILD_CPP_NODE)
                 --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
     )
     set_tests_properties(rust-node-psitest-compare PROPERTIES
-        FIXTURES_REQUIRED "rust-node-tools"
+        FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
         LABELS rust-node
         TIMEOUT 14400
     )
@@ -1140,7 +1302,7 @@ add_test(
             psibase-tests.wasm "[service-count]"
 )
 set_tests_properties(rust-node-service-count PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     LABELS rust-node
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
@@ -1156,7 +1318,7 @@ add_test(
             psibase-tests.wasm "[handle-mode]"
 )
 set_tests_properties(rust-node-handle-mode PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     LABELS rust-node
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
@@ -1185,6 +1347,12 @@ if(PSIBASE_BUILD_CPP_NODE)
             TIMEOUT 1800
         )
     endforeach()
+    # The three phases that install a test package (Nest, Calls, UiEmitter).
+    set_tests_properties(
+        rust-node-live-call-limits rust-node-live-service-count rust-node-live-ui-events
+        PROPERTIES
+        FIXTURES_REQUIRED "rust-node-tools;rust-node-state-dump;wasm-tests"
+    )
 endif()
 
 # The C++ node's Python tests of UI events (programs/psinode/tests/
@@ -1300,14 +1468,14 @@ set_tests_properties(rust-node-ui-events
     rust-node-ui-events-filters-of-an-account
     rust-node-ui-events-between-hosts
     PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1800
 )
 set_tests_properties(rust-node-ui-events-test_slowest_is_shed
     PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS unstable
     TIMEOUT 1800
@@ -1335,6 +1503,26 @@ set_tests_properties(rust-node-signup-guest-roads PROPERTIES
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 1000
+)
+
+# The last step of a sign-in with `ifNoVisitor=1` in its form
+# (gofractally/psibase#3532; programs/psinode/tests/test_sites.py, the C++
+# node's test too), with psinode-rs as the node: the visitor's cookie is set
+# only where the browser has none that stands, and a 200 means that one
+# stands once the answer is taken. One case of that file, and the only entry
+# that runs it where the C++ node is not built. No other case of the file is
+# among the Rust node's entries. This one was entered by reading, and its
+# first run is the first build that registers it.
+add_test(
+    NAME rust-node-accept-session-if-no-visitor
+    COMMAND ${rust_node_python_test} --test test_sites --time-limit 600
+            TestSites.test_accept_session_leaves_a_visitor_cookie_that_stands
+)
+set_tests_properties(rust-node-accept-session-if-no-visitor PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 700
 )
 
 # A query that names the block it wants to be answered at or after
@@ -1377,7 +1565,7 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_block_stamp --time-limit 600
 )
 set_tests_properties(rust-node-block-stamp PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 700
@@ -1486,7 +1674,7 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_vault_ask --time-limit 300
 )
 set_tests_properties(rust-node-vault-ask PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 400
@@ -1500,7 +1688,7 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_send_files --time-limit 300
 )
 set_tests_properties(rust-node-send-files PROPERTIES
-    FIXTURES_REQUIRED "rust-node-tools"
+    FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
     RUN_SERIAL TRUE
     LABELS rust-node
     TIMEOUT 400

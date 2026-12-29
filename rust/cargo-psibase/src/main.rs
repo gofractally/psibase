@@ -560,6 +560,21 @@ fn built_tests_file(out_dir: &Path, package: &str) -> PathBuf {
     out_dir.join(format!("{package}-tests.json"))
 }
 
+/// Writes the package index of `package`'s tests, `<package>-index.json`
+/// in `out_dir` ([`packages_dir`]): the packages its tests may boot, as
+/// `index` (JSON). Returns the file.
+///
+/// The directory is made here. Otherwise only the packing of a package
+/// makes it, and a crate that is no package and depends on none has had
+/// nothing packed when its index is written.
+fn write_package_index(out_dir: &Path, package: &str, index: &str) -> Result<PathBuf, Error> {
+    fs::create_dir_all(out_dir)
+        .with_context(|| format!("Failed to create {}", out_dir.display()))?;
+    let file = out_dir.join(format!("{package}-index.json"));
+    fs::write(&file, index).with_context(|| format!("Failed to write {}", file.display()))?;
+    Ok(file)
+}
+
 fn write_built_tests(out_dir: &Path, package: &str, built: &BuiltTests) -> Result<(), Error> {
     let file = built_tests_file(out_dir, package);
     fs::write(&file, serde_json::to_vec_pretty(built)?)
@@ -1977,8 +1992,7 @@ async fn test(
         }
 
         // Write a package index specific to the crate
-        let index_file = out_dir.join(package.name.clone() + "-index.json");
-        std::fs::write(&index_file, psio::to_ijson(&index))?;
+        let index_file = write_package_index(&out_dir, &package.name, &psio::to_ijson(&index))?;
         test_info.push((package, index_file));
     }
 
@@ -2599,6 +2613,34 @@ checksum = "abcdef01"
         fs::write(&module, "").unwrap();
         fs::remove_file(&index).unwrap();
         assert!(read_built_tests(&out, "tokens").is_err());
+    }
+
+    // A crate that is no package and depends on none (a system service that
+    // is a workspace of its own: `producers-service`) has had nothing built
+    // into the target directory when its package index is written, and a
+    // target directory nothing was built into yet does not exist. The
+    // index is written all the same, where `test --run-only` and the tests
+    // are told it is. (The fault: the write failed with "No such file or
+    // directory" and nothing said which file, before any test was built.)
+    #[test]
+    fn the_package_index_is_written_into_a_target_directory_not_yet_made() {
+        let top = tempfile::tempdir().unwrap();
+        let target = top.path().join("fresh-target");
+        let out = packages_dir(&target);
+        assert!(!target.exists());
+        let file = write_package_index(&out, "producers-service", "[]").unwrap();
+        assert_eq!(file, out.join("producers-service-index.json"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[]");
+        // A second crate's index goes beside it, and the first is kept.
+        let other = write_package_index(&out, "r-producers", "[ ]").unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "[ ]");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[]");
+        // Where the directory cannot be made, the error names it.
+        let blocked = top.path().join("a-file");
+        fs::write(&blocked, "").unwrap();
+        let refused = write_package_index(&packages_dir(&blocked), "tokens", "[]").unwrap_err();
+        let refused = format!("{refused:#}");
+        assert!(refused.contains("a-file"), "{refused}");
     }
 
     // `compress-site` (the step every CMake `SITE` package passes) refuses a

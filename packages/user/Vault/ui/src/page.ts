@@ -1,4 +1,5 @@
-// The vault's own page: see, lock, back up or restore one account's vault;
+// The vault's own page: see, lock, back up or restore one account's vault,
+// or open a locked one with its backup file;
 // show a recovery phrase, take one in, or destroy keys, when an app asked.
 //
 //   /?account=<name>&return=<url on this network>
@@ -21,17 +22,17 @@ import {
     importPhrase,
     isProved,
     lockVault,
+    ownStateOf,
     phraseByPasskey,
     restoreVault,
     rootHost,
-    stateOf,
 } from "./session";
 import { raiseEpoch } from "./enter/epoch";
 import { checked, isSigned, peek } from "./enter/ticket";
 import { idOf } from "./session";
 import { ownPageStarts } from "./own-page";
-import { vaultPageWords } from "./opened-with-words";
-import { type Ticket, dropTicket, getRecord, load, markOwnPage, opensByKey, readTicket } from "./store";
+import { backupFileWords, vaultPageWords } from "./opened-with-words";
+import { type Ticket, dropTicket, getRecord, hasCheck, load, markOwnPage, opensByKey, readTicket } from "./store";
 
 void markOwnPage();
 
@@ -71,10 +72,11 @@ const toPasskey = (back: string, fresh: boolean) => {
 
 /** This page again, to carry on with `go` once the passkey has been used. */
 const hereWith = (go: string) => {
-    // (Noted where only this origin writes: the address alone carries nothing on. go-mark.ts.)
-    noteGo(window.sessionStorage, go, account, ticketId);
     const url = new URL(location.href);
     url.searchParams.set("go", go);
+    // (Noted where only this origin writes: the address alone carries nothing on, and by an address alone no use of
+    // the passkey counts for what this page does next. The note says where the visitor comes back to. go-mark.ts.)
+    noteGo(window.sessionStorage, go, account, ticketId, url.href);
     return url.href;
 };
 
@@ -93,8 +95,10 @@ const WORDS: Record<State, { state: string; lede: string; act: string }> = {
     },
 };
 
+/** This account's vault as its record is kept here now; none where there is no vault. */
+const recordHere = async () => load(await idOf(account));
 /** The page's words for this account's vault, by what its record says opens it (store.ts `opensByKey`). */
-const wordsHere = async () => vaultPageWords(opensByKey(await load(await idOf(account))));
+const wordsHere = async () => vaultPageWords(opensByKey(await recordHere()));
 
 /** What the page is showing besides the vault's state. */
 let panel: "none" | "backup" | "restore" | "phrase" | "import" = "none";
@@ -121,14 +125,29 @@ const render = async () => {
         "for the account ",
         Object.assign(document.createElement("b"), { textContent: account }),
     );
-    const state = await stateOf(account);
+    // THE PAGE SAYS OF THE VAULT WHAT AN APP IS TOLD OF IT (session.ts `ownStateOf`): a vault that carries the mark of a
+    // new account's making is nobody's yet, and is drawn, open or locked, as where the name has no vault.
+    const state = await ownStateOf(account);
+    const kept = await recordHere();
+    // (And nothing is said from a record that carries the mark: the words below are those of the account's own vault,
+    // or of none.)
+    const record = state === "none" ? undefined : kept;
     // WHAT OPENS THIS VAULT, as its record keeps it: where the account's secret key opened it last, the page says
     // "secret key" wherever it would say "passkey" (opened-with-words.ts; gofractally/psibase#3314).
-    const said = await wordsHere();
+    const said = vaultPageWords(opensByKey(record));
     const words = state === "locked" ? { ...WORDS.locked, ...said.locked } : WORDS[state];
+    // (The page's file has no words for this note: it is set here before its form is ever shown.)
     $("backup-note").textContent = said.backupNote;
-    $("restore-note").textContent = said.restoreNote;
+    // THE FORM A BACKUP FILE IS GIVEN ON says what the file does here: it opens the vault that is kept in this
+    // browser, or brings one back where there is none (opened-with-words.ts `fileForm`). The page's file has no words
+    // for the note and the button: they are set here before the form is ever shown.
+    const fileForm = said.fileForm(state !== "none");
+    $("restore-note").textContent = fileForm.note;
+    $("restore-act").textContent = fileForm.act;
+    // (The page's file has these two too, as they are said of a passkey: the list is on the screen before this script
+    // has run. A test holds each equal to the file's.)
     $("opened-with").textContent = said.openedWith;
+    $("lost").textContent = said.lost;
     $("state").hidden = false;
     $("state").dataset.state = state;
     $("state-text").textContent = words.state;
@@ -140,7 +159,13 @@ const render = async () => {
     $("import").hidden = panel !== "import";
     const plain = panel === "none";
     $("show-backup").hidden = !(plain && state !== "none" && !asked);
-    $("show-restore").hidden = !(plain && state === "none");
+    // A VAULT IS BROUGHT BACK FROM ITS BACKUP FILE ONLY WHERE NO RECORD IS KEPT under the name: where one is kept, with
+    // the mark too, the form takes a file only as that record's own (session.ts `restoreVault`), and brings none back.
+    $("show-restore").hidden = !(plain && state === "none" && !kept);
+    // A LOCKED VAULT IS OPENED WITH ITS BACKUP FILE (gofractally/psibase#3461), where no passkey at hand opens it. The
+    // button has words, and so is there, only where the record has what a file is checked against: what the form
+    // would refuse is not offered (opened-with-words.ts `openWithFile`). Not while an app's request is on the page.
+    say("show-open", plain && state === "locked" && !asked ? said.openWithFile(hasCheck(record)) : "");
     $("lock").hidden = !(plain && state === "unlocked" && !asked);
 
     if (asked && state !== "none" && plain) {
@@ -220,7 +245,8 @@ const openPanel = async (which: "backup" | "import") => {
 
 const act = () =>
     run(showing() ? "show" : "destroy", async () => {
-        const state = await stateOf(account);
+        // (As the page is drawn, `render`: a request is carried on only at the account's own vault.)
+        const state = await ownStateOf(account);
         if (asked && destroying() && state !== "none") {
             await destroyErasable(account, asked.service, asked.seed);
             // (Destroying keys always raises the epoch: a copy of what was destroyed must stop standing wherever it is.)
@@ -304,10 +330,13 @@ $("backup").addEventListener("submit", (event) => {
     });
 });
 
-$("show-restore").addEventListener("click", () => {
-    panel = "restore";
-    void render();
-});
+// (One form for a backup file, from either button: where no vault is kept here, and where the one that is kept is
+// locked. What the form then says and does follows the vault's state: `render`, session.ts `restoreVault`.)
+for (const id of ["show-restore", "show-open"])
+    $(id).addEventListener("click", () => {
+        panel = "restore";
+        void render();
+    });
 $("restore-cancel").addEventListener("click", () => {
     panel = "none";
     $<HTMLFormElement>("restore").reset();
@@ -317,11 +346,12 @@ $("restore").addEventListener("submit", (event) => {
     event.preventDefault();
     void run("", async () => {
         const file = $<HTMLInputElement>("restore-file").files?.[0];
-        if (!file) throw new Error("Choose the backup file.");
-        if (file.size > 65536) throw new Error("That is not a vault backup file.");
+        if (!file) throw new Error(backupFileWords.choose);
+        if (file.size > 65536) throw new Error(backupFileWords.notAFile);
         await restoreVault(account, await file.text(), $<HTMLInputElement>("restore-pass").value);
         $<HTMLFormElement>("restore").reset();
-        // Read and held; the account's passkey now makes it this browser's.
+        // Read and held; the account's passkey now makes it this browser's, or, where a vault is kept here, is given
+        // its wrapper of that vault.
         toPasskey(returnTo ?? location.origin + location.pathname + `?account=${account}`, false);
     });
 });

@@ -385,29 +385,17 @@ pub fn not_signed_in_as(account: impl Display) -> String {
 
 // -------------------------------------------------------------- the reader
 
-/// What is said of a key whose checker is not 32 bytes ([`key`]).
-const NOT_A_HASH: &str = "a key's checker is not the 32 bytes of a hash";
-
 /// THE ONE MAKER OF A KEY, from what a prepared query's reader gave. A
 /// key's checker is the hash of its code, 32 bytes, and NO OTHER FORM OF
-/// A CHECKER IS EVER TAKEN: bytes of another width are no answer, and
+/// A CHECKER IS EVER TAKEN: the parameter's type is those 32 bytes, and
 /// nothing is filled up or cut.
 ///
-/// The width is a parameter because the type the reader gives `checker`
-/// is not written in this crate: `pql_query!` takes it from the schema
-/// file the service publishes (`../schema.bin`), when this crate is
-/// built. Under a schema file whose `checker` is not 32 bytes this crate
-/// still builds, and reads no key.
-fn key<const WIDTH: usize>(
-    place: &'static str,
-    checker: [u8; WIDTH],
-    key: Vec<u8>,
-    seq: u64,
-) -> Result<Key, NotRecord> {
-    let checker: [u8; 32] = checker
-        .as_slice()
-        .try_into()
-        .map_err(|_| NotRecord::NotAnAnswer(NOT_A_HASH))?;
+/// The type the reader gives `checker` is not written in this crate:
+/// `pql_query!` takes it from the schema file the service publishes
+/// (`../schema.bin`), when this crate is built. That file gives 32 bytes.
+/// Under a schema file whose `checker` is of another width this crate
+/// does not build.
+fn key(place: &'static str, checker: [u8; 32], key: Vec<u8>, seq: u64) -> Result<Key, NotRecord> {
     if checker == [0; 32] {
         return Err(NotRecord::NoCode { key: place });
     }
@@ -664,21 +652,12 @@ pub fn read_with_ids(account: u64, answer: &[u8]) -> Result<Option<WithIds>, Not
 mod tests {
     use super::*;
 
-    /// THE FAULT THIS CATCHES: a key made from a checker that is not the 32
-    /// bytes of a hash: one of 8 bytes (taken as they are, or filled up
-    /// with zeros), of 31, of 33. Each is refused in the same words, and
-    /// 32 bytes are taken unchanged.
+    /// THE FAULT THIS CATCHES: a key whose checker is not the 32 bytes it
+    /// was made from, each in its place; and a key made from 32 zero
+    /// bytes, which name no code. (A checker of another width is no
+    /// argument of the maker: such a call does not compile.)
     #[test]
-    fn a_key_is_made_only_from_a_checker_of_32_bytes() {
-        let not_a_hash = Err(NotRecord::NotAnAnswer(
-            "a key's checker is not the 32 bytes of a hash",
-        ));
-        assert_eq!(key("owner", [7u8; 8], vec![1, 2], 3), not_a_hash);
-        assert_eq!(key("owner", [7u8; 31], vec![1, 2], 3), not_a_hash);
-        assert_eq!(key("owner", [7u8; 33], vec![1, 2], 3), not_a_hash);
-        // (Where every byte handed in is zero as well: the width is said, not "no code".)
-        assert_eq!(key("owner", [0u8; 8], vec![1, 2], 3), not_a_hash);
-
+    fn a_key_keeps_its_checkers_32_bytes_and_is_not_made_of_32_zero_bytes() {
         let hash: [u8; 32] = core::array::from_fn(|at| 0x40 + at as u8);
         assert_eq!(
             key("owner", hash, vec![1, 2], 3),
@@ -692,12 +671,6 @@ mod tests {
         assert_eq!(
             key("active", [0u8; 32], vec![1, 2], 3),
             Err(NotRecord::NoCode { key: "active" })
-        );
-        // What a person reads of the width.
-        assert_eq!(
-            NotRecord::NotAnAnswer("a key's checker is not the 32 bytes of a hash").words(|n| n),
-            "what the account service answered is no answer to the query \
-             (a key's checker is not the 32 bytes of a hash)"
         );
     }
 }

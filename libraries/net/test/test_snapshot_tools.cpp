@@ -2240,6 +2240,159 @@ TEST_CASE("a snapshot file of a chain whose producer has no key", "[snapshot-too
    CHECK(refused == 2);
 }
 
+// A SNAPSHOT FILE IS HELD TO THE DEPLOYMENT ROOT, AND REFUSED IN THE PLAIN
+// WORDS (doc/consensus/deployment-directory.md). A file one of whose
+// headers has no root, and a file whose state has another tree than the
+// one its head's header names, are each refused in the words of the check
+// itself, before a signature is looked at. They are not the words of the
+// store's failure ("deployment tree: ..."), which a node has for a state
+// of its own store: a file is somebody else's, and the program that loads
+// one says what is wrong with it and ends. The twin of
+// a_file_is_held_to_the_deployment_root_and_refused_in_the_plain_words in
+// rust/node/psinode/tests/light_records.rs. (The file as the tool made it
+// is loaded: the case above.)
+TEST_CASE("a snapshot file is held to the deployment root", "[snapshot-tools][no-service]")
+{
+   TEST_START(logger);
+   TempDir dir{"snapshot-tools"};
+   std::filesystem::create_directories(dir.path);
+   const auto made = makeChain(dir.path / "a", nullptr, true);
+   const auto file = (dir.path / "a.snapshot").string();
+   {
+      auto [status, said] = tool(dir.path, "create-snapshot", {(dir.path / "a").string(), file});
+      INFO(said);
+      REQUIRE(status == 0);
+   }
+   const auto bytes  = bytesOf(file);
+   const auto footer = footerOf(bytes);
+   REQUIRE(footer.checksum.has_value());
+   const auto rows = rowsOf(bytes);
+   REQUIRE_THAT(fileOf(bytes, rows), sameBytesAs(bytes));
+   const auto native = static_cast<std::uint32_t>(DbId::native);
+   const auto log    = static_cast<std::uint32_t>(DbId::blockLog);
+
+   // The file of these rows under the checksum of the rows themselves: a
+   // file's own checksum is no hindrance to whoever makes the file, and
+   // the producer of this chain has no key, so its empty signature is its
+   // signature of any state. What refuses such a file is the check.
+   const auto fileWith = [&](const std::vector<FileRow>& changed)
+   {
+      KvMerkle merkle;
+      for (const auto& row : changed)
+         if (row.db == native)
+            merkle.push(KvMerkle::Item{row.key, row.value});
+      auto checksum       = *footer.checksum;
+      checksum.nativeRoot = std::move(merkle).root();
+      return std::pair{withFooter(fileOf(bytes, changed), checksum, footer.signatures), checksum};
+   };
+   // (the control: the rows as they are give the file as it is)
+   {
+      const auto [same, checksum] = fileWith(rows);
+      REQUIRE(checksum == *footer.checksum);
+      REQUIRE_THAT(same, sameBytesAs(bytes));
+   }
+   const auto at = [&](std::uint32_t db, const std::vector<char>& key)
+   {
+      const auto pos = std::ranges::find_if(
+          rows, [&](const FileRow& row) { return row.db == db && row.key == key; });
+      REQUIRE(pos != rows.end());
+      return static_cast<std::size_t>(pos - rows.begin());
+   };
+   const std::string noRoot    = "the header has no deploymentRoot";
+   const std::string disagrees = "deployment directory disagrees with head commitment";
+
+   // The state's head, and the root row of its tree: the row names the
+   // root of the head's header
+   const auto statusAt = at(native, keyBytes(statusKey()));
+   const auto status   = psio::from_pssz<StatusRow>(rows[statusAt].value);
+   REQUIRE(status.head.has_value());
+   REQUIRE(status.head->blockId == made.id);
+   REQUIRE(status.head->header.deploymentRoot.has_value());
+   const auto rootAt = at(native, std::vector<char>{0, static_cast<char>(deploymentTable), 0});
+   REQUIRE(rows[rootAt].value.size() == 41);
+   CHECK(std::ranges::equal(
+       std::span{rows[rootAt].value}.subspan(9), std::span{*status.head->header.deploymentRoot},
+       [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; }));
+
+   // A header of the block log without the root: each block of a file
+   // that carries the whole block log, the head's own among them
+   const auto whole = (dir.path / "whole.snapshot").string();
+   {
+      auto [ran, said] =
+          tool(dir.path, "create-snapshot", {"--blocks", (dir.path / "a").string(), whole});
+      INFO(said);
+      REQUIRE(ran == 0);
+   }
+   const auto wholeBytes = bytesOf(whole);
+   const auto headers    = headersOf(wholeBytes);
+   REQUIRE(headers.size() >= 2);
+   bool headInLog = false;
+   for (const auto& header : headers)
+   {
+      REQUIRE(header.deploymentRoot.has_value());
+      headInLog = headInLog || header.blockNum == status.head->header.blockNum;
+      // (the chain's first block is held to the chain's id before its
+      // header is read for anything else: with another header it is
+      // another block)
+      const bool first = header.blockNum == headers.front().blockNum;
+      refused(dir.path, "no-root-" + std::to_string(header.blockNum),
+              withHeader(wholeBytes, header.blockNum,
+                         [](BlockHeader& changed) { changed.deploymentRoot.reset(); }),
+              first ? "Snapshot chainId is inconsistent with block log" : noRoot);
+   }
+   REQUIRE(headInLog);
+
+   // The state has another tree than its head's header names: another
+   // hash under the root row, and no root row
+   {
+      auto other = rows;
+      other[rootAt].value[40] ^= 1;
+      refused(dir.path, "root-other", fileWith(other).first, disagrees);
+   }
+   {
+      auto other = rows;
+      other.erase(other.begin() + rootAt);
+      refused(dir.path, "root-none", fileWith(other).first, disagrees);
+   }
+   // A root row that is no link: a byte short, and more bits of an
+   // account than an account has
+   {
+      auto other = rows;
+      other[rootAt].value.pop_back();
+      refused(dir.path, "root-short", fileWith(other).first, "invalid deployment link length");
+   }
+   {
+      auto other             = rows;
+      other[rootAt].value[8] = 65;
+      refused(dir.path, "root-bits", fileWith(other).first, "invalid deployment prefix");
+   }
+
+   // The head with another header, under the id that header has: in the
+   // status row of a file that does not carry the head's block
+   REQUIRE(std::ranges::none_of(headersOf(bytes), [&](const BlockHeader& header)
+                                { return header.blockNum == status.head->header.blockNum; }));
+   const auto withHead = [&](const std::function<void(BlockHeader&)>& change)
+   {
+      auto changed = status;
+      change(changed.head->header);
+      changed.head->blockId = BlockInfo{changed.head->header}.blockId;
+      auto       other      = rows;
+      const auto value      = psio::to_pssz(changed);
+      other[statusAt].value = std::vector<char>{value.begin(), value.end()};
+      return fileWith(other).first;
+   };
+   // (the control: the head's header as it is, written back the same
+   // way, is the file)
+   CHECK_THAT(withHead([](BlockHeader&) {}), sameBytesAs(bytes));
+   // The head's header names a root the state's tree does not have
+   refused(dir.path, "head-other",
+           withHead([](BlockHeader& header) { (*header.deploymentRoot)[0] ^= 1; }), disagrees);
+   // The head's header has no root: the check is the state's own, of a
+   // header no row of the block log shows
+   refused(dir.path, "head-no-root",
+           withHead([](BlockHeader& header) { header.deploymentRoot.reset(); }), noRoot);
+}
+
 // How many producers have signed a state is a count of producers, not of
 // signatures: of a BFT set of n, (n + 2) / 3 (psibase/SnapshotThreshold.hpp;
 // doc/consensus/vectors/snapshot-signature-threshold.json), two of four. A

@@ -267,6 +267,10 @@ TestBlock makeBlock(const BlockInfo&                   info,
       newBlock.block.header.trxHash = hashes.trxHash();
    }
    newBlock.block.header.eventMerkleRoot = Checksum256{};
+   // No transaction of a block made here puts or removes a code row or a
+   // row of code entries, so the deployment tree is the one the block
+   // before left (doc/consensus/deployment-directory.md)
+   newBlock.block.header.deploymentRoot = info.header.deploymentRoot;
    if (auxData)
    {
       newBlock.auxConsensusData = psio::to_pssz(*auxData);

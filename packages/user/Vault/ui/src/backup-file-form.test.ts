@@ -87,11 +87,11 @@ const fileOf = async (account: string): Promise<Fields> => {
     return file;
 };
 /**
- * `file` is given on a browser that has no vault of alice's, with `password`: what the reader ended with (nothing: it
- * took the file), how often a password was hashed for it, and whether a vault is held from it for the passkey.
+ * `file` is given on THE BROWSER THAT IS THERE, with `password`: what the reader ended with (nothing: it took the
+ * file), how often a password was hashed for it, and whether a vault is held from it for the passkey. WHAT IS HELD IS
+ * TAKEN HERE, so nothing of this file is held when the next one is given.
  */
-const given = async (file: unknown, password = PASSWORD) => {
-    await anotherBrowser();
+const givenHere = async (file: unknown, password = PASSWORD) => {
     hashing.hashed = 0;
     const ended = await session.restoreVault("alice", typeof file === "string" ? file : JSON.stringify(file), password).then(
         () => undefined,
@@ -99,6 +99,11 @@ const given = async (file: unknown, password = PASSWORD) => {
     );
     const hashed = hashing.hashed;
     return { ended, hashed, held: (await store.takeRestore(id("alice"))) !== undefined };
+};
+/** The same on a browser of its own, which has no vault of alice's and holds nothing. */
+const given = async (file: unknown, password = PASSWORD) => {
+    await anotherBrowser();
+    return givenHere(file, password);
 };
 
 const kdfOf = (file: Fields) => file.kdf as Fields;
@@ -149,9 +154,13 @@ describe("A BACKUP FILE WITH A FAULT OF ITS OWN, given with the right password: 
         // (So is a file with no state at all, as a vault that keeps nothing writes it.)
         const { state: _none, ...bare } = file;
         expect(await given(bare)).toEqual({ ended: undefined, hashed: 1, held: true });
+        // ONE BROWSER FOR ALL THE FAULTS, with no vault of alice's and nothing held. What a fault's file would leave
+        // there does not hide in the next row: a vault HELD from it is taken with its own row; a vault MADE from it
+        // has every file after it refused in another sentence, and is looked for once more after the last.
+        await anotherBrowser();
         const said: unknown[] = [];
-        for (const [fault, withIt] of FAULTS) said.push({ fault, ...(await given(withIt(file))) });
-        expect(said).toEqual(FAULTS.map(([fault]) => ({ fault, ended: THE_FILE, hashed: 0, held: false })));
+        for (const [fault, withIt] of FAULTS) said.push({ fault, ...(await givenHere(withIt(file))) });
+        expect({ said, vaultLeft: await store.load(id("alice")) }).toEqual({ said: FAULTS.map(([fault]) => ({ fault, ended: THE_FILE, hashed: 0, held: false })), vaultLeft: undefined });
     });
 });
 

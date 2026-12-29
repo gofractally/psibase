@@ -805,6 +805,14 @@ pub(crate) mod tests {
         ))
     }
 
+    /// Where at its service the query goes that a client's message asks
+    /// (the door: `/graphql`, `/pql`), read as the node reads the message.
+    /// None: no message of the event socket's, or one that asks no query.
+    pub(crate) fn where_its_query_goes(message: &[u8]) -> Option<String> {
+        let request = psio::from_pssz::<EventSocketRequest>(message).ok()?;
+        request.query.map(|query| query.target)
+    }
+
     /// What a node says on the event socket, for a test that plays the
     /// node's end: that a subscription was taken, at `block`.
     pub(crate) fn nodes_subscribed(block: u32) -> Message {

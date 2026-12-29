@@ -2,7 +2,7 @@
 // product: the markers "Build status" puts on every item of the page, and
 // the "What to build" list. Only the mock build has this file; the words in
 // it are the builder's, and may name what things are made of.
-import { SPEC, buildList, markWords, specOf, under } from "./spec-status";
+import { SPEC, buildList, citeWords, markWords, specOf, under } from "./spec-status";
 
 /** The marker of one item. An item the table has no row for says so (a test holds that there is none). */
 const markOf = (doc: Document, id: string) => {
@@ -11,7 +11,7 @@ const markOf = (doc: Document, id: string) => {
     made.className = `spec-mark spec-${row?.class ?? "none"}`;
     made.dataset.specMark = id;
     made.textContent = row ? markWords(row) : `no row for ${id}`;
-    if (row) made.title = [row.item, row.needs, ...row.evidence].filter(Boolean).join("\n");
+    if (row) made.title = [row.item, row.needs, ...row.evidence.map(citeWords)].filter(Boolean).join("\n");
     return made;
 };
 
@@ -38,7 +38,7 @@ export const mark = (root: HTMLElement) => {
             one.className = `spec-mark spec-${row.class}`;
             one.dataset.specNeed = row.id;
             one.textContent = `${row.item}: ${markWords(row)}`;
-            one.title = [row.needs, ...row.evidence].filter(Boolean).join("\n");
+            one.title = [row.needs, ...row.evidence.map(citeWords)].filter(Boolean).join("\n");
             list.append(one);
         }
         (outside ? made : item).after(list);
@@ -88,7 +88,7 @@ export const buildView = (doc: Document) => {
             if (row.under) line.append(el("small", `A requirement of ${row.under}`));
             if (row.needs) line.append(el("div", row.needs));
             if (row.hooks.length) line.append(el("small", `Hooks: ${row.hooks.join(", ")}`));
-            line.append(el("small", row.evidence.join("; ")));
+            line.append(el("small", row.evidence.map(citeWords).join("; ")));
             card.append(line);
         }
         view.append(card);
