@@ -1478,7 +1478,9 @@ namespace psibase
    // the node then refuses, and one whose arguments lie outside the
    // caller's memory. Not an abort, which ends the run. Its bytes are
    // paid inside it (chargeCopied), once they are found inside the memory
-   // (doc/consensus/claims-build.md, 4.1, "The node's calls").
+   // (doc/consensus/claims-build.md, 4.1, "The node's calls"). Before
+   // the call is paid, the pages the instance grew by since it last paid
+   // for its pages are (4.1, "Memory").
    //
    // Nothing for any other execution: one test.
 #define HOST_ENTERS(name)                                                                        \
@@ -1495,7 +1497,11 @@ namespace psibase
    {
       const bool isAbort = name == "abortMessage";
       if (claimGas && !isAbort)
+      {
+         if (payGrownAtCall)
+            payGrownAtCall(*this);
          claimCharge(claim_draws::call);
+      }
       if (inAlloc && !isAbort)
          fail(Cause::refused, std::string(name) + " was called while psibase_alloc runs");
       if (!isAbort && name != "emitEvent")

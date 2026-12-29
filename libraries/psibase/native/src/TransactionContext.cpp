@@ -818,17 +818,24 @@ namespace psibase
                             .pages   = claimPages};
    }
 
-   void TransactionContext::draw(unsigned __int128 amount)
+   bool TransactionContext::pays(unsigned __int128 amount)
    {
       if (!fuel)
-         return;
+         return true;
       if (*fuel < amount)
       {
          fuel         = 0;
          serviceAbort = false;
-         failClaimRunOver();
+         return false;
       }
       fuel = *fuel - static_cast<std::uint64_t>(amount);
+      return true;
+   }
+
+   void TransactionContext::draw(unsigned __int128 amount)
+   {
+      if (!pays(amount))
+         failClaimRunOver();
    }
 
    WasmCache TransactionContext::codeCache() const

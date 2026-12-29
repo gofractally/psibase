@@ -121,9 +121,6 @@ namespace psibase
       // how many pages of memory its instances held, those they were made
       // with and those the node found them grown by (each drew a page).
       // Without draws no run of this context is a counted claim's.
-      // (NOTHING DRAWS A PAGE YET, so `claimPages` stays 0: the pages wait
-      // for the engine's library to say how many a module's memory
-      // declares, doc/consensus/cpp-follows.md.)
       std::optional<ClaimDraws> claimDraws;
       std::uint64_t             claimGiven  = 0;
       std::uint64_t             claimCalled = 0;
@@ -291,6 +288,10 @@ namespace psibase
       // Cause::gas): the node's refusal and no abort of a service. Nothing
       // where no gas is counted. The Rust node's `draw`.
       void draw(unsigned __int128 amount);
+      // The same without the refusal: false where the run had less (it has
+      // none from here on), for the one place that has to say something
+      // else first (a run that timed out, ExecutionContextWasmtime.cpp).
+      bool pays(unsigned __int128 amount);
       // THE CACHE THE CODE THIS CONTEXT ENTERS IS COMPILED AND RUN ON: the
       // thread's own, or, for a run of verify code named by its hash that
       // is counted (countClaim), the cache of the engines that count a

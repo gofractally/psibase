@@ -17,4 +17,7 @@ namespace psibase::claim_draws
    inline constexpr std::uint64_t byteCopied = 1;
    // Each byte `sha256` hashes
    inline constexpr std::uint64_t byteHashed = 20;
+   // How many bytes a page of memory is: an instance holds as many pages
+   // as its memory has of these, a part of one counting as one ("Memory")
+   inline constexpr std::uint64_t pageBytes = 65536;
 }  // namespace psibase::claim_draws

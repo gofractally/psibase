@@ -24,6 +24,7 @@
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/VmEngine.hpp>
 #include <psibase/WasmtimeHost.hpp>
+#include <psibase/claimDraws.hpp>
 #include <psibase/crypto.hpp>
 #include <psibase/db.hpp>
 #include <psibase/finally.hpp>
@@ -762,6 +763,11 @@ namespace psibase::vm_wasmtime
       bool                                                   initialized = false;
       // The module's start function or its `start` export is running
       bool                                                   initializing = false;
+      // How many pages of the instance's memory a counted run of verify
+      // code has paid for: those its memory is made with, drawn where this
+      // context is made, and those the node has found it grown by since
+      // (grownPages).
+      std::uint64_t pagesPaid = 0;
 
       ExecutionContextImpl(TransactionContext& transactionContext,
                            const VMOptions&    vmOptions,
@@ -790,12 +796,14 @@ namespace psibase::vm_wasmtime
          { return static_cast<ExecutionContextImpl&>(self).instance->charge_fuel(gas); };
          // The gas of a counted run goes with a call between codes
          // (NativeFunctions.hpp), and a claim's run pays for its calls to
-         // the node.
+         // the node and for the pages its instance grew by.
          gasLeft = [](NativeFunctions& self)
          { return static_cast<ExecutionContextImpl&>(self).instance->fuel(); };
          setGas = [](NativeFunctions& self, std::uint64_t gas)
          { static_cast<ExecutionContextImpl&>(self).instance->set_fuel(gas); };
-         claimGas = cache.isForClaims();
+         claimGas       = cache.isForClaims();
+         payGrownAtCall = [](NativeFunctions& self)
+         { static_cast<ExecutionContextImpl&>(self).drawGrownAtCall(); };
          // Which code runs, the database its record is in and the version
          // its stored row is under: the one place every engine asks
          // (findCode, ExecutionContext.hpp). Code named by its hash runs by
@@ -893,6 +901,22 @@ namespace psibase::vm_wasmtime
          }
          module   = compiled->module;
          poolless = compiled->poolless;
+         // THE PAGES AN INSTANCE IS MADE WITH ARE PAID BEFORE IT IS MADE
+         // (4.1, "Memory"): for each 64 KiB page the module's memory
+         // declares, the chain's page, drawn from the run here, before a
+         // byte of a data segment is copied and before anything runs. The
+         // number is the module's own and the same on every host: the
+         // engine's library reads it from the module, whether that was
+         // compiled here or loaded from its artifact
+         // (wt::module::memory_pages). It is asked of the module the node
+         // is about to make an instance of, and of no other code.
+         if (draws || cache.isForClaims())
+            pagesPaid = module->memory_pages();
+         if (draws)
+         {
+            transactionContext.claimPages += pagesPaid;
+            transactionContext.draw(static_cast<unsigned __int128>(pagesPaid) * draws->page);
+         }
       }
 
       // What an instance that exists is given where it is entered again:
@@ -907,6 +931,76 @@ namespace psibase::vm_wasmtime
          if (cache.isForClaims())
             return std::uint64_t{0};
          return std::nullopt;
+      }
+
+      // What the node draws for a page of this code's instance, where its
+      // run is one that pays for memory by the page.
+      std::optional<ClaimDraws> pageDraws() const
+      {
+         return cache.isForClaims() ? transactionContext.claimDraws : std::nullopt;
+      }
+
+      // The pages the instance's memory has now beyond those the run has
+      // paid for, which are from here on taken as paid: how many.
+      std::uint64_t grownPages()
+      {
+         const std::uint64_t bytes = instance->memory().size();
+         const std::uint64_t pages =
+             bytes / claim_draws::pageBytes + (bytes % claim_draws::pageBytes != 0);
+         if (pages <= pagesPaid)
+            return 0;
+         const auto grown = pages - pagesPaid;
+         pagesPaid        = pages;
+         transactionContext.claimPages += grown;
+         return grown;
+      }
+
+      // THE PAGES AN ENTRY GREW THE MEMORY BY ARE PAID WHEN THE ENTRY ENDS
+      // (4.1, "Memory"), however it ended, where they were not paid before
+      // (drawGrownAtCall): for each 64 KiB page the instance's memory has
+      // now beyond those the run has paid for, the chain's page, drawn
+      // from what the run has left. A memory does not shrink, so its size
+      // at the end is the most it had. False: the run cannot pay, has
+      // nothing left and is over its budget, whatever else the entry did
+      // (but a run that timed out timed out: `run` says which). Called
+      // after what the instance left is in the context's `fuel`.
+      //
+      // (NOT HERE: the gate at the `memory.grow` itself, by which the Rust
+      // node ends a run at a grow it cannot cover before anything is
+      // mapped. It changes no outcome and no number of a run that is
+      // kept, the total a run is held to being the same wherever the draw
+      // is made, and it needs more of the engine's library:
+      // doc/consensus/cpp-follows.md, "The gate of grows".)
+      bool paidGrown()
+      {
+         const auto draws = pageDraws();
+         if (!draws || !instance)
+            return true;
+         const auto grown = grownPages();
+         return grown == 0 ||
+                transactionContext.pays(static_cast<unsigned __int128>(grown) * draws->page);
+      }
+
+      // THE PAGES AN INSTANCE GREW BY ARE PAID AT ITS NEXT CALL TO THE NODE
+      // (4.1, "Memory"), before the call is charged or looked at: so what
+      // the call does is done on gas that has paid for them, and a code the
+      // call enters is given what is left after them. While an instance
+      // runs the gas is the instance's: the draw is from there. A run that
+      // cannot pay has none from here on and is over its budget.
+      void drawGrownAtCall()
+      {
+         const auto draws = pageDraws();
+         if (!draws)
+            return;
+         const auto grown = grownPages();
+         if (grown == 0)
+            return;
+         const auto price = static_cast<unsigned __int128>(grown) * draws->page;
+         if (price <= std::numeric_limits<std::uint64_t>::max() &&
+             instance->charge_fuel(static_cast<std::uint64_t>(price)))
+            return;
+         instance->set_fuel(0);
+         failClaimRunOver();
       }
 
       // Instantiates the service and runs its initialization with `stack`
@@ -1101,6 +1195,7 @@ namespace psibase::vm_wasmtime
          catch (const accounting::Cancelled&)
          {
             left();
+            paidGrown();
             logFailureBacktrace();
             // A synchronous storage check can observe expiry before the
             // watchdog thread has delivered asyncTimeout to this VM.
@@ -1109,14 +1204,25 @@ namespace psibase::vm_wasmtime
          catch (...)
          {
             left();
+            const bool paid = paidGrown();
             logFailureBacktrace();
             if (timedOut)
                throw TimeoutException{};
             if (dbMode.indexThread)
                rethrowForIndexThread();
+            // (a run that cannot pay for the pages it grew by is over its
+            // budget, whatever the entry failed with)
+            if (!paid)
+               failClaimRunOver();
             throw;
          }
          left();
+         if (!paidGrown())
+         {
+            if (timedOut)
+               throw TimeoutException{};
+            failClaimRunOver();
+         }
       }
 
       // Tells the developer at this node where in the service the call that

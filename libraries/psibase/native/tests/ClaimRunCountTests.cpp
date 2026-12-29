@@ -18,12 +18,20 @@
 //    are found inside the memory and before they are copied or hashed.
 // 5. A code the run calls draws the chain's `setup` the first time the
 //    check enters it, after the code is found and before it is loaded.
-// 6. What the node takes for its calls is what the recorded file says
+// 6. Memory is paid by the page: the pages an instance is made with
+//    where its context is made, before the instance is; the pages it
+//    grows by at its next call to the node and when the entry that grew
+//    it ends. The number of the first is the engine library's, read from
+//    the module the node's own cache of those engines compiled, and it is
+//    what the instance then has.
+// 7. What the node takes for its calls is what the recorded file says
 //    (the member `node` of doc/consensus/vectors/claim-gas-costs.json).
 //
-// NOT HERE: the pages of memory. No page is drawn by this node yet and
-// the count of pages a run held stays 0 (doc/consensus/cpp-follows.md),
-// so no row here reads it.
+// NOT HERE: the gate at a grow, by which the Rust node ends a run at a
+// grow it cannot cover before anything is mapped
+// (doc/consensus/cpp-follows.md, "The gate of grows"). Every grow of
+// these rows is one the run can cover where it is made, but those of the
+// rows of a price no run can hold, which say so.
 //
 // No door of the node counts a claim's run yet: every run here is made by
 // the test's own hand, as the Rust tests of the same names make theirs.
@@ -37,9 +45,12 @@
 // a_claims_code_pays_for_its_calls_to_the_node (but its last row, the
 // bytes of `writeConsole` on a chain for debugging; and with rows more,
 // of handles that are no list, of bytes delivered into room the caller's
-// `psibase_alloc` makes, and of bytes outside the caller's memory) and
-// a_code_a_claims_code_calls_draws_its_setup_once (but the pages); and of
-// the engine (rust/node/psizam/tests/engine.rs)
+// `psibase_alloc` makes, and of bytes outside the caller's memory),
+// a_code_a_claims_code_calls_draws_its_setup_once and
+// the_memory_of_a_claims_code_is_paid_by_the_page (with rows more, of
+// where the pages an instance grew by are drawn; and with a case more,
+// of the pages the node draws by at making held to those the instance
+// then has); and of the engine (rust/node/psizam/tests/engine.rs)
 // an_instance_of_a_claim_engine_has_no_gas_until_it_is_given_some.
 #include <psibase/BlockContext.hpp>
 #include <psibase/ExecutionContext.hpp>
@@ -222,6 +233,11 @@ namespace
       std::optional<Code> start;
       // (data (i32.const 2048) HASH)
       std::optional<Checksum256> holds;
+      // (memory (export "memory") PAGES [MOST])
+      std::uint32_t                pages = 1;
+      std::optional<std::uint32_t> most;
+      // (data (i32.const AT) "\01")
+      std::optional<std::uint32_t> byteAt;
    };
 
    // A CHECKER, operator for operator the module the Rust tests write
@@ -237,7 +253,7 @@ namespace
    //     (import "env" "sha256" (func (param i32 i32 i32)))
    //     (import "env" "importHandles" (func (param i32 i32) (result i64)))
    //     (import "env" "exportHandles" (func (param i32 i32)))
-   //     (memory (export "memory") 1)
+   //     (memory (export "memory") 1)        (or as ITEMS say)
    //     (data (i32.const 0) "\01\00no")
    //     (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
    //     ITEMS
@@ -316,8 +332,12 @@ namespace
       for (const auto& function : functions)
          declared.push_back(function.first);
       section(module, 3, declared);
-      // one memory of one page
-      section(module, 5, {1, 0, 1});
+      // one memory: of one page, or as the items say
+      Module memory{1, static_cast<unsigned char>(items.most ? 1 : 0)};
+      uleb(memory, items.pages);
+      if (items.most)
+         uleb(memory, *items.most);
+      section(module, 5, memory);
       Module exports{static_cast<unsigned char>(start ? 4 : 3)};
       named(exports, "memory");
       exports.insert(exports.end(), {2, 0});
@@ -343,7 +363,8 @@ namespace
          code.push_back(0x0b);
       }
       section(module, 10, code);
-      Module data{static_cast<unsigned char>(items.holds ? 2 : 1), 0};
+      Module data{static_cast<unsigned char>(1 + (items.holds ? 1 : 0) + (items.byteAt ? 1 : 0)),
+                  0};
       constant(data, 0x41, 0);
       data.insert(data.end(), {0x0b, 4, 1, 0, 'n', 'o'});
       if (items.holds)
@@ -353,6 +374,12 @@ namespace
          data.push_back(0x0b);
          uleb(data, items.holds->size());
          data.insert(data.end(), items.holds->begin(), items.holds->end());
+      }
+      if (items.byteAt)
+      {
+         data.push_back(0);
+         constant(data, 0x41, *items.byteAt);
+         data.insert(data.end(), {0x0b, 1, 1});
       }
       section(module, 11, data);
       return module;
@@ -439,13 +466,16 @@ namespace
    // A COUNTED RUN OF THE CODE OF A HASH, as a claim's code is run: in the
    // mode `verify`, by the action that names the code. What it failed
    // with, what is kept of the run (nothing: it is over what it was
-   // given), the gas left, and the codes it called.
+   // given), the gas left, the codes it called, and how many pages of
+   // memory the instances of the run held when it ended, whether or not
+   // it was over.
    struct Ran
    {
       std::string                   said;
       std::optional<claim_gas::Run> run;
       std::uint64_t                 left = 0;
       std::vector<Checksum256>      calledCodes;
+      std::uint64_t                 held = 0;
       bool                          ended() const { return said == itEnded; }
    };
    Ran claimRunOf(AChain&               chain,
@@ -469,6 +499,7 @@ namespace
       ran.run         = context.claimRun();
       ran.left        = *context.fuel;
       ran.calledCodes = context.claimCalledCodes;
+      ran.held        = context.claimPages;
       return ran;
    }
    // The same with no arguments and nothing drawn for a code or a page
@@ -916,26 +947,31 @@ TEST_CASE("A code a claim's code calls draws its setup once")
    const auto       through = chain.storedCaller(once, 1);
    const auto       own     = chain.storedChecker({}, callsItself);
 
-   // (how many pages a run held is not counted yet: not read here)
-   auto countedAndCalled = [&](const Checksum256& code)
-   {
-      const auto run = kept(chain, code, draws);
-      return std::pair{run.counted, run.called};
-   };
-   using Pair = std::pair<std::uint64_t, std::uint64_t>;
-   CHECK(countedAndCalled(callee) == Pair{3 + accepts, 0});
+   // (a page costs nothing here: the draws of this case are the setups.
+   // The pages are counted all the same: one for each instance.)
+   using Run = claim_gas::Run;
+   // The claim's own code: none
+   CHECK(kept(chain, callee, draws) == Run{.counted = 3 + accepts, .called = 0, .pages = 1});
+   // One code called: one
    const std::uint64_t onceCounted = 1 + calls + answered + accepts + 3 + accepts;
-   CHECK(countedAndCalled(once) == Pair{onceCounted, 1});
-   CHECK(countedAndCalled(twice) ==
-         Pair{1 + 2 * (calls + answered) + accepts + 2 * (3 + accepts), 1});
-   CHECK(countedAndCalled(through) == Pair{2 * (1 + calls + answered + accepts) + 3 + accepts, 2});
+   CHECK(kept(chain, once, draws) == Run{.counted = onceCounted, .called = 1, .pages = 2});
+   // A second call to it: nothing more
+   CHECK(kept(chain, twice, draws) ==
+         Run{.counted = 1 + 2 * (calls + answered) + accepts + 2 * (3 + accepts),
+             .called  = 1,
+             .pages   = 2});
+   // Two codes, one through the other: two
+   CHECK(
+       kept(chain, through, draws) ==
+       Run{.counted = 2 * (1 + calls + answered + accepts) + 3 + accepts, .called = 2, .pages = 3});
+   // A call of a code to itself: none
    {
       const auto ran = claimRunOf(chain, own, bytesOf(own), ample, draws);
       CHECK(ran.ended());
-      REQUIRE(ran.run);
-      CHECK(ran.run->counted ==
-            handed + 2 * (1 + 3 + ifOp) + calls + nodeCall + hashBytes + accepts + 3);
-      CHECK(ran.run->called == 0);
+      CHECK(ran.run ==
+            Run{.counted = handed + 2 * (1 + 3 + ifOp) + calls + nodeCall + hashBytes + accepts + 3,
+                .called  = 0,
+                .pages   = 1});
       CHECK(ran.calledCodes.empty());
    }
    // Which codes, by their hashes in the order the check first entered
@@ -985,10 +1021,367 @@ TEST_CASE("A code a claim's code calls draws its setup once")
    }
 }
 
+// MEMORY IS PAID BY THE PAGE (4.1, "Memory"). For each 64 KiB page an
+// instance of a check holds, the node draws the chain's page from the
+// run: the pages its memory is made with before anything of it runs, the
+// pages it grows by at its next call to the node and when the entry that
+// grew it ends. Every instance of the check pays for its own; a second
+// entry of an instance pays nothing for the pages already paid. A run
+// that cannot pay is over its budget.
+//
+// The counts are by hand: the function (1), the body, and the accept
+// (`accepts`); a grow is three operators (the constant, `memory.grow` at
+// its weight of 32, `drop`) and costs nothing by its size in the engine's
+// count.
+TEST_CASE("The memory of a claim's code is paid by the page")
+{
+   using Run = claim_gas::Run;
+   AChain                  chain;
+   const ClaimDraws        draws{.setup = 400, .page = 100};
+   constexpr std::uint64_t frame = 1 + accepts;
+   constexpr std::uint64_t aGrow = 1 + 32 + 1;
+   // (drop (memory.grow (i32.const BY)))
+   auto grow = [](std::uint32_t by) { return i32c(by) + Code{0x40, 0x00} + dropped; };
+
+   // THE PAGES IT IS MADE WITH: one, and three
+   const auto one   = chain.storedChecker({}, {});
+   const auto three = chain.storedChecker({.pages = 3}, {});
+   CHECK(kept(chain, one, draws) == Run{.counted = frame, .called = 0, .pages = 1});
+   CHECK(kept(chain, three, draws) == Run{.counted = frame, .called = 0, .pages = 3});
+   // (from the run's gas, to the unit: its count and three pages)
+   {
+      const std::uint64_t whole = frame + 3 * draws.page;
+      const auto          ran   = claimRunOf(chain, three, {}, whole + 1, draws);
+      CHECK(ran.ended());
+      REQUIRE(ran.run);
+      CHECK(ran.run->pages == 3);
+      CHECK(ran.left == 1);
+      CHECK(!claimRunOf(chain, three, {}, whole, draws).run);
+   }
+
+   // THEY ARE DRAWN BEFORE ANYTHING OF THE MODULE RUNS. The function the
+   // start section of this one names aborts (its function, two constants
+   // and the call: 3 and `callOp`). A run that cannot pay the three pages
+   // is the node's refusal, and the abort is never reached; one that can
+   // pay them and those is refused by the abort.
+   const auto abortsFirst = chain.storedChecker(
+       {.begin = i32c(2) + i32c(2) + callOf(Import::abortMessage), .pages = 3}, {});
+   {
+      const auto ran = claimRunOf(chain, abortsFirst, {}, 3 * draws.page - 1, draws);
+      CHECK(ran.said == over);
+      CHECK(!ran.run);
+      CHECK(ran.left == 0);
+   }
+   {
+      const auto ran = claimRunOf(chain, abortsFirst, {}, 3 * draws.page + 3 + callOp + 1, draws);
+      CHECK(ran.said == "no");
+      CHECK(ran.run == Run{.counted = 3 + callOp, .called = 0, .pages = 3});
+      CHECK(ran.left == 1);
+   }
+
+   // THE PAGES IT GROWS BY: made with one, grown by two. In the count the
+   // grow is its three operators (34); the two pages are drawn at the
+   // call to the node by which the code accepts.
+   const auto          grows        = chain.storedChecker({.most = 4}, grow(2));
+   const std::uint64_t growsCounted = frame + aGrow;
+   CHECK(kept(chain, grows, draws) == Run{.counted = growsCounted, .called = 0, .pages = 3});
+   // A RUN THAT GROWS AND CAN PAY THE COUNT BUT NOT THE PAGES IS REFUSED;
+   // ONE UNIT MORE AND IT IS ACCEPTED. A limit is held by giving one more
+   // than it (4.4): the run is over where nothing is left.
+   {
+      const std::uint64_t whole = growsCounted + 3 * draws.page;
+      auto                under = [&](std::uint64_t limit)
+      { return claimRunOf(chain, grows, {}, limit + 1, draws); };
+      {
+         const auto ran = under(whole);
+         CHECK(ran.ended());
+         CHECK(ran.run == Run{.counted = growsCounted, .called = 0, .pages = 3});
+         CHECK(ran.left == 1);
+      }
+      // (one unit under: the pages are paid with the last unit, and
+      // nothing is left)
+      CHECK(!under(whole - 1).run);
+      // (the count and the page it was made with, and all but one unit of
+      // the two it grew by; and the count and the page it was made with,
+      // and no more: the node refuses)
+      for (const std::uint64_t limit : {whole - 2, growsCounted + draws.page})
+      {
+         INFO("under " << limit);
+         const auto ran = under(limit);
+         CHECK(ran.said == over);
+         CHECK(!ran.run);
+         CHECK(ran.left == 0);
+      }
+   }
+   // (grown in the function the start section names: paid the same)
+   const auto growsFirst = chain.storedChecker({.begin = grow(2), .most = 4}, {});
+   CHECK(kept(chain, growsFirst, draws) ==
+         Run{.counted = 1 + aGrow + frame, .called = 0, .pages = 3});
+   // (a grow the memory's limit refuses adds no page)
+   const auto refused = chain.storedChecker({.most = 2}, grow(2));
+   CHECK(kept(chain, refused, draws).pages == 1);
+
+   // THE PAGES AN ENTRY GREW BY ARE PAID WHEN IT ENDS, where it called
+   // the node no more after the grow. This code accepts first and grows
+   // by two then: the same count, the same three pages; one unit short of
+   // the two pages, the run is over though the code accepted.
+   // (ROWS OF THIS PROGRAM'S OWN, as the two blocks after it are: no row
+   // of the Rust node is their twin.)
+   const auto growsLast = chain.stored(checkerWith({.most = 4}, accepting + grow(2)));
+   CHECK(kept(chain, growsLast, draws) == Run{.counted = growsCounted, .called = 0, .pages = 3});
+   {
+      const auto ran = claimRunOf(chain, growsLast, {}, growsCounted + 3 * draws.page - 1, draws);
+      CHECK(ran.said == over);
+      CHECK(!ran.run);
+      CHECK(ran.left == 0);
+      CHECK(ran.held == 3);
+   }
+   // HOWEVER IT ENDED. This code grows by two and aborts (the grow, two
+   // constants and the call; an abort pays the node nothing): the run is
+   // refused by the abort where it can pay the two pages, and is over its
+   // budget where it is one unit short of them.
+   const auto growsAndAborts = chain.stored(
+       checkerWith({.most = 4}, grow(2) + i32c(2) + i32c(2) + callOf(Import::abortMessage)));
+   {
+      constexpr std::uint64_t counted = 1 + aGrow + 2 + callOp;
+      {
+         const auto ran =
+             claimRunOf(chain, growsAndAborts, {}, counted + 3 * draws.page + 1, draws);
+         CHECK(ran.said == "no");
+         CHECK(ran.run == Run{.counted = counted, .called = 0, .pages = 3});
+         CHECK(ran.left == 1);
+      }
+      {
+         const auto ran =
+             claimRunOf(chain, growsAndAborts, {}, counted + 3 * draws.page - 1, draws);
+         CHECK(ran.said == over);
+         CHECK(!ran.run);
+         CHECK(ran.left == 0);
+         CHECK(ran.held == 3);
+      }
+   }
+   // A PRICE NO RUN CAN HOLD IS NOT PAID. With a page at 2^62, four pages
+   // cost 2^64, more than the gas of a run can state. A run that can pay
+   // one page and a thousand units is over its budget with nothing left,
+   // wherever the four are drawn: where a code is made with them, at the
+   // call to the node after a grow by them, and when the entry that grew
+   // by them ends. (With the gate of grows the last two end at the grow.)
+   {
+      const ClaimDraws    dear{.setup = 400, .page = std::uint64_t{1} << 62};
+      const std::uint64_t gas = dear.page + 1000;
+      struct Row
+      {
+         const char* drawn;
+         Checksum256 code;
+      };
+      for (const auto& [drawn, code] :
+           {Row{"at making", chain.storedChecker({.pages = 4}, {})},
+            Row{"at a call to the node", chain.storedChecker({.most = 8}, grow(4))},
+            Row{"when the entry ends",
+                chain.stored(checkerWith({.most = 8}, accepting + grow(4)))}})
+      {
+         INFO("drawn " << drawn);
+         const auto ran = claimRunOf(chain, code, {}, gas, dear);
+         CHECK(ran.said == over);
+         CHECK(!ran.run);
+         CHECK(ran.left == 0);
+      }
+   }
+
+   // EVERY INSTANCE OF THE CHECK PAYS FOR ITS OWN: this code (one page)
+   // calls a code of three pages.
+   const auto callsThree = chain.storedCaller(three, 1);
+   CHECK(kept(chain, callsThree, draws) ==
+         Run{.counted = 1 + calls + answered + accepts + frame, .called = 1, .pages = 4});
+   // (what it draws: its count, the callee's setup, and the four pages)
+   {
+      const std::uint64_t whole =
+          1 + calls + answered + accepts + frame + draws.setup + 4 * draws.page;
+      const auto ran = claimRunOf(chain, callsThree, {}, whole + 1, draws);
+      CHECK(ran.ended());
+      CHECK(ran.left == 1);
+      CHECK(!claimRunOf(chain, callsThree, {}, whole, draws).run);
+   }
+
+   // WHAT A CALLER GREW BY IS DRAWN AT ITS CALL, BEFORE ITS CALLEE IS
+   // GIVEN THE GAS. This caller (made with one page) grows by two and
+   // calls the code that grows by two: six pages in all.
+   const auto growsAndCalls =
+       chain.storedChecker({.holds = grows, .most = 4}, grow(2) + callAndDrop(at2048, itsMethod));
+   {
+      const std::uint64_t counted = 1 + aGrow + calls + answered + accepts + growsCounted;
+      const std::uint64_t whole   = counted + draws.setup + 6 * draws.page;
+      const auto          ran     = claimRunOf(chain, growsAndCalls, {}, whole + 1, draws);
+      CHECK(ran.ended());
+      CHECK(ran.run == Run{.counted = counted, .called = 1, .pages = 6});
+      CHECK(ran.left == 1);
+      CHECK(ran.held == 6);
+   }
+   // Where the two pages are drawn shows in what is left for the callee.
+   // This caller grows by two and calls the code of one page. Up to its
+   // callee's setup the run needs: the caller's page, its function, the
+   // grow, the eight constants and the `call` of the call, THE TWO PAGES
+   // IT GREW BY, the node's call, the hash the node reads, and the setup.
+   // One unit under that the setup cannot be paid and no instance of the
+   // callee is made: the check holds the caller's three pages. With that
+   // the setup is paid with the last unit, the callee's page cannot be,
+   // and the check holds four. (A node that drew the two pages when the
+   // caller's entry ends would make the callee in both.)
+   const auto growsAndCallsOne =
+       chain.storedChecker({.holds = one, .most = 4}, grow(2) + callAndDrop(at2048, itsMethod));
+   {
+      const std::uint64_t toSetup =
+          draws.page + 1 + aGrow + 8 + callOp + 2 * draws.page + nodeCall + hashBytes + draws.setup;
+      using Row = std::pair<std::uint64_t, std::uint64_t>;
+      for (const auto& [gas, pages] : {Row{toSetup - 1, 3}, Row{toSetup, 4}})
+      {
+         INFO("given " << gas);
+         const auto ran = claimRunOf(chain, growsAndCallsOne, {}, gas, draws);
+         CHECK(ran.said == over);
+         CHECK(!ran.run);
+         CHECK(ran.left == 0);
+         CHECK(ran.held == pages);
+      }
+   }
+
+   // A SECOND ENTRY OF AN INSTANCE PAYS NOTHING FOR THE PAGES ALREADY
+   // PAID, and pays for what it grows by. This callee is made with one
+   // page and grows by one each time it is entered: called twice, it
+   // holds three, and with the caller's one the check holds four.
+   const auto growsEach  = chain.storedChecker({.most = 4}, grow(1));
+   const auto callsTwice = chain.storedCaller(growsEach, 2);
+   CHECK(kept(chain, callsTwice, draws) ==
+         Run{.counted = 1 + 2 * (calls + answered) + accepts + 2 * (frame + aGrow),
+             .called  = 1,
+             .pages   = 4});
+   // An instance entered again while its first entry waits (a code that
+   // calls itself, by the hash it is handed as its arguments) pays for
+   // what that entry grew by: the first entry is the function, four
+   // operators that look at the method (three and the `if`), those of
+   // the call and the accept; the second the function, the four, the
+   // three operators of the grow (34) and `return`.
+   //   (if (i64.eq (local.get $method) (i64.const 1))
+   //     (then (drop (memory.grow (i32.const 1))) (return)))
+   const auto growsInside =
+       chain.storedChecker({.most = 4}, itsMethod + i64c(1) + Code{0x51, 0x04, 0x40} + grow(1) +
+                                            Code{0x0f, 0x0b} + callAndDrop(atArguments, i64c(1)));
+   {
+      const auto ran = claimRunOf(chain, growsInside, bytesOf(growsInside), ample, draws);
+      CHECK(ran.ended());
+      CHECK(ran.run == Run{.counted = handed + 2 * (1 + 3 + ifOp) + calls + nodeCall + hashBytes +
+                                      accepts + aGrow + 1,
+                           .called  = 0,
+                           .pages   = 2});
+   }
+
+   // A PAGE IS A QUARTER OF THE SETUP, ROUNDED DOWN: under a setup of 3
+   // it costs nothing, and the pages are counted all the same.
+   const auto free = ClaimDraws::of(claim_gas::Pair{.limit = 1 << 20, .setup = 3});
+   CHECK(free == ClaimDraws{.setup = 3, .page = 0});
+   {
+      const auto ran = claimRunOf(chain, grows, {}, growsCounted + 1, free);
+      CHECK(ran.ended());
+      REQUIRE(ran.run);
+      CHECK(ran.run->pages == 3);
+      CHECK(ran.left == 1);
+   }
+   // (and the default pair's page: 250,000)
+   CHECK(ClaimDraws::of(claim_gas::defaultPair) == ClaimDraws{.setup = 1'000'000, .page = 250'000});
+}
+
+// THE NUMBER THE NODE DRAWS BY BEFORE AN INSTANCE IS MADE IS WHAT THE
+// INSTANCE THEN HAS. The number is the engine library's, of the module
+// the node's own cache of the engines of a claim's run compiled (the
+// compile that counts by the node's table, and no plain one), and it is
+// asked before there is an instance.
+//
+// WHAT THE INSTANCE HAS: each code here asks its own memory how many
+// pages it has (`memory.size`) and accepts where that is the number it
+// was written with, and in no other case. A run that can pay is accepted
+// by the code that expects the memory's number, the code that expects
+// one more does not accept, and the node has counted that many pages in
+// all and no more.
+//
+// WHAT THE NODE DREW BY AT MAKING. Of an instance that exists the node
+// counts every page its memory has, at its next call to the node and
+// when its entry ends, whatever the number at making was: so that number
+// shows only where no instance is made.
+// - A run given less than ONE page costs. If the number is one or more
+//   the draw at making fails, nothing is made, and the pages the node has
+//   counted are that number.
+// - A module of the same memory whose instance cannot be made: one of
+//   its data segments lies beyond its memory, which no rule of admission
+//   looks at and the engine refuses where it makes the instance. Given
+//   far more than it needs, the run has paid for the pages and for
+//   nothing else, and the pages the node has counted are that number.
+//
+// A CASE OF THIS PROGRAM'S OWN: no row of the Rust node is its twin.
+TEST_CASE("The pages a claim's code is charged for at making are those its instance has")
+{
+   AChain            chain;
+   const ClaimDraws  draws{.setup = 400, .page = 100};
+   const std::string notAccepted = "the claim's code did not accept the proof";
+   // (if (i32.ne (memory.size) (i32.const PAGES)) (then (return)))
+   auto expects = [](std::uint32_t pages)
+   { return Code{0x3f, 0x00} + i32c(pages) + Code{0x47, 0x04, 0x40, 0x0f, 0x0b}; };
+   struct Memory
+   {
+      std::uint32_t                pages;
+      std::optional<std::uint32_t> most;
+   };
+   for (const auto& [pages, most] :
+        {Memory{1, {}}, Memory{3, {}}, Memory{3, 8}, Memory{8, 8}, Memory{2, 4}})
+   {
+      INFO("a memory of " << pages << " pages" << (most ? " that may grow" : ""));
+      const Items memory{.pages = pages, .most = most};
+      const auto  code = chain.storedChecker(memory, expects(pages));
+      // WHAT THE INSTANCE HAS
+      {
+         const auto ran = claimRunOf(chain, code, {}, ample, draws);
+         CHECK(ran.said == itEnded);
+         REQUIRE(ran.run);
+         CHECK(ran.run->pages == pages);
+         CHECK(ran.held == pages);
+      }
+      {
+         const auto other = chain.storedChecker(memory, expects(pages + 1));
+         const auto ran   = claimRunOf(chain, other, {}, ample, draws);
+         CHECK(ran.said == notAccepted);
+         CHECK(ran.held == pages);
+      }
+      // WHAT THE NODE DREW BY AT MAKING
+      // (given one unit less than one page costs, and one unit less than
+      // they all cost)
+      for (const std::uint64_t gas : {draws.page - 1, pages * draws.page - 1})
+      {
+         INFO("given " << gas);
+         const auto ran = claimRunOf(chain, code, {}, gas, draws);
+         CHECK(ran.said == over);
+         CHECK(!ran.run);
+         CHECK(ran.held == pages);
+         CHECK(ran.left == 0);
+      }
+      // (no instance: the byte of this data segment is the first beyond
+      // the memory)
+      {
+         Items beyond      = memory;
+         beyond.byteAt     = pages * static_cast<std::uint32_t>(claim_draws::pageBytes);
+         const auto unmade = chain.storedChecker(beyond, expects(pages));
+         const auto ran    = claimRunOf(chain, unmade, {}, ample, draws);
+         INFO("the run said: " << ran.said);
+         CHECK(!ran.ended());
+         CHECK(ran.said != over);
+         CHECK(ran.said != notAccepted);
+         CHECK(ran.held == pages);
+         CHECK(ample - ran.left == pages * draws.page);
+         CHECK(ran.run == claim_gas::Run{.counted = 0, .called = 0, .pages = pages});
+      }
+   }
+}
+
 // WHAT THE NODE TAKES FOR ITS CALLS IS THE RECORDED RULE: the member `node`
 // of doc/consensus/vectors/claim-gas-costs.json, which the Rust node
-// program writes from its own constants. How many bytes a page is
-// (`pageBytes`) is read by nothing of this program yet: it draws no page.
+// program writes from its own constants.
 TEST_CASE("What the node takes of a claim's run is what the vectors record")
 {
    std::ifstream in{PSIBASE_CLAIM_GAS_COST_VECTORS, std::ios::binary};
@@ -1006,13 +1399,13 @@ TEST_CASE("What the node takes of a claim's run is what the vectors record")
       REQUIRE(member.value.IsUint64());
       recorded.emplace(member.name.GetString(), member.value.GetUint64());
    }
-   REQUIRE(recorded.erase("pageBytes") == 1);
-   // (every other name the file has: one more is one more rule)
+   // (every name the file has: one more is one more rule)
    const std::map<std::string, std::uint64_t> here{
        {"call", claim_draws::call},
        {"byteCopied", claim_draws::byteCopied},
        {"byteHashed", claim_draws::byteHashed},
        {"pagesASetup", claim_gas::pagesASetup},
+       {"pageBytes", claim_draws::pageBytes},
    };
    CHECK(recorded == here);
 }

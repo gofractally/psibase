@@ -66,6 +66,12 @@ namespace psibase
       // set, where no gas is counted. Set by the engine that counts gas.
       std::optional<std::uint64_t> (*gasLeft)(NativeFunctions&) = nullptr;
       void (*setGas)(NativeFunctions&, std::uint64_t gas)       = nullptr;
+      // Draws, from the gas of the running instance, the pages its memory
+      // grew by since the run last paid for its pages (4.1, "Memory"): at
+      // a call to the node by a counted run of verify code, before the
+      // call is charged or looked at. A run that cannot pay is over its
+      // budget. Set by the engine that counts a claim's gas.
+      void (*payGrownAtCall)(NativeFunctions&) = nullptr;
       // Every host function begins here when the instance is making room
       // (inAlloc), the transaction is aborting, the service is an index
       // service or the run is a counted claim's: refused, or paid for.
