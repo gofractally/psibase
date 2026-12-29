@@ -18,6 +18,7 @@ import { signInOrRefuse } from "../host/one-host";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, noteLeftByPress, takeUpLeft } from "../left-list";
+import { leavePress } from "./leave-press";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import { visitorFirst } from "./visitor-first";
 import {
@@ -2639,14 +2640,17 @@ const begin = async () => {
         go.onclick = async () => {
             go.disabled = true;
             working("Signing out", `of ${servedAt}.${rootName}`);
-            await logoutFor(destination.app).catch((e) => console.warn(e));
-            // (And the host's session whatever this page's key store knew of it: an app that was entered without
-            // this page hearing of it, by a sign-up that arrived at the app, has a session all the same.)
-            await dropHostSession(appOrigin).catch((e) => console.warn(e));
-            rememberChoice(destination.app, undefined);
-            // (The dock, left at the person's press here, is noted as left for the sign-in probe too, as the frame's
-            // own sign-out notes it: ../left-list.ts `noteLeftByPress`; gofractally/psibase#3405. No other app is.)
-            noteLeftByPress(destination.app);
+            // (What the press does, and in which order, is leave-press.ts; these are the page's doors for it.)
+            await leavePress(
+                { app: destination.app, origin: appOrigin },
+                {
+                    logout: logoutFor,
+                    drop: dropHostSession,
+                    leave: (app) => rememberChoice(app, undefined),
+                    note: noteLeftByPress,
+                    warn: (e) => console.warn(e),
+                },
+            );
             window.location.replace(`${appOrigin}${destination.path}`);
         };
         $("leave-stay").onclick = () => window.location.replace(`${appOrigin}${destination.path}`);
