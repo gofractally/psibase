@@ -187,6 +187,8 @@ namespace psibase
          std::lock_guard guard{mutex};
          altExecContexts.clear();
          executionContexts.clear();
+         asideAltExecContexts.clear();
+         asideExecutionContexts.clear();
          // The watchdog marks this thread's VM as timed out, and each entry point
          // restores the mark when it returns. But a timeout can be reported
          // synchronously (a storage call notices the spent budget) before the
@@ -232,7 +234,117 @@ namespace psibase
       std::uint32_t                             altServiceLimit = 0;
       // The limit is the chain's, on a transaction: its message names it.
       bool serviceLimitIsChains = false;
+
+      // The count of a service's call in the run mode `verify` that is
+      // open (countCall; the Rust node's VerifyCallCount).
+      struct VerifyCallCount
+      {
+         // The codes this call has run, each by its hash
+         boost::container::flat_set<Named> codes;
+         // How many it may run: the limits for proofs, as read at the call
+         std::uint32_t limit = 0;
+         // The service that asked is in another run mode of a
+         // transaction: its group is the one the codes are counted in
+         bool alt = false;
+      };
+      std::optional<VerifyCallCount> verifyCall;
+      // The instances of the service that asked, of both its groups, kept
+      // aside while such a call is open (VerifyCallOpen): nothing in the
+      // call reaches them or lets them go, they keep their memories, and
+      // a timeout is told to them as to the call's own. Guarded by mutex
+      // like the two maps above.
+      std::map<Named, ExecutionContext> asideExecutionContexts = {};
+      std::map<Named, ExecutionContext> asideAltExecContexts   = {};
+
       std::optional<Watchdog>                   watchdog;
+   };
+
+   // A SERVICE'S CALL IN THE RUN MODE `verify` THAT IS OPEN
+   // (TransactionContext::execVerifyCall; the Rust node's
+   // enter_verify_call and VerifyCallOpen). While this lives the context
+   // is what the check of a transaction's claim has (execVerifyProof):
+   // the mode of a transaction's claim, the limits for proofs, a count of
+   // its own that starts at nothing, no instance, and no abort that
+   // anything was told of. It holds everything that is the caller's and
+   // not the callee's, and gives it back when it is destroyed: however
+   // the call ends. Such a call is never open inside another: verify code
+   // may not ask.
+   //
+   // NOT COUNTED: the Rust node gives the call a budget of claim gas
+   // (doc/consensus/claims-build.md, 4.3, "A service's question") and
+   // refuses a run that goes over it. This program has no claim gas yet
+   // (doc/consensus/cpp-follows.md), so the code runs here as this
+   // program runs the code of a transaction's claim: under the clock
+   // alone. The caller's gas, where it has any, is not the call's.
+   struct VerifyCallOpen
+   {
+      VerifyCallOpen(TransactionContext& tc, const WasmConfigRow& limits)
+          : context(tc),
+            dbMode(std::exchange(tc.dbMode, DbMode::verify())),
+            wasmConfig(std::exchange(tc.impl->wasmConfig, limits)),
+            altMode(std::exchange(tc.impl->altMode, false)),
+            aborting(std::exchange(tc.aborting, false)),
+            firstAbort(std::exchange(tc.firstAbort, std::nullopt)),
+            fuel(std::exchange(tc.fuel, std::nullopt))
+      {
+         auto& impl = *tc.impl;
+         assert(!impl.verifyCall);
+         // The stack: what the caller has left after this call's charge,
+         // and no more than the limits for proofs give a claim's code.
+         // (The host function `call` gives the caller its stack back, as
+         // after any call.)
+         tc.remainingStack = std::min(tc.remainingStack, limits.vmOptions.max_stack_bytes);
+         // What the caller exported for its next call is not for this
+         // one: the callee imports no handle.
+         tc.exportedHandles.clear();
+         // The call's own count; what it runs is counted in the group of
+         // the service that asks as well (countCall).
+         impl.verifyCall.emplace();
+         impl.verifyCall->limit =
+             std::min(limits.numExecutionMemories, WasmConfigRow::maxExecutionMemories);
+         impl.verifyCall->alt = altMode;
+         std::lock_guard guard{impl.mutex};
+         assert(impl.asideExecutionContexts.empty() && impl.asideAltExecContexts.empty());
+         std::swap(impl.executionContexts, impl.asideExecutionContexts);
+         std::swap(impl.altExecContexts, impl.asideAltExecContexts);
+      }
+      ~VerifyCallOpen()
+      {
+         auto& impl = *context.impl;
+         {
+            // New instances for each such call: these go.
+            std::lock_guard guard{impl.mutex};
+            impl.executionContexts.clear();
+            impl.altExecContexts.clear();
+            std::swap(impl.executionContexts, impl.asideExecutionContexts);
+            std::swap(impl.altExecContexts, impl.asideAltExecContexts);
+         }
+         // The call's own count goes; what it counted in the caller's
+         // group stays counted there.
+         impl.verifyCall.reset();
+         impl.altMode    = altMode;
+         impl.wasmConfig = std::move(wasmConfig);
+         context.dbMode  = dbMode;
+         context.fuel    = fuel;
+         // What the call was told of aborts is forgotten with it. (The
+         // bytes of the abort that ended it, if one did, are in
+         // abortError for the caller, which is told of it: callService.)
+         context.aborting   = aborting;
+         context.firstAbort = std::move(firstAbort);
+         // No handle comes back from verify code.
+         context.importedHandles.clear();
+         context.exportedHandles.clear();
+      }
+      VerifyCallOpen(const VerifyCallOpen&)            = delete;
+      VerifyCallOpen& operator=(const VerifyCallOpen&) = delete;
+
+      TransactionContext&          context;
+      DbMode                       dbMode;
+      WasmConfigRow                wasmConfig;
+      bool                         altMode;
+      bool                         aborting;
+      std::optional<std::string>   firstAbort;
+      std::optional<std::uint64_t> fuel;
    };
 
    TransactionContext::TransactionContext(BlockContext&            blockContext,
@@ -715,6 +827,12 @@ namespace psibase
       {
          execCalledAction(callerFlags, action, atrace);
       }
+      else if (flags == CallFlags::runModeVerify)
+      {
+         // (the caller's flags do not reach the callee: no account calls
+         // it)
+         execVerifyCall(action, atrace);
+      }
       else
       {
          // Only a service whose code row allows the mode is called in it,
@@ -819,6 +937,67 @@ namespace psibase
    catch (const accounting::Cancelled&)
    {
       throw TimeoutException{};
+   }
+
+   // A SERVICE HAS A CLAIM CHECKED (doc/consensus/claims-build.md, 3.5):
+   // `call` with the flag value 3. The action is an action by hash (H.5,
+   // place 3): `service` 0 and the 32 bytes of the code's hash before the
+   // arguments, each refused in its own words. The node runs that code as
+   // it runs the code a transaction's claim names (3.2): found by V1 and
+   // V3 on the state as it is at the call, loaded under the limits for
+   // proofs as that state has them (V4), entered with no sender and no
+   // name, in the mode of a transaction's claim, with instances of its
+   // own that are let go when the call ends. The asker wrote its own
+   // account as the sender, as the rule of every call asks; the node
+   // hands on none of it and records none of it.
+   //
+   // What the code returned is the caller's to read: the node decides
+   // nothing (there is no V5 here) and records nothing, so a node that
+   // applies a block makes the call as the producer did.
+   //
+   // An abort made by the code is an answer too (callService tells the
+   // caller and does not end its run). Whatever else ends the call is the
+   // node's and ends the run of the service that asked.
+   //
+   // The Rust node's exec_verify_call, WITHOUT ITS BUDGET (VerifyCallOpen).
+   void TransactionContext::execVerifyCall(const Action& asked, ActionTrace& atrace)
+   {
+      auto& db = blockContext.db;
+      // Entered as a claim's code is: by nobody
+      Action action = asked;
+      action.sender = {};
+      if (tracing)
+         atrace.action = action;
+      const EnteredByHash byHash{action, codeNamed(action)};
+      ActionContext       ac = {*this, byHash.refusal.empty() ? byHash.handed : action, atrace};
+      try
+      {
+         check(byHash.refusal.empty(), Cause::argument, byHash.refusal);
+         // V1 and V3, with the claim's texts; then the limits for proofs,
+         // read from the state at this call
+         checkClaimedCode(db, byHash.codeHash);
+         const auto limits = db.kvGetOrDefault<WasmConfigRow>(
+             WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable));
+         // (the caller's context comes back when this is destroyed,
+         // however the call ends)
+         VerifyCallOpen open{*this, limits};
+         // The count, then V4 (the code is admitted and compiled under
+         // the limits for proofs where it is first loaded)
+         const Named named = byHash.codeHash;
+         countCall(named);
+         auto& ec = getExecutionContext(named);
+         ec.execCalled(0, ac);
+         // The code returned although code it called had aborted: the
+         // node's refusal, as for any service that goes on. It is asked
+         // here because what the call was told of aborts is forgotten
+         // with it.
+         failIfAborting();
+      }
+      catch (std::exception& e)
+      {
+         atrace.error = e.what();
+         throw;
+      }
    }
 
    // TODO: different wasmConfig, controlled by config file
@@ -933,18 +1112,37 @@ namespace psibase
 
    void TransactionContext::countCall(const Named& service)
    {
-      auto& called = impl->altMode ? impl->altCalledServices : impl->calledServices;
-      if (called.contains(service))
-         return;
-      auto limit = impl->altMode ? impl->altServiceLimit : impl->serviceLimit;
-      if (called.size() >= limit)
+      // While a service's call in the run mode `verify` is open the group
+      // is that of the service that asked.
+      const bool alt    = impl->verifyCall ? impl->verifyCall->alt : impl->altMode;
+      auto&      called = alt ? impl->altCalledServices : impl->calledServices;
+      auto       limit  = alt ? impl->altServiceLimit : impl->serviceLimit;
+      // The group has no room: its words, whichever kind is refused.
+      // (Accounts and the codes a service asked by their hashes are in
+      // the one set, so they have the one limit together.)
+      auto countInGroup = [&]
       {
-         if (!impl->altMode && impl->serviceLimitIsChains)
-            fail(Cause::limit, "service limit exceeded: at most " + std::to_string(limit) +
-                                   " services in one transaction");
-         fail(Cause::node, "exceeded maximum number of running services");
-      }
-      called.insert(service);
+         if (called.contains(service))
+            return;
+         if (called.size() >= limit)
+         {
+            if (!alt && impl->serviceLimitIsChains)
+               fail(Cause::limit, "service limit exceeded: at most " + std::to_string(limit) +
+                                      " services in one transaction");
+            fail(Cause::node, "exceeded maximum number of running services");
+         }
+         called.insert(service);
+      };
+      if (!impl->verifyCall)
+         return countInGroup();
+      auto& call = *impl->verifyCall;
+      if (call.codes.contains(service))
+         return;
+      // The call's own count is asked first, with 3.2's words
+      check(call.codes.size() < call.limit, Cause::node,
+            "exceeded maximum number of running services");
+      countInGroup();
+      call.codes.insert(service);
    }
 
    std::vector<char> TransactionContext::calledServices() const
@@ -997,9 +1195,16 @@ namespace psibase
       // because the count starts again with each execution and a context
       // is not forbidden to run more than one (the tests of the storage
       // timeouts do): instances would then outnumber the names counted.
+      //
+      // While a service's call in the run mode `verify` is open the two
+      // maps are the call's, and the caller's instances are kept aside:
+      // they are counted here all the same, so that the number is of
+      // every instance the context has, and they keep their memories.
+      const auto asideOwn = impl->asideExecutionContexts.size();
+      const auto aside    = asideOwn + impl->asideAltExecContexts.size();
       check(impl->executionContexts.size() < blockContext.systemContext.executionMemories.size(),
             Cause::node, "exceeded maximum number of running services");
-      if (impl->executionContexts.size() + impl->altExecContexts.size() >=
+      if (impl->executionContexts.size() + impl->altExecContexts.size() + aside >=
           blockContext.systemContext.executionMemories.size())
       {
          if (  // It's only on replay that we need to suppress subjective errors.
@@ -1023,9 +1228,11 @@ namespace psibase
       // alt modules take memories from the back, to avoid
       // interleaving with the regular modules, so they can
       // be cleared safely.
+      // (The instances of an open verify call are not alt: they take the
+      // memories after those of the caller's own that are kept aside.)
       auto  memidx = impl->altMode ? blockContext.systemContext.executionMemories.size() -
                                          impl->altExecContexts.size() - 1
-                                   : impl->executionContexts.size();
+                                   : asideOwn + impl->executionContexts.size();
       auto& memory = blockContext.systemContext.executionMemories[memidx];
       // In a verify run the first code a check enters is the one that was
       // named; every other is code it called (for a producer's claim it is
@@ -1053,6 +1260,10 @@ namespace psibase
       for (auto& [_, ec] : executionContexts)
          ec.asyncTimeout();
       for (auto& [_, ec] : altExecContexts)
+         ec.asyncTimeout();
+      for (auto& [_, ec] : asideExecutionContexts)
+         ec.asyncTimeout();
+      for (auto& [_, ec] : asideAltExecContexts)
          ec.asyncTimeout();
    }
 

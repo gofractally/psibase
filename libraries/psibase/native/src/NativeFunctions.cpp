@@ -1792,6 +1792,14 @@ namespace psibase
             check(self.dbMode.isSync && !self.dbMode.isSubjective && !self.dbMode.indexThread,
                   Cause::refused, "Can only change run mode in a transaction");
          }
+         else if (flags == CallFlags::runModeVerify)
+         {
+            // A service has a claim checked (claims-build.md, 3.5): from a
+            // transaction's run and from a node's own runs. Verify code of
+            // either kind calls verify code with no flag.
+            check(!self.dbMode.verifyOnly, Cause::refused,
+                  "Can only change run mode in a transaction");
+         }
          else if (flags != CallFlags::none)
          {
             fail(Cause::argument, "Invalid call flags: " + std::to_string(flagsRaw));
@@ -1825,7 +1833,13 @@ namespace psibase
                if (!tc.serviceAbort || tc.blockContext.deferral)
                   throw;
                tc.serviceAbort = false;
-               tc.aborting     = true;
+               // The abort of code a service had asked (claims-build.md,
+               // 3.5) is an answer: the caller is told and its run goes
+               // on. The code wrote nothing and its instances are gone.
+               // The abort of any other callee fails the transaction
+               // whatever the caller does next.
+               if (flags != CallFlags::runModeVerify)
+                  tc.aborting = true;
                return true;
             }
             // A service that was told of an abort must itself abort. One
@@ -1838,7 +1852,12 @@ namespace psibase
          {
             // -size(error) - 1: negative says this is the error and not the
             // result, and an empty error (-1) is not an empty result (0).
-            setResult(self, std::vector<char>(tc.abortError));
+            // (the abort of code a service had asked is an answer: nothing
+            // of it is kept for a later abort)
+            if (flags == CallFlags::runModeVerify)
+               setResult(self, std::exchange(tc.abortError, {}));
+            else
+               setResult(self, std::vector<char>(tc.abortError));
             return -static_cast<std::int32_t>(self.result_value.size()) - 1;
          };
 

@@ -14,13 +14,6 @@
 // same text: psizam-called-services-probe.wat and psizam-idle-service.wat.
 //
 // Where the C++ answer differs from the file, the C++ is wrong.
-//
-// ONE CASE IS OF A RULE THIS NODE PROGRAM DOES NOT HAVE YET (`lacking`
-// below, doc/consensus/cpp-follows.md): a service that asks code by its
-// hash, the flag value 3 of `call`. It must end with this program's
-// refusal of that flag and in no other way, so the case is run like every
-// other on the day the program has the rule, and this test fails until
-// its name is taken out of the list.
 
 #include <catch2/catch_all.hpp>
 
@@ -330,11 +323,6 @@ namespace
       }
    };
 
-   // The cases of a rule this node program does not have yet, by name,
-   // and the words each must end with until it has
-   const std::string_view lacking[]     = {"code asked by its hash is not told"};
-   const std::string_view lackingEnding = "Invalid call flags: 3";
-
    const bool registered = []
    {
       ExecutionContext::registerHostFunctions();
@@ -405,16 +393,7 @@ TEST_CASE("What getCalledServices tells a service is what the vectors say", "[ca
                                                   .service = root,
                                                   .method  = MethodNumber{method},
                                                   .rawData = script(calls, idleHash)});
-      bool lacked = false;
-      for (const auto& lacks : lacking)
-         lacked = lacked || lacks == name;
-      if (lacked)
-      {
-         REQUIRE(item.HasMember("answer"));
-         ++answered;
-         CHECK(ended.error == std::string{lackingEnding});
-      }
-      else if (item.HasMember("answer"))
+      if (item.HasMember("answer"))
       {
          ++answered;
          INFO("failed with: " << ended.error.value_or("(nothing: it ended)"));

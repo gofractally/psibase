@@ -19,6 +19,7 @@ namespace psibase
 {
 
    struct TransactionContextImpl;
+   struct VerifyCallOpen;
 
    // TODO: handle unpacking within TransactionContext?
    //       * Verify unpack of signed, no extra fields
@@ -271,6 +272,9 @@ namespace psibase
       // A root action entered through `called`, after the execution's
       // limits were read.
       void execRootCalled(uint64_t callerFlags, const Action& action, ActionTrace& atrace);
+      // A service's call in the run mode `verify` (CallFlags::runModeVerify)
+      void execVerifyCall(const Action& asked, ActionTrace& atrace);
+      friend struct VerifyCallOpen;
       void prepareCode(const Checksum256&                            hash,
                        std::uint8_t                                  vmVersion,
                        const std::function<std::span<const char>()>& code,
