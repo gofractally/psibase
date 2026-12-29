@@ -3539,6 +3539,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ed610a8d5e63d9c0e31300e8fdb55104c5f21e422743a9dc74848fa8317fd2"
 
 [[package]]
+name = "verify-wasm"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-system-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+]
+
+[[package]]
+name = "verify-wasm-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-system-workspace-hack",
+ "verify-wasm",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

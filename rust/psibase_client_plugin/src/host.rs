@@ -130,9 +130,9 @@ pub struct Applied {
 /// claim and the proof are the plugin's bytes: no host interprets them, and
 /// they have no part in which keys sign.
 ///
-/// The verify service is constrained by the host, not by the plugin: an
-/// app's plugin may name only its own account or an account installed by
-/// the same package as the app, and never one of the chain's key verifiers.
+/// The host allows an app's own account, its package's services under the
+/// same owner, and the shared `verify-wsm` service while it is delegated
+/// to `root`. Key verifiers are always excluded.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Evidence {
     /// The account of a verify service.
@@ -764,9 +764,8 @@ impl SharedTransaction {
     ///   or a plugin serving a request the opener made for this
     ///   transaction. The handle alone is not enough;
     /// - each piece is the ATTACHING plugin's: its verify service must be
-    ///   that plugin's app's own account or one its package installed with
-    ///   it (see [`Evidence`]), never a key verifier. A plugin cannot
-    ///   attach another package's verifier, and cannot say whose a piece is;
+    ///   allowed for the attaching app (see [`Evidence`]). A plugin cannot
+    ///   choose which app an attachment belongs to.
     /// - the bounds ([`MAX_EVIDENCE`], [`MAX_PROOFS_TOTAL`], [`MAX_CLAIM`])
     ///   are the transaction's, over everybody who attaches;
     /// - a transaction with evidence is signed only when it needs no

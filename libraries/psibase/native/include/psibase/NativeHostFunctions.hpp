@@ -53,6 +53,7 @@
    X(readFile)                           \
    X(emitEvent)                          \
    X(sha256)                             \
+   X(verifyWasm)                         \
    X(indexEvent)                         \
    X(indexSetRoot)                       \
    X(indexGasStated)

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WasmPow · Search ranges</title>
+<style>
+*{box-sizing:border-box}
+body{background:radial-gradient(ellipse at top left,#15382d,transparent 65%),#071511;color:#f6f3e9;margin:0;font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1030px;margin:auto;padding:4vh 5vw 6vh}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ecc27850;margin-bottom:26px;padding-bottom:15px}
+header strong{font-size:20px;letter-spacing:-.04em}
+header span,h2{color:#ebc47a;text-transform:uppercase;letter-spacing:.13em;font-size:12px}
+h1{font:normal clamp(32px,4.6vw,54px)/1.1 Georgia,serif;margin:0 0 12px;color:#ffe8b3}
+p,footer{color:#b8c9bf;font-size:14px;max-width:75ch}
+form,.figures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin:26px 0}
+label,.figures div{font-size:13px;font-weight:550;color:#c5d2c8}
+input{display:block;width:100%;min-width:0;padding:10px 12px;margin-top:6px;border:1px solid #b497665e;border-radius:7px;background:#05110e;color:white;font:600 17px system-ui}
+input:focus{outline:2px solid #eec97e}
+.figures{padding:20px 0;border-block:1px solid #ecc27845}
+output{display:block;font-size:clamp(21px,3.15vw,33px);color:#fff8dd;letter-spacing:-.04em;overflow-wrap:anywhere}
+h2{margin:30px 0 7px}
+.row{display:grid;grid-template-columns:190px 1fr minmax(95px,auto);gap:16px;align-items:center;margin:16px 0;font-size:14px}
+.track{height:17px;background:#ffffff10;border-radius:4px}
+.track i{display:block;background:linear-gradient(90deg,#a96b2b,#f9d590);border-radius:4px;height:100%}
+.row:first-child i{background:linear-gradient(90deg,#218465,#8ee6ba)}
+.row:first-child span{color:#8ee6ba;font-weight:600}
+.row b{text-align:right}
+#note,#time{font-size:15px;color:#f3dbac}
+aside{margin-top:20px;padding:1px 18px;background:#ffffff06;border-left:2px solid #619e83}
+footer{border-top:1px solid #ecc27845;padding-top:16px;margin-top:24px;font-size:13px}
+a{color:#86e8b9}
+@media(max-width:710px){form,.figures{grid-template-columns:1fr 1fr;gap:14px}.row{grid-template-columns:1fr auto;gap:4px}.row .track{grid-area:2/1/3/3}.row b{grid-column:2;grid-row:1}header span{font-size:10px}main{padding:22px 5vw}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>WasmPow</strong><span>Model only · no payments</span></header>
+<h1>How much is a search range worth?</h1>
+<p>WasmPow adds the reward shares from every accepted proof. The reels show the strongest proof of a spin. Compare the total with two hypothetical rules that keep only one winner per range or group of attempts.</p>
+<form id="inputs" onsubmit="return false">
+<label>Nonce attempts<input required id="attempts" type="number" min="1" max="1000000000" value="1000000"></label>
+<label>Target bits<input required id="bits" type="number" min="4" max="24" value="14"></label>
+<label>Attempts per group<input required id="batch" type="number" min="1" max="1000000000" value="10000"></label>
+<label>Attempts per second<input required id="speed" type="number" min="1" max="1000000000" value="4690"></label>
+</form>
+<section class="figures">
+<div>Expected valid proofs<output id="hits"></output></div>
+<div>Chance of ≥1 win<output id="win"></output></div>
+<div>Chance of ≥1 jackpot<output id="jackpot"></output></div>
+<div>Active mining time<output id="seconds"></output></div>
+</section>
+<h2>Expected reward shares</h2>
+<p>At difficulty <var>d</var>, a hash <var>H</var> below 2<sup>256 − d</sup> earns min(1,000, 2<sup>256 − d</sup> / (<var>H</var> + 1)) shares, rounded down to four decimal places. Each qualifying proof averages about 7.9077 shares.</p>
+<section id="comparison">
+<div class="row"><span>All winners · current rule</span><div class="track"><i></i></div><b></b></div>
+<div class="row"><span>Best proof in the range</span><div class="track"><i></i></div><b></b></div>
+<div class="row"><span id="batchLabel">Best proof per group</span><div class="track"><i></i></div><b></b></div>
+</section>
+<p id="note"></p>
+<aside><p id="time"></p></aside>
+<h2>Hypothetical reservation fee</h2>
+<p>WasmPow charges no reservation fee. Try a price per million attempts to see the reward weight needed to cover that cost.</p>
+<form id="pricing" onsubmit="return false">
+<label>POW per million tries<input required id="fee" type="number" min="0" max="1000000" step="any" value="0"></label>
+<label>Other reward shares<input required id="others" type="number" min="1" max="1000000000" step="0.0001" value="10000"></label>
+<div>Total fee in POW<output id="price"></output></div>
+<div>Shares to cover fee<output id="cover"></output></div>
+</form>
+<p>For a fixed pool of 100 POW, a miner with W reward shares receives 100 × W / (W + other shares). The fee calculation assumes a single five-minute epoch and excludes electricity, network costs and final token rounding.</p>
+<footer>Assumes independent uniform hashes, fixed difficulty and a complete search. For a weight m from 1 to 1,000, the chance of earning at least m on one or more of N attempts is approximately 1 − (1 − 2⁻ᵈ / m)ᴺ. Integrating this probability gives the expected best weight. For one qualifying proof the mean before rounding is 1 + ln(1,000) ≈ 7.907755. Estimates include the effect of rounding each proof down. All calculations run locally. No mining or transactions take place.</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const num = id => el(id).valueAsNumber;
+const show = (id, value) => { el(id).textContent = value };
+const fmt = (n, decimals = 2) => n && n < 10 ** -decimals ? n.toPrecision(3) : n.toLocaleString("en-US",{maximumFractionDigits:decimals});
+const pct = p => p >= .99995 ? ">99.99%" : fmt(100*p)+"%";
+const cap = 1000, unit = .0001;
+const reach = (p, count, weight) => -Math.expm1(count * Math.log1p(-p / weight));
+
+// A single winner's mean is 1 + ln(cap). For the strongest of N attempts,
+// integrate its survival probability using Simpson's rule with weight = exp(x).
+function best(p, count) {
+    if (!count) return 0;
+    const first = reach(p,count,1), last = reach(p,count,cap);
+    let integral = p * Math.log(cap);
+    if (count > 1) {
+        const steps = 1024, dx = Math.log(cap) / steps;
+        let sum = first + cap * last;
+        for (let i = 1; i < steps; i++) {
+            const weight = Math.exp(i * dx);
+            sum += (i % 2 ? 4 : 2) * weight * reach(p,count,weight);
+        }
+        integral = dx * sum / 3;
+    }
+    // Flooring to 0.0001 replaces the integral with a right-endpoint sum.
+    // Euler–Maclaurin avoids evaluating 9,990,000 cutoffs per input change.
+    const slope = w => -count * p / (w*w) * Math.exp((count-1) * Math.log1p(-p/w));
+    const correction = unit * (last - first) / 2 + unit**2 * (slope(cap) - slope(1)) / 12;
+    return Math.min(cap, first + integral + correction);
+}
+function recalc() {
+    const n = num("attempts"), d = num("bits"), b = num("batch"), speed = num("speed");
+    const valid = el("inputs").checkValidity();
+    if (valid) {
+        const p = 2 ** -d;
+        const all = best(p,1)*n;
+        const batches = Math.floor(n/b)*best(p,b)+best(p,n%b);
+        const values = [all,best(p,n),batches];
+        document.querySelectorAll(".row").forEach((row,i) => {
+            row.querySelector("i").style.width = Math.min(100,values[i]/all*100)+"%";
+            row.querySelector("b").textContent = fmt(values[i],4);
+        });
+        show("batchLabel",n <= b ? "Best in one group" : "Best in each of "+fmt(Math.ceil(n/b))+" groups");
+        show("hits",fmt(n*p));
+        show("win",pct(reach(p,n,1)));
+        show("jackpot",pct(reach(p,n,cap)));
+        show("seconds",fmt(n/speed,1)+" s");
+        show("note","Keeping only the best proof in the range retains "+fmt(100*values[1]/all)+"% of the expected weight. Keeping one per group retains "+fmt(100*batches/all)+"%.");
+        show("time","With three-second spins and 2.35 seconds between mining windows, this range takes at least "+fmt(n/speed+2.35*(Math.ceil(n/(speed*3))-1),1)+" s. The miner sends up to 32 winners together. Full batches, round changes and wallet delays can add time.");
+    } else {
+        show("batchLabel","Best proof per group");
+        for (const id of ["hits","win","jackpot","seconds","time"]) show(id,"—");
+        document.querySelectorAll(".row").forEach(row => {
+            row.querySelector("i").style.width = "0";
+            row.querySelector("b").textContent = "—";
+        });
+        show("note","Enter positive whole numbers and a target between 4 and 24 bits.");
+    }
+    const fee = n * num("fee") / 1e6;
+    const ok = valid && el("pricing").checkValidity();
+    show("price",ok ? fmt(fee,4) : "—");
+    show("cover",!ok ? "—" : fee>=100 ? "Impossible" : fmt(Math.ceil(fee * num("others") / (100 - fee) / unit) * unit,4));
+}
+document.addEventListener("input",recalc);
+recalc();
+</script>
+</body>
+</html>

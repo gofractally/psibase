@@ -95,6 +95,7 @@ fn metered_runtimes() -> Result<&'static Runtimes<NativeFunctions>> {
 /// at its interrupt flag (plan T32, `budget.rs`). Nothing if no engine was
 /// made yet.
 pub fn tick_engines() {
+    psizam::engine::dynamic::tick();
     if let Ok(runtimes) = runtimes() {
         runtimes.tick();
     }

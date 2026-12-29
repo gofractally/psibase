@@ -27,6 +27,7 @@
             "packages/user/Contacts/ui",
             "packages/user/Invite/ui",
             "packages/user/Mining/ui",
+            "packages/user/WasmPow/ui",
             "packages/user/Profiles/ui",
             "packages/user/Forum/ui",
             "packages/user/Www/ui",

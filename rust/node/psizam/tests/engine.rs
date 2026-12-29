@@ -157,15 +157,19 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (30 and 8 the C++ node has, and 4 it does not have yet: the three
-    // of index requests and `sha256`)
-    assert_eq!(imports.len(), 42);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 34);
+    // 30 original chain functions, 8 local and 5 more chain functions
+    // for index requests, SHA-256 and dynamic verification.
+    assert_eq!(imports.len(), 43);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 35);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[21], "kvGetStorageUsage");
     assert_eq!(names[29], "emitEvent");
     assert_eq!(names[37], "eventsWait");
+    let verify = imports.iter().find(|i| i.name == "verifyWasm").unwrap();
+    assert!(!verify.local);
+    assert_eq!(verify.params, &[0x7f, 0x7f, 0x7f, 0x7f, 0x7e]);
+    assert_eq!(verify.results, &[0x7f]);
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
@@ -681,6 +685,7 @@ impl Host for Typed {
         index_set_root(root: Span) -> ();
         index_gas_stated() -> u64;
         sha256(data: Span, out: Ptr<[u8; 32]>) -> ();
+        verify_wasm(code: Span, input: Span, fuel: u64) -> u32;
     }
 }
 

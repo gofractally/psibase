@@ -26,6 +26,7 @@
 
 pub mod cache;
 pub mod config;
+pub mod dynamic;
 mod error;
 mod host;
 mod native_stack;

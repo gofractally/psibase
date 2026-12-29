@@ -323,6 +323,8 @@ host_functions! {
     /// of its input alone: the same in every kind of run, and no state is
     /// kept between calls (the whole input is given in one call).
     chain fn sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
+    /// One isolated computation per verification. Returns the result size.
+    chain fn verify_wasm = "verifyWasm" (code: Span, input: Span, fuel: u64) -> u32;
 }
 
 /// The host functions of `T` as an engine registers them, after checking
