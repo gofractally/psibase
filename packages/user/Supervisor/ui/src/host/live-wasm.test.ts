@@ -514,6 +514,19 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
         changed.host.end();
     });
 
+    it("a plugin has ANOTHER PACKAGE's module run for its own app, named by the hash of its bytes: the package's site is fetched, the vault is told the plugin's app, and the real broker refuses a hash that is not one", async () => {
+        const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "2a", sealed: ["00ff"] } }));
+        const board = await h.page();
+        expect(await board.call("sealed_shared", { hash: HASH, method: "sum", count: 1, args: "07" })).toEqual(["declined 0", "result 2a", "sealed 00ff"]);
+        expect(h.fetched).toEqual(["tools/prove"]);
+        const request = { op: "ks/sealed-run", app: "board", hash: HASH, method: "sum", records: ["0000ff"], args: "07" };
+        expect(h.asked).toEqual([request, { ...request, module: MODULE }]);
+        await expect(board.call("sealed_shared", { hash: "0".repeat(64), method: "sum", count: 0, args: "" })).rejects.toThrow(/tools's sealed module prove is not the build that is named/);
+        await expect(board.call("sealed_shared", { hash: HASH.toUpperCase(), method: "sum", count: 0, args: "" })).rejects.toThrow(/the hash is the SHA-256 of the module's bytes: 64 of 0-9 and a-f/);
+        expect(h.asked).toHaveLength(2);
+        h.host.end();
+    });
+
     it("the real broker refuses what is no sealed run, and a run with nobody signed in, before any host is asked", async () => {
         const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "", sealed: [] } }));
         await expect((await h.page()).call("sealed", { method: "Sum", count: 0, args: "" })).rejects.toThrow(/a method is 1 to 64 of a-z, 0-9 and `_`, the first a letter/);

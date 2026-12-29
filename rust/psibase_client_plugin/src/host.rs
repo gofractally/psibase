@@ -416,6 +416,10 @@ crate::interface! {
         /// `method` of the asking plugin's app's sealed module `module`,
         /// run on the opened `records` and `args`. Use [`sealed_run`].
         fn sealed_run(module: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
+        /// `method` of the sealed module `module` of `package`'s site,
+        /// whose bytes have the SHA-256 `hash`, run for the asking
+        /// plugin's app. Use [`sealed_run_shared`].
+        fn sealed_run_shared(package: String, module: String, hash: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
         // ---- the keys under THIS app's own sub-seeds (see [`vault_sign`]):
         // a wallet's. Only for the app's own plugin, inside a call the
         // app's own page began; a host without a vault answers "no such
@@ -894,6 +898,34 @@ pub fn sealed_run_fault(
     None
 }
 
+/// Whether `hash` is how a sealed module of another package is named:
+/// the SHA-256 of its bytes as 64 characters of `0-9` and `a-f`.
+pub fn is_sealed_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Why these arguments are not a sealed run of another package's module
+/// the contract allows; None: they are one. As [`sealed_run_fault`], and
+/// the hash is [`is_sealed_hash`]. Whether the package is an app's name
+/// is the broker's to say.
+pub fn sealed_run_shared_fault(
+    module: &str,
+    hash: &str,
+    method: &str,
+    records: impl ExactSizeIterator<Item = usize>,
+    args: usize,
+) -> Option<String> {
+    if !is_sealed_hash(hash) {
+        return Some(
+            "the hash is the SHA-256 of the module's bytes: 64 of 0-9 and a-f".to_string(),
+        );
+    }
+    sealed_run_fault(module, method, records, args)
+}
+
 /// RUNS `method` OF A SEALED MODULE OF THE ASKING PLUGIN'S APP in the
 /// user's vault, on records that module sealed before.
 ///
@@ -935,6 +967,44 @@ pub fn sealed_run(
     args: Vec<u8>,
 ) -> Call<SealedAnswer> {
     api::Proxy(Remote::new(HOST)).sealed_run(module.to_string(), method.to_string(), records, args)
+}
+
+/// RUNS `method` OF A SEALED MODULE THAT ANOTHER PACKAGE PUBLISHES, for
+/// the asking plugin's app: code many apps share, such as a prover, kept
+/// once on its publisher's site (`/client/sealed/<module>.wasm` of
+/// `package`).
+///
+/// THE MODULE IS NAMED BY ITS HASH: `hash` is the SHA-256 of its bytes,
+/// 64 characters of `0-9` and `a-f`, as `sha256sum` prints it. The host
+/// runs the file only if it is those bytes. Another package's code has no
+/// other name here: its publisher could otherwise change what runs over
+/// this app's new secrets, and a changed module could put a secret into a
+/// result this app then publishes.
+///
+/// EVERYTHING ELSE IS [`sealed_run`]'s. The key is THIS APP's: what the
+/// module seals for this app opens for this app running those bytes
+/// alone, and not for the publisher's own app or any other app that runs
+/// them. What comes out is whatever the module's methods say: an app that
+/// needs rules of its own has a module of its own, which may call shared
+/// code as a library (packages/user/Vault/README.md, "Sealed runs").
+/// Fails `host` also where the package's site has another build than the
+/// one named.
+pub fn sealed_run_shared(
+    package: &str,
+    module: &str,
+    hash: &str,
+    method: &str,
+    records: Vec<Vec<u8>>,
+    args: Vec<u8>,
+) -> Call<SealedAnswer> {
+    api::Proxy(Remote::new(HOST)).sealed_run_shared(
+        package.to_string(),
+        module.to_string(),
+        hash.to_string(),
+        method.to_string(),
+        records,
+        args,
+    )
 }
 
 /// THE EXTENDED PUBLIC KEY (65 bytes: a compressed point, then a chain

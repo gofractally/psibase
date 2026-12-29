@@ -761,14 +761,27 @@ output:  u32le(count) || count x (u32le(len) || record to seal) || public result
 
 A plugin calls `psibase_client_plugin::host::sealed_run(module, method,
 records, args)`. The module is a file of the plugin's own app's site,
-`/client/sealed/<module>.wasm`: a plugin can run no other app's module.
-Supervisor fetches the file, names the app and the hash of the bytes it
-fetched to the vault, and sends the bytes when the vault asks
-(`Supervisor/ui/src/host/sealed-run.ts`). The broker lets only a plugin ask,
-for what its own app's view asked it or it does by itself
+`/client/sealed/<module>.wasm`. Supervisor fetches the file, names the app
+and the hash of the bytes it fetched to the vault, and sends the bytes when
+the vault asks (`Supervisor/ui/src/host/sealed-run.ts`). The broker lets
+only a plugin ask, for what its own app's view asked it or it does by itself
 (`rust/psibase_broker`, `sealed_run_call`). The answer is `{ declined,
 result, sealed }`: a module's own refusal is an answer (`declined` is its
 code), not a failure.
+
+**A module that another package publishes** *(the owner, 2026-12-29)*: code
+that many apps share, kept once. A plugin calls
+`host::sealed_run_shared(package, module, hash, method, records, args)`.
+Supervisor fetches `/client/sealed/<module>.wasm` from `package`'s site and
+hands it on only if its SHA-256 is `hash` (64 of `0-9` and `a-f`, as
+`sha256sum` prints it). Another package's code has no other name: its
+publisher could otherwise change what runs over the app's new secrets. The
+vault's call is the same one, and `app` is still the app whose plugin asks.
+So the key is the asker's: the publisher's own app, or any other app that
+runs the same bytes, opens nothing of it. The runner keeps one compiled copy
+of those bytes for every app that names them. What comes out is whatever
+the module's methods say: an app that needs rules of its own has a module of
+its own.
 
 ### What is tested, and what is not built
 

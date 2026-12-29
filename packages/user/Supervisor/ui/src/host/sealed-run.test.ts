@@ -78,6 +78,10 @@ const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: b
 };
 
 const SUM = { module: "amounts", method: "sum", records: [RECORD], args: ARGS };
+const OTHER_BUILD = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 9, 9]);
+const OTHER_HASH = createHash("sha256").update(OTHER_BUILD).digest("hex");
+const PROVE = { package: "tools", module: "prove", hash: HASH, method: "sum", records: [RECORD], args: ARGS };
+const SHARED = { method: "sealed_run_shared" } as Partial<HostCall>;
 
 describe("the host call `sealed_run`", () => {
     it("runs the module of the app WHOSE PLUGIN ASKS, from that app's own site, and names that app to the vault: an argument that names an app or an account is not read", async () => {
@@ -216,5 +220,61 @@ describe("the host call `sealed_run`", () => {
             expect(String((await h.ask("notes", SUM))?.value)).toContain("no such method: sealed_run");
             expect(h.asked).toEqual([]);
         }
+    });
+});
+
+describe("the host call `sealed_run_shared`", () => {
+    it("runs ANOTHER PACKAGE's module, from that package's site, FOR THE APP WHOSE PLUGIN ASKS: the vault is told the asker and the hash, and nothing of the package", async () => {
+        const h = made(runs, { site: { "tools/prove": MODULE } });
+        expect(await h.ask("notes", PROVE, SHARED)).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [SEALED] } });
+        expect(h.fetched).toEqual(["tools/client/sealed/prove.wasm"]);
+        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", app: "notes", hash: HASH, module: MODULE, method: "sum", records: [RECORD], args: ARGS });
+        expect(h.asked.map((request) => request.app)).toEqual(["notes", "notes"]);
+    });
+
+    it("hands the vault nothing where the package's site has another build than the one named, and asks the site again the next time", async () => {
+        const h = made(runs, { site: { "tools/prove": OTHER_BUILD } });
+        const said = await h.ask("notes", PROVE, SHARED);
+        expect(said?.method).toBe("error");
+        expect(String(said?.value)).toBe(`host: sealed_run: tools's sealed module prove is not the build that is named: its site has ${OTHER_HASH}, and ${HASH} is named`);
+        expect(h.asked).toEqual([]);
+        h.site["tools/prove"] = MODULE;
+        expect(await h.ask("notes", PROVE, SHARED)).toMatchObject({ method: "ok" });
+        expect(h.fetched).toHaveLength(2);
+    });
+
+    it("fetches the package's file once more where the one kept from before is another build, and once only", async () => {
+        const h = made(runs, { site: { "tools/prove": OTHER_BUILD } });
+        expect(await h.ask("notes", { ...PROVE, hash: OTHER_HASH }, SHARED)).toMatchObject({ method: "ok" });
+        h.site["tools/prove"] = MODULE;
+        expect(await h.ask("notes", PROVE, SHARED)).toMatchObject({ method: "ok" });
+        expect(h.fetched).toHaveLength(2);
+        expect(String((await h.ask("notes", { ...PROVE, hash: OTHER_HASH }, SHARED))?.value)).toContain("is not the build that is named");
+        expect(h.fetched).toHaveLength(3);
+        expect(h.asked.map((request) => request.hash)).toEqual([OTHER_HASH, OTHER_HASH, HASH, HASH]);
+    });
+
+    it("says what is wrong with the package or the hash, and asks nobody", async () => {
+        const h = made(runs, { site: { "tools/prove": MODULE } });
+        for (const wrong of [{ package: "Tools" }, { package: "" }, { package: "a/b" }, { package: undefined }, { hash: HASH.slice(1) }, { hash: HASH.toUpperCase() }, { hash: `${HASH.slice(0, 63)}g` }, { hash: undefined }]) {
+            const said = await h.ask("notes", { ...PROVE, ...wrong }, SHARED);
+            expect(said?.method).toBe("error");
+            expect(String(said?.value)).toMatch(/^host: sealed_run_shared: the (package is not an app's name|hash is the SHA-256 of the module's bytes)/);
+        }
+        expect(h.fetched).toEqual([]);
+        expect(h.asked).toEqual([]);
+    });
+
+    it("is `sealed_run` in everything else: a package and a hash in the arguments of `sealed_run` are not read, and the vault's words name the package's module", async () => {
+        const h = made(runs, { site: { "notes/prove": MODULE, "tools/prove": OTHER_BUILD } });
+        expect(await h.ask("notes", { ...PROVE, hash: OTHER_HASH })).toMatchObject({ method: "ok" });
+        expect(h.fetched).toEqual(["notes/client/sealed/prove.wasm"]);
+        expect(h.asked[0].hash).toBe(HASH);
+        const refuses = made(() => ({ ok: false, code: "invalid-input", detail: { reason: "not-sealed-here", index: 0 } }), { site: { "tools/prove": MODULE } });
+        expect(String((await refuses.ask("notes", PROVE, SHARED))?.value)).toBe("host: sealed_run_shared: record 0 was not sealed by tools's prove for this app and account, or was changed");
+        const reads = made(runs, { site: { "tools/prove": MODULE } });
+        reads.inner.open.set(7, { channel: { app: "home", send: () => undefined }, id: 1, reads: true });
+        expect(String((await reads.ask("notes", PROVE, { ...SHARED, root: 7 }))?.value)).toContain("host: sealed_run_shared: ");
+        expect(reads.asked).toEqual([]);
     });
 });

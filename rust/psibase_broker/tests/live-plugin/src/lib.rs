@@ -15,6 +15,17 @@ thread_local! {
     static SENT_MORE: Signal = Signal::new();
 }
 
+fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    [
+        format!("declined {}", said.declined),
+        format!("result {}", hex(&said.result)),
+    ]
+    .into_iter()
+    .chain(said.sealed.iter().map(|one| format!("sealed {}", hex(one))))
+    .collect()
+}
+
 interface! {
     pub trait Api = "board" {
         /// The query's bytes and then the text, again whenever it is written.
@@ -67,6 +78,9 @@ interface! {
         /// `sealed` and its bytes in hex for each record the module had
         /// sealed.
         fn sealed(method: String, count: u32, args: Vec<u8>) -> Vec<String>;
+        /// The same of the sealed module `prove` that the package `tools`
+        /// publishes, named by `hash` (`host::sealed_run_shared`).
+        fn sealed_shared(hash: String, method: String, count: u32, args: Vec<u8>) -> Vec<String>;
     }
 }
 
@@ -210,16 +224,22 @@ impl ApiHandler for Board {
             .collect())
     }
     async fn sealed(&self, method: String, count: u32, args: Vec<u8>) -> Result<Vec<String>> {
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let records = (0..count).map(|n| vec![n as u8, 0, 255]).collect();
-        let said = host::sealed_run("amounts", &method, records, args).await?;
-        Ok([
-            format!("declined {}", said.declined),
-            format!("result {}", hex(&said.result)),
-        ]
-        .into_iter()
-        .chain(said.sealed.iter().map(|one| format!("sealed {}", hex(one))))
-        .collect())
+        Ok(sealed_said(
+            host::sealed_run("amounts", &method, records, args).await?,
+        ))
+    }
+    async fn sealed_shared(
+        &self,
+        hash: String,
+        method: String,
+        count: u32,
+        args: Vec<u8>,
+    ) -> Result<Vec<String>> {
+        let records = (0..count).map(|n| vec![n as u8, 0, 255]).collect();
+        Ok(sealed_said(
+            host::sealed_run_shared("tools", "prove", &hash, &method, records, args).await?,
+        ))
     }
 }
 

@@ -257,6 +257,7 @@ pub const APP_PUBLISH: &str = "app_publish";
 pub const APP_SEAL: &str = "app_seal";
 pub const APP_OPEN: &str = "app_open";
 pub const SEALED_RUN: &str = "sealed_run";
+pub const SEALED_RUN_SHARED: &str = "sealed_run_shared";
 /// THE DOCK'S APP: the one app whose data the host's OWN SHELL may have
 /// sealed and opened ([`AppSealCall::of_the_shell`]), as the dock in a
 /// browser asks as itself and as no other app
@@ -1831,7 +1832,7 @@ impl Broker {
             if matches!(call.method.as_str(), APP_SEAL | APP_OPEN) {
                 return self.app_seal_call(call);
             }
-            if call.method == SEALED_RUN {
+            if matches!(call.method.as_str(), SEALED_RUN | SEALED_RUN_SHARED) {
                 return self.sealed_run_call(call);
             }
             // And whose key is queued to be published: the app's own, asked by its own view's chain.
@@ -3406,15 +3407,18 @@ impl Broker {
         }
     }
 
-    /// Safety: a plugin has a sealed module of ITS OWN APP run by its
-    /// user's vault. Decided here, for every host: only a PLUGIN asks;
+    /// Safety: a plugin has a sealed module run by its user's vault FOR
+    /// ITS OWN APP: a module of its own app's site ([`SEALED_RUN`]) or a
+    /// module of another package's site that it names by the hash of its
+    /// bytes ([`SEALED_RUN_SHARED`]). Decided here, for every host: only a PLUGIN asks;
     /// somebody is signed in; it is for what the app's own view asked its
     /// plugin or the plugin does by itself, never for a request another
     /// module made of it ([`Broker::asker_of`]); the request is within
     /// the contract's bounds
-    /// ([`psibase_client_plugin::host::sealed_run_fault`]). Whose module
-    /// is the broker's word ([`HostCall::app`]): no argument names an app
-    /// or an account.
+    /// ([`psibase_client_plugin::host::sealed_run_fault`],
+    /// `sealed_run_shared_fault`). For whose app it runs, and so whose
+    /// key opens and seals, is the broker's word ([`HostCall::app`]): no
+    /// argument names that app or an account.
     fn sealed_run_call(&mut self, call: HostCall) {
         let id = call.id;
         let checked = (|| -> std::result::Result<(), String> {
@@ -3433,14 +3437,29 @@ impl Broker {
                     not_its_own_views(&call, "an app's sealed module is run"),
                 ));
             }
-            let a: args::sealed_run = psio::from_pssz(&call.body)
-                .map_err(|e: psio::pssz::PsszError| no(&format!("bad arguments: {e}")))?;
-            match psibase_client_plugin::host::sealed_run_fault(
-                &a.module,
-                &a.method,
-                a.records.iter().map(Vec::len),
-                a.args.len(),
-            ) {
+            let bad = |e: psio::pssz::PsszError| no(&format!("bad arguments: {e}"));
+            let fault = if call.method == SEALED_RUN_SHARED {
+                let a: args::sealed_run_shared = psio::from_pssz(&call.body).map_err(bad)?;
+                if !valid_app(&a.package) {
+                    return Err(no("the package is not an app's name"));
+                }
+                psibase_client_plugin::host::sealed_run_shared_fault(
+                    &a.module,
+                    &a.hash,
+                    &a.method,
+                    a.records.iter().map(Vec::len),
+                    a.args.len(),
+                )
+            } else {
+                let a: args::sealed_run = psio::from_pssz(&call.body).map_err(bad)?;
+                psibase_client_plugin::host::sealed_run_fault(
+                    &a.module,
+                    &a.method,
+                    a.records.iter().map(Vec::len),
+                    a.args.len(),
+                )
+            };
+            match fault {
                 Some(fault) => Err(no(&fault)),
                 None => Ok(()),
             }
@@ -8951,6 +8970,145 @@ mod tests {
 
     fn sealed_runs(calls: &[HostCall]) -> Vec<&HostCall> {
         calls.iter().filter(|c| c.method == SEALED_RUN).collect()
+    }
+
+    const PINNED: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    fn sealed_shared(request: u64, package: &str, module: &str, hash: &str) -> Envelope {
+        Envelope {
+            to: "host".into(),
+            method: SEALED_RUN_SHARED.into(),
+            request,
+            body: psio::to_pssz(&(
+                package.to_string(),
+                module.to_string(),
+                hash.to_string(),
+                "prove".to_string(),
+                vec![vec![7u8; 40]],
+                b"args".to_vec(),
+            )),
+            ..Envelope::default()
+        }
+    }
+
+    fn shared_runs(calls: &[HostCall]) -> Vec<&HostCall> {
+        calls
+            .iter()
+            .filter(|c| c.method == SEALED_RUN_SHARED)
+            .collect()
+    }
+
+    #[test]
+    fn a_shared_sealed_run_is_for_the_asking_plugins_app_whatever_package_it_names() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        notes.send_next(sealed_shared(1, "range-proof", "prove", PINNED));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        let runs = shared_runs(&calls);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (runs[0].app.as_str(), runs[0].from.as_str(), runs[0].kind),
+            ("notes", "notes", Kind::Plugin)
+        );
+        let a: args::sealed_run_shared = psio::from_pssz(&runs[0].body).unwrap();
+        assert_eq!(
+            (a.package.as_str(), a.module.as_str(), a.hash.as_str()),
+            ("range-proof", "prove", PINNED)
+        );
+        assert_eq!(
+            (a.method.as_str(), a.records, a.args),
+            ("prove", vec![vec![7; 40]], b"args".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_shared_sealed_run_passes_the_same_gate_as_one_of_the_apps_own_module() {
+        let (mut broker, notes, by_view, by_shop) = asked_in_turn("notes", "shop");
+        notes.send_next(Envelope {
+            on_behalf_of: Some(by_view),
+            ..sealed_shared(10, "range-proof", "prove", PINNED)
+        });
+        notes.send_next(Envelope {
+            on_behalf_of: Some(by_shop),
+            ..sealed_shared(20, "range-proof", "prove", PINNED)
+        });
+        let calls = poke(&mut broker, "notes");
+        assert_eq!(shared_runs(&calls).len(), 1);
+        let why = said_no(&notes, 20);
+        assert!(
+            why.starts_with("host: sealed_run_shared: ") && why.contains("own view"),
+            "{why}"
+        );
+
+        let mut broker = Broker::new("alice", "c");
+        let view = Fake::default();
+        view.send_next(sealed_shared(1, "range-proof", "prove", PINNED));
+        broker.add_plugin("notes", Box::new(Fake::default()));
+        broker.add_view("notes", Box::new(view.clone()));
+        assert!(shared_runs(&broker.pump()).is_empty());
+        assert!(
+            said_no(&view, 1).contains("only an app's plugin has a sealed module of the app run"),
+            "{}",
+            said_no(&view, 1)
+        );
+
+        let mut broker = Broker::new("", "c");
+        let notes = Fake::default();
+        notes.send_next(sealed_shared(1, "range-proof", "prove", PINNED));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        assert!(shared_runs(&broker.pump()).is_empty());
+        assert!(
+            said_no(&notes, 1).starts_with("not-signed-in"),
+            "{}",
+            said_no(&notes, 1)
+        );
+    }
+
+    #[test]
+    fn a_shared_sealed_module_is_named_by_an_apps_name_and_the_whole_hash_of_its_bytes() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let cases = vec![
+            sealed_shared(1, "", "prove", PINNED),
+            sealed_shared(2, "Range", "prove", PINNED),
+            sealed_shared(3, "x-local", "prove", PINNED),
+            sealed_shared(4, "range+1", "prove", PINNED),
+            sealed_shared(5, &"p".repeat(25), "prove", PINNED),
+            sealed_shared(6, "range/proof", "prove", PINNED),
+            sealed_shared(7, "range-proof", "prove", ""),
+            sealed_shared(8, "range-proof", "prove", &PINNED[..63]),
+            sealed_shared(9, "range-proof", "prove", &format!("{PINNED}0")),
+            sealed_shared(10, "range-proof", "prove", &PINNED.to_uppercase()),
+            sealed_shared(11, "range-proof", "prove", &format!("{}g", &PINNED[..63])),
+            sealed_shared(12, "range-proof", "../prove", PINNED),
+            sealed_shared(13, "range-proof", "", PINNED),
+            Envelope {
+                body: psio::to_pssz(&(
+                    "prove".to_string(),
+                    "prove".to_string(),
+                    vec![vec![7u8; 40]],
+                    b"args".to_vec(),
+                )),
+                ..sealed_shared(14, "range-proof", "prove", PINNED)
+            },
+        ];
+        let count = cases.len() as u64;
+        for case in cases {
+            notes.send_next(case);
+        }
+        notes.send_next(sealed_shared(20, &"p".repeat(24), &"n".repeat(64), PINNED));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let refused = broker.counters.refused;
+        assert_eq!(shared_runs(&broker.pump()).len(), 1);
+        assert_eq!(broker.counters.refused, refused + count);
+        for local in 1..=count {
+            assert!(
+                said_no(&notes, local).starts_with("host: sealed_run_shared: "),
+                "request {local}: {}",
+                said_no(&notes, local)
+            );
+        }
     }
 
     #[test]
