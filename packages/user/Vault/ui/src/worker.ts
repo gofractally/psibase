@@ -7,6 +7,8 @@ import { type Op, answer } from "./answer";
 import { VaultError } from "./core";
 import { dropFallenApart } from "./enter/kept";
 import { type Place, setPlace } from "./place";
+import { setRunnerDoor } from "./sealed/runner-client";
+import type { RunnerAsked } from "./sealed/wire";
 
 interface Ask {
     id: string;
@@ -16,6 +18,9 @@ interface Ask {
     /** The accounts' present epochs, as the frame's page read them (enter/epoch.ts): a worker cannot. */
     epochs?: Record<string, number>;
 }
+
+const tell = (asked: RunnerAsked, transfer: Transferable[] = []) => self.postMessage(asked, { transfer });
+setRunnerDoor({ make: (port) => tell({ runner: "make", port }, [port]), drop: () => tell({ runner: "drop" }) });
 
 self.onmessage = (event: MessageEvent<Ask | { place: Place; epochs?: Record<string, number> }>) => {
     // The frame's first word: where it is (a worker cannot look), and the accounts' present epochs. Whatever is

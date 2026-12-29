@@ -410,6 +410,12 @@ crate::interface! {
         /// What was sealed for the asking module's app under `name`. Use
         /// [`app_open`].
         fn app_open(name: String, sealed: Vec<u8>) -> Vec<u8>;
+        // ---- a sealed module of THIS app, run by the user's vault (see
+        // [`sealed_run`]); a host without the vault's runner answers "no
+        // such method" ----
+        /// `method` of the asking plugin's app's sealed module `module`,
+        /// run on the opened `records` and `args`. Use [`sealed_run`].
+        fn sealed_run(module: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
         // ---- the keys under THIS app's own sub-seeds (see [`vault_sign`]):
         // a wallet's. Only for the app's own plugin, inside a call the
         // app's own page began; a host without a vault answers "no such
@@ -830,6 +836,105 @@ pub fn app_seal(name: &str, data: Vec<u8>) -> Call<Vec<u8>> {
 /// changed; otherwise as [`app_seal`].
 pub fn app_open(name: &str, sealed: Vec<u8>) -> Call<Vec<u8>> {
     api::Proxy(Remote::new(HOST)).app_open(name.to_string(), sealed)
+}
+
+/// What a sealed run answered: see [`sealed_run`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SealedAnswer {
+    /// 0: the module answered. Otherwise the module refused, with this
+    /// code of its own (never 0), and `result` and `sealed` are empty.
+    pub declined: u32,
+    /// The module's public result.
+    pub result: Vec<u8>,
+    /// What the module had sealed, in its order.
+    pub sealed: Vec<Vec<u8>>,
+}
+
+/// The most records one [`sealed_run`] takes.
+pub const MAX_SEALED_RECORDS: usize = 4096;
+/// The most bytes of one [`sealed_run`]'s records and arguments together.
+pub const MAX_SEALED_INPUT: usize = 4 * 1024 * 1024;
+
+/// Whether `method` is one a sealed module is asked for: 1 to 64 bytes of
+/// `[a-z][a-z0-9_]*`.
+pub fn is_sealed_method(method: &str) -> bool {
+    let bytes = method.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+/// Why these arguments are not a sealed run the contract allows; None:
+/// they are one. EVERY HOST holds a request to this before its vault is
+/// asked (the broker does, for all of them). `records`: each record's
+/// length.
+pub fn sealed_run_fault(
+    module: &str,
+    method: &str,
+    records: impl ExactSizeIterator<Item = usize>,
+    args: usize,
+) -> Option<String> {
+    if !is_seal_name(module) {
+        return Some("the module's name is 1 to 64 of a-z, 0-9, `.`, `_`, `-`, the first a letter or a digit".to_string());
+    }
+    if !is_sealed_method(method) {
+        return Some("a method is 1 to 64 of a-z, 0-9 and `_`, the first a letter".to_string());
+    }
+    if records.len() > MAX_SEALED_RECORDS {
+        return Some(format!("at most {MAX_SEALED_RECORDS} records at a time"));
+    }
+    if records.sum::<usize>().saturating_add(args) > MAX_SEALED_INPUT {
+        return Some(format!(
+            "the records and the arguments are at most {MAX_SEALED_INPUT} bytes together"
+        ));
+    }
+    None
+}
+
+/// RUNS `method` OF A SEALED MODULE OF THE ASKING PLUGIN'S APP in the
+/// user's vault, on records that module sealed before.
+///
+/// A sealed module is a wasm file of the app's own site,
+/// `/client/sealed/<module>.wasm` (its interface:
+/// packages/user/Vault/README.md, "Sealed runs"; an example:
+/// examples/sealed-sum). The vault opens `records` with a key made from
+/// the user's vault secret, the network, the account and THE SHA-256 OF
+/// THE MODULE'S BYTES, hands the opened records and `args` to the module
+/// in a walled runner, seals what the module says to seal with the same
+/// key, and answers the module's public result. So what a module sealed
+/// opens for those bytes alone: not for another module, and not for
+/// another build of this one. A changed file is another module: keep the
+/// old file on the site under its own name for as long as records it
+/// sealed are to be opened. The app's name is not in the key: the same
+/// bytes on another app's site are the same module.
+///
+/// THE KEY NEVER COMES HERE, and neither do the opened records: the
+/// plugin is answered the module's `result` and the `sealed` bytes. The
+/// module decides what its result says.
+///
+/// At most [`MAX_SEALED_RECORDS`] records, and [`MAX_SEALED_INPUT`] bytes
+/// of records and arguments together. It is done for what the app's own
+/// view asked its plugin or the plugin does by itself, never for a
+/// request another module made of it, and not inside a call that may
+/// only read.
+///
+/// A module's own refusal is an answer ([`SealedAnswer::declined`]), not
+/// a failure. Fails `vault-locked` and `vault-apart` as [`app_decap`]
+/// does, `not-signed-in`, and `host` where the app's site has no such
+/// module, the file is not a sealed module, the module stopped, or a
+/// record was not sealed by this module for this account (the text says
+/// which record). A host without the vault's runner (a terminal) answers
+/// "no such method".
+pub fn sealed_run(
+    module: &str,
+    method: &str,
+    records: Vec<Vec<u8>>,
+    args: Vec<u8>,
+) -> Call<SealedAnswer> {
+    api::Proxy(Remote::new(HOST)).sealed_run(module.to_string(), method.to_string(), records, args)
 }
 
 /// THE EXTENDED PUBLIC KEY (65 bytes: a compressed point, then a chain

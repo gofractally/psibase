@@ -256,6 +256,7 @@ pub const APP_PUBLISH: &str = "app_publish";
 /// `app_open`). No key is ever answered.
 pub const APP_SEAL: &str = "app_seal";
 pub const APP_OPEN: &str = "app_open";
+pub const SEALED_RUN: &str = "sealed_run";
 /// THE DOCK'S APP: the one app whose data the host's OWN SHELL may have
 /// sealed and opened ([`AppSealCall::of_the_shell`]), as the dock in a
 /// browser asks as itself and as no other app
@@ -1830,6 +1831,9 @@ impl Broker {
             if matches!(call.method.as_str(), APP_SEAL | APP_OPEN) {
                 return self.app_seal_call(call);
             }
+            if call.method == SEALED_RUN {
+                return self.sealed_run_call(call);
+            }
             // And whose key is queued to be published: the app's own, asked by its own view's chain.
             if call.method == APP_PUBLISH {
                 return self.app_publish_call(call);
@@ -3395,6 +3399,58 @@ impl Broker {
                 self.app_seal_calls.insert(id, asked);
                 self.host_calls.push(call);
             }
+            Err(why) => {
+                self.counters.refused += 1;
+                self.reply(HOST, id, ERROR, psio::to_pssz(&why));
+            }
+        }
+    }
+
+    /// Safety: a plugin has a sealed module of ITS OWN APP run by its
+    /// user's vault. Decided here, for every host: only a PLUGIN asks;
+    /// somebody is signed in; it is for what the app's own view asked its
+    /// plugin or the plugin does by itself, never for a request another
+    /// module made of it ([`Broker::asker_of`]); the request is within
+    /// the contract's bounds
+    /// ([`psibase_client_plugin::host::sealed_run_fault`]). Whose module
+    /// is the broker's word ([`HostCall::app`]): no argument names an app
+    /// or an account.
+    fn sealed_run_call(&mut self, call: HostCall) {
+        let id = call.id;
+        let checked = (|| -> std::result::Result<(), String> {
+            let no = |why: &str| failure(kind::HOST, format!("{}: {why}", call.method));
+            if call.kind != Kind::Plugin {
+                return Err(no(
+                    "only an app's plugin has a sealed module of the app run",
+                ));
+            }
+            if self.user.is_empty() {
+                return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+            }
+            if call.asker == Asker::Another {
+                return Err(failure(
+                    kind::HOST,
+                    not_its_own_views(&call, "an app's sealed module is run"),
+                ));
+            }
+            let a: args::sealed_run = psio::from_pssz(&call.body)
+                .map_err(|e: psio::pssz::PsszError| no(&format!("bad arguments: {e}")))?;
+            match psibase_client_plugin::host::sealed_run_fault(
+                &a.module,
+                &a.method,
+                a.records.iter().map(Vec::len),
+                a.args.len(),
+            ) {
+                Some(fault) => Err(no(&fault)),
+                None => Ok(()),
+            }
+        })();
+        if call.notification {
+            self.counters.refused += 1;
+            return;
+        }
+        match checked {
+            Ok(()) => self.host_calls.push(call),
             Err(why) => {
                 self.counters.refused += 1;
                 self.reply(HOST, id, ERROR, psio::to_pssz(&why));
@@ -8865,6 +8921,163 @@ mod tests {
         notes.send_next(sealing(1, APP_OPEN, "settings", b"x"));
         broker.add_plugin("notes", Box::new(notes.clone()));
         assert!(broker.pump().iter().all(|c| c.method != APP_OPEN));
+        assert!(
+            said_no(&notes, 1).starts_with("not-signed-in"),
+            "{}",
+            said_no(&notes, 1)
+        );
+    }
+
+    fn sealed(
+        request: u64,
+        module: &str,
+        method: &str,
+        records: Vec<Vec<u8>>,
+        args: &[u8],
+    ) -> Envelope {
+        Envelope {
+            to: "host".into(),
+            method: SEALED_RUN.into(),
+            request,
+            body: psio::to_pssz(&(
+                module.to_string(),
+                method.to_string(),
+                records,
+                args.to_vec(),
+            )),
+            ..Envelope::default()
+        }
+    }
+
+    fn sealed_runs(calls: &[HostCall]) -> Vec<&HostCall> {
+        calls.iter().filter(|c| c.method == SEALED_RUN).collect()
+    }
+
+    #[test]
+    fn a_sealed_run_is_for_the_app_whose_plugin_asked_by_the_brokers_stamp() {
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let mut lie = sealed(1, "amounts", "sum", vec![vec![7; 40]], b"args");
+        lie.from = "chat".into();
+        lie.origin = Some("chat/view".into());
+        notes.send_next(lie);
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let calls = broker.pump();
+        let runs = sealed_runs(&calls);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (runs[0].app.as_str(), runs[0].from.as_str(), runs[0].kind),
+            ("notes", "notes", Kind::Plugin)
+        );
+        let a: args::sealed_run = psio::from_pssz(&runs[0].body).unwrap();
+        assert_eq!(
+            (a.module.as_str(), a.method.as_str(), a.records, a.args),
+            ("amounts", "sum", vec![vec![7; 40]], b"args".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_sealed_run_is_for_what_the_apps_own_view_asked_its_plugin_or_the_plugin_does_by_itself() {
+        let (mut broker, notes, by_view, by_shop) = asked_in_turn("notes", "shop");
+        notes.send_next(Envelope {
+            on_behalf_of: Some(by_view),
+            ..sealed(10, "amounts", "sum", vec![], b"")
+        });
+        notes.send_next(Envelope {
+            on_behalf_of: Some(by_shop),
+            ..sealed(20, "amounts", "sum", vec![], b"")
+        });
+        notes.send_next(sealed(30, "amounts", "sum", vec![], b""));
+        let calls = poke(&mut broker, "notes");
+        assert_eq!(sealed_runs(&calls).len(), 2);
+        let why = said_no(&notes, 20);
+        assert!(
+            why.starts_with("host: sealed_run: ") && why.contains("own view"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_view_cannot_have_a_sealed_module_run_only_a_plugin_can() {
+        let mut broker = Broker::new("alice", "c");
+        let view = Fake::default();
+        view.send_next(sealed(1, "amounts", "sum", vec![], b""));
+        broker.add_plugin("notes", Box::new(Fake::default()));
+        broker.add_view("notes", Box::new(view.clone()));
+        assert!(sealed_runs(&broker.pump()).is_empty());
+        assert!(
+            said_no(&view, 1).contains("only an app's plugin has a sealed module of the app run"),
+            "{}",
+            said_no(&view, 1)
+        );
+    }
+
+    #[test]
+    fn what_is_not_a_sealed_run_is_refused_in_words_and_never_reaches_a_host() {
+        use psibase_client_plugin::host::{MAX_SEALED_INPUT, MAX_SEALED_RECORDS};
+        let mut broker = Broker::new("alice", "c");
+        let notes = Fake::default();
+        let cases = vec![
+            sealed(1, "", "sum", vec![], b""),
+            sealed(2, "a/b", "sum", vec![], b""),
+            sealed(3, "../home", "sum", vec![], b""),
+            sealed(4, "Upper", "sum", vec![], b""),
+            sealed(5, &"n".repeat(65), "sum", vec![], b""),
+            sealed(6, "amounts", "", vec![], b""),
+            sealed(7, "amounts", "Sum", vec![], b""),
+            sealed(8, "amounts", "2sum", vec![], b""),
+            sealed(9, "amounts", &"m".repeat(65), vec![], b""),
+            sealed(
+                10,
+                "amounts",
+                "sum",
+                vec![vec![]; MAX_SEALED_RECORDS + 1],
+                b"",
+            ),
+            sealed(11, "amounts", "sum", vec![vec![0; MAX_SEALED_INPUT]], b"x"),
+            Envelope {
+                body: vec![1, 2, 3],
+                ..sealed(12, "amounts", "sum", vec![], b"")
+            },
+            sealed(13, "amounts", "sUm", vec![], b""),
+            sealed(14, "amounts", "sum-all", vec![], b""),
+        ];
+        let count = cases.len() as u64;
+        for case in cases {
+            notes.send_next(case);
+        }
+        notes.send_next(sealed(
+            20,
+            &"n".repeat(64),
+            &"m".repeat(64),
+            vec![vec![]; MAX_SEALED_RECORDS],
+            b"",
+        ));
+        notes.send_next(sealed(
+            21,
+            "amounts",
+            "sum",
+            vec![vec![0; MAX_SEALED_INPUT - 1]],
+            b"x",
+        ));
+        notes.send_next(sealed(0, "amounts", "sum", vec![], b""));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        let refused = broker.counters.refused;
+        assert_eq!(sealed_runs(&broker.pump()).len(), 2);
+        assert_eq!(broker.counters.refused, refused + count + 1);
+        for local in 1..=count {
+            assert!(
+                said_no(&notes, local).starts_with("host: sealed_run: "),
+                "request {local}: {}",
+                said_no(&notes, local)
+            );
+        }
+
+        let mut broker = Broker::new("", "c");
+        let notes = Fake::default();
+        notes.send_next(sealed(1, "amounts", "sum", vec![], b""));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        assert!(sealed_runs(&broker.pump()).is_empty());
         assert!(
             said_no(&notes, 1).starts_with("not-signed-in"),
             "{}",

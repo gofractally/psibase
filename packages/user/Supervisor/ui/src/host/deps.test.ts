@@ -122,6 +122,24 @@ describe("an app's client plugin is asked for (`loadPlugin`)", () => {
     });
 });
 
+describe("an app's sealed module is asked for (`sealedModule`)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("with the user's token, at the app's own host under `/client/sealed/`; its bytes are handed on", async () => {
+        const { deps, asked, refused } = await made(200);
+        expect(await deps.sealedModule!("shop", "amounts")).toEqual(FILE);
+        expect(asked).toEqual([{ url: "https://shop.example/client/sealed/amounts.wasm", authorization: "Bearer a-token" }]);
+        expect(refused).not.toHaveBeenCalled();
+    });
+    it("ONLY `404` says the app has no such module; the node's sign is a refusal; any other answer fails and says the status", async () => {
+        expect(await (await made(404)).deps.sealedModule!("shop", "amounts")).toBeUndefined();
+        const passedOver = await made(200, SIGN);
+        expect(await failed(passedOver.deps.sealedModule!("shop", "amounts"), passedOver.refused)).toEqual({ words: NOT_SIGNED_IN, asked: 1 });
+        const busy = await made(503);
+        expect(await failed(busy.deps.sealedModule!("shop", "amounts"), busy.refused)).toEqual({ words: "refused: the node did not give shop's sealed module (503)", asked: 0 });
+    });
+});
+
 describe("an app's client plugin is asked for AGAIN (`pluginAgain`, gofractally/psibase#2705)", () => {
     afterEach(() => vi.unstubAllGlobals());
 

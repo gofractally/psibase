@@ -8,6 +8,7 @@
 //   (cd rust && cargo build --release -p psibase_broker --target wasm32-unknown-unknown)
 //   (cd rust/psibase_broker/tests/live-plugin && cargo build --release --target wasm32-unknown-unknown \
 //      && cargo build --release --target wasm32-unknown-unknown --features contract-1 --target-dir target/contract-1)
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -19,6 +20,7 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
+import type { SealedRunRequest } from "./sealed-run";
 import { memorySubscribed } from "./subscribed";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
@@ -467,6 +469,60 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
         expect(await board.call("account", { spelling: "a-very-long-account-name" })).toEqual({ number: String(long), me: String(long), mine: true });
         expect(await board.call("account", { spelling: "alice" })).toEqual({ number: null, me: String(long), mine: false });
         h.host.end();
+    });
+});
+
+describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm and a real plugin", () => {
+    const MODULE = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+    const HASH = createHash("sha256").update(MODULE).digest("hex");
+    const EVERY_BYTE = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0")).join("");
+    const sealing = (plugin: string, vault: (request: SealedRunRequest) => AppKeySaid, user = "alice") => {
+        const asked: SealedRunRequest[] = [];
+        const fetched: string[] = [];
+        const h = made(plugin, {
+            user,
+            appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => (asked.push(request as SealedRunRequest), vault(request as SealedRunRequest)),
+            sealedModule: async (app: string, module: string) => (fetched.push(`${app}/${module}`), MODULE),
+        });
+        return { ...h, asked, fetched };
+    };
+    const holdsNothingYet = (answer: AppKeySaid) => (request: SealedRunRequest): AppKeySaid => (request.module ? answer : { ok: false, code: "invalid-input", detail: { reason: "module-needed" } });
+
+    for (const [name, plugin] of [
+        ["of contract 2", PLUGIN],
+        ["exported without a contract", PLUGIN_OF_CONTRACT_1],
+    ] as const)
+        it(`a plugin ${name} has its own app's module run: the vault is asked with the plugin's bytes as they are, and the plugin reads the answer's bytes as they are`, async () => {
+            const h = sealing(plugin, holdsNothingYet({ ok: true, value: { result: EVERY_BYTE, sealed: ["01" + "ab".repeat(40), "", "00ff"] } }));
+            const board = await h.page();
+            expect(await board.call("sealed", { method: "sum", count: 3, args: "00ff7f80" })).toEqual(["declined 0", `result ${EVERY_BYTE}`, `sealed 01${"ab".repeat(40)}`, "sealed ", "sealed 00ff"]);
+            expect(h.fetched).toEqual(["board/amounts"]);
+            const request = { op: "ks/sealed-run", hash: HASH, method: "sum", records: ["0000ff", "0100ff", "0200ff"], args: "00ff7f80" };
+            expect(h.asked).toEqual([request, { ...request, module: MODULE }]);
+            h.host.end();
+        });
+
+    it("the module's own refusal is the plugin's answer, with the module's code; what the vault refuses is the plugin's call's failure, in the host's words", async () => {
+        const declines = sealing(PLUGIN, holdsNothingYet({ ok: false, code: "invalid-input", detail: { reason: "module-declined", code: 4 } }));
+        expect(await (await declines.page()).call("sealed", { method: "sum", count: 0, args: "" })).toEqual(["declined 4", "result "]);
+        declines.host.end();
+        const locked = sealing(PLUGIN, () => ({ ok: false, code: "locked" }));
+        await expect((await locked.page()).call("sealed", { method: "sum", count: 1, args: "" })).rejects.toThrow(/vault-locked/);
+        locked.host.end();
+        const changed = sealing(PLUGIN, holdsNothingYet({ ok: false, code: "invalid-input", detail: { reason: "not-sealed-here", index: 1 } }));
+        await expect((await changed.page()).call("sealed", { method: "sum", count: 2, args: "" })).rejects.toThrow(/record 1 was not sealed by amounts for this account, or was changed/);
+        changed.host.end();
+    });
+
+    it("the real broker refuses what is no sealed run, and a run with nobody signed in, before any host is asked", async () => {
+        const h = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "", sealed: [] } }));
+        await expect((await h.page()).call("sealed", { method: "Sum", count: 0, args: "" })).rejects.toThrow(/a method is 1 to 64 of a-z, 0-9 and `_`, the first a letter/);
+        expect([h.asked, h.fetched]).toEqual([[], []]);
+        h.host.end();
+        const nobody = sealing(PLUGIN, holdsNothingYet({ ok: true, value: { result: "", sealed: [] } }), "");
+        await expect((await nobody.page()).call("sealed", { method: "sum", count: 0, args: "" })).rejects.toThrow(/not-signed-in/);
+        expect([nobody.asked, nobody.fetched]).toEqual([[], []]);
+        nobody.host.end();
     });
 });
 

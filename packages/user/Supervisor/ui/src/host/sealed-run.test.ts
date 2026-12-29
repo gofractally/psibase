@@ -1,0 +1,219 @@
+// @vitest-environment node
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+
+import * as psio from "../../../../../../external/psio/js/src/index";
+import { accountNumber } from "../sign-in/account-keys";
+import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import type { HostCall } from "./broker";
+import { type Channel, ClientHost, type HostDeps } from "./host";
+import { MAX_SEALED_INPUT, MAX_SEALED_MODULE, MAX_SEALED_RECORDS, type SealedRunRequest, sealedModulePath, sealedRunAsked } from "./sealed-run";
+
+const turns = () => new Promise((r) => setTimeout(r, 5));
+const MODULE = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 7, 7]);
+const HASH = createHash("sha256").update(MODULE).digest("hex");
+const RECORD = "01" + "ab".repeat(40);
+const SEALED = "01" + "cd".repeat(40);
+const ARGS = "0a0b";
+
+const { record, field, bytes, u64 } = psio;
+const UiEventBody = record("UiEventBody", { service: u64, type: u64, data: field(bytes, { max: 2048 }) });
+const siteOf = (account: string) => {
+    const data = new Uint8Array(40).fill(7);
+    let n = accountNumber(account);
+    for (let i = 0; i < 8; ++i, n >>= 8n) data[i] = Number(n & 0xffn);
+    return UiEventBody.encodeChecked({ service: accountNumber("ipfs"), type: (1n << 56n) | 2n, data }) as Uint8Array;
+};
+
+type Vault = (request: SealedRunRequest, holds: Set<string>) => AppKeySaid;
+const runs: Vault = (request, holds) => {
+    if (request.module) holds.add(request.hash);
+    if (!holds.has(request.hash)) return { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
+    return { ok: true, value: { result: request.args, sealed: request.records.map(() => SEALED) } };
+};
+
+const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: boolean; site?: Record<string, Uint8Array | Error>; fetches?: boolean } = {}) => {
+    const asked: SealedRunRequest[] = [];
+    const fetched: string[] = [];
+    const holds = new Set<string>();
+    const site = how.site ?? { "notes/amounts": MODULE };
+    const answers: { id: number; method: string; json: string }[] = [];
+    const host = new ClientHost({
+        user: how.user ?? "bob",
+        ...(how.told ? { told: how.told } : {}),
+        chain: "c0ffee",
+        ...(how.door === false ? {} : { appKeys: async (request: AppKeyRequest) => (asked.push(request as SealedRunRequest), vault(request as SealedRunRequest, holds)) }),
+        ...(how.fetches === false
+            ? {}
+            : {
+                  sealedModule: async (app: string, module: string) => {
+                      fetched.push(`${app}${sealedModulePath(module)}`);
+                      const file = site[`${app}/${module}`];
+                      if (file instanceof Error) throw file;
+                      return file;
+                  },
+              }),
+        now: () => 0,
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
+        log: () => undefined,
+    } as unknown as HostDeps);
+    const inner = host as unknown as {
+        open: Map<number, { channel: Channel; id: number; reads?: true }>;
+        plugins: Map<string, Promise<boolean>>;
+        hostCall(call: HostCall): void;
+        answer(id: number, method: string, json: string): void;
+        siteChanged(block: number, body: Uint8Array): void;
+    };
+    inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    let last = 100;
+    const ask = async (app: string, args: object, call: Partial<HostCall> = {}) => {
+        const id = ++last;
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method: "sealed_run", json: JSON.stringify(args), ...call } as unknown as HostCall);
+        await turns();
+        const answer = answers.find((a) => a.id === id);
+        return answer && { method: answer.method, value: JSON.parse(answer.json) };
+    };
+    return { asked, fetched, holds, ask, inner, site };
+};
+
+const SUM = { module: "amounts", method: "sum", records: [RECORD], args: ARGS };
+
+describe("the host call `sealed_run`", () => {
+    it("runs the module of the app WHOSE PLUGIN ASKS, from that app's own site: an argument that names an app or an account is not read", async () => {
+        const h = made();
+        const said = await h.ask("notes", { ...SUM, app: "chat", account: "alice" });
+        expect(said).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [SEALED] } });
+        expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm"]);
+        expect(h.asked.map((request) => Object.keys(request).sort())).toEqual([
+            ["args", "hash", "method", "op", "records"],
+            ["args", "hash", "method", "module", "op", "records"],
+        ]);
+        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", hash: HASH, module: MODULE, method: "sum", records: [RECORD], args: ARGS });
+    });
+
+    it("takes the app from the broker's stamp, not from the name of the module that asked", async () => {
+        const h = made();
+        expect(await h.ask("notes", SUM, { from: "chat" })).toMatchObject({ method: "ok" });
+        expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm"]);
+    });
+
+    it("names the module to the vault by the SHA-256 of the bytes it fetched, and sends the bytes only when the vault asks for them", async () => {
+        const h = made();
+        await h.ask("notes", SUM);
+        await h.ask("notes", SUM);
+        expect(h.asked.map((request) => [request.hash, request.module !== undefined])).toEqual([
+            [HASH, false],
+            [HASH, true],
+            [HASH, false],
+        ]);
+        expect(h.fetched).toHaveLength(1);
+    });
+
+    it("takes bytes as hex or as numbers, and an empty list of records", async () => {
+        const h = made();
+        expect(await h.ask("notes", { module: "amounts", method: "put", records: [], args: [10, 11] })).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [] } });
+        expect(await h.ask("notes", { module: "amounts", method: "put", records: [[1, 171]], args: "0A0B" })).toMatchObject({ value: { result: ARGS } });
+        expect(h.asked.at(-1)).toMatchObject({ records: ["01ab"], args: ARGS });
+    });
+
+    it("fetches the app's module again once the app's site changed", async () => {
+        const h = made();
+        h.inner.plugins.set("notes", Promise.resolve(true));
+        h.inner.plugins.set("chat", Promise.resolve(true));
+        await h.ask("notes", SUM);
+        h.inner.siteChanged(9, siteOf("chat"));
+        await h.ask("notes", SUM);
+        expect(h.fetched).toHaveLength(1);
+        const next = Uint8Array.from([...MODULE, 1]);
+        h.site["notes/amounts"] = next;
+        h.inner.siteChanged(10, siteOf("notes"));
+        await h.ask("notes", SUM);
+        expect(h.fetched).toHaveLength(2);
+        expect(h.asked.at(-1)).toMatchObject({ hash: createHash("sha256").update(next).digest("hex"), module: next });
+    });
+
+    it("says a module's own refusal as an answer, with the module's code", async () => {
+        const h = made((request, holds) => (runs(request, holds).ok ? { ok: false, code: "invalid-input", detail: { reason: "module-declined", code: 3 } } : runs(request, holds)));
+        expect(await h.ask("notes", SUM)).toEqual({ method: "ok", value: { declined: 3, result: "", sealed: [] } });
+    });
+
+    it.each([
+        ["a locked vault", { code: "locked" }, "vault-locked: "],
+        ["a vault kept apart from this page", { code: "not-here", detail: { partition: true } }, "vault-apart: "],
+        ["a vault that is not on this device", { code: "not-here" }, "vault-locked: "],
+        ["keys not set up on this page", { code: "no-secret" }, "vault-apart: "],
+        ["a record that does not open", { code: "invalid-input", detail: { reason: "not-sealed-here", index: 2 } }, "host: sealed_run: record 2 was not sealed by amounts"],
+        ["a file that is no sealed module", { code: "invalid-input", detail: { reason: "module-refused" }, message: "a sealed module has no start function" }, "host: sealed_run: amounts is not a sealed module: a sealed module has no start function"],
+        ["a module that stopped", { code: "invalid-input", detail: { reason: "module-failed" }, message: "the module stopped before it answered" }, "host: sealed_run: amounts failed: the module stopped before it answered"],
+        ["a refusal without a code of the module's", { code: "invalid-input", detail: { reason: "module-declined", code: 0 } }, "host: sealed_run: the module refused without a code"],
+        ["a request the vault calls malformed", { code: "invalid-input" }, "host: the vault refused the request as malformed"],
+        ["a vault that could not be asked", { code: "unavailable" }, "host: the vault could not be asked"],
+        ["an answer that is not one", { ok: true, value: { result: "zz", sealed: [] } }, "host: the vault's answer was not understood"],
+        ["an answer whose sealed bytes are not bytes", { ok: true, value: { result: "", sealed: [7] } }, "host: the vault's answer was not understood"],
+    ])("fails for %s, in its own words", async (_what, vaultSays, words) => {
+        const h = made(() => ({ ok: false, ...vaultSays }) as AppKeySaid);
+        const said = await h.ask("notes", SUM);
+        expect(said?.method).toBe("error");
+        expect(String(said?.value)).toContain(words);
+    });
+
+    it("fails where the app's site has no such module, or its file is too large, or the node did not give it; the vault is not asked, and the next call asks the site again", async () => {
+        const h = made(runs, { site: { "notes/large": new Uint8Array(MAX_SEALED_MODULE + 1), "notes/empty": new Uint8Array(), "notes/refused": new Error("refused: the node did not give notes's sealed module (503)") } });
+        expect(String((await h.ask("notes", SUM))?.value)).toContain("host: sealed_run: notes has no sealed module amounts on its site (/client/sealed/amounts.wasm)");
+        expect(String((await h.ask("notes", { ...SUM, module: "large" }))?.value)).toContain(`at most ${MAX_SEALED_MODULE} bytes`);
+        expect(String((await h.ask("notes", { ...SUM, module: "empty" }))?.value)).toContain(`at most ${MAX_SEALED_MODULE} bytes`);
+        expect(String((await h.ask("notes", { ...SUM, module: "refused" }))?.value)).toContain("refused: the node did not give");
+        expect(h.asked).toEqual([]);
+        h.site["notes/amounts"] = MODULE;
+        expect((await h.ask("notes", SUM))?.method).toBe("ok");
+    });
+
+    it("another app's plugin gets that app's own module of the same name, never this one's", async () => {
+        const h = made();
+        expect(String((await h.ask("chat", SUM))?.value)).toContain("chat has no sealed module amounts");
+        expect(h.fetched).toEqual(["chat/client/sealed/amounts.wasm"]);
+    });
+
+    it.each([
+        ["a module's name with a path in it", { ...SUM, module: "../chat/amounts" }],
+        ["a module's name that is none", { ...SUM, module: "" }],
+        ["a method that is no method's name", { ...SUM, method: "Sum" }],
+        ["records that are not a list", { ...SUM, records: RECORD }],
+        ["a record that is not bytes", { ...SUM, records: ["xyz"] }],
+        ["arguments that are not bytes", { ...SUM, args: "0" }],
+        ["more records than a call takes", { ...SUM, records: Array(MAX_SEALED_RECORDS + 1).fill("") }],
+        ["more bytes than a call takes", { ...SUM, records: ["00".repeat(MAX_SEALED_INPUT)], args: "00" }],
+    ])("refuses %s before anything is fetched or asked", async (_what, args) => {
+        const h = made();
+        const said = await h.ask("notes", args);
+        expect(said?.method).toBe("error");
+        expect(String(said?.value)).toMatch(/^host: sealed_run: /);
+        expect([h.fetched, h.asked]).toEqual([[], []]);
+    });
+
+    it("takes a call at the caps", () => {
+        expect(typeof sealedRunAsked({ ...SUM, module: "n".repeat(64), method: "m".repeat(64), records: Array(MAX_SEALED_RECORDS).fill(""), args: "" })).toBe("object");
+        expect(typeof sealedRunAsked({ ...SUM, records: ["00".repeat(MAX_SEALED_INPUT - 1)], args: "00" })).toBe("object");
+    });
+
+    it("is refused inside a call that may only read, in a role, with nobody signed in, and answers a notification nothing", async () => {
+        const reads = made();
+        reads.inner.open.set(7, { channel: { app: "home", send: () => undefined }, id: 1, reads: true });
+        expect(String((await reads.ask("notes", SUM, { root: 7 }))?.value)).toContain("host: sealed_run: ");
+        const role = made(runs, { told: "treasury" });
+        expect(String((await role.ask("notes", SUM))?.value)).toContain("host: sealed_run: ");
+        const nobody = made(runs, { user: "" });
+        expect(String((await nobody.ask("notes", SUM))?.value)).toContain("not-signed-in: ");
+        const told = made();
+        expect(await told.ask("notes", SUM, { notification: true })).toBeUndefined();
+        for (const h of [reads, role, nobody, told]) expect([h.fetched, h.asked]).toEqual([[], []]);
+    });
+
+    it("a host with no vault to ask, or that cannot fetch a module, has no such method", async () => {
+        for (const h of [made(runs, { door: false }), made(runs, { fetches: false })]) {
+            expect(String((await h.ask("notes", SUM))?.value)).toContain("no such method: sealed_run");
+            expect(h.asked).toEqual([]);
+        }
+    });
+});

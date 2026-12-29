@@ -20,6 +20,7 @@
 import { failure } from "./failure";
 import type { KeyAskRequest } from "./key-ask";
 import type { VaultSaid } from "./seal";
+import type { SealedRunRequest } from "./sealed-run";
 import type { OwnKeyRequest } from "./vault-keys";
 
 export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
@@ -40,9 +41,10 @@ export type AppKeyRequest =
     // (The ask: the key directory's plugin's alone, ./key-ask.ts.)
     | KeyAskRequest
     // (The app's own sub-seed keys, for its own plugin in its own page's call: ./vault-keys.ts.)
-    | OwnKeyRequest;
+    | OwnKeyRequest
+    | SealedRunRequest;
 /** What a plugin's call asks (`appKeyRequest`). */
-export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest>;
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest | SealedRunRequest>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
@@ -61,7 +63,7 @@ export const MAX_APP_ITEMS = 256;
 
 const HEX = /^(?:[0-9a-f]{2})*$/;
 /** Bytes as a plugin's arguments carry them (hex of either case, or a list of numbers), as lowercase hex; undefined: not bytes. */
-const hexOf = (value: unknown): string | undefined => {
+export const hexOf = (value: unknown): string | undefined => {
     if (typeof value === "string") return HEX.test(value.toLowerCase()) ? value.toLowerCase() : undefined;
     if (Array.isArray(value) && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) return (value as number[]).map((b) => b.toString(16).padStart(2, "0")).join("");
     return undefined;
