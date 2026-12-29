@@ -9843,3 +9843,127 @@ TEST_CASE("r-transact answers which service bills: none, the one transact named,
    CHECK(billing(again) == "null");
    CHECK(again == none);
 }
+
+// WHAT A PAGE THAT ASKS `snapshotInfo` IS ANSWERED NOW. This service
+// publishes a pql schema since it has the field above, so over HTTP it is
+// the node that answers `/graphql` at `transact`'s host: it compiles the
+// text, asks `/pql`, and writes the JSON itself. Until then the service's
+// own text door wrote it. Two pages ask: one reads `lastSnapshot` as text
+// and `snapshotInterval` as a number, the other the number alone.
+//
+// The row is the one every chain has: the first start of a block wrote it,
+// with the time of the block before it and no interval. `setSnapTime` sets
+// the interval alone, here to a day. A block is started before the row is
+// read: a start that finds the row a day old moves its time, and that is
+// then done there, not between two asks.
+//
+// What is compared is the parsed value of each member, written again by
+// one writer: neither spacing nor the order of the members tells two
+// answers apart. Both bodies are printed, and the one that says who bills.
+//
+// FAULTS this fails from: a time the node writes as a number, or in
+// another form than the service's own door does; an interval that is no
+// number, or another number; a member only one of the two answers; a
+// billing service the node's answer does not name.
+//
+// NOT RUN where it was written.
+TEST_CASE("r-transact's snapshotInfo is the same JSON over HTTP as at its own text door")
+{
+   namespace pql = psio::graphql::pql;
+   DefaultTestChain t;
+   who_bills::Doors doors{t};
+   // (as the page that shows the time and the interval writes it)
+   constexpr std::string_view snapshotQuery = "{ snapshotInfo { lastSnapshot snapshotInterval } }";
+   constexpr std::uint32_t    aDay          = 86400;
+
+   // The row as it lies (table 6 of Transact, one row); none: no row
+   auto snapshotRow = [&]() -> std::optional<SnapshotInfo>
+   {
+      auto key = psibase::tablePrefix(Transact::service, 6);
+      key.push_back(0);
+      auto raw = t.kvGetRaw(DbId::service, key);
+      if (!raw)
+         return {};
+      return psio::from_pssz<SnapshotInfo>(*raw);
+   };
+   // `data.snapshotInfo` of a response that has no errors, parsed
+   auto snapshotIn = [](const std::string& response)
+   {
+      INFO(response);
+      const auto parsed = psio::from_ijson<psio::json_value>(
+          std::span<const char>{response.data(), response.size()});
+      CHECK(parsed.find("errors") == nullptr);
+      const auto* data = parsed.find("data");
+      REQUIRE(data != nullptr);
+      const auto* info = data->find("snapshotInfo");
+      REQUIRE(info != nullptr);
+      return *info;
+   };
+   // One member of it, written again from the parsed value
+   auto member = [](const psio::json_value& info, std::string_view name)
+   {
+      const auto* found = info.find(name);
+      return found ? psio::to_ijson(*found) : std::string{"<no such member>"};
+   };
+
+   REQUIRE(t.from(Transact::service).to<Transact>().setSnapTime(aDay).succeeded());
+   t.startBlock();
+   const auto row = snapshotRow();
+   REQUIRE(row.has_value());
+   REQUIRE(row->snapshotInterval.count() == std::int64_t{aDay});
+
+   // OVER HTTP, as a page's request comes in, and AT THE SERVICE'S OWN DOOR
+   const auto overHttp = doors.nodeText(snapshotQuery);
+   std::printf("snapshotInfo, POST /graphql over HTTP, the body: %s\n", overHttp.c_str());
+   const auto atOwnDoor = doors.ownText(snapshotQuery);
+   std::printf("snapshotInfo, POST /graphql at the service's own door, the body: %s\n",
+               atOwnDoor.c_str());
+   const auto http = snapshotIn(overHttp);
+   const auto own  = snapshotIn(atOwnDoor);
+   // (no start of a block between the two asks moved the row's time)
+   const auto after = snapshotRow();
+   REQUIRE(after.has_value());
+   REQUIRE(psibase::secondsOf(after->lastSnapshot) == psibase::secondsOf(row->lastSnapshot));
+
+   // EACH: the two members and no other; the time is a string, and the
+   // row's time as text; the interval is the number that was set
+   const auto rowTime = psio::to_ijson(row->lastSnapshot);
+   const std::pair<std::string_view, const psio::json_value*> answers[] = {{"over HTTP", &http},
+                                                                           {"its own door", &own}};
+   for (const auto& [door, info] : answers)
+   {
+      INFO(door);
+      REQUIRE(info->is_object());
+      CHECK(info->as_object()->size() == 2);
+      const auto* last = info->find("lastSnapshot");
+      REQUIRE(last != nullptr);
+      CHECK(last->is_string());
+      CHECK(member(*info, "lastSnapshot") == rowTime);
+      const auto* interval = info->find("snapshotInterval");
+      REQUIRE(interval != nullptr);
+      REQUIRE(interval->is_number());
+      CHECK(interval->as_number()->text == std::to_string(aDay));
+   }
+   // THE SAME VALUE at both
+   for (std::string_view name : {"lastSnapshot", "snapshotInterval"})
+      CHECK(member(http, name) == member(own, name));
+
+   // IT IS THE NODE THAT ANSWERED OVER HTTP: the text compiles against the
+   // schema this service publishes. (Where a field is not in that schema,
+   // the node hands the text on to the service's own door, and the two
+   // bodies above are that one door's: this is then the only red line of
+   // the case.)
+   {
+      const auto schema   = doors.published();
+      const auto handlers = psibase::psibase_types();
+      auto made = pql::compile(schema, snapshotQuery, pql::compile_options{.handlers = &handlers});
+      INFO((made ? std::string{} : made.error().to_string()));
+      CHECK(made.has_value());
+   }
+
+   // AND WHO BILLS, by the same way in: the account the row names, a string
+   REQUIRE(billingRow(t) == VirtualServer::service);
+   const auto billing = doors.nodeText("{ billingService }");
+   std::printf("billingService, POST /graphql over HTTP, the body: %s\n", billing.c_str());
+   CHECK(who_bills::billingIn(billing) == "\"" + VirtualServer::service.str() + "\"");
+}
