@@ -24,6 +24,13 @@
 //    transaction names.
 // 7. A node's own time limit is told apart: it says nothing of the
 //    budget.
+// 8. What the check of a transaction's proofs left is the
+//    transaction's when a block runs it (4.2, G6): a transaction that
+//    changes the claim gas pair is held to the pair it writes, by the
+//    runs of its own claims.
+// 9. A node that applies a block checks all the proofs of each of its
+//    transactions under the transaction's budget, and what each check
+//    left is the transaction's when the block's transactions are run.
 //
 // NOT YET (doc/consensus/cpp-follows.md): a claim taken by the token of a
 // pre-check. Such a claim is held to the budget by what its run used,
@@ -41,26 +48,39 @@
 // a_pushed_transactions_pre_check_is_held_to_the_budget_it_states (as far
 // as a check that takes no token goes; how the tokens reach a check is
 // BeforeRunsTests') and
-// a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names. Row 7
-// has no Rust row.
+// a_transaction_is_held_to_the_pair_in_force_at_the_block_it_names,
+// a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction
+// and a_node_that_applies_a_block_holds_its_transactions_to_their_budgets
+// (but for its node that takes the producers' word for the proofs: no
+// node of this program is one). Row 7 has no Rust row, nor have the last
+// three parts of row 8.
+//
+// Rows 8 and 9 are on a chain that runs its transactions: a first block
+// with a `transact` that runs the script a transaction holds and the
+// conformance service (rust/node/conformance; its committed module is
+// run as it is, PSIBASE_CONFORMANCE_WASM), which writes the row.
 #include <psibase/BlockContext.hpp>
 #include <psibase/ExecutionContext.hpp>
 #include <psibase/Failure.hpp>
 #include <psibase/NativeFunctions.hpp>
+#include <psibase/Prover.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/serviceEntry.hpp>
+#include <psio/pssz.hpp>
 
 #include <rapidjson/document.h>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -238,6 +258,17 @@ namespace
    const Code aborting = i32c(2) + i32c(2) + abortMessage;
    // (loop $again (br $again))
    const Code forEver{0x03, 0x40, 0x0c, 0x00, 0x0b};
+   // `call`, the third function a module imports that has it
+   // (Parts::calls)
+   const Code callsNode{0x10, 2};
+   // The code whose hash the module holds at 2048 (Parts::names), called
+   // by the caller's own method and with no arguments, the answer
+   // dropped: ten operators (eight arguments, `call`, `drop`)
+   //   (drop (call $call (i64.const 0) (i64.const 0) (local.get $method)
+   //     (i32.const 2048) (i32.const 32) (i64.const 0) (i32.const 512)
+   //     (i32.const 16)))
+   const Code callsTheHash = i64c(0) + i64c(0) + Code{0x20, 2} + i32c(2048) + i32c(32) + i64c(0) +
+                             i32c(512) + i32c(16) + callsNode + Code{0x1a};
 
    // More of a module than its `called`
    struct Parts
@@ -250,13 +281,21 @@ namespace
       std::optional<std::uint32_t> most;
       // (local i64) of `called`
       bool local = false;
+      // (import "env" "call"
+      //   (func (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+      bool calls = false;
+      // (data (i32.const 2048) HASH): the hash of a code it calls
+      std::optional<Checksum256> names;
    };
 
    //   (module
    //     (import "env" "setRetval" (func (param i32 i32)))
    //     (import "env" "abortMessage" (func (param i32 i32)))
+   //     (import "env" "call"                (where PARTS say it calls)
+   //       (func (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
    //     (memory (export "memory") 1)        (or with a most, as PARTS say)
    //     (data (i32.const 0) "\01\00no")
+   //     (data (i32.const 2048) HASH)        (where PARTS name a code)
    //     (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
    //     PARTS
    //     (func (export "called") (param i64 i64 i64 i32 i32) BODY))
@@ -265,20 +304,37 @@ namespace
       constexpr unsigned char i32 = 0x7f, i64 = 0x7e;
       Module                  module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
       // types: 0 setRetval's and abortMessage's, 1 psibase_alloc's,
-      // 2 $begin's, 3 the export start's, 4 called's
-      section(module, 1, {5, 0x60, 2, i32, i32, 0,    0x60, 1,   i32, 1,   i32, 0x60, 0,
-                          0, 0x60, 1, i64, 0,   0x60, 5,    i64, i64, i64, i32, i32,  0});
-      Module imports{2};
+      // 2 $begin's, 3 the export start's, 4 called's; and 5 `call`'s,
+      // where the module imports it
+      Module types{static_cast<unsigned char>(parts.calls ? 6 : 5)};
+      types.insert(types.end(), {0x60, 2, i32, i32, 0});
+      types.insert(types.end(), {0x60, 1, i32, 1, i32});
+      types.insert(types.end(), {0x60, 0, 0});
+      types.insert(types.end(), {0x60, 1, i64, 0});
+      types.insert(types.end(), {0x60, 5, i64, i64, i64, i32, i32, 0});
+      if (parts.calls)
+         types.insert(types.end(), {0x60, 8, i64, i64, i64, i32, i32, i64, i32, i32, 1, i64});
+      section(module, 1, types);
+      // The functions a module imports come first: two, or three
+      const auto imported = static_cast<unsigned char>(parts.calls ? 3 : 2);
+      Module     imports{imported};
       for (const std::string_view name : {"setRetval", "abortMessage"})
       {
          named(imports, "env");
          named(imports, name);
          imports.insert(imports.end(), {0, 0});
       }
+      if (parts.calls)
+      {
+         named(imports, "env");
+         named(imports, "call");
+         imports.insert(imports.end(), {0, 5});
+      }
       section(module, 2, imports);
 
-      // The functions after the two imports, in the order of the text:
-      // psibase_alloc (2), $begin, the export start, called
+      // The functions after the imports, in the order of the text:
+      // psibase_alloc (the first after them), $begin, the export start,
+      // called
       struct Function
       {
          unsigned char type;
@@ -290,15 +346,15 @@ namespace
       std::optional<unsigned char> begin, start;
       if (parts.begin)
       {
-         begin = static_cast<unsigned char>(2 + functions.size());
+         begin = static_cast<unsigned char>(imported + functions.size());
          functions.push_back({2, false, *parts.begin});
       }
       if (parts.start)
       {
-         start = static_cast<unsigned char>(2 + functions.size());
+         start = static_cast<unsigned char>(imported + functions.size());
          functions.push_back({3, false, *parts.start});
       }
-      const auto called = static_cast<unsigned char>(2 + functions.size());
+      const auto called = static_cast<unsigned char>(imported + functions.size());
       functions.push_back({4, parts.local, body});
       Module declared{static_cast<unsigned char>(functions.size())};
       for (const auto& function : functions)
@@ -313,7 +369,7 @@ namespace
       named(exports, "memory");
       exports.insert(exports.end(), {2, 0});
       named(exports, "psibase_alloc");
-      exports.insert(exports.end(), {0, 2});
+      exports.insert(exports.end(), {0, imported});
       if (start)
       {
          named(exports, "start");
@@ -335,9 +391,16 @@ namespace
          code.push_back(0x0b);
       }
       section(module, 10, code);
-      Module data{1, 0};
+      Module data{static_cast<unsigned char>(parts.names ? 2 : 1), 0};
       constant(data, 0x41, 0);
       data.insert(data.end(), {0x0b, 4, 1, 0, 'n', 'o'});
+      if (parts.names)
+      {
+         data.push_back(0);
+         constant(data, 0x41, 2048);
+         data.insert(data.end(), {0x0b, 32});
+         data.insert(data.end(), parts.names->begin(), parts.names->end());
+      }
       section(module, 11, data);
       return module;
    }
@@ -670,6 +733,455 @@ namespace
       }
       return used;
    }
+
+   // A CHAIN THAT RUNS ITS TRANSACTIONS (rows 8 and 9): the Rust tests'
+   // `Chain::running`, with what of it these rows use.
+
+   // The conformance service (rust/node/conformance): its account
+   constexpr AccountNumber conf{"conformcap"};
+   // Its committed module, run as it is
+   std::vector<char> conformanceModule()
+   {
+      std::ifstream in{PSIBASE_CONFORMANCE_WASM, std::ios::binary};
+      REQUIRE(in.good());
+      return {std::istreambuf_iterator<char>{in}, {}};
+   }
+
+   // (i64.const VALUE), of any 64 bits
+   Code i64of(std::uint64_t bits)
+   {
+      Code code{0x42};
+      auto value = static_cast<std::int64_t>(bits);
+      for (;;)
+      {
+         const auto byte = static_cast<unsigned char>(value & 0x7f);
+         value >>= 7;
+         if ((value == 0 && !(byte & 0x40)) || (value == -1 && (byte & 0x40)))
+         {
+            code.push_back(byte);
+            return code;
+         }
+         code.push_back(static_cast<unsigned char>(byte | 0x80));
+      }
+   }
+
+   // A `transact` THAT RUNS WHAT A TRANSACTION ASKS FOR (the Rust tests'
+   // `runs_transact`, operator for operator). A transaction that holds the
+   // marker `RUN!` has after it the size of a script (4 bytes) and the
+   // script: the conformance service is called with it, as itself (`run`).
+   // So a test's transaction does what a script does, in a transaction a
+   // node takes or applies.
+   //
+   //   (module
+   //     (import "env" "call"
+   //       (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+   //     (memory (export "memory") 2)
+   //     ;; (the transaction is placed at 1024 for processTransaction)
+   //     (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+   //     (func (export "called") (param i64 i64 i64 i32 i32))
+   //     (func (export "processTransaction") (param $at i32) (param $size i32)
+   //       (local $p i32) (local $end i32)
+   //       (local.set $end (i32.add (local.get $at) (local.get $size)))
+   //       (local.set $p (local.get $at))
+   //       (block $found
+   //         (loop $scan
+   //           (if (i32.gt_u (i32.add (local.get $p) (i32.const 8)) (local.get $end))
+   //             (then (return)))
+   //           (br_if $found
+   //             (i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x214e5552)))
+   //           (local.set $p (i32.add (local.get $p) (i32.const 1)))
+   //           (br $scan)))
+   //       (drop (call $call (i64.const CONF) (i64.const CONF) (i64.const RUN)
+   //         (i32.add (local.get $p) (i32.const 8))
+   //         (i32.load align=1 (i32.add (local.get $p) (i32.const 4)))
+   //         (i64.const 0) (i32.const 130000) (i32.const 8)))))
+   Module runsTransact()
+   {
+      constexpr unsigned char i32 = 0x7f, i64 = 0x7e;
+      Module                  module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+      // types: 0 call's, 1 psibase_alloc's, 2 called's,
+      // 3 processTransaction's
+      Module types{4, 0x60, 8, i64, i64, i64, i32, i32, i64, i32, i32, 1, i64};
+      types.insert(types.end(), {0x60, 1, i32, 1, i32});
+      types.insert(types.end(), {0x60, 5, i64, i64, i64, i32, i32, 0});
+      types.insert(types.end(), {0x60, 2, i32, i32, 0});
+      section(module, 1, types);
+      Module imports{1};
+      named(imports, "env");
+      named(imports, "call");
+      imports.insert(imports.end(), {0, 0});
+      section(module, 2, imports);
+      // The functions after the import: psibase_alloc (1), called (2),
+      // processTransaction (3)
+      section(module, 3, {3, 1, 2, 3});
+      // one memory, of two pages
+      section(module, 5, {1, 0, 2});
+      Module exports{4};
+      named(exports, "memory");
+      exports.insert(exports.end(), {2, 0});
+      named(exports, "psibase_alloc");
+      exports.insert(exports.end(), {0, 1});
+      named(exports, "called");
+      exports.insert(exports.end(), {0, 2});
+      named(exports, "processTransaction");
+      exports.insert(exports.end(), {0, 3});
+      section(module, 7, exports);
+      // ($at and $size are the two words it is entered with; $p and $end
+      // the locals after them)
+      const Code at{0x20, 0}, size{0x20, 1}, p{0x20, 2}, setP{0x21, 2};
+      const Code end{0x20, 3}, setEnd{0x21, 3};
+      const Code add{0x6a}, load{0x28, 0x00, 0x00};
+      Code       scan = at + size + add + setEnd + at + setP;
+      scan            = scan + Code{0x02, 0x40, 0x03, 0x40};
+      scan            = scan + p + i32c(8) + add + end + Code{0x4b, 0x04, 0x40, 0x0f, 0x0b};
+      scan            = scan + p + load + i32c(0x214e5552) + Code{0x46, 0x0d, 0x01};
+      scan            = scan + p + i32c(1) + add + setP;
+      scan            = scan + Code{0x0c, 0x00, 0x0b, 0x0b};
+      Code run        = i64of(conf.value) + i64of(conf.value) + i64of(MethodNumber{"run"}.value);
+      run             = run + p + i32c(8) + add;
+      run             = run + p + i32c(4) + add + load;
+      run             = run + i64c(0) + i32c(130000) + i32c(8) + Code{0x10, 0, 0x1a};
+      Module code{3};
+      auto   function = [&](const Module& locals, const Code& body)
+      {
+         uleb(code, locals.size() + body.size() + 1);
+         code.insert(code.end(), locals.begin(), locals.end());
+         code.insert(code.end(), body.begin(), body.end());
+         code.push_back(0x0b);
+      };
+      function({0}, i32c(1024));
+      function({0}, {});
+      function({1, 2, i32}, scan + run);
+      section(module, 10, code);
+      return module;
+   }
+
+   // THE DATA OF A RUN OF THE CONFORMANCE SERVICE that opens the native
+   // database to read and write and puts these rows, one after the other,
+   // each under its condition (`flags` of kvPut: 0 always, 1 where there
+   // is no row, 2 where there is one). The Rust tests' `native_puts`.
+   struct APut
+   {
+      std::vector<char> key;
+      std::vector<char> value;
+      std::uint32_t     flags = 0;
+   };
+   std::vector<char> nativePuts(const std::vector<APut>& rows)
+   {
+      std::vector<char> data{'P', 'S', 'I', 'C', 'O', 'N', 'F', 2};
+      auto              word = [&](std::uint32_t n)
+      {
+         for (int i = 0; i < 4; ++i)
+            data.push_back(static_cast<char>(n >> (8 * i)));
+      };
+      auto bytes = [&](const std::vector<char>& b)
+      {
+         word(static_cast<std::uint32_t>(b.size()));
+         data.insert(data.end(), b.begin(), b.end());
+      };
+      word(11);
+      word(2);
+      bytes({});
+      word(3);
+      for (const auto& row : rows)
+      {
+         word(16);
+         word(2);
+         bytes(row.key);
+         bytes(row.value);
+         word(row.flags);
+      }
+      return data;
+   }
+
+   // The transaction of these claims, which names the block of `slot` and
+   // states `budget`, for a chain whose `transact` runs what it holds
+   // (runsTransact): its one action holds `script`. The Rust tests'
+   // `claims_trx`.
+   SignedTransaction runsTrx(std::uint8_t                            slot,
+                             std::uint16_t                           budget,
+                             const std::vector<AClaim>&              claims,
+                             const std::optional<std::vector<char>>& script = std::nullopt)
+   {
+      std::vector<char> data;
+      if (script)
+      {
+         data = {'R', 'U', 'N', '!'};
+         for (int i = 0; i < 4; ++i)
+            data.push_back(static_cast<char>(script->size() >> (8 * i)));
+         data.insert(data.end(), script->begin(), script->end());
+      }
+      Transaction body;
+      body.tapos.refBlockIndex = slot;
+      body.tapos.claimBudget   = budget;
+      body.actions.push_back(Action{.sender = conf, .service = conf, .rawData = std::move(data)});
+      for (const auto& claim : claims)
+         body.claims.push_back({.verifier = claim.first, .rawData = {'a', ' ', 'k', 'e', 'y'}});
+      SignedTransaction trx{psio::shared_pssz<Transaction>{body}, {}};
+      for (const auto& claim : claims)
+         trx.proofs.push_back(claim.second);
+      return trx;
+   }
+
+   // The key of the claim gas record's row, and the row of a record
+   std::vector<char> claimGasKey()
+   {
+      const auto key = psio::to_key(ClaimGasRow::key());
+      return {key.begin(), key.end()};
+   }
+   ClaimGasRow rowOf(const claim_gas::Record& record)
+   {
+      return {.limit         = record.current.limit,
+              .setup         = record.current.setup,
+              .previousLimit = record.previous.limit,
+              .previousSetup = record.previous.setup,
+              .changeBlock   = record.changeBlock};
+   }
+
+   // What a transaction or a block was refused with, the words alone (the
+   // Rust rows hold the words); nothing where it was taken
+   struct Refused
+   {
+      std::optional<std::string> words;
+      Refused() = default;
+      Refused(std::string words) : words{std::move(words)} {}
+      friend bool          operator==(const Refused&, const Refused&) = default;
+      friend std::ostream& operator<<(std::ostream& os, const Refused& refused)
+      {
+         if (!refused.words)
+            return os << "taken";
+         return os << "refused: " << *refused.words;
+      }
+   };
+
+   // A chain whose first block has a `transact` that runs the script a
+   // transaction holds (runsTransact) and the conformance service, which
+   // then has the privilege; its blocks are made or applied here one
+   // after the other, and none is signed.
+   struct RunningChain
+   {
+      SharedDatabase                 database = temporaryDatabase();
+      SharedState                    shared{database, WasmCache{16}};
+      std::unique_ptr<SystemContext> system   = shared.getSystemContext();
+      WriterPtr                      writer   = database.createWriter();
+      ConstRevisionPtr               revision = database.getHead();
+      // The last block this chain made or applied
+      std::optional<Block> last;
+
+      RunningChain()
+      {
+         ExecutionContext::registerHostFunctions();
+         GenesisActionData genesis;
+         genesis.services.push_back(genesisServiceOfModule(
+             transactionServiceNum, CodeRow::isPrivileged, 1, runsTransact()));
+         // (it calls itself in both run modes, gofractally/psibase#2416)
+         const auto runModes = CodeRow::allowSubjectiveMode | CodeRow::allowCallbackMode;
+         genesis.services.push_back(genesisServiceOfModule(conf, runModes, 1, conformanceModule()));
+         Transaction transaction;
+         transaction.actions.push_back(Action{.rawData = psio::to_pssz(genesis)});
+         SignedTransaction first;
+         first.transaction = psio::shared_pssz<Transaction>{transaction};
+         inBlock(
+             [&](BlockContext& block)
+             {
+                TransactionTrace trace;
+                block.pushTransaction(std::move(first), trace, std::nullopt, false, true);
+                INFO("the first block: " << trace.error.value_or(""));
+                REQUIRE(!trace.error);
+             });
+         // The privilege, as `setcode` gives it on a chain: by rewriting
+         // the service's code row (isVerify with it)
+         inBlock(
+             [&](BlockContext& block)
+             {
+                auto row = block.db.kvGet<CodeRow>(CodeRow::db, codeKey(conf));
+                REQUIRE(row.has_value());
+                row->flags = CodeRow::isPrivileged | CodeRow::isVerify | runModes;
+                block.db.kvPut(CodeRow::db, row->key(), *row);
+             });
+      }
+      ~RunningChain() { shared.addSystemContext(std::move(system)); }
+
+      // The block is made the chain's last
+      void finish(BlockContext& block)
+      {
+         auto [after, id] = block.writeRevision(FixedProver{{}}, Claim{});
+         revision         = after;
+         last             = block.current;
+      }
+      // A block on the chain's last, `f` in it
+      template <typename F>
+      void inBlock(F&& f)
+      {
+         BlockContext block{*system, revision, writer, true};
+         block.start();
+         f(block);
+         finish(block);
+      }
+      // Stores a module as code the chain runs, in a block of its own (by
+      // the test's own hand): its hash
+      Checksum256 stored(const Module& module)
+      {
+         const auto row = codeRowOfModule(module, 0, 0);
+         inBlock([&](BlockContext& block) { block.db.kvPut(row.db, row.key(), row); });
+         return row.codeHash;
+      }
+
+      // The number of the chain's last block
+      BlockNum headNumber()
+      {
+         Database   db{database, revision};
+         const auto session = db.startRead();
+         const auto status  = db.kvGet<StatusRow>(StatusRow::db, statusKey());
+         REQUIRE(status.has_value());
+         REQUIRE(status->head.has_value());
+         return status->head->header.blockNum;
+      }
+      // The `refBlockIndex` that names it
+      std::uint8_t headSlot() { return recentBlockSlots(headNumber()).recent; }
+      // The number of the block the next run is in
+      BlockNum nextBlock() { return headNumber() + 1; }
+      // The row of the claim gas record the chain holds, if it has one
+      std::optional<std::vector<char>> pairRow()
+      {
+         Database   db{database, revision};
+         const auto session = db.startRead();
+         const auto row     = db.kvGetRaw(DbId::native, claimGasKey());
+         if (!row)
+            return std::nullopt;
+         return std::vector<char>{row->begin(), row->end()};
+      }
+      // The record the node reads from the chain's state
+      claim_gas::Record record()
+      {
+         Database   db{database, revision};
+         const auto session = db.startRead();
+         return claimGasRecord(db);
+      }
+
+      // THE CHECK OF ALL THE PROOFS OF A TRANSACTION under its budget, as
+      // a node makes it before it runs the transaction: by the one
+      // function, with no token, on a context of its own at the state the
+      // next block starts from. What the check left.
+      BlockContext::ProofsChecked checkProofs(const SignedTransaction& trx)
+      {
+         BlockContext proofs{*system, revision};
+         proofs.start();
+         TransactionTrace trace;
+         return proofs.verifyProofs(trx, trace, std::nullopt, nullptr);
+      }
+      // The transaction pushed into a block as a producer pushes it
+      static Refused pushInto(BlockContext& block, SignedTransaction trx)
+      {
+         try
+         {
+            TransactionTrace trace;
+            block.pushTransaction(std::move(trx), trace, std::nullopt, true, true);
+         }
+         catch (const std::exception& e)
+         {
+            return std::string{e.what()};
+         }
+         return {};
+      }
+      // ONE TRANSACTION AS A PRODUCER TAKES IT INTO A BLOCK
+      // (ForkDb::pushTransaction): all its proofs under its budget, on the
+      // state the block starts from; what that check left is said to the
+      // block; then the transaction is run in it. The block is kept where
+      // the transaction was taken. What it was refused with, by the check
+      // or by its run. `checks` false: the same without the check of its
+      // proofs, the transaction is run in a block with nothing said of
+      // them.
+      Refused take(const SignedTransaction& trx, bool checks = true)
+      {
+         BlockContext block{*system, revision, writer, true};
+         block.start();
+         if (checks)
+         {
+            try
+            {
+               block.proofsChecked(checkProofs(trx));
+            }
+            catch (const std::exception& e)
+            {
+               return std::string{e.what()};
+            }
+         }
+         auto refused = pushInto(block, trx);
+         if (!refused.words)
+            finish(block);
+         return refused;
+      }
+      Refused takeUnchecked(const SignedTransaction& trx) { return take(trx, false); }
+
+      // A BLOCK ANOTHER CHAIN MADE, AS A NODE APPLIES IT on the state this
+      // chain is at (the two chains were built alike): the block is begun;
+      // where the node `checks`, all the proofs of each of its
+      // transactions are checked under the transaction's budget on the
+      // state before the block, by the door every node of this program
+      // asks (validateTransactionSignatures); then its transactions are
+      // run. What the block was refused with; where it was taken the
+      // chain is at it.
+      Refused apply(const Block& made, bool checks)
+      {
+         BlockContext block{*system, revision, writer, false};
+         try
+         {
+            block.start(Block{made});
+            if (checks)
+               validateTransactionSignatures(*system, block, block.current, revision);
+            block.execAllInBlock();
+         }
+         catch (const std::exception& e)
+         {
+            return std::string{e.what()};
+         }
+         finish(block);
+         return {};
+      }
+   };
+
+   // A running chain that holds the code of the checkers G6 is tested
+   // with: the burner, one that grows by two pages, and one that calls a
+   // third code (two `nop` and the accept). The Rust tests' `Changing`.
+   struct Changing
+   {
+      RunningChain chain;
+      Checksum256  burning = chain.stored(burner());
+      Checksum256  growing = chain.stored(burner(2, true));
+      Checksum256  callee  = chain.stored(checker(Code{0x01, 0x01} + accepting));
+      Checksum256  calling =
+          chain.stored(moduleOf({.calls = true, .names = callee}, callsTheHash + accepting));
+
+      // The transaction of these claims, stating a budget that covers
+      // `needs` under the default pair, whose action puts the claim gas
+      // row of the record changed to `to` in the next block, under the
+      // condition `flags` of the put.
+      SignedTransaction changes(const claim_gas::Pair&            to,
+                                const std::vector<std::uint64_t>& needs,
+                                const std::vector<AClaim>&        claims,
+                                std::uint32_t                     flags = 0)
+      {
+         const auto row =
+             rowOf(claim_gas::changed(claim_gas::defaultRecord, chain.nextBlock(), to));
+         return runsTrx(chain.headSlot(), budgetFor(needs), claims,
+                        nativePuts({{claimGasKey(), psio::to_pssz(row), flags}}));
+      }
+   };
+   // The claims of a transaction of these rows, of the codes a chain holds
+   using Claims = std::function<std::vector<AClaim>(const Changing&)>;
+   // One claim of the burner, whose run counts so much
+   Claims burning(std::uint64_t counted)
+   {
+      return [counted](const Changing& on)
+      { return std::vector<AClaim>{burns(on.burning, counted)}; };
+   }
+
+   // The node's refusals of a put that changes the claim gas pair (G6)
+   const std::string changedByNoClaim =
+       "a transaction with no claim does not change the claim gas pair";
+   const std::string notAcceptedUnder =
+       "this transaction's proofs are not accepted under the claim gas pair it writes: ";
 }  // namespace
 
 // THE BURNER COUNTS WHAT IT SAYS, to the unit, whatever its proof asks for:
@@ -1341,4 +1853,321 @@ TEST_CASE("A claim's run the node's clock cuts off is timed out, not over its bu
    // (all it was given: what it had left when the clock ended it did not
    // pay for the pages, and was taken)
    CHECK(cut.work == BlockContext::ClaimWork{.runs = 1, .units = given});
+}
+
+// G6 IN THE NODE (doc/consensus/claims-build.md, 4.2): A TRANSACTION THAT
+// CHANGES THE CLAIM GAS PAIR IS HELD TO THE PAIR IT WRITES, by what the
+// check of its own proofs left when a producer took it
+// (BlockContext::proofsChecked). The transaction of each case here is
+// taken by a chain under the default pair (a limit of 2^32, a setup of
+// 1,000,000, a page of 250,000): its proofs are accepted under that pair
+// every time, and its action puts the row of a new pair. The put is
+// refused where the same proofs would not be accepted under the pair
+// written: the transaction fails, and the row is not written.
+//
+// A transaction can so fail for a change it asked for and could not have
+// made (under a condition that does not hold the put writes nothing): the
+// rule is asked of every put of the row whose pair differs from the
+// record there, before the condition is looked at, as G4 and G5 are.
+//
+// The last rows are this file's own: what a door said of a transaction is
+// that transaction's, and is said once.
+TEST_CASE("A change of the claim gas pair is held to the proofs of its transaction")
+{
+   using claim_gas::Pair;
+   const Pair larger{.limit = 2'000'000'000, .setup = 60'000};
+   // A new chain for each case (a pair changes once within its reach):
+   // what the transaction ended with. The row is written where the
+   // transaction was taken, and only there.
+   auto ends = [&](const Pair& to, const std::vector<std::uint64_t>& needs, const Claims& claims)
+   {
+      INFO("the pair written: a limit of " << to.limit << ", a setup of " << to.setup);
+      Changing   on;
+      const auto row =
+          rowOf(claim_gas::changed(claim_gas::defaultRecord, on.chain.nextBlock(), to));
+      const auto                       refused = on.chain.take(on.changes(to, needs, claims(on)));
+      std::optional<std::vector<char>> written;
+      if (!refused.words)
+         written = psio::to_pssz(row);
+      CHECK((on.chain.pairRow() == written));
+      return refused;
+   };
+   const Claims least = burning(burnerFixed);
+
+   // ACCEPTED: one claim whose run fits the budget under both pairs
+   CHECK(ends(larger, {300'000}, least) == Refused{});
+   // A SETUP THE BUDGET DOES NOT COVER under the pair written
+   CHECK(ends({.limit = claim_gas::defaultLimit, .setup = 2'000'000}, {300'000}, least) ==
+         Refused{notAcceptedUnder + underSetup});
+   // A LIMIT UNDER THE TRANSACTION'S OWN RUN, TO THE UNIT. The budget
+   // (318 of 1,048,512) states 1,272 under a limit of 4 * 1,048,512; the
+   // setup written is 0, so a page costs nothing and the run may use
+   // 1,272: a run that counted 1,272 is within it, one of 1,273 is over.
+   const Pair tight{.limit = 4 * 1'048'512, .setup = 0};
+   REQUIRE(budgetFor({300'000}) == 318);
+   CHECK(ends(tight, {300'000}, burning(1'272)) == Refused{});
+   CHECK(ends(tight, {300'000}, burning(1'273)) == Refused{notAcceptedUnder + over});
+   // TWO CLAIMS, EACH RUN WITHIN THE PAIR WRITTEN AND THE TWO TOGETHER
+   // OVER. The budget (635) states 1,270 under a limit of 2,097,024; two
+   // setups of 4 leave 1,262, a page is 1, and each run used 734.
+   const Pair   narrow{.limit = 2 * 1'048'512, .setup = 4};
+   const Claims two = [](const Changing& on)
+   { return std::vector<AClaim>{burns(on.burning, burnerFixed), burns(on.burning, burnerFixed)}; };
+   REQUIRE(budgetFor({300'000, 300'000}) == 635);
+   CHECK(ends(narrow, {300'000, 300'000}, two) == Refused{notAcceptedUnder + together});
+   // (one of them alone is within it)
+   CHECK(ends(narrow, {300'000, 300'000}, least) == Refused{});
+   CHECK(ends({.limit = 4 * 1'048'512, .setup = 4}, {300'000, 300'000}, two) == Refused{});
+
+   // A RUN THAT CALLED A CODE is counted with the setup written for the
+   // code and the page written for each of its two instances. Its budget
+   // (635) leaves 1,601,118 under the default pair, where the run used
+   // its count and 1,500,000. Under a setup of 1,040,000 it leaves
+   // 1,561,118, and the run used its count and 1,560,000: over by its
+   // count. A run that called nothing fits by far.
+   const Pair   dearCode{.limit = claim_gas::defaultLimit, .setup = 1'040'000};
+   const Claims calls = [](const Changing& on)
+   { return std::vector<AClaim>{{on.calling, aProof}}; };
+   REQUIRE(budgetFor({1'600'000}) == 635);
+   CHECK(ends(dearCode, {1'600'000}, calls) == Refused{notAcceptedUnder + over});
+   CHECK(ends(dearCode, {1'600'000}, least) == Refused{});
+   // (and it fits a setup under which the code and the pages cost less
+   // than the budget leaves: 1,030,000 leaves 1,571,118 for 1,545,000
+   // and the count)
+   CHECK(ends({.limit = claim_gas::defaultLimit, .setup = 1'030'000}, {1'600'000}, calls) ==
+         Refused{});
+   // THE PAGES A RUN HELD are counted with the page written. This code
+   // grew to three pages. Its budget (440) leaves 802,350 under the
+   // default pair, where the pages are 750,000; under a setup of
+   // 1,100,000 it leaves 702,350, and three pages are 825,000.
+   const Pair   dearPage{.limit = claim_gas::defaultLimit, .setup = 1'100'000};
+   const Claims grew = [](const Changing& on)
+   { return std::vector<AClaim>{{on.growing, bytesOf(0)}}; };
+   REQUIRE(budgetFor({800'000}) == 440);
+   CHECK(ends(dearPage, {800'000}, grew) == Refused{notAcceptedUnder + over});
+   CHECK(ends(dearPage, {800'000}, least) == Refused{});
+
+   // NO CLAIM: a transaction that shows nothing changes no pair
+   CHECK(ends(larger, {}, [](const Changing&) { return std::vector<AClaim>{}; }) ==
+         Refused{changedByNoClaim});
+
+   // A TRANSACTION OF WHOSE PROOFS NOTHING WAS SAID to the block that
+   // runs it changes no pair, whatever its claims
+   {
+      Changing   on;
+      const auto trx = on.changes(larger, {300'000}, least(on));
+      CHECK(on.chain.takeUnchecked(trx) == Refused{changedByNoClaim});
+      CHECK_FALSE(on.chain.pairRow().has_value());
+      // (the same transaction, its proofs checked: taken)
+      CHECK(on.chain.take(trx) == Refused{});
+      const auto record = on.chain.record();
+      CHECK(record.current.limit == larger.limit);
+      CHECK(record.current.setup == larger.setup);
+      // THE RECORD THAT IS THERE, PUT AGAIN, changes no pair: the rule is
+      // not asked, and a transaction with no claim makes the put
+      const auto again = runsTrx(on.chain.headSlot(), 0, {},
+                                 nativePuts({{claimGasKey(), psio::to_pssz(rowOf(record)), 0}}));
+      CHECK(on.chain.take(again) == Refused{});
+      CHECK((on.chain.record() == record));
+   }
+
+   // A PUT THAT WRITES NOTHING IS HELD TO THE RULE ALL THE SAME: the rule
+   // is asked before the put's condition is looked at.
+   // No row is there, and the condition is "where there is one" (2):
+   for (const bool claims : {true, false})
+   {
+      INFO("no row, a put where there is one; with claims: " << claims);
+      Changing   on;
+      const auto trx =
+          claims ? on.changes(larger, {300'000}, least(on), 2) : on.changes(larger, {}, {}, 2);
+      CHECK(on.chain.take(trx) == (claims ? Refused{} : Refused{changedByNoClaim}));
+      CHECK_FALSE(on.chain.pairRow().has_value());
+   }
+   // A row is there (the default record, written out: its pair may
+   // change), and the condition is "where there is none" (1):
+   for (const bool claims : {true, false})
+   {
+      INFO("a row, a put where there is none; with claims: " << claims);
+      Changing   on;
+      const auto defaultRow = psio::to_pssz(ClaimGasRow{});
+      const auto writes =
+          runsTrx(on.chain.headSlot(), 0, {}, nativePuts({{claimGasKey(), defaultRow, 0}}));
+      REQUIRE(on.chain.take(writes) == Refused{});
+      CHECK((on.chain.pairRow() == std::optional{defaultRow}));
+      const auto trx =
+          claims ? on.changes(larger, {300'000}, least(on), 1) : on.changes(larger, {}, {}, 1);
+      CHECK(on.chain.take(trx) == (claims ? Refused{} : Refused{changedByNoClaim}));
+      CHECK((on.chain.pairRow() == std::optional{defaultRow}));
+   }
+
+   // WHAT A DOOR SAID OF A TRANSACTION IS SAID ONCE (this file's own
+   // row): the run of the transaction takes it. Said twice, it is there
+   // for two runs; a third run of the same transaction in the block is
+   // of one whose proofs were not checked. (The transaction is refused
+   // each time, so the block may take it again: its one run is over
+   // under the pair it writes, by a unit.)
+   {
+      Changing     on;
+      const auto   trx     = on.changes(tight, {300'000}, burning(1'273)(on));
+      const auto   checked = on.chain.checkProofs(trx);
+      BlockContext block{*on.chain.system, on.chain.revision, on.chain.writer, true};
+      block.start();
+      block.proofsChecked(checked);
+      block.proofsChecked(checked);
+      CHECK(RunningChain::pushInto(block, trx) == Refused{notAcceptedUnder + over});
+      CHECK(RunningChain::pushInto(block, trx) == Refused{notAcceptedUnder + over});
+      CHECK(RunningChain::pushInto(block, trx) == Refused{changedByNoClaim});
+   }
+   // AND IT IS THAT TRANSACTION'S, NO OTHER'S (this file's own row): a
+   // block that was told of one transaction and runs another, of which
+   // nothing was said, runs it as one whose proofs were not checked. The
+   // one it was told of is run after it, and is taken.
+   {
+      Changing   on;
+      const auto told = on.changes(larger, {300'000}, least(on));
+      // (another transaction: it has two claims. Under the pair written
+      // its proofs would be accepted too, had they been checked.)
+      const auto other =
+          on.changes(larger, {300'000, 300'000},
+                     {burns(on.burning, burnerFixed), burns(on.burning, burnerFixed)});
+      REQUIRE(sha256(other.transaction.data(), other.transaction.size()) !=
+              sha256(told.transaction.data(), told.transaction.size()));
+      BlockContext block{*on.chain.system, on.chain.revision, on.chain.writer, true};
+      block.start();
+      block.proofsChecked(on.chain.checkProofs(told));
+      CHECK(RunningChain::pushInto(block, other) == Refused{changedByNoClaim});
+      CHECK(RunningChain::pushInto(block, told) == Refused{});
+   }
+   // SAID OF A TRANSACTION THAT IS THEN NOT RUN, IT STAYS SAID FOR THE
+   // NEXT OF ITS ID (this file's own row; it holds what both node
+   // programs do today and no rule of the builders' text). The id of a
+   // transaction does not cover its proofs, and what was said is found
+   // by the id. A door says what the check left and then pushes; a push
+   // that ends before the run takes it leaves it said (here the
+   // transaction carries subjective data, which a producer sets
+   // itself). The same transaction pushed again with another proof is
+   // then run with what the check of the FIRST proof left: the block
+   // takes a change under which the proof it holds is not accepted, by
+   // a unit, and a node that applies the block judges by the proof the
+   // block holds.
+   {
+      Changing   on;
+      const auto within = on.changes(tight, {300'000}, burning(1'272)(on));
+      const auto beyond = on.changes(tight, {300'000}, burning(1'273)(on));
+      // (one transaction, two proofs)
+      REQUIRE(sha256(within.transaction.data(), within.transaction.size()) ==
+              sha256(beyond.transaction.data(), beyond.transaction.size()));
+      REQUIRE(within.proofs != beyond.proofs);
+      auto carrying = within;
+      carrying.subjectiveData.emplace();
+      BlockContext block{*on.chain.system, on.chain.revision, on.chain.writer, true};
+      block.start();
+      block.proofsChecked(on.chain.checkProofs(carrying));
+      CHECK(RunningChain::pushInto(block, carrying) ==
+            Refused{std::string{"Subjective data should be set by the block producer"}});
+      block.proofsChecked(on.chain.checkProofs(beyond));
+      CHECK(RunningChain::pushInto(block, beyond) == Refused{});
+   }
+}
+
+// A BLOCK IS APPLIED BY THE SAME CHECK (4.3, 4.6): a node that applies a
+// block checks all the proofs of each of its transactions under the
+// transaction's budget on the state the block starts from
+// (validateTransactionSignatures), and what that check left is the
+// transaction's when the block's transactions are run, for G6.
+//
+// Two chains are built alike, block for block; one makes a block and the
+// other applies it.
+//
+// (The Rust row has a fourth node, one that takes the producers' word for
+// the proofs of the blocks it executes and makes no run: no node of this
+// program is one.)
+TEST_CASE("A node that applies a block holds its transactions to their budgets")
+{
+   using claim_gas::Pair;
+   const Pair larger{.limit = 2'000'000'000, .setup = 60'000};
+   // The chains, alike: each holds the burner and three codes that never
+   // end, each looping in another place (the function its start section
+   // names, its export `start`, `called`)
+   struct Twin : Changing
+   {
+      std::array<Checksum256, 3> endless{chain.stored(moduleOf({.begin = forEver}, accepting)),
+                                         chain.stored(moduleOf({.start = forEver}, accepting)),
+                                         chain.stored(checker(forEver + accepting))};
+   };
+   const Claims least = burning(burnerFixed);
+   const auto   one   = budgetFor({300'000});
+
+   // A BLOCK WHOSE TRANSACTION CHANGES THE PAIR, made by a producer that
+   // checked its proofs
+   Twin producer;
+   REQUIRE(producer.chain.take(producer.changes(larger, {300'000}, least(producer))) == Refused{});
+   REQUIRE(producer.chain.last.has_value());
+   const Block block = *producer.chain.last;
+   REQUIRE(block.transactions.size() == 1);
+   const auto record = producer.chain.record();
+   CHECK(record.current.limit == larger.limit);
+   CHECK(record.current.setup == larger.setup);
+   // A node that applies it checks the proofs and takes the change
+   {
+      Twin follower;
+      CHECK(follower.chain.apply(block, true) == Refused{});
+      CHECK((follower.chain.record() == record));
+   }
+   // A node that runs the block's transactions with nothing said of
+   // their proofs refuses the block: the change is made by no
+   // transaction whose proofs it checked
+   {
+      Twin unchecked;
+      CHECK(unchecked.chain.apply(block, false) == Refused{changedByNoClaim});
+   }
+
+   // A BLOCK NO PRODUCER THAT HOLDS TO THE RULES MAKES is refused by the
+   // node that applies it, with the text of the check. Each is made here
+   // by a producer that did not check its transaction's proofs.
+   auto refusedBlock = [&](const std::function<SignedTransaction(Twin&)>& trx)
+   {
+      Twin maker;
+      REQUIRE(maker.chain.takeUnchecked(trx(maker)) == Refused{});
+      REQUIRE(maker.chain.last.has_value());
+      Twin       follower;
+      const auto head    = follower.chain.headNumber();
+      const auto refused = follower.chain.apply(*maker.chain.last, true);
+      // the block is not applied
+      CHECK(follower.chain.headNumber() == head);
+      return refused;
+   };
+   // Code that never ends stops at the budget, wherever it loops: no
+   // block holds a node for longer than its transactions state
+   const char* const places[] = {"the start section", "the export start", "called"};
+   for (std::size_t code = 0; code < 3; ++code)
+   {
+      INFO(places[code]);
+      CHECK(refusedBlock(
+                [&](Twin& on)
+                { return runsTrx(on.chain.headSlot(), one, {{on.endless[code], aProof}}); }) ==
+            Refused{over});
+   }
+   // A run one unit over its budget
+   const auto most = leftBy(one, 1);
+   CHECK(refusedBlock(
+             [&](Twin& on)
+             { return runsTrx(on.chain.headSlot(), one, {burns(on.burning, most - page + 1)}); }) ==
+         Refused{over});
+   // A budget under the setup of its claims; and a transaction with no
+   // claim that states a budget: every transaction of a block is held
+   // to the rule, also one with no claim
+   CHECK(refusedBlock([&](Twin& on) { return runsTrx(on.chain.headSlot(), 0, least(on)); }) ==
+         Refused{underSetup});
+   CHECK(refusedBlock([&](Twin& on) { return runsTrx(on.chain.headSlot(), 1, {}); }) ==
+         Refused{noClaim});
+   // (and the same transaction within its budget is applied)
+   {
+      Twin maker;
+      REQUIRE(maker.chain.take(runsTrx(maker.chain.headSlot(), one,
+                                       {burns(maker.burning, most - page)})) == Refused{});
+      REQUIRE(maker.chain.last.has_value());
+      Twin follower;
+      CHECK(follower.chain.apply(*maker.chain.last, true) == Refused{});
+   }
 }

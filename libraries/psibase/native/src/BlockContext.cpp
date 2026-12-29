@@ -1857,6 +1857,51 @@ namespace psibase
       return claimWorkOfThread;
    }
 
+   void BlockContext::proofsChecked(ProofsChecked checked)
+   {
+      checkedProofs.push_back(std::move(checked));
+   }
+
+   ProofsOf BlockContext::proofsOf(const Checksum256& id)
+   {
+      const auto said = std::ranges::find(checkedProofs, id, &ProofsChecked::id);
+      if (said == checkedProofs.end())
+         return {};
+      ProofsOf result{
+          .kind = ProofsOf::checked, .budget = said->budget, .runs = std::move(said->runs)};
+      checkedProofs.erase(said);
+      return result;
+   }
+
+   void validateTransactionSignatures(SystemContext&          systemContext,
+                                      BlockContext&           bc,
+                                      const Block&            block,
+                                      const ConstRevisionPtr& revision)
+   {
+      BlockContext verifyBc(systemContext, revision);
+      verifyBc.start(block.header.time);
+      // A node that verifies proofs needs the section
+      // (doc/consensus/block-sections.md, R7)
+      check(!!block.proofs, "block has no proofs section");
+      for (std::size_t i = 0; i < block.transactions.size(); ++i)
+      {
+         const auto trx = block.signedTransaction(i);
+         // All its proofs, by the one function, of every transaction,
+         // also one with no claim (doc/consensus/claims-build.md, 4.3).
+         // THIS DOOR ASKS NOTHING OF THE TRANSACTION FIRST: the count of
+         // its proofs is the check's to ask, in its place, and the
+         // node's pre-check is asked through the check, which asks it
+         // once and only for a transaction with claims that nothing
+         // before a run refuses.
+         //
+         // What the check left is the transaction's when the block's
+         // transactions are executed (G6).
+         TransactionTrace trace;
+         bc.proofsChecked(verifyBc.verifyProofs(trx, trace, std::nullopt, nullptr,
+                                                [&] { return bc.callPreverify(trx); }));
+      }
+   }
+
    std::optional<claim_gas::Run> BlockContext::runClaim(
        const SignedTransaction&          trx,
        TransactionTrace&                 trace,
@@ -2140,6 +2185,9 @@ namespace psibase
          std::vector<std::vector<char>> result;
          {
             TransactionContext t{*this, trx, trace, DbMode::transaction()};
+            // What the check of its proofs left, where a door said it (G6,
+            // asked at the put that changes the claim gas pair)
+            t.proofs = proofsOf(id);
             if (initialWatchdogLimit)
                t.setWatchdog(*initialWatchdogLimit);
             t.execTransaction();

@@ -879,20 +879,10 @@ struct test_chain
       ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
       // The proofs of its transactions, as a node that verifies proofs
       // holds them (ForkDb::validateTransactionSignatures)
-      {
-         psibase::BlockContext verifyBc{*sys, head};
-         verifyBc.start(ctx.current.header.time);
-         psibase::check(!!ctx.current.proofs, "block has no proofs section");
-         for (std::size_t i = 0; i < ctx.current.transactions.size(); ++i)
-         {
-            const auto trx = ctx.current.signedTransaction(i);
-            // (all its proofs, by the one function, which this door asks
-            // nothing before: BlockContext::verifyProofs)
-            psibase::TransactionTrace trace;
-            verifyBc.verifyProofs(trx, trace, std::nullopt, nullptr,
-                                  [&] { return ctx.callPreverify(trx); });
-         }
-      }
+      // (all the proofs of each, by the one function, which this door
+      // asks nothing before; what each check left is the transaction's
+      // when the block's transactions are run)
+      psibase::validateTransactionSignatures(*sys, ctx, ctx.current, head);
       ctx.execAllInBlock();
       auto [revision, id] =
           ctx.writeRevision(psibase::FixedProver{{}}, *claim, next.getProdsAuthRevision());
@@ -2111,7 +2101,10 @@ struct callbacks
          // Proof time is deliberately outside objective transaction timing/limits.
          // All its proofs, as a node checks them (also where it has no
          // claim: it then states the budget 0): BlockContext::verifyProofs.
-         proofBC.verifyProofs(signedTrx, trace, std::nullopt, nullptr);
+         // What the check left is the transaction's when the block runs it
+         // (G6).
+         chain.blockContext->proofsChecked(
+             proofBC.verifyProofs(signedTrx, trace, std::nullopt, nullptr));
 
          if (signedTrx.subjectiveData)
          {

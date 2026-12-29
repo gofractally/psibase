@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <concepts>
+#include <deque>
 #include <functional>
 #include <map>
 #include <optional>
@@ -22,6 +23,7 @@
 namespace psibase
 {
    struct UsageRecord;
+   struct ProofsOf;
    // A block producer is not ready to apply a transaction from its queue in
    // the block it has open: the transaction needs service code this node has
    // not compiled (WasmCache::mustDefer). Nothing about the transaction: it
@@ -479,6 +481,26 @@ namespace psibase
          friend bool operator==(const ClaimWork&, const ClaimWork&) = default;
       };
       static ClaimWork claimWork();
+      // WHAT THE CHECK OF A TRANSACTION'S PROOFS LEFT IS THE TRANSACTION'S
+      // WHEN THIS CONTEXT RUNS IT (doc/consensus/claims-build.md, 4.2,
+      // G6: a put that changes the claim gas pair is held to the proofs
+      // of the transaction that makes it). A door says it of a
+      // transaction whose proofs it checked and accepted (verifyProofs,
+      // on a context at the state of the start of this block), before
+      // the transaction is pushed or the block's transactions are
+      // executed. A transaction of which nothing was said runs as one
+      // whose proofs were not checked, and changes no pair. The Rust
+      // node's proofs_checked.
+      void proofsChecked(ProofsChecked checked);
+      // What is known of the proofs of the transaction `id`, which this
+      // context runs next: what a door said of it (the first, where it
+      // was said more than once), which is then said no longer. The
+      // Rust node's proofs_of. (ProofsOf::notRun is of a node that takes
+      // the producers' word for the proofs of the blocks it executes:
+      // no node of this program is one, every one checks them.)
+      ProofsOf proofsOf(const Checksum256& id);
+      // (in the order they were said, which is the order they run in)
+      std::deque<ProofsChecked> checkedProofs;
       // For each claim what a pre-check of this node left, zeros for
       // none: the answer of callPreverify.
       using TokensQuestion = std::function<std::vector<Checksum256>()>;
@@ -654,4 +676,18 @@ namespace psibase
 
       psibase::BlockTime getHeadBlockTime();
    };  // BlockContext
+
+   // THE DOOR OF A BLOCK'S TRANSACTIONS, for a node that applies the block
+   // (doc/consensus/claims-build.md, 4.3 and 4.6): all the proofs of each
+   // of its transactions, by the one function (BlockContext::verifyProofs),
+   // on a context of its own at `revision`, the state the block starts
+   // from; and what each check left is said to `bc`, the context that then
+   // runs the block's transactions (G6). `bc` is asked the node's
+   // pre-check too (callPreverify). The first transaction that is refused
+   // ends it, as the exception that refused it. The Rust node's
+   // fork_db::validate_transaction_signatures.
+   void validateTransactionSignatures(SystemContext&          systemContext,
+                                      BlockContext&           bc,
+                                      const Block&            block,
+                                      const ConstRevisionPtr& revision);
 }  // namespace psibase

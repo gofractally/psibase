@@ -356,11 +356,14 @@ if(vm_default_engine STREQUAL "WASMTIME")
     # costs a node; 4.5), through the one check every door asks and a
     # node's own pre-check asks: the cases `budget` of
     # doc/consensus/vectors/claim-gas.json with code that uses what a case
-    # says, the checks in their order, the work within the budget. Only
-    # wasmtime counts gas.
+    # says, the checks in their order, the work within the budget; and
+    # what a check left handed to the run of its transaction (4.2, G6),
+    # on a chain whose transactions the conformance service's committed
+    # module runs. Only wasmtime counts gas.
     add_executable(ClaimBudgetTests ClaimBudgetTests.cpp)
     target_compile_definitions(ClaimBudgetTests PRIVATE
-        PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+        PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json"
+        PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm")
     target_link_directories(ClaimBudgetTests PRIVATE ${ICU_LIBRARY_DIR})
     target_link_libraries(ClaimBudgetTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME ClaimBudgetTests COMMAND ClaimBudgetTests)
