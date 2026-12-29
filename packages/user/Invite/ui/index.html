@@ -196,7 +196,8 @@
             <section id="ready" hidden>
                 <h1>Invite ready</h1>
                 <p class="lede">Anyone with this link can use it, once.</p>
-                <div class="link"><code id="link"></code><button class="small" id="copy">Copy</button></div>
+                <!-- The link is an address, not words: a browser that translates the page leaves it as it is. -->
+                <div class="link"><code translate="no" id="link"></code><button class="small" id="copy">Copy</button></div>
                 <div class="qr" id="qr"></div>
                 <div class="buttons">
                     <button id="cancel">Cancel invite</button>

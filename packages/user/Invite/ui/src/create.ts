@@ -19,12 +19,13 @@
 // transaction names.
 //
 // THE CLAIM'S CHECKER (gofractally/psibase#3275). The invite's key is a
-// key no auth service has stored: its claim names the id of the code that
-// the default checker ACCOUNT of the key's type holds now, which this
-// page's host answers at `/common/checkers`. It is read with the head for
-// each signing and never kept: the code an account holds may be replaced
-// at any block. Where the id cannot be had nothing is signed and nothing
-// stands in for it, and the person is told which of two kinds it is: THIS
+// key no auth service has stored: its claim names the hash of the code
+// that the default checker ACCOUNT of the key's type holds now, all 32
+// bytes of it, which this page's host answers at `/common/checkers`. It
+// is read with the head for each signing and never kept: the code an
+// account holds may be replaced at any block. Where the hash cannot be
+// had nothing is signed and nothing stands in for it, and the person is
+// told which of two kinds it is: THIS
 // NETWORK CANNOT (its host has no such list, or the list has no entry for
 // that account: `NETWORK_CANNOT`, and pressing again does not mend it), or
 // the network DID NOT ANSWER as it should (`NO_ANSWER`, and pressing again
@@ -48,21 +49,15 @@
 //
 // Nothing here touches the page: accept.ts gives it the node (`Node`).
 
-// (A method's number from psio's own codec, an account's from the pages' shared one, and these four modules of the
-// shared library, from their sources: none imports anything of a page.)
+// (A method's number from psio's own codec, an account's from the pages' shared one, and these five modules of the
+// shared library, from their sources: none imports anything of a page. The signing head and its one reader are taken
+// where the library hands them to a signer, its module tapos.ts: the one of the five that brings the format library.)
 import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { type Checker, cannotCheckHere, checkerOf, fetchCheckers } from "../../../CommonApi/common/packages/common-lib/src/checkers";
 import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/refusal";
-import {
-    HASH_SIGN_AHEAD_SECONDS,
-    type SigningHead,
-    packSignedTransaction,
-    packTransaction,
-    readSigningHead,
-    signatureBudget,
-    whatAKeySigns,
-} from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type SigningHead, readSigningHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
+import { HASH_SIGN_AHEAD_SECONDS, packSignedTransaction, packTransaction, signatureBudget, whatAKeySigns } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { verifierForKeyType } from "../../../CommonApi/common/packages/common-lib/src/verifier";
 // (The page's sentences that are not this file's: of the way the person chose, and of the fuel. Neither imports anything.)
 import { wayWords } from "./arrival";
@@ -71,8 +66,8 @@ import { outOfFuel } from "./rows";
 /**
  * The default checker ACCOUNT of the invite's key, a P-256 key, BY THE ONE TABLE of key types and their checker
  * accounts (common-lib verifier.ts, the twin of psibase/verifier): this page keeps no name of its own. The invite's
- * key is claimed with the id of the code this account holds when the transaction is signed, as this host answers it
- * (`sendFresh`): the name is what the id is looked up by, never what the claim carries.
+ * key is claimed with the hash of the code this account holds when the transaction is signed, as this host answers it
+ * (`sendFresh`): the name is what the hash is looked up by, never what the claim carries.
  */
 export const INVITE_KEY_CHECKER = verifierForKeyType("secp256r1");
 
@@ -83,8 +78,8 @@ export type Sent = { ok: true } | { ok: false; why: string; detail?: string };
 export type CreatingAction = { sender: string; service: string; method: string; rawData: string };
 /**
  * The claim of the invite's key: the key in hex, and `account`, the NAME of the default checker account of a key of
- * its type. The account is not what the claim carries: its 8 bytes are the id of the code that account holds when
- * the transaction is signed (`Node.checkers`).
+ * its type. The account is not what the claim carries: what it carries is the hash of the code that account holds
+ * when the transaction is signed, whole (`Node.checkers`).
  */
 export type CreatingClaim = { account: string; rawData: string };
 
@@ -283,7 +278,7 @@ export const formOf = (name: string, now: { busy: boolean; checked: string; free
 };
 
 /**
- * What is said where the id of the code that checks a key could not be had (`e`: what reading it threw): one of
+ * What is said where the hash of the code that checks a key could not be had (`e`: what reading it threw): one of
  * the two kinds (common-lib checkers.ts `cannotCheckHere`), with the library's or the browser's own words as `detail`.
  */
 const notChecked = (e: unknown): { ok: false; why: string; detail?: string } => {
@@ -318,9 +313,9 @@ const bytesOf = (hex: string): Bytes => {
  * account's, or bytes that are not hex, throw before the node is asked
  * anything.
  *
- * Each signing also reads, ONCE, which code checks a key: the claim's 8
- * bytes are the id of the code `claim.account` holds at that reading, so
- * a second signing carries what the host answers then. Where that id
+ * Each signing also reads, ONCE, which code checks a key: what the claim
+ * names is the hash of the code `claim.account` holds at that reading, so
+ * a second signing carries what the host answers then. Where that hash
  * cannot be had nothing is signed and nothing is sent, and what is said
  * is one of two kinds (common-lib checkers.ts `cannotCheckHere`):
  * `NETWORK_CANNOT` where the host has no such list or the list has no
@@ -341,10 +336,10 @@ export const sendFresh = async (node: Node, action: CreatingAction, claim: Creat
         const head = await node.head();
         const claimBudget = signatureBudget(head.claimGasLimit, head.claimGasSetup, 1);
         if (claimBudget === null) return { ok: false, why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL };
-        // (The id of the code the key type's checker account holds now: of this reading, for this signing alone.)
+        // (The hash of the code the key type's checker account holds now: of this reading, for this signing alone.)
         let verifier: Uint8Array;
         try {
-            verifier = checkerOf(await node.checkers(), checkerAccount).codeId;
+            verifier = checkerOf(await node.checkers(), checkerAccount).codeHash;
         } catch (e) {
             return notChecked(e);
         }
@@ -470,7 +465,7 @@ export const detailFor = (code: unknown, last: { code: string; detail?: string }
  * THE EARLY CHECK of this host's list of the code that checks a key, for the checker account `account`. Nothing
  * where the list has its entry; else what the vault's window is told, as for a creation that failed for the same
  * reason (`failedReply`: `network-cannot` or `no-answer`, with the words for "Details"). A CHECK ONLY: it answers
- * no id and keeps none, and the creating transaction reads the list again when it is signed (`sendFresh`).
+ * no hash and keeps none, and the creating transaction reads the list again when it is signed (`sendFresh`).
  */
 export const earlyCheck = async (checkers: Node["checkers"], account: string): Promise<ReturnType<typeof failedReply> | undefined> => {
     const checkerAccount = accountOf(account);

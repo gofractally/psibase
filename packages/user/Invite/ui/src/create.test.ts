@@ -3,10 +3,11 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import type { Checker } from "../../../CommonApi/common/packages/common-lib/src/checkers";
-import { SIGNATURE_CHECK_GAS, type SigningHead, budgetOutcome } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import type { SigningHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
+import { SIGNATURE_CHECK_GAS, budgetOutcome } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { type Bytes, LIMIT_TOO_SMALL, NETWORK_CANNOT, NOT_IN_TIME, NO_ANSWER, type Node, OUT_OF_FUEL, type Sent, askCheckers, askHead, detailFor, failedReply, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
 import { make, open, sign } from "./link";
-import { FILE_HEAD, FILE_HEADS, HOST_CHECKERS, type Read, fromHex, headOfCase, idOfCode, packCheckers, preimageOf, readSigned, toHex, wireOf } from "./new-form.testkit";
+import { FILE_HEAD, FILE_HEADS, HOST_CHECKERS, type Read, fromHex, hashOfCode, headOfCase, packCheckers, preimageOf, readSigned, toHex, wireOf } from "./new-form.testkit";
 
 const ACTION = { sender: "cred-sys", service: "invite", method: "newAccount", rawData: "0401000000ff" };
 const TOO_EARLY = "transaction was submitted too early: it may expire at most 10 seconds after the block's time";
@@ -103,12 +104,12 @@ describe("the creating transaction", () => {
         ]);
     });
 
-    it("has one claim: the invite's key, and THE ID THE HOST ANSWERED for the code verify-r1 holds now (not that account's number, not another entry's id)", async () => {
+    it("has one claim: the invite's key, and THE HASH THE HOST ANSWERED for the code verify-r1 holds now, all 32 bytes of it (not that account's number, not another entry's hash)", async () => {
         const { node, sent } = nodeOf({ seconds: S }, [{ ok: true }]);
         await sendFresh(node, ACTION, claim());
-        expect(sent[0].claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[toHex(idOfCode("the code verify-r1 holds")), toHex(KEY.publicKey)]]);
-        // (What it would be if the checker were named by its account: these 8 bytes are not that.)
-        expect(toHex(idOfCode("the code verify-r1 holds"))).not.toBe(wireOf(accountNumber("verify-r1")));
+        expect(sent[0].claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[toHex(hashOfCode("the code verify-r1 holds")), toHex(KEY.publicKey)]]);
+        // (What it would be if the checker were named by its account, the number and then zero bytes: this test's hash is not that.)
+        expect(toHex(hashOfCode("the code verify-r1 holds"))).not.toBe(wireOf(accountNumber("verify-r1")).padEnd(64, "0"));
     });
 
     it("looks its key's checker ACCOUNT up in the one table (common-lib verifier.ts: the default for a P-256 key), and keeps no name of its own: where the table names another account, that one is the invite key's", async () => {
@@ -123,13 +124,13 @@ describe("the creating transaction", () => {
         }
     });
 
-    it("READS THE ID FOR EACH CREATING TRANSACTION: the host's answer changed between two presses, and the second carries the new id", async () => {
+    it("READS THE HASH FOR EACH CREATING TRANSACTION: the host's answer changed between two presses, and the second carries the new hash", async () => {
         const { node, sent, host } = nodeOf({ seconds: S }, [{ ok: false, why: "account already exists" }, { ok: true }]);
         await sendFresh(node, ACTION, claim());
         // (The checker account was given other code between the two.)
-        host.checkers = [{ account: accountNumber("verify-r1"), codeId: idOfCode("the code verify-r1 holds after it was replaced") }];
+        host.checkers = [{ account: accountNumber("verify-r1"), codeHash: hashOfCode("the code verify-r1 holds after it was replaced") }];
         await sendFresh(node, ACTION, claim());
-        expect(sent.map((one) => toHex(one.claims[0].verifier))).toEqual([toHex(idOfCode("the code verify-r1 holds")), toHex(idOfCode("the code verify-r1 holds after it was replaced"))]);
+        expect(sent.map((one) => toHex(one.claims[0].verifier))).toEqual([toHex(hashOfCode("the code verify-r1 holds")), toHex(hashOfCode("the code verify-r1 holds after it was replaced"))]);
     });
 
     it("hands the key the 86 bytes whose hash it signs: the tag, the WHOLE id of the block it names, the transaction's id", async () => {
@@ -183,7 +184,7 @@ describe("which code checks a key now, asked by the page", () => {
     it("reads the host's list, entry by entry in its order, from the bytes it answers; asked of this page's own host, once, as bytes, and never a cache", async () => {
         const asked: unknown[][] = [];
         answering(packCheckers(HOST_CHECKERS), 200, asked);
-        expect((await askCheckers()).map((c) => [c.account, toHex(c.codeId)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeId)]));
+        expect((await askCheckers()).map((c) => [c.account, toHex(c.codeHash)])).toEqual(HOST_CHECKERS.map((c) => [c.account, toHex(c.codeHash)]));
         expect(asked).toEqual([["/common/checkers", { cache: "no-store", headers: { Accept: "application/octet-stream" } }]]);
     });
 
@@ -310,17 +311,17 @@ describe("a refusal of the header's time", () => {
         expect([sent[1].actions, sent[1].claims]).toEqual([sent[0].actions, sent[0].claims]);
     });
 
-    it("the second signing is a transaction formed anew: it carries the id the host answers THEN, where the checker's code was replaced meanwhile", async () => {
+    it("the second signing is a transaction formed anew: it carries the hash the host answers THEN, where the checker's code was replaced meanwhile", async () => {
         const made = nodeOf({ seconds: S }, [{ ok: false, why: TOO_EARLY }, { ok: true }]);
         const send = made.node.send;
         made.node.send = async (bytes) => {
             const said = await send(bytes);
             // (By the time the refusal is back the checker account holds other code.)
-            made.host.checkers = [{ account: accountNumber("verify-r1"), codeId: idOfCode("the code verify-r1 holds after it was replaced") }];
+            made.host.checkers = [{ account: accountNumber("verify-r1"), codeHash: hashOfCode("the code verify-r1 holds after it was replaced") }];
             return said;
         };
         expect(await sendFresh(made.node, ACTION, claim())).toEqual({ ok: true });
-        expect(made.sent.map((one) => toHex(one.claims[0].verifier))).toEqual([toHex(idOfCode("the code verify-r1 holds")), toHex(idOfCode("the code verify-r1 holds after it was replaced"))]);
+        expect(made.sent.map((one) => toHex(one.claims[0].verifier))).toEqual([toHex(hashOfCode("the code verify-r1 holds")), toHex(hashOfCode("the code verify-r1 holds after it was replaced"))]);
     });
 
     it("is not tried a third time: two refusals are told as not in time", async () => {
@@ -367,7 +368,7 @@ describe("a refusal of the header's time", () => {
         ["the host has no such path (404)", 404, new TextEncoder().encode("Not Found"), "text/plain", "network-cannot", "this network does not say which code checks a key"],
         ["the host answers another status", 503, list, "application/octet-stream", "no-answer", "the network did not say which code checks a key (503)"],
         ["the answer is not bytes", 200, list, "text/html", "no-answer", "the network did not say which code checks a key: its answer is not bytes"],
-        ["the answer is a byte short of a list", 200, list.slice(0, -1), "application/octet-stream", "no-answer", "the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 16"],
+        ["the answer is a byte short of a list", 200, list.slice(0, -1), "application/octet-stream", "no-answer", "the network did not say which code checks a key: not a packed list of checkers: the length is no multiple of 40"],
     ] as const)
         it(`a list of checkers that cannot be read because ${what} is told as "${why}": the key is asked nothing and nothing is sent`, async () => {
             vi.stubGlobal("fetch", async () => new Response(body, { status, headers: { "Content-Type": type } }));
@@ -399,7 +400,7 @@ describe("what is not signed", () => {
 
     it("is a transaction whose key THIS CHAIN CANNOT CHECK: the host's list has no entry for the key type's checker account, the page says so, the key is asked nothing and nothing is sent", async () => {
         const others = HOST_CHECKERS.filter((checker) => checker.account !== accountNumber("verify-r1"));
-        for (const checkers of [[], others, [{ account: accountNumber("verify-r1") + 1n, codeId: idOfCode("the code verify-r1 holds") }]] as Checker[][]) {
+        for (const checkers of [[], others, [{ account: accountNumber("verify-r1") + 1n, codeHash: hashOfCode("the code verify-r1 holds") }]] as Checker[][]) {
             const { node, log } = nodeOf({ seconds: S }, [{ ok: true }], checkers);
             expect([await sendFresh(node, ACTION, claim()), log], `${checkers.length} entries`).toEqual([{ ok: false, why: "network-cannot", detail: NO_CHECKER }, ["head", "checkers"]]);
         }

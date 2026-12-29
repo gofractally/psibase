@@ -1,7 +1,7 @@
 // BEFORE THE VAULT'S WINDOW MAKES A PASSKEY it asks the invite's page where the sign-up stands (accept.ts,
 // "standing"), and goes on only for `not-confirmed`. The page answers from three readings: the invite's state, the
 // name, and THE EARLY CHECK of its own host's list of the code that checks a key (gofractally/psibase#3275): a network
-// that cannot check the invite's key must not cost the person a passkey. A check only: its answer carries no id, and
+// that cannot check the invite's key must not cost the person a passkey. A check only: its answer carries no hash, and
 // the creating transaction reads the list again when it is signed (create.test.ts).
 import { afterEach, describe, expect, it, vi } from "vitest";
 
