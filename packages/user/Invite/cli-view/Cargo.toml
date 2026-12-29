@@ -1,0 +1,22 @@
+[package]
+name = "invite-cli-view"
+description = "The invite app's terminal view (cli/cli.wasm): the gift invites you made, making one and its link, cancelling and taking back"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin", features = ["view"] }
+invite-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+ratatui = { version = "0.29", default-features = false }
+# An invite's key and its seal (src/make.rs): what the page has from the
+# browser's WebCrypto. No feature that reaches for an operating system's
+# randomness: the view asks its host for the bytes itself.
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "pkcs8", "alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+sha2 = { version = "0.10", default-features = false }
