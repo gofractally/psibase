@@ -7,27 +7,27 @@ description: Build, change or review a psibase app (service, query service, clie
 
 An app has four parts:
 
-| Part | What it does |
-|---|---|
-| Service | Changes state through actions. |
-| Query service on `<service>+1` | Answers queries. |
+| Part                                          | What it does                                                                   |
+| --------------------------------------------- | ------------------------------------------------------------------------------ |
+| Service                                       | Changes state through actions.                                                 |
+| Query service on `<service>+1`                | Answers queries.                                                               |
 | Client plugin at `/client/client-plugin.wasm` | Holds client state, makes decisions, supplies wording and builds transactions. |
-| Views: a page and a terminal view | Display the plugin's answers and send it intents. |
+| Views: a page and a terminal view             | Display the plugin's answers and send it intents.                              |
 
 Data moves one way: intent → plugin → action → service → UI event → plugin → live query → view.
 
-**Load the `psibase-client-state` skill before working on a plugin, view, event or query.**
+**Load [psibase-client-state](../psibase-client-state/SKILL.md) before working on a plugin, view, event or query.**
 
 Read the references that apply:
 
-| When | Read |
-|---|---|
+| When                                                                                              | Read                                                      |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | Any step involves another app, including a payment, permission, private read or joint transaction | [asking-another-app.md](references/asking-another-app.md) |
-| A view shows an account or a person | [account-names.md](references/account-names.md) |
-| You add or change an action in a service | [service-memory.md](references/service-memory.md) |
-| The app holds tokens for users or links to the wallet | [wallet-links.md](references/wallet-links.md) |
+| A view shows an account or a person                                                               | [account-names.md](references/account-names.md)           |
+| You add or change an action in a service                                                          | [service-memory.md](references/service-memory.md)         |
+| The app holds tokens for users or links to the wallet                                             | [wallet-links.md](references/wallet-links.md)             |
 
-Base new or changed rules on the project owner's agreement or a fact verified in the code, never on an agent's own practice.
+For changes to this skill, see [psibase-guidance](../psibase-guidance/SKILL.md).
 
 ## Boundaries
 
@@ -42,21 +42,21 @@ If these rules leave a gap, describe it and ask. Do not invent a mechanism or by
 
 ## Copy from
 
-| For | Read |
-|---|---|
-| Plugin schema, live queries, event fold and pending state | Profiles' client plugin |
-| UI event with bounded text | Profiles' event declarations and service |
-| React page | AppStore |
-| Page without React | Psi |
-| Terminal view | Profiles |
-| Reading another app's data | Contacts' client plugin watching Profiles |
-| Asking another app to act | Bridge's client plugin asking Tokens' client plugin |
-| Rust service and query service | Escrow |
+| For                                                       | Read                                                                                                                                                  |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plugin schema, live queries, event fold and pending state | Profiles' client plugin                                                                                                                               |
+| UI event with bounded text                                | Profiles' event declarations and service                                                                                                              |
+| React page                                                | AppStore                                                                                                                                              |
+| Page without React                                        | [Profiles](../../../packages/user/Profiles/ui/src/main.ts)                                                                                            |
+| Terminal view                                             | Profiles                                                                                                                                              |
+| Reading another app's data                                | [VirtualServer watching Tokens](../../../packages/system/VirtualServer/client-plugin/src/lib.rs)                                                      |
+| Asking another app to act                                 | Bridge's client plugin asking Tokens' client plugin                                                                                                   |
+| Rust service and query service                            | Profiles' [service](../../../packages/user/Profiles/service/src/lib.rs) and [query service](../../../packages/user/Profiles/query-service/src/lib.rs) |
 
 Copy only the part named in each row. Other packages and the basic package template may use older patterns:
 
 - A plugin exported without `contract: 2` predates live queries.
-- Use the page query build step below, not a package's temporary Vite script.
+- For packaged pages, use [Preparing queries](../psibase-client-state/references/live-queries.md#preparing-queries), not a package's temporary Vite script.
 - Images stored in the plugin's picture, as in Profiles, are moving to Files.
 
 Use the book's app overview and call flows only for services and query services. Their plugin and UI sections are outdated. Pages showing fracpack or unqualified packing and schema derives are also outdated. Use the `psio::` derives.
@@ -76,7 +76,7 @@ Identify which of the four parts change and why. List:
 
 For new state, include a table and action, a UI event, a query-service field, a plugin field with its event fold, and a place in both views.
 
-*Done when* the list covers every action, query field and plugin field in the change.
+_Done when_ the list covers every action, query field and plugin field in the change.
 
 ### 2. Service
 
@@ -84,46 +84,48 @@ Write the tables, actions and UI events. Test each action, including a case that
 
 In a deployed service, never renumber a table, reorder its keys or change a stored record's layout without a migration action. Ask before changing an action's signature: every mirror, plugin and view that uses it must change too.
 
-*Done when* every action that changes a query field emits an event describing the change and `cargo psibase test` passes.
+_Done when_ every action that changes a query field emits an event describing the change and `cargo psibase test` passes.
 
 ### 3. Query service
 
-Implement queries as described in **Reads** in `psibase-client-state` and in its [plugin interface reference](../psibase-client-state/references/plugin-interface.md).
+Implement queries as described in [Reads](../psibase-client-state/SKILL.md#reads) and the [plugin interface reference](../psibase-client-state/references/plugin-interface.md).
 
-*Done when* every query is bounded and every lookup by key has a list form.
+_Done when_ every query is bounded and every lookup by key has a list form.
 
 ### 4. Client plugin
 
 Write the schema, the event fold, the live queries and the intents, in that order.
 
-*Done when* the plugin tests pass with a simulated host.
+_Done when_ the plugin tests pass with a simulated host.
 
 ### 5. Views
 
 Write the page and the terminal view against the plugin's schema.
 
-*Done when* both views show the change using the same plugin fields and intents.
+_Done when_ both views show the change using the same plugin fields and intents.
 
 ### 6. Register a new package
+
+This step is for user packages built with Psibase. For an app deployed as a folder, see [the app registry](../../../APPS.toml) and [its checks](../../../tools/check-app).
 
 Follow Profiles' layout for the service, query service, shared declarations, client plugin and its API, terminal view and page.
 
 Register the package in these files:
 
-- `packages/user/Cargo.toml`: each crate;
-- root `package.json`: the UI;
-- `web-apps.cmake`: the page and its `psibase_page_queries`;
-- root `CMakeLists.txt`: `cargo_psibase_package`, `CLIENT_PLUGIN_APPS`, `CLI_VIEW_APPS` and every applicable package list.
+- [packages/user/Cargo.toml](../../../packages/user/Cargo.toml): each crate;
+- [package.json](../../../package.json): the UI;
+- [web-apps.cmake](../../../web-apps.cmake): the page and its `psibase_page_queries`;
+- [CMakeLists.txt](../../../CMakeLists.txt): `cargo_psibase_package`, `CLIENT_PLUGIN_APPS`, `CLI_VIEW_APPS` and every applicable package list.
 
-*Done when* all four files contain the required entries.
+_Done when_ all four files contain the required entries.
 
 ### 7. Verify
 
 - `cargo psibase test` in the package.
-- Every check under **Verify** in `psibase-client-state`.
+- Every check under [Verify](../psibase-client-state/SKILL.md#verify) in `psibase-client-state`.
 - The memory report in [service-memory.md](references/service-memory.md) for any new or changed action.
 - The page's unit tests with recorded request and answer bytes, as in Profiles.
-- `yarn build` in `ui/`, with no type or lint errors.
-- `tools/check-rustfmt.sh --write` before a commit.
+- The page's build, with no type or lint errors. Use [the page's build definition](../../../web-apps.cmake) for packaged pages.
+- [Rust formatting before a commit](../../../README.md#build).
 
-*Done when* your report marks each check as passed, failed or not run. Report a plugin or page as untested if you built it but never ran it in a browser.
+_Done when_ your report marks each check as passed, failed or not run. Report a plugin or page as untested if you built it but never ran it in a browser.

@@ -1,13 +1,21 @@
-# Psibase Dev
+# Psibase packages
 
-These are internal design principles for the Psibase development team. Third-party developers may follow them, but are not required to.
+These instructions are for contributors to this repository. Start with the
+[client architecture](../AGENTS.md#client-architecture) for client work.
 
-## Principles
+## Which package are you changing?
 
-The [client plugins spec](../doc/src/specifications/app-architecture/client-plugins.md#the-principles) holds
-the eight design principles shared by every host. Read them before changing a client plugin, a view or a host.
+- **App service or query service:** [App workflow](../.agents/skills/psibase-app/SKILL.md). For a new user package, follow [package registration](../.agents/skills/psibase-app/SKILL.md#6-register-a-new-package).
+- **Node-local service under `local/`:** [Local services](../doc/src/development/services/local.md) covers subjective transactions, authentication and HTTP callbacks.
+- **Client plugin, page, terminal view or event:** [Client state](../.agents/skills/psibase-client-state/SKILL.md) and [verification](../.agents/skills/psibase-client-state/SKILL.md#verify).
 
-These rules cover front-end infrastructure only:
+## Which component enforces access?
+
+- **Host and broker:** [Message validation](../.agents/skills/psibase-client-state/references/host-and-broker.md#messages) and [consistent decisions across hosts](../doc/src/specifications/app-architecture/client-plugins/hosts.md#broker-behavioral-parity).
+- **Receiving app:** [Caller identity and private data](../.agents/skills/psibase-app/SKILL.md#boundaries), [field access today](../.agents/skills/psibase-client-state/references/plugin-interface.md) and [cross-app approvals](../.agents/skills/psibase-app/references/asking-another-app.md).
+- **Sign-in and signing:** [Browser sessions](../doc/src/specifications/app-architecture/client-plugins/browser.md#sessions-and-query-tokens), [vault responsibilities](../doc/src/specifications/app-architecture/client-plugins/hosts.md#the-vault) and [signing checks](../doc/src/specifications/app-architecture/client-plugins/signing.md).
+
+## Front-end infrastructure
 
 - **`host:db` plugin storage is encrypted at rest.** AES-256-GCM encrypted values bound to
   their HMAC'd storage key; ephemeral storage stays plaintext in memory. The records are in the
@@ -19,25 +27,10 @@ These rules cover front-end infrastructure only:
 - **Connect and disconnect are user consent.** An app cannot log a user in. Only the supervisor and
   `host` can, and they reuse a valid token or mint a new one. Disconnect always gives up the token.
 
-## Security Concerns
+## Maintaining legacy infrastructure plugins
 
-*To be filled in.*
-
-## MISC
-
-- Auth-service ownership: Each account's auth service plugin owns session import-credential and session login-claim; the host does not verify keys or construct claims itself.
-- Host-only session endpoints: Auth-service session functions enforce that the sender is host in code and declare it in WIT.
-
-## Security Guidance
-
-- Infrastructure plugins must control who can call them themselves.
-- They do that via whitelist and caller checking.
-- Privileged entry points — admin, login, resume, and token minting — enforce named caller allowlists via check_caller and document allowed callers in WIT.
-- Client plugins enforce their own caller checks and allowlists using the broker-stamped immediate caller and originating app identities, backed by central broker-enforced invariants in the supervisor (such as restricting each view to its own app's plugin) and plugin-owned standing permission tables.
-- Auth material is handled by infrastructure. As an application, leverage the infrastructure rather than manually manipulating the material.
-
-# Third-Party Developers
-
-This section is for external developers cloning the model repo.
-
-*To be filled in.*
+For privileged entry points in the legacy `plugin/` tree, enforce named
+caller allowlists with `check_caller` and document allowed callers in the
+WebAssembly Interface Types (WIT) interface. See the Host login
+[implementation](user/Host/plugin/login/src/lib.rs) and
+[interface](user/Host/plugin/login/wit/world.wit).
