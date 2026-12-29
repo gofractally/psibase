@@ -104,6 +104,8 @@
 #:  - A PROVIDER WHOSE CERTIFICATE IS SIGNED BY A CA OF YOUR OWN (a stand-in
 #:    server): the node asks token-url and user-url itself, and trusts that
 #:    CA only if it was started with one more `--tls-trustfile <ca.pem>`.
+#:    (The files so named stand in place of the system's store: a node
+#:    started with any trusts the certificates in them and no others.)
 #:
 #:ENVIRONMENT:
 #:
