@@ -1074,18 +1074,22 @@ export const connectedAccounts = async (app: string): Promise<string[]> => {
 export const logoutFor = (app: string) =>
     callPlugin(loginAdmin("logoutFor", app));
 /**
- * Who this page's key store has THIS HOST entered as (the supervisor's own: the account a page here brought to the
- * browser last, `adoptFromVault("supervisor", ...)`); nobody: undefined. READ FROM THE KEY STORE'S OWN RECORD, without
- * the plugins (host/session-reader.ts): a page that starts does not load them to hear that nobody is. Rejects where
- * the record gives no answer, which is not "nobody".
+ * Who this page's key store has `app` entered as; nobody: undefined. READ FROM THE KEY STORE'S OWN RECORD of that app
+ * (what host:accounts `get-current-user` answers for it), without the plugins (host/session-reader.ts): a page that
+ * starts does not load them to hear that nobody is. Rejects where the record gives no answer, which is not "nobody".
  */
-export const enteredHereAs = async (): Promise<string | undefined> => {
+export const enteredAppAs = async (app: string): Promise<string | undefined> => {
     const [{ readSession }, { browserEnv }] = await Promise.all([import("../host/session-reader"), import("../host/token-reader")]);
     // (Asked of the node itself, never out of the browser's cache: the record is read under what this says.)
-    const read = await readSession(SUPERVISOR_APP, await askChainId(), browserEnv());
-    if (!read.ok) throw new Error(`who this host is entered as could not be read: ${read.why}`);
+    const read = await readSession(app, await askChainId(), browserEnv());
+    if (!read.ok) throw new Error(`who ${app === SUPERVISOR_APP ? "this host" : `the app ${app}`} is entered as could not be read: ${read.why}`);
     return read.session.user ?? undefined;
 };
+/**
+ * Who this page's key store has THIS HOST entered as (the supervisor's own: the account a page here brought to the
+ * browser last, `adoptFromVault("supervisor", ...)`); nobody: undefined. Rejects as `enteredAppAs` does.
+ */
+export const enteredHereAs = (): Promise<string | undefined> => enteredAppAs(SUPERVISOR_APP);
 export const forgetAccount = (account: string) =>
     callPlugin(loginAdmin("forgetAccount", account));
 /**

@@ -18,7 +18,7 @@ import { signInOrRefuse } from "../host/one-host";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, noteLeftByPress, takeUpLeft } from "../left-list";
-import { leavePress } from "./leave-press";
+import { type LeaveAt, isPersons, leavePress, notDoneWords, signOutWords } from "./leave-press";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
 import { visitorFirst } from "./visitor-first";
 import {
@@ -85,6 +85,7 @@ import {
     credentialFor,
     dropPendingName,
     dropFromDevice,
+    enteredAppAs,
     enteredHereAs,
     fetchRecord,
     heldAccounts,
@@ -2617,7 +2618,7 @@ const begin = async () => {
         // accounts". The question's "Stay signed in" has no place there: the account is signed out of the dock
         // already. THE DOCK STILL SOMEBODY'S (the tab is sent here also for a sign-out of which nothing was done, and
         // a name may stand from an earlier one: key-stands.ts `arrivalWaits`), NOBODY NAMED AS THE LOAD BEGAN, AND
-        // EVERY OTHER APP: the question below, as it was.
+        // EVERY OTHER APP: the question below.
         const dockArrival = destination.app === DOCK_APP;
         const who = accountFor(destination.app);
         if (arrivalWaits(dockArrival, who, keyStoodAtStart)) {
@@ -2632,27 +2633,44 @@ const begin = async () => {
             settle(await keyRetried);
             return;
         }
-        $("leave-title").textContent = `Log out of ${servedAt}.${rootName}?`;
-        $("leave-detail").textContent = who
-            ? `${servedAt}.${rootName} is open as ${who} in this browser. Logging out ends that; your account stays on this browser, and other apps are not affected.`
-            : `Logging out ends what ${servedAt}.${rootName} holds of your account in this browser. Other apps are not affected.`;
+        // THE DOCK'S, OPEN AS AN ACCOUNT BY THIS PAGE'S RECORD, IS THE PERSON'S SIGN-OUT, and the question says so in
+        // its own words; every other is an app's "Log out", in the words it had (leave-press.ts says what each does).
+        const at: LeaveAt = { app: destination.app, origin: appOrigin, who };
+        /** The account that signs out, where the press is the person's sign-out. */
+        const leaves = isPersons(at) ? at.who : undefined;
         const go = $<HTMLButtonElement>("leave-go");
-        go.onclick = async () => {
+        if (leaves !== undefined) {
+            const words = signOutWords(leaves, wayBackHere(leaves));
+            $("leave-title").textContent = words.title;
+            $("leave-detail").textContent = words.detail;
+            go.textContent = words.go;
+        } else {
+            $("leave-title").textContent = `Log out of ${servedAt}.${rootName}?`;
+            $("leave-detail").textContent = who
+                ? `${servedAt}.${rootName} is open as ${who} in this browser. Logging out ends that; your account stays on this browser, and other apps are not affected.`
+                : `Logging out ends what ${servedAt}.${rootName} holds of your account in this browser. Other apps are not affected.`;
+        }
+        const press = async (): Promise<void> => {
             go.disabled = true;
-            working("Signing out", `of ${servedAt}.${rootName}`);
+            working("Signing out", leaves === undefined ? `of ${servedAt}.${rootName}` : "");
             // (What the press does, and in which order, is leave-press.ts; these are the page's doors for it.)
-            await leavePress(
-                { app: destination.app, origin: appOrigin },
-                {
-                    logout: logoutFor,
-                    drop: dropHostSession,
-                    leave: (app) => rememberChoice(app, undefined),
-                    note: noteLeftByPress,
-                    warn: (e) => console.warn(e),
-                },
-            );
-            window.location.replace(`${appOrigin}${destination.path}`);
+            const ended = await leavePress(at, {
+                logout: logoutFor,
+                drop: dropHostSession,
+                leave: (app) => rememberChoice(app, undefined),
+                note: noteLeftByPress,
+                warn: (e) => console.warn(e),
+                entered: enteredAppAs,
+                forget: keyForgets.forget,
+            });
+            // DONE, and always after an app's "Log out": back to the app. NOT ALL OF IT (the person's sign-out only):
+            // this address again, where the page takes up what is noted as it starts, as it does where the dock's own
+            // sign-out was not all done (above). NONE OF IT (the same only): the page says so, with the press again.
+            if (ended === "done" || leaves === undefined) return window.location.replace(`${appOrigin}${destination.path}`);
+            if (ended === "unfinished") return window.location.reload();
+            showNotSignedOut(notDoneWords(leaves, `${servedAt}.${rootName}`), () => void press());
         };
+        go.onclick = () => void press();
         $("leave-stay").onclick = () => window.location.replace(`${appOrigin}${destination.path}`);
         show("leave");
         return;
