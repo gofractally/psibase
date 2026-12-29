@@ -8,6 +8,14 @@
 #     is the script's own (it asked a service `genesis`, paid as `prod` and
 #     paid fuel to `vserver`, whatever the network).
 #   - with --token the billing service is not asked.
+#   - WITH --billing LEFT OUT THE CHAIN IS ASKED WHO BILLS
+#     (`transact.getBillingService`, sent by --from), and the account it
+#     names is the one asked and paid into.
+#   - WHERE THE CHAIN SAYS NOBODY BILLS nothing is paid and no token is
+#     asked for: the account is made, and sign-up opens. The inviting
+#     account is not asked to accept a token there is not.
+#   - AN ANSWER THAT DID NOT COME, OR CANNOT BE READ, IS NOT "NOBODY BILLS":
+#     the script stops, in words, and has paid nothing.
 #
 #   bash tools/signup/open-signup-payments.test.sh
 #
@@ -52,7 +60,19 @@ case "\$sub" in
     push) printf 'push | %s\n' "\$*" >> "$ROOT/commands"
         sent=\$(cat)
         printf '%s\n' "\$sent" >> "$ROOT/pushed"
-        case "\$sent" in *get_billing_token*) printf '%s\n' '{"actionTraces":[{"action":{"method":"get_billing_token"},"retval":7}]}';; esac;;
+        case "\$sent" in
+            *get_billing_token*) printf '%s\n' '{"actionTraces":[{"action":{"method":"get_billing_token"},"retval":7}]}';;
+            # Who bills, as the chain of this run says it ($ROOT/who): an
+            # account's name; nobody (the null account: the empty name); an
+            # answer the command could not decode; or no answer at all.
+            *getBillingService*)
+                case "\$(cat "$ROOT/who" 2>/dev/null)" in
+                    nobody) printf '%s\n' '{"actionTraces":[{"action":{"method":"getBillingService"},"retval":""}]}';;
+                    undecoded) printf '%s\n' '{"actionTraces":[{"action":{"method":"getBillingService"},"rawRetval":"0000000000000000"}]}';;
+                    fails) echo "the node did not answer" >&2; exit 1;;
+                    *) printf '{"actionTraces":[{"action":{"method":"getBillingService"},"retval":"%s"}]}\n' "\$(cat "$ROOT/who")";;
+                esac;;
+        esac;;
 esac
 STUB
 cat > "$ROOT/bin/sleep" <<STUB
@@ -62,7 +82,7 @@ STUB
 chmod +x "$ROOT/bin/curl" "$ROOT/bin/psibase" "$ROOT/bin/sleep"
 
 tidy() {
-    rm -f -- "$ROOT/bin/curl" "$ROOT/bin/psibase" "$ROOT/bin/sleep" "$ROOT/asked" "$ROOT/commands" "$ROOT/pushed" "$ROOT/out"
+    rm -f -- "$ROOT/bin/curl" "$ROOT/bin/psibase" "$ROOT/bin/sleep" "$ROOT/asked" "$ROOT/commands" "$ROOT/pushed" "$ROOT/out" "$ROOT/who"
     rmdir -- "$ROOT/bin" "$ROOT/tmp" "$ROOT"
 }
 fail() { echo "FAIL $1" >&2; [ ! -f "$ROOT/out" ] || sed 's/^/     | /' "$ROOT/out" >&2; tidy; exit 1; }
@@ -76,6 +96,18 @@ run() {
     PATH="$ROOT/bin:$PATH" TMPDIR="$ROOT/tmp" bash "$HERE/open-signup.sh" "$@" "$ROOT/no-socket" test.localhost "$ROOT/bin/psibase" -a http://node/ --sign a-key \
         > "$ROOT/out" 2>&1 || fail "the script failed: $*"
     grep -q '^sign-up is open: ' "$ROOT/out" || fail "the script did not say sign-up is open"
+}
+# Runs it where it must stop: it fails, says `$1`, and does not say sign-up
+# is open. The rest are its arguments.
+stops() {
+    local says=$1; shift
+    rm -f -- "$ROOT/asked" "$ROOT/commands" "$ROOT/pushed" "$ROOT/out"
+    if PATH="$ROOT/bin:$PATH" TMPDIR="$ROOT/tmp" bash "$HERE/open-signup.sh" "$@" "$ROOT/no-socket" test.localhost "$ROOT/bin/psibase" -a http://node/ --sign a-key \
+        > "$ROOT/out" 2>&1; then
+        fail "the script went on to its end: $*"
+    fi
+    grep -q -- "$says" "$ROOT/out" || fail "the script stopped and did not say \"$says\""
+    ! grep -q 'sign-up is open' "$ROOT/out" || fail "the script said sign-up is open, and failed"
 }
 # What was sent to the chain, one line an action: who sent it, to which
 # service, which method; for a transfer its token, where from, where to
@@ -119,5 +151,51 @@ run --billing billsvc --from treasury --token 12
 same "$(pushed)" "treasury tokens transfer token 12 treasury/treasury/0 to billsvc/signupsvc/31 10000000
 treasury tokens transfer token 12 treasury/treasury/0 to signupsvc/signupsvc/0 1000000000" "what was sent to the chain with --token"
 
+# 3. --billing LEFT OUT: the chain is asked who bills, as --from, and the
+#    account it names is asked for the token and paid the fuel into.
+echo billsvc > "$ROOT/who"
+run --from treasury --inviter host-inviter --inviter-fuel 123 --inviter-balance 456
+same "$(pushed)" "treasury transact getBillingService
+treasury billsvc get_billing_token
+treasury tokens transfer token 7 treasury/treasury/0 to billsvc/host-inviter/31 123
+treasury tokens transfer token 7 treasury/treasury/0 to host-inviter/host-inviter/0 456" "what was sent to the chain with --billing left out"
+for name in genesis prod vserver; do
+    ! grep -q -w -- "$name" "$ROOT/pushed" "$ROOT/commands" || fail "with --billing left out the script named \`$name\`, which nobody did"
+done
+
+# 4. THE CHAIN SAYS NOBODY BILLS: the account is made, nothing is paid, no
+#    token is asked for, the inviting account is not asked to accept one,
+#    and sign-up opens.
+echo nobody > "$ROOT/who"
+run --from treasury --inviter host-inviter
+same "$(pushed)" "treasury transact getBillingService" "what was sent to the chain where nobody bills"
+same "$(cat "$ROOT/commands")" "create -k a-key-file host-inviter | -a http://node/ --sign a-key
+push | --trace json - -a http://node/ --sign a-key" "the psibase commands where nobody bills"
+same "$(cat "$ROOT/asked")" "PUT http://x-signup.test.localhost/config
+GET http://x-signup.test.localhost/inviter
+GET http://x-signup.test.localhost/inviter
+GET http://x-signup.test.localhost/status" "what the node was asked where nobody bills, in order"
+grep -q 'nobody bills on this chain' "$ROOT/out" || fail "where nobody bills the script did not say so"
+# ... and a token's number given there is said to be of no use, and nothing
+# is paid in it.
+run --from treasury --inviter host-inviter --token 12
+same "$(pushed)" "treasury transact getBillingService" "what was sent to the chain where nobody bills, with --token"
+grep -q -- '--token 12 is not used' "$ROOT/out" || fail "where nobody bills the script did not say --token is not used"
+
+# 5. NO ANSWER IS NOT "NOBODY": where the chain cannot be asked, or its
+#    answer is not one the command decoded, the script stops and has paid
+#    nothing, accepted nothing and not looked whether sign-up opened.
+for how in fails undecoded; do
+    echo "$how" > "$ROOT/who"
+    case "$how" in
+        fails) stops "could not be asked who bills" --from treasury --inviter host-inviter;;
+        undecoded) stops "could not be read" --from treasury --inviter host-inviter;;
+    esac
+    grep -q -- '--billing <account> says it without asking' "$ROOT/out" || fail "($how) the script did not say how to go on"
+    ! grep -q 'nobody bills' "$ROOT/out" || fail "($how) no answer was taken for nobody bills"
+    same "$(pushed)" "treasury transact getBillingService" "($how) what was sent to the chain"
+    ! grep -q -e 'inviter/accept' -e '/status' "$ROOT/asked" || fail "($how) the script went on to the node after no answer"
+done
+
 tidy
-echo "ok   open-signup.sh pays as --from, into what --billing holds, in the token --billing names"
+echo "ok   open-signup.sh pays as --from, into what the billing service holds (--billing, or the one the chain names), and pays nothing where nobody bills"

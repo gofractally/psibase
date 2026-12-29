@@ -5,9 +5,10 @@
 #     SENT AS OFF, and as on only for the argument --dev-provider. No
 #     variable switches it on, and no default does.
 #   - one provider's entry, of the arguments that name it, and no secret;
-#   - nothing is sent where the billing service or the paying account is not
-#     named, or where a named provider lacks what the service needs to
-#     offer it.
+#   - nothing is sent where the paying account is not named, or where a
+#     named provider lacks what the service needs to offer it. (The billing
+#     service may be left out: the chain is asked who bills, after the
+#     configuration is sent.)
 #
 #   bash tools/signup/open-signup-config.test.sh
 #
@@ -105,11 +106,16 @@ run --billing vserver --from prod --provider-name standin --provider-client-id t
     --provider-id-field id --provider-handle-field login --provider-scope openid
 same "$(sent 'c["providers"][0]["name"]')" '"standin"' "a provider of another name with every setting"
 
-# 7. The billing service and the paying account have no default.
-run --from prod
-nothing_sent "no billing service was named" "--billing is needed"
+# 7. The paying account has no default. The billing service may be left
+#    out (the chain is asked who bills, later): the configuration is sent.
 run --billing vserver
 nothing_sent "no paying account was named" "--from is needed"
+run --from prod
+put_config
+same "$(sent '[c["open"], c["dev_provider"]]')" '[true, false]' "with --billing left out, open and dev_provider were sent as"
+# ... and what is given for it is still an account's name.
+run --billing 'Not An Account' --from prod
+nothing_sent "--billing was no account name" "is not an account name"
 
 tidy
 echo "ok   open-signup.sh sends the stand-in as off unless --dev-provider asks for it, and one provider's entry as named"
