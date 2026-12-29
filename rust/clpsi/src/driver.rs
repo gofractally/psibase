@@ -224,9 +224,12 @@ pub fn too_many_services(app: &str, services: &[String]) -> Option<String> {
     })
 }
 
-/// The verify services `app`'s plugin may name in evidence. The rule:
-/// `app` itself; and a service that an installed package installs together
-/// with `app`'s own service under `app`'s owner ([`package_services`]) AND whose owner
+/// The computation verifier is shared by all apps while root controls it
+/// through `auth-delg`. Neither naming it in a package nor being that app
+/// grants access if its ownership changes.
+///
+/// For other services, evidence may name `app` itself and a service installed
+/// together with `app`'s own service under `app`'s owner ([`package_services`]) AND whose owner
 /// NOW, as the chain's `auth-delg` says (`owners`: account and owner, for
 /// the accounts that have one AND whose auth service is `auth-delg` now:
 /// [`owners_in_control`]), is `app`'s owner. `app`'s own owner is one in
@@ -244,7 +247,11 @@ pub fn allowed_verifiers(app: &str, owner: Option<&str>, packages: &[Installed],
         let services = package_services(app, Some(owner), packages);
         allowed.extend(services.into_iter().filter(|service| owners.iter().any(|(a, o)| a == service && o == owner)));
     }
-    allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
+    let computation = psibase::verify_wasm::SERVICE.to_string();
+    allowed.retain(|account| account != &computation && !host::KEY_VERIFIERS.contains(&account.as_str()));
+    if computation_is_shared(owners) {
+        allowed.push(computation);
+    }
     allowed.sort();
     allowed.dedup();
     allowed
@@ -266,43 +273,70 @@ pub fn owners_in_control(owners: &[(String, String)], auth: &[(String, String)])
     owners.iter().filter(|(account, _)| auth.iter().any(|(a, service)| a == account && service == OWNED_UNDER)).cloned().collect()
 }
 
-/// Reads what [`allowed_verifiers`] needs from the chain: the app's owner
-/// (`auth-delg`'s `owner(account)`), the installed packages (`packages`'
-/// `installed`, page by page; the table is keyed by name and owner, not by
-/// account, so the pages are read until a package of its owner's is found
-/// that installs the app's own service, within a bound), and then the
-/// owner, now, of each service of that package (one request; more than
-/// [`MAX_PACKAGE_SERVICES`] of them is a refusal, not a cut).
+fn has_computation_proof(evidence: &[Evidence]) -> bool {
+    if evidence.is_empty() {
+        return false;
+    }
+    let computation = psibase::verify_wasm::SERVICE.to_string();
+    evidence.iter().any(|piece| piece.verify_service == computation)
+}
+
+fn computation_is_shared(owners: &[(String, String)]) -> bool {
+    let computation = psibase::verify_wasm::SERVICE.to_string();
+    owners.iter().any(|(account, owner)| account == &computation && owner == "root")
+}
+
+async fn verifier_query(node: &Node, service: &str, query: String) -> Result<serde_json::Value> {
+    let bytes = node.query(service, host::GRAPHQL, query.into_bytes()).await?;
+    let answer: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
+        return Err(anyhow!("{service} refused the query: {errors}"));
+    }
+    Ok(answer["data"].clone())
+}
+
+/// Read each current owner and confirm that the account still uses auth-delg.
+/// A missing service on an older chain yields a null field.
+async fn verifier_owners(node: &Node, names: &[&str]) -> Result<Vec<(String, String)>> {
+    // Only put plain account names into the query, including those read from the chain.
+    let plain = |name: &str| !name.is_empty() && name.len() <= 20 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
+    let asked: Vec<&str> = names.iter().copied().filter(|name| plain(name)).collect();
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: owner(account: "{account}") {{ owner }}"#)).collect();
+    let answer = verifier_query(node, OWNED_UNDER, format!("query {{ {} }}", fields.join(" "))).await?;
+    let mut owners = Vec::new();
+    for (n, account) in asked.iter().enumerate() {
+        if let Some(now) = answer[format!("a{n}")]["owner"].as_str() {
+            owners.push(((*account).to_string(), now.to_string()));
+        }
+    }
+    if owners.is_empty() {
+        return Ok(owners);
+    }
+    let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: getAccount(accountName: "{account}") {{ authService }}"#)).collect();
+    let answer = verifier_query(node, "accounts", format!("query {{ {} }}", fields.join(" "))).await?;
+    let mut auth = Vec::new();
+    for (n, account) in asked.iter().enumerate() {
+        if let Some(service) = answer[format!("a{n}")]["authService"].as_str() {
+            auth.push(((*account).to_string(), service.to_string()));
+        }
+    }
+    Ok(owners_in_control(&owners, &auth))
+}
+
+/// The shared computation verifier's ownership is independent of the app's
+/// owner and package. Check both accounts even for an unowned Files app.
 async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
-    let ask = |service: &'static str, query: String| {
-        let node = node.clone();
-        async move {
-            let bytes = node.query(service, host::GRAPHQL, query.into_bytes()).await?;
-            let answer: serde_json::Value = serde_json::from_slice(&bytes)?;
-            if let Some(errors) = answer.get("errors").filter(|e| !e.is_null()) {
-                return Err(anyhow!("{service} refused the query: {errors}"));
-            }
-            Ok(answer["data"].clone())
-        }
-    };
-    let owner = ask("auth-delg", format!(r#"query {{ owner(account: "{app}") {{ owner }} }}"#)).await?;
-    let owner = owner["owner"]["owner"].as_str().map(str::to_string);
-    // The app's own row counts only while `auth-delg` IS its auth service
-    // (see `owners_in_control`): otherwise the app has no owner here and
-    // names no verify service but itself.
-    let owner = match owner {
-        Some(owner) => {
-            let account = ask("accounts", format!(r#"query {{ getAccount(accountName: "{app}") {{ authService }} }}"#)).await?;
-            let service = account["getAccount"]["authService"].as_str().unwrap_or_default().to_string();
-            owners_in_control(&[(app.to_string(), owner)], &[(app.to_string(), service)]).pop().map(|(_, owner)| owner)
-        }
-        None => None,
-    };
+    let computation = psibase::verify_wasm::SERVICE.to_string();
+    let mut controlled = verifier_owners(node, &[app, &computation]).await?;
+    let owner = controlled.iter().find(|(account, _)| account == app).map(|(_, owner)| owner.clone());
     let mut packages: Vec<Installed> = Vec::new();
     let mut after = String::new();
     // At most this many pages of a hundred: a chain with more installed
-    // packages than that lists an app's package among the first, or the
-    // app names no verify service but itself.
+    // packages than that must list the app in those pages for any
+    // package verifier to be available.
     for _ in 0..20 {
         if owner.is_none() {
             break;
@@ -311,7 +345,7 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts services }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
             if after.is_empty() { String::new() } else { format!(r#", after: "{after}""#) }
         );
-        let page = ask("packages", query).await?;
+        let page = verifier_query(node, "packages", query).await?;
         let installed = &page["installed"];
         for edge in installed["edges"].as_array().into_iter().flatten() {
             let node = &edge["node"];
@@ -328,39 +362,15 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             break;
         }
     }
-    // Who owns each of those accounts NOW: one request, a field for each.
+    // Count every package service, including the shared verifier if listed.
     let accounts = package_services(app, owner.as_deref(), &packages);
-    // More than a client reads: no list, and the words say why. Nothing is cut.
     if let Some(why) = too_many_services(app, &accounts) {
         return Err(anyhow!("{why}"));
     }
-    let mut owners = Vec::new();
-    // (A name is put into the query's text only if it is an account's: the chain wrote it, and it is checked all the same.)
-    let plain = |name: &str| !name.is_empty() && name.len() <= 20 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+');
-    let asked: Vec<&String> = accounts.iter().filter(|account| plain(account)).collect();
-    if !asked.is_empty() {
-        let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: owner(account: "{account}") {{ owner }}"#)).collect();
-        let answer = ask("auth-delg", format!("query {{ {} }}", fields.join(" "))).await?;
-        for (n, account) in asked.iter().enumerate() {
-            if let Some(now) = answer[format!("a{n}")]["owner"].as_str() {
-                owners.push(((*account).clone(), now.to_string()));
-            }
-        }
-    }
-    // And which auth service each of them has NOW: one request more, a
-    // field for each (the same accounts, the same bound). A row on
-    // `auth-delg` of an account that no longer uses it is not an owner.
-    let mut auth = Vec::new();
-    if !owners.is_empty() {
-        let fields: Vec<String> = asked.iter().enumerate().map(|(n, account)| format!(r#"a{n}: getAccount(accountName: "{account}") {{ authService }}"#)).collect();
-        let answer = ask("accounts", format!("query {{ {} }}", fields.join(" "))).await?;
-        for (n, account) in asked.iter().enumerate() {
-            if let Some(service) = answer[format!("a{n}")]["authService"].as_str() {
-                auth.push(((*account).clone(), service.to_string()));
-            }
-        }
-    }
-    Ok(allowed_verifiers(app, owner.as_deref(), &packages, &owners_in_control(&owners, &auth)))
+    // The shared verifier's owner was already checked.
+    let asked: Vec<&str> = accounts.iter().filter(|name| *name != &computation).map(String::as_str).collect();
+    controlled.extend(verifier_owners(node, &asked).await?);
+    Ok(allowed_verifiers(app, owner.as_deref(), &packages, &controlled))
 }
 
 /// Where a session's own last applied transaction is: the block the
@@ -2357,7 +2367,7 @@ impl Driver {
 
     /// The user said yes: the key, then the tapos, then the push.
     fn approved(&mut self, id: u64) {
-        let Some((seat, app, _, _)) = self.waiting.get(&id) else { return };
+        let Some((seat, app, _, evidence)) = self.waiting.get(&id) else { return };
         let (seat, app) = (*seat, app.clone());
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
@@ -2394,23 +2404,36 @@ impl Driver {
                 });
             }
         }
-        // The chain's head is on the socket with every block: a transaction
-        // then costs one request. Without a socket (nothing subscribed
-        // yet) it is fetched.
-        match self.head {
-            Some(head) => {
-                self.tapos_from_socket = Some(true);
-                self.push(id, (head.ref_block_suffix, head.ref_block_index));
-            }
-            None => {
-                self.tapos_from_socket = Some(false);
-                let (node, tx) = (self.node.clone(), self.tx.clone());
-                tokio::spawn(async move {
-                    let result = node.tapos_head().await.map(|t| (t.ref_block_suffix, t.ref_block_index));
-                    let _ = tx.send(Msg::Tapos { id, result });
-                });
-            }
+        // The broker caches each plugin's verifier list. For a shared
+        // computation proof, check control again immediately before signing.
+        let recheck = has_computation_proof(evidence);
+        let head = self.head.map(|h| (h.ref_block_suffix, h.ref_block_index));
+        self.tapos_from_socket = Some(head.is_some());
+        if let Some(tapos) = head.filter(|_| !recheck) {
+            self.push(id, tapos);
+            return;
         }
+        let (node, tx) = (self.node.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let result = async {
+                let tapos = match head {
+                    Some(tapos) => tapos,
+                    None => {
+                        let h = node.tapos_head().await?;
+                        (h.ref_block_suffix, h.ref_block_index)
+                    }
+                };
+                if recheck {
+                    let service = psibase::verify_wasm::SERVICE.to_string();
+                    let controlled = verifier_owners(&node, &[&service]).await?;
+                    if !computation_is_shared(&controlled) {
+                        return Err(anyhow!("{service} requires root control through {OWNED_UNDER}"));
+                    }
+                }
+                Ok(tapos)
+            }.await;
+            let _ = tx.send(Msg::Tapos { id, result });
+        });
     }
 
     fn push(&mut self, id: u64, (suffix, index): (u32, u8)) {
@@ -2535,6 +2558,40 @@ pub(crate) mod tests {
 
     fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(account, owner)| (account.to_string(), owner.to_string())).collect()
+    }
+
+    #[test]
+    fn the_computation_verifier_is_shared_only_under_current_root_control() {
+        assert_eq!(psibase::verify_wasm::SERVICE.to_string(), "verify-wsm");
+        let piece = |name: &str| Evidence { verify_service: name.into(), claim: vec![], proof: vec![] };
+        assert!(!has_computation_proof(&[]));
+        assert!(!has_computation_proof(&[piece("verify-other"), piece("verify-wsm2")]));
+        assert!(has_computation_proof(&[piece("verify-other"), piece("verify-wsm")]));
+        let rows = owned(&[("verify-wsm", "root"), ("verify-other", "root"), ("verify-sig", "root")]);
+        let auth = owned(&[("verify-wsm", "auth-delg"), ("verify-other", "auth-delg"), ("verify-sig", "auth-delg")]);
+        let now = owners_in_control(&rows, &auth);
+        // Files apps may have neither owner nor package. No other verifier
+        // becomes shared simply because root controls it.
+        assert_eq!(allowed_verifiers("files-app", None, &[], &now), ["files-app", "verify-wsm"]);
+        let packages = [package("alice", &["luckyblock", "verify-mine", "verify-wsm"])];
+        let mut controlled = now.clone();
+        controlled.push(("verify-mine".into(), "alice".into()));
+        assert_eq!(
+            allowed_verifiers("luckyblock", Some("alice"), &packages, &controlled),
+            ["luckyblock", "verify-mine", "verify-wsm"]
+        );
+        assert_eq!(allowed_verifiers("verify-wsm", Some("root"), &[], &now), ["verify-wsm"]);
+
+        for missing in [
+            owners_in_control(&[], &auth),
+            owners_in_control(&rows, &[]),
+            owners_in_control(&rows, &owned(&[("verify-wsm", "auth-sig")])),
+            owners_in_control(&owned(&[("verify-wsm", "alice")]), &auth),
+        ] {
+            assert_eq!(allowed_verifiers("files-app", None, &[], &missing), ["files-app"]);
+            assert_eq!(allowed_verifiers("luckyblock", Some("alice"), &packages, &missing), ["luckyblock"]);
+            assert!(allowed_verifiers("verify-wsm", None, &[], &missing).is_empty());
+        }
     }
 
     #[test]

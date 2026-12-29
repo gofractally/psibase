@@ -82,7 +82,7 @@
 // chain's KEY VERIFIERS, whatever that list says. `by` is the page's own app
 // for the plugin's own `submit_with`; for a piece another app's plugin
 // attached to the page's app's shared transaction (`tx_prove`) it is that
-// plugin's app: it brings only what its own package's verify service
+// plugin's app: it brings only what a verifier on its host-approved list
 // checks, into a transaction whose ACTIONS are still all the page's own app's
 // (OWN, judged as ever), or the page's and joined services' (JOINED). A
 // piece adds no action, so it changes nothing about whether the user is

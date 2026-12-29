@@ -461,9 +461,12 @@ namespace psibase
    /// applied: a transaction that sets code is checked without it. An engine
    /// about to compile passes true, because by then chain code has passed
    /// the chain's rule and what remains to be allowed is local code.
+   /// A non-empty restrictedImports list additionally restricts imports to
+   /// named functions of env, even when the code never calls them.
    NativeAdmission admitNativeWasm(std::span<const std::uint8_t> code,
                                    const VMOptions&              options,
                                    std::uint8_t                  vmVersion,
-                                   bool                          allowLocal = false);
+                                   bool                          allowLocal = false,
+                                   std::span<const std::string_view> restrictedImports = {});
 
 }  // namespace psibase

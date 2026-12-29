@@ -622,7 +622,9 @@ namespace psibase
       // not functions.) Importing a function more than once is allowed.
       // `allowLocal`: the functions of node-local services are accepted
       // too. Never for code a transaction puts on chain.
-      void checkImports(const psizam::module& module, bool allowLocal)
+      void checkImports(const psizam::module&              module,
+                        bool                               allowLocal,
+                        std::span<const std::string_view> restrictedImports)
       {
          auto text = [](const std::vector<std::uint8_t>& bytes)
          { return std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()); };
@@ -645,6 +647,10 @@ namespace psibase
             if (!found)
                throw std::runtime_error("native WASM imports " + name +
                                         ", which is not a host function");
+            if (!restrictedImports.empty() &&
+                (found->module != "env" ||
+                 std::ranges::find(restrictedImports, found->name) == restrictedImports.end()))
+               throw std::runtime_error("forbidden dynamic Wasm import: " + name);
             const auto& type = module.types.at(import.type.func_t);
             if (!std::ranges::equal(found->params, type.param_types) ||
                 !std::ranges::equal(found->results, type.return_types))
@@ -1005,13 +1011,14 @@ namespace psibase
    NativeAdmission admitNativeWasm(std::span<const std::uint8_t> code,
                                    const VMOptions&              options,
                                    std::uint8_t                  vmVersion,
-                                   bool                          allowLocal)
+                                   bool                          allowLocal,
+                                   std::span<const std::string_view> restrictedImports)
    {
       NativeAdmission result;
       admit(code, NativeVMOptions{options, {}, vmVersion},
             [&](const psizam::module& module)
             {
-               checkImports(module, allowLocal);
+               checkImports(module, allowLocal, restrictedImports);
                result.entryPoints = nativeEntryPoints(module);
                result.costs       = costsOf(module);
             });

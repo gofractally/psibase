@@ -1,0 +1,24 @@
+{
+  "challenge": {
+    "seedHex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "round": "123456",
+    "network": "psibase-fixture",
+    "recipient": "inbox-a",
+    "message": "Cross-engine proof fixture v1",
+    "gateBits": 3,
+    "finalBits": 3
+  },
+  "proof": {
+    "nonce": "14",
+    "outputLo": "554635099524277186",
+    "outputHi": "3309648591149413244",
+    "gasUsed": "1656354",
+    "hash": "08cd5c2fddd2168dfbd1edc56134704fa16add5a1f2675765a388e7917e5880b"
+  },
+  "contextHash": "097b32e5650c9b5edd17807616371c8d7f31bc781548e76c1f12d58e2d4bd387",
+  "gateHash": "124c4c04c0573a0952d8041d77e41d9e883f8d1f2285b4b29dff93bb9c417a50",
+  "programInput": "5799019611610677149",
+  "moduleHash": "7b46db9138dbc97b2ddf947266eb67d5ecdaed63b77e70b05d77f62e34281f5a",
+  "gasLimit": 1664278,
+  "finalHash": "08cd5c2fddd2168dfbd1edc56134704fa16add5a1f2675765a388e7917e5880b"
+}

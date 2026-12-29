@@ -118,6 +118,7 @@ set(UI_PROJECTS
     user/Contacts/ui:Contacts_js
     user/Invite/ui:Invite_js
     user/Mining/ui:Mining_js
+    user/WasmPow/ui:WasmPow_js
     system/VirtualServer/ui:VServer_js
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js

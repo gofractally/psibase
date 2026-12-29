@@ -159,7 +159,14 @@ claims and its proof at the same place among the proofs, as the signer's key and
 do. A client plugin adds it with `host.submit_with(actions, evidence)`
 (`Transaction::evidence(verify_service, claim, proof)`), and these rules hold on every host:
 
-1. **Which verify service is the host's to say, from the chain.** A plugin of app `a` may
+1. **The host determines which verifiers a plugin can use.** Every app, including an app
+   deployed from Files, can attach computation evidence from `verify-wsm` while its current
+   auth service is `auth-delg` and its owner is `root`. This ownership check also applies
+   if a package lists the shared verifier. The consuming action must pin the program hash,
+   check the statement against its own state and enforce replay and sender rules.
+   A computation claim conveys no signing authority.
+
+   For other verifiers, a plugin of app `a` may
    name `a`'s own account, or an account that ONE installed package INSTALLS AS A SERVICE
    together with `a`'s own service (both are among that package's `services` and its
    `accounts`) where that package's owner is the account that owns `a` (the `packages`
@@ -200,7 +207,7 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
      made for that transaction; the handle alone is not enough. **Each piece is the
      attaching plugin's**: the broker stamps it with that plugin's app (`Submit.evidence_by`;
      a plugin cannot say whose a piece is) and rule 1 is applied for THAT app, so a plugin
-     that was handed a transaction brings only what its own package's verify service checks,
+     that was handed a transaction can attach evidence only from a verifier on its own list,
      and the opener cannot name the other package's verifier itself. This is how one app's
      action carries a proof another app's verify service checks: bridge's plugin opens its
      transaction with `bridge.receive(...)` and hands it to relay's plugin, which attaches

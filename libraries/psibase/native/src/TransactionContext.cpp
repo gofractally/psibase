@@ -166,6 +166,7 @@ namespace psibase
       // mutex protects timedOut and lookup/insertion/clear in both context maps.
       std::mutex                                mutex    = {};
       bool                                      timedOut = false;
+      std::function<void()>                     interruptVerifyWasm;
       std::atomic<bool>&                        vmTimedOut;
       const bool                                vmTimedOutBefore;
       psizam::detail::stack_manager             altStack;
@@ -803,11 +804,21 @@ namespace psibase
       return result;
    }
 
+   void TransactionContext::watchVerifyWasm(std::function<void()> interrupt)
+   {
+      std::lock_guard guard{impl->mutex};
+      if (interrupt && impl->timedOut)
+         throw TimeoutException{};
+      impl->interruptVerifyWasm = std::move(interrupt);
+   }
+
    void TransactionContextImpl::asyncTimeout()
    {
       std::lock_guard<std::mutex> guard{mutex};
       timedOut   = true;
       vmTimedOut = true;
+      if (interruptVerifyWasm)
+         interruptVerifyWasm();
       // Each context is told once. On wasmtime that is enough even though
       // telling one context makes the stores of the others look (they share
       // an engine): the engine does not let a store miss a tick that arrives

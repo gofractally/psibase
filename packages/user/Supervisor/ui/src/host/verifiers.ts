@@ -10,7 +10,9 @@
 // `accounts`.)
 //
 // THE RULE. A plugin of app `a` may name
-//   - `a`'s own account; and
+//   - the shared computation verifier while auth-delg delegates it to root,
+//     even when the app was deployed from Files without a package,
+//   - `a`'s own account, and
 //   - an account that ONE installed package INSTALLS AS A SERVICE together
 //     with `a`'s own service (the `packages` service's installed packages:
 //     the account is among that package's `services` and its `accounts`,
@@ -31,7 +33,7 @@
 // a key of its own) keeps its old row; only while the account's auth
 // service is `auth-delg` does the row say who controls it. This holds for
 // `a` itself (an app whose auth service is not `auth-delg` has no owner
-// here: it may name itself and nothing else) and for every service of its
+// here and gets no package services) and for every service of its
 // package.
 // Why both halves: `packages.postinstall` records what its sender says
 // under the sender's own name, so only the owner of an app speaks for it;
@@ -52,6 +54,7 @@ export const MAX_PACKAGE_PAGES = 20;
 /** An installed package as `packages` records it: who installed it, the accounts it NAMES, and those it installs AS SERVICES. */
 export type Installed = { owner: string; accounts: string[]; services: string[] };
 
+const COMPUTATION_VERIFIER = "verify-wsm";
 const keyVerifier = (account: string) => (KEY_VERIFIERS as readonly string[]).includes(account);
 
 /** Whether `p` installs `account` as a service (and lists it among its accounts, which is what `postinstall` checks the ownership of). */
@@ -86,6 +89,9 @@ export const tooManyServices = (app: string, services: string[]): string | undef
 export const allowedVerifiers = (app: string, owner: string | undefined, packages: Installed[], owners: Map<string, string>): string[] => {
     const allowed = new Set<string>([app]);
     if (owner !== undefined) for (const account of packageServices(app, owner, packages)) if (owners.get(account) === owner) allowed.add(account);
+    // Even a package listing cannot substitute a privately owned verifier here.
+    if (owners.get(COMPUTATION_VERIFIER) === "root") allowed.add(COMPUTATION_VERIFIER);
+    else allowed.delete(COMPUTATION_VERIFIER);
     return [...allowed].filter((account) => !keyVerifier(account)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
@@ -104,9 +110,8 @@ const plain = (name: unknown): name is string => typeof name === "string" && /^[
  * `auth-delg`, its owner (`auth-delg` `owner(account) { owner }`); the
  * installed packages page by page until a package of its owner's is found
  * that installs the app's own service (within `MAX_PACKAGE_PAGES`); then, in ONE request each, the
- * auth service now and the owner now of every account of that package. An
- * app with no owner asks nothing more: it may name itself. (At most 2 + 20
- * + 2 requests.)
+ * auth service now and the owner now of every account of that package. The first two reads also check the network's verifier, independently
+ * of any package. An app with no owner skips the package reads.
  */
 /** The one auth service under which `auth-delg`'s row says who controls an account. */
 export const OWNER_AUTH = "auth-delg";
@@ -121,10 +126,18 @@ export const readVerifiers = async (app: string, ask: (service: string, query: s
             return answer.data;
         };
         // OWNED NOW: the account's auth service first; the row counts only under `auth-delg`.
-        const delegated = (await data("accounts", `query { getAccount(accountName: "${app}") { authService } }`)).getAccount?.authService === OWNER_AUTH;
-        const said = delegated ? (await data(OWNER_AUTH, `query { owner(account: "${app}") { owner } }`)).owner?.owner : undefined;
+        const accounts = await data("accounts", `query { getAccount(accountName: "${app}") { authService } computation: getAccount(accountName: "${COMPUTATION_VERIFIER}") { authService } }`);
+        const appDelegated = accounts.getAccount?.authService === OWNER_AUTH;
+        const sharedDelegated = accounts.computation?.authService === OWNER_AUTH;
+        const fields = [];
+        if (appDelegated) fields.push(`owner(account: "${app}") { owner }`);
+        if (sharedDelegated) fields.push(`computation: owner(account: "${COMPUTATION_VERIFIER}") { owner }`);
+        const rows = fields.length ? await data(OWNER_AUTH, `query { ${fields.join(" ")} }`) : undefined;
+        const said = appDelegated ? rows?.owner?.owner : undefined;
         const owner = typeof said === "string" && said !== "" ? said : undefined;
-        if (owner === undefined) return allowedVerifiers(app, undefined, [], new Map());
+        const owners = new Map<string, string>();
+        if (sharedDelegated && rows?.computation?.owner === "root") owners.set(COMPUTATION_VERIFIER, "root");
+        if (owner === undefined) return allowedVerifiers(app, undefined, [], owners);
 
         const packages: Installed[] = [];
         let after = "";
@@ -152,8 +165,7 @@ export const readVerifiers = async (app: string, ask: (service: string, query: s
             console.warn(`client host: ${tooMany}`);
             return undefined;
         }
-        const asked = services.filter(plain);
-        const owners = new Map<string, string>();
+        const asked = services.filter(account => plain(account) && account !== COMPUTATION_VERIFIER);
         if (asked.length > 0) {
             const auth = await data("accounts", `query { ${asked.map((account, n) => `a${n}: getAccount(accountName: "${account}") { authService }`).join(" ")} }`);
             const answer = await data(OWNER_AUTH, `query { ${asked.map((account, n) => `a${n}: owner(account: "${account}") { owner }`).join(" ")} }`);

@@ -127,6 +127,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Vault/ui"\
     },\
     {\
+      "name": "@psibase/wasmpow-ui",\
+      "reference": "workspace:packages/user/WasmPow/ui"\
+    },\
+    {\
       "name": "@psibase/workshop-ui",\
       "reference": "workspace:packages/user/Workshop/ui"\
     },\
@@ -164,6 +168,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
     ["@psibase/vault-ui", ["workspace:packages/user/Vault/ui"]],\
     ["@psibase/vserver-ui", ["workspace:packages/system/VirtualServer/ui"]],\
+    ["@psibase/wasmpow-ui", ["workspace:packages/user/WasmPow/ui"]],\
     ["@psibase/workshop-ui", ["workspace:packages/user/Workshop/ui"]],\
     ["@psibase/www-ui", ["workspace:packages/user/Www/ui"]],\
     ["@psibase/xadmin-ui", ["workspace:packages/local/XAdmin/ui"]],\
@@ -1726,6 +1731,15 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@dimforge/rapier3d-compat", [\
+      ["npm:0.12.0", {\
+        "packageLocation": "./.caches/yarn/@dimforge-rapier3d-compat-npm-0.12.0-d35c7c9478-c66c24f906.zip/node_modules/@dimforge/rapier3d-compat/",\
+        "packageDependencies": [\
+          ["@dimforge/rapier3d-compat", "npm:0.12.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@emnapi/core", [\
       ["npm:1.11.1", {\
         "packageLocation": "./.caches/yarn/@emnapi-core-npm-1.11.1-99a234b095-2c6defdac2.zip/node_modules/@emnapi/core/",\
@@ -2172,6 +2186,33 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/@floating-ui-utils-npm-0.2.11-3c9c5c8f59-f4bcea1559.zip/node_modules/@floating-ui/utils/",\
         "packageDependencies": [\
           ["@floating-ui/utils", "npm:0.2.11"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@fontsource-variable/dm-sans", [\
+      ["npm:5.2.6", {\
+        "packageLocation": "./.caches/yarn/@fontsource-variable-dm-sans-npm-5.2.6-53efe6e506-0a2b660051.zip/node_modules/@fontsource-variable/dm-sans/",\
+        "packageDependencies": [\
+          ["@fontsource-variable/dm-sans", "npm:5.2.6"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@fontsource/alfa-slab-one", [\
+      ["npm:5.2.6", {\
+        "packageLocation": "./.caches/yarn/@fontsource-alfa-slab-one-npm-5.2.6-c94be3d83a-3a0d4b33d5.zip/node_modules/@fontsource/alfa-slab-one/",\
+        "packageDependencies": [\
+          ["@fontsource/alfa-slab-one", "npm:5.2.6"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@fontsource/barlow-condensed", [\
+      ["npm:5.2.6", {\
+        "packageLocation": "./.caches/yarn/@fontsource-barlow-condensed-npm-5.2.6-f6f93d34b3-7a70f6c9f7.zip/node_modules/@fontsource/barlow-condensed/",\
+        "packageDependencies": [\
+          ["@fontsource/barlow-condensed", "npm:5.2.6"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -3557,6 +3598,31 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:5d7e2117d08aa19e102490544e00d58505e98f0ef2466e8a73fcdee2f5ee61ff0f058d7a2ae33ffa65c04a34df70b1dbe5f7d9e24674582058e2ba0898f8f0dc#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/wasmpow-ui", [\
+      ["workspace:packages/user/WasmPow/ui", {\
+        "packageLocation": "./packages/user/WasmPow/ui/",\
+        "packageDependencies": [\
+          ["@fontsource-variable/dm-sans", "npm:5.2.6"],\
+          ["@fontsource/alfa-slab-one", "npm:5.2.6"],\
+          ["@fontsource/barlow-condensed", "npm:5.2.6"],\
+          ["@psibase/wasmpow-ui", "workspace:packages/user/WasmPow/ui"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["@types/three", "npm:0.180.0"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:0.475.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["three", "npm:0.180.0"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\
@@ -7408,6 +7474,15 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@tweenjs/tween.js", [\
+      ["npm:23.1.3", {\
+        "packageLocation": "./.caches/yarn/@tweenjs-tween.js-npm-23.1.3-54a25ced7d-811b30f5f0.zip/node_modules/@tweenjs/tween.js/",\
+        "packageDependencies": [\
+          ["@tweenjs/tween.js", "npm:23.1.3"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@tybys/wasm-util", [\
       ["npm:0.10.2", {\
         "packageLocation": "./.caches/yarn/@tybys-wasm-util-npm-0.10.2-18d4347432-26165bcd1f.zip/node_modules/@tybys/wasm-util/",\
@@ -8071,12 +8146,37 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@types/stats.js", [\
+      ["npm:0.17.4", {\
+        "packageLocation": "./.caches/yarn/@types-stats.js-npm-0.17.4-13771bf0c2-4fe0429998.zip/node_modules/@types/stats.js/",\
+        "packageDependencies": [\
+          ["@types/stats.js", "npm:0.17.4"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@types/svgo", [\
       ["npm:3.0.0", {\
         "packageLocation": "./.caches/yarn/@types-svgo-npm-3.0.0-d5c2a3424c-59aee8e9e9.zip/node_modules/@types/svgo/",\
         "packageDependencies": [\
           ["@types/svgo", "npm:3.0.0"],\
           ["svgo", "npm:4.0.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@types/three", [\
+      ["npm:0.180.0", {\
+        "packageLocation": "./.caches/yarn/@types-three-npm-0.180.0-5469340b73-effa194bbf.zip/node_modules/@types/three/",\
+        "packageDependencies": [\
+          ["@dimforge/rapier3d-compat", "npm:0.12.0"],\
+          ["@tweenjs/tween.js", "npm:23.1.3"],\
+          ["@types/stats.js", "npm:0.17.4"],\
+          ["@types/three", "npm:0.180.0"],\
+          ["@types/webxr", "npm:0.5.24"],\
+          ["@webgpu/types", "npm:0.1.74"],\
+          ["fflate", "npm:0.8.4"],\
+          ["meshoptimizer", "npm:0.22.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -8095,6 +8195,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/@types-uuid-npm-10.0.0-9ac1066765-9a1404bf28.zip/node_modules/@types/uuid/",\
         "packageDependencies": [\
           ["@types/uuid", "npm:10.0.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@types/webxr", [\
+      ["npm:0.5.24", {\
+        "packageLocation": "./.caches/yarn/@types-webxr-npm-0.5.24-21de648b6c-ff59ffd390.zip/node_modules/@types/webxr/",\
+        "packageDependencies": [\
+          ["@types/webxr", "npm:0.5.24"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -8803,6 +8912,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/@vue-shared-npm-3.5.38-4e5f3611c3-42c6b2118d.zip/node_modules/@vue/shared/",\
         "packageDependencies": [\
           ["@vue/shared", "npm:3.5.38"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@webgpu/types", [\
+      ["npm:0.1.74", {\
+        "packageLocation": "./.caches/yarn/@webgpu-types-npm-0.1.74-35c291f022-590d475d81.zip/node_modules/@webgpu/types/",\
+        "packageDependencies": [\
+          ["@webgpu/types", "npm:0.1.74"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -11632,6 +11750,15 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["fflate", [\
+      ["npm:0.8.4", {\
+        "packageLocation": "./.caches/yarn/fflate-npm-0.8.4-201a2af612-3153e13bf2.zip/node_modules/fflate/",\
+        "packageDependencies": [\
+          ["fflate", "npm:0.8.4"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["file-entry-cache", [\
       ["npm:8.0.0", {\
         "packageLocation": "./.caches/yarn/file-entry-cache-npm-8.0.0-5b09d19a83-9e2b5938b1.zip/node_modules/file-entry-cache/",\
@@ -13457,6 +13584,15 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.caches/yarn/merge2-npm-1.4.1-a2507bd06c-254a8a4605.zip/node_modules/merge2/",\
         "packageDependencies": [\
           ["merge2", "npm:1.4.1"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["meshoptimizer", [\
+      ["npm:0.22.0", {\
+        "packageLocation": "./.caches/yarn/meshoptimizer-npm-0.22.0-4311187c40-df5c10c897.zip/node_modules/meshoptimizer/",\
+        "packageDependencies": [\
+          ["meshoptimizer", "npm:0.22.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -16347,6 +16483,15 @@ const RAW_RUNTIME_STATE =
         "packagePeers": [\
           "@types/react",\
           "react"\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["three", [\
+      ["npm:0.180.0", {\
+        "packageLocation": "./.caches/yarn/three-npm-0.180.0-7f66c19afc-2b5954b3e0.zip/node_modules/three/",\
+        "packageDependencies": [\
+          ["three", "npm:0.180.0"]\
         ],\
         "linkType": "HARD"\
       }]\

@@ -1750,6 +1750,40 @@ impl Host for NativeFunctions {
         Ok(())
     }
 
+    fn verify_wasm(
+        cx: &mut HostContext<'_, Self>,
+        code: Span,
+        input: Span,
+        fuel: u64,
+    ) -> HostResult<u32> {
+        use psizam::engine::dynamic;
+        let tc = tc_of(cx);
+        check(
+            db_mode_of(&tc).verify_only && cx.host().code.flags & CodeRow::IS_VERIFY != 0,
+            "verifyWasm requires proof verification",
+        )?;
+        check(!tc.verified_dynamic.replace(true), "one verifyWasm per proof")?;
+        let stack = cx.stack_remaining().checked_sub(psibase::VMOptions::STACK_USAGE_FOR_CALL)
+            .ok_or_else(|| Error::msg("stack overflow"))?;
+        let _call = tc.enter_call()?;
+        // The child has no account. The reserved zero name charges its
+        // execution memory to the proof just like a service call.
+        tc.count_call(AccountNumber::default())?;
+        check(code.len as usize <= dynamic::MAX_CODE && input.len as usize <= dynamic::MAX_INPUT,
+              "verifyWasm input exceeds limits")?;
+        let version = cx.host().code.vmVersion;
+        let options = vm_options(&tc.vm_options());
+        // A proof supplies the bytes. Compiling is charged to its deadline.
+        let result = {
+            let memory = cx.memory();
+            dynamic::execute(
+                memory.slice(code)?, memory.slice(input)?, &options, version, stack, fuel,
+                |instance| tc.watch_instance(instance),
+            ).map_err(Error::from)?
+        };
+        Ok(cx.host_mut().set_result(result))
+    }
+
     fn index_set_root(cx: &mut HostContext<'_, Self>, root: Span) -> HostResult<()> {
         let tc = tc_of(cx);
         check(

@@ -257,6 +257,7 @@ impl Host for Double {
         index_set_root = "indexSetRoot" (root: Span) -> ();
         index_gas_stated = "indexGasStated" () -> u64;
         sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
+        verify_wasm = "verifyWasm" (code: Span, input: Span, fuel: u64) -> u32;
     }
 }
 

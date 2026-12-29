@@ -113,6 +113,8 @@ pub struct TransactionContext {
     /// How many calls are open below the action the node started
     /// (`ConfigRow::maxCallDepth`, gofractally/psibase#2409).
     pub call_depth: Cell<u32>,
+    /// Shared by every service entered during a proof, including nested calls.
+    pub(crate) verified_dynamic: Cell<bool>,
     pub db_mode: Cell<DbMode>,
     pub subjective_data: RefCell<Vec<Vec<u8>>>,
     pub next_subjective_read: Cell<usize>,
@@ -199,6 +201,7 @@ impl TransactionContext {
             storage_usage: Cell::new(Default::default()),
             remaining_stack: Cell::new(0),
             call_depth: Cell::new(0),
+            verified_dynamic: Cell::new(false),
             db_mode: Cell::new(db_mode),
             subjective_data: RefCell::new(Vec::new()),
             next_subjective_read: Cell::new(0),
@@ -791,7 +794,7 @@ impl TransactionContext {
     /// An instance of this context was made: the watchdog stops it too
     /// (C++ `ExecutionContextImpl::interrupter`, fired at once if the
     /// context has timed out already).
-    pub fn watch_instance(&self, instance: &mut psizam::engine::Instance<crate::native_functions::NativeFunctions>) {
+    pub fn watch_instance<T: 'static>(&self, instance: &mut psizam::engine::Instance<T>) {
         match &self.imp.budget {
             // The thread's flag stops the instance: nothing is registered.
             Some(budget) => instance.set_interrupt_flag(budget.flag().clone()),

@@ -1,6 +1,7 @@
 #include <psibase/FileStore.hpp>
 #include <psibase/NativeFunctions.hpp>
 
+#include <psibase/DynamicWasm.hpp>
 #include <psibase/EventIndexer.hpp>
 
 #include <psibase/ActionContext.hpp>
@@ -1131,6 +1132,25 @@ namespace psibase
       // caller's memory when the call returns, so an input that overlaps
       // the digest is read whole first.
       *out = psibase::sha256(data.data(), data.size());
+   }
+
+   std::uint32_t NativeFunctions::verifyWasm(std::span<const char> wasm,
+                                              std::span<const char> input,
+                                              std::uint64_t         fuel)
+   {
+      INDEX_SERVICE_ENTERS(verifyWasm);
+      check(dbMode.verifyOnly && (code.flags & CodeRow::isVerify),
+            "verifyWasm requires proof verification");
+      check(!transactionContext.verifiedDynamic, "one verifyWasm per proof");
+      transactionContext.verifiedDynamic = true;
+      auto stack = currentExecContext->remainingStack();
+      check(stack >= VMOptions::stack_usage_for_call, "stack overflow");
+      stack -= VMOptions::stack_usage_for_call;
+      auto callOpen = transactionContext.enterCall();
+      // Account zero reserves a slot for the child in the proof service limit.
+      transactionContext.countCall(AccountNumber{});
+      return setResult(*this, executeDynamicWasm(wasm, input, transactionContext.vmOptions(),
+                                                 code.vmVersion, stack, fuel, &transactionContext));
    }
 
    namespace

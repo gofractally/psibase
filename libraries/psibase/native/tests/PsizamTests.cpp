@@ -23,6 +23,8 @@
 #include <psibase/ActionContext.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/Watchdog.hpp>
+#include <psibase/DynamicWasm.hpp>
+#include <psibase/WasmtimeHost.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/indexRequests.hpp>
@@ -1634,7 +1636,8 @@ TEST_CASE("The host functions a service may import are a fixed table")
          "env.kvGetStorageUsage()i env.checkoutSubjective() env.commitSubjective()i "
          "env.abortSubjective() "
          "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i "
-         "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i env.indexSetRoot(ii) "
+         "env.emitEvent(iii) env.sha256(iii) env.verifyWasm(iiiiI)i "
+         "env.indexEvent(IiIiiiii)i env.indexSetRoot(ii) "
          "env.indexGasStated()I ");
 
    // A module that imports every one of them, as the table has it, is
@@ -1643,7 +1646,7 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 34);
+   CHECK(all.size() == 35);
    CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
    all.push_back(all.front());
    all.push_back(all.back());
@@ -1792,6 +1795,131 @@ namespace
       return result;
    }
 }  // namespace
+
+namespace
+{
+   std::vector<char> dynamicService(std::string_view imports, std::string_view body)
+   {
+      auto code = psizam::wasmtime::assemble("(module " + std::string(imports) + R"(
+            (memory 1)
+            (func (export "start") (param i64))
+            (func (export "called") (param i64 i64) )" +
+                                             std::string(body) + "))");
+      return {code.begin(), code.end()};
+   }
+   constexpr std::string_view inputImports = R"(
+      (import "env" "getCurrentAction" (func $size (result i32)))
+      (import "env" "getResult" (func $get (param i32 i32 i32) (result i32)))
+      (import "env" "setRetval" (func $put (param i32 i32))))";
+   constexpr std::string_view hashImport =
+       R"((import "env" "sha256" (func $hash (param i32 i32 i32))))";
+}  // namespace
+
+TEST_CASE("Dynamic Wasm agrees with Rust on exact fuel and isolation")
+{
+   // The same two boundaries as psizam/src/engine/dynamic/tests.rs.
+   auto run = [](const auto& code, std::uint64_t fuel, std::string_view input = "data",
+                 std::uint8_t version = 1, psibase::VMOptions options = {})
+   {
+      return psibase::executeDynamicWasm(code, input, options, version, options.max_stack_bytes,
+                                         fuel, nullptr);
+   };
+   auto sha = dynamicService(hashImport, "i32.const 0 i32.const 65536 i32.const 0 call $hash");
+   CHECK(run(sha, 655866).empty());
+   CHECK_THROWS(run(sha, 655865));
+   auto echo = dynamicService(inputImports, R"(
+      call $size drop i32.const 0 i32.const 8 i32.const 1 call $get drop
+      i32.const 0 i32.const 3 call $put)");
+   CHECK(run(echo, 1516) == std::vector<char>{'a', 't', 'a'});
+   CHECK_THROWS(run(echo, 1515));
+   CHECK(run(echo, 1516, "a123", 0) == std::vector<char>{'1', '2', '3'});
+   CHECK_THROWS(run(echo, 1516, "a123", 2));
+   // A warm cache entry must still use the current proof configuration.
+   CHECK_THROWS(run(echo, 1516, "data", 1, {.max_pages = 0}));
+
+   auto hash = dynamicService(std::string(inputImports) + std::string(hashImport), R"(
+      local.get 0 local.get 1 i64.or i64.const 0 i64.ne if unreachable end
+      i32.const 0 i32.load if unreachable end
+      i32.const 0 i32.const 6 i32.const 0 call $get if unreachable end
+      call $size i32.const 4 i32.ne if unreachable end
+      i32.const 0 i32.const 6 i32.const 1 call $get i32.const 4 i32.ne if unreachable end
+      i32.const 0 i32.const 4 i32.const 0 call $hash
+      i32.const 0 i32.const 32 call $put
+      i32.const 0 i32.const 4 i32.const 0 call $get if unreachable end)");
+   for (std::string_view input : {"1234", "5678", "1234"})
+   {
+      auto result = run(hash, 10000, input);
+      auto digest = psibase::sha256(input.data() + 1, 4);  // includes the terminating zero
+      REQUIRE(result.size() == digest.size());
+      CHECK(std::memcmp(result.data(), digest.data(), digest.size()) == 0);
+   }
+
+   CHECK_THROWS(run(sha, 0));
+   CHECK_THROWS(run(sha, 400'000'001));
+   CHECK_THROWS(run(sha, 1'000'000, std::string(65537, 'x')));
+   CHECK_THROWS(run(std::vector<char>(65537), 1'000'000));
+   CHECK_THROWS(run(dynamicService("", "loop br 0 end"), 10000));
+   CHECK_THROWS(run(dynamicService(inputImports, "i32.const 0 i32.const 4097 call $put"), 10000));
+   CHECK_THROWS(run(dynamicService(inputImports, R"(
+         i32.const 0 i32.const 0 call $put i32.const 0 i32.const 0 call $put)"),
+                    10000));
+   CHECK_THROWS(run(dynamicService(inputImports, R"(
+         i32.const 65536 i32.const 1 i32.const 0 call $get drop)"),
+                    10000));
+   CHECK_THROWS(
+       run(dynamicService(R"((import "env" "writeConsole" (func (param i32 i32))))", ""), 10000));
+   CHECK_THROWS(
+       run(dynamicService(R"((import "env" "sha256" (func (param i32 i32))))", ""), 10000));
+}
+
+TEST_CASE("A verifier invokes dynamic Wasm once and only in proof mode")
+{
+   auto        child = dynamicService(inputImports, R"(
+      call $size drop i32.const 0 i32.const 4 i32.const 0 call $get drop
+      i32.const 0 i32.const 4 call $put)");
+   std::string bytes;
+   for (std::uint8_t b : child)
+   {
+      constexpr auto hex = "0123456789abcdef";
+      bytes.push_back('\\');
+      bytes.push_back(hex[b >> 4]);
+      bytes.push_back(hex[b & 15]);
+   }
+   auto run = [&](psibase::DbMode mode, bool twice, unsigned memories)
+   {
+      auto             call    = "i32.const 64 i32.const " + std::to_string(child.size()) +
+                                 " i32.const 0 i32.const 4 i64.const 10000 call $verify "
+                                 "i32.const 4 i32.ne if unreachable end ";
+      auto             service = dynamicService(R"(
+           (import "env" "verifyWasm" (func $verify (param i32 i32 i32 i32 i64) (result i32)))
+           (import "env" "getResult" (func $get (param i32 i32 i32) (result i32)))
+           (import "env" "setRetval" (func $put (param i32 i32)))
+           (data (i32.const 0) "abcd")
+           (data (i32.const 64) ")" + bytes +
+                                                    "\")",
+                                                call + (twice ? call : "") + R"(
+           i32.const 8 i32.const 4 i32.const 0 call $get drop
+           i32.const 8 i32.const 4 call $put)");
+      NativeService    fixture;
+      psibase::CodeRow row{.codeNum = fixture.service, .flags = psibase::CodeRow::isVerify};
+      auto&            db = fixture.block.db;
+      db.kvPut(row.db, row.key(), row);
+      psibase::setCode(db, fixture.service, 0, 0, service);
+      psibase::WasmConfigRow config{.numExecutionMemories = memories};
+      db.kvPut(config.db, config.key(psibase::proofWasmConfigTable), config);
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, mode};
+      return fixture.run(transaction).rawRetval;
+   };
+
+   CHECK(run(psibase::DbMode::verify(), false, 2) == std::vector<char>{'a', 'b', 'c', 'd'});
+   CHECK_THROWS_WITH(run(psibase::DbMode::verify(), true, 2),
+                     Catch::Matchers::ContainsSubstring("one verifyWasm per proof"));
+   CHECK_THROWS_WITH(run(psibase::DbMode::verify(), false, 1),
+                     Catch::Matchers::ContainsSubstring("exceeded maximum number"));
+   CHECK_THROWS_WITH(run(psibase::DbMode::transaction(), false, 2),
+                     Catch::Matchers::ContainsSubstring("verifyWasm requires proof verification"));
+}
 
 TEST_CASE("The host function sha256 gives the digests both nodes are held to")
 {

@@ -50,7 +50,9 @@ mod writer;
 
 use std::fmt;
 
-pub use self::host::{EntryPoints, HostFunction, HOST_FUNCTIONS, INDEX_HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
+pub use self::host::{
+    EntryPoints, HostFunction, HOST_FUNCTIONS, INDEX_HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS,
+};
 pub use self::options::{AboveCeiling, Member, VmOptions};
 
 use self::reader::Fail;
@@ -160,7 +162,26 @@ pub fn admit_with(
     vm_version: u8,
     scope: Scope,
 ) -> Result<Admitted, Refusal> {
-    run(wasm, options, vm_version, scope, false)
+    run(wasm, options, vm_version, scope, false, None)
+}
+
+/// A dynamic child must pass the same service checks as a deployment.
+/// Apply the extra allowlist to exactly the imports parsed by admission.
+#[cfg(feature = "engine")]
+pub(crate) fn admit_restricted(
+    wasm: &[u8],
+    options: &VmOptions,
+    vm_version: u8,
+    imports: &[&str],
+) -> Result<Admitted, Refusal> {
+    run(
+        wasm,
+        options,
+        vm_version,
+        Scope::Chain,
+        false,
+        Some(imports),
+    )
 }
 
 /// `nativeBranchLocalPairs`: [`Scope::Module`] admission, except that
@@ -171,7 +192,7 @@ pub fn branch_local_pairs(
     options: &VmOptions,
     vm_version: u8,
 ) -> Result<Admitted, Refusal> {
-    run(wasm, options, vm_version, Scope::Module, true)
+    run(wasm, options, vm_version, Scope::Module, true, None)
 }
 
 /// The parser's refusals for the limits the first pass leaves to it, by the
@@ -192,6 +213,7 @@ fn run(
     vm_version: u8,
     scope: Scope,
     measure_only: bool,
+    allowed_imports: Option<&[&str]>,
 ) -> Result<Admitted, Refusal> {
     let refuse = |stage, reason: String| Refusal { stage, reason };
 
@@ -235,6 +257,18 @@ fn run(
             .map_err(|reason| refuse(Stage::Service, reason))?;
         entry_points =
             host::entry_points(&module).map_err(|reason| refuse(Stage::Service, reason))?;
+    }
+    if let Some(allowed) = allowed_imports {
+        for import in &module.imports {
+            if import.module != b"env"
+                || !allowed.iter().any(|name| name.as_bytes() == import.field)
+            {
+                return Err(refuse(
+                    Stage::Service,
+                    "forbidden dynamic Wasm import".into(),
+                ));
+            }
+        }
     }
     Ok(Admitted {
         costs: module.costs,
