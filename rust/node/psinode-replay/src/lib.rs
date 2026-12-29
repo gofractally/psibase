@@ -672,6 +672,10 @@ impl Replayer {
 /// started and its `startBlock` transaction run, then the transaction is
 /// executed with undo and without commit. Nothing is kept.
 ///
+/// A transaction whose proofs are refused was refused at the node's own
+/// door, before it was queued: its trace is the one trace of that check,
+/// as the node forms it (`psinode_native::run_queue::check_trace`).
+///
 /// `next`: the header of the block the C++ chain made next, for its time,
 /// producer and term (the transaction's expiration is judged against the
 /// block's time).
@@ -697,11 +701,16 @@ fn speculate(
         verify_bc
             .start(time, Default::default(), 0, 0)
             .map_err(|e| e.to_string())?;
-        let (mut traces, result) =
+        let (traces, result) =
             verify_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
         match result {
             Ok(checked) => checked,
-            Err(_) => return Ok(traces.pop().expect("the trace of the refusal")),
+            // Refused at the node's own door, before it was queued: the
+            // node answered with the one trace of its check, and that
+            // trace is made by the node's function, not here a second
+            // time. (A check that refused before any run has one empty
+            // action in it, not none.)
+            refused => return Ok(psinode_native::run_queue::check_trace(traces, &refused)),
         }
     };
     let bc = BlockContext::new(&node.system_context, revision, node.writer.clone(), true)
@@ -779,12 +788,9 @@ fn speculative_run(
         bc.db.abort_subjective()?;
         result
     })();
-    let mut trace = tc.take_trace();
-    if let Err(e) = result {
-        tc.set_failed();
-        psinode_native::error::fail_trace(&mut trace, &e);
-    }
-    Ok(trace)
+    // As the node hands a posted run's trace on (one empty action where
+    // the run made none): its function, not a second form here.
+    Ok(psinode_native::run_queue::finish_trace(&tc, &result))
 }
 
 /// Whether a recorded run is the check of a claim. It is known by THE FORM

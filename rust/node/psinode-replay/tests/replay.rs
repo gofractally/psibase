@@ -606,6 +606,19 @@ fn the_trace_comparison_sees_differences() {
     for (index, other) in changed.iter().enumerate() {
         assert!(traces::compare(&cpp, other).is_err(), "change {index}");
     }
+    // A refusal the two give in the same words, with one action in the
+    // recorded trace and none in the one made here: the line says the
+    // counts, the words, and the action one has more.
+    let refused = trace(
+        action("transact", b"", None, vec![]),
+        Some("refused at the door"),
+    );
+    let mut none = refused.clone();
+    none.action_traces.clear();
+    let said = traces::compare(&traces::to_json(&refused), &none).unwrap_err();
+    assert!(said.starts_with("actionTraces: 1 in C++, 0 here"), "{said}");
+    assert!(said.contains("refused at the door"), "{said}");
+    assert!(said.contains("\"transact\""), "{said}");
     // A run-mode call as a node that applies the block has it: no action,
     // the same return value.
     let mut applied = base.clone();
