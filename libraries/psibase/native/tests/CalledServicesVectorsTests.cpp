@@ -430,3 +430,137 @@ TEST_CASE("What getCalledServices tells a service is what the vectors say", "[ca
       CHECK(ended.error == text(member(texts, "indexService")));
    }
 }
+
+// The twin of the Rust node's test
+// a_privileged_service_is_told_the_names_its_execution_has_called
+// (rust/node/psinode-native/tests/native_functions.rs): A SERVICE WITH THE
+// PRIVILEGE IS TOLD THE NAMES ITS EXECUTION HAS CALLED SO FAR. The
+// accounts the execution has counted in its own run mode, each once, the
+// lowest number first. Not what was called in another run mode, and not
+// the code a service asked by its hash. An execution starts with none of
+// the names of the one before. No other code is told: a service without
+// the privilege, code named by its hash (which has no flag, whose code it
+// is), an index service.
+//
+// And of a service's call in the run mode `verify`
+// (doc/consensus/claims-build.md, 3.5), which this test makes on the way:
+// the service that asked goes on after it with its own instance as it
+// was; a refusal of the node inside the asked code ends the run of the
+// service that asked; code that is itself verify code may not ask.
+TEST_CASE("A privileged service is told the names its execution has called", "[called-services]")
+{
+   REQUIRE(registered);
+   const std::string refused   = "getCalledServices requires privileges";
+   const auto        probe     = psizam::read_wasm(PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM);
+   const auto        idle      = psizam::read_wasm(PSIBASE_PSIZAM_IDLE_SERVICE_WASM);
+   const auto        probeCode = codeRowOfModule(probe, 0, 0);
+   const auto        idleCode  = codeRowOfModule(idle, 0, 0);
+   Chain chain{genesisServiceOfModule(transactionServiceNum, CodeRow::isPrivileged, 0, idle)};
+   // The probe with the privilege and without it. Three accounts that do
+   // nothing when called: `twice` is below `low` as a number and above it
+   // byte by byte (ff 00 against 00 01). One that may be called in the
+   // other run mode.
+   const AccountNumber privileged{0x1'0000'0000}, plain{0x2'0000'0000};
+   const AccountNumber high{0xff00'0000'0000'0001}, low{0x0100}, twice{0x00ff};
+   const AccountNumber otherMode{0x0300};
+   chain.inBlock(
+       [&](BlockContext& block)
+       {
+          chain.giveCode(block, privileged, CodeRow::isPrivileged, probeCode);
+          chain.giveCode(block, plain, 0, probeCode);
+          for (auto account : {high, low, twice})
+             chain.giveCode(block, account, 0, idleCode);
+          chain.giveCode(block, otherMode, CodeRow::allowSubjectiveMode, idleCode);
+       });
+   auto bytesOf = [](const Checksum256& hash) {
+      return std::vector<char>{hash.begin(), hash.end()};
+   };
+   auto join = [](std::initializer_list<std::vector<char>> parts)
+   {
+      std::vector<char> all;
+      for (const auto& part : parts)
+         all.insert(all.end(), part.begin(), part.end());
+      return all;
+   };
+   auto probeAsksAs = [](AccountNumber service, std::vector<char> script)
+   {
+      return Action{.sender  = service,
+                    .service = service,
+                    .method  = MethodNumber{probeAsks},
+                    .rawData = std::move(script)};
+   };
+   auto namesIn = [](const std::vector<char>& told)
+   {
+      REQUIRE(told.size() % 8 == 0);
+      std::vector<std::uint64_t> names(told.size() / 8);
+      if (!told.empty())
+         std::memcpy(names.data(), told.data(), told.size());
+      return names;
+   };
+   {
+      // Two executions of one context
+      BlockContext block{chain.system, chain.database.getHead(), chain.writer, true};
+      block.start();
+      SignedTransaction  none;
+      TransactionTrace   trace;
+      TransactionContext context{block, none, trace, DbMode::transaction()};
+      auto               session = block.db.startWrite(chain.writer);
+      auto               told    = [&](std::vector<char> script)
+      {
+         ActionTrace atrace;
+         context.execNonTrxAction(0, probeAsksAs(privileged, std::move(script)), atrace);
+         return namesIn(toldTheProbe(atrace.rawRetval));
+      };
+      // The probe calls a high number, a low one, itself, one twice, one
+      // in the RPC run mode and one code by its hash, and asks
+      const auto script =
+          join({probeCall(high.value, 0, 0, {}), probeCall(low.value, 0, 0, {}),
+                probeCall(privileged.value, 0, 0, {}), probeCall(twice.value, 0, 0, {}),
+                probeCall(twice.value, 0, 0, {}), probeCall(otherMode.value, 0, 1, {}),
+                probeCall(0, 0, runModeVerify, bytesOf(idleCode.codeHash))});
+      CHECK(told(script) ==
+            std::vector<std::uint64_t>{twice.value, low.value, privileged.value, high.value});
+      // The next execution has called itself and no more
+      CHECK(told({}) == std::vector<std::uint64_t>{privileged.value});
+   }
+   // A service without the privilege
+   CHECK(chain.act(DbMode::transaction(), probeAsksAs(plain, {})).error == refused);
+   // Code named by its hash has no flag, whose code it is: the code of a
+   // claim, and code that a service with the privilege asks. (The second
+   // is the node's refusal inside the asked code: it ends the run of the
+   // service that asked, and is no answer to it.)
+   const auto byHash = bytesOf(probeCode.codeHash);
+   CHECK(chain.act(DbMode::verify(), actionByHash(probeCode.codeHash, MethodNumber{probeAsks}, {}))
+             .error == refused);
+   CHECK(chain
+             .act(DbMode::transaction(),
+                  probeAsksAs(privileged, probeCall(0, probeAsks, runModeVerify, byHash)))
+             .error == refused);
+   // An index service, which is refused every call but its own
+   CHECK(chain.act(DbMode::index(1), probeAsksAs(privileged, {})).error ==
+         std::string{"an index service cannot call getCalledServices"});
+   // Verify code of either kind calls verify code with no flag: the code
+   // of a claim that asks with the flag value 3 is refused, and so is code
+   // a service asked that asks in its turn.
+   const std::string noChange = "Can only change run mode in a transaction";
+   const auto        asksIdle = probeCall(0, 0, runModeVerify, bytesOf(idleCode.codeHash));
+   CHECK(chain
+             .act(DbMode::verify(),
+                  actionByHash(probeCode.codeHash, MethodNumber{probeRuns}, asksIdle))
+             .error == noChange);
+   CHECK(chain
+             .act(DbMode::transaction(),
+                  probeAsksAs(privileged,
+                              probeCall(0, probeRuns, runModeVerify, join({byHash, asksIdle}))))
+             .error == noChange);
+   // Code no row holds cannot be asked: the node's refusal, which ends the
+   // run of the service that asked
+   {
+      Checksum256 unknown;
+      unknown.fill(0x5a);
+      CHECK(chain
+                .act(DbMode::transaction(),
+                     probeAsksAs(privileged, probeCall(0, 0, runModeVerify, bytesOf(unknown))))
+                .error.has_value());
+   }
+}
