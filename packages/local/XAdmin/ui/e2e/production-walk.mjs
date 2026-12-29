@@ -163,6 +163,45 @@ const same = (got, want, what) => expect(JSON.stringify(got) === JSON.stringify(
 /** The state of one walk: set by `partOne`, used by the functions after it. */
 let W;
 
+// THE ADMIN'S TOKENS ARE NEVER WRITTEN: not in a failure's words, not in the walk's output, not in a file it keeps.
+// A token is what `adminToken` hands out. A command that is given one (`--token <value>`) carries it in the words
+// Node makes of that command's failure ("Command failed: " and the whole command line), and in the error's own
+// `cmd` and `spawnargs`. So every value handed out is remembered here for the length of the process (W.tokens
+// forgets them when the node stops), and `withoutTokens` replaces each of them, and whatever stands in a token's
+// place or has a token's form, by words. It is applied WHERE A COMMAND'S FAILURE IS MADE (`tool`: what is thrown
+// holds no token) and again WHERE THE WALK WRITES (a step's FAIL line, the text kept of a failed step, the walk's
+// own stop, its record), so that a place added later that throws a token's value still writes none.
+// (The fault, 2026-12-28: the person's own transaction was refused by the chain, and the admin's chain token stood
+// in the step's FAIL line: in the walk's output and in every log made of it.)
+const handedOut = new Set();
+const NOT_WRITTEN = "(the admin's token: not written)";
+const afterTheOption = new RegExp(`(--token(?:=|\\s+))(?!${NOT_WRITTEN.replace(/[()]/g, "\\$&")})\\S+`, "g");
+/** `text` with every token of the admin's replaced by words. What has none comes back as it is; applied twice it changes nothing more. */
+export const withoutTokens = (text) => {
+    let out = String(text).replace(afterTheOption, `$1${NOT_WRITTEN}`);
+    for (const value of handedOut) out = out.split(value).join(NOT_WRITTEN);
+    return out
+        .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/g, `$1${NOT_WRITTEN}`)
+        .replace(/\bpadm\.[A-Za-z0-9._~+/=-]+/g, NOT_WRITTEN)
+        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, NOT_WRITTEN);
+};
+/**
+ * A command run to its end: what it wrote. Where it fails, what is thrown is made HERE and holds no token: Node's own
+ * error (its words, `cmd`, `spawnargs`) is not passed on. `status`, `stdout` and `stderr` are kept, without tokens.
+ */
+const tool = (file, args, options) => {
+    try {
+        return execFileSync(file, args, options);
+    } catch (e) {
+        const failed = new Error(withoutTokens(e?.message ?? e));
+        failed.status = e?.status;
+        failed.signal = e?.signal;
+        if (e?.stdout !== undefined && e?.stdout !== null) failed.stdout = withoutTokens(e.stdout);
+        if (e?.stderr !== undefined && e?.stderr !== null) failed.stderr = withoutTokens(e.stderr);
+        throw failed;
+    }
+};
+
 const results = { passed: 0, failed: [] };
 /**
  * WHAT THE PAGE SHOWED WHEN A STEP FAILED, kept beside the chain directory
@@ -222,12 +261,12 @@ const keepWhatThePageShowed = async (name, error) => {
     }
     try {
         const seen = W.seen ?? { console: [], requests: [] };
-        fs.writeFileSync(`${base}.txt`, [`step: ${name}`, `the page is at: ${W.page.url()}`, "", "console:", ...seen.console, "", "requests that failed or were answered 400 or more:", ...seen.requests, "", "the window at the failure, read before the picture was taken:", ...windowWas, ""].join("\n"));
+        fs.writeFileSync(`${base}.txt`, withoutTokens([`step: ${name}`, `the page is at: ${W.page.url()}`, "", "console:", ...seen.console, "", "requests that failed or were answered 400 or more:", ...seen.requests, "", "the window at the failure, read before the picture was taken:", ...windowWas, ""].join("\n")));
         said.push(`${base}.txt`);
     } catch (e) {
         said.push(`(no text: ${e?.message ?? e})`);
     }
-    console.log(`     what the page showed is kept: ${said.join(", ")}`);
+    console.log(withoutTokens(`     what the page showed is kept: ${said.join(", ")}`));
 };
 
 const step = async (name, run) => {
@@ -237,7 +276,7 @@ const step = async (name, run) => {
         console.log(`ok   ${name}`);
     } catch (e) {
         results.failed.push(name);
-        console.log(`FAIL ${name}\n     ${String(e?.message ?? e).split("\n").join("\n     ")}`);
+        console.log(`FAIL ${name}\n     ${withoutTokens(e?.message ?? e).split("\n").join("\n     ")}`);
         await keepWhatThePageShowed(name, e).catch(() => undefined);
     }
 };
@@ -551,6 +590,8 @@ export const adminToken = async (kind) => {
         return r.ok ? (await r.json()).access_token : null;
     }, kind);
     expect(value, `the node gave the admin page no ${kind} token`);
+    // (Remembered so that it is never written: `withoutTokens`. The node token also without the prefix put on it here.)
+    for (const one of [String(value), String(value).replace(/^padm\./, "")]) if (one.length >= 8) handedOut.add(one);
     W.tokens[kind] = { value, since: Date.now() };
     return value;
 };
@@ -862,7 +903,7 @@ export const close = async ({ keep = false } = {}) => {
 // (The command line trusts the CA it is told of, `--ca` or PSIBASE_CA, a directory or the file; on macOS it does not
 // read SSL_CERT_FILE. A walk that starts part 1 from its own script (partOne({ ca })) has no PSIBASE_CA of its own.)
 const cli = (args, input) =>
-    execFileSync(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert, PSIBASE_CA: W.caCert }, timeout: 120000 });
+    tool(W.tools.psibase, [...args, "-a", `https://${W.host}:${W.port}/`], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, SSL_CERT_FILE: W.caCert, PSIBASE_CA: W.caCert }, timeout: 120000 });
 const cliRefused = (args, input) => {
     try {
         cli(args, input);
@@ -1017,7 +1058,7 @@ export const partOne = async (options = {}) => {
     // (A fault of the walk's own that nothing catches ends the process: the node it started is not left running.)
     for (const kind of ["uncaughtException", "unhandledRejection"])
         process.once(kind, (e) => {
-            console.log(`FAIL the walk itself stopped: ${e?.stack ?? e}`);
+            console.log(withoutTokens(`FAIL the walk itself stopped: ${e?.stack ?? e}`));
             try {
                 if (W.pid) process.kill(W.pid, "SIGTERM");
             } catch {
@@ -1698,7 +1739,7 @@ export const partOne = async (options = {}) => {
         expect(refused !== undefined, "an unsigned `psibase create` (sent as root) was accepted");
         // The refusal is the chain's, about the authority: not the command's own complaint about how it was called
         expect(!/For more information|Usage:|error sending request|certificate/i.test(refused), `the command did not reach the chain: ${refused.slice(0, 300)}`);
-        console.log(`     the chain said: ${refused.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 240)}`);
+        console.log(withoutTokens(`     the chain said: ${refused.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 240)}`));
         // THE REASON, IN WORDS: whose authority was missing and for what. `psibase create` with no signer sends
         // accounts::preapproveacc as the account `accounts`.
         // (The faults: a refusal with no reason after "Caused by:"; one for another cause, e.g. fuel, taken for this one.)
@@ -2125,13 +2166,14 @@ export const partOne = async (options = {}) => {
             // (And the owner key, for a walk that goes on from here as the person: production-upgrade.mjs.)
             fs.writeFileSync(path.join(chainDir, "walk-person-owner.pem"), person.owner.pem(), { mode: 0o600 });
             const before = touches();
-            const out = execFileSync(
+            // (`tool`: the command is given the admin's chain token, and what it throws where the chain refuses holds none.)
+            const out = tool(
                 W.tools.psibase,
                 ["push", "-a", `https://${W.host}:${W.port}/`, "--ca", W.caCert, "--token", await adminToken("chain"), "--sign", file, "--sequenced", "-"],
                 { input: JSON.stringify([{ sender: W.producer, service: "http", method: "setPublic", data: { isPublic: false } }]), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 120000 },
             );
             same(touches(), before, "touches of the admin's passkey for the person's own transaction");
-            console.log(`     the command line: ${out.split("\n").filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? "(no words)"}`);
+            console.log(withoutTokens(`     the command line: ${out.split("\n").filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? "(no words)"}`));
         });
     }
 
@@ -2192,18 +2234,20 @@ const main = async () => {
     let handoff;
     try {
         handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean), behindProxy: process.env.BEHIND_PROXY === "1" });
-        console.log(JSON.stringify(handoff, null, 2));
+        // (The record is written once, here and to its file, without tokens: it holds none today.)
+        const record = withoutTokens(JSON.stringify(handoff, null, 2));
+        console.log(record);
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
-            fs.writeFileSync(file, `${JSON.stringify(handoff, null, 2)}\n`);
+            fs.writeFileSync(file, `${record}\n`);
             console.log(`the node is left running (pid ${W.pid}); the hand-off is in ${file}; stop it with: kill ${W.pid}`);
             if (W.proxy?.pid) console.log(`the proxy is left running in front of it (pid ${W.proxy.pid}); stop it with: kill ${W.proxy.pid}`);
         }
     } catch (e) {
-        results.failed.push(`the walk itself: ${e?.message ?? e}`);
-        console.log(`FAIL the walk stopped: ${e?.stack ?? e}`);
+        results.failed.push(withoutTokens(`the walk itself: ${e?.message ?? e}`));
+        console.log(withoutTokens(`FAIL the walk stopped: ${e?.stack ?? e}`));
     } finally {
-        await close({ keep: keep && results.failed.length === 0 }).catch((e) => console.log(`cleaning up: ${e.message}`));
+        await close({ keep: keep && results.failed.length === 0 }).catch((e) => console.log(withoutTokens(`cleaning up: ${e.message}`)));
     }
     console.log(`${results.passed} passed, ${results.failed.length} failed${results.failed.length ? `: ${results.failed.join("; ")}` : ""}`);
     process.exit(results.failed.length ? 1 : 0);
