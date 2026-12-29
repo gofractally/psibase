@@ -3851,17 +3851,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ed610a8d5e63d9c0e31300e8fdb55104c5f21e422743a9dc74848fa8317fd2"
 
 [[package]]
+<<<<<<< ours
 name = "verify-falcon"
 version = "0.29.0"
 dependencies = [
  "fn-dsa-comm",
  "fn-dsa-kgen",
  "fn-dsa-sign",
+=======
+name = "verify-wasm"
+version = "0.29.0"
+dependencies = [
+>>>>>>> theirs
  "psibase",
  "psibase-system-workspace-hack",
  "psibase_macros",
  "psibase_service",
  "psio",
+<<<<<<< ours
  "serde",
  "verify-falcon-core",
  "verify-falcon-pkg",
@@ -3952,6 +3959,16 @@ version = "0.29.0"
 dependencies = [
  "psibase-system-workspace-hack",
  "verify-p384",
+=======
+]
+
+[[package]]
+name = "verify-wasm-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-system-workspace-hack",
+ "verify-wasm",
+>>>>>>> theirs
 ]
 
 [[package]]

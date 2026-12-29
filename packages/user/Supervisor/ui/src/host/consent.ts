@@ -161,6 +161,7 @@
 // that will be signed); and its verify service is on THE HOST'S list for
 // THE APP WHOSE PLUGIN ATTACHED IT (`by`; `stores.verifiers`: read from the
 // chain with nothing the plugin said; ./verifiers.ts) and is not one of the
+<<<<<<< ours
 // chain's KEY VERIFIERS, whatever that list says. WHAT A PIECE NAMES is an
 // account's literal name, or an app's name and `+255`: that app's VALIDATOR
 // (gofractally/psibase#2954; the broker's `valid_verifier`), no other
@@ -174,6 +175,14 @@
 // service or its own validator checks, into a transaction whose ACTIONS are
 // still all the page's own app's (OWN, judged as ever), or the page's and
 // joined services' (JOINED). A
+=======
+// chain's KEY VERIFIERS, whatever that list says. `by` is the page's own app
+// for the plugin's own `submit_with`; for a piece another app's plugin
+// attached to the page's app's shared transaction (`tx_prove`) it is that
+// plugin's app: it brings only what a verifier on its host-approved list
+// checks, into a transaction whose ACTIONS are still all the page's own app's
+// (OWN, judged as ever), or the page's and joined services' (JOINED). A
+>>>>>>> theirs
 // piece adds no action, so it changes nothing about whether the user is
 // asked. No list (it could not be read, or this place
 // has none): every evidence is refused. The claim and the proof are the

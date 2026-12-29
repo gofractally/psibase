@@ -36,6 +36,7 @@ mod merkle;
 mod method_number;
 pub mod native;
 pub mod native_raw;
+pub mod verify_wasm;
 mod native_tables;
 mod package;
 mod package_handle;

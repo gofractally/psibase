@@ -26,6 +26,7 @@
 #include <vector>
 
 #define PSIBASE_NATIVE_HOST_FUNCTIONS(X) \
+<<<<<<< ours
    X(getResult)                         \
    X(writeConsole)                      \
    X(abortMessage)                      \
@@ -58,6 +59,43 @@
    X(indexSetRoot)                      \
    X(indexGasStated)                    \
    X(getSequence)
+=======
+   X(getResult)                          \
+   X(getKey)                             \
+   X(writeConsole)                       \
+   X(abortMessage)                       \
+   X(clockTimeGet)                       \
+   X(getRandom)                          \
+   X(setMaxCpuTime)                      \
+   X(getCurrentAction)                   \
+   X(call)                               \
+   X(setRetval)                          \
+   X(kvOpen)                             \
+   X(kvOpenAt)                           \
+   X(kvClose)                            \
+   X(exportHandles)                      \
+   X(importHandles)                      \
+   X(kvPut)                              \
+   X(kvRemove)                           \
+   X(kvGet)                              \
+   X(kvGreaterEqual)                     \
+   X(kvLessThan)                         \
+   X(kvMax)                              \
+   X(kvGetStorageUsage)                  \
+   X(checkoutSubjective)                 \
+   X(commitSubjective)                   \
+   X(abortSubjective)                    \
+   X(socketOpen)                         \
+   X(socketSend)                         \
+   X(socketSetFlags)                     \
+   X(readFile)                           \
+   X(emitEvent)                          \
+   X(sha256)                             \
+   X(verifyWasm)                         \
+   X(indexEvent)                         \
+   X(indexSetRoot)                       \
+   X(indexGasStated)
+>>>>>>> theirs
 
 // Host functions that only a node-local service may import. They are not
 // part of the chain's rules: a chain service that imports one is refused

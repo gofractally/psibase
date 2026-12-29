@@ -21,6 +21,8 @@ members = [
     "AuthRecover/service",
     "AuthRecover/query-service",
     "AuthRecover/plugin",
+    "VerifyWasm",
+    "VerifyWasm/service",
     "WsAuth",
     "WsAuth/service",
     "MultiAuth",

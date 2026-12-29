@@ -301,6 +301,16 @@ extern "C" {
     /// only by a node that has it (the Rust node, from 2026-12-09).
     pub fn sha256(data: *const u8, len: u32, out: *mut u8);
 
+    /// Run one isolated, fuel-limited module during proof verification.
+    /// Returns the number of bytes available through getResult.
+    pub fn verifyWasm(
+        code: *const u8,
+        code_len: u32,
+        input: *const u8,
+        input_len: u32,
+        fuel: u64,
+    ) -> u32;
+
     /// For node-local services: sets which UI events a WebSocket is sent.
     /// `subscription` is a packed `UiSubscription`. Returns 0 or a negative
     /// error number.

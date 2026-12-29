@@ -621,10 +621,18 @@ namespace psibase
       // Every import must be a function the node provides, with the node's
       // signature. (validateNativeWasm has already refused imports that are
       // not functions.) Importing a function more than once is allowed.
+<<<<<<< ours
       // Scope `local`: the functions of node-local services are accepted
       // too. Never for code a transaction puts on chain. Scope `chain`:
       // the debug function is refused.
       void checkImports(const psizam::module& module, AdmissionScope scope)
+=======
+      // `allowLocal`: the functions of node-local services are accepted
+      // too. Never for code a transaction puts on chain.
+      void checkImports(const psizam::module&              module,
+                        bool                               allowLocal,
+                        std::span<const std::string_view> restrictedImports)
+>>>>>>> theirs
       {
          const bool allowLocal = scope == AdmissionScope::local;
          auto text = [](const std::vector<std::uint8_t>& bytes)
@@ -648,9 +656,16 @@ namespace psibase
             if (!found)
                throw std::runtime_error("native WASM imports " + name +
                                         ", which is not a host function");
+<<<<<<< ours
             if (scope == AdmissionScope::chain && found->name == debugHostFunction)
                throw std::runtime_error("native WASM imports " + name +
                                         ", which only a service of a debug chain may");
+=======
+            if (!restrictedImports.empty() &&
+                (found->module != "env" ||
+                 std::ranges::find(restrictedImports, found->name) == restrictedImports.end()))
+               throw std::runtime_error("forbidden dynamic Wasm import: " + name);
+>>>>>>> theirs
             const auto& type = module.types.at(import.type.func_t);
             if (!std::ranges::equal(found->params, type.param_types) ||
                 !std::ranges::equal(found->results, type.return_types))
@@ -1021,13 +1036,22 @@ namespace psibase
    NativeAdmission admitNativeWasm(std::span<const std::uint8_t> code,
                                    const VMOptions&              options,
                                    std::uint8_t                  vmVersion,
+<<<<<<< ours
                                    AdmissionScope                scope)
+=======
+                                   bool                          allowLocal,
+                                   std::span<const std::string_view> restrictedImports)
+>>>>>>> theirs
    {
       NativeAdmission result;
       admit(code, NativeVMOptions{options, {}, vmVersion},
             [&](const psizam::module& module)
             {
+<<<<<<< ours
                checkImports(module, scope);
+=======
+               checkImports(module, allowLocal, restrictedImports);
+>>>>>>> theirs
                result.entryPoints = nativeEntryPoints(module);
                result.costs       = costsOf(module);
             });

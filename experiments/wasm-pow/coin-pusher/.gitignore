@@ -1,0 +1,7 @@
+node_modules/
+preview/app.js
+preview/rapier.mjs
+preview/miner.js
+preview/score.js
+preview/pow.wasm
+*.log

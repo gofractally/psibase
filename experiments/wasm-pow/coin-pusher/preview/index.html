@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>LuckyBlock · Coin Pusher</title>
+    <link rel="icon" href="/cube.svg" />
+    <link rel="stylesheet" href="style.css?v=caf966e136f6" />
+  </head>
+  <body>
+    <main>
+      <div
+        id="stage"
+        aria-label="3D coin pusher. Drag the chute or use Left and Right Arrow to aim. Drag outside the pegboard to orbit."
+      ></div>
+      <header>
+        <strong><img src="cube.svg" width="26" height="28" alt="" />LuckyBlock</strong
+        ><i>Local play<span id="lastwin"></span></i>
+        <div class="actions">
+          <button id="mute" title="Mute sound" aria-label="Mute sound">
+            <svg viewBox="0 0 24 24">
+              <path d="M3 9h4l5-4v14l-5-4H3z" />
+              <path class="waves" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
+              <path class="cross" d="M16 9l6 6m0-6-6 6" />
+            </svg>
+          </button>
+          <button id="full" aria-label="Toggle fullscreen" title="Fullscreen">
+            <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" /></svg>
+          </button>
+        </div>
+      </header>
+      <section class="deck">
+        <div class="hero">
+          <div class="flourish">✦</div>
+          <h1>Coin<br />Pusher</h1>
+        </div>
+        <div class="totals">
+          <div><small>Mining points</small><b id="pts">0</b></div>
+          <div><small>Coins pushed</small><b id="falls">0</b></div>
+        </div>
+        <div class="aim">
+          <label for="lane">Drop position</label>
+          <div class="rail">
+            <span aria-hidden="true">◂</span>
+            <input
+              type="range"
+              aria-keyshortcuts="ArrowLeft ArrowRight"
+              min="-480"
+              max="480"
+              value="0"
+              id="lane"
+            />
+            <span aria-hidden="true">▸</span>
+          </div>
+          <button id="auto" role="switch" aria-checked="false" disabled>
+            Auto play<span aria-hidden="true"></span>
+          </button>
+        </div>
+        <button id="go" disabled>
+          <span class="coin" aria-hidden="true">★</span><span id="label">Drop coin</span>
+        </button>
+        <output id="msg" role="status">Loading the cabinet…</output>
+      </section>
+      <nav aria-label="Camera views">
+        <button data-view="0" aria-pressed="true">Cabinet</button><button data-view="1">Pegboard</button
+        ><button data-view="2">Shelf</button><button data-view="3">Side</button>
+      </nav>
+      <aside>Drag outside the board to orbit <em>·</em> Scroll to zoom</aside>
+      <div id="reward" hidden></div>
+    </main>
+    <script src="app.js?v=eae12fed4145" type="module"></script>
+  </body>
+</html>

@@ -253,7 +253,8 @@ function(add suffix)
     if(DEFINED IS_NATIVE)
         find_package(Boost 1.70 CONFIG REQUIRED COMPONENTS filesystem log)
 
-        target_link_libraries(psibase${suffix} PUBLIC psibase-psizam Boost::filesystem Boost::log -ldl)
+        target_link_libraries(psibase${suffix} PUBLIC psibase-psizam Boost::filesystem Boost::log -ldl
+                                               PRIVATE psizam-wasmtime)
         target_include_directories(psibase${suffix} PUBLIC
             native/include
             common/include)
@@ -284,6 +285,7 @@ function(add suffix)
             native/src/HealthRing.cpp
             native/src/HealthSample.cpp
             native/src/HealthSampler.cpp
+            native/src/DynamicWasm.cpp
             native/src/NativeFunctions.cpp
             native/src/PsizamPolicy.cpp
             native/src/NativeAotCache.cpp

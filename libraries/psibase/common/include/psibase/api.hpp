@@ -468,6 +468,18 @@ namespace psibase
       PSIBASE_NATIVE(sha256)
       void sha256(const char* data, std::uint32_t size, char* out);
 
+      /// Runs a fresh, metered child in proof verification only, once per proof.
+      /// The module and input are each limited to 64 KiB. The child sees input
+      /// through getCurrentAction and getResult and may call sha256 and setRetval.
+      /// Returns the number of output bytes available through getResult (at most
+      /// 4096). An invalid request or failed execution rejects the proof.
+      PSIBASE_NATIVE(verifyWasm)
+      std::uint32_t verifyWasm(const char*   code,
+                               std::uint32_t codeSize,
+                               const char*   input,
+                               std::uint32_t inputSize,
+                               std::uint64_t fuel);
+
       /// Asks for `key` and `value` to be given to the index service
       /// `service` on index thread `thread` (1 to 3), with `gas` for the
       /// work (rust/node/psinode-native/INDEX-THREADS.md, "Index

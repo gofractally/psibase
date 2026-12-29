@@ -503,7 +503,7 @@ pub fn is_reservation_failure(message: &str) -> bool {
 /// state is one it must be able to honour
 /// (`WasmConfigRow::EXECUTION_MEMORY_SLOTS`). The process ends (C++
 /// `vm::memoryReservationFailed`).
-fn node_failure<I>(outcome: Result<I, CallError>) -> Result<I, CallError> {
+pub(super) fn node_failure<I>(outcome: Result<I, CallError>) -> Result<I, CallError> {
     if let Err(CallError::Instantiation(message)) = &outcome {
         if is_reservation_failure(message) {
             eprintln!(

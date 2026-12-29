@@ -1,0 +1,12 @@
+[package]
+name = "wasm-pow-proof"
+description = "Canonical claim, proof, and hash transcript for Wasm proof of work"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+pow = { package = "psibase-wasm-pow-experiment", path = "../../../../experiments/wasm-pow" }
+psibase.workspace = true
+psibase-user-workspace-hack.workspace = true

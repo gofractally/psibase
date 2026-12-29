@@ -207,6 +207,12 @@ impl Module {
         })))
     }
 
+    /// Size of the native image retained while any clone is live.
+    pub(super) fn image_bytes(&self) -> usize {
+        let image = self.0.module.image_range();
+        image.end as usize - image.start as usize
+    }
+
     /// The compiled artifact. Valid only for the same engine build, target
     /// and engine options; key any store on all three
     /// ([`crate::engine::cache::artifact_key`]).

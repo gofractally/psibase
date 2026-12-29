@@ -94,10 +94,28 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
     env("vault", &[I32, I32], &[I32]),
 ];
 
+<<<<<<< ours
 /// The one function of [`HOST_FUNCTIONS`] that a service on a chain may
 /// import only when the chain's debug status is set (a node-local service
 /// always may): `doc/consensus/host-api.md`, section 6.
 pub const DEBUG_HOST_FUNCTION: &str = "writeConsole";
+=======
+/// The host functions of the index threads prototype
+/// (`psinode-native/INDEX-THREADS.md`): what a service on chain may import
+/// besides [`HOST_FUNCTIONS`]. A consensus rule the C++ node does not have
+/// yet, so it is a table of its own, after the two the C++ derives: their
+/// order, and the recorded C++ tables, are as they were.
+pub const INDEX_HOST_FUNCTIONS: &[HostFunction] = &[
+    env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
+    env("indexSetRoot", &[I32, I32], &[]),
+    env("indexGasStated", &[], &[I64]),
+    // Not of index threads only: every service, in every kind of run
+    // (the owner, 2026-12-09: "sha256 host call for all contexts is
+    // approved"). Here because the C++ node does not have it yet.
+    env("sha256", &[I32, I32, I32], &[]),
+    env("verifyWasm", &[I32, I32, I32, I32, I64], &[I32]),
+];
+>>>>>>> theirs
 
 /// The functions the node calls a service through, as the module exports
 /// them: each is the index, in the function index space (imported functions

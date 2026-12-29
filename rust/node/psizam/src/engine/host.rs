@@ -330,6 +330,7 @@ host_functions! {
     /// services that cannot fail state none). For the service that bills
     /// it, where it reads the transaction's CPU time.
     chain fn index_gas_stated = "indexGasStated" () -> u64;
+<<<<<<< ours
     /// A number no other call returns, for the life of the chain: the
     /// time in seconds of the block being produced (bits 63..32), the database root the caller
     /// writes to (bits 31..24: 0 the main state, `t` on index thread
@@ -350,6 +351,14 @@ host_functions! {
     /// The node's vault (`psinode/VAULT.md`): a packed request; the packed
     /// reply is the call's result, and its size is returned.
     local fn vault = "vault" (request: Span) -> u32;
+=======
+    /// The SHA-256 of `data`, written to the 32 bytes at `out`. A function
+    /// of its input alone: the same in every kind of run, and no state is
+    /// kept between calls (the whole input is given in one call).
+    chain fn sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
+    /// One isolated computation per verification. Returns the result size.
+    chain fn verify_wasm = "verifyWasm" (code: Span, input: Span, fuel: u64) -> u32;
+>>>>>>> theirs
 }
 
 /// The host functions of `T` as an engine registers them, after checking

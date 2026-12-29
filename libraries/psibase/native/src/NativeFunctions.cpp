@@ -2,6 +2,7 @@
 #include <psibase/NativeFunctions.hpp>
 #include <psibase/TestVault.hpp>
 
+#include <psibase/DynamicWasm.hpp>
 #include <psibase/EventIndexer.hpp>
 
 #include <psibase/ActionContext.hpp>
@@ -1450,6 +1451,40 @@ namespace psibase
       std::memcpy(out.data(), digest.data(), digest.size());
    }
 
+<<<<<<< ours
+=======
+   std::uint32_t NativeFunctions::verifyWasm(std::span<const char> wasm,
+                                              std::span<const char> input,
+                                              std::uint64_t         fuel)
+   {
+      INDEX_SERVICE_ENTERS(verifyWasm);
+      check(dbMode.verifyOnly && (code.flags & CodeRow::isVerify),
+            "verifyWasm requires proof verification");
+      check(!transactionContext.verifiedDynamic, "one verifyWasm per proof");
+      transactionContext.verifiedDynamic = true;
+      auto stack = currentExecContext->remainingStack();
+      check(stack >= VMOptions::stack_usage_for_call, "stack overflow");
+      stack -= VMOptions::stack_usage_for_call;
+      auto callOpen = transactionContext.enterCall();
+      // Account zero reserves a slot for the child in the proof service limit.
+      transactionContext.countCall(AccountNumber{});
+      return setResult(*this, executeDynamicWasm(wasm, input, transactionContext.vmOptions(),
+                                                 code.vmVersion, stack, fuel, &transactionContext));
+   }
+
+   namespace
+   {
+      // A (pointer, length) pair of the caller's memory that a host
+      // function was given as two integers
+      std::span<const char> callerBytes(NativeFunctions& self, std::uint32_t ptr, std::uint32_t len)
+      {
+         check(self.callerSpan != nullptr,
+               "the engine gives a host function no way to read the caller's memory");
+         return self.callerSpan(self, ptr, len);
+      }
+   }  // namespace
+
+>>>>>>> theirs
    std::uint32_t NativeFunctions::indexEvent(std::uint64_t gas,
                                              std::uint32_t thread,
                                              std::uint64_t service,

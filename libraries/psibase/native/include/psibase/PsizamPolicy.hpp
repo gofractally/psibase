@@ -504,6 +504,7 @@ namespace psibase
    ///
    /// Throws std::runtime_error with the reason.
    ///
+<<<<<<< ours
    /// `scope` is `chain` or `debugChain`, by the chain's debug status,
    /// wherever the chain's rule is being applied: a transaction that sets
    /// code is checked with one of the two. An engine about to compile
@@ -513,5 +514,19 @@ namespace psibase
                                    const VMOptions&              options,
                                    std::uint8_t                  vmVersion,
                                    AdmissionScope scope = AdmissionScope::chain);
+=======
+   /// `allowLocal` also accepts the host functions of node-local services
+   /// (localHostFunctions). It is false wherever the chain's rule is being
+   /// applied: a transaction that sets code is checked without it. An engine
+   /// about to compile passes true, because by then chain code has passed
+   /// the chain's rule and what remains to be allowed is local code.
+   /// A non-empty restrictedImports list additionally restricts imports to
+   /// named functions of env, even when the code never calls them.
+   NativeAdmission admitNativeWasm(std::span<const std::uint8_t> code,
+                                   const VMOptions&              options,
+                                   std::uint8_t                  vmVersion,
+                                   bool                          allowLocal = false,
+                                   std::span<const std::string_view> restrictedImports = {});
+>>>>>>> theirs
 
 }  // namespace psibase

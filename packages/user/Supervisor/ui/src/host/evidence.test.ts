@@ -617,15 +617,42 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
         return { ask, asked };
     };
 
+<<<<<<< ours
     it("reads the app's auth service and owner, the installed packages until the app's is found, then the auth services and the owners now in ONE request each; and last, whether the app's own validator is an account", async () => {
+=======
+    it("allows a Files app to use only the network-controlled computation verifier outside its package", async () => {
+        const world = { owner: { "verify-wsm": "root", "verify-other": "root" }, auth: { wasmpow: "auth-sig" }, pages: [] };
+        const { ask, asked } = node(world);
+        expect(await readVerifiers("wasmpow", ask)).toEqual(["verify-wsm", "wasmpow"]);
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg"]);
+        expect(asked[1][1]).not.toContain("wasmpow");
+        for (const auth of ["auth-sig", "auth-any", ""]) {
+            const changed = node({ ...world, auth: { ...world.auth, "verify-wsm": auth } });
+            expect(await readVerifiers("wasmpow", changed.ask)).toEqual(["wasmpow"]);
+        }
+        const sold = node({ ...world, owner: { "verify-wsm": "mallory" } });
+        expect(await readVerifiers("wasmpow", sold.ask)).toEqual(["wasmpow"]);
+        const installed = node({ owner: { "verify-wsm": "root", demo: "alice", demov: "alice" }, pages: [[pkg("alice", "demo", "demov")]] });
+        expect(await readVerifiers("demo", installed.ask)).toEqual(["demo", "demov", "verify-wsm"]);
+        const sibling = node({ owner: { "verify-wsm": "alice", demo: "alice" }, pages: [[pkg("alice", "demo", "verify-wsm")]] });
+        expect(await readVerifiers("demo", sibling.ask)).toEqual(["demo"]);
+    });
+    it("reads the app's auth service and owner, the installed packages until the app's is found, then the auth services and the owners now in ONE request each", async () => {
+>>>>>>> theirs
         const { ask, asked } = node({
             owner: { bridge: "root", bridgev: "root", sold: "mallory" },
             pages: [[pkg("root", "tokens")], [pkg("root", "bridge", "bridgev", "sold")], [pkg("root", "never-read")]],
         });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge", "bridgev"]);
+<<<<<<< ours
         expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "accounts", "auth-delg", "accounts"]);
         expect(asked[0][1]).toBe('query { getAccount(accountName: "bridge") { authService } }');
         expect(asked[1][1]).toBe('query { owner(account: "bridge") { owner } }');
+=======
+        expect(asked.map(([service]) => service)).toEqual(["accounts", "auth-delg", "packages", "packages", "accounts", "auth-delg"]);
+        expect(asked[0][1]).toBe('query { getAccount(accountName: "bridge") { authService } computation: getAccount(accountName: "verify-wsm") { authService } }');
+        expect(asked[1][1]).toBe('query { owner(account: "bridge") { owner } computation: owner(account: "verify-wsm") { owner } }');
+>>>>>>> theirs
         expect(asked[4][1]).toBe('query { a0: getAccount(accountName: "bridgev") { authService } a1: getAccount(accountName: "sold") { authService } }');
         expect(asked[5][1]).toBe('query { a0: owner(account: "bridgev") { owner } a1: owner(account: "sold") { owner } }');
     });
@@ -674,7 +701,7 @@ describe("the host's list of an app's verify services (verifiers.ts; one rule wi
     it("the APP ITSELF under another auth service has no owner here: it names itself alone, and its old row is not even read", async () => {
         const { ask, asked } = node({
             owner: { bridge: "root", bridgev: "root" },
-            auth: { bridge: "auth-sig" },
+            auth: { bridge: "auth-sig", "verify-wsm": "" },
             pages: [[pkg("root", "bridge", "bridgev")]],
         });
         expect(await readVerifiers("bridge", ask)).toEqual(["bridge"]);

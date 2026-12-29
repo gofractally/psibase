@@ -450,6 +450,10 @@ namespace
          pointerAt(out, 32);
          unimplemented("sha256");
       }
+      std::uint32_t verifyWasm(std::span<const char>, std::span<const char>, std::uint64_t)
+      {
+         unimplemented("verifyWasm");
+      }
       std::uint32_t indexEvent(std::uint64_t,
                                std::uint32_t,
                                std::uint64_t,

@@ -122,6 +122,12 @@ namespace psibase
       // service this execution has not called and the execution may call
       // no more.
       void countCall(AccountNumber service);
+
+      // A verifier may execute one child for this proof. The child has
+      // no entry in the service map, so register its interrupt separately.
+      bool verifiedDynamic = false;
+      void watchVerifyWasm(std::function<void()> interrupt);
+
       // Which limit an execution's count is held to
       enum class ServiceCount
       {

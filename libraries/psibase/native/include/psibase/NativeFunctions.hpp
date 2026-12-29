@@ -215,7 +215,14 @@ namespace psibase
       // before it is written. The current result is not touched.
       // The Rust node's twin is `sha256` in psinode-native's
       // native_functions.rs (INDEX-THREADS.md, "The sha256 host call").
+<<<<<<< ours
       void sha256(std::uint32_t data, std::uint32_t len, std::uint32_t out);
+=======
+      void sha256(std::span<const char> data, psizam::detail::argument_proxy<Checksum256*> out);
+      std::uint32_t verifyWasm(std::span<const char> wasm,
+                               std::span<const char> input,
+                               std::uint64_t         fuel);
+>>>>>>> theirs
 
       // Index requests (psibase/indexRequests.hpp; the Rust node's
       // INDEX-THREADS.md, "Index requests"). A transaction asks for `key`

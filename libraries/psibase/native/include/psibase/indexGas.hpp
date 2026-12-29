@@ -85,6 +85,7 @@ namespace psibase
           // node's own limits and stores, the network, and the events a
           // transaction makes (no database by its number, whatever the
           // service's flags)
+          {"verifyWasm", {}},
           {"kvOpen", {}},
           {"exportHandles", {}},
           {"kvGetStorageUsage", {}},
