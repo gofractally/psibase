@@ -7,6 +7,7 @@ import os
 import socket
 import time
 from psibase import *
+from services import set_code_args
 from threading import Thread, Semaphore
 from requests import ConnectionError
 from http.server import *
@@ -202,7 +203,7 @@ class TestBlockCannotStart(TestShutdown):
         # is answered by a callback that runs the transact service, and
         # after this transaction that fails: such a push is never answered.
         packed = node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
-            Action('transact', 'setcode', 'setcode', {"service":"transact","vmType":0, "vmVersion":0, "code": broken.hex().upper()})],
+            Action('transact', 'setcode', 'setcode', set_code_args('transact', broken))],
             claims=[]), [])
         with node.post('/push_transaction?wait_for=none', service='transact',
                        headers={'Content-Type': 'application/octet-stream'}, data=packed) as accepted:

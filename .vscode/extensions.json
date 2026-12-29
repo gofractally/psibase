@@ -1,0 +1,21 @@
+{
+  "recommendations": [
+    // build
+    "actboy168.tasks",
+    "rioj7.command-variable",
+    // web
+    "arcanis.vscode-zipfs",
+    "bradlc.vscode-tailwindcss",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    // cpp
+    "tdennis4496.cmantic",
+    // rust
+    "fill-labs.dependi",
+    // wasm
+    "bytecodealliance.wit-idl",
+    // misc
+    "bierner.markdown-mermaid",
+    "github.vscode-github-actions"
+  ]
+}

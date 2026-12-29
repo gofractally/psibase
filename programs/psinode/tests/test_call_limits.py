@@ -16,22 +16,23 @@ CEILING = 14            # ConfigRow::callDepthCeiling
 DEEPEST = CEILING + 1   # the action traces a trace nests at most
 DEPTH = 'call depth exceeded: at most %d nested calls'
 WIDTH = 'service limit exceeded: at most %d services in one transaction'
-MOST = 12               # the deepest nest(n) applied, traces on or off
-# NOT RUN SINCE, AND WAITING: a Nest built with the service library that
-# opens its own tables from the two handles a service starts with
-# (gofractally/psibase#3406) asks nobody for its table, so nest(13) is
-# applied and this number is 13. This test runs only with the node program
-# written in C++ built (PSIBASE_BUILD_CPP_NODE) and was not run since that
-# library; the number and the count below are left as they were until it is.
-# nesta .. nestl, as many copies as MOST: nest(n, width) calls n of them,
-# so no transaction of this shape reaches more. The first nest(n) refused
+MOST = 13               # the deepest nest(n) applied, traces on or off
+# RUN with a Nest built with the service library that opens its own
+# tables from the two handles a service starts with
+# (gofractally/psibase#3406): Nest asks nobody for its table, so nest(13)
+# is applied. It was 12 while opening the table was a call. This test runs
+# only with the node program written in C++ built (PSIBASE_BUILD_CPP_NODE).
+# nesta .. nestl, the 12 copies of Nest that the build makes (the root
+# CMakeLists.txt): nest(n, width) calls n of them, so no transaction of
+# this shape reaches more, and PEERS is their number. It was MOST while
+# MOST was 12, and is no longer. The first nest(n) refused
 # with the limit at 16 and the first with it at 17 must both be among
 # nest(0) .. nest(PEERS), and which they are follows from how many names
 # the chain's own services take in a transaction. With 10 copies there
 # was room for both and none to spare, and the chain takes one name fewer
 # since billing keeps its price adjusters itself (gofractally/psibase#2599;
 # doc/consensus/service-count.md, "The usable number").
-PEERS = MOST
+PEERS = 12
 
 def action_depth(trace):
     def of(action):
@@ -93,10 +94,10 @@ class TestCallLimits(unittest.TestCase):
                 break
             most += 1
         # The number, held: on this chain a service's first action runs
-        # at call depth 1, nest(n)'s bottom at n + 1, and opening its
-        # table is one call more (db::open; the write is not a call):
-        # 12 + 2 = 14. If it changes, transactions that were applied may
-        # no longer be. (The count waits with the number: the note at MOST.)
+        # at call depth 1 and nest(n)'s bottom at n + 1, and the bottom
+        # opens its table and writes it with no call more (the note at
+        # MOST): 13 + 1 = 14. If it changes, transactions that were
+        # applied may no longer be.
         self.assertEqual(most, MOST)
         return most
 
