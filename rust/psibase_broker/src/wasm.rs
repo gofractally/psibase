@@ -25,6 +25,19 @@
 //!                                      the host call `load_fuel` (`{"app"}`), to add that app's
 //!                                      plugin and those it calls; the transaction waits for
 //!   fuel_loaded(added, now) -> out     the host's answer: added (1), or it cannot be (0)
+//!   host_says_who_bills()              this host says WHICH app that is, from the chain's own row.
+//!                                      Where `set_fuel_app` was never called, the first
+//!                                      transaction that comes to the fuel step then WAITS (at most
+//!                                      the fuel step's own time) while the host is asked, once, by
+//!                                      the host call `who_bills` (`{}`, a notification). A host
+//!                                      that never calls this is never asked: the app is the one it
+//!                                      named with `set_fuel_app`, or nobody.
+//!   who_bills(json, now) -> out        the host's answer, read from the chain with nothing a
+//!                                      plugin said: json is the app's account name, kept until
+//!                                      this broker ends; `""`: nobody bills here, kept the same;
+//!                                      or `null`: it could not be read, nothing is kept, what
+//!                                      waited goes on with nobody asked for fuel and the host is
+//!                                      asked again by the next transaction
 //!   host_lists_verifiers()             this host says which verify services an app's plugin may
 //!                                      name in EVIDENCE (a plugin's `submit_with`). A transaction
 //!                                      with evidence whose app has no list then WAITS while the
@@ -319,6 +332,11 @@ impl State {
             psio::from_pssz::<String>(&call.body)
                 .map(|app| format!("{{\"app\":{}}}", quoted(&app)))
                 .map_err(|e| e.to_string())
+        } else if call.method == crate::broker::WHO_BILLS
+            && call.from == psibase_client_plugin::envelope::HOST
+        {
+            // (It says nothing with the question: a broker is for one network.)
+            Ok("{}".to_string())
         } else if call.method == crate::broker::PRESENT || call.method == crate::broker::DISMISS {
             psio::from_pssz::<crate::broker::Presentation>(&call.body)
                 .map(|p| {
@@ -611,6 +629,36 @@ pub extern "C" fn fuel_loaded(added: u32, now: u64) -> u64 {
     with(|state| {
         state.broker.set_now(now);
         state.broker.fuel_loaded(added != 0);
+        state.settle(now, Outcome::default())
+    })
+}
+
+/// This host answers the host call `who_bills` (see the module's text).
+#[no_mangle]
+pub extern "C" fn host_says_who_bills() {
+    STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().as_mut() {
+            state.broker.set_host_says_who_bills(true);
+        }
+    });
+}
+
+/// The host's answer to `who_bills` (JSON): the account name of the app
+/// that keeps a payer's fuel up on this network, `""` where the chain says
+/// nobody bills, or `null`: it could not be read. Anything that is not a
+/// text, and a text that is neither empty nor an account's name, is taken
+/// as "could not be read": nothing is kept, what waited goes on with
+/// nobody asked for fuel, and the host is asked again by the next
+/// transaction.
+#[no_mangle]
+pub unsafe extern "C" fn who_bills(json: *const u8, json_len: usize, now: u64) -> u64 {
+    let json = text(json, json_len);
+    with(|state| {
+        state.broker.set_now(now);
+        match psio::from_json::<String>(&json) {
+            Ok(app) => state.broker.who_bills_said(&app),
+            Err(_) => state.broker.who_bills_not_said(),
+        }
         state.settle(now, Outcome::default())
     })
 }
