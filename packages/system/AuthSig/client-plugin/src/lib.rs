@@ -39,15 +39,22 @@
 //! ([`partner_action`]). Nothing of it is put into what is held: the
 //! parts of the picture the action changed are marked, and are read again
 //! as of the action's block.
+//!
+//! AN ACCOUNT IS MADE FROM HERE (`new_account`): one action of auth-sig on
+//! the two public keys a person handed over as text, with the signed-in
+//! account as the new account's recovery partner. A key's text is read by
+//! [`key`], which is this module's own: nothing it links reads a key.
 
 pub use auth_sig_client_api as api;
 
+pub mod key;
 pub mod picture;
 pub mod query;
 
-use api::{ApiHandler, Applied, KeyInfo, Pending, Status};
+use api::{ApiHandler, Applied, Created, KeyInfo, Pending, Status};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::{envelope, host, kind, AccountNumber, Error, Result};
+use std::cell::RefCell;
 
 struct AuthSig;
 
@@ -528,6 +535,215 @@ async fn partner_action(action: &str, account: &str, set: Option<u32>) -> Result
     })
 }
 
+// ------------------------------------------------------ an account is made
+
+/// A key as `newAccount` takes one: the service's `KeySpec`, member for
+/// member (rust/psibase/src/services/auth_sig.rs).
+///
+/// The service's declaration is not linked here (no chain crate is in this
+/// module). What this packs to is held to the one vector the tree has of
+/// the action: the call `newAccount` of `auth-sig` in
+/// libraries/psibase/common/tests/rust-twins.json, which the chain's two
+/// libraries are both held to.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack)]
+pub struct KeySpec {
+    /// The key: the DER bytes of its SubjectPublicKeyInfo.
+    pub key: Vec<u8>,
+    /// The sequence value the key was derived with. The chain stores it
+    /// and reads nothing from it.
+    pub seq: u64,
+    /// The account whose code checks the key's signatures, by its number;
+    /// none: the default for the key's kind, which the service takes.
+    pub verifier: Option<u64>,
+}
+
+impl KeySpec {
+    /// A key handed over with nothing else known of it: the sequence
+    /// value 0, and the default checker of its kind.
+    pub fn of(key: Vec<u8>) -> KeySpec {
+        KeySpec {
+            key,
+            seq: 0,
+            verifier: None,
+        }
+    }
+}
+
+/// The packed arguments of `auth-sig::newAccount(name, owner, active,
+/// partner)`: the new account's number, its two keys, and the number of
+/// its recovery partner (none: it has none).
+pub fn new_account_arguments(
+    name: u64,
+    owner: KeySpec,
+    active: KeySpec,
+    partner: Option<u64>,
+) -> Vec<u8> {
+    psio::to_pssz(&(name, owner, active, partner))
+}
+
+thread_local! {
+    /// The accounts that are being made, by number: each from when its
+    /// transaction is handed to the host until the host answers it.
+    static BEING_MADE: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An account that is being made: it is among [`BEING_MADE`] for as long
+/// as this is held, and no longer. Dropped when the host answered, and
+/// also where the call is dropped while it waits (its asker let go of
+/// it): the name can then be asked for again.
+struct BeingMade(u64);
+
+impl BeingMade {
+    /// None: an earlier call for the account has not been answered yet.
+    fn begin(account: u64) -> Option<BeingMade> {
+        BEING_MADE.with(|made| {
+            let mut made = made.borrow_mut();
+            if made.contains(&account) {
+                return None;
+            }
+            made.push(account);
+            Some(BeingMade(account))
+        })
+    }
+}
+
+impl Drop for BeingMade {
+    fn drop(&mut self) {
+        // (Not while the list is in use, and not when the thread's own
+        // things are gone: a task is dropped by the runtime.)
+        let _ = BEING_MADE.try_with(|made| {
+            if let Ok(mut made) = made.try_borrow_mut() {
+                made.retain(|account| *account != self.0);
+            }
+        });
+    }
+}
+
+/// The key a person handed over as `text`, for the key of the new account
+/// that `which` names (`owner`, `active`). What is no key is refused in
+/// words that say which of the two it is and what is wrong with it.
+fn handed_key(which: &str, text: &str) -> Result<key::PublicKey> {
+    key::of_pem(text).map_err(|why| {
+        Error::new(match why {
+            key::NoKey::NoBlock => format!(
+                "The {which} key is not a public key as \"psicl key public\" prints one: a block of text from the line -----BEGIN PUBLIC KEY----- to the line -----END PUBLIC KEY-----."
+            ),
+            key::NoKey::NotBase64 => format!(
+                "The {which} key cannot be read: what stands between its first line and its last is not base64. Copy the whole block again."
+            ),
+            key::NoKey::OtherKind => format!(
+                "The {which} key is not a P-256 key and not a secp256k1 key. An account is made on keys of those two kinds only."
+            ),
+        })
+    })
+}
+
+/// AN ACCOUNT MADE ON TWO PUBLIC KEYS: one action of auth-sig,
+/// `newAccount`, in a transaction of its own.
+///
+/// WHO IS SERVED: auth-sig's own view ([`own_view_only`]), with somebody
+/// signed in, as for what a recovery partner answers ([`partner_action`]):
+/// a host signs an action of an `auth-` service for that service's own
+/// page and for no other.
+///
+/// WHO SENDS IT, AND WHO THE RECOVERY PARTNER IS. The transaction is
+/// handed to the host by `submit`, so the sender is the signed-in account:
+/// the maker. The same account is written into the action as the new
+/// account's recovery partner. No argument of the call names a partner
+/// and none leaves it out: whoever makes an account from here gets the
+/// recovery road into it.
+///
+/// THE KEYS are sent as the bytes their texts hold ([`key::of_pem`]), each
+/// with the sequence value 0 and no checker named (the service takes the
+/// default of the key's kind). Text that is no P-256 or secp256k1 key,
+/// and one key given twice, are refused before anything is sent.
+///
+/// THE NAME: what a name may be is the chain's rule and is not written
+/// here a second time. Text that is no account's name at all (it has no
+/// number) is refused, as `partner_action` refuses it; every other name is
+/// sent, and what the chain refuses is handed on as the host said it, with
+/// its kind. One refusal is said to a person: the chain's `account already
+/// exists` is "The name ... is already taken. Choose another.", with the
+/// refusal's kind. A second call for a name whose account is being made
+/// is refused while the first has no answer ([`BeingMade`]).
+///
+/// AFTERWARDS. The maker is the recovery partner of one more account, and
+/// no event that says so has come yet (while the events are not followed,
+/// none comes). So two parts of what is held are marked as of the block
+/// the account was made in, and each open query that selects one of them
+/// has it read at that block or later:
+/// - [`picture::Part::Accounts`]: the list of the maker's accounts has
+///   one more;
+/// - [`picture::Part::Other`] of the new account: where an open query
+///   selects its record, what is held of it is "no record".
+///
+/// NOT MARKED: [`picture::Part::Waiting`] (an account that was just made
+/// is in the state `normal` with nothing pending: it waits for nothing,
+/// so the list of those that wait did not change), and
+/// [`picture::Part::Own`] (whose recovery partner an account is, is not
+/// in its own record). A failure marks nothing.
+async fn new_account(name: String, owner_key: &str, active_key: &str) -> Result<Created> {
+    own_view_only()?;
+    let maker = signed_in()?;
+    // (A sign-in whose name gives no number is nobody's.)
+    let partner = AccountNumber::from_text(&maker)
+        .ok_or_else(|| Error::of(kind::NOT_SIGNED_IN, "sign in first"))?
+        .value;
+    let number = AccountNumber::from_text(&name)
+        .ok_or_else(|| Error::new(format!("{name:?} is not an account name.")))?
+        .value;
+    let owner = handed_key("owner", owner_key)?;
+    let active = handed_key("active", active_key)?;
+    if owner.same_key(&active) {
+        return Err(Error::new(
+            "The owner key and the active key must be two different keys.",
+        ));
+    }
+    let Some(being_made) = BeingMade::begin(number) else {
+        return Err(Error::new(format!(
+            "The account {name} is being created. Wait for it to finish."
+        )));
+    };
+    let mut transaction = host::transaction();
+    transaction.add(
+        "newAccount",
+        new_account_arguments(
+            number,
+            KeySpec::of(owner.into_spki()),
+            KeySpec::of(active.into_spki()),
+            Some(partner),
+        ),
+    );
+    let sent = transaction.submit().await;
+    drop(being_made);
+    let applied = match sent {
+        Ok(applied) => applied,
+        // The chain's own refusal of a name that exists, said to a person.
+        Err(refused)
+            if refused.kind() == kind::CHAIN
+                && refused.text().contains("account already exists") =>
+        {
+            return Err(Error::of(
+                kind::CHAIN,
+                format!("The name {name} is already taken. Choose another."),
+            ));
+        }
+        Err(refused) => return Err(refused),
+    };
+    // (0: the node did not say which block. What is marked is then read
+    // at whatever block the node is at.)
+    let block = applied.block.as_ref().map_or(0, |at| at.number);
+    picture::stale(
+        &[picture::Part::Accounts, picture::Part::Other(number)],
+        block,
+    );
+    Ok(Created {
+        account: name,
+        transaction: applied.id,
+        block,
+    })
+}
+
 impl ApiHandler for AuthSig {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         // The service's events are followed from the sign-in on. Whose
@@ -610,6 +826,15 @@ impl ApiHandler for AuthSig {
 
     async fn reject_recovery(&self, account: String, request_id: u32) -> Result<Applied> {
         partner_action("rejectRecovery", &account, Some(request_id)).await
+    }
+
+    async fn new_account(
+        &self,
+        name: String,
+        owner_key: String,
+        active_key: String,
+    ) -> Result<Created> {
+        new_account(name, &owner_key, &active_key).await
     }
 }
 
