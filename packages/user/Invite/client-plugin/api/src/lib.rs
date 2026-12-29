@@ -2,9 +2,11 @@
 //! `/client/client-plugin.wasm`).
 //!
 //! A GIFT INVITE is a link that makes one new account, which starts with
-//! fuel and a welcome gift its inviter paid for. The inviter's good will
-//! is put on record by the `favor` service when the account is made: a
-//! record of good will, not a claim on anybody.
+//! fuel and a welcome gift its inviter paid for. On a network that has a
+//! `favor` service, the inviter's good will is put on record there when
+//! the account is made: a record of good will, not a claim on anybody. On
+//! a network with none (the base system has none) the invite gives the
+//! same and no favor comes of it: `Invite::favor` is empty.
 //!
 //! All of it but `made_me` is for this app's own view (the page of
 //! `invite`), as the signed-in account. The key of an invite never leaves the device but as

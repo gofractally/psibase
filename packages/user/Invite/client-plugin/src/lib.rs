@@ -239,10 +239,6 @@ fn plain(error: Error) -> Error {
             "has not expired",
             "This invite has not run out yet. Cancel it to take it back now.",
         ),
-        (
-            "favor service is not installed",
-            "This network does not keep favors yet, so it cannot make gift invites.",
-        ),
     ] {
         if text.contains(has) {
             return Error::of(error.kind(), says);

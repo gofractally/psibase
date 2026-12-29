@@ -1,8 +1,12 @@
 //! The invite app on a terminal: `invite`'s `/cli/cli.wasm`.
 //!
 //! A GIFT INVITE is a link that makes one new account, which starts with
-//! fuel and a welcome gift its inviter paid for; the inviter's good will
-//! is put on record as a favor when the account is made. Three screens:
+//! fuel and a welcome gift its inviter paid for. (Where the network keeps
+//! favors, the inviter's good will is put on record as one when the
+//! account is made. Whether it does is the network's, and this view is not
+//! told before an invite is used: it promises none, and says of a used
+//! invite only that one is on record where the invite's record holds one.)
+//! Three screens:
 //! the invites the signed-in account made (the newest first), one of them
 //! in full, and making one. It asks its own app's plugin and nothing else,
 //! and what a command answered is shown in that plugin's sentence.
@@ -247,8 +251,10 @@ fn sums(quote: &api::Quote, fuel: &str, gift: &str) -> (Vec<String>, String) {
     );
     let total = f + g + cost;
     let from_deposit = deposit.min(total);
-    // The favor is what they are given: the fuel and the gift.
-    lines.push(format!("  They are given       {} {label}: your good will, put on record as a favor when the account is made.", decimal(f + g, precision)));
+    // What they are given: the fuel and the gift. NOTHING IS PROMISED OF A
+    // FAVOR: one is recorded only on a network that keeps favors, which
+    // this view is not told, and the base system has no such service.
+    lines.push(format!("  They are given       {} {label}: the fuel and the gift.", decimal(f + g, precision)));
     lines.push(format!(
         "  Your invite deposit  {} {label}{}",
         quote.deposit,

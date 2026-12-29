@@ -474,6 +474,24 @@ fn typed(mut w: World) -> World {
     w
 }
 
+/// The making screen says what the new account is given and PROMISES NO
+/// FAVOR. Whether one is recorded is the network's (it keeps favors or it
+/// does not) and this view is not told; on a network with no `favor`
+/// service, which the base system is, the promise was untrue.
+///
+/// (The fault: "put on record as a favor when the account is made" said
+/// of every invite.)
+#[test]
+fn making_promises_no_favor() {
+    let w = typed(world().open());
+    let screen = w.flat();
+    assert!(
+        screen.contains("They are given 12.5 psi: the fuel and the gift."),
+        "{screen}"
+    );
+    assert!(!screen.to_lowercase().contains("favor"), "{screen}");
+}
+
 #[test]
 fn making_shows_what_it_takes_and_then_the_link() {
     let mut w = typed(world().open());
