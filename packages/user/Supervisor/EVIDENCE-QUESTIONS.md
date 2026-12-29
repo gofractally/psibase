@@ -19,11 +19,11 @@ claim, like exchange asking wallet"):
 // bridge's plugin, serving its own view's request:
 let tx = host::open_transaction().await?;
 tx.add("receive", psio::to_pssz(&(channel, checkpoint, events, message))).await?;
-relay::proxy().prove_into(tx.handle(), /* what to prove */).await?;   // relay's own method
+relay::proxy().prove_into(/* what to prove */).await?;                // relay's own method; no handle is passed
 tx.submit().await?;                                                   // signed UNASKED
 
-// relay's plugin, in `prove_into(tx: u64, ...)`:
-host::join_transaction(tx).evidence("verify-rly", sha256_of_the_claim.to_vec(), proof).await?;
+// relay's plugin, in `prove_into(...)`: the transaction of the plugin that asked, by the client's word
+host::join_callers_transaction().await?.evidence("verify-rly", sha256_of_the_claim.to_vec(), proof).await?;
 ```
 
 What a plugin author needs to know:
@@ -279,15 +279,15 @@ service of bridge's"), as today.
 
 ### What stops abuse
 
-- **A plugin cannot attach to a transaction it was not handed.** Rule 2 is the
-  broker's own knowledge of who is serving whose request; the number is not enough.
+- **A plugin cannot attach to a transaction it was not asked into.** Rule 2 is the
+  broker's own knowledge of who is serving whose request; no number passes between plugins.
   Only the opener submits, and it can drop the transaction instead.
 - **A joiner cannot bring a claim that speaks for anybody's key** (key verifiers
   banned by name, the signer's key claim stays first), **nor one of a package that
   is not its own.** What it can bring is a claim its own owner's verify service
   checks, into a transaction whose only actions are the opener's own. Claims are
   the transaction's, so the opener's action (and what it calls) can see it: that is
-  the purpose. An opener that hands its transaction to a plugin trusts that plugin
+  the purpose. An opener that asks a plugin with its transaction open trusts that plugin
   with up to the transaction's evidence budget, as it trusts the wallet with an
   action in `deposit_into`.
 - **A hostile page cannot use it to get anything signed that is not its own

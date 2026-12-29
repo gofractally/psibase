@@ -9,7 +9,8 @@
 //! gone). Adding a line here is the review.
 //!
 //! The second list is every OTHER place a client plugin adds to a
-//! transaction it joined (`join_transaction`): those actions carry no word,
+//! transaction it was asked into (`callers_transaction`,
+//! `join_callers_transaction`): those actions carry no word,
 //! so a terminal asks about them and a browser refuses them (an
 //! account-control service's: the broker refuses the transaction for both). A new one is
 //! flagged here so that whoever adds it says which it is; one that has gone
@@ -245,7 +246,7 @@ fn the_call_sites_that_say_the_user_allowed_an_action_are_these() {
 
 #[test]
 fn a_new_place_that_adds_to_a_joined_transaction_without_the_word_is_flagged() {
-    let found = sites("join_transaction(");
+    let found = sites("callers_transaction(");
     let said: Vec<&(String, String)> = found.keys().collect();
     let known: Vec<(String, String)> = ADDS_WITHOUT_THE_WORD
         .iter()

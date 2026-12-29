@@ -786,12 +786,7 @@ impl ApiHandler for Files {
         // (Accounts may have to ask the person: no time of the plugin's.)
         let named =
             accounts_client_api::api::Proxy(Remote::new(accounts_client_api::SERVICE).timeout(0))
-                .set_entry(
-                    me.to_string(),
-                    psibase::SITE_KIND,
-                    cid.digest.to_vec(),
-                    Some(transaction.handle()),
-                )
+                .set_entry(me.to_string(), psibase::SITE_KIND, cid.digest.to_vec())
                 .await;
         let ready = match named {
             Ok(_) => transaction.add("followEntry", psio::to_pssz(&(me,))).await,

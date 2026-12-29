@@ -41,14 +41,15 @@ interface! {
         /// `method`, the plugin of `with` joins and adds `their_method`,
         /// this plugin submits.
         fn act_with(with: String, method: String, their_method: String) -> String;
-        /// Adds `method` of this plugin's own service to a transaction
-        /// another plugin opened and handed over.
-        fn join(handle: u64, method: String);
+        /// Adds `method` of this plugin's own service to the transaction
+        /// of the plugin that asks.
+        fn join(method: String);
         /// Opens a transaction and asks the plugin of `with` to submit it,
         /// which is not its to do: the refusal, in words.
         fn tempt(with: String) -> String;
-        /// Tries to submit a transaction it did not open: what the host said.
-        fn grab(handle: u64) -> String;
+        /// Tries to submit the transaction of the plugin that asks, which
+        /// it did not open: what the host said.
+        fn grab() -> String;
         /// Asks the user, and says what was chosen.
         fn ask(title: String, choices: Vec<String>) -> String;
 
@@ -84,11 +85,11 @@ interface! {
         /// if `verify` is empty): the claim (hex) that `verify` checks
         /// against `proof`. The transaction's id.
         fn prove(method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> String;
-        /// Attaches one piece of evidence (and no action) to a transaction
-        /// another plugin opened and handed over
+        /// Attaches one piece of evidence (and no action) to the
+        /// transaction of the plugin that asks
         /// (`SharedTransaction::evidence`): whether the host took it, and
         /// the host's words if it did not.
-        fn attach(handle: u64, verify: String, claim: String, proof: String) -> (bool, String);
+        fn attach(verify: String, claim: String, proof: String) -> (bool, String);
         /// One transaction of this app's service's action `method` (no
         /// arguments) with one piece of evidence that is ATTACHED: by the
         /// plugin of `with` (this same test plugin under another account),
@@ -164,6 +165,27 @@ thread_local! {
     static BG_SENT_MORE: Signal = Signal::new();
 }
 
+/// Attaches one piece of evidence to `tx`: whether the host took it, and
+/// the host's words if it did not.
+async fn attach_to(
+    tx: &host::SharedTransaction,
+    verify: String,
+    claim: String,
+    proof: String,
+) -> Result<(bool, String)> {
+    let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let claim = claim
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
+    match tx.evidence(verify, claim, proof.into_bytes()).await {
+        Ok(()) => Ok((true, String::new())),
+        Err(error) => Ok((false, error.message().to_string())),
+    }
+}
+
 fn wallet() -> tokens_client_api::api::Proxy<Remote> {
     tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE))
 }
@@ -210,20 +232,22 @@ impl ApiHandler for Echo {
     async fn act_with(&self, with: String, method: String, their_method: String) -> Result<String> {
         let tx = host::open_transaction().await?;
         tx.add(method, vec![]).await?;
-        api::Proxy(Remote::to(with))
-            .join(tx.handle(), their_method)
-            .await?;
+        api::Proxy(Remote::to(with)).join(their_method).await?;
         Ok(tx.submit().await?.id)
     }
-    async fn join(&self, handle: u64, method: String) -> Result<()> {
-        host::join_transaction(handle).add(method, vec![]).await
+    async fn join(&self, method: String) -> Result<()> {
+        host::join_callers_transaction()
+            .await?
+            .add(method, vec![])
+            .await
     }
     async fn tempt(&self, with: String) -> Result<String> {
-        let tx = host::open_transaction().await?;
-        api::Proxy(Remote::to(with)).grab(tx.handle()).await
+        // Open while the other plugin is asked: it is asked into this one.
+        let _tx = host::open_transaction().await?;
+        api::Proxy(Remote::to(with)).grab().await
     }
-    async fn grab(&self, handle: u64) -> Result<String> {
-        match host::join_transaction(handle).submit().await {
+    async fn grab(&self) -> Result<String> {
+        match host::join_callers_transaction().await?.submit().await {
             Ok(applied) => Ok(format!("submitted {}", applied.id)),
             Err(error) => Ok(error.message().to_string()),
         }
@@ -298,16 +322,7 @@ impl ApiHandler for Echo {
         // view can be shown the client holds this call meanwhile and the
         // answer that comes is the one after the decision).
         match wallet()
-            .request_payment(
-                tx.handle(),
-                token,
-                amount,
-                Address::default(),
-                to,
-                memo,
-                standing,
-                back,
-            )
+            .request_payment(token, amount, Address::default(), to, memo, standing, back)
             .await
         {
             Ok(true) => {}
@@ -358,27 +373,14 @@ impl ApiHandler for Echo {
         }
         Ok(tx.submit().await?.id)
     }
-    async fn attach(
-        &self,
-        handle: u64,
-        verify: String,
-        claim: String,
-        proof: String,
-    ) -> Result<(bool, String)> {
-        let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-        let claim = claim
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
-            .collect::<Option<Vec<u8>>>()
-            .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
-        match host::join_transaction(handle)
-            .evidence(verify, claim, proof.into_bytes())
-            .await
-        {
-            Ok(()) => Ok((true, String::new())),
-            Err(error) => Ok((false, error.message().to_string())),
-        }
+    async fn attach(&self, verify: String, claim: String, proof: String) -> Result<(bool, String)> {
+        attach_to(
+            &host::join_callers_transaction().await?,
+            verify,
+            claim,
+            proof,
+        )
+        .await
     }
     async fn prove_with(
         &self,
@@ -392,10 +394,10 @@ impl ApiHandler for Echo {
         let tx = host::open_transaction().await?;
         tx.add(method, psio::to_pssz(&())).await?;
         let attached = match with.is_empty() {
-            true => self.attach(tx.handle(), verify, claim, proof).await?,
+            true => attach_to(&tx, verify, claim, proof).await?,
             false => {
                 api::Proxy(Remote::to(&with))
-                    .attach(tx.handle(), verify, claim, proof)
+                    .attach(verify, claim, proof)
                     .await?
             }
         };
@@ -404,9 +406,7 @@ impl ApiHandler for Echo {
             return Ok((false, format!("not attached: {}", attached.1)));
         }
         if !their_method.is_empty() {
-            api::Proxy(Remote::to(&with))
-                .join(tx.handle(), their_method)
-                .await?;
+            api::Proxy(Remote::to(&with)).join(their_method).await?;
         }
         match tx.submit().await {
             Ok(applied) => Ok((true, applied.id)),

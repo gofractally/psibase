@@ -74,7 +74,7 @@ fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
     // theirs: the plugin reads neither, and the chain is the one to refuse.
     const GIVEN: &[u8] = b"not a program";
     let mut host = Host::start();
-    host.view("set_code", set_code_as_given("alice", 7, GIVEN, None))
+    host.view("set_code", set_code_as_given("alice", 7, GIVEN))
         .unwrap();
     assert_eq!(host.submitted, vec![the_action_as_given("alice", 7, GIVEN)]);
     let read: setCode = psio::from_pssz(&host.submitted[0][0].data).unwrap();
@@ -83,11 +83,12 @@ fn the_code_and_the_size_stated_for_it_are_passed_on_as_they_were_given() {
     // Another app's plugin: what the person is shown is the hash of exactly
     // those bytes and the size as it was stated.
     let call = |host: &mut Host, size| {
+        host.asker_opened = Some(7);
         host.call_on(
             "appstore",
             "appstore",
             "set_code",
-            set_code_as_given("alice", size, GIVEN, Some(7)),
+            set_code_as_given("alice", size, GIVEN),
         )
     };
     let id = needed(&call(&mut host, 7).unwrap_err());
@@ -129,7 +130,7 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
     let mut host = Host::start();
     for size in [0u32, 7] {
         let refused = host
-            .view("set_code", set_code_as_given("alice", size, b"", None))
+            .view("set_code", set_code_as_given("alice", size, b""))
             .unwrap_err();
         assert_eq!(refused, NO_CODE, "accounts' own view, size {size}");
         let refused = host
@@ -137,7 +138,7 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
                 "appstore",
                 "appstore",
                 "set_code",
-                set_code_as_given("alice", size, b"", Some(7)),
+                set_code_as_given("alice", size, b""),
             )
             .unwrap_err();
         assert_eq!(refused, NO_CODE, "another app's plugin, size {size}");
@@ -145,7 +146,7 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
     // Code that is stated to inflate to nothing is no program either (the
     // byte 06 is a whole stream of no bytes).
     let refused = host
-        .view("set_code", set_code_as_given("alice", 0, b"\x06", None))
+        .view("set_code", set_code_as_given("alice", 0, b"\x06"))
         .unwrap_err();
     assert_eq!(
         refused,
@@ -155,18 +156,13 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
     // itself (what is sent is never longer than a program may be).
     let over = api::MAX_CODE as u32 + 1;
     for (size, code) in [(over, b"\x06".to_vec()), (7, vec![0u8; api::MAX_CODE + 1])] {
-        for tx in [None, Some(7)] {
-            let (origin, from) = if tx.is_some() {
-                ("appstore", "appstore")
-            } else {
-                ("accounts", VIEW)
-            };
+        for (origin, from) in [("accounts", VIEW), ("appstore", "appstore")] {
             let refused = host
                 .call_on(
                     origin,
                     from,
                     "set_code",
-                    set_code_as_given("alice", size, &code, tx),
+                    set_code_as_given("alice", size, &code),
                 )
                 .unwrap_err();
             assert!(
@@ -183,7 +179,7 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
     // The size of a program itself is taken.
     host.view(
         "set_code",
-        set_code_as_given("alice", api::MAX_CODE as u32, b"not a program", None),
+        set_code_as_given("alice", api::MAX_CODE as u32, b"not a program"),
     )
     .unwrap();
     assert_eq!(host.submitted.len(), 1);
@@ -192,9 +188,7 @@ fn code_of_no_bytes_or_above_the_size_of_a_program_is_refused_and_nothing_is_sen
 #[test]
 fn accounts_own_view_sends_one_transaction_with_setcodes_action_packed_as_the_service_packs_it() {
     let mut host = Host::start();
-    let answer = host
-        .view("set_code", set_code("alice", MODULE, None))
-        .unwrap();
+    let answer = host.view("set_code", set_code("alice", MODULE)).unwrap();
     assert_eq!(
         psio::from_pssz::<Option<String>>(&answer).unwrap(),
         Some("abcd".to_string()),
@@ -216,16 +210,16 @@ fn accounts_own_view_sends_one_transaction_with_setcodes_action_packed_as_the_se
 #[test]
 fn only_the_signed_in_account_has_its_own_program_replaced() {
     let mut host = Host::start();
-    for (origin, from, tx) in [("accounts", VIEW, None), ("appstore", "appstore", Some(7))] {
+    for (origin, from) in [("accounts", VIEW), ("appstore", "appstore")] {
         let refused = host
-            .call_on(origin, from, "set_code", set_code("bob", MODULE, tx))
+            .call_on(origin, from, "set_code", set_code("bob", MODULE))
             .unwrap_err();
         assert_eq!(
             refused,
             "refused: You are signed in as alice. Only bob can replace its own program: sign in as bob first."
         );
         let refused = host
-            .call_on(origin, from, "set_code", set_code("Not A Name", MODULE, tx))
+            .call_on(origin, from, "set_code", set_code("Not A Name", MODULE))
             .unwrap_err();
         assert!(refused.contains("is not an account's name"), "{refused}");
     }
@@ -456,7 +450,7 @@ fn nobody_but_accounts_own_view_decides_and_nobody_but_an_apps_own_plugin_on_its
     host.answer(&id, true, true).unwrap();
     let who = "refused: An account's program is replaced from the Accounts app, or by an app's own plugin while you are on that app's page.";
     for (origin, from, tx) in [
-        // another app's view, with or without a transaction's number
+        // another app's view, with or without a transaction open above it
         ("appstore", "appstore/view", Some(7)),
         ("appstore", "appstore/view", None),
         // the trusted app's plugin, on a page of another app; another app's plugin on the trusted app's page
@@ -469,30 +463,25 @@ fn nobody_but_accounts_own_view_decides_and_nobody_but_an_apps_own_plugin_on_its
         // the host
         ("appstore", HOST, Some(7)),
     ] {
+        host.asker_opened = tx;
         assert_eq!(
-            host.call_on(origin, from, "set_code", set_code("alice", MODULE, tx))
+            host.call_on(origin, from, "set_code", set_code("alice", MODULE))
                 .unwrap_err(),
             who,
             "{origin} {from}"
         );
     }
-    // The trusted app's own plugin without a transaction of its own; accounts' own view with one.
+    // The trusted app's own plugin with no transaction open.
+    host.asker_opened = None;
     let refused = host
         .call_on(
             "appstore",
             "appstore",
             "set_code",
-            set_code("alice", MODULE, None),
+            set_code("alice", MODULE),
         )
         .unwrap_err();
     assert!(refused.starts_with("refused: Another app has"), "{refused}");
-    let refused = host
-        .view("set_code", set_code("alice", MODULE, Some(7)))
-        .unwrap_err();
-    assert!(
-        refused.starts_with("refused: The Accounts app sends its own"),
-        "{refused}"
-    );
     assert!(host.quiet());
 }
 
@@ -693,7 +682,7 @@ fn the_signed_in_account_has_its_own_program_replaced_whichever_text_names_it() 
         // transaction each, of the same action.
         for named in [user.to_string(), written(user)] {
             host.submitted.clear();
-            host.view("set_code", set_code(&named, MODULE, None))
+            host.view("set_code", set_code(&named, MODULE))
                 .unwrap_or_else(|refusal| panic!("{user} named as {named}: {refusal}"));
             assert_eq!(host.submitted, vec![the_action(user, MODULE)]);
         }
@@ -738,10 +727,9 @@ fn the_signed_in_account_has_its_own_program_replaced_whichever_text_names_it() 
             written(OTHER_HASHED),
             "bob".into(),
         ] {
-            for (origin, from, tx) in [("accounts", VIEW, None), ("appstore", "appstore", Some(7))]
-            {
+            for (origin, from) in [("accounts", VIEW), ("appstore", "appstore")] {
                 let refused = host
-                    .call_on(origin, from, "set_code", set_code(&other, MODULE, tx))
+                    .call_on(origin, from, "set_code", set_code(&other, MODULE))
                     .unwrap_err();
                 assert_eq!(
                     refused,

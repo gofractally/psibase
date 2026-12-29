@@ -312,7 +312,7 @@ crate::interface! {
         /// handle; `tx_add` adds actions of the calling plugin's own
         /// service; `tx_submit` (the opener only) has it signed and pushed;
         /// `tx_drop` (the opener only) forgets it. Use [`open_transaction`]
-        /// and [`join_transaction`].
+        /// and [`callers_transaction`].
         fn tx_open() -> u64;
         fn tx_add(handle: u64, actions: Vec<Action>);
         /// `tx_add` by a plugin that JOINED the transaction, with its word
@@ -329,7 +329,7 @@ crate::interface! {
         /// method".
         fn tx_callers() -> Option<u64>;
         /// Attaches evidence to a transaction the caller opened or was
-        /// handed, and no action. Use [`SharedTransaction::evidence`]. A
+        /// asked into, and no action. Use [`SharedTransaction::evidence`]. A
         /// host without it answers "no such method".
         fn tx_prove(handle: u64, evidence: Vec<Evidence>);
         /// `submit`, for a transaction the user approved BEFOREHAND with
@@ -1663,16 +1663,15 @@ pub async fn callers_transaction() -> Result<Option<SharedTransaction>> {
         .map(|handle| SharedTransaction { handle }))
 }
 
-/// A transaction another plugin opened and handed over by its handle.
-pub fn join_transaction(handle: u64) -> SharedTransaction {
-    SharedTransaction { handle }
+/// [`callers_transaction`] for a method that only adds to its caller's: a
+/// failure, in words, where the plugin that asked opened none.
+pub async fn join_callers_transaction() -> Result<SharedTransaction> {
+    callers_transaction().await?.ok_or_else(|| {
+        crate::Error::new("the app that asked has no transaction open: it opens one, then asks")
+    })
 }
 
 impl SharedTransaction {
-    /// What to pass to another app's plugin.
-    pub fn handle(&self) -> u64 {
-        self.handle
-    }
     /// Adds an action of this plugin's own service.
     pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
         proxy()

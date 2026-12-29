@@ -95,7 +95,7 @@ out to A.
 | Call | On | |
 |---|---|---|
 | `export_proof(to_chain, seq, changes_known) -> bytes` | A | The pssz of `relay_core::MessageProof`: the record, the claim of its leaf with its proof, the claim of the root with its proof (by block while recent, by checkpoint after). `changes_known`: what B's channel has followed (`chains { changes }` on B); the proof starts there |
-| `prove_from(tx, proof, channel) -> Proven` | B | As `prove_into`, from the bytes. Asks nobody outside. At most 32 KiB (`MAX_MESSAGE_PROOF`). Reads the claims first: about the message's chain, of that message's leaf, the root the events are under, the message for the calling app's service and for this chain. Leaves the root's claim out when B holds the root. `not-ready` when the proof starts from another consensus than B's channel holds, with the count to ask again with |
+| `prove_from(proof, channel) -> Proven` | B | As `prove_into`, from the bytes. Asks nobody outside. At most 32 KiB (`MAX_MESSAGE_PROOF`). Reads the claims first: about the message's chain, of that message's leaf, the root the events are under, the message for the calling app's service and for this chain. Leaves the root's claim out when B holds the root. `not-ready` when the proof starts from another consensus than B's channel holds, with the count to ask again with |
 
 Two more calls for the same pages:
 

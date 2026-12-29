@@ -16,10 +16,10 @@ The asking app is `A` (the bridge, an exchange).
 | What an app asks | The wallet's call | Does the wallet decide? |
 |---|---|---|
 | To read balances and acceptances | `request_read`, then the reads | Yes: a record by id, `needs-user`, `approve.html`, a grant kept per (user, app), taken back in Settings |
-| A payment from the user's balance to any address, in the app's transaction | `request_payment(tx, token, amount, from, to, memo, standing, back)` | Yes: a one-time approval of exactly that request, or a standing permission for (app, token, destination); else a record and `needs-user` |
+| A payment from the user's balance to any address, in the app's transaction | `request_payment(token, amount, from, to, memo, standing, back)` | Yes: a one-time approval of exactly that request, or a standing permission for (app, token, destination); else a record and `needs-user` |
 | A payment to the app's own balance under a standing permission | `request_permission`, `pay` | Yes |
 | A deposit into what the app holds for the user, or a withdrawal out of it | `request_payment` with that holding as `to` or as `from` | Yes: the same request, record and approval as any payment |
-| Accepting a token | `accept_into(tx, token, back)` | Yes: a request of kind `accept`, decided once on the wallet's page |
+| Accepting a token | `accept_into(token, back)` | Yes: a request of kind `accept`, decided once on the wallet's page |
 
 (Until 9 December 2026 two more calls added a deposit and a withdrawal to
 an app's transaction with nobody asked. Both are removed: no plugin in

@@ -1,7 +1,8 @@
 //! The nft service's client plugin: `nft`'s `/client/client-plugin.wasm`.
 //!
-//! It adds the nft service's two user actions to a transaction it is
-//! handed, and lists what is on offer. It keeps nothing.
+//! It adds the nft service's two user actions to the transaction of the
+//! plugin that asks (`host::join_callers_transaction`), and lists what is
+//! on offer. It keeps nothing.
 
 pub use nft_client_api as api;
 
@@ -207,18 +208,19 @@ impl ApiHandler for Nft {
         })
     }
 
-    async fn accept(&self, tx: u64, id: u32, memo_text: String) -> Result<()> {
+    async fn accept(&self, id: u32, memo_text: String) -> Result<()> {
         // Accepting what was offered takes nothing from the user: any
         // plugin may add it to a transaction the user then sees.
         from_a_plugin()?;
         signed_in()?;
         let action = Service::pack().debit(id, memo(memo_text)?);
-        host::join_transaction(tx)
+        host::join_callers_transaction()
+            .await?
             .add(action.method.to_string(), action.rawData.to_vec())
             .await
     }
 
-    async fn offer(&self, tx: u64, id: u32, to: String, memo_text: String) -> Result<()> {
+    async fn offer(&self, id: u32, to: String, memo_text: String) -> Result<()> {
         let sender = from_a_plugin()?;
         signed_in()?;
         let to_account = AccountNumber::from_exact(&to)
@@ -238,7 +240,8 @@ impl ApiHandler for Nft {
             }
         }
         let action = Service::pack().credit(id, to_account, memo(memo_text)?);
-        host::join_transaction(tx)
+        host::join_callers_transaction()
+            .await?
             .add(action.method.to_string(), action.rawData.to_vec())
             .await
     }

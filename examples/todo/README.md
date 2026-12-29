@@ -694,7 +694,7 @@ Another app may want to put something on your list ("remind me to collect
 this parcel"). It never builds this app's action itself. Its plugin opens a
 transaction and asks this app's plugin: `add_to(text)`. No handle is passed:
 the client knows which transaction this plugin was asked into by who asked
-(`host::callers_transaction()`), and neither plugin sees what the other put
+(`host::join_callers_transaction()`), and neither plugin sees what the other put
 in it. This plugin adds its own action and says in words what it added. The
 other app sends the transaction, and the person is asked before it is signed.
 

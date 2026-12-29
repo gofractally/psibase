@@ -40,6 +40,9 @@ struct Host {
     defaults: BTreeMap<String, u64>,
     /// Every transaction: (under a permission?, the actions' names).
     submitted: Vec<(bool, Vec<String>)>,
+    /// The transaction the calling app's plugin has open: what the broker
+    /// answers `tx_callers`.
+    asker_opened: Option<u64>,
     /// What was added to transactions other plugins opened: (handle, the
     /// word said for it: `Allowed` as a number, the action). Not applied
     /// until the opener submits (`submit_joined`).
@@ -492,6 +495,7 @@ impl Host {
                             }
                         }
                     }
+                    "tx_callers" => psio::to_pssz(&self.asker_opened),
                     "tx_add_allowed" => {
                         let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
                         for action in a.actions {
@@ -561,6 +565,8 @@ impl Host {
             psio::to_pssz(&(path.to_string(), bytes.to_vec())),
         )
     }
+    /// `app_write_into` as `app`'s plugin calls it with its transaction
+    /// `tx` open.
     fn write_into(
         &mut self,
         app: &str,
@@ -568,10 +574,11 @@ impl Host {
         path: &str,
         bytes: &[u8],
     ) -> Result<[u8; 36], String> {
+        self.asker_opened = Some(tx);
         self.app(
             app,
             "app_write_into",
-            psio::to_pssz(&(tx, path.to_string(), bytes.to_vec())),
+            psio::to_pssz(&(path.to_string(), bytes.to_vec())),
         )
         .map(|answer| psio::from_pssz(&answer).unwrap())
     }
@@ -587,12 +594,11 @@ impl Host {
         self.chunks.insert(cid.digest, bytes.to_vec());
         cid
     }
+    /// `app_remove_from` as `app`'s plugin calls it with its transaction
+    /// `tx` open.
     fn remove_from(&mut self, app: &str, tx: u64, path: &str) -> Result<Vec<u8>, String> {
-        self.app(
-            app,
-            "app_remove_from",
-            psio::to_pssz(&(tx, path.to_string())),
-        )
+        self.asker_opened = Some(tx);
+        self.app(app, "app_remove_from", psio::to_pssz(&(path.to_string(),)))
     }
     /// The opener submits its transaction `tx`: everything added to it, as one.
     fn submit_joined(&mut self, tx: u64) -> Result<(), String> {
@@ -1082,7 +1088,7 @@ fn a_write_joins_the_callers_transaction_answers_the_files_id_and_stores_nothing
     // The id, in binary: the one the store gives these bytes.
     assert_eq!(id, Cid::of_chunk(bytes).to_bytes());
     assert_eq!(Cid::from_bytes(&id), Some(Cid::of_chunk(bytes)));
-    // Added to the caller's transaction (its handle), with the word of the
+    // Added to the caller's transaction (the one the broker names), with the word of the
     // standing grant; nothing was submitted here and nobody was asked.
     assert_eq!(
         host.waiting(7),
@@ -1110,7 +1116,7 @@ fn a_write_joins_the_callers_transaction_answers_the_files_id_and_stores_nothing
     // Bytes the store has: only the path is added.
     host.write_into("shop", 8, "again", bytes).unwrap();
     assert_eq!(host.waiting(8), vec![(STANDING, "setAppPath".to_string())]);
-    // Another transaction's handle is another transaction.
+    // Another transaction open is another transaction.
     assert!(host.waiting(7).is_empty());
 
     // What `app_write` refuses is refused here, and nothing is added.
@@ -1125,7 +1131,7 @@ fn a_write_joins_the_callers_transaction_answers_the_files_id_and_stores_nothing
     }
     assert!(host.waiting(9).is_empty());
     // A view, and the Files app itself, are not an app's plugin.
-    let body = psio::to_pssz(&(9u64, "x".to_string(), b"x".to_vec()));
+    let body = psio::to_pssz(&("x".to_string(), b"x".to_vec()));
     for from in ["shop/view", VIEW, "ipfs", HOST] {
         let refusal = host
             .call_from(from, "shop", "app_write_into", body.clone())

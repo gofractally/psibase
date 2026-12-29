@@ -99,6 +99,8 @@ fn serve(store: &mut Store) -> Vec<Envelope> {
                     rest.push(e.clone());
                     (OK, Vec::new())
                 }
+                // The plugin that asks has its transaction 9 open.
+                "tx_callers" => (OK, psio::to_pssz(&Some(9u64))),
                 _ => {
                     rest.push(e);
                     continue;
@@ -444,7 +446,6 @@ fn grant(store: &mut Store, app: &str) {
 
 fn payment(to: &str) -> Vec<u8> {
     psio::to_pssz(&(
-        9u64,
         1u32,
         "1.5".to_string(),
         api::Address::default(),
@@ -519,7 +520,7 @@ fn an_app_asks_for_its_own_page_and_not_on_a_chain_another_app_began() {
         ("acceptance", psio::to_pssz(&(1u32,))),
         ("issued_by_user", psio::to_pssz(&(page(),))),
         ("request_payment", payment("carol")),
-        ("accept_into", psio::to_pssz(&(9u64, 7u32, String::new()))),
+        ("accept_into", psio::to_pssz(&(7u32, String::new()))),
         (
             "request_permission",
             psio::to_pssz(&(1u32, "2".to_string(), "5".to_string(), 30u32)),
@@ -640,7 +641,6 @@ fn a_plugin_the_wallet_calls_asks_for_its_own_page_under_the_grant_and_not_while
     assert_eq!(listed(&mut store), Outcome::Working);
 
     let into_its_escrow = psio::to_pssz(&(
-        9u64,
         1u32,
         "1.5".to_string(),
         api::Address::default(),
@@ -719,7 +719,7 @@ fn the_card_is_for_the_landing_pages_plugin_on_its_own_page() {
 #[test]
 fn a_refill_is_the_resource_apps_plugin_for_its_own_page() {
     let fuel = tokens_client_plugin::logic::RESOURCE_APP;
-    let refill = || psio::to_pssz(&(9u64, 1u32, "50000".to_string(), "fuel".to_string()));
+    let refill = || psio::to_pssz(&(1u32, "50000".to_string(), "fuel".to_string()));
     let mut store = wallet_of_alice();
     let (outcome, out) = stamped(&mut store, fuel, fuel, "refuel", refill());
     // The wallet's own transfer, into the caller's transaction (the host
@@ -1511,7 +1511,7 @@ mod through_the_broker {
         resources.send_next(serving(
             "refuel",
             65,
-            psio::to_pssz(&(9u64, 1u32, "50000".to_string(), "fuel".to_string())),
+            psio::to_pssz(&(1u32, "50000".to_string(), "fuel".to_string())),
         ));
         broker.notify(fuel, "poke", vec![]);
         let before = store.clone();

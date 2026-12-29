@@ -1319,6 +1319,13 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
+                // The plugin that asks has its transaction 81 open, or none.
+                "tx_callers" => broker::reply(
+                    plugin,
+                    e.request,
+                    OK,
+                    psio::to_pssz(&(!NO_TRANSACTION.get()).then_some(81u64)),
+                ),
                 _ => rest.push(e),
             }
         }
@@ -1654,8 +1661,14 @@ fn readers(store: &mut Store) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// `app` asks the wallet to add alice's acceptance of token 1 to its
-/// transaction 81; the node says of her own row for it what `row` says.
+thread_local! {
+    /// The plugin that asks has NO transaction open (it has 81 open otherwise).
+    static NO_TRANSACTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `app`, with its transaction 81 open, asks the wallet to add alice's
+/// acceptance of token 1 to it; the node says of her own row for it what
+/// `row` says.
 fn asks_to_accept(
     store: &mut Store,
     app: &str,
@@ -1666,7 +1679,7 @@ fn asks_to_accept(
         app,
         720,
         "accept_into",
-        psio::to_pssz(&(81u64, 1u32, "/?back=take".to_string())),
+        psio::to_pssz(&(1u32, "/?back=take".to_string())),
     );
     let mut out = host_serves(store);
     if let Some(asked) = out.iter().find(|e| e.method == "query").cloned() {
@@ -1800,6 +1813,15 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     let (other, out) = asks_to_accept(&mut store, "bazaar", NOT_HELD);
     assert!(other.unwrap_err().starts_with("needs-user: tokens "));
     nothing_added(&out);
+    // The app comes back with NO transaction open: refused, and the approval is not used up.
+    NO_TRANSACTION.set(true);
+    let before = store.clone();
+    let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
+    let said = reply.unwrap_err();
+    assert!(said.contains("has no transaction open"), "{said}");
+    nothing_added(&out);
+    assert_eq!(store, before);
+    NO_TRANSACTION.set(false);
     // APPROVED: the wallet's own action, with its word, into the app's transaction; once.
     let (reply, out) = asks_to_accept(&mut store, "shop", NOT_HELD);
     assert_eq!(reply.as_deref(), Ok(api::accepting::ADDED));
