@@ -8,6 +8,7 @@
 #include <psibase/Failure.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/Watchdog.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/finally.hpp>
 
 namespace psizam::detail
@@ -19,6 +20,43 @@ namespace psibase
 {
 
    struct TransactionContextImpl;
+   struct VerifyCallOpen;
+
+   // WHAT THE CHECK OF A TRANSACTION'S PROOFS LEFT FOR ITS RUN
+   // (doc/consensus/claims-build.md, 4.2, G6: a put that changes the
+   // claim gas pair is held to the proofs of the transaction that makes
+   // it). The Rust node's `ProofsOf`.
+   struct ProofsOf
+   {
+      enum Kind
+      {
+         // No transaction whose proofs this node checked is being run:
+         // the block's start, a callback, a query, anything a node runs
+         // for itself. Such a run changes no pair.
+         unchecked,
+         // The transaction being run, accepted by the check of its
+         // proofs: its budget and what each claim's run left.
+         checked,
+         // A transaction of a block that a node executes without running
+         // the code of its claims: a node that takes the producers' word
+         // for proofs. What it knows of the transaction with no run, the
+         // budget it states and how many claims it has, is held to the
+         // two parts of the rule that need no more; the two that need
+         // what the runs left are the producers' word.
+         notRun,
+         // The rule is not this run's to ask: a node's trial run of a
+         // transaction decides no block, and has no check of its proofs
+         // in hand.
+         notJudged,
+      };
+      Kind kind = unchecked;
+      // The transaction's claimBudget (checked, notRun)
+      std::uint16_t budget = 0;
+      // What each claim's run left, in the order of the claims (checked)
+      std::vector<claim_gas::Run> runs;
+      // How many claims the transaction has (notRun)
+      std::size_t claims = 0;
+   };
 
    // TODO: handle unpacking within TransactionContext?
    //       * Verify unpack of signed, no extra fields
@@ -32,6 +70,13 @@ namespace psibase
       ConfigRow                           config;
       // Counted by kvPut and kvRemove; read by kvGetStorageUsage
       StorageUsage                        storageUsage;
+      // What the check of this transaction's proofs left (ProofsOf). No
+      // caller says anything else yet than a trial run's notJudged: the
+      // one function that checks all the proofs of a transaction and
+      // keeps what each run left is not built in this node
+      // (doc/consensus/claims-build.md, 4.3), so here no put changes the
+      // claim gas pair.
+      ProofsOf                            proofs;
       std::uint32_t                       remainingStack = 0;
       // Gas: what the service the node enters next may use, counted by the
       // engine (WasmCache::metered). Set by what runs a service under a gas
@@ -92,6 +137,14 @@ namespace psibase
       // A service has aborted and a caller was told. The transaction is
       // failed whatever happens next.
       bool aborting = false;
+      // THE RUN OF A CLAIM'S CODE MADE A CALL (the host function `call`,
+      // which says so before it looks at the call). The outcome of such a
+      // run hangs on more of the state than the claim's own code and the
+      // limits for proofs: on each code it called, as the state holds it,
+      // and on the limit of calls open one inside another. A token is
+      // made over none of that here, so the token of such a run is one no
+      // check takes (BlockContext::claimRunContext).
+      bool verifyMadeCall = false;
       // The first abort, as the transaction's error reads today. A trace
       // is a developer's view, so with one the transaction's error stays
       // this whatever the callers above replaced it with.
@@ -116,12 +169,22 @@ namespace psibase
       }
       [[noreturn]] void callDepthExceeded() const;
 
-      // The services an execution calls, counted as
-      // doc/consensus/service-count.md defines: `service` receives a call.
-      // Fails, before anything is looked up or instantiated, if it is a
-      // service this execution has not called and the execution may call
-      // no more.
-      void countCall(AccountNumber service);
+      // The code an execution calls, counted as
+      // doc/consensus/service-count.md defines: the code `service` names
+      // receives a call. Fails, before anything is looked up or
+      // instantiated, if it is code this execution has not called and the
+      // execution may call no more. It is counted by what names it
+      // (Named): an account, or the hash of code named by its hash.
+      void countCall(const Named& service);
+      // The accounts of this execution's own count, as a privileged
+      // service is told them (getCalledServices): 8 bytes each, the low
+      // byte first, the lowest number first. Made when a service asks:
+      // nothing is kept for it. Not the names of calls in another run
+      // mode (theirs is the producer's own count, which a node that
+      // applies the block does not make), and not code named by its
+      // hash, which is counted beside the accounts and has no number.
+      // The twin of the Rust node's called_services.
+      std::vector<char> calledServices() const;
       // Which limit an execution's count is held to
       enum class ServiceCount
       {
@@ -145,7 +208,10 @@ namespace psibase
       void execVerifyProof(size_t i);
 
       // A claim that is not a transaction's (a block's signature, a signed
-      // message): its verify code is handed `id` as it is
+      // message): its verify code is handed `id` as it is. The check of
+      // one claim, entered as every door enters a claim's code: by the
+      // action the library's one place forms (makeVerify: claims-build.md,
+      // H.5).
       void execVerifyProof(const Checksum256& id, Claim claim, std::vector<char> proof);
       void execTransaction();
 
@@ -165,7 +231,15 @@ namespace psibase
       void execServe(const Action& act, ActionTrace& atrace);
       void execExport(std::string_view fn, const Action& action, ActionTrace& atrace);
 
-      ExecutionContext& getExecutionContext(AccountNumber service);
+      // The instance of the code `service` names in this execution, made
+      // at its first use and kept under what names it.
+      ExecutionContext& getExecutionContext(const Named& service);
+
+      // The list this context was handed, in the listed mode
+      // (DbMode::listed): the verify services of the consensus record a
+      // producer's claim is checked under. The code of the claim and every
+      // code it calls is asked of it before the store is (findCode).
+      std::vector<BlockHeaderAuthAccount> listed;
 
       std::chrono::nanoseconds getBillableTime();
 
@@ -247,6 +321,12 @@ namespace psibase
       }
 
      private:
+      // A root action entered through `called`, after the execution's
+      // limits were read.
+      void execRootCalled(uint64_t callerFlags, const Action& action, ActionTrace& atrace);
+      // A service's call in the run mode `verify` (CallFlags::runModeVerify)
+      void execVerifyCall(const Action& asked, ActionTrace& atrace);
+      friend struct VerifyCallOpen;
       void prepareCode(const Checksum256&                            hash,
                        std::uint8_t                                  vmVersion,
                        const std::function<std::span<const char>()>& code,
@@ -262,4 +342,17 @@ namespace psibase
    // abort (its destructor marks the trace) and the node's (12) if not.
    // The Rust node's twin is `fail_trace` in psinode-native's error.rs.
    void failTrace(TransactionTrace& trace, std::string_view what);
+
+   // ROOM FOR THE CODE A CLAIM NAMES, UNDER THE LIMITS FOR PROOFS
+   // (doc/consensus/claims-build.md, 4.3, B2b): the node's own refusal
+   // (Cause::node) of limits under which the count of a claim's check
+   // has room for no code, in the words of that count. It reads the
+   // limits and a constant of the node, and no byte of any code. Asked
+   // once for a transaction with claims before any code of a claim is
+   // looked for (BlockContext::beforeRuns); where a claim's code is then
+   // run its count cannot fail for the code the claim names, and fails
+   // only for a code that code calls. A block's write of the limits is
+   // held to a floor of 1, so this refuses only a row put into a state by
+   // hand: a second guard. The Rust node's check_room_for_claimed_code.
+   void checkRoomForClaimedCode(const WasmConfigRow& limits);
 }  // namespace psibase

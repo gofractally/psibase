@@ -22,9 +22,11 @@ namespace psibase
                    std::span<const char>            key);
       std::vector<char> prove(std::span<const char> data, const Claim& claim) const;
       bool              remove(const Claim&);
-      void              get(std::vector<Claim>&) const;
+      void              get(std::vector<HeldKey>&) const;
       void              get(std::vector<ClaimKey>&) const;
-      Claim             get() const;
+      // This prover's key: its type and its public half. A key and no
+      // claim.
+      HeldKey key() const;
 
      private:
       AccountNumber                    service;

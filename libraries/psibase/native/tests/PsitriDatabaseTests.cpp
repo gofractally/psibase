@@ -3507,6 +3507,28 @@ TEST_CASE("a record of native in a delta is held to the write check of its table
       CHECK(after(putOf(sd::dbNative, key, packed(many)), key).refusal ==
             text(table, "numExecutionMemories too big"));
    }
+   {
+      // (the limits for proofs have ceilings of their own, 512 pages and
+      // a table of 8,192 elements, which the limits for transactions
+      // may pass: doc/consensus/claims-build.md, 4.1)
+      WasmConfigRow pages;
+      pages.vmOptions.max_pages = 513;
+      WasmConfigRow elements;
+      elements.vmOptions.max_table_elements = 8193;
+      const auto ofProofs                   = keyOf(pages.key(proofWasmConfigTable));
+      const auto ofTransactions             = keyOf(pages.key(transactionWasmConfigTable));
+      CHECK(after(putOf(sd::dbNative, ofProofs, packed(pages)), ofProofs).refusal ==
+            text(proofWasmConfigTable,
+                 "wasm configuration for proofs: max_pages is 513, above its ceiling of 512"));
+      CHECK(after(putOf(sd::dbNative, ofProofs, packed(elements)), ofProofs).refusal ==
+            text(proofWasmConfigTable,
+                 "wasm configuration for proofs: max_table_elements is "
+                 "8193, above its ceiling of 8192"));
+      CHECK(after(putOf(sd::dbNative, ofTransactions, packed(pages)), ofTransactions).refusal ==
+            "");
+      CHECK(after(putOf(sd::dbNative, ofTransactions, packed(elements)), ofTransactions).refusal ==
+            "");
+   }
 
    // The table of notifications: a put in a block gets no check, and a
    // delta's record gets none

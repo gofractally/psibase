@@ -148,6 +148,42 @@ target_link_libraries(ExecutionMemoriesTests PRIVATE psibase Catch2::Catch2WithM
 add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
 set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
+# The limits a node runs code under and where they are held: what limits
+# a table may hold, what a missing row means, the limits a consensus
+# announces and those of a snapshot's state
+# (doc/consensus/claims-build.md, 4.1 and 4.3).
+add_executable(ChainLimitsTests ChainLimitsTests.cpp)
+target_link_directories(ChainLimitsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ChainLimitsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ChainLimitsTests COMMAND ChainLimitsTests)
+set_tests_properties(ChainLimitsTests PROPERTIES TIMEOUT 120)
+
+# The claim gas record's row (native table 32) in the node: a service's
+# put and its removal, the put that changes the pair, and the row in a
+# state delta, over doc/consensus/vectors/claim-gas.json (the Rust node
+# runs the same cases; doc/consensus/claims-build.md, 4.2).
+add_executable(ClaimGasTableTests ClaimGasTableTests.cpp)
+target_link_directories(ClaimGasTableTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ClaimGasTableTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(ClaimGasTableTests PRIVATE
+    PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+add_test(NAME ClaimGasTableTests COMMAND ClaimGasTableTests)
+set_tests_properties(ClaimGasTableTests PROPERTIES TIMEOUT 120)
+
+# What is asked of a transaction's proofs before any code of a claim is
+# run: the order of the checks and their words, by the one function that
+# asks them, through the one check every door asks and through a node's
+# own pre-check of a pushed transaction; and the cases `budget` and
+# `inForce` of doc/consensus/vectors/claim-gas.json as far as no run
+# decides them (doc/consensus/claims-build.md, 4.3).
+add_executable(BeforeRunsTests BeforeRunsTests.cpp)
+target_link_directories(BeforeRunsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(BeforeRunsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(BeforeRunsTests PRIVATE
+    PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+add_test(NAME BeforeRunsTests COMMAND BeforeRunsTests)
+set_tests_properties(BeforeRunsTests PROPERTIES TIMEOUT 120)
+
 # The node's answer to a run of `serve` that failed
 # (doc/consensus/host-api.md, section 16).
 add_executable(ServeRefusalTests ServeRefusalTests.cpp)
@@ -298,6 +334,23 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
     set_tests_properties(IndexRefusalTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # What a privileged service is told by getCalledServices
+    # (doc/consensus/service-count.md), over
+    # doc/consensus/vectors/called-services.json (the Rust node runs the
+    # same file, with the same two modules). Its case of the code a
+    # service asks runs the conformance service's committed module, as the
+    # Rust node's test of the same does.
+    add_executable(CalledServicesVectorsTests CalledServicesVectorsTests.cpp)
+    target_compile_definitions(CalledServicesVectorsTests PRIVATE
+        PSIBASE_CALLED_SERVICES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/called-services.json"
+        PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm"
+        PSIBASE_PSIZAM_CALLED_SERVICES_PROBE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-called-services-probe.wasm"
+        PSIBASE_PSIZAM_IDLE_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-idle-service.wasm")
+    target_link_directories(CalledServicesVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(CalledServicesVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME CalledServicesVectorsTests COMMAND CalledServicesVectorsTests)
+    set_tests_properties(CalledServicesVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
     # Index events (INDEX-THREADS.md, "Vectors"): the index requests of a
     # block as an index thread runs them, what each comes to and the gas it

@@ -97,6 +97,42 @@ if(Python_Interpreter_FOUND)
         set_tests_properties(psinode_${name} PROPERTIES
             ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH})
     endfunction()
+    # THE CASES OF A TEST FILE BUT FOR THOSE KNOWN TO FAIL: `out` gets
+    # `<class>.<case>` of every case of tests/<name>.py that is not among
+    # the arguments after `class`, for the entry of the file. A case that
+    # cannot pass on this node program until a row of
+    # doc/consensus/cpp-follows.md is built is an entry of its own that is
+    # expected to fail (the `foreach` where this is called: the mark and
+    # its comment are written out there, where tools/check-known-failures.py
+    # reads them), and the entry of the file runs every other case. So a
+    # mark covers no case that passes, and a case that turns red later is
+    # not read as known. The cases are read from the file: one that is added
+    # there is run without being named here, and a case named here that the
+    # file no longer has stops the configuration.
+    function(psinode_cases_but out name class)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/${name}.py)
+        file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tests/${name}.py lines
+            REGEX "^    (async )?def test_[A-Za-z0-9_]+\\(")
+        set(cases)
+        set(marked)
+        foreach(line IN LISTS lines)
+            string(REGEX REPLACE "^.*def (test_[A-Za-z0-9_]+)\\(.*$" "\\1" case "${line}")
+            if(case IN_LIST ARGN)
+                list(APPEND marked ${case})
+            else()
+                list(APPEND cases ${class}.${case})
+            endif()
+        endforeach()
+        list(LENGTH ARGN known_n)
+        list(LENGTH marked marked_n)
+        if(NOT marked_n EQUAL known_n)
+            message(FATAL_ERROR
+                "tests/${name}.py: its cases were not read as expected: "
+                "${marked_n} of the ${known_n} that are known to fail")
+        endif()
+        set(${out} ${cases} PARENT_SCOPE)
+    endfunction()
     add_test(
         NAME py_test_name
         COMMAND ${Python_EXECUTABLE} test_name.py
@@ -146,7 +182,27 @@ if(Python_Interpreter_FOUND)
         set_tests_properties(psinode_test_subjective PROPERTIES PROCESSORS 4)
         add_psinode_test(test_txqueue)
         add_psinode_test(test_query)
+        # THE ONE CASE OF THE FILE STORE (tests/test_file_store.py) cannot
+        # pass on this node program until it sends a reply that is a list of
+        # files (the row of doc/consensus/cpp-follows.md). The file has no
+        # other case, so its entry is the case's and is expected to fail; a
+        # case that is added there stops the configuration until the entry is
+        # split as that of test_block_signing is.
+        set(file_store_known_to_fail
+            test_a_block_is_stored_and_sent_from_its_file)
+        psinode_cases_but(file_store_cases test_file_store TestFileStore
+            ${file_store_known_to_fail})
+        if(file_store_cases)
+            message(FATAL_ERROR
+                "tests/test_file_store.py has a case beside the one that is known to fail "
+                "(${file_store_cases}): give the file's entry those and the marked case its own")
+        endif()
         add_psinode_test(test_file_store)
+        # KNOWN TO FAIL, gofractally/psibase#2809: this node program refuses
+        # the flag of a reply that is a list of files. Take this mark out in
+        # the commit that lands it: the case then passes and the mark makes it
+        # fail.
+        set_tests_properties(psinode_test_file_store PROPERTIES WILL_FAIL TRUE)
         add_psinode_test(test_block_stamp)
         add_psinode_test(test_wait_ended)
         add_psinode_test(test_block_reply)
@@ -158,10 +214,73 @@ if(Python_Interpreter_FOUND)
         add_psinode_test(test_at_least_block)
         add_psinode_test(test_snapshot)
         set_tests_properties(psinode_test_snapshot PROPERTIES PROCESSORS 4)
-        add_psinode_test(test_block_signing)
+        # THE CASES OF BLOCK SIGNING (tests/test_block_signing.py). One of
+        # them cannot pass on this node program: the chain its tool writes
+        # has a proof whose code calls a service by its account as the verify
+        # service, which code entered by its hash may not (the row of
+        # doc/consensus/cpp-follows.md on a node's own pre-check). Where the
+        # build's tester is the one written in C++ it is an entry of its own
+        # that is expected to fail, and the entry of the file runs every
+        # other case. A build with the Rust tester has no psitest beside the
+        # node, and the file's two cases that run a test program look for it
+        # there and on the path (tests/testutil.py, run_test_wasm): where
+        # they do not find it neither can start, which is no failure a mark
+        # is for, so the entry of the file is whole there.
+        set(block_signing_known_to_fail
+            test_verify_wasm_config_pass)
+        if(PSIBASE_TESTER STREQUAL "cpp")
+            psinode_cases_but(block_signing_cases test_block_signing TestBlockSigning
+                ${block_signing_known_to_fail})
+            add_psinode_test(test_block_signing ${block_signing_cases})
+            foreach(case IN LISTS block_signing_known_to_fail)
+                add_test(
+                    NAME psinode_test_block_signing-${case}
+                    COMMAND ${Python_EXECUTABLE} test_block_signing.py
+                            --psinode=$<TARGET_FILE:psinode> TestBlockSigning.${case}
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+                # KNOWN TO FAIL, gofractally/psibase#2599: the proof of the chain
+                # the case's tool writes makes a call that code entered by its
+                # hash may not. Take this mark out in the commit that lands it:
+                # the case then passes and the mark makes it fail.
+                set_tests_properties(psinode_test_block_signing-${case} PROPERTIES
+                    ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH}
+                    PROCESSORS 4
+                    FIXTURES_REQUIRED wasm-tests
+                    WILL_FAIL TRUE)
+            endforeach()
+        else()
+            add_psinode_test(test_block_signing)
+        endif()
         set_tests_properties(psinode_test_block_signing PROPERTIES PROCESSORS 4)
         add_psinode_test(test_config)
-        add_psinode_test(test_admin_login)
+        # THE CASES OF THE ADMIN'S SIGN-IN (tests/test_admin_login.py). Three
+        # of them cannot pass on this node program until it has a vault that
+        # is locked and unlocked while it runs: each asks for the answer of a
+        # node whose vault is locked (the row of doc/consensus/cpp-follows.md
+        # on an unlock of the node's vault). Each is an entry of its own that
+        # is expected to fail, and the entry of the file runs every other
+        # case.
+        set(admin_login_known_to_fail
+            test_passkey_and_reset
+            test_vault
+            test_vault_made_at_enrolment)
+        psinode_cases_but(admin_login_cases test_admin_login TestAdminLogin
+            ${admin_login_known_to_fail})
+        add_psinode_test(test_admin_login ${admin_login_cases})
+        foreach(case IN LISTS admin_login_known_to_fail)
+            add_test(
+                NAME psinode_test_admin_login-${case}
+                COMMAND ${Python_EXECUTABLE} test_admin_login.py --psinode=$<TARGET_FILE:psinode>
+                        TestAdminLogin.${case}
+                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+            # KNOWN TO FAIL, gofractally/psibase#3474, #3003 and #2809: this node
+            # program has no vault that is locked while it runs. Take this mark
+            # out in the commit that lands it: the case then passes and the mark
+            # makes it fail.
+            set_tests_properties(psinode_test_admin_login-${case} PROPERTIES
+                ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH}
+                WILL_FAIL TRUE)
+        endforeach()
         add_psinode_test(test_fetch)
         add_psinode_test(test_websocket)
         # THE CASES OF UI EVENTS (tests/test_ui_events.py). Two of them cannot
@@ -234,9 +353,10 @@ if(Python_Interpreter_FOUND)
         # with a real transaction on a running node.
         add_psinode_test(test_sequence_share)
         # The entries that install a test package or run a test program
-        # (test_ui_events' two known-to-fail entries say it above). Those are
-        # built when a test is run and not by the default build: the fixture
-        # wasm-tests of rust/CMakeLists.txt (gofractally/psibase#3523).
+        # (the known-to-fail entries of test_ui_events and test_block_signing
+        # say it above). Those are built when a test is run and not by the
+        # default build: the fixture wasm-tests of rust/CMakeLists.txt
+        # (gofractally/psibase#3523).
         set_tests_properties(
             psinode_test_psibase psinode_test_subjective psinode_test_txqueue psinode_test_query
             psinode_test_block_stamp psinode_test_shutdown psinode_test_block_signing

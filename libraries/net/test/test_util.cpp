@@ -187,6 +187,34 @@ void setVerify(psibase::BlockContext* ctx, std::string_view service, std::string
                                 readWholeFile(std::string(wasmFile))})}}});
 }
 
+Checksum256 bootCodeHash(std::string_view wasmFile)
+{
+   const auto module = readWholeFile(std::string(wasmFile));
+   const auto stated = compressCode(module, true);
+   return sha256(stated.code.data(), stated.code.size());
+}
+
+Checksum256 setVerifyCodeHash(std::string_view wasmFile)
+{
+   const auto module = readWholeFile(std::string(wasmFile));
+   const auto stated = notCompressed(module);
+   return sha256(stated.code.data(), stated.code.size());
+}
+
+Claim claimOf(const HeldKey& key, const Checksum256& code)
+{
+   return Claim{code, key.rawData};
+}
+
+Claim claimOf(const HeldKey& key)
+{
+   if (key.service == VerifyK1::service)
+      return claimOf(key, bootCodeHash("VerifyK1.wasm"));
+   if (key.service == VerifyR1::service)
+      return claimOf(key, bootCodeHash("VerifyR1.wasm"));
+   throw std::runtime_error("makeBoot installs no code that checks keys of " + key.service.str());
+}
+
 SignedTransaction signTransaction(const BlockInfo& prevBlock, const Transaction& trx)
 {
    Transaction withTapos = trx;

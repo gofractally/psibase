@@ -321,7 +321,8 @@ TEST_CASE("claim without service: a transaction's claim that names no service is
          said = e.what();
       }
       INFO(said);
-      // Another refusal than L4's: there is no service to ask
-      CHECK(said == "unknown service account: ");
+      // Another refusal than L4's: the claim names no code to ask
+      // (doc/consensus/claims-build.md, H.7: V1)
+      CHECK(said == "a transaction's claim names no code");
    }
 }

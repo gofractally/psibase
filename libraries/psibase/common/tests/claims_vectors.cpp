@@ -779,6 +779,313 @@ TEST_CASE("claims: the claim gas row is the bytes the vectors say")
    CHECK(row.record() == held);
 }
 
+namespace
+{
+   // The row that holds a record
+   ClaimGasRow rowOf(const claim_gas::Record& record)
+   {
+      return ClaimGasRow{.limit         = record.current.limit,
+                         .setup         = record.current.setup,
+                         .previousLimit = record.previous.limit,
+                         .previousSetup = record.previous.setup,
+                         .changeBlock   = record.changeBlock};
+   }
+
+   // The record a row of 36 bytes holds
+   claim_gas::Record unpackRecord(const Json& v)
+   {
+      const auto bytes = unhex(v);
+      REQUIRE(bytes.size() == 36);
+      REQUIRE(psio::validate_pssz<ClaimGasRow>(bytes).ok());
+      return psio::from_pssz<ClaimGasRow>(bytes).record();
+   }
+
+   // What a case of the file says of its put, in the words the checks
+   // below make of the library's answer
+   std::string statedOutcome(const Json& c)
+   {
+      const auto outcome = text(member(c, "outcome"));
+      REQUIRE((outcome == "accepted" || outcome == "refused"));
+      if (outcome == "accepted")
+         return "accepted";
+      return "refused: " + std::string{text(member(c, "why"))};
+   }
+
+   std::string outcomeOf(const std::optional<claim_gas::NotWritten>& refusal)
+   {
+      return refusal ? "refused: " + to_string(*refusal) : std::string{"accepted"};
+   }
+}  // namespace
+
+// EVERY VALUE THE TABLE'S CASES PUT THAT IS 36 BYTES IS A ROW and packs
+// back to its bytes (`table.puts` and `table.rows` of claim-gas.json); a
+// value of another length is a case of the row's form. The Rust library's
+// test of the row reads the same two lists
+// (`the_claim_gas_row_is_the_bytes_the_vectors_say`).
+TEST_CASE("claims: every 36-byte value of the claim gas table's cases is a row")
+{
+   const auto  file  = load("claim-gas.json");
+   const auto& table = member(file, "table");
+   int         rows  = 0;
+   for (const char* list : {"puts", "rows"})
+   {
+      for (const auto& c : cases(table, list).GetArray())
+      {
+         INFO(list << ": " << nameOf(c));
+         const auto value = unhex(member(c, "value"));
+         if (value.size() == 36)
+         {
+            REQUIRE(psio::validate_pssz<ClaimGasRow>(value).ok());
+            const auto row = psio::from_pssz<ClaimGasRow>(value);
+            CHECK(psio::to_pssz(row) == value);
+            CHECK(rowOf(row.record()) == row);
+            ++rows;
+         }
+         else
+            CHECK(text(member(c, "why")) == "ClaimGasRow has invalid format");
+      }
+   }
+   CHECK(rows >= 30);
+}
+
+// WHAT A PUT OF THE RECORD IS HELD TO ONCE ITS FORM AND ITS KEY ARE RIGHT
+// (doc/consensus/claims-build.md, 4.2: G3 to G5), case by case as the file
+// says (`table.puts`), and every `change` case of the file as a put. The
+// Rust library's `written` is held to the same cases
+// (`a_put_of_the_claim_gas_record_is_as_the_vectors_say`), so the two
+// functions are one rule.
+TEST_CASE("claims: a put of the claim gas record is as the vectors say")
+{
+   const auto                 file  = load("claim-gas.json");
+   const auto&                table = member(file, "table");
+   const auto                 key   = unhex(member(table, "key"));
+   std::map<std::string, int> outcomes;
+   for (const auto& c : cases(table, "puts").GetArray())
+   {
+      INFO(nameOf(c));
+      // (the form and the key are the node's to look at, before this)
+      if (unhex(member(c, "value")).size() != 36 || unhex(member(c, "key")) != key)
+         continue;
+      const auto before  = member(c, "before").IsNull() ? claim_gas::defaultRecord
+                                                        : unpackRecord(member(c, "before"));
+      const auto outcome = outcomeOf(
+          claim_gas::written(before, unpackRecord(member(c, "value")), n32(member(c, "block"))));
+      CHECK(outcome == statedOutcome(c));
+      ++outcomes[outcome];
+   }
+   // accepted and each of the three refusals
+   CHECK(outcomes.size() == 4);
+   CHECK(outcomes["accepted"] >= 10);
+
+   // `change`: a record and a block in which its pair may change or may
+   // not. As a put: the record changed in that block to another pair.
+   const std::optional tooSoon{claim_gas::NotWritten{.kind = claim_gas::NotWritten::tooSoon}};
+   int                 accepted = 0;
+   int                 refused  = 0;
+   for (const auto& c : cases(file, "change").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto            before = record(c);
+      const auto            block  = n32(member(c, "block"));
+      const claim_gas::Pair other{.limit = before.current.limit + 1, .setup = before.current.setup};
+      const auto            result =
+          claim_gas::written(before, claim_gas::changed(before, block, other), block);
+      const auto outcome = text(member(c, "outcome"));
+      REQUIRE((outcome == "accepted" || outcome == "refused"));
+      if (outcome == "accepted")
+      {
+         CHECK((result == std::nullopt));
+         ++accepted;
+      }
+      else
+      {
+         CHECK((result == tooSoon));
+         ++refused;
+      }
+      // The record itself, put again, is taken in any block.
+      CHECK((claim_gas::written(before, before, block) == std::nullopt));
+   }
+   CHECK(accepted > 0);
+   CHECK(refused > 0);
+}
+
+// G6 (doc/consensus/claims-build.md, 4.2) AS THE LIBRARY HAS IT: what
+// `claim_gas::changedBy` answers for a put that changes the pair, case by
+// case as the file says (`table.changedBy`): yes where the transaction
+// that makes the put has a claim and its own proofs are accepted under the
+// pair it writes. Every case is a transaction the pair in force accepts.
+// THIS SHOWS THE FUNCTION AND NOTHING OF A CHAIN. The Rust library's
+// `changed_by` is held to the same cases
+// (`what_the_library_answers_for_a_change_of_the_claim_gas_pair`).
+TEST_CASE("claims: what the library answers for a change of the claim gas pair")
+{
+   const auto file = load("claim-gas.json");
+   const auto pair = [](const Json& v)
+   { return claim_gas::Pair{.limit = n64(member(v, "limit")), .setup = n64(member(v, "setup"))}; };
+   // numbers the file writes as decimal text
+   const auto numbers = [](const Json& v)
+   {
+      REQUIRE(v.IsArray());
+      std::vector<std::uint64_t> result;
+      for (const auto& n : v.GetArray())
+         result.push_back(n64(n));
+      return result;
+   };
+   // numbers the file writes as numbers
+   const auto plain = [](const Json& v)
+   {
+      REQUIRE(v.IsArray());
+      std::vector<std::uint64_t> result;
+      for (const auto& n : v.GetArray())
+      {
+         REQUIRE(n.IsUint64());
+         result.push_back(n.GetUint64());
+      }
+      return result;
+   };
+   std::map<std::string, int> outcomes;
+   for (const auto& c : cases(member(file, "table"), "changedBy").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto inForce = pair(member(c, "inForce"));
+      const auto written = pair(member(c, "written"));
+      CHECK(!(inForce == written));
+      const auto pattern = pattern16(member(c, "claimBudget"));
+      const auto counted = numbers(member(c, "counted"));
+      const auto called  = plain(member(c, "called"));
+      const auto pages   = plain(member(c, "pages"));
+      REQUIRE(counted.size() == called.size());
+      REQUIRE(counted.size() == pages.size());
+      std::vector<claim_gas::Run> runs;
+      for (std::size_t i = 0; i < counted.size(); ++i)
+         runs.push_back({.counted = counted[i], .called = called[i], .pages = pages[i]});
+      // What each run used under either pair: what it counted, the setup
+      // of each code it called, and for each page its instances held a
+      // quarter of the setup, rounded down. BY HAND here, with the divisor
+      // written out and not asked of the library: the library's
+      // `Run::used` has to give the same, and so have the file's numbers,
+      // which the generator made with its own divisor.
+      const auto used = [&](claim_gas::Pair under)
+      {
+         std::vector<std::uint64_t> result;
+         for (const auto& run : runs)
+            result.push_back(run.counted + run.called * under.setup +
+                             run.pages * (under.setup / 4));
+         return result;
+      };
+      for (const auto under : {inForce, written})
+      {
+         const auto byHand = used(under);
+         for (std::size_t i = 0; i < runs.size(); ++i)
+            CHECK((runs[i].used(under) == static_cast<unsigned __int128>(byHand[i])));
+      }
+      CHECK(used(inForce) == numbers(member(c, "usedInForce")));
+      CHECK(used(written) == numbers(member(c, "usedWritten")));
+      CHECK(claim_gas::gas(written.limit, pattern) == n64(member(c, "gasWritten")));
+      const auto usedInForce = used(inForce);
+      CHECK(static_cast<bool>(claim_gas::settle(inForce, pattern, usedInForce)));
+      const auto outcome = outcomeOf(claim_gas::changedBy(written, pattern, runs));
+      CHECK(outcome == statedOutcome(c));
+      // Accepted under the pair written is exactly: the budget rules take
+      // what the runs used under it.
+      const auto usedWritten = used(written);
+      CHECK((outcome == "accepted") ==
+            (!runs.empty() && static_cast<bool>(claim_gas::settle(written, pattern, usedWritten))));
+      ++outcomes[outcome];
+   }
+   // accepted, no claim, and the three refusals of a budget
+   CHECK(outcomes.size() == 5);
+   CHECK(outcomes["accepted"] >= 4);
+
+   // Beside the file: what a run used under the pair written is counted
+   // in more than 64 bits. (The largest numbers: the budget is the whole
+   // limit, one setup is all of it, and the run called a code.)
+   const std::uint64_t most64 = ~std::uint64_t{0};
+   const auto          one    = [](claim_gas::Pair under, claim_gas::Run run)
+   {
+      const claim_gas::Run runs[] = {run};
+      return claim_gas::changedBy(under, 0xffff, runs);
+   };
+   const std::optional over{claim_gas::NotWritten{.kind    = claim_gas::NotWritten::notAccepted,
+                                                  .refusal = claim_gas::Refusal::runOver}};
+   // (the one claim's own setup is the whole budget: a run of nothing is
+   // within what is left, and a unit, a page or a called code is over)
+   const claim_gas::Pair most{.limit = most64, .setup = most64};
+   CHECK((one(most, {0, 0, 0}) == std::nullopt));
+   for (const claim_gas::Run run :
+        {claim_gas::Run{1, 0, 0}, claim_gas::Run{0, 1, 0}, claim_gas::Run{0, 0, 1},
+         claim_gas::Run{most64, most64, most64}})
+   {
+      INFO(run.counted << ", " << run.called << ", " << run.pages);
+      CHECK((one(most, run) == over));
+   }
+   // Half of it as the setup: 2^63 - 1, so that 2^63 is left for the run,
+   // and a page is 2^61 - 1 (the quarter, rounded down). A called code
+   // and one unit are exactly what is left; four pages are within it by
+   // four units, and five are over.
+   const claim_gas::Pair half{.limit = most64, .setup = most64 / 2};
+   CHECK(claim_gas::page(half.setup) == (std::uint64_t{1} << 61) - 1);
+   struct Half
+   {
+      claim_gas::Run run;
+      bool           accepted;
+   };
+   for (const Half& h : {Half{{0, 1, 0}, true}, Half{{1, 1, 0}, true}, Half{{2, 1, 0}, false},
+                         Half{{0, 0, 4}, true}, Half{{4, 0, 4}, true}, Half{{5, 0, 4}, false},
+                         Half{{0, 0, 5}, false}, Half{{0, 1, 1}, false}})
+   {
+      INFO(h.run.counted << ", " << h.run.called << ", " << h.run.pages);
+      CHECK((one(half, h.run) == (h.accepted ? std::nullopt : over)));
+   }
+   // A SUM THAT DOES NOT FIT ITS 128 BITS IS HELD AT THE LARGEST NUMBER,
+   // NOT WRAPPED. With a setup of 2^64 - 2^61 a page is 7 * 2^59, and
+   // what this run counted, its calls and its pages come to 2^128
+   // exactly: wrapped, that is a run that used nothing, which the budget
+   // would take (2^61 - 1 is left for the run). It is over.
+   const claim_gas::Pair wide{.limit = most64, .setup = most64 - (std::uint64_t{1} << 61) + 1};
+   const claim_gas::Run  wraps{
+       .counted = std::uint64_t{1} << 59, .called = most64, .pages = 10'540'996'613'548'315'213ULL};
+   CHECK(claim_gas::page(wide.setup) == 7 * (std::uint64_t{1} << 59));
+   CHECK(claim_gas::runLimit(wide, 0xffff, 1).gas == (std::uint64_t{1} << 61) - 1);
+   CHECK((wraps.used(wide) == ~static_cast<unsigned __int128>(0)));
+   CHECK((one(wide, wraps) == over));
+   CHECK((one(wide, {0, 0, 0}) == std::nullopt));
+
+   // WHAT A PAGE COSTS: the setup divided by 4, rounded down, case by case
+   // as the file says.
+   const auto& pageCases = cases(file, "page");
+   CHECK(pageCases.Size() >= 10);
+   for (const auto& c : pageCases.GetArray())
+   {
+      INFO("a setup of " << text(member(c, "setup")));
+      CHECK(claim_gas::page(n64(member(c, "setup"))) == n64(member(c, "page")));
+   }
+   CHECK(claim_gas::page(claim_gas::defaultSetup) == 250'000);
+}
+
+// THE DIVISOR OF A PAGE IS ONE NUMBER KEPT IN MORE PLACES THAN ONE: this
+// library's `claim_gas::pagesASetup`, the Rust library's `PAGES_A_SETUP`,
+// and the engine's, which it writes into its cost file
+// (claim-gas-costs.json, `node.pagesASetup`). Both libraries are held to
+// the cost file's, so none moves alone (the Rust test:
+// `a_page_is_charged_by_the_divisor_the_cost_file_states`).
+TEST_CASE("claims: a page is charged by the divisor the cost file states")
+{
+   const auto  file   = load("claim-gas-costs.json");
+   const auto& stated = member(member(file, "node"), "pagesASetup");
+   REQUIRE(stated.IsUint64());
+   const std::uint64_t divisor = stated.GetUint64();
+   CHECK(claim_gas::pagesASetup == divisor);
+   REQUIRE(divisor > 0);
+   // (and `page` is the setup divided by it, rounded down)
+   for (const std::uint64_t setup : {std::uint64_t{0}, divisor - 1, divisor, divisor + 1,
+                                     claim_gas::defaultSetup, ~std::uint64_t{0}})
+   {
+      INFO("a setup of " << setup);
+      CHECK(claim_gas::page(setup) == setup / divisor);
+   }
+}
+
 TEST_CASE("claims: the sum over a transaction's claims is as the vectors say")
 {
    const auto            file = load("claim-gas.json");

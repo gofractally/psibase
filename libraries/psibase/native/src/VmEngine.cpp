@@ -7,6 +7,8 @@
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/db.hpp>
+#include <psibase/headerValidation.hpp>
+#include <psibase/serviceEntry.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -926,16 +928,88 @@ namespace psibase
       std::unique_ptr<vm::Context> context;
    };
 
+   std::optional<std::uint8_t> codeOfHash(Database& database, const Checksum256& codeHash)
+   {
+      // table 3, the hash, vmType 0: every version of this code that the
+      // chain runs, the lowest first
+      auto versions = psio::encode(psio::key{}, codeByHashKey(codeHash, 0, 0));
+      versions.pop_back();
+      auto found = database.kvGreaterEqualRaw(DbId::native, versions, versions.size());
+      // (a key of this table is the matched bytes and the version's one)
+      if (!found || found->key.size() != versions.size() + 1)
+         return std::nullopt;
+      return static_cast<std::uint8_t>(found->key[versions.size()]);
+   }
+
+   void checkClaimedCode(Database& database, const Checksum256& named)
+   {
+      check(named != Checksum256{}, Cause::code, claimNamesNoCode);
+      check(codeOfHash(database, named).has_value(), Cause::code, claimCodeNotHeld);
+   }
+
+   CodeFound findCode(TransactionContext& transactionContext, const Named& named, bool called)
+   {
+      auto&       database = transactionContext.blockContext.db;
+      const auto& dbMode   = transactionContext.dbMode;
+      if (const auto* codeHash = std::get_if<Checksum256>(&named))
+      {
+         std::optional<std::uint8_t> storedVersion;
+         if (dbMode.listed)
+         {
+            check(consensusChange::listed(transactionContext.listed, *codeHash) != nullptr,
+                  Cause::refused, called ? listedCallsNotListed : claimCodeNotListed);
+            storedVersion = codeOfHash(database, *codeHash);
+            if (!storedVersion)
+               throw EngineFailure{std::string{listedCodeNotInState}};
+         }
+         else
+         {
+            // (the code a claim names was looked for before this, with
+            // the claim's text: what is not held here is code it calls)
+            storedVersion = codeOfHash(database, *codeHash);
+            check(storedVersion.has_value(), Cause::code, verifyCallsNotHeld);
+         }
+         return {CodeRow{.codeNum   = AccountNumber{},
+                         .flags     = 0,
+                         .codeHash  = *codeHash,
+                         .vmType    = 0,
+                         .vmVersion = 0},
+                 DbId::native, *storedVersion};
+      }
+      const auto service = std::get<AccountNumber>(named);
+      check(!dbMode.verifyOnly, Cause::node, byHashHasService0);
+      if (dbMode.isSubjective)
+      {
+         // Check subjective first, then objective
+         auto ca = database.kvGet<CodeRow>(DbId::nativeSubjective, codeKey(service));
+         if (ca.has_value() && ca->codeHash != Checksum256{})
+         {
+            ca->flags &= CodeRow::localServiceFlags;
+            ca->flags |= ExecutionContext::isLocal;
+            const auto version = ca->vmVersion;
+            return {std::move(*ca), DbId::nativeSubjective, version};
+         }
+      }
+      // Use objective service
+      auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
+      check(ca.has_value(), Cause::code, "unknown service account: " + service.str());
+      check(ca->codeHash != Checksum256{}, Cause::code, "service account has no code");
+      ca->flags &= CodeRow::chainServiceFlags;
+      const auto version = ca->vmVersion;
+      return {std::move(*ca), DbId::native, version};
+   }
+
    ExecutionContext::ExecutionContext(TransactionContext& transactionContext,
                                       const VMOptions&    vmOptions,
                                       ExecutionMemory&    memory,
-                                      AccountNumber       service)
+                                      const Named&        named,
+                                      bool                called)
    {
       auto& cache   = *transactionContext.blockContext.systemContext.wasmCache.impl;
       impl          = std::make_unique<ExecutionContextImpl>();
-      impl->context = cache.engine->makeContext(transactionContext, vmOptions,
-                                                memory.impl->get(*cache.engine), *cache.cache,
-                                                service);
+      impl->context =
+          cache.engine->makeContext(transactionContext, vmOptions, memory.impl->get(*cache.engine),
+                                    *cache.cache, named, called);
       // (An engine that replaces a reservation later says so itself:
       // vm::Memory::spanChanged.)
       memory.impl->publish();

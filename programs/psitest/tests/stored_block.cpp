@@ -382,47 +382,55 @@ TEST_CASE("a test pushes blocks given their stored rows")
                                          "of block 3 names: this node made none"));
    }
 
-   // L3: the genesis row with a header that is not exactly a packed
-   // header is refused, and so is a row with a byte after its last part.
-   // The header of this genesis block has two places (newConsensus and
-   // authCode; the two after them are absent and the packing ends before
-   // them). With `more` places after those, each holding nothing:
-   //
-   // - one more (the Rust test's row): the place of previousDelta is
-   //   there and empty, where the packing has no place. No reader takes
-   //   these bytes as a header (`fourPlacesFourthEmpty` of
-   //   doc/consensus/vectors/block-header-v2.json is the same form).
-   // - four more: the sixth is a place this program has no member for.
-   //   A reader that skips what it does not know reads the same header
-   //   from them (`sixPlacesLastThreeEmpty`), and they are not what
-   //   packing that header gives.
+   // The header of this genesis block has five places (newConsensus,
+   // authCode, previousDelta, deltaSet and deploymentRoot): the last is
+   // that of deploymentRoot, which every header a node takes has, and its
+   // 32 bytes are the header's last. The row with other bytes where its
+   // header is:
    const auto        stored = storedHeaderBytes(rows[0]);
    std::vector<char> header{stored.begin(), stored.end()};
    const auto        fixed = le32(header, 0);
-   REQUIRE(fixed == 152 + 2 * 4);
-   for (std::size_t more : {1, 4})
+   REQUIRE(fixed == 152 + 5 * 4);
+   REQUIRE(psio::from_pssz<BlockHeader>(std::span<const char>{header}).deploymentRoot.has_value());
+   const auto rowWith = [&](const std::vector<char>& other)
    {
-      INFO(more << " more places");
+      std::vector<char> row{1};
+      putLe32(row, other.size());
+      row.insert(row.end(), other.begin(), other.end());
+      row.insert(row.end(), rows[0].begin() + 5 + header.size(), rows[0].end());
+      return row;
+   };
+
+   // A malformed header (not L3): without the 32 bytes of the root the
+   // fifth place holds nothing, and a member that is absent at the end
+   // has no place, so no reader takes these bytes as a header (as
+   // `fourPlacesFourthEmpty` of doc/consensus/vectors/block-header-v2.json,
+   // one member later).
+   {
+      const std::vector<char> malformed{header.begin(), header.end() - 32};
+      CHECK(!psio::validate_pssz<BlockHeader>(std::span<const char>{malformed}).ok());
+      auto [status, said] = run("malformed-header.wat", {rowWith(malformed)});
+      CHECK(status == 1);
+      CHECK_THAT(said, ContainsSubstring("not a stored block: its header is not a header"));
+   }
+
+   // L3: one more place that holds nothing, a sixth, which this program
+   // has no member for (`sixthEmptyAfterDeploymentRoot` of the vectors is
+   // the form). A reader that skips what it does not know reads the first
+   // block's header from it; it is not what packing that header gives,
+   // and the row is refused. So is a row with a byte after its last part.
+   {
       std::vector<char> longer;
-      putLe32(longer, fixed + 4 * more);
+      putLe32(longer, fixed + 4);
       longer.insert(longer.end(), header.begin() + 4, header.begin() + 4 + 152);
       for (std::size_t at = 4 + 152; at < 4 + fixed; at += 4)
-         putLe32(longer, le32(header, at) + 4 * more);
-      for (std::size_t i = 0; i < more; ++i)
-         putLe32(longer, header.size() - 4 + 4 * more);
+         putLe32(longer, le32(header, at) + 4);
+      putLe32(longer, header.size());
       longer.insert(longer.end(), header.begin() + 4 + fixed, header.end());
-      const bool aReaderThatSkipsReadsIt =
-          psio::validate_pssz<BlockHeader>(std::span<const char>{longer}).ok();
-      CHECK(aReaderThatSkipsReadsIt == (more == 4));
-      if (aReaderThatSkipsReadsIt)
-         CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{longer})) ==
-               header);
+      REQUIRE(psio::validate_pssz<BlockHeader>(std::span<const char>{longer}).ok());
+      CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{longer})) == header);
       CHECK(!isExactPssz<BlockHeader>(std::span<const char>{longer}));
-      std::vector<char> notExact{1};
-      putLe32(notExact, longer.size());
-      notExact.insert(notExact.end(), longer.begin(), longer.end());
-      notExact.insert(notExact.end(), rows[0].begin() + 5 + header.size(), rows[0].end());
-      auto [status, said] = run("not-exact-" + std::to_string(more) + ".wat", {notExact});
+      auto [status, said] = run("not-exact.wat", {rowWith(longer)});
       CHECK(status == 1);
       CHECK_THAT(said, ContainsSubstring("not a stored block: its header is not a header"));
    }

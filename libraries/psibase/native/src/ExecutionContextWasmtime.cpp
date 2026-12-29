@@ -45,6 +45,12 @@ namespace psibase::vm_wasmtime
       // each nested service call adds host frames on top.
       constexpr std::uint64_t nativeStackBytes     = serviceNativeStackBytes;
       constexpr std::uint64_t nativeBytesPerBudget = 16;
+      // The setting of a set of limits is held to these two where a code
+      // is loaded and before any claim of a transaction is looked at, by
+      // one function that every engine's build has (checkStackSetting,
+      // PsizamPolicy.hpp): its two numbers are these.
+      static_assert(nativeStackBytes == entryNativeStackBytes);
+      static_assert(nativeBytesPerBudget == entryNativeBytesPerBudget);
 
       // Instance slots kept by each pooled engine. A transfer runs about
       // sixteen services, each a new instance, and a slot stays warm for the
@@ -584,7 +590,8 @@ namespace psibase::vm_wasmtime
       ExecutionContextImpl(TransactionContext& transactionContext,
                            const VMOptions&    vmOptions,
                            WasmCacheImpl&      cache,
-                           AccountNumber       service)
+                           const Named&        named,
+                           bool                called)
           : NativeFunctions{transactionContext.blockContext.db, transactionContext,
                             transactionContext.dbMode},
             vmOptions{vmOptions},
@@ -605,13 +612,20 @@ namespace psibase::vm_wasmtime
          // none) nothing is taken.
          takeGas = [](NativeFunctions& self, std::uint64_t gas)
          { return static_cast<ExecutionContextImpl&>(self).instance->charge_fuel(gas); };
-         auto [ca, db] = getCode(service);
+         // Which code runs, the database its record is in and the version
+         // its stored row is under: the one place every engine asks
+         // (findCode, ExecutionContext.hpp). Code named by its hash runs by
+         // a row made up there, of version 0, whatever version its row is
+         // stored under.
+         auto found = findCode(transactionContext, named, called);
+         auto db    = found.db;
 
-         code   = std::move(ca);
+         code = std::move(found.code);
          // The two handles the instance starts with, before any of its code
          // runs: they follow from the account of its code row and the run
          // mode it is made in (doc/consensus/host-api.md, "The two handles
-         // a service starts with").
+         // a service starts with"). Code named by its hash runs in a verify
+         // run, which has none.
          buckets = BucketSet::startingWith(
              startingHandles(code.codeNum, transactionContext.dbMode));
          // The code itself is read only to compile it. It is hundreds of
@@ -620,8 +634,8 @@ namespace psibase::vm_wasmtime
          // take the compiled module from the cache, was a fifth of the time
          // a transfer spent in the chain. The record must still exist, so
          // that a node with the module cached and one without agree.
-         const auto codeRecord =
-             psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+         const auto codeRecord = psio::encode(
+             psio::key{}, codeByHashKey(code.codeHash, code.vmType, found.storedVersion));
          check(database.kvContains(db, codeRecord), Cause::code, "service code record is missing");
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
@@ -629,7 +643,7 @@ namespace psibase::vm_wasmtime
             if (!c)
             {
                c = database.kvGet<CodeByHashRow>(
-                   db, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
+                   db, codeByHashKey(code.codeHash, code.vmType, found.storedVersion));
                check(c.has_value(), Cause::code, "service code record is missing");
                // The row holds the module compressed; it was held to its
                // stated size when it was written. From here on `c->code`
@@ -643,16 +657,7 @@ namespace psibase::vm_wasmtime
          auto profile = nativeFloatProfile(code.vmVersion);
          check(profile.has_value(), Cause::code, "vmVersion is not supported");
          floatProfile = *profile;
-         if (transactionContext.dbMode.verifyOnly)
-         {
-            check(code.flags & CodeRow::isVerify, Cause::refused,
-                  "service account " + service.str() + " cannot be used in verify mode");
-            // Ignore all other flags
-            code.flags &= CodeRow::isVerify;
-         }
-         check(std::uint64_t(vmOptions.max_stack_bytes) * nativeBytesPerBudget <= nativeStackBytes,
-               Cause::node,
-               "max_stack_bytes is larger than the wasmtime engine's native stack allows");
+         checkStackSetting(vmOptions);
 
          auto compiled = cache.get(code.codeHash, vmOptions, code.vmVersion);
          // Loading or compiling the code is not billed to the transaction.
@@ -686,27 +691,6 @@ namespace psibase::vm_wasmtime
          }
          module   = compiled->module;
          poolless = compiled->poolless;
-      }
-
-      std::pair<CodeRow, DbId> getCode(AccountNumber service)
-      {
-         if (dbMode.isSubjective)
-         {
-            // Check subjective first, then objective
-            auto ca = database.kvGet<CodeRow>(DbId::nativeSubjective, codeKey(service));
-            if (ca.has_value() && ca->codeHash != Checksum256{})
-            {
-               ca->flags &= CodeRow::localServiceFlags;
-               ca->flags |= ExecutionContext::isLocal;
-               return {std::move(*ca), DbId::nativeSubjective};
-            }
-         }
-         // Use objective service
-         auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
-         check(ca.has_value(), Cause::code, "unknown service account: " + service.str());
-         check(ca->codeHash != Checksum256{}, Cause::code, "service account has no code");
-         ca->flags &= CodeRow::chainServiceFlags;
-         return {std::move(*ca), DbId::native};
       }
 
       // Instantiates the service and runs its initialization with `stack`
@@ -1111,10 +1095,10 @@ namespace psibase::vm_wasmtime
           { return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts)); },
           +[]() -> std::unique_ptr<vm::Memory> { return std::make_unique<ExecutionMemoryImpl>(); },
           +[](TransactionContext& transactionContext, const VMOptions& vmOptions, vm::Memory&,
-              vm::Cache& cache, AccountNumber service) -> std::unique_ptr<vm::Context>
+              vm::Cache& cache, const Named& named, bool called) -> std::unique_ptr<vm::Context>
           {
              return std::make_unique<ExecutionContextImpl>(
-                 transactionContext, vmOptions, static_cast<WasmCacheImpl&>(cache), service);
+                 transactionContext, vmOptions, static_cast<WasmCacheImpl&>(cache), named, called);
           },
           true,
           +[](std::uint32_t                   cacheSize,

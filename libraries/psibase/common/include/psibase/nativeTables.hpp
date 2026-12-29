@@ -1343,10 +1343,10 @@ namespace psibase
    //
    // Absent: ClaimGasRow{}, the record of a chain that never set a pair
    // (the default pair as both pairs, never changed). A service with a
-   // write handle to `native` writes the row and the Rust node program
-   // holds each put to the record's rule. This declaration is for the
-   // services, which read the row; the node program written in C++ does
-   // not read it yet (doc/consensus/claims-build.md, 4.9).
+   // write handle to `native` writes the row and both node programs
+   // hold each put to the record's rule. This declaration is for the
+   // services, which read the row, and for the node program written in
+   // C++, which reads it too (doc/consensus/claims-build.md, 4.2, 4.3).
    struct ClaimGasRow
    {
       // The pair in force
