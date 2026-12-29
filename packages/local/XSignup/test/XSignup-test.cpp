@@ -1356,6 +1356,36 @@ TEST_CASE("x-signup: one passkey identity keeps few account lists and writes the
    CHECK(write(hoarder, locatorOf(1), 2, 'i').status == HttpStatus::ok);
 }
 
+namespace
+{
+   // THE HEAD BY THE CLOCK. A fixture's chain is dated from 1970, a second
+   // a block, and the service signs no transaction for a recovery partner
+   // on a head that is more than a few seconds behind the node's clock
+   // (VaultSign.hpp, `tooOldToSignOn`; gofractally/psibase#3474, #3562).
+   // This starts a block dated `behind` seconds before the tester's
+   // clock, as a node that produces dates its blocks by its clock; nothing
+   // where the chain's time is there already, or past it. The next request
+   // finishes that block, and reads it as the head. (The way of the
+   // hand-over's case in XAdmin-test.cpp.)
+   //
+   // (The time is given as a skip from the head, as the case of the week
+   // above gives it: a block the fixture has in production is finished
+   // first and takes the second after the head, and the block started
+   // here is then one second later than asked, never of that block's
+   // own time.)
+   void headByTheClock(Fixture& f, std::int64_t behind = 0)
+   {
+      auto at = f.t.kvGet<StatusRow>(StatusRow::db, statusKey());
+      REQUIRE(at.has_value());
+      REQUIRE(at->head.has_value());
+      const std::int64_t clock = std::chrono::duration_cast<std::chrono::seconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+      const std::int64_t head  = secondsOf(at->head->header.time);
+      if (head < clock - behind)
+         f.t.startBlock((clock - behind - head - 1) * 1000);
+   }
+}  // namespace
 
 TEST_CASE("x-signup: the inviting account acts as recovery partner for a user who signs in again")
 {
@@ -1364,6 +1394,10 @@ TEST_CASE("x-signup: the inviting account acts as recovery partner for a user wh
    auto    name = AccountNumber{"recoverme"};
    f.signUp(name, owner, active);
    transactor<AuthSig::AuthSig> as{name, AuthSig::AuthSig::service};
+   // From here on the chain's time is the clock's, as a node's is: before
+   // the first pause, which runs out by the chain's time. (What is asked
+   // of the partner on an old head: the case after this one.)
+   headByTheClock(f);
 
    // The user comes back with a passkey: a guest.
    auto guest = TestGuest::login(f.t);
@@ -1371,7 +1405,11 @@ TEST_CASE("x-signup: the inviting account acts as recovery partner for a user wh
    REQUIRE(again.id != guest.id);
 
    auto partner = [&](const Guest& g, const std::string& what, PartnerRequest request)
-   { return f.as(g).post<HttpReply>("/partner/" + what, request); };
+   {
+      // (on a head of now, however long the steps before it took)
+      headByTheClock(f);
+      return f.as(g).post<HttpReply>("/partner/" + what, request);
+   };
 
    f.act(as.pause(), owner);
    REQUIRE(f.record(name).state == AccountState::paused);
@@ -1507,6 +1545,81 @@ TEST_CASE("x-signup: the inviting account acts as recovery partner for a user wh
       auto reply = partner(again, "end-pause", {name});
       CHECK(reply.status == HttpStatus::forbidden);
       CHECK(errorOf(reply).find("not that account's recovery partner") != std::string::npos);
+   }
+   CHECK(f.record(name).state == AccountState::paused);
+}
+
+// THE FAULT (gofractally/psibase#3562): the partner's transaction expires
+// eight seconds after the time of the head it was signed on, and the grant
+// was spent for it whatever that head's time. On a node whose newest block
+// was old (unlocked a moment ago, behind its chain, or its chain stopped)
+// the chain refused the transaction as expired, and the person had to sign
+// in with the provider once more for a second one.
+TEST_CASE("x-signup: a recovery grant is kept where the node's newest block is too old to sign on")
+{
+   Fixture f{true};
+   Key     owner, active;
+   auto    name = AccountNumber{"keptgrant"};
+   f.signUp(name, owner, active);
+   transactor<AuthSig::AuthSig> as{name, AuthSig::AuthSig::service};
+
+   // The user comes back with a passkey, a guest, and asks for the
+   // account's pause to be ended.
+   auto guest = TestGuest::login(f.t);
+
+   auto endPause = [&]
+   { return f.as(guest).post<HttpReply>("/partner/end-pause", PartnerRequest{name}); };
+
+   // A HEAD THAT IS OLD BY THE NODE'S CLOCK: ten minutes behind it. (Not
+   // the fixture's own head of 1970: a pause runs out by the chain's time,
+   // a day after it began, and this one is to be there still when the
+   // chain is at the clock.)
+   headByTheClock(f, 10 * 60);
+   f.act(as.pause(), owner);
+   REQUIRE(f.record(name).state == AccountState::paused);
+   REQUIRE(f.recover(guest, name).status == HttpStatus::ok);
+   REQUIRE(f.status(guest).recovery);
+
+   // Nothing is signed on it, in words of its own: not the words of a
+   // vault that is locked, which this one is not.
+   {
+      auto reply = endPause();
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::serviceUnavailable);
+      auto words = errorOf(reply);
+      CHECK(words.find("Nothing was signed") != std::string::npos);
+      CHECK(words.find("seconds old") != std::string::npos);
+      CHECK(words.find("in a few seconds") != std::string::npos);
+      CHECK(words.find("locked") == std::string::npos);
+   }
+   // THE GRANT STAYS, and the account is as it was.
+   {
+      auto held = f.status(guest).recovery;
+      REQUIRE(held);
+      CHECK(held->account == name);
+   }
+   CHECK(f.record(name).state == AccountState::paused);
+
+   // ON A HEAD OF NOW the same request is answered with the transaction:
+   // by the grant the refusal left, with no sign-in in between.
+   headByTheClock(f);
+   {
+      auto reply = endPause();
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      f.push(psio::from_ijson<IssuedTransaction>(textOf(reply)));
+   }
+   CHECK(f.record(name).state == AccountState::normal);
+
+   // THE ROAD AS IT WAS, on a head of now: that was the grant's one
+   // transaction, and the next request is refused for want of a grant.
+   CHECK(!f.status(guest).recovery);
+   f.act(as.pause(), owner);
+   {
+      auto reply = endPause();
+      INFO(textOf(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(errorOf(reply).find("Sign in with the provider") != std::string::npos);
    }
    CHECK(f.record(name).state == AccountState::paused);
 }
