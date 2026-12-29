@@ -196,7 +196,11 @@ R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
 # that wait, held by the invite service, until the new account accepts psi and
 # takes them. The account pays for that out of its own balance, which the
 # treasury fills here.
-bash "$HERE/../signup/open-signup.sh" "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
+# (This chain's billing service is `vserver` and `prod` holds its treasury.
+# THE DEVELOPMENT PROVIDER IS ASKED FOR HERE, in so many words: the script
+# that opens sign-up switches it on for no other reason.)
+bash "$HERE/../signup/open-signup.sh" --billing vserver --from prod --dev-provider \
+    "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
     > "$DIR/signup-open.log" 2>&1 || { echo "opening sign-up failed; see $DIR/signup-open.log" >&2; }
 A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \
     -d '{"required":true}' -o /dev/null -w "identity gate: %{http_code}\n"

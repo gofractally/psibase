@@ -20,7 +20,7 @@ chmod +x "$ROOT/bin/curl"
 before=$(ls -d /tmp/open-signup.* 2>/dev/null | sort || true)
 
 fail() { echo "FAIL $1" >&2; exit 1; }
-if PATH="$ROOT/bin:$PATH" TMPDIR="$ROOT/tmp" bash "$HERE/open-signup.sh" "$ROOT/no-socket" test.localhost /usr/bin/false > "$ROOT/out" 2>&1; then
+if PATH="$ROOT/bin:$PATH" TMPDIR="$ROOT/tmp" bash "$HERE/open-signup.sh" --billing vserver --from prod "$ROOT/no-socket" test.localhost /usr/bin/false > "$ROOT/out" 2>&1; then
     fail "the script succeeded with no node"
 fi
 grep -q '^open-signup\.' "$ROOT/during" || fail "the work directory was not under TMPDIR while the script ran: $(cat "$ROOT/during")"
@@ -28,7 +28,7 @@ grep -q '^open-signup\.' "$ROOT/during" || fail "the work directory was not unde
 after=$(ls -d /tmp/open-signup.* 2>/dev/null | sort || true)
 [ "$before" = "$after" ] || fail "a directory was made in /tmp though TMPDIR names another place"
 # (TMPDIR with a trailing slash, as macOS sets it.)
-if PATH="$ROOT/bin:$PATH" TMPDIR="$ROOT/tmp/" bash "$HERE/open-signup.sh" "$ROOT/no-socket" test.localhost /usr/bin/false > "$ROOT/out" 2>&1; then
+if PATH="$ROOT/bin:$PATH" TMPDIR="$ROOT/tmp/" bash "$HERE/open-signup.sh" --billing vserver --from prod "$ROOT/no-socket" test.localhost /usr/bin/false > "$ROOT/out" 2>&1; then
     fail "the script succeeded with no node"
 fi
 grep -q '^open-signup\.' "$ROOT/during" || fail "TMPDIR with a trailing slash was not honoured"
