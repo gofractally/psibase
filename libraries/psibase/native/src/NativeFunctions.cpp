@@ -13,6 +13,7 @@
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
 #include <psibase/WebSocket.hpp>
+#include <psibase/chainLimits.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/deploymentTree.hpp>
 #include <psibase/finally.hpp>
@@ -112,6 +113,113 @@ namespace psibase
    {
       if (const char* refusal = dbAccessRefusal(dbMode, db, isRead, isWrite))
          fail(Cause::refused, refusal);
+   }
+
+   WasmConfigRow wasmConfigOf(Database& db, NativeTableNum table)
+   {
+      if (auto row = db.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(table)))
+         return std::move(*row);
+      return WasmConfigRow::defaultFor(table);
+   }
+
+   std::optional<std::string> limitsRefusal(NativeTableNum table, const WasmConfigRow& row)
+   {
+      // How many services an execution other than a transaction may
+      // call, and calls in another run mode inside a transaction: at
+      // least one, and no more than every node can give memory to
+      // (WasmConfigRow::executionMemorySlots), whoever writes the row.
+      if (auto error = row.executionMemoriesError())
+         return std::string(error);
+      // No member above the lowest absolute limit of any supported
+      // engine (vmOptionCeilings): above it, nodes on different engines
+      // would not accept the same code.
+      if (auto words = vmOptionCeilingsRefusal(row.vmOptions))
+         return words;
+      // The limits for proofs have a ceiling of their own for the pages,
+      // asked after the ceilings every table has.
+      if (table == proofWasmConfigTable && row.vmOptions.max_pages > proofPagesCeiling)
+         return "wasm configuration for proofs: max_pages is " +
+                std::to_string(row.vmOptions.max_pages) + ", above its ceiling of " +
+                std::to_string(proofPagesCeiling);
+      // And one for the elements of a table, asked after that of the
+      // pages: what a claim's run is granted of them is paid by no count.
+      if (table == proofWasmConfigTable &&
+          row.vmOptions.max_table_elements > proofTableElementsCeiling)
+         return "wasm configuration for proofs: max_table_elements is " +
+                std::to_string(row.vmOptions.max_table_elements) + ", above its ceiling of " +
+                std::to_string(proofTableElementsCeiling);
+      // The floor of the stack: what an entry of a run under this table
+      // costs at the least. Under limits with less no such run is
+      // entered, whatever the code is: no claim is accepted under such
+      // limits for proofs, and under such limits for services no
+      // transaction runs, not the one that would mend them
+      // (doc/consensus/claims-build.md, 4.3, B2d).
+      if (auto words = stackFloorRefusal(
+              row.vmOptions, table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor))
+         return words;
+      // What the constructor of NativeVMOptions refuses
+      if (row.vmOptions.max_pages > 65536)
+         return std::string("native WASM policy exceeds memory32 page limit");
+      if (row.vmOptions.max_stack_bytes >
+          static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()))
+         return std::string("native WASM stack policy exceeds signed code-offset limit");
+      return std::nullopt;
+   }
+
+   std::optional<std::string> wasmConfigRowRefusal(NativeTableNum        table,
+                                                   std::span<const char> key,
+                                                   std::span<const char> value)
+   {
+      if (!psio::validate_strict<WasmConfigRow>(psio::pssz{}, value).ok())
+         return std::string("WasmConfigRow has invalid format");
+      auto row         = psio::from_pssz<WasmConfigRow>(psio::trusted{value});
+      auto expectedKey = psio::to_key(WasmConfigRow::key(table));
+      if (key.size() != expectedKey.size() ||
+          std::memcmp(key.data(), expectedKey.data(), key.size()) != 0)
+         return std::string("WasmConfigRow has incorrect key");
+      return limitsRefusal(table, row);
+   }
+
+   std::optional<std::string> announcedLimitsRefusal(const BlockHeaderWasmConfig& held,
+                                                     const BlockHeaderWasmConfig& announced)
+   {
+      if (held == announced)
+         return std::nullopt;
+      return limitsRefusal(proofWasmConfigTable,
+                           WasmConfigRow{.numExecutionMemories = announced.numExecutionMemories,
+                                         .vmOptions            = announced.vmOptions});
+   }
+
+   void checkOwnStateLimits(const BlockHeaderWasmConfig& wasmConfig)
+   {
+      if (auto words = announcedLimitsRefusal(BlockHeaderWasmConfig{}, wasmConfig))
+         throw StoreFailure(std::string(stateLimitsNoBlockWrote) + *words);
+   }
+
+   void verifyStateLimits(Database& database)
+   {
+      for (auto table : {transactionWasmConfigTable, proofWasmConfigTable})
+      {
+         const auto key = psio::to_key(WasmConfigRow::key(table));
+         if (auto value = database.kvGetRaw(DbId::native, key))
+            if (auto words = wasmConfigRowRefusal(table, key, *value))
+               throw std::runtime_error(std::string(snapshotLimitsNoBlockWrote) + *words);
+      }
+      // The status row is a peer's bytes, and is read as such
+      const auto row = database.kvGetRaw(StatusRow::db, psio::to_key(statusKey()));
+      if (!row)
+         return;
+      if (!psio::validate_pssz<StatusRow>(*row).ok())
+         throw std::runtime_error("The status row of the snapshot is not a status row");
+      const auto status = psio::from_pssz<StatusRow>(psio::trusted{*row});
+      const auto ask    = [](const Consensus& announced)
+      {
+         if (auto words = announcedLimitsRefusal(BlockHeaderWasmConfig{}, announced.wasmConfig))
+            throw std::runtime_error(std::string(snapshotLimitsNoBlockWrote) + *words);
+      };
+      ask(status.consensus.current);
+      if (status.consensus.next)
+         ask(status.consensus.next->consensus);
    }
 
    namespace
@@ -387,6 +495,15 @@ namespace psibase
          // The chain's debug status is the genesis record's for good
          check(!old || old->isDebug() == status.isDebug(),
                Cause::argument, "the chain's debug status does not change");
+         // What is in office (the producers, the verify services, the
+         // limits for proofs that the signatures of blocks are checked
+         // under) is the node's to write, where a change ends. A service
+         // asks for a change, and what it asks is held there: a put whose
+         // consensus in office is not the row's as it was is refused,
+         // whatever it has as the change (doc/consensus/claims-build.md,
+         // 4.3, "Where limits are held").
+         check(!old || old->consensus.current == status.consensus.current, Cause::argument,
+               currentNotWritten);
          const PendingConsensus* oldNext =
              old && old->consensus.next ? &*old->consensus.next : nullptr;
          const PendingConsensus* next = status.consensus.next ? &*status.consensus.next : nullptr;
@@ -620,42 +737,14 @@ namespace psibase
                                std::span<const char> key,
                                std::span<const char> value)
       {
-         check(psio::validate_strict<WasmConfigRow>(psio::pssz{}, value).ok(),
-               Cause::argument, "WasmConfigRow has invalid format");
-         auto row =
-             psio::from_pssz<WasmConfigRow>(psio::trusted{value});
-         auto expected_key = psio::to_key(row.key(table));
-         check(key.size() == expected_key.size() &&
-                   !memcmp(key.data(), expected_key.data(), key.size()),
-               Cause::argument, "WasmConfigRow has incorrect key");
-         // How many services an execution other than a transaction may
-         // call, and calls in another run mode inside a transaction: at
-         // least one, and no more than every node can give memory to
-         // (WasmConfigRow::executionMemorySlots), whoever writes the row.
-         if (auto error = row.executionMemoriesError())
-            fail(Cause::argument, error);
-         // Reject an unusable execution policy while the privileged write can
-         // still fail, rather than accepting a row that prevents its repair.
-         // No member above the lowest absolute limit of any supported
-         // engine (vmOptionCeilings): above it, nodes on different engines
-         // would not accept the same code.
-         checkVMOptionCeilings(row.vmOptions);
-         // The floor of the stack: what an entry of a run under this table
-         // costs at the least. Under limits with less no such run is
-         // entered, whatever the code is: no claim is accepted under such
-         // limits for proofs, and under such limits for services no
-         // transaction runs, not the one that would mend them
-         // (doc/consensus/claims-build.md, 4.3, B2d).
-         checkStackFloor(row.vmOptions,
-                         table == proofWasmConfigTable ? proofStackFloor : serviceStackFloor);
-         // What the constructor of NativeVMOptions refuses, here as the
-         // refusal of a row a service writes: the argument's
-         check(row.vmOptions.max_pages <= 65536, Cause::argument,
-               "native WASM policy exceeds memory32 page limit");
-         check(row.vmOptions.max_stack_bytes <=
-                   static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()),
-               Cause::argument, "native WASM stack policy exceeds signed code-offset limit");
-         static_cast<void>(NativeVMOptions{row.vmOptions});
+         // The row's form, its key and what limits its table may hold
+         // (limitsRefusal), here as the refusal of a row that a service
+         // writes or a state delta gives: the argument's. An unusable
+         // execution policy is refused while the privileged write can
+         // still fail, rather than accepting a row that prevents its
+         // repair.
+         if (auto words = wasmConfigRowRefusal(table, key, value))
+            fail(Cause::argument, *words);
       }
 
       void verifyNotifyTableRow(std::span<const char> key, std::span<const char> value)

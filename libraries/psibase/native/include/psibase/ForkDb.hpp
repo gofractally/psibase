@@ -1,5 +1,7 @@
 #pragma once
 
+#include <psibase/chainLimits.hpp>
+
 #include <algorithm>
 #include <boost/container/flat_map.hpp>
 #include <boost/log/attributes/constant.hpp>
@@ -247,12 +249,19 @@ namespace psibase
                                                         : status->consensus.current;
             services           = consensus.services;
             wasmConfig         = consensus.wasmConfig;
+            // The state is this node's own: limits for proofs in it that
+            // no block could have written are the node's own failure, and
+            // such a state gives no database to check signatures with.
+            checkOwnStateLimits(wasmConfig);
             copyServices(dst, db, services, wasmConfig);
             revision = dst.getModifiedRevision();
          }
       }
 
-      // Loads the current state
+      // Loads the current state: `revision` is what prevAuthServices
+      // holds. The verify services and the limits for proofs are those of
+      // the consensus in office, so that a header which announces them
+      // again is no change of them (getUpdatedAuthServices).
       BlockAuthState(SystemContext*   systemContext,
                      const WriterPtr& writer,
                      Database&        db,
@@ -261,7 +270,8 @@ namespace psibase
       {
          if (auto status = db.kvGet<StatusRow>(StatusRow::db, StatusRow::key()))
          {
-            services = status->consensus.current.services;
+            services   = status->consensus.current.services;
+            wasmConfig = status->consensus.current.wasmConfig;
          }
       }
 
@@ -283,6 +293,13 @@ namespace psibase
       {
          if (const auto* newConsensus = prev->getUpdatedAuthServices(header))
          {
+            // The limits first, before the header is asked for its code:
+            // a header that fails on both is refused in the words of its
+            // limits, whether it carries too little code or none. The
+            // failure is the header's own: a block with such a header is
+            // refused as it arrives, and no state is made of its header.
+            if (auto words = announcedLimitsRefusal(prev->wasmConfig, newConsensus->wasmConfig))
+               abortMessage(*words);
             check(!!header.authCode, "code must be provided when changing auth services");
             return std::make_shared<BlockAuthState>(systemContext, writer, *prev, header,
                                                     newConsensus->services,
@@ -302,6 +319,11 @@ namespace psibase
                      const std::vector<BlockHeaderAuthAccount>& newServices,
                      const BlockHeaderWasmConfig&               newWasmConfig)
       {
+         // (the limits are asked again, before any code of the header is
+         // read: of a header with limits no block could have written
+         // nothing is written)
+         if (auto words = announcedLimitsRefusal(prev.wasmConfig, newWasmConfig))
+            abortMessage(*words);
          check(!!header.authCode, "code must be provided when changing auth services");
          services   = newServices;
          wasmConfig = newWasmConfig;
@@ -2206,6 +2228,18 @@ namespace psibase
          auto actualHash =
              BuildStateChecksum{revision, systemContext->sharedDatabase, hash.headDelta}();
          check(actualHash == hash, "State checksum does not match");
+         // THE LIMITS OF THE STATE: its two rows of limits, and the limits
+         // for proofs its consensus announces, are held to what a block
+         // could have written (verifyStateLimits). The rows were stored as
+         // they came. The state is the one the producers signed by now;
+         // whether this node runs code under its limits is the node's own
+         // to say, and it says so here, before anything of the snapshot
+         // is its own.
+         {
+            Database state{systemContext->sharedDatabase, revision};
+            auto     reading = state.startRead();
+            verifyStateLimits(state);
+         }
          // A node that has state deltas holds the header of the next block
          // to this, and names it in the next block it produces: without
          // it the snapshot is refused

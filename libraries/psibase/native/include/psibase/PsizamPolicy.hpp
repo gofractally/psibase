@@ -283,6 +283,9 @@ namespace psibase
       return true;
    }(), "a default of VMOptions is above its ceiling");
 
+   /// The words that name the first member of `options` that is above its
+   /// ceiling, and the ceiling; nothing where none is.
+   std::optional<std::string> vmOptionCeilingsRefusal(const VMOptions& options);
    /// Throws std::runtime_error naming the member and its ceiling if a member
    /// of `options` is above its ceiling.
    void checkVMOptionCeilings(const VMOptions& options);
@@ -313,6 +316,9 @@ namespace psibase
    /// processTransaction, (i32, i32): 16 + 8. serve, recv and close have
    /// the same type; called costs more.
    inline constexpr std::uint32_t serviceStackFloor = 24;
+   /// The words that name max_stack_bytes of `options` and `floor` where
+   /// the first is under the second; nothing where it is not.
+   std::optional<std::string> stackFloorRefusal(const VMOptions& options, std::uint32_t floor);
    /// Throws as checkVMOptionCeilings does if max_stack_bytes of `options`
    /// is under `floor`, naming both.
    void checkStackFloor(const VMOptions& options, std::uint32_t floor);

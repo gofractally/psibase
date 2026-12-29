@@ -39,6 +39,10 @@ namespace psibase
           "a producer's claim names a verify service the chain does not have yet";
       // A header announces a change while one is pending (L6).
       inline constexpr const char changePending[] = "a change of consensus is pending";
+      // A service's write of the status row changes the consensus in
+      // office (doc/consensus/claims-build.md, 4.3).
+      inline constexpr const char currentNotWritten[] =
+          "a service does not write the consensus in office: it asks for a change of it";
       // A verify service that a claim names is taken away (L5: what keeps
       // a change of the services inside the rule).
       inline constexpr const char serviceOfAClaim[] =

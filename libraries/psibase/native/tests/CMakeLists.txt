@@ -148,6 +148,16 @@ target_link_libraries(ExecutionMemoriesTests PRIVATE psibase Catch2::Catch2WithM
 add_test(NAME ExecutionMemoriesTests COMMAND ExecutionMemoriesTests)
 set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
+# The limits a node runs code under and where they are held: what limits
+# a table may hold, what a missing row means, the limits a consensus
+# announces and those of a snapshot's state
+# (doc/consensus/claims-build.md, 4.1 and 4.3).
+add_executable(ChainLimitsTests ChainLimitsTests.cpp)
+target_link_directories(ChainLimitsTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ChainLimitsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME ChainLimitsTests COMMAND ChainLimitsTests)
+set_tests_properties(ChainLimitsTests PROPERTIES TIMEOUT 120)
+
 # The node's answer to a run of `serve` that failed
 # (doc/consensus/host-api.md, section 16).
 add_executable(ServeRefusalTests ServeRefusalTests.cpp)

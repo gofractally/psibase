@@ -8,6 +8,7 @@
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/chainLimits.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/deltaAttest.hpp>
 #include <psibase/deploymentTree.hpp>
@@ -1311,9 +1312,9 @@ namespace psibase
       auto& oldWasmConfig =
           (status.consensus.next ? status.consensus.next->consensus : status.consensus.current)
               .wasmConfig;
-      auto proofWasmConfig =
-          db.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable))
-              .value_or(WasmConfigRow{});
+      // (a chain that wrote no limits for proofs has the default of
+      // their table, and its headers say that default: wasmConfigOf)
+      auto proofWasmConfig = wasmConfigOf(db, proofWasmConfigTable);
       auto newWasmConfig =
           BlockHeaderWasmConfig{.numExecutionMemories = proofWasmConfig.numExecutionMemories,
                                 .vmOptions            = proofWasmConfig.vmOptions};

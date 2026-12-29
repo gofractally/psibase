@@ -1025,6 +1025,10 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    // it takes without the proof they came with
    std::vector<Checksum256> children{plain.id()};
    Logged                   notUsed;
+   // (each of the five is dated another second after `real`: which of the
+   // seven has the greatest id is the luck of the hash and is not what
+   // this case is about)
+   int secondsLater = 0;
    for (auto [signers, what] :
         std::vector<std::pair<std::vector<std::string_view>, const char*>>{
             {{"b", "c"}, "two commits"},
@@ -1033,8 +1037,9 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
             {{"a", "f", "g"}, "the producers that the node's fork proposes"},
             {{"b", "c", "x"}, "an account that is no producer"}})
    {
-      auto fake = makeSibling(makeBlock(*f.other1, "c", 5,
-                                        BlockConfirm{num, confirmsOf(signers), std::nullopt}));
+      auto fake = makeOtherBlock(
+          makeBlock(*f.other1, "c", 5, BlockConfirm{num, confirmsOf(signers), std::nullopt}),
+          ++secondsLater);
       INFO(what);
       CHECK_NOTHROW(f.node.send(fake));
       stays(what);

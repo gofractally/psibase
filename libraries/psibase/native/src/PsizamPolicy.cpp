@@ -171,23 +171,37 @@ namespace psibase
       if (nativeArtifacts) nativeArtifacts->store(identity, artifact);
    }
 
-   void checkVMOptionCeilings(const VMOptions& options)
+   std::optional<std::string> vmOptionCeilingsRefusal(const VMOptions& options)
    {
       for (const auto& entry : vmOptionCeilings)
          if (options.*entry.member > entry.ceiling)
-            // (of a row a service writes: the argument's)
-            fail(Cause::argument, "wasm configuration: " + std::string(entry.name) + " is " +
-                                      std::to_string(options.*entry.member) +
-                                      ", above its ceiling of " + std::to_string(entry.ceiling));
+            return "wasm configuration: " + std::string(entry.name) + " is " +
+                   std::to_string(options.*entry.member) + ", above its ceiling of " +
+                   std::to_string(entry.ceiling);
+      return std::nullopt;
+   }
+
+   void checkVMOptionCeilings(const VMOptions& options)
+   {
+      if (auto words = vmOptionCeilingsRefusal(options))
+         // (of a row a service writes: the argument's)
+         fail(Cause::argument, *words);
+   }
+
+   std::optional<std::string> stackFloorRefusal(const VMOptions& options, std::uint32_t floor)
+   {
+      if (options.max_stack_bytes < floor)
+         return "wasm configuration: max_stack_bytes is " +
+                std::to_string(options.max_stack_bytes) + ", under its floor of " +
+                std::to_string(floor);
+      return std::nullopt;
    }
 
    void checkStackFloor(const VMOptions& options, std::uint32_t floor)
    {
-      if (options.max_stack_bytes < floor)
+      if (auto words = stackFloorRefusal(options, floor))
          // (of a row a service writes: the argument's)
-         fail(Cause::argument, "wasm configuration: max_stack_bytes is " +
-                                   std::to_string(options.max_stack_bytes) +
-                                   ", under its floor of " + std::to_string(floor));
+         fail(Cause::argument, *words);
    }
 
    VMOptions vmOptionsAtCeiling()

@@ -1,5 +1,6 @@
 #include <exception>
 #include <psibase/TransactionContext.hpp>
+#include <psibase/chainLimits.hpp>
 
 #include <condition_variable>
 #include <mutex>
@@ -439,8 +440,7 @@ namespace psibase
       // Prepare for execution
       auto& db         = blockContext.db;
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
-      impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
-          WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
+      impl->wasmConfig = wasmConfigOf(db, transactionWasmConfigTable);
       startServiceCount(!blockContext.needGenesisAction && isStartOfBlock(signedTransaction)
                             ? ServiceCount::startOfBlock
                             : ServiceCount::transaction);
@@ -620,8 +620,7 @@ namespace psibase
       ScopedAtomic saved{impl->vmTimedOut};
       auto&        db  = blockContext.db;
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
-      impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(WasmConfigRow::db,
-                                                          WasmConfigRow::key(proofWasmConfigTable));
+      impl->wasmConfig = wasmConfigOf(db, proofWasmConfigTable);
       startServiceCount(ServiceCount::verify);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
@@ -735,8 +734,7 @@ namespace psibase
       auto&        db      = blockContext.db;
       config               = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
       auto wasmConfigTable = dbMode.verifyOnly ? proofWasmConfigTable : transactionWasmConfigTable;
-      impl->wasmConfig =
-          db.kvGetOrDefault<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(wasmConfigTable));
+      impl->wasmConfig     = wasmConfigOf(db, wasmConfigTable);
       // A trial run of a transaction is counted as the transaction is.
       startServiceCount(dbMode.verifyOnly     ? ServiceCount::verify
                         : dbMode.isSubjective ? ServiceCount::node
@@ -1009,8 +1007,7 @@ namespace psibase
       ScopedAtomic saved{impl->vmTimedOut};
       auto&        db  = blockContext.db;
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
-      impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
-          WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
+      impl->wasmConfig = wasmConfigOf(db, transactionWasmConfigTable);
       startServiceCount(ServiceCount::node);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
@@ -1045,8 +1042,7 @@ namespace psibase
       ScopedAtomic saved{impl->vmTimedOut};
       auto&        db  = blockContext.db;
       config           = db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
-      impl->wasmConfig = db.kvGetOrDefault<WasmConfigRow>(
-          WasmConfigRow::db, WasmConfigRow::key(transactionWasmConfigTable));
+      impl->wasmConfig = wasmConfigOf(db, transactionWasmConfigTable);
       startServiceCount(ServiceCount::node);
       remainingStack = impl->wasmConfig.vmOptions.max_stack_bytes;
 
