@@ -254,7 +254,10 @@ fn sums(quote: &api::Quote, fuel: &str, gift: &str) -> (Vec<String>, String) {
     // What they are given: the fuel and the gift. NOTHING IS PROMISED OF A
     // FAVOR: one is recorded only on a network that keeps favors, which
     // this view is not told, and the base system has no such service.
-    lines.push(format!("  They are given       {} {label}: the fuel and the gift.", decimal(f + g, precision)));
+    lines.push(format!(
+        "  They are given       {} {label}: the fuel and the gift.",
+        decimal(f + g, precision)
+    ));
     lines.push(format!(
         "  Your invite deposit  {} {label}{}",
         quote.deposit,
