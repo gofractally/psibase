@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""What the code a claim names may hold (../claims.md, section 7; gofractally/psibase#3275),
-as numbers written from that text, and the maker of the vector file beside it:
+"""What the code a claim names may hold (../claims.md, section 7; gofractally/psibase#3275):
+what any code may, a float, a vector and an atomic operator among it. The maker of the vector
+file beside it:
 
     claim-code.json   modules by their bytes, and what a node says of each where it admits
-                      code to run it by its hash: accept, or refuse with the words; and of a
-                      refusal that is admission's, for every code, that it is
+                      code to run it by its hash: accept, or refuse with admission's words
 
     claim_code_vectors.py OUTPUT_DIRECTORY
     claim_code_vectors.py --check [DIRECTORY]
@@ -23,22 +23,23 @@ import sys
 FILE = "claim-code.json"
 
 # ---------------------------------------------------------------------------------------------
-# The rule
+# The types and the operators
 # ---------------------------------------------------------------------------------------------
 
 I32, I64, F32, F64, V128 = 0x7F, 0x7E, 0x7D, 0x7C, 0x7B
 FUNCREF, EXTERNREF = 0x70, 0x6F
 
-# The value types that code named by its hash holds nowhere a value type is written.
-REFUSED_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
-# The two integer types, in which the rule finds nothing wherever they are written.
+# The value types of floats and of vectors, which the cases write in every place a value
+# type is written.
+FLOAT_AND_VECTOR_TYPES = {F32: "f32", F64: "f64", V128: "v128"}
+# The two integer types.
 INTEGER_TYPES = {I32: "i32", I64: "i64"}
-# The reference type funcref (FUNCREF above), likewise: a value of it is no float, no vector
-# and no number at all, and a module may write it wherever it writes a value type, and
-# where it writes a reference type and no other (a table, an element segment, `ref.null`).
+# The reference type funcref (FUNCREF above): a module may write it wherever it writes a
+# value type, and where it writes a reference type and no other (a table, an element
+# segment, `ref.null`).
 
-# WHAT ADMISSION REFUSES FOR EVERY CODE, a service's as a claim's, and so before this rule
-# is asked: the reference type externref, wherever a module writes it. A value type's
+# WHAT ADMISSION REFUSES FOR EVERY CODE, a service's as a claim's: the reference type
+# externref, wherever a module writes it. A value type's
 # place (each of the nine below), the type of a table's elements, the type an element
 # segment states, and `ref.null` of it. No host function gives a module an external
 # reference and the engines run with no collector, so a null is all that could be. It is
@@ -64,47 +65,11 @@ FLOAT_OPERATORS = (
 )
 # After the prefix 0xFC: the truncations of a float that do not trap.
 FLOAT_TRUNCATIONS = set(range(0, 7 + 1))
-# The prefixes whose every operator is refused.
+# The prefixes of the operators of vectors and of the atomic ones.
 VECTOR_PREFIX = 0xFD
 ATOMIC_PREFIX = 0xFE
 
 assert len(FLOAT_OPERATORS) + len(FLOAT_TRUNCATIONS) == 76
-
-# What every refusal of the rule ends with. The words are the Rust node program's and no rule
-# between nodes; the refusal is.
-NONE = ": a claim's code may hold none"
-
-
-def unsigned(data, at):
-    """The unsigned LEB128 number at data[at:], and where it ends."""
-    value, shift = 0, 0
-    while True:
-        byte = data[at]
-        at += 1
-        value |= (byte & 0x7F) << shift
-        shift += 7
-        if byte < 0x80:
-            return value, at
-
-
-def found_in_type(value_type):
-    """What the rule finds in a value type that a module writes: its words, or None."""
-    name = REFUSED_TYPES.get(value_type)
-    return None if name is None else "the type " + name
-
-
-def found_in_operator(encoded):
-    """What the rule finds in an operator, given the bytes it is written with (what follows
-    the operator's own number is not looked at): its words, or None."""
-    first = encoded[0]
-    if first in (0xFC, VECTOR_PREFIX, ATOMIC_PREFIX):
-        number, _ = unsigned(encoded, 1)
-        if first == VECTOR_PREFIX:
-            return "the vector operator 0xfd %d" % number
-        if first == ATOMIC_PREFIX:
-            return "the atomic operator 0xfe %d" % number
-        return "the float operator 0xfc %d" % number if number in FLOAT_TRUNCATIONS else None
-    return "the float operator 0x%02x" % first if first in FLOAT_OPERATORS else None
 
 
 def refused_by_admission(held):
@@ -123,20 +88,11 @@ def refused_by_admission(held):
 
 
 def said_of(held):
-    """What is said of a module that holds these, and whose refusal it is. Admission comes
-    first: (its words, "admission") where it refuses the module for every code. Then the
-    rule, in the order a module is read (its types, its globals, the locals of every
-    function, then the operators of every function): (None, None) where the module is
-    admitted, else (the words of the first thing found, None). (The type of a table's
-    elements, held as "table", and the type an element segment writes are reference types,
-    in which the rule finds nothing: where they stand among the others changes nothing.)"""
+    """What is said of a module that holds these: (admission's words, "admission") where
+    admission refuses it, as it does for every code, else (None, None)."""
     refused = refused_by_admission(held)
     if refused is not None:
         return refused, "admission"
-    for kind, what in held:
-        found = found_in_operator(what) if kind == "operator" else found_in_type(what)
-        if found is not None:
-            return found + NONE, None
     return None, None
 
 
@@ -283,7 +239,7 @@ PLACES = [
                 ("operator", ELSE), ("operator", UNREACHABLE), ("operator", END),
                 ("operator", DROP)]),
     # (`unreachable`, a `select` that states its one type, `drop`: the type is written
-    # nowhere else in the module, and no operator of the module is one of the rule's)
+    # nowhere else in the module)
     ("the type of a select that states one",
      lambda t: module(type_section([], []), ONE_FUNCTION,
                       code_section([], UNREACHABLE + bytes([0x1C, 1, t]) + DROP)),
@@ -298,8 +254,8 @@ PLACES = [
 # A load or a store is written with its alignment and its offset, a constant with its value.
 MEMORY_ARGUMENT = bytes([0, 0])
 
-# One-byte operators: each end of each range of the rule, and the operator just outside it on
-# each side. The name is the one the WebAssembly text format gives the operator.
+# One-byte operators: each end of each range of the operators of floats, and the operator
+# just outside it on each side. The name is the one the WebAssembly text format gives the operator.
 ONE_BYTE = [
     (0x29, "i64.load", MEMORY_ARGUMENT),
     (0x2A, "f32.load", MEMORY_ARGUMENT),
@@ -349,7 +305,7 @@ def cases():
     # Each of the three types in each of nine places.
     for value_type in (F32, F64, V128):
         for place, built, besides in PLACES:
-            case("the type %s as %s" % (REFUSED_TYPES[value_type], place), built(value_type),
+            case("the type %s as %s" % (FLOAT_AND_VECTOR_TYPES[value_type], place), built(value_type),
                  [("type", value_type)] + besides(value_type))
 
     # The one-byte operators.
@@ -413,7 +369,7 @@ def cases():
         bytes([0x24, 0]),    # global.set 0
         bytes([0x23, 0]),    # global.get 0
     ]
-    case("no float, no vector and no atomic operator: integers as a parameter, a result, "
+    case("integers alone: as a parameter, a result, "
          "a local, a global and the result of a block",
          module(type_section([I32, I64], [I64]), ONE_FUNCTION, ONE_MEMORY,
                 section(6, vector([bytes([I64, 0x01]) + ZERO[I64] + END])),
@@ -426,8 +382,7 @@ def cases():
     # THE INTEGER TYPES IN THE OTHER FOUR PLACES, where the module above has no type: each
     # of i32 and i64 as the result of a loop, the result of an `if`, the type of a `select`
     # that states one, and a parameter of a function type that no function has. Each module
-    # is the one of a refused type in the same place with the type alone changed, so what
-    # is refused there is the type that is written and not the place.
+    # is the one of a float or vector type in the same place with the type alone changed.
     others = [place for place in PLACES if place[0] in (
         "the result of a loop", "the result of an if",
         "the type of a select that states one",
@@ -439,9 +394,8 @@ def cases():
                  [("type", value_type)] + besides(value_type))
 
     # FUNCREF IN EACH OF THE NINE PLACES, accepted wherever a value type is written. Each
-    # module is the one of a refused type in the same place with the type alone changed
-    # (and, in the global, the constant: the null of the type). A reading of the rule that
-    # let i32 and i64 alone be written would refuse every one of them.
+    # module is the one of a float or vector type in the same place with the type alone
+    # changed (and, in the global, the constant: the null of the type).
     for place, built, besides in PLACES:
         case("the type funcref as %s" % place, built(FUNCREF),
              [("type", FUNCREF)] + besides(FUNCREF))
@@ -453,7 +407,7 @@ def cases():
              [("type", EXTERNREF)] + besides(EXTERNREF))
 
     # A GROUP OF NO LOCALS OF EXTERNREF, refused by admission too: the type is written, and
-    # the function has no local of it (as for the three refused types, below).
+    # the function has no local of it (as for the float and vector types, below).
     case("the type externref as the type of a group of no locals",
          module(type_section([], []), ONE_FUNCTION, code_section_of([(0, EXTERNREF)], b"")),
          [("type", EXTERNREF)])
@@ -480,14 +434,12 @@ def cases():
     operator = ZERO[EXTERNREF]
     case("the operator 0xd0 (ref.null) of externref", around(operator), [("operator", operator)])
 
-    # A GROUP OF NO LOCALS OF A REFUSED TYPE. The count of a group may be 0: the group gives
-    # the function no local, and its type is written all the same. The rule goes by the
-    # type that is written, whatever the count: a function of one group, of 0 locals of the
-    # type, and of no operator is refused for each of the three types. (A tool that prints
-    # the module shows a function with no local. A reading of the rule that went by the
-    # locals a function HAS would admit every one of them.)
+    # A GROUP OF NO LOCALS OF A FLOAT OR VECTOR TYPE. The count of a group may be 0: the
+    # group gives the function no local, and its type is written all the same. A function
+    # of one group, of 0 locals of the type, and of no operator, for each of the three
+    # types. (A tool that prints the module shows a function with no local.)
     for value_type in (F32, F64, V128):
-        case("the type %s as the type of a group of no locals" % REFUSED_TYPES[value_type],
+        case("the type %s as the type of a group of no locals" % FLOAT_AND_VECTOR_TYPES[value_type],
              module(type_section([], []), ONE_FUNCTION, code_section_of([(0, value_type)], b"")),
              [("type", value_type)])
 
@@ -500,10 +452,8 @@ def cases():
     # `table.fill`. Five work on a table or on an element segment and take and give no
     # reference of their own: `table.init`, `elem.drop`, `table.copy`, `table.size`, and
     # `call_indirect`, which calls the function that an element of a table refers to. The
-    # rule finds nothing in any of the eleven. The first version of the format has the
-    # table of funcref and `call_indirect` and none of the rest: a reading that let a
-    # module hold what that version has, and no more, would refuse 16 of these 18 modules,
-    # every one but the table alone and `call_indirect` alone.
+    # first version of the format has the table of funcref and `call_indirect` and none of
+    # the rest.
     #
     # A table, of funcref.
     case("a table of funcref", module(ONE_TABLE), [("table", FUNCREF)])
@@ -562,7 +512,7 @@ def cases():
         bytes([0x26, 0]),                           # table.set 0
         ZERO[I32], bytes([0x25, 0]), b"\xd1", DROP,  # i32.const 0, table.get 0, ref.is_null, drop
     ]
-    case("no float, no vector and no atomic operator: funcref in a table, its null, "
+    case("references alone: funcref in a table, its null, "
          "ref.is_null, ref.func, table.set and table.get, each reached",
          module(type_section([], []), ONE_FUNCTION, ONE_TABLE, declares,
                 code_section([], b"".join(operators))),
@@ -615,19 +565,18 @@ def cases():
         ZERO[I32], ZERO[FUNCREF], one, b"\xfc" + leb(17) + leb(0),       # table.fill 0
         ZERO[I32], bytes([0x11]) + leb(0) + leb(0),                     # call_indirect
     ]
-    case("no float, no vector and no atomic operator: table.init, elem.drop, table.copy, "
+    case("references alone: table.init, elem.drop, table.copy, "
          "table.grow, table.size, table.fill and call_indirect, each reached",
          module(type_section([], []), ONE_FUNCTION, ONE_TABLE, kept,
                 code_section([], b"".join(operators))),
          [("table", FUNCREF)] + [("operator", operator) for operator in operators])
 
-    # THE RULE GOES BY WHAT A MODULE HOLDS, NOT BY WHAT IT SAYS IT MAY USE. A module whose
+    # NOTHING IS TAKEN FROM WHAT A MODULE SAYS IT MAY USE. A module whose
     # custom section `target_features` names `simd128`, and that holds no vector operator
     # and no vector type anywhere: one function of no parameter, no result, no local and no
     # operator. (A toolchain writes the name where any part it linked was built with the
-    # feature on, whether or not an instruction of it is left.) The rule takes nothing from
-    # a custom section, and of this one admission reads the name alone: the names of the
-    # features are read by nothing.
+    # feature on, whether or not an instruction of it is left.) Of this section admission
+    # reads the name alone: the names of the features are read by nothing.
     case("a feature list that names simd128 and no vector operator or type anywhere",
          module(type_section([], []), ONE_FUNCTION, code_section([], b""),
                 features_section("simd128")),
@@ -640,22 +589,18 @@ def cases():
 # ---------------------------------------------------------------------------------------------
 
 WHAT = (
-    "What the code a claim names may hold (doc/consensus/claims.md, section 7): no float, no "
-    "vector and no atomic operator. Written by claim_code_vectors.py beside this file: do not "
-    "edit. cases: a module, as its bytes in lower-case hex, and what a node says of it where it "
-    "admits code to run it by its hash: accept, or refuse with the text. A case with no member "
-    "refused_by is a module that admission admits as code under the default limits, asked "
-    "without the rules for a service and under code version 0, so its refusal is this rule's. "
-    "Its text says the first thing found in the order a module is read (its types, its globals, "
-    "the locals of every function, then the operators of every function). A case whose "
-    "refused_by is admission is refused before the rule is asked, by admission and for every "
-    "code, a service's as a claim's: it holds the reference type externref, which no code may "
-    "write. A text is the Rust node program's and no rule between "
-    "nodes, the refusal is. The rule takes nothing from a custom section, and of the section "
-    "`target_features` admission reads the name alone: the features that it lists refuse "
-    "nothing. (Admission does read one custom section in which a module says what it is "
-    "built for, `psizam.execution`: claims.md, section 7.) One value, with every case on a "
-    "line of its own."
+    "What the code a claim names may hold (doc/consensus/claims.md, section 7): what any code "
+    "may, a float, a vector and an atomic operator among it. Written by claim_code_vectors.py "
+    "beside this file: do not edit. cases: a module, as its bytes in lower-case hex, and what "
+    "a node says of it where it admits code to run it by its hash, under the default limits, "
+    "without the rules for a service and under code version 0: accept, or refuse with the "
+    "text. A refusal is admission's, for every code, a service's as a claim's: the module "
+    "holds the reference type externref, which no code may write. A text is the Rust node "
+    "program's and no rule between nodes, the refusal is. Nothing is taken from a custom "
+    "section, and of the section `target_features` admission reads the name alone: the "
+    "features that it lists refuse nothing. (Admission does read one custom section in which "
+    "a module says what it is built for, `psizam.execution`: claims.md, section 7.) One "
+    "value, with every case on a line of its own."
 )
 
 

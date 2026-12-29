@@ -24,7 +24,7 @@ use psibase::{
     AccountNumber, Action, BlockHeader, Claim, CodeRow, DbId, GenesisActionData, GenesisService,
     MethodNumber, SignedTransaction, Transaction,
 };
-use psinode_native::block_context::BlockContext;
+use psinode_native::block_context::{BlockContext, StatedGas};
 use psinode_native::db::{ConstRevisionPtr, SharedDatabase, WriterPtr};
 use psinode_native::db_mode::DbMode;
 use psinode_native::prover::FixedProver;
@@ -6369,7 +6369,14 @@ fn run_billed_action(
         claimBudget: budget,
     };
     let trx = Rc::new(signed_by(&named.1, tapos, vec![act], keys));
-    let (_, checked) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    let (_, checked) = bc.verify_proofs(
+        trx.transaction.bytes(),
+        &trx.proofs,
+        None,
+        None,
+        &[],
+        StatedGas::Held,
+    );
     let checked = checked
         .map_err(|e| e.what())
         .expect("the node takes the proofs");
@@ -11057,7 +11064,14 @@ fn budget_for(claims: usize) -> u16 {
 /// what the node said of them. Accepted, what the check left is the
 /// transaction's when `bc` runs it.
 fn proofs_checked(bc: &BlockContext, trx: &SignedTransaction) -> Result<(), String> {
-    let (_, checked) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+    let (_, checked) = bc.verify_proofs(
+        trx.transaction.bytes(),
+        &trx.proofs,
+        None,
+        None,
+        &[],
+        StatedGas::Held,
+    );
     checked
         .map(|checked| bc.proofs_checked(checked))
         .map_err(|e| e.what())
@@ -15479,7 +15493,14 @@ fn a_proof_is_checked_against_the_block_the_transaction_names() {
     };
     let bc = chain.block();
     let check = |trx: SignedTransaction| -> Result<(), String> {
-        let (_, verified) = bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+        let (_, verified) = bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[],
+            StatedGas::Held,
+        );
         verified.map(|_| ()).map_err(|e| e.what())
     };
     let wrong_signature = |result: Result<(), String>| {

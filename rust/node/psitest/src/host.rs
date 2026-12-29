@@ -22,7 +22,7 @@ use psibase::{
     SignedTransaction, TransactionTrace,
 };
 use psinode_native::action_context::empty_action_trace;
-use psinode_native::block_context::BlockContext;
+use psinode_native::block_context::{BlockContext, StatedGas};
 use psinode_native::db_mode::DbMode;
 use psinode_native::error::Error;
 use psinode_native::socket::Socket;
@@ -314,6 +314,7 @@ fn push_transaction(
                 None,
                 Some(&bc),
                 &[],
+                StatedGas::Held,
             );
             for proof_trace in proof_traces {
                 // Who failed it is the run's to say (`fail_trace` reads the mark)

@@ -7,8 +7,7 @@
 //
 // Why they are here and not the library's own: its own print with fprintf
 // before they abort, and a module that links them links the C library's
-// printing with them, which holds floating-point code. A claim's code may
-// hold none, so a verifier linked that way is refused. Told to take them from
+// printing with them, which a verifier has no use for. Told to take them from
 // outside, the library asks the module for these two functions, and a module
 // without them does not link.
 //

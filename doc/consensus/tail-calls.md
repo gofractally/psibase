@@ -184,12 +184,15 @@ the rules of version 0: judged by its admission and compiled for its float profi
 one. The version of a row says where the bytes are and nothing about how they are run by
 their hash. For whoever writes a checker: the limits its code is judged and run under are the
 chain's limits FOR PROOFS (native table 6; `claims-build.md`, 3.2), not those for
-transactions. THE FLOAT PROFILE IS NOTHING SUCH CODE CAN SHOW. The profiles differ in the
+transactions. THE FLOAT PROFILE IS VERSION 0'S, WHATEVER VERSION THE BYTES ARE STORED
+UNDER. The profiles differ in the
 relaxed multiply-add alone (one step under versions 1 and 2, two under version 0:
 `psizam_unfused_madd`, `rust/node/psizam/src/engine/config.rs`), which is a vector operator,
-and code named by its hash holds no vector and no float (`claims.md`, section 7): bytes that
-would answer differently as a service of version 1 or 2 and by their hash are refused by
-their hash, under whichever version they are stored. (Before that rule such bytes were run
+and code named by its hash may hold it (`claims.md`, section 7): bytes that
+answer differently as a service of version 1 or 2 answer by their hash as version 0
+computes, under whichever version they are stored. (While code named by its hash was held
+to no vector and no float, 26 to 29 December 2026, such bytes were refused by their hash.
+Before that rule such bytes were run
 where a claim named them, in two steps, and this paragraph said that the same bytes can
 answer differently the two ways.)
 
@@ -216,7 +219,8 @@ too that no token made before the change is taken. (Followed where code named by
 came to hold no float and no vector: the revision is 2. And where no code came to hold the
 type externref, `claims.md`, section 7: the revision is 3. And where the compiler came to
 be handed a module without its author's custom sections, the same section: the revision is
-4. The token needed nothing any of these times: a node takes one only where the process
+4. And where code named by its hash came to hold floats, vectors and atomic operators
+again: the revision is 5. The token needed nothing any of these times: a node takes one only where the process
 that takes it made the run and remembers it,
 `claims-build.md`, 4.5, so no token outlives the program that made it.)
 
@@ -232,13 +236,12 @@ that takes it made the run and remembers it,
   - (b) is shown with bytes stored under version 2 alone, for each of the three ways in, and
     with bytes stored under version 1 alone. Code that tells the float profiles apart (it
     would accept only where a multiply-add is computed in two steps) returns nothing as the
-    service of version 2 it is, and is refused by its hash for its vector operators, stored
+    service of version 2 it is, and accepts by its hash, stored
     under version 2 or under version 1.
   - (c) is shown in one process, in both orders, each with bytes of its own, with the count
     of what the node compiled: a service of version 2 first and then a claim, and a claim
-    first and then the service. And with the code of the vector operators: refused by its
-    hash before the node compiled it as a service and after, with nothing compiled for the
-    refusal.
+    first and then the service. And with the code of the vector operators: compiled once
+    for its hash and once as the service, each found again by its version.
 - NOT SHOWN by a test: two processes; a module kept on disk, which the nodes of the tests do
   not have (that its key carries the version is read from the code); what is said of the
   token, which is read from the code too (`run_action` of `run_queue.rs` makes it,

@@ -221,10 +221,12 @@ pub mod claim_draws {
 /// on the x86-64 host), and honest code pays it on every jump, foreseen or
 /// not: that is the price of a bound.
 ///
-/// EVERY WEIGHT IS CONSENSUS: a node that gives the engine another number
-/// counts another total for the same run, and accepts a transaction the
-/// others refuse. `doc/consensus/vectors/claim-gas-costs.json` has every
-/// entry.
+/// NO WEIGHT IS CONSENSUS (`doc/consensus/claims.md`, section 7): the
+/// count is what a producer holds a run to and what a wallet is told a
+/// proof needs, and no block is taken or refused by it. A node that gives
+/// the engine another number counts another total for the same run, and
+/// declines or takes a transaction where another producer would not.
+/// `doc/consensus/vectors/claim-gas-costs.json` has every entry.
 ///
 /// An entry of the engine's table is one byte: no weight is over 255, and
 /// the largest here is 128.
@@ -296,14 +298,9 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
         ($weight:expr; $($operator:ident)*) => { $( cost.$operator = $weight; )* };
     }
     // Every load the engine names, at one weight: of an integer, a float
-    // or a vector, atomic or not. (The loads of floats, of vectors and the
-    // atomic ones are in no code this table counts: the code a claim names
-    // holds no float, no vector and no atomic operator, and is refused
-    // where it is admitted for a claim if it does,
-    // `admission::admit_for_a_claim`. They are loads all the same, and no
-    // entry is left to be thought of if that rule is ever changed. Of the
-    // other operators of those families none is weighed: `i8x16.popcnt`
-    // counts 1.)
+    // or a vector, atomic or not. (Of the other operators of floats, of
+    // vectors and the atomic ones none is weighed: `i8x16.popcnt` counts
+    // 1.)
     weigh!(LOAD;
         I32Load I64Load F32Load F64Load
         I32Load8S I32Load8U I32Load16S I32Load16U
@@ -315,13 +312,11 @@ pub fn every_operator_cost() -> wasmtime::OperatorCost {
         V128Load8Splat V128Load16Splat V128Load32Splat V128Load64Splat
         V128Load32Zero V128Load64Zero
         V128Load8Lane V128Load16Lane V128Load32Lane V128Load64Lane);
-    // Every store the engine names, as the loads are and for the reason
-    // said with them. (Of the atomic operators on a memory the 7 loads
-    // and the 7 stores carry these weights. The 49 that read, change and
-    // write (42 `rmw`, 7 `cmpxchg`), the two waits, the notify, the fence
-    // and the 35 on globals, tables and heap objects are in neither list
-    // and count 1. No code this table counts has any of them: an operator
-    // of the prefix 0xFE is refused where code is admitted for a claim.)
+    // Every store the engine names, as the loads are. (Of the atomic
+    // operators on a memory the 7 loads and the 7 stores carry these
+    // weights. The 49 that read, change and write (42 `rmw`, 7
+    // `cmpxchg`), the two waits, the notify, the fence and the 35 on
+    // globals, tables and heap objects are in neither list and count 1.)
     weigh!(STORE;
         I32Store I64Store F32Store F64Store
         I32Store8 I32Store16 I64Store8 I64Store16 I64Store32
@@ -622,7 +617,7 @@ impl EngineHandle {
 /// (`doc/consensus/tail-calls.md`, section 1, (c)).
 ///
 /// 2: the code a claim names holds no float, no vector and no atomic
-/// operator (`admission::admit_for_a_claim`).
+/// operator.
 ///
 /// 3: no code holds the type externref (`admission::module::no_externref`;
 /// gofractally/psibase#3420). A store filled before it could hold the
@@ -632,7 +627,10 @@ impl EngineHandle {
 /// author wrote, but for `psizam.execution` (`stack_meter::with_costs`;
 /// gofractally/psibase#3420). What was compiled before it was compiled
 /// from more than that.
-const ARTIFACT_REVISION: u32 = 4;
+///
+/// 5: the code a claim names may hold what a service's code may: the rule
+/// of 2 is gone.
+const ARTIFACT_REVISION: u32 = 5;
 
 /// Identifies what this build compiles a module into: the engine's source,
 /// this crate, and the target. Part of every key under which a compiled

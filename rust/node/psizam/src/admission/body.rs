@@ -9,7 +9,6 @@
 //! known). The order of the checks is psizam's too, so that a refusal has
 //! psizam's reason.
 
-use crate::admission::claim::Notes;
 use crate::admission::module::{
     is_memory16_profile, no_externref, size_for_type, Body, FuncType, Module, EXNREF, EXTERNREF,
     F32, F64, FUNCREF, I32, I64, MEMORY16_ADDRESS_MASK, PSEUDO, V128,
@@ -241,9 +240,6 @@ struct Validator<'a, 'm, 'w> {
     memory16: bool,
     /// `get_enable_tail_calls(_options)`: by the code version.
     tail_calls: bool,
-    /// No part of the port: what is read that the code a claim names may
-    /// not hold (`claim.rs`). Nothing here reads it.
-    notes: &'w mut Notes,
     /// The function's own result types (`ft.return_types`): those of a
     /// function it tail-calls must be the same.
     results: &'m [u8],
@@ -291,7 +287,6 @@ pub(crate) fn validate<'a, 'm>(
     body: &'m Body,
     ft: &'m FuncType,
     writer: &mut Writer,
-    notes: &mut Notes,
 ) -> R<u32> {
     let local_types = LocalTypes::new(ft, &body.locals)?;
     // `emit_prologue`: parameters plus declared locals, summed in 64 bits.
@@ -320,7 +315,6 @@ pub(crate) fn validate<'a, 'm>(
         local_types,
         memory16: is_memory16_profile(module.execution_profile),
         tail_calls,
-        notes,
         results: &ft.results,
     };
     validator.run(body.size as usize)?;
@@ -391,7 +385,6 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                 invalid,
             )?;
             no_externref(first_byte)?;
-            self.notes.value_type(first_byte);
             Ok(BlockType::Single(first_byte))
         } else if first_byte == 0x63 || first_byte == 0x64 {
             check(policy::TYPED_REFERENCES, "typed references not enabled")?;
@@ -522,7 +515,6 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                 "nested structures validation failure",
             )?;
             let op_byte = self.code.next()?;
-            self.notes.operator(op_byte);
             // `check_in_bounds()` ("code after function end") cannot fail:
             // the control stack is only empty after the function's own end,
             // and that end must be the body's last byte ("function too
@@ -804,7 +796,6 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                         "invalid value type for select",
                     )?;
                     no_externref(valtype)?;
-                    self.notes.value_type(valtype);
                     self.op_stack.pop(I32)?;
                     self.op_stack.pop(valtype)?;
                     self.op_stack.pop(valtype)?;
@@ -1030,7 +1021,6 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
                     policy::NONTRAPPING_FPTOINT,
                     "Non-trapping float-to-int conversions not enabled",
                 )?;
-                self.notes.truncation(sub);
                 // i32 or i64 from f32 or f64, signed or unsigned.
                 let src = if sub & 2 == 0 { F32 } else { F64 };
                 let dest = if sub < 4 { I32 } else { I64 };
@@ -1174,7 +1164,6 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
     fn vector(&mut self) -> R<()> {
         check(policy::SIMD, "SIMD not enabled")?;
         let simd_opcode = self.code.varuint32()?;
-        self.notes.vector(simd_opcode);
         check(
             simd_opcode < 0x100 || policy::RELAXED_SIMD,
             "relaxed SIMD not enabled",
@@ -1264,7 +1253,6 @@ impl<'a, 'm, 'w> Validator<'a, 'm, 'w> {
     fn atomic(&mut self) -> R<()> {
         check(policy::ATOMICS, "atomics not enabled")?;
         let sub = self.code.varuint32()?;
-        self.notes.atomic(sub);
         check(
             sub <= 3 || (0x10..=0x4e).contains(&sub),
             "Illegal atomic instruction",

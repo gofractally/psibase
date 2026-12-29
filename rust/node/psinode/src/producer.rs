@@ -929,8 +929,14 @@ impl Node {
             // with no claim states the budget 0 (B1), and one with a claim
             // is refused, for it has no proof and names no block that is
             // held. What the check left is the transaction's when it runs.
-            let (mut checks, checked) =
-                proof_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+            let (mut checks, checked) = proof_bc.verify_proofs(
+                trx.transaction.bytes(),
+                &trx.proofs,
+                None,
+                None,
+                &[],
+                psinode_native::block_context::StatedGas::Held,
+            );
             match checked {
                 Ok(checked) => bc.proofs_checked(checked),
                 Err(e) => {
