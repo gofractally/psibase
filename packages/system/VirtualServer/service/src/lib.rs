@@ -1214,15 +1214,28 @@ mod service {
             let user = started.payer;
             let sub = tx_cache::billable::get_sub(user);
 
-            // The size: charged to the payer's own fuel, as it always
-            // was (while it had a call of its own, that came before the
-            // first action, where no reserve is named yet). A reserve an
-            // action names pays for the time.
+            // The size: charged WHERE THE TIME AND THE DISK ARE, to the
+            // reserve the transaction is billed to if one was named
+            // (`bill_to_sub`), and to the payer's own fuel otherwise.
+            // ONE RULE, whoever named the reserve and when: the payer's
+            // auth service in the check of the first action's authority
+            // (a credential's reserve, named by `credential`), or an
+            // action of the payer's own. A transaction billed to a
+            // reserve is paid by that reserve, all of it.
+            //
+            // (It was the payer's own fuel whatever was named, from the
+            // day the size was charged here at the end: a transaction a
+            // credential signs was then refused for its bytes wherever
+            // `cred-sys` held no fuel of its own, though the
+            // credential's reserve had been paid for them. While the
+            // size had a call of its own, after the check of the first
+            // authority and before the first action, a reserve named in
+            // that check paid it and one named by an action did not.)
             let amount_bytes = started.net_bytes as u64;
             let amount_bits = amount_bytes.checked_mul(8).expect("network usage overflow");
             let raw_cost = RateLimitPricing::get_assert(Net).consume(amount_bits);
             let amount = to_i64(amount_bytes, "Consumed network bandwidth");
-            bill_rate_limited(Net, user, None, amount, raw_cost);
+            bill_rate_limited(Net, user, sub.clone(), amount, raw_cost);
 
             // The time, and the stated gas with it
             let mut pricing = RateLimitPricing::get_assert(Cpu);
