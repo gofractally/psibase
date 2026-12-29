@@ -59,7 +59,10 @@ nothing: whether a person lets a package run is the host's to ask.
 Code that many apps share is kept once: `host::sealed_run_shared(package, module, hash,
 method, records, args)` runs the module of ANOTHER package's site for the asking plugin's
 app. The module is named by the SHA-256 of its bytes, and the host hands the vault the
-file only if it has that hash. The key is the asking app's, as above.
+file only if it has that hash. The key is the asking app's, as above. A sealed module may
+also call up to four libraries, each a sealed module that its import names by package,
+name and hash; the host fetches one when the vault says its runner lacks it, by the same
+rule. A library gets no key and no records, and the key stays the calling module's.
 
 Built in the browser's host and the browser's vault only. The interface a sealed module is
 built to, the key and the checks are in `packages/user/Vault/README.md`, "Sealed runs";

@@ -278,3 +278,75 @@ describe("the host call `sealed_run_shared`", () => {
         expect(reads.asked).toEqual([]);
     });
 });
+
+describe("the libraries a sealed module calls", () => {
+    const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const library = (from: string, module: string, mark: number) => ({ package: from, module, bytes: Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 3, mark]) });
+    const PROVER = library("tools", "prove", 1);
+    const CURVE = library("range-proof", "curve.v2", 2);
+    const lacks = (one: ReturnType<typeof library>, hash = sha(one.bytes)): AppKeySaid => ({ ok: false, code: "invalid-input", detail: { reason: "library-needed", package: one.package, module: one.module, hash } });
+    const calling = (libraries: ReturnType<typeof library>[]): Vault => (request, holds) => {
+        if (request.module) holds.add(request.hash);
+        for (const bytes of request.libraries ?? []) holds.add(sha(bytes));
+        if (!holds.has(request.hash)) return { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
+        const lacking = libraries.find((one) => !holds.has(sha(one.bytes)));
+        return lacking ? lacks(lacking) : { ok: true, value: { result: request.args, sealed: [] } };
+    };
+    const SITE = { "notes/amounts": MODULE, "tools/prove": PROVER.bytes, "range-proof/curve.v2": CURVE.bytes };
+
+    it("fetches each library the vault says it lacks from the package the vault names, and hands the vault its bytes alone, one round a library", async () => {
+        const h = made(calling([PROVER, CURVE]), { site: SITE });
+        expect(await h.ask("notes", SUM)).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [] } });
+        expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm", "tools/client/sealed/prove.wasm", "range-proof/client/sealed/curve.v2.wasm"]);
+        const request = { op: "ks/sealed-run", app: "notes", hash: HASH, method: "sum", records: [RECORD], args: ARGS };
+        expect(h.asked).toEqual([request, { ...request, module: MODULE }, { ...request, libraries: [PROVER.bytes] }, { ...request, libraries: [CURVE.bytes] }]);
+        expect(await h.ask("notes", SUM)).toMatchObject({ method: "ok" });
+        expect(h.asked).toHaveLength(5);
+        expect(h.fetched).toHaveLength(3);
+    });
+
+    it("hands the vault nothing of a library whose package's site has another build, or has none, and says which", async () => {
+        const other = made(calling([PROVER]), { site: { ...SITE, "tools/prove": CURVE.bytes } });
+        expect(String((await other.ask("notes", SUM))?.value)).toBe(`host: sealed_run: tools's sealed module prove is not the build that is named: its site has ${sha(CURVE.bytes)}, and ${sha(PROVER.bytes)} is named`);
+        expect(other.asked).toHaveLength(2);
+        const none = made(calling([PROVER]), { site: { "notes/amounts": MODULE } });
+        expect(String((await none.ask("notes", SUM))?.value)).toBe("host: sealed_run: tools has no sealed module prove on its site (/client/sealed/prove.wasm)");
+        expect(none.asked).toHaveLength(2);
+    });
+
+    it("stops where the vault lacks a library it was handed, or a fifth, and says the run did not happen", async () => {
+        let rounds = 0;
+        const never = made((request) => {
+            if (++rounds > 20) throw new Error("asked without end");
+            return request.module || request.libraries ? lacks(PROVER) : { ok: false, code: "invalid-input", detail: { reason: "module-needed" } };
+        }, { site: SITE });
+        const said = await never.ask("notes", SUM);
+        expect(said?.method).toBe("error");
+        expect(String(said?.value)).toBe("host: sealed_run: amounts calls the library prove of tools, which the vault did not take");
+        expect(never.asked).toHaveLength(3);
+        const five = Array.from({ length: 5 }, (_, i) => library("tools", `part${i}`, 10 + i));
+        const many = made(calling(five), { site: { "notes/amounts": MODULE, ...Object.fromEntries(five.map((one) => [`tools/${one.module}`, one.bytes])) } });
+        expect(String((await many.ask("notes", SUM))?.value)).toBe("host: sealed_run: amounts calls the library part4 of tools, which the vault did not take");
+        expect(many.asked).toHaveLength(6);
+        expect(many.fetched).toHaveLength(5);
+    });
+
+    it.each([
+        ["a package that is no app's name", { package: "Tools" }],
+        ["a module's name that is none", { module: "../prove" }],
+        ["a hash that is none", { hash: "5e".repeat(31) }],
+        ["no package", { package: undefined }],
+    ])("fetches nothing for a library named with %s", async (_what, wrong) => {
+        const h = made((request) => (request.module ? { ok: false, code: "invalid-input", detail: { reason: "library-needed", package: "tools", module: "prove", hash: sha(PROVER.bytes), ...wrong } } : { ok: false, code: "invalid-input", detail: { reason: "module-needed" } }), { site: SITE });
+        expect(String((await h.ask("notes", SUM))?.value)).toBe("host: the vault's answer was not understood");
+        expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm"]);
+        expect(h.asked).toHaveLength(2);
+    });
+
+    it("does the same for a module another package publishes", async () => {
+        const h = made(calling([CURVE]), { site: { ...SITE, "tools/prove": MODULE } });
+        expect(await h.ask("notes", PROVE, SHARED)).toMatchObject({ method: "ok" });
+        expect(h.fetched).toEqual(["tools/client/sealed/prove.wasm", "range-proof/client/sealed/curve.v2.wasm"]);
+        expect(h.asked.map((request) => request.app)).toEqual(["notes", "notes", "notes"]);
+    });
+});

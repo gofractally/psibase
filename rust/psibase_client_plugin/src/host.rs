@@ -947,6 +947,12 @@ pub fn sealed_run_shared_fault(
 /// plugin is answered the module's `result` and the `sealed` bytes. The
 /// module decides what its result says.
 ///
+/// A MODULE MAY CALL LIBRARIES that other packages publish: sealed
+/// modules its imports name by package, name and the hash of their bytes
+/// (packages/user/Vault/README.md, "A library a module calls"). The host
+/// fetches them; a library gets no key and no records, and the key stays
+/// this module's.
+///
 /// At most [`MAX_SEALED_RECORDS`] records, and [`MAX_SEALED_INPUT`] bytes
 /// of records and arguments together. It is done for what the app's own
 /// view asked its plugin or the plugin does by itself, never for a
@@ -985,8 +991,9 @@ pub fn sealed_run(
 /// module seals for this app opens for this app running those bytes
 /// alone, and not for the publisher's own app or any other app that runs
 /// them. What comes out is whatever the module's methods say: an app that
-/// needs rules of its own has a module of its own, which may call shared
-/// code as a library (packages/user/Vault/README.md, "Sealed runs").
+/// needs rules of its own has a module of its own, which calls shared
+/// code as a library (packages/user/Vault/README.md, "A library a module
+/// calls").
 /// Fails `host` also where the package's site has another build than the
 /// one named.
 pub fn sealed_run_shared(

@@ -49,7 +49,7 @@ import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDige
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { readOwnLogin } from "./passkey/own-login";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
-import { moduleIsTheOneNamed, sealedRun, sealedRunAsked } from "./sealed/op";
+import { librariesOffered, moduleIsTheOneNamed, sealedRun, sealedRunAsked } from "./sealed/op";
 import { dropRunner, prepareModule } from "./sealed/runner-client";
 import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf, withSealedRunKey } from "./session";
 import * as store from "./store";
@@ -708,7 +708,7 @@ export type KeyStoreOp =
     | { op: "ks/child-public"; xpub: string; child: string }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
     /** Safety: the key that opens and seals is the account's in `app` for `hash` alone, so no other app and no other bytes read what a module sealed (README, "Sealed runs"). */
-    | { op: "ks/sealed-run"; account: string; app: string; hash: string; module?: Uint8Array; method: string; records: string[]; args: string }
+    | { op: "ks/sealed-run"; account: string; app: string; hash: string; module?: Uint8Array; libraries?: Uint8Array[]; method: string; records: string[]; args: string }
     /** A key the caller holds, to be kept from now on. */
     /**
      * The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are
@@ -990,7 +990,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
                 throw e;
             });
             try {
-                await prepareModule(bytesToHex(asked.hash), asked.module);
+                await prepareModule(bytesToHex(asked.hash), asked.module, await librariesOffered(asked));
                 const out = await withSealedRunKey(account, app, v, asked.hash, (key) => sealedRun(key, asked));
                 if (!out) throw noPortable(account);
                 return out;

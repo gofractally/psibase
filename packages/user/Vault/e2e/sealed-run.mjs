@@ -69,7 +69,9 @@ window.ask = (request, service = "host") => new Promise((resolve) => {
     const id = crypto.randomUUID();
     waiting.set(id, resolve);
     setTimeout(() => waiting.delete(id) && resolve({ ok: false, code: "unavailable", message: "the vault did not answer" }), 30000);
-    if (typeof request.module === "string") request.module = Uint8Array.from(atob(request.module), (c) => c.charCodeAt(0));
+    const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    if (typeof request.module === "string") request.module = bytes(request.module);
+    if (request.libraries) request.libraries = request.libraries.map(bytes);
     document.getElementById("vault").contentWindow.postMessage({ type: "vault-request", id, service, account: "host", request }, VAULT);
 });
 </script>`;
@@ -203,6 +205,32 @@ const walk = async (name) => {
         for (let i = 0; i < 3; i++) counted.push((await run(kit.sealedModule({ run: kit.RUN.answersHowOftenItsInstanceRan }), "count", [], "")).value?.result);
         step(counted.every((count) => count === "01000000"), "each call is an instance of its own: nothing is kept from one call to the next", counted);
         step(reasonOf(await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(test), module: base64(test), method: "wrap", records: [], args: "" })) === "answered" && reasonOf(await supervisor.evaluate((r) => window.ask(r, "notes"), { op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(test), method: "wrap", records: [], args: "" })) === "invalid-input", "an app's own request for a sealed run is refused: only Supervisor's host asks");
+
+        const library = kit.sealedModule({ onlyChangesTheHash: 9 });
+        const caller = kit.sealedModule({ imports: [{ library: kit.libraryName(sha256(library)) }], run: kit.CALLS.andAnswersWhatItSaid(0) });
+        const lacking = await run(caller, "wrap", [], hexOf(Buffer.from("through a library")));
+        step(reasonOf(lacking) === "invalid-input/library-needed" && lacking.detail.package === "tools" && lacking.detail.module === "prove" && lacking.detail.hash === sha256(library), "a module that calls a library is not run while the runner lacks the library: the vault says which one, by package, module and hash", lacking);
+        const wrongBytes = await run(caller, "wrap", [], "", { libraries: [base64(other)] });
+        step(reasonOf(wrongBytes) === "invalid-input/library-needed", "bytes that are not the library named leave it lacking: the vault names a library by the hash it makes of the bytes", wrongBytes);
+        const called = await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(caller), libraries: [base64(library)], method: "wrap", records: [], args: hexOf(Buffer.from("through a library")) });
+        step(called.ok && called.value.sealed.length === 1, "handed the library's bytes, the module calls it, and what the library answered is sealed for the module", called);
+        const viaLibrary = called.ok ? called.value.sealed[0] : "";
+        const opened = await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(caller), method: "reveal", records: [viaLibrary], args: "" });
+        step(opened.ok && Buffer.from(opened.value.result, "hex").includes(Buffer.from("through a library")), "the same module opens it through the library again, named by its hash alone: the runner kept both", opened);
+        step(reasonOf(await run(library, "reveal", [viaLibrary], "")) === "invalid-input/not-sealed-here", "the library run as a module opens nothing the calling module sealed: the key is the calling module's");
+        step(reasonOf(await run(caller, "reveal", [viaLibrary], "", { app: "chat" })) === "invalid-input/not-sealed-here", "another app that runs the same module and library opens nothing of it");
+        const second = kit.sealedModule({ imports: [{ library: kit.libraryName(sha256(library), "range-proof", "prove.v2") }], run: kit.CALLS.andAnswersWhatItSaid(0), onlyChangesTheHash: 3 });
+        const shared = await run(second, "wrap", [], hexOf(Buffer.from("x")), { app: "chat" });
+        step(shared.ok && shared.value.sealed.length === 1, "another app's module that names the same library is not asked for it: one compiled copy serves both", shared);
+        const twice = kit.sealedModule({ imports: [{ library: kit.libraryName(sha256(kit.sealedModule({ run: kit.RUN.answersHowOftenItsInstanceRan }))) }], run: kit.CALLS.twiceAndAnswersWhatItSaidLast(0) });
+        const counts = [];
+        for (let i = 0; i < 2; i++) counts.push((await run(twice, "count", [], "", { libraries: [base64(kit.sealedModule({ run: kit.RUN.answersHowOftenItsInstanceRan }))] })).value?.result);
+        step(counts.every((count) => count === "02000000"), "a library has one instance for a run and a new one for the next: two calls in a run count 2, every run", counts);
+        const viaTrap = kit.sealedModule({ imports: [{ library: kit.libraryName(sha256(kit.sealedModule({ run: kit.RUN.traps }))) }], run: kit.CALLS.andAnswersWhatItSaid(0) });
+        step(reasonOf(await run(viaTrap, "wrap", [], "", { libraries: [base64(kit.sealedModule({ run: kit.RUN.traps }))] })) === "invalid-input/module-failed", "a library that traps fails the run, and the runner goes on");
+        const top = kit.sealedModule({ imports: [{ library: kit.libraryName(sha256(caller), "tools", "middle") }], run: kit.CALLS.andAnswersWhatItSaid(0) });
+        step(reasonOf(await run(top, "wrap", [], "")) === "invalid-input/module-refused", "a library that itself calls a library is refused as one");
+        step(reasonOf(await run(kit.sealedModule({ imports: [{ library: `lib:tools/prove@${"5e".repeat(31)}` }] }), "wrap", [], "")) === "invalid-input/module-refused", "an import that names no library by a whole hash is refused");
 
         if (fs.existsSync(example)) {
             const sum = fs.readFileSync(example);

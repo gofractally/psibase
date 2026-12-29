@@ -641,6 +641,7 @@ that reads it, and no other app reads it by serving the same code.
 | `app` | the app whose plugin asks: Supervisor's word, from the broker's stamp |
 | `hash` | SHA-256 of the module's bytes, hex |
 | `module` | the module's bytes (a `Uint8Array`); optional, sent when the vault answers `module-needed` |
+| `libraries` | the bytes of libraries the module calls (at most four `Uint8Array`s); optional, sent when the vault answers `library-needed` |
 | `method` | 1 to 64 of `a-z`, `0-9` and `_`, the first a letter |
 | `records` | the sealed records, hex; at most 4096 |
 | `args` | the public arguments, hex |
@@ -656,7 +657,9 @@ What the vault does, in order:
 2. Opens the account's vault as `ks/app-decap` does: `locked`, `not-here`
    with `partition: true` and `no-secret` mean what they mean there.
 3. Has the runner compile the module, or use the compiled one it holds for
-   `hash`.
+   `hash`. Each of `libraries` is hashed here and compiled the same way,
+   kept under the hash of its own bytes. A library the module names that
+   the runner does not hold refuses the call (`library-needed`).
 4. Makes the key and opens every record. One that does not open refuses the
    whole call.
 5. Hands the opened records and `args` to the module, in the runner.
@@ -667,6 +670,7 @@ A refusal that is about the request is `invalid-input` with `detail.reason`:
 | `reason` | What happened |
 |---|---|
 | `module-needed` | the runner holds no module for `hash`: ask again with `module` |
+| `library-needed` | the runner lacks a library the module calls: `detail.package`, `detail.module` and `detail.hash` name it as the module's import does. Ask again with its bytes in `libraries` |
 | `not-this-module` | `module` is not the bytes `hash` names |
 | `module-refused` | the bytes are not a sealed module (the interface, below) |
 | `module-failed` | the module trapped, answered outside its memory, or did not answer in 10 seconds |
@@ -721,10 +725,12 @@ Supervisor's page
 - The runner's page takes that one port from the vault's frame directly
   above it and from nothing else, once.
 - Each call runs in a fresh instance, whose memory is wiped when the call
-  is over. Nothing is kept from one call to the next, so one account's
-  records are never in memory with another's.
-- The runner keeps the compiled modules it used last, at most 8, under the
-  hashes the vault's worker computed.
+  is over. So does each library the call uses. Nothing is kept from one
+  call to the next, so one account's records are never in memory with
+  another's.
+- The runner keeps the compiled modules it used last, at most 16, under the
+  hashes the vault's worker computed. A library is one of them: one
+  compiled copy serves every module, of every app, that names its hash.
 - One request is with the runner at a time. A module that does not answer
   in 10 seconds is stopped by destroying the runner; the next call makes a
   new one. The page is not blocked meanwhile: the module runs in a worker.
@@ -737,7 +743,8 @@ This is all a module needs to do to be run. An example in Rust is
 `examples/sealed-sum`.
 
 ```text
-imports: sealed.random(ptr: u32, len: u32)     fills len bytes at ptr; the only import allowed
+imports: sealed.random(ptr: u32, len: u32)     fills len bytes at ptr
+         "lib:<package>/<module>@<hash>".run    a library's `run` (below); no other import is allowed
 exports: memory                                the module's one memory; it states its most pages, at most 256 (16 MiB)
          alloc(len: u32) -> u32                a place for len bytes; 0: no room; there is no free
          version() -> u32                      1
@@ -748,14 +755,62 @@ input:   u32le(count) || count x (u32le(len) || opened record) || arguments
 output:  u32le(count) || count x (u32le(len) || record to seal) || public result
 ```
 
-- No start function, and no other import: a module with either is refused
-  before any of it runs.
+- No start function, and no import but randomness and libraries: a module
+  with either is refused before any of it runs.
 - The method's name and the input are written into memory the module gave
   from `alloc`. The output is read from the module's memory.
 - A module is at most 8 MiB. The input (the count, each opened record after
   its length, the arguments) is at most 4 MiB, and so is the output.
 - The module decides what its result says. The opened records are the
   module's to read; what leaves is only what it puts in the output.
+
+### A library a module calls
+
+*(The owner, 2026-12-29.)* Code that many apps need, such as a prover, is
+published once as a module, and each app's own module calls it. The app's
+module stays small: its own rules about what may come out. A library is an
+ordinary sealed module of the interface above that imports nothing but
+`sealed.random`. One level: a library calls no library.
+
+```wat
+(import "lib:range-proof/prove@9f2c…64 hex in all…" "run"
+        (func $prove (param i32 i32 i32 i32) (result i64)))
+```
+
+```rust
+// The line with the hash can be written by a build script that hashes the file.
+#[link(wasm_import_module = "lib:range-proof/prove@9f2c…64 hex in all…")]
+extern "C" {
+    #[link_name = "run"]
+    fn prove(method: *const u8, method_len: usize, input: *const u8, input_len: usize) -> u64;
+}
+```
+
+- **The import names the library by the whole hash of its bytes.**
+  `<package>` is the app whose site has the file,
+  `/client/sealed/<module>.wasm`; `<hash>` is its SHA-256, 64 of `0-9` and
+  `a-f`. The package and the name say where the bytes are fetched; the
+  hash says which bytes run. A module names at most four libraries.
+- **The key does not change**: the account, the app, and the hash of the
+  module that was run. That module's bytes hold its libraries' hashes, so
+  its own hash fixes them too: a library cannot be swapped without changing
+  the module, and a changed module opens nothing.
+- **A library gets no key and no records.** It is handed the bytes the
+  module passes and answers bytes. The runner frames nothing for it: what
+  the two say to each other is theirs to define.
+- **The call** has `run`'s own shape. The module passes a method's name and
+  an input, both in its own memory. The runner copies them into the
+  library, runs the library's `run`, and copies the answer into memory it
+  asks of the module's `alloc`. The module gets `(ptr << 32) | len` of that
+  copy. A library's refusal comes back as it is: `ptr` 0 and the library's
+  code. An answer of no bytes is `ptr` 1 and `len` 0, and nothing is
+  written.
+- **A library that fails, fails the run** (`module-failed`): a trap, an
+  answer outside its memory or over 4 MiB, no room, a refusal without a
+  code. So does a module that hands a library what is not within its own
+  memory, more than 4 MiB, or a method that is none.
+- A library has one instance for a run, made when the run first calls it.
+  The 10 seconds are the whole run's.
 
 ### From a plugin
 
@@ -781,14 +836,18 @@ So the key is the asker's: the publisher's own app, or any other app that
 runs the same bytes, opens nothing of it. The runner keeps one compiled copy
 of those bytes for every app that names them. What comes out is whatever
 the module's methods say: an app that needs rules of its own has a module of
-its own.
+its own, which calls the shared code as a library (above).
+
+Where the vault answers `library-needed`, Supervisor fetches the library
+from the package the vault names, hands the vault its bytes only if they
+have the hash named, and asks again: one round a library.
 
 ### What is tested, and what is not built
 
 - `ui/src/sealed/*.test.ts` and `ui/src/sealed-run-ops.test.ts`: the key,
-  a record, the module checks, the runner, and the call against the real
-  store. Another module, app, account or network, and a changed record,
-  each open nothing.
+  a record, the module checks, the runner, a module's call of a library,
+  and the call against the real store. Another module, app, account or
+  network, and a changed record, each open nothing.
 - `e2e/sealed-run.mjs`: the built pages in Chromium and WebKit, run by hand.
   It is a harness, not a chain: a local server stands in for the node. It
   serves `ui/dist` with the headers the node sends a site's file and the
