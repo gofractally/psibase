@@ -874,6 +874,20 @@ async fn event_loop(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_line = String::new();
     let vault_gate = node.chain.system_context().vault_gate.clone();
+    // THE UNLOCK OF THE VAULT, AND ITS LOCK, IS AN EVENT OF THIS LOOP: the
+    // gate tells it from the thread that unlocked (an admin's sign-in, on
+    // the HTTP thread), and the turn that follows takes or leaves the
+    // producer's name, below. The loop read the gate once per turn and
+    // nothing it waited on was the unlock: an idle node acted on it at
+    // its next turn for something else, up to the ten seconds of the
+    // usage counters later, and what an admin did in that time met a
+    // chain that had made no block since the node's start
+    // (gofractally/psibase#3474).
+    let vault_changed = std::sync::Arc::new(tokio::sync::Notify::new());
+    {
+        let changed = vault_changed.clone();
+        vault_gate.on_change(move || changed.notify_one());
+    }
     let mut no_key = vault_gate.closed();
     let mut wanted_producer = settings.producer;
     // The node's own timers (`Node::poll_timers`).
@@ -914,6 +928,9 @@ async fn event_loop(
             // A write refused on another thread ends this wait; one refused
             // in a turn of this thread is seen at the end of that turn.
             _ = storage_full.refused() => Ok(Some(Exit::StorageFull)),
+            // The vault was unlocked or locked: nothing is done here, the
+            // gate is read at the end of every turn.
+            _ = vault_changed.notified() => Ok(None),
             _ = std::future::ready(()), if due => node.on_deadline().map(|()| None),
             Some((peer, ok)) = sent_rx.recv() => node.on_sent(peer, ok).map(|()| None),
             Some(task) = tasks_rx.recv() => {

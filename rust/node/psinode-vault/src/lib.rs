@@ -390,11 +390,20 @@ pub struct NodeVault {
 /// without the vault's lock: closed while the node enforces the rule and
 /// the vault is not unlocked. A program that links the vault and does not
 /// enforce (the tester, a test of one crate) is never closed.
+///
+/// WHOEVER ACTS ON THE GATE IS TOLD WHEN IT CHANGES ([`Gate::on_change`]):
+/// the node's loop reads the gate between two events, and on a node that
+/// is idle the next event can be seconds away. The unlock itself is its
+/// event.
 #[derive(Default)]
 pub struct Gate {
     enforced: std::sync::atomic::AtomicBool,
     unlocked: std::sync::atomic::AtomicBool,
+    told: std::sync::Mutex<Option<Told>>,
 }
+
+/// What a change of the gate calls ([`Gate::on_change`]).
+type Told = Box<dyn Fn() + Send + Sync>;
 
 impl Gate {
     /// What the node answers on every host but x-admin's while closed.
@@ -411,6 +420,31 @@ impl Gate {
     pub fn closed(&self) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         self.enforced.load(Acquire) && !self.unlocked.load(Acquire)
+    }
+
+    /// `tell` is called each time the vault is unlocked or locked from
+    /// now on, and not when a sign-in or a lock leaves it as it was. It
+    /// is called on the thread that unlocked or locked, which holds the
+    /// vault: it must not wait, and must not ask the vault anything. One
+    /// is kept, the last that was given. The node's loop gives one that
+    /// wakes it (psinode, `run.rs`), so that the node takes or leaves its
+    /// producer's name at the unlock or the lock, and not at the loop's
+    /// next turn for something else (gofractally/psibase#3474).
+    pub fn on_change(&self, tell: impl Fn() + Send + Sync + 'static) {
+        *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(tell));
+    }
+
+    /// The vault is unlocked, or is not, from now on: whoever asked is
+    /// told if that is a change.
+    fn set_unlocked(&self, unlocked: bool) {
+        let was = self
+            .unlocked
+            .swap(unlocked, std::sync::atomic::Ordering::AcqRel);
+        if was != unlocked {
+            if let Some(tell) = &*self.told.lock().unwrap_or_else(|e| e.into_inner()) {
+                tell();
+            }
+        }
     }
 }
 
@@ -486,10 +520,11 @@ impl NodeVault {
     }
 
     fn set_master(&mut self, master: Option<[u8; 32]>) {
-        self.gate
-            .unlocked
-            .store(master.is_some(), std::sync::atomic::Ordering::Release);
+        let unlocked = master.is_some();
         self.master = master;
+        // (After the key is in its place: whoever is told may be on
+        // another thread and reads the gate at once.)
+        self.gate.set_unlocked(unlocked);
     }
 
     pub fn damaged(&self) -> Option<&str> {

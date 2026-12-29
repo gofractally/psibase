@@ -366,4 +366,9 @@ fn a_node_whose_vault_is_unlocked_starts_its_term_at_once() {
     );
     // The node ran until the test ended it.
     assert_eq!(code, Ok(0), "\n{log}");
+    // (For whoever reads a run's output: how far under the bound it was.)
+    println!(
+        "the term's first line was in the log {:?} after the unlock",
+        seen.term_after.expect("asserted above")
+    );
 }
