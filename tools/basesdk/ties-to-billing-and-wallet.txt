@@ -16,6 +16,10 @@ cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig i
          Minimal's closure through Host and Producers: the closure reached billing by it too
 cut      Supervisor named Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
+cut      packages/system/Credentials/Cargo.toml named VirtualServer. The service asks
+         `transact` which account bills and calls that one (BY NAME, ON THE INVITE ROAD,
+         below); the package names Tokens and Nft still. A chain has credentials, and so
+         invites, with no billing service on it
 stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
 stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
          it through Minimal): tests of Tokens and of Relay on this set use `vserver`
@@ -56,6 +60,13 @@ service  packages/user/Ipfs/query-service/src/lib.rs:594-634, `billed` and `quot
          `vserver` has code, and its price when it has. Without it: no price, no fault
 no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of tests only
 no tie   no install or boot script of a package of the closure calls one of the four
+
+BY NAME, ON THE INVITE ROAD (not of the closure: Credentials, the invite service, x-signup)
+cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its name
+         (`is_billing_enabled` and `bill_to_sub` for a credential's transaction,
+         `del_res_sub` when a credential is consumed). It calls the account `transact`
+         names (`getBillingService`), and none where `transact` names nobody
+         (gofractally/psibase#3553, #3559)
 
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
