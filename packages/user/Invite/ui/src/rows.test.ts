@@ -115,14 +115,14 @@ describe("the acceptance page of a HOST's invite (a network's own sign-up made i
 
 describe("the acceptance page of a PERSON's invite", () => {
     // The record as the invite's own document gives it: the favor as the bare steps its record holds, the token's amounts as before.
-    const record = { inviter: "dan", fuel: "100 psi", gift: "100 psi", favor: "2000000" };
+    const record = { inviter: "alice", fuel: "100 psi", gift: "100 psi", favor: "2000000" };
     const GIVEN = [
         { name: "Fuel to get started", note: "", amount: "100 psi" },
         { name: "Welcome gift", note: "", amount: "100 psi" },
     ];
     it("is led by the inviter's @name, and lists the fuel, the gift and THAT there is a favor from them: no amount of it, no unit", () => {
-        expect(headOf(false, "dan", "open", "has invited you to example", "example")).toEqual({ account: "dan", words: "has invited you to example" });
-        expect(giveRows(false, record)).toEqual([...GIVEN, { name: "Favor from @dan", note: FAVOR_AT_ACCEPT, amount: "" }]);
+        expect(headOf(false, "alice", "open", "has invited you to example", "example")).toEqual({ account: "alice", words: "has invited you to example" });
+        expect(giveRows(false, record)).toEqual([...GIVEN, { name: "Favor from @alice", note: FAVOR_AT_ACCEPT, amount: "" }]);
     });
     it("says nothing of a favor where the record holds none (a network with no favor service): the fuel and the gift alone", () => {
         expect(giveRows(false, { ...record, favor: "" })).toEqual(GIVEN);
@@ -132,7 +132,7 @@ describe("the acceptance page of a PERSON's invite", () => {
     });
     it("an invite nobody has a record of names nobody", () => {
         expect(headOf(false, "", "unknown", "No such invitation", "example")).toEqual({ account: "", words: "No such invitation" });
-        expect(headOf(true, "dan", "unknown", "No such invitation", "example")).toEqual({ account: "", words: "No such invitation" });
+        expect(headOf(true, "alice", "unknown", "No such invitation", "example")).toEqual({ account: "", words: "No such invitation" });
     });
 });
 
@@ -157,8 +157,8 @@ describe("the list of one's own invites", () => {
 
 describe("the refusal when an invitation's fuel did not cover the account", () => {
     it("names the person to ask for a person's invite, and for a HOST's names nobody and asks nobody: the sign-up is started again", () => {
-        const person = outOfFuel(false, "dan");
-        expect(person).toContain("Ask @dan for a new invitation.");
+        const person = outOfFuel(false, "alice");
+        expect(person).toContain("Ask @alice for a new invitation.");
         const host = outOfFuel(true, "signupsvc");
         expect(host).toBe("The account was not created: the fuel that comes with this sign-up did not cover the cost. Start the sign-up again.");
         expect(host).not.toMatch(/@|invited|Ask /);
