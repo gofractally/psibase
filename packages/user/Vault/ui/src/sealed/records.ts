@@ -1,6 +1,6 @@
 import { utf8ToBytes } from "@noble/hashes/utils";
 
-import { K, type Scope } from "../derive";
+import { K, type Scope, accountNumber } from "../derive";
 
 export const SEALED_RUN_KIND = 15;
 export const RECORD_VERSION = 1;
@@ -10,12 +10,16 @@ export const RECORD_OVERHEAD = 1 + NONCE + TAG;
 const DOMAIN = utf8ToBytes("psibase/vault/sealed-run/v1");
 
 /**
- * Safety: the key is made from the vault secret, the network, the account and the SHA-256 of the module's bytes,
- * so what one module sealed opens for no other module, account or network.
+ * Safety: the key is made from the vault secret, the network, the account, the app and the SHA-256 of the module's
+ * bytes, so what one app's module sealed opens for no other app, module, account or network.
  */
-export const sealedRunKey = (p: Uint8Array, scope: Scope, moduleHash: Uint8Array): Uint8Array => {
+export const sealedRunKey = (p: Uint8Array, scope: Scope, app: string, moduleHash: Uint8Array): Uint8Array => {
     if (!(moduleHash instanceof Uint8Array) || moduleHash.length !== 32) throw new Error("a module's hash must be 32 bytes");
-    return K(p, "vault secret", scope, SEALED_RUN_KIND, moduleHash);
+    const number = accountNumber(app);
+    if (number === 0n) throw new Error("the app is not an account's name");
+    const of = new Uint8Array(8);
+    new DataView(of.buffer).setBigUint64(0, number, true);
+    return K(p, "vault secret", scope, SEALED_RUN_KIND, of, moduleHash);
 };
 
 export const recordKey = (key: Uint8Array): Promise<CryptoKey> => crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);

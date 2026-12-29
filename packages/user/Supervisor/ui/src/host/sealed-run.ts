@@ -13,7 +13,7 @@ const HEX = /^(?:[0-9a-f]{2})*$/;
 
 export const sealedModulePath = (module: string) => `/client/sealed/${module}.wasm`;
 
-export type SealedRunRequest = { op: "ks/sealed-run"; hash: string; module?: Uint8Array; method: string; records: string[]; args: string };
+export type SealedRunRequest = { op: "ks/sealed-run"; app: string; hash: string; module?: Uint8Array; method: string; records: string[]; args: string };
 export type SealedRunAsked = { module: string; method: string; records: string[]; args: string };
 export type SealedAnswer = { declined: number; result: string; sealed: string[] };
 type Door = (request: SealedRunRequest) => Promise<AppKeySaid>;
@@ -55,7 +55,7 @@ export const sealedRunAnswer = (asked: SealedRunAsked, said: AppKeySaid): Sealed
                     throw new Error(failure("host", "sealed_run: the module refused without a code of its own"));
                 }
                 case "not-sealed-here":
-                    throw new Error(failure("host", `sealed_run: record ${Number(said.detail.index)} was not sealed by ${asked.module} for this account, or was changed`));
+                    throw new Error(failure("host", `sealed_run: record ${Number(said.detail.index)} was not sealed by ${asked.module} for this app and account, or was changed`));
                 case "module-refused":
                     throw new Error(failure("host", `sealed_run: ${asked.module} is not a sealed module: ${about}`));
                 case "module-failed":
@@ -72,7 +72,8 @@ const hashOf = async (bytes: Uint8Array) => Array.from(new Uint8Array(await cryp
 
 /**
  * Safety: a plugin's sealed module is a file of the plugin's own app's site, by the broker's stamp for the app, and
- * the vault is told the hash of the bytes that were fetched; the vault checks that hash against the bytes itself.
+ * the vault is told that app and the hash of the bytes that were fetched: the app is in the key, so one app's plugin
+ * opens nothing another app sealed, and the vault checks the hash against the bytes itself.
  */
 export class SealedModules {
     private readonly fetched = new Map<string, Promise<{ hash: string; bytes: Uint8Array }>>();
@@ -100,7 +101,7 @@ export class SealedModules {
 
     async run(app: string, asked: SealedRunAsked, door: Door): Promise<SealedAnswer> {
         const { hash, bytes } = await this.of(app, asked.module);
-        const request: SealedRunRequest = { op: "ks/sealed-run", hash, method: asked.method, records: asked.records, args: asked.args };
+        const request: SealedRunRequest = { op: "ks/sealed-run", app, hash, method: asked.method, records: asked.records, args: asked.args };
         let said = await door(request);
         if (!said.ok && said.code === "invalid-input" && said.detail?.reason === "module-needed") said = await door({ ...request, module: bytes });
         return sealedRunAnswer(asked, said);

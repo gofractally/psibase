@@ -139,7 +139,7 @@ const walk = async (name) => {
         const runners = () => page.frames().filter((frame) => frame.url() === `http://vault.${root}/runner.html`);
         const ask = (request) => supervisor.evaluate((r) => window.ask(r), request);
         const run = (module, method, records, args, more = {}) =>
-            ask({ op: "ks/sealed-run", account: "alice", hash: sha256(module), module: base64(module), method, records, args, ...more });
+            ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(module), module: base64(module), method, records, args, ...more });
         const reasonOf = (said) => (said.ok ? "answered" : `${said.code}${said.detail?.reason ? `/${said.detail.reason}` : ""}`);
 
         step((await vault().evaluate(() => self.isSecureContext && !!crypto.subtle)) === true, "the vault's frame is a secure context under this name");
@@ -153,7 +153,7 @@ const walk = async (name) => {
         step(wrapped.ok && !wrapped.value.sealed[0].includes(hexOf(Buffer.from("amount 250"))), "the sealed bytes do not hold the plain bytes");
         step(runners().length === 1, "the runner is one frame inside the vault's frame", runners().length);
         const record = wrapped.ok ? wrapped.value.sealed[0] : "";
-        const again = await ask({ op: "ks/sealed-run", account: "alice", hash: sha256(test), method: "reveal", records: [record], args: "" });
+        const again = await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(test), method: "reveal", records: [record], args: "" });
         step(again.ok && Buffer.from(again.value.result, "hex").includes(Buffer.from("amount 250")), "the same module opens it, named by its hash alone: the runner kept the compiled module", again);
         step(runners().length === 1, "and it is the same runner", runners().length);
 
@@ -187,6 +187,8 @@ const walk = async (name) => {
         step(reasonOf(byOther) === "invalid-input/not-sealed-here", "another module's bytes open nothing of it", byOther);
         const asBob = await run(test, "reveal", [record], "", { account: "bob" });
         step(reasonOf(asBob) === "invalid-input/not-sealed-here", "another account's vault opens nothing of it", asBob);
+        const asChat = await run(test, "reveal", [record], "", { app: "chat" });
+        step(reasonOf(asChat) === "invalid-input/not-sealed-here", "another app that runs the same bytes opens nothing of it", asChat);
         const changed = record.slice(0, -2) + (record.endsWith("00") ? "01" : "00");
         step(reasonOf(await run(test, "reveal", [changed], "")) === "invalid-input/not-sealed-here", "a changed record does not open");
         step(reasonOf(await run(other, "wrap", [], "", { hash: sha256(test) })) === "invalid-input/not-this-module", "bytes handed under another module's hash are refused");
@@ -200,7 +202,7 @@ const walk = async (name) => {
         const counted = [];
         for (let i = 0; i < 3; i++) counted.push((await run(kit.sealedModule({ run: kit.RUN.answersHowOftenItsInstanceRan }), "count", [], "")).value?.result);
         step(counted.every((count) => count === "01000000"), "each call is an instance of its own: nothing is kept from one call to the next", counted);
-        step(reasonOf(await ask({ op: "ks/sealed-run", account: "alice", hash: sha256(test), module: base64(test), method: "wrap", records: [], args: "" })) === "answered" && reasonOf(await supervisor.evaluate((r) => window.ask(r, "notes"), { op: "ks/sealed-run", account: "alice", hash: sha256(test), method: "wrap", records: [], args: "" })) === "invalid-input", "an app's own request for a sealed run is refused: only Supervisor's host asks");
+        step(reasonOf(await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(test), module: base64(test), method: "wrap", records: [], args: "" })) === "answered" && reasonOf(await supervisor.evaluate((r) => window.ask(r, "notes"), { op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(test), method: "wrap", records: [], args: "" })) === "invalid-input", "an app's own request for a sealed run is refused: only Supervisor's host asks");
 
         if (fs.existsSync(example)) {
             const sum = fs.readFileSync(example);
@@ -218,7 +220,7 @@ const walk = async (name) => {
             const many = [];
             for (let i = 0; i < 4; i++) many.push(...(await Promise.all(Array.from({ length: 250 }, () => run(sum, "put", [], u64(3))))).map((said) => said.value?.sealed?.[0]));
             const began = Date.now();
-            const ofMany = await ask({ op: "ks/sealed-run", account: "alice", hash: sha256(sum), method: "sum", records: many, args: "" });
+            const ofMany = await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(sum), method: "sum", records: many, args: "" });
             step(ofMany.ok && ofMany.value.result === u64(3000), `the example module: 1000 sealed records are opened and summed in one call (${Date.now() - began} ms)`, reasonOf(ofMany));
         } else {
             step(false, "the example module (examples/sealed-sum) is not built: its steps were not run");
@@ -234,7 +236,7 @@ const walk = async (name) => {
         step(alive === "answering", "while a module never ends, the page and the vault's frame go on answering", alive);
         const gaveUp = await stuck;
         step(reasonOf(gaveUp) === "invalid-input/module-failed" && Date.now() - began >= 9000, `a module that never ends is stopped (after ${Math.round((Date.now() - began) / 1000)} s) and the call has failed`, gaveUp);
-        const after = await ask({ op: "ks/sealed-run", account: "alice", hash: sha256(test), method: "reveal", records: [record], args: "" });
+        const after = await ask({ op: "ks/sealed-run", account: "alice", app: "notes", hash: sha256(test), method: "reveal", records: [record], args: "" });
         step(reasonOf(after) === "invalid-input/module-needed", "the runner that was stopped is gone with what it held: the next call is asked for the module's bytes", after);
         const fresh = await run(test, "reveal", [record], "");
         step(fresh.ok && runners().length === 1, "and a new runner opens the record sealed before", [reasonOf(fresh), runners().length]);

@@ -497,7 +497,7 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
             const board = await h.page();
             expect(await board.call("sealed", { method: "sum", count: 3, args: "00ff7f80" })).toEqual(["declined 0", `result ${EVERY_BYTE}`, `sealed 01${"ab".repeat(40)}`, "sealed ", "sealed 00ff"]);
             expect(h.fetched).toEqual(["board/amounts"]);
-            const request = { op: "ks/sealed-run", hash: HASH, method: "sum", records: ["0000ff", "0100ff", "0200ff"], args: "00ff7f80" };
+            const request = { op: "ks/sealed-run", app: "board", hash: HASH, method: "sum", records: ["0000ff", "0100ff", "0200ff"], args: "00ff7f80" };
             expect(h.asked).toEqual([request, { ...request, module: MODULE }]);
             h.host.end();
         });
@@ -510,7 +510,7 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
         await expect((await locked.page()).call("sealed", { method: "sum", count: 1, args: "" })).rejects.toThrow(/vault-locked/);
         locked.host.end();
         const changed = sealing(PLUGIN, holdsNothingYet({ ok: false, code: "invalid-input", detail: { reason: "not-sealed-here", index: 1 } }));
-        await expect((await changed.page()).call("sealed", { method: "sum", count: 2, args: "" })).rejects.toThrow(/record 1 was not sealed by amounts for this account, or was changed/);
+        await expect((await changed.page()).call("sealed", { method: "sum", count: 2, args: "" })).rejects.toThrow(/record 1 was not sealed by amounts for this app and account, or was changed/);
         changed.host.end();
     });
 

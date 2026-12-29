@@ -619,14 +619,16 @@ accounts, a second device; `e2e/key-roots.mjs`).
 
 *(The owner, 2026-12-29.)* An app keeps data that only its own code may
 read: a masked amount, a private note. The vault seals such data for ONE
-wasm module and opens it for that module alone. The app's plugin never holds
-the key or the opened bytes. It hands the vault sealed records and gets back
-what the module chose to say: a balance, a sum, a yes or no.
+wasm module of ONE app and opens it for that module of that app alone. The
+app's plugin never holds the key or the opened bytes. It hands the vault
+sealed records and gets back what the module chose to say: a balance, a sum,
+a yes or no.
 
 The vault approves nothing here and keeps no list of modules. Whether a
 person lets a package run is for Supervisor and Home to ask. The vault's one
-promise is that **what a module sealed is opened only for the same bytes**:
-nobody outside the vault can swap the code that reads it.
+promise is that **what an app's module sealed is opened only for the same
+bytes, run for the same app**: nobody outside the vault can swap the code
+that reads it, and no other app reads it by serving the same code.
 
 ### The call
 
@@ -636,6 +638,7 @@ nobody outside the vault can swap the code that reads it.
 | Member | What it is |
 |---|---|
 | `account` | whose vault |
+| `app` | the app whose plugin asks: Supervisor's word, from the broker's stamp |
 | `hash` | SHA-256 of the module's bytes, hex |
 | `module` | the module's bytes (a `Uint8Array`); optional, sent when the vault answers `module-needed` |
 | `method` | 1 to 64 of `a-z`, `0-9` and `_`, the first a letter |
@@ -668,34 +671,36 @@ A refusal that is about the request is `invalid-input` with `detail.reason`:
 | `module-refused` | the bytes are not a sealed module (the interface, below) |
 | `module-failed` | the module trapped, answered outside its memory, or did not answer in 10 seconds |
 | `module-declined` | the module refused; `detail.code` is its own code |
-| `not-sealed-here` | record `detail.index` was not sealed by this module for this account on this network, or was changed |
+| `not-sealed-here` | record `detail.index` was not sealed by this module for this app and account on this network, or was changed |
 
 ### The key and a sealed record
 
 ```text
-key    = K(P, 15, SHA-256(module's bytes))
+key    = K(P, 15, app, SHA-256(module's bytes))
          derive.ts's K: HMAC-SHA-256 under P of
-         u32le(1) || u8(15) || chainId[32] || account u64le || hash[32]
+         u32le(1) || u8(15) || chainId[32] || account u64le || app u64le || hash[32]
 record = u8(1) || nonce[12] || AES-256-GCM(key, nonce, plain)
          additional data: "psibase/vault/sealed-run/v1"
 ```
 
 P is the vault secret from the passkey, so a record sealed on one device
-opens on every device that has the passkey. The network, the account and the
-module's hash are in the key: the key of another network, account or module
-opens nothing. A record is 29 bytes longer than what it holds. The nonce is
-random: one account can seal about four billion records for one module
-before two nonces are likely to meet.
+opens on every device that has the passkey. The network, the account, the
+app and the module's hash are in the key: the key of another network,
+account, app or module opens nothing. A record is 29 bytes longer than what
+it holds. The nonce is random: one account can seal about four billion
+records for one module of one app before two nonces are likely to meet.
 
 **A changed module is another module.** One byte of difference is another
 hash and another key. An app that ships a new build keeps the old file on
 its site, under its own name, for as long as records it sealed are to be
 opened.
 
-**The module's bytes are who it is; the app's name is not in the key.** Two
-apps that put the same bytes on their sites run the same module over the
-same records of an account. What those records may say is the module's own
-code to decide, for whoever runs it.
+**Only an app reads its own saved data** *(the owner, 2026-12-29)*. The
+app's name is in the key: another app that puts the same bytes on its own
+site runs the same code, and opens nothing this app sealed. Which app asks
+is never a plugin's word: the broker stamps it and Supervisor passes it on.
+What a module's result says is still the module's own code to decide, for
+the plugin of its app.
 
 ### The runner
 
@@ -757,8 +762,8 @@ output:  u32le(count) || count x (u32le(len) || record to seal) || public result
 A plugin calls `psibase_client_plugin::host::sealed_run(module, method,
 records, args)`. The module is a file of the plugin's own app's site,
 `/client/sealed/<module>.wasm`: a plugin can run no other app's module.
-Supervisor fetches the file, names it to the vault by the hash of the bytes
-it fetched, and sends the bytes when the vault asks
+Supervisor fetches the file, names the app and the hash of the bytes it
+fetched to the vault, and sends the bytes when the vault asks
 (`Supervisor/ui/src/host/sealed-run.ts`). The broker lets only a plugin ask,
 for what its own app's view asked it or it does by itself
 (`rust/psibase_broker`, `sealed_run_call`). The answer is `{ declined,
@@ -769,8 +774,8 @@ code), not a failure.
 
 - `ui/src/sealed/*.test.ts` and `ui/src/sealed-run-ops.test.ts`: the key,
   a record, the module checks, the runner, and the call against the real
-  store. Another module, account or network, and a changed record, each
-  open nothing.
+  store. Another module, app, account or network, and a changed record,
+  each open nothing.
 - `e2e/sealed-run.mjs`: the built pages in Chromium and WebKit, run by hand.
   It is a harness, not a chain: a local server stands in for the node. It
   serves `ui/dist` with the headers the node sends a site's file and the

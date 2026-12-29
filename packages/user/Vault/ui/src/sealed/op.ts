@@ -48,7 +48,7 @@ export const sealedRun = async (key: Uint8Array, asked: SealedRunAsked): Promise
     let output: Uint8Array | undefined;
     try {
         const index = opened.findIndex((plain) => !plain);
-        if (index >= 0) throw refused("a record was not sealed by this module for this account on this network, or was changed", { reason: "not-sealed-here", index });
+        if (index >= 0) throw refused("a record was not sealed by this module for this app and account on this network, or was changed", { reason: "not-sealed-here", index });
         output = await runModule(bytesToHex(asked.hash), asked.method, pack(opened as Uint8Array[], asked.args));
         const said = unpack(output);
         if (!said) throw refused("the module's answer is not records to seal and a result", { reason: "module-failed" });

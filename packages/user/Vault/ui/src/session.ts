@@ -521,14 +521,14 @@ const withExtension = <T>(account: string, app: string, v: Uint8Array, run: (e: 
         }
     });
 
-/** Safety: the sealed-run key of `account` for one module's hash is made from P, handed to `run` and wiped when it is over. Undefined: P is not here yet. */
-export const withSealedRunKey = async <T>(account: string, v: Uint8Array, moduleHash: Uint8Array, run: (key: Uint8Array) => Promise<T>): Promise<T | undefined> => {
+/** Safety: the sealed-run key of `account` in `app` for one module's hash is made from P, handed to `run` and wiped when it is over. Undefined: P is not here yet. */
+export const withSealedRunKey = async <T>(account: string, app: string, v: Uint8Array, moduleHash: Uint8Array, run: (key: Uint8Array) => Promise<T>): Promise<T | undefined> => {
     const chain = await chainId();
     const p = await portableGiven(account, v, chain);
     if (!p) return undefined;
     let key: Uint8Array | undefined;
     try {
-        key = sealedRunKey(p, { chainId: chain, account }, moduleHash);
+        key = sealedRunKey(p, { chainId: chain, account }, app, moduleHash);
         p.fill(0);
         return await run(key);
     } finally {

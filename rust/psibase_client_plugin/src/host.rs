@@ -901,15 +901,15 @@ pub fn sealed_run_fault(
 /// `/client/sealed/<module>.wasm` (its interface:
 /// packages/user/Vault/README.md, "Sealed runs"; an example:
 /// examples/sealed-sum). The vault opens `records` with a key made from
-/// the user's vault secret, the network, the account and THE SHA-256 OF
-/// THE MODULE'S BYTES, hands the opened records and `args` to the module
-/// in a walled runner, seals what the module says to seal with the same
-/// key, and answers the module's public result. So what a module sealed
-/// opens for those bytes alone: not for another module, and not for
-/// another build of this one. A changed file is another module: keep the
-/// old file on the site under its own name for as long as records it
-/// sealed are to be opened. The app's name is not in the key: the same
-/// bytes on another app's site are the same module.
+/// the user's vault secret, the network, the account, THE APP and THE
+/// SHA-256 OF THE MODULE'S BYTES, hands the opened records and `args` to
+/// the module in a walled runner, seals what the module says to seal
+/// with the same key, and answers the module's public result. So what a
+/// module sealed opens for this app running those bytes alone: not for
+/// another module, not for another build of this one, and not for
+/// another app that puts the same bytes on its own site. A changed file
+/// is another module: keep the old file on the site under its own name
+/// for as long as records it sealed are to be opened.
 ///
 /// THE KEY NEVER COMES HERE, and neither do the opened records: the
 /// plugin is answered the module's `result` and the `sealed` bytes. The
@@ -925,9 +925,9 @@ pub fn sealed_run_fault(
 /// a failure. Fails `vault-locked` and `vault-apart` as [`app_decap`]
 /// does, `not-signed-in`, and `host` where the app's site has no such
 /// module, the file is not a sealed module, the module stopped, or a
-/// record was not sealed by this module for this account (the text says
-/// which record). A host without the vault's runner (a terminal) answers
-/// "no such method".
+/// record was not sealed by this module for this app and account (the
+/// text says which record). A host without the vault's runner (a
+/// terminal) answers "no such method".
 pub fn sealed_run(
     module: &str,
     method: &str,

@@ -707,8 +707,8 @@ export type KeyStoreOp =
     | { op: "ks/app-xpub"; account: string; app: string; label: string }
     | { op: "ks/child-public"; xpub: string; child: string }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
-    /** Safety: the key that opens and seals is the account's for `hash` alone, so no other bytes read what a module sealed (README, "Sealed runs"). */
-    | { op: "ks/sealed-run"; account: string; hash: string; module?: Uint8Array; method: string; records: string[]; args: string }
+    /** Safety: the key that opens and seals is the account's in `app` for `hash` alone, so no other app and no other bytes read what a module sealed (README, "Sealed runs"). */
+    | { op: "ks/sealed-run"; account: string; app: string; hash: string; module?: Uint8Array; method: string; records: string[]; args: string }
     /** A key the caller holds, to be kept from now on. */
     /**
      * The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are
@@ -982,6 +982,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         }
         case "ks/sealed-run": {
             const account = String(request.account);
+            const app = appOf(request.app);
             const asked = sealedRunAsked(request);
             await moduleIsTheOneNamed(asked);
             const v = await vaultForRoots(account, direct, epochs).catch((e: unknown) => {
@@ -990,7 +991,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             });
             try {
                 await prepareModule(bytesToHex(asked.hash), asked.module);
-                const out = await withSealedRunKey(account, v, asked.hash, (key) => sealedRun(key, asked));
+                const out = await withSealedRunKey(account, app, v, asked.hash, (key) => sealedRun(key, asked));
                 if (!out) throw noPortable(account);
                 return out;
             } finally {

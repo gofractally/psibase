@@ -49,10 +49,11 @@ See [browser signing](browser.md#signing-and-the-legacy-bridge).
 An app can keep data that only ONE wasm module of its own may read. A plugin calls
 `host::sealed_run(module, method, records, args)`. The host fetches
 `/client/sealed/<module>.wasm` from the asking plugin's own app's site and hands the vault
-the bytes; the vault opens the records with a key made from the account, the network and
-the SHA-256 of those bytes, runs the module in a walled frame, seals what the module says
-to seal, and answers the module's public result. The plugin never holds the key or the
-opened bytes, and a changed module opens nothing the old one sealed. The vault approves
+the bytes; the vault opens the records with a key made from the account, the network, the
+app and the SHA-256 of those bytes, runs the module in a walled frame, seals what the
+module says to seal, and answers the module's public result. The plugin never holds the
+key or the opened bytes. A changed module opens nothing the old one sealed, and another
+app that serves the same bytes opens nothing this app sealed. The vault approves
 nothing: whether a person lets a package run is the host's to ask.
 
 Built in the browser's host and the browser's vault only. The interface a sealed module is

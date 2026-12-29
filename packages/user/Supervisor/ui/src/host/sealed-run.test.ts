@@ -80,22 +80,23 @@ const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: b
 const SUM = { module: "amounts", method: "sum", records: [RECORD], args: ARGS };
 
 describe("the host call `sealed_run`", () => {
-    it("runs the module of the app WHOSE PLUGIN ASKS, from that app's own site: an argument that names an app or an account is not read", async () => {
+    it("runs the module of the app WHOSE PLUGIN ASKS, from that app's own site, and names that app to the vault: an argument that names an app or an account is not read", async () => {
         const h = made();
         const said = await h.ask("notes", { ...SUM, app: "chat", account: "alice" });
         expect(said).toEqual({ method: "ok", value: { declined: 0, result: ARGS, sealed: [SEALED] } });
         expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm"]);
         expect(h.asked.map((request) => Object.keys(request).sort())).toEqual([
-            ["args", "hash", "method", "op", "records"],
-            ["args", "hash", "method", "module", "op", "records"],
+            ["app", "args", "hash", "method", "op", "records"],
+            ["app", "args", "hash", "method", "module", "op", "records"],
         ]);
-        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", hash: HASH, module: MODULE, method: "sum", records: [RECORD], args: ARGS });
+        expect(h.asked[1]).toEqual({ op: "ks/sealed-run", app: "notes", hash: HASH, module: MODULE, method: "sum", records: [RECORD], args: ARGS });
     });
 
     it("takes the app from the broker's stamp, not from the name of the module that asked", async () => {
         const h = made();
         expect(await h.ask("notes", SUM, { from: "chat" })).toMatchObject({ method: "ok" });
         expect(h.fetched).toEqual(["notes/client/sealed/amounts.wasm"]);
+        expect(h.asked.map((request) => request.app)).toEqual(["notes", "notes"]);
     });
 
     it("names the module to the vault by the SHA-256 of the bytes it fetched, and sends the bytes only when the vault asks for them", async () => {

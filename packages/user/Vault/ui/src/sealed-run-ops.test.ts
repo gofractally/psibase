@@ -67,8 +67,8 @@ const ANOTHER = sealedModule({ onlyChangesTheHash: 1 });
 
 const ks = (request: Record<string, unknown>, as = "host") => answer(as, "host", request as never) as Promise<Said>;
 const HASH_ALONE = null;
-const run = (account: string, method: string, records: string[], args: string, module: Uint8Array | null = MODULE, hash?: string) =>
-    ks({ op: "ks/sealed-run", account, hash: hash ?? hex(sha256(module ?? MODULE)), ...(module ? { module: module.slice() } : {}), method, records, args });
+const run = (account: string, method: string, records: string[], args: string, module: Uint8Array | null = MODULE, hash?: string, app = "notes") =>
+    ks({ op: "ks/sealed-run", account, app, hash: hash ?? hex(sha256(module ?? MODULE)), ...(module ? { module: module.slice() } : {}), method, records, args });
 const refusal = (asked: Promise<unknown>) => asked.then(
     () => undefined,
     (e: { code?: string; detail?: Record<string, unknown> }) => ({ said: e.code, ...e.detail }),
@@ -114,6 +114,20 @@ describe("a sealed run", () => {
         const record = await sealedOf("alice", "amount 250");
         expect(await refusal(run("alice", "reveal", [record], "", ANOTHER))).toEqual(NOT_SEALED_HERE(0));
         expect(await revealed("alice", [await sealedOf("alice", "its own", ANOTHER)], ANOTHER)).toEqual(["its own"]);
+    });
+
+    it("opens nothing for another app, though it runs the same bytes for the same account", async () => {
+        const record = await sealedOf("alice", "amount 250");
+        expect(await refusal(run("alice", "reveal", [record], "", MODULE, undefined, "chat"))).toEqual(NOT_SEALED_HERE(0));
+        const theirs = (await run("alice", "wrap", [], text("chat's own"), MODULE, undefined, "chat")).sealed[0];
+        expect(await refusal(run("alice", "reveal", [theirs], ""))).toEqual(NOT_SEALED_HERE(0));
+        expect(await revealed("alice", [record])).toEqual(["amount 250"]);
+    });
+
+    it("refuses a request that names no app, before the vault is opened or a runner made", async () => {
+        const noApp = ks({ op: "ks/sealed-run", account: "alice", hash: HASH, module: MODULE.slice(), method: "wrap", records: [], args: "" });
+        expect(await refusal(noApp)).toEqual({ said: "invalid-input" });
+        expect(runners.made).toBe(0);
     });
 
     it("opens nothing of another account's", async () => {
@@ -184,14 +198,14 @@ describe("a sealed run", () => {
         const record = await sealedOf("alice", "x");
         await store.lock(`${hex(CHAIN)}:alice`);
         const not = { said: "invalid-input" };
-        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", hash: "00", method: "wrap", records: [], args: "" }))).toEqual(not);
+        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: "00", method: "wrap", records: [], args: "" }))).toEqual(not);
         expect(await refusal(run("alice", "Wrap", [], ""))).toEqual(not);
         expect(await refusal(run("alice", "wrap", ["xyz"], ""))).toEqual(not);
         expect(await refusal(run("alice", "wrap", [], "0"))).toEqual(not);
         expect(await refusal(run("alice", "wrap", Array(MAX_RECORDS + 1).fill(record), ""))).toEqual(not);
         expect(await refusal(run("alice", "wrap", [], "00".repeat(MAX_INPUT)))).toEqual(not);
-        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", hash: HASH, module: Array.from(MODULE), method: "wrap", records: [], args: "" }))).toEqual(not);
-        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", hash: HASH, module: new Uint8Array(), method: "wrap", records: [], args: "" }))).toEqual(not);
+        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module: Array.from(MODULE), method: "wrap", records: [], args: "" }))).toEqual(not);
+        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module: new Uint8Array(), method: "wrap", records: [], args: "" }))).toEqual(not);
     });
 
     it("takes the opened input up to its most, the count and each record's length counted in", async () => {
@@ -210,7 +224,7 @@ describe("who is answered a sealed run, and where", () => {
     it("only Supervisor's host: an app's own request is refused", async () => {
         browser().use();
         await open(passkey(0x2a, "alice"), "alice");
-        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", hash: HASH, module: MODULE.slice(), method: "wrap", records: [], args: "" }, "notes"))).toEqual({ said: "invalid-input" });
+        expect(await refusal(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module: MODULE.slice(), method: "wrap", records: [], args: "" }, "notes"))).toEqual({ said: "invalid-input" });
         expect(runners.made).toBe(0);
     });
 
