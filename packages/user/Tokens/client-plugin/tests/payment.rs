@@ -169,6 +169,13 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
+                // The plugin that asks has its transaction `TX` open, or none.
+                "tx_callers" => broker::reply(
+                    plugin,
+                    e.request,
+                    OK,
+                    psio::to_pssz(&(!NO_TRANSACTION.get()).then_some(TX)),
+                ),
                 _ => rest.push(e),
             }
         }
@@ -220,9 +227,13 @@ fn buy(amount: &'static str, to: &str) -> Buy {
 
 const TX: u64 = 7;
 
+thread_local! {
+    /// The plugin that asks has NO transaction open (it has `TX` open otherwise).
+    static NO_TRANSACTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn pays(store: &mut Store, from: &str, buy: &Buy) -> (Result<bool, String>, Vec<Envelope>) {
     let body = psio::to_pssz(&(
-        TX,
         1u32,
         buy.amount.to_string(),
         buy.from.clone(),
@@ -347,7 +358,7 @@ fn added(out: &[Envelope], how: Allowed) -> Vec<u8> {
         Some(how),
         "how the user allowed it"
     );
-    assert_eq!(add.handle, TX, "into the transaction the caller opened");
+    assert_eq!(add.handle, TX, "into the transaction the caller has open");
     assert_eq!(
         (add.actions.len(), add.actions[0].method.as_str()),
         (1, "transfer")
@@ -700,7 +711,6 @@ fn a_plugin_that_sends_for_another_apps_view_asks_for_no_payment() {
     // is asked, with or without a standing permission asked for.
     let on = |store: &mut Store, standing: Option<Limits>| {
         let body = psio::to_pssz(&(
-            TX,
             1u32,
             "1.5".to_string(),
             Address::default(),
@@ -1072,6 +1082,52 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     reply.unwrap();
     let (reply, _) = pays(&mut store, "shop", &buy("1", "bob"));
     needed(&reply.unwrap_err());
+}
+
+#[test]
+fn an_app_with_no_transaction_open_is_refused_before_an_approval_or_a_permission_is_used() {
+    let mut store = wallet_of_alice();
+    // The user approved this payment, and gave a permission for more like it.
+    let asked = Buy {
+        standing: Some(Limits {
+            each: "2".into(),
+            total: "5".into(),
+            days: 30,
+        }),
+        ..buy("1.5", "bob")
+    };
+    let id = recorded(&mut store, "shop", &asked);
+    decide_standing(&mut store, &id, "2", "5", 30).0.unwrap();
+    // The app comes back with NO transaction open: refused, whether the
+    // payment is the approved one, under the permission, or one to ask about.
+    NO_TRANSACTION.set(true);
+    let before = store.clone();
+    for payment in [&asked, &buy("1", "bob"), &buy("1", "carol")] {
+        let (reply, out) = pays(&mut store, "shop", payment);
+        let said = reply.unwrap_err();
+        assert!(said.contains("has no transaction open"), "{said}");
+        assert!(!out
+            .iter()
+            .any(|e| e.method == "present" || e.method.starts_with("tx_add")));
+    }
+    assert_eq!(
+        store, before,
+        "the approval is not used up, nothing is counted, nothing is recorded"
+    );
+    // With its transaction open the approval is there to use, and the permission whole.
+    NO_TRANSACTION.set(false);
+    let (reply, out) = pays(&mut store, "shop", &asked);
+    assert_eq!(reply, Ok(true));
+    assert_eq!(
+        added(&out, Allowed::Once),
+        transfer("alice", "bob", 15000, "tea")
+    );
+    let (reply, out) = pays(&mut store, "shop", &buy("2", "bob"));
+    assert_eq!(reply, Ok(true));
+    assert_eq!(
+        added(&out, Allowed::Standing),
+        transfer("alice", "bob", 20000, "tea")
+    );
 }
 
 #[test]

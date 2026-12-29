@@ -284,8 +284,8 @@ app's plugin asks through the broker.
 
 ```rust
 fn carried(from_chain: Vec<u8>, to_chain: Vec<u8>, seq: u64) -> Carried;      // { state, ready_at_block, from_service, body_hash, expires }
-fn prove_into(tx: u64, from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Proven;   // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
-fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
+fn prove_into(from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Proven;   // { state, channel, checkpoint: Option<bytes>, events: bytes, record: bytes }
+fn prove_from(proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
 fn export_proof(to_chain: Vec<u8>, seq: u64, changes_known: u32) -> Vec<u8>;
 fn own_claim() -> Vec<u8>;
 fn channel_with(chain: Vec<u8>, consensus: Vec<u8>) -> Option<Vec<u8>>;
@@ -303,9 +303,9 @@ fn profile(channel: Vec<u8>) -> Profile;                                   // { 
 fn logo(channel: Vec<u8>) -> Logo;                                         // { image: bytes, content_type }: the icon the verified document names
 fn keep_profile(channel: Vec<u8>) -> Kept;                                 // relay's own page: { profile, icon }: stores both in this chain's content store
 fn connected(channel: Vec<u8>) -> Connected;                               // { registered_by, registered_time, endorsed_time: Option }
-fn register_from(tx: u64, claim: Vec<u8>) -> Registered;                   // { channel, chain, held }
+fn register_from(claim: Vec<u8>) -> Registered;                   // { channel, chain, held }
 fn export_name(changes_known: Option<u32>) -> Vec<u8>;                     // on the chain that is named
-fn set_name_from(tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Named;       // { held, serial, time, name, profile }
+fn set_name_from(name: Vec<u8>, channel: Vec<u8>) -> Named;       // { held, serial, time, name, profile }
 fn void(from_chain: Vec<u8>, seq: u64);
 fn notify(from_chain: Vec<u8>, seq: u64);
 fn provider(chain: Vec<u8>) -> String;            // the root host entered for the chain; empty: none
@@ -327,7 +327,7 @@ every user and device (`relay+1`'s `networks`).
 
 | | |
 |---|---|
-| `prove_into` | AS THE WALLET ADDS A PAYMENT TO ANOTHER APP'S TRANSACTION. The calling app's plugin opens a transaction and passes its handle. This plugin fetches the message's claims and proofs from the provider of `from_chain`, attaches the evidence to that transaction in relay's name (each claim's 32-byte digest for `verify-rly`, relay's own verifier, with the claim and its proof), and answers the channel, the claims and the record. The caller adds ITS OWN service's `receive(channel, checkpoint, events, record, body)` and submits. NO BODY IS ANSWERED: the caller has it from its own side |
+| `prove_into` | AS THE WALLET ADDS A PAYMENT TO ANOTHER APP'S TRANSACTION. The calling app's plugin opens a transaction and then asks (no handle is passed: the client knows the transaction by who asked). This plugin fetches the message's claims and proofs from the provider of `from_chain`, attaches the evidence to that transaction in relay's name (each claim's 32-byte digest for `verify-rly`, relay's own verifier, with the claim and its proof), and answers the channel, the claims and the record. The caller adds ITS OWN service's `receive(channel, checkpoint, events, record, body)` and submits. NO BODY IS ANSWERED: the caller has it from its own side |
 | Whose message | The calling app's: the service is the app whose plugin calls, by the broker's word. A message for another service is refused |
 | Which channel | The one the caller names; else the one its service listens on; else the one this chain endorsed for that chain; else `no-channel`. A PROOF NEEDS NO DECLARATION: a service may call `relay.listen` in the very action that accepts, so a first receive from a chain is one transaction. The chain refuses an accept on any channel but the service's declared one |
 | `described` | The channel as a page shows it: what its chain calls itself (`name`, empty if nothing is proven), when that was said (`name_time`), the other channels holding the same name (`same_name`), and the provider's DNS name the user entered for that chain. This chain's word and the user's own entry; nobody outside is asked |
@@ -354,12 +354,12 @@ its channel in ONE transaction, with nothing fetched from a provider. The
 other network's page gives it two things, each asked of that network's own
 relay: `own_claim()` (its claim of descent with the proof) and
 `export_name()` (what it calls itself with the proof). On this side the
-calling app's plugin opens a transaction and passes its handle:
+calling app's plugin opens a transaction and then asks (no handle is passed):
 
 | | |
 |---|---|
-| `register_from(tx, claim)` | Attaches the descent's evidence and ADDS RELAY'S OWN `register` to the caller's transaction. Answers the channel (which the registration will make), the chain, and `held`: the channel is here already and nothing was added |
-| `set_name_from(tx, name, channel)` | Attaches the evidence of the name (the root's claim unless this chain holds that root on the channel, and the leaf's) and ADDS RELAY'S OWN `setName`. The channel may be the one `register_from` just answered, registered by the same transaction. `held`: the channel holds that name event or a later one and nothing was added. `not-ready:` when the proof starts from another consensus than the channel holds |
+| `register_from(claim)` | Attaches the descent's evidence and ADDS RELAY'S OWN `register` to the caller's transaction. Answers the channel (which the registration will make), the chain, and `held`: the channel is here already and nothing was added |
+| `set_name_from(name, channel)` | Attaches the evidence of the name (the root's claim unless this chain holds that root on the channel, and the leaf's) and ADDS RELAY'S OWN `setName`. The channel may be the one `register_from` just answered, registered by the same transaction. `held`: the channel holds that name event or a later one and nothing was added. `not-ready:` when the proof starts from another consensus than the channel holds |
 | `export_name(changes_known)` | On the chain that is named: `relay+1`'s `exportName`. Without a count: all of this chain's producer changes, which is what a channel registered with `own_claim` as it is now has followed. `not-ready:` while no name can be proven: a name is provable only under the producers that were in office when it was emitted, and `branding.publishName` emits it again |
 
 The caller adds nothing of relay's and submits. NOBODY OUTSIDE IS ASKED,

@@ -777,7 +777,6 @@ impl ApiHandler for Relay {
 
     async fn prove_into(
         &self,
-        tx: u64,
         from_chain: Vec<u8>,
         seq: u64,
         channel: Option<Vec<u8>>,
@@ -788,7 +787,7 @@ impl ApiHandler for Relay {
         let fetched = fetch(&from_chain, seq, Some(&caller()?), channel.as_deref()).await?;
         // The evidence goes on the caller's transaction, in relay's name:
         // each claim's digest for relay's own verifier, with its proof.
-        let joined = host::join_transaction(tx);
+        let joined = host::join_callers_transaction().await?;
         for piece in &fetched.evidence {
             joined
                 .evidence(
@@ -844,12 +843,7 @@ impl ApiHandler for Relay {
         query::export_proof(&to, seq, changes_known).await
     }
 
-    async fn prove_from(
-        &self,
-        tx: u64,
-        proof: Vec<u8>,
-        channel: Option<Vec<u8>>,
-    ) -> Result<Proven> {
+    async fn prove_from(&self, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Result<Proven> {
         let channel = channel.as_deref().map(channel_of).transpose()?;
         use relay_core::{
             message_leaf, ClaimProof, MessageProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY,
@@ -927,7 +921,7 @@ impl ApiHandler for Relay {
             checkpoint = Some(of_root);
         }
         evidence.push(piece(&given.events));
-        let joined = host::join_transaction(tx);
+        let joined = host::join_callers_transaction().await?;
         for piece in &evidence {
             joined
                 .evidence(
@@ -1024,7 +1018,7 @@ impl ApiHandler for Relay {
         query::connected(&channel_of(&channel)?).await
     }
 
-    async fn register_from(&self, tx: u64, claim: Vec<u8>) -> Result<api::Registered> {
+    async fn register_from(&self, claim: Vec<u8>) -> Result<api::Registered> {
         use relay_core::{ClaimProof, RelayClaim, VERIFY_RELAY};
         needs_no_person("register", claim.len())?;
         let Ok(given) = psio::from_pssz::<ClaimProof>(&claim) else {
@@ -1051,7 +1045,7 @@ impl ApiHandler for Relay {
         if query::channel(&relay_core::hex(&channel)).await?.is_some() {
             return Ok(answer(true));
         }
-        let joined = host::join_transaction(tx);
+        let joined = host::join_callers_transaction().await?;
         joined
             .evidence(
                 VERIFY_RELAY.to_string(),
@@ -1076,7 +1070,7 @@ impl ApiHandler for Relay {
         query::export_name(changes_known).await
     }
 
-    async fn set_name_from(&self, tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Result<api::Named> {
+    async fn set_name_from(&self, name: Vec<u8>, channel: Vec<u8>) -> Result<api::Named> {
         needs_no_person("setName", name.len())?;
         let Ok(given) = psio::from_pssz::<relay_core::NameProof>(&name) else {
             return Err(Error::new(
@@ -1094,7 +1088,7 @@ impl ApiHandler for Relay {
         if parts.held {
             return Ok(answer(true));
         }
-        let joined = host::join_transaction(tx);
+        let joined = host::join_callers_transaction().await?;
         for (service, claim, proof) in parts.evidence {
             joined.evidence(service, claim, proof).await?;
         }

@@ -455,15 +455,15 @@ fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
 }
 
 /// Adds actions of a change of the calling app's own folder to the
-/// transaction that app's plugin opened (`tx`), WITH THE WORD THAT THE
+/// transaction that app's plugin has open, WITH THE WORD THAT THE
 /// USER ALLOWED THEM (`Allowed::Standing`). What was consulted first, by
 /// both callers: the caller is an app's own plugin (`calling_app`, the
 /// broker's stamp), every path is inside `apps/<that app>/`, and the
 /// user's grant to that app was just read from the chain and is there.
 /// The grant is the standing permission; the chain checks it and the
 /// quota again in the transaction (`setAppPath`).
-async fn add_under_grant(tx: u64, actions: Vec<(String, Vec<u8>)>) -> Result<()> {
-    let transaction = host::join_transaction(tx);
+async fn add_under_grant(actions: Vec<(String, Vec<u8>)>) -> Result<()> {
+    let transaction = host::join_callers_transaction().await?;
     for (method, data) in actions {
         transaction
             .add_allowed(method, data, host::Allowed::Standing)
@@ -591,14 +591,14 @@ impl ApiHandler for Apps {
         Ok(())
     }
 
-    async fn app_write_into(&self, tx: u64, path: String, bytes: Vec<u8>) -> Result<[u8; 36]> {
+    async fn app_write_into(&self, path: String, bytes: Vec<u8>) -> Result<[u8; 36]> {
         let app = calling_app()?;
         let (cid, actions) = write_actions(&app, &path, bytes, None).await?;
-        add_under_grant(tx, actions).await?;
+        add_under_grant(actions).await?;
         Ok(cid.to_bytes())
     }
 
-    async fn app_remove_from(&self, tx: u64, path: String) -> Result<()> {
+    async fn app_remove_from(&self, path: String) -> Result<()> {
         let app = calling_app()?;
         let action = remove_action(&app, &path)?;
         // The grant is what lets the app change its folder (the chain
@@ -607,7 +607,7 @@ impl ApiHandler for Apps {
         if !node::app_folder(&user()?, &app).await?.granted {
             return Err(Error::new(NO_GRANT));
         }
-        add_under_grant(tx, vec![action]).await
+        add_under_grant(vec![action]).await
     }
 
     async fn app_read_of(&self, account: String, path: String) -> Result<Option<Vec<u8>>> {

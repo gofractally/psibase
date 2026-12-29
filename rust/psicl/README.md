@@ -640,8 +640,7 @@ nearest one open above the request the plugin is serving): no handle
 passes between plugins. The broker writes each action's service (a plugin
 cannot name one), lets another plugin add only while it serves a request
 the opener made, lets only the opener submit, and ends the transaction with
-the request the opener was serving. (A handle passed as an argument and
-`host::join_transaction(handle)` are still taken, under the same rule.)
+the request the opener was serving.
 
 ## Prototype shortcuts
 

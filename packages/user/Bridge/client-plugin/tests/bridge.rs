@@ -227,7 +227,7 @@ struct Host {
     read_fails: Option<String>,
     /// What the wallet answers the bridge's `request_payment`: see [`Pays`].
     pays: Pays,
-    /// Every `request_payment` the wallet was sent: (token, amount as asked, the transaction's handle).
+    /// Every `request_payment` the wallet was sent: (token, amount as asked, the transaction the bridge had open).
     payments_asked: Vec<(u32, String, u64)>,
     /// A text the wallet's `find_token` refuses, with its words.
     find_refused: Option<(String, String)>,
@@ -800,7 +800,7 @@ impl Host {
             "request_payment" => {
                 let a: w::request_payment = psio::from_pssz(&envelope.body).unwrap();
                 // EVERY ARGUMENT, as the wallet would read it.
-                assert!(self.open.contains_key(&a.tx), "the transaction named ({}) is one the bridge opened and has not submitted or dropped", a.tx);
+                let tx = self.asked_into();
                 let info = self
                     .tokens
                     .iter()
@@ -850,7 +850,7 @@ impl Host {
                         "no standing permission is asked for this direction"
                     );
                     assert_eq!(a.back, bridge_client_plugin::api::back_to_take(a.token));
-                    self.takes_asked.push((a.token, a.amount.clone(), a.tx));
+                    self.takes_asked.push((a.token, a.amount.clone(), tx));
                     return match self.takes.clone() {
                         Pays::Covered => {
                             let from = Address {
@@ -869,7 +869,7 @@ impl Host {
                                 psibase::services::tokens::TransferFlags::NONE,
                                 psibase::services::tokens::Terms::NONE,
                             );
-                            self.open.get_mut(&a.tx).unwrap().push(Act {
+                            self.open.get_mut(&tx).unwrap().push(Act {
                                 service: "tokens".to_string(),
                                 method: action.method.to_string(),
                                 data: action.rawData,
@@ -904,7 +904,7 @@ impl Host {
                 );
                 assert_eq!(a.back, "/?back=send");
                 assert_eq!(a.back, bridge_client_plugin::BACK_TO_SEND);
-                self.payments_asked.push((a.token, a.amount.clone(), a.tx));
+                self.payments_asked.push((a.token, a.amount.clone(), tx));
                 match self.pays.clone() {
                     Pays::Covered => {
                         let to = Address {
@@ -923,7 +923,7 @@ impl Host {
                             psibase::services::tokens::TransferFlags::NONE,
                             psibase::services::tokens::Terms::NONE,
                         );
-                        self.open.get_mut(&a.tx).unwrap().push(Act {
+                        self.open.get_mut(&tx).unwrap().push(Act {
                             service: "tokens".to_string(),
                             method: action.method.to_string(),
                             data: action.rawData,
@@ -1016,17 +1016,14 @@ impl Host {
             // `accept`), or declined, or the user has to decide.
             "accept_into" => {
                 let a: w::accept_into = psio::from_pssz(&envelope.body).unwrap();
-                assert!(
-                    self.open.contains_key(&a.tx),
-                    "the transaction named is one the bridge opened"
-                );
+                let tx = self.asked_into();
                 assert_eq!(a.back, bridge_client_plugin::api::back_to_take(a.token));
                 self.accepts_asked.push(a.token);
                 match self.accepts.clone() {
                     Accepts::Held => (OK, psio::to_pssz(&"held".to_string())),
                     Accepts::Added => {
                         let action = Tokens::pack().accept(a.token);
-                        self.open.get_mut(&a.tx).unwrap().push(Act {
+                        self.open.get_mut(&tx).unwrap().push(Act {
                             service: "tokens".to_string(),
                             method: action.method.to_string(),
                             data: action.rawData,
@@ -1108,11 +1105,8 @@ impl Host {
             "prove_into" => {
                 let a: c::prove_into = psio::from_pssz(&envelope.body).unwrap();
                 let from_chain = logic::hex(&a.from_chain);
-                assert!(
-                    self.open.contains_key(&a.tx),
-                    "relay is asked to prove into a transaction the plugin opened"
-                );
-                self.proofs_asked.push((a.tx, from_chain.clone(), a.seq));
+                let tx = self.asked_into();
+                self.proofs_asked.push((tx, from_chain.clone(), a.seq));
                 // The bridge names no channel: relay's plugin chooses.
                 assert_eq!(
                     a.channel, None,
@@ -1156,7 +1150,7 @@ impl Host {
                             events: psio::to_pssz(&proof.events),
                             record: psio::to_pssz(&proof.record),
                         };
-                        self.proven.insert(a.tx, proof);
+                        self.proven.insert(tx, proof);
                         (OK, psio::to_pssz(&answer))
                     }
                 }
@@ -1165,15 +1159,12 @@ impl Host {
             // is needed. (Played: the bytes name the chain and the number.)
             "prove_from" => {
                 let a: c::prove_from = psio::from_pssz(&envelope.body).unwrap();
-                assert!(
-                    self.open.contains_key(&a.tx),
-                    "relay is asked to prove into a transaction the plugin opened"
-                );
+                let tx = self.asked_into();
                 assert_eq!(
                     a.channel, None,
                     "the bridge's plugin passes no channel to prove_from"
                 );
-                self.proofs_given.push((a.tx, a.proof.clone()));
+                self.proofs_given.push((tx, a.proof.clone()));
                 if let Some(why) = &self.prove_fails {
                     return fail(why);
                 }
@@ -1194,7 +1185,7 @@ impl Host {
                     events: psio::to_pssz(&proof.events),
                     record: psio::to_pssz(&proof.record),
                 };
-                self.proven.insert(a.tx, proof);
+                self.proven.insert(tx, proof);
                 (OK, psio::to_pssz(&answer))
             }
             "export_proof" => {
@@ -1382,6 +1373,19 @@ impl Host {
         if sender.map(|sender| AccountNumber::new(sender).to_string()) == Some(self.user.clone()) {
             *self.deposits.entry(token).or_default() += units;
         }
+    }
+
+    /// The transaction the bridge's plugin has open when it asks another
+    /// app's plugin: the one the broker names to that plugin
+    /// (`tx_callers`). It asks with exactly one of its own open.
+    #[track_caller]
+    fn asked_into(&self) -> u64 {
+        assert_eq!(
+            self.open.len(),
+            1,
+            "the bridge asks another plugin with one transaction of its own open"
+        );
+        *self.open.keys().next().unwrap()
     }
 
     fn submit(&mut self, handle: u64) -> (&'static str, Vec<u8>) {

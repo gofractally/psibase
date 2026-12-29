@@ -3,16 +3,17 @@
 //!
 //! ACCOUNTS IS THE FRONT OF `setcode` (the broker's `FRONT`): setcode has no
 //! client plugin of its own, and this plugin builds its actions. Step 0 is
-//! one of them: `set_code(account, inflated_size, code, tx)`, the chain's
+//! one of them: `set_code(account, inflated_size, code)`, the chain's
 //! `setcode::setCode(service, vmType, vmVersion, inflatedSize, code)`. On
 //! the chain nothing is different: the action is sent by the account whose
 //! program it replaces.
 //!
 //! WHO MAY ASK FOR IT:
 //!
-//! - accounts' own view: the plugin sends its own transaction (`tx` none).
-//! - ANOTHER APP'S PLUGIN, in a transaction that plugin opened and handed
-//!   over (`tx`), while the person is on that app's page: only if the
+//! - accounts' own view: the plugin sends its own transaction.
+//! - ANOTHER APP'S PLUGIN, in the transaction that plugin has open when it
+//!   asks (the broker finds it by who asked whom: no handle is passed),
+//!   while the person is on that app's page: only if the
 //!   person allowed that app. The question is accounts' own, asked in
 //!   accounts' own view ([`question`]); no host and no other app asks it.
 //!   The plugin writes the request down (the persistent table `Asked`: which
@@ -60,7 +61,7 @@
 //! with its own length as the stated size.
 //!
 //! THE SECOND ACTION IS AN ACCOUNT'S PAGES (gofractally/psibase#3374):
-//! `set_entry(account, kind, hash, tx)`, the chain's
+//! `set_entry(account, kind, hash)`, the chain's
 //! `setcode::setEntry(account, kind, hash)`. Publishing an account's pages
 //! is one entry of the account: its kind is the pages' ([`ENTRY_HASH_BYTES`]
 //! bytes of hash: the hash inside the id of the folder that holds them), and
@@ -185,18 +186,13 @@ interface! {
         /// on as given. `account` is the signed-in account: the chain takes
         /// the action from no other.
         ///
-        /// From accounts' own view (`tx` none): one transaction of this
-        /// plugin's; its id. From another app's plugin (`tx`: the
-        /// transaction it opened): the action is added there if the person
-        /// allowed that app, and nothing is answered; otherwise the
-        /// failure is `needs-user` (the request waits in accounts) or
-        /// `declined`. See the top of this file.
-        fn set_code(
-            account: String,
-            inflated_size: u32,
-            code: Vec<u8>,
-            tx: Option<u64>,
-        ) -> Option<String>;
+        /// From accounts' own view: one transaction of this plugin's; its
+        /// id. From another app's plugin, which has opened a transaction
+        /// and then asks (no handle is passed): the action is added there
+        /// if the person allowed that app, and nothing is answered;
+        /// otherwise the failure is `needs-user` (the request waits in
+        /// accounts) or `declined`. See the top of this file.
+        fn set_code(account: String, inflated_size: u32, code: Vec<u8>) -> Option<String>;
         /// THE PROGRAM FROM A FILE OF THE DEVICE, in two steps of accounts'
         /// own view (the bytes go from the host's file to the plugin and
         /// never through a view). The first: the person chooses one file
@@ -232,18 +228,13 @@ interface! {
         /// 32 bytes inside the id of the folder that holds them; 32 zeros
         /// take the pages down. `account` is the signed-in account.
         ///
-        /// From another app's own plugin, on that app's page, with the
-        /// transaction it opened (`tx`): the action is added there if the
-        /// person allowed that app, and nothing is answered; otherwise the
-        /// failure is `needs-user` (the request waits in accounts) or
-        /// `declined`. From anybody else, accounts' own view included:
-        /// refused. See the top of this file.
-        fn set_entry(
-            account: String,
-            kind: u8,
-            hash: Vec<u8>,
-            tx: Option<u64>,
-        ) -> Option<String>;
+        /// From another app's own plugin, on that app's page, which has
+        /// opened a transaction and then asks (no handle is passed): the
+        /// action is added there if the person allowed that app, and
+        /// nothing is answered; otherwise the failure is `needs-user` (the
+        /// request waits in accounts) or `declined`. From anybody else,
+        /// accounts' own view included: refused. See the top of this file.
+        fn set_entry(account: String, kind: u8, hash: Vec<u8>) -> Option<String>;
         /// Takes the trust to publish entries of `kind` back (the pages'
         /// kind: the trust to publish the account's pages): the app is
         /// asked about again.

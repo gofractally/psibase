@@ -494,9 +494,10 @@ interface! {
         /// this app's own view. Answers the transaction's id.
         fn give_back(bytes: u64) -> String;
         /// From the client's broker, before a transaction of the user's is
-        /// signed: adds a refill to the transaction `tx` if one is due.
+        /// signed: adds a refill, if one is due, to the transaction the
+        /// broker opened for it (`host::callers_transaction`).
         /// Answers what it added in words; empty: nothing.
-        fn top_up(tx: u64) -> String;
+        fn top_up() -> String;
     }
 }
 
@@ -1377,7 +1378,6 @@ impl ApiHandler for Vserver {
             let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
             let added: u64 = wallet
                 .refuel(
-                    tx.handle(),
                     token,
                     missing.to_string(),
                     "Fuel to reserve disk".to_string(),
@@ -1441,7 +1441,6 @@ impl ApiHandler for Vserver {
         let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
         let added = wallet
             .refuel(
-                tx.handle(),
                 token,
                 missing.to_string(),
                 "Filling the resource buffer".to_string(),
@@ -1531,7 +1530,7 @@ impl ApiHandler for Vserver {
         Ok(())
     }
 
-    async fn top_up(&self, tx: u64) -> Result<String> {
+    async fn top_up(&self) -> Result<String> {
         // Only the client itself asks this, for a transaction it is about
         // to have signed: no app's plugin, no view.
         if host::sender() != envelope::HOST {
@@ -1556,14 +1555,15 @@ impl ApiHandler for Vserver {
         // what is missing and no more than the user has.
         let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
         let added = wallet
-            .refuel(tx, token, missing.to_string(), REFILL_MEMO.to_string())
+            .refuel(token, missing.to_string(), REFILL_MEMO.to_string())
             .await?;
         if added == "0" {
             return Ok(String::new());
         }
         // This service's own: the CPU limit of the transaction the refill
         // travels in becomes what the fuel then affords. It has no arguments.
-        host::join_transaction(tx)
+        host::join_callers_transaction()
+            .await?
             .add("refresh_res", psio::to_pssz(&()))
             .await?;
         // What was read is no longer what is there.

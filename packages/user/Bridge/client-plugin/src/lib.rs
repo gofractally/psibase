@@ -151,17 +151,17 @@ interface! {
         /// The same back: an amount in the smallest unit, as it is written.
         fn to_decimal(token: u32, units: u64) -> String;
         /// THE WALLET IS ASKED for the user's acceptance of a token they
-        /// do not hold yet, into a transaction the caller opened: "held",
+        /// do not hold yet, into the transaction the caller has open: "held",
         /// "added" or "declined", or `needs-user` (asked once per token).
-        fn accept_into(tx: u64, token: u32, back: String) -> String;
-        /// THE WALLET IS ASKED to move the user's tokens as part of a
-        /// transaction the caller opened (the skill's "Asking another app
+        fn accept_into(token: u32, back: String) -> String;
+        /// THE WALLET IS ASKED to move the user's tokens as part of the
+        /// transaction the caller has open (the skill's "Asking another app
         /// for something"): the wallet consults ITS rules; with a
         /// permission, or once the user approved exactly this request,
         /// it adds ITS OWN action and answers true; false: the user
         /// declined; else it records the request and fails `needs-user`
         /// with the request's id, for the user to decide in the wallet.
-        fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
+        fn request_payment(token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
         /// The user's own balances, under the wallet's read grant for
         /// the calling app; and the request for that grant.
         fn balances_of_user(page: Page) -> Connection<tokens_client_api::UserBalance>;
@@ -541,10 +541,10 @@ async fn receive_with(
     // `receive` declares it before it accepts.)
     let tx = host::open_transaction().await?;
     let asked = match proof {
-        Some(proof) => the_carrier().prove_from(tx.handle(), proof, None).await,
+        Some(proof) => the_carrier().prove_from(proof, None).await,
         None => {
             the_carrier()
-                .prove_into(tx.handle(), id_bytes(&from_chain), seq, None)
+                .prove_into(id_bytes(&from_chain), seq, None)
                 .await
         }
     };
@@ -779,10 +779,7 @@ async fn into_balance(
 ) -> Result<Option<host::Applied>> {
     let back = api::back_to_take(token);
     let accepting = host::open_transaction().await?;
-    match the_wallet()
-        .accept_into(accepting.handle(), token, back.clone())
-        .await
-    {
+    match the_wallet().accept_into(token, back.clone()).await {
         Ok(said) if said == tokens_client_api::accepting::ADDED => {
             accepting.submit().await?;
         }
@@ -816,16 +813,7 @@ async fn into_balance(
         }
     };
     match the_wallet()
-        .request_payment(
-            tx.handle(),
-            token,
-            amount,
-            from,
-            to,
-            take_memo(token).await,
-            None,
-            back,
-        )
+        .request_payment(token, amount, from, to, take_memo(token).await, None, back)
         .await
     {
         Ok(true) => Ok(Some(tx.submit().await?)),
@@ -1047,7 +1035,6 @@ impl ApiHandler for Bridge {
             };
             let answer = the_wallet()
                 .request_payment(
-                    tx.handle(),
                     info.id,
                     asked,
                     paid_from,

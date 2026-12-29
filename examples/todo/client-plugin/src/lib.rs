@@ -330,12 +330,8 @@ impl ApiHandler for Todo {
         //
         // Only `add` is offered to other apps. `done` and `remove` need an
         // item's number, and the numbers are part of the private list.
-        let Some(theirs) = host::callers_transaction().await? else {
-            return Err(Error::new(
-                "the app that asked has no transaction open: it opens one, then asks",
-            ));
-        };
-        theirs
+        host::join_callers_transaction()
+            .await?
             .add(
                 change.action.method.to_string(),
                 change.action.rawData.to_vec(),

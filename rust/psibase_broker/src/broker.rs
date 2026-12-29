@@ -104,8 +104,9 @@ pub const MAX_ACTIONS: usize = 64;
 pub const FUEL_TIMEOUT_MS: u64 = 8_000;
 
 /// What the broker asks the fuel app's plugin before a transaction is
-/// handed out to be signed: `top_up(tx: u64)`, `tx` a transaction's handle
-/// it (and the plugins it calls for it) may add to.
+/// handed out to be signed: `top_up()`. The broker has a transaction of its
+/// own open for that request, which the plugin (and the plugins it calls
+/// for it) is asked into (`tx_callers`) and may add to.
 pub const TOP_UP: &str = "top_up";
 
 /// The host service the broker hands the driver for a transaction: its
@@ -776,8 +777,9 @@ impl Broker {
     /// life: a host that names it here is not asked ([`WHO_BILLS`]), and
     /// what waited for its answer goes on by this.
     /// Before a transaction is handed out to be signed, that app's client
-    /// plugin is asked `top_up(tx)`: it, and the plugins it calls while it
-    /// serves that, may add actions to the handle `tx`, each stamped as
+    /// plugin is asked `top_up()`: it, and the plugins it calls while it
+    /// serves that, may add actions to the transaction the broker opened
+    /// for that request, each stamped as
     /// any action a plugin adds is; they go FIRST in the transaction. THE
     /// BROKER ASKS NOBODY ABOUT WHAT THEY ADD: it does not count towards
     /// the user's word for the transaction it leads, and the host is told
@@ -2968,7 +2970,7 @@ impl Broker {
             from: HOST.to_string(),
             to: fuel.clone(),
             method: TOP_UP.to_string(),
-            body: psio::to_pssz(&(handle,)),
+            body: psio::to_pssz(&()),
             on_behalf_of: None,
             origin: Some(fuel.clone()),
         };
@@ -6771,7 +6773,9 @@ mod tests {
             .into_iter()
             .find(|e| e.method == TOP_UP)
             .expect("asked to top up");
-        let (fuel_tx,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+        let fuel_tx = asked_into(&mut p.broker, &vserver, "vserver", 6, top_up.request)
+            .unwrap()
+            .expect("the broker's own transaction for fuel");
         vserver.send_next(Envelope {
             on_behalf_of: Some(top_up.request),
             ..request("symbol", "refuel", 7)
@@ -7616,7 +7620,9 @@ mod tests {
             .into_iter()
             .find(|e| e.method == TOP_UP)
             .expect("asked to top up");
-        let (fuel_tx,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+        let fuel_tx = asked_into(&mut p.broker, &vserver, "vserver", 2, top_up.request)
+            .unwrap()
+            .expect("the broker's own transaction for fuel");
         // The broker's own transaction takes no word.
         vserver.send_next(host_request(
             "tx_add_allowed",
@@ -7849,6 +7855,21 @@ mod tests {
         asked.0.last().request
     }
 
+    /// The broker's own transaction for fuel, as the fuel app's plugin
+    /// learns it: asked to top up with no number, it asks which
+    /// transaction it was asked into.
+    fn fuel_transaction(
+        broker: &mut Broker,
+        plugin: &Fake,
+        address: &str,
+        top_up: &Envelope,
+    ) -> u64 {
+        assert_eq!(top_up.body, psio::to_pssz(&()));
+        asked_into(broker, plugin, address, 9_000, top_up.request)
+            .unwrap()
+            .expect("the broker's own transaction for fuel")
+    }
+
     #[test]
     fn a_plugin_joins_the_transaction_of_the_plugin_that_asked_it_with_no_handle_passed() {
         let mut p = purchase();
@@ -8039,11 +8060,13 @@ mod tests {
             .into_iter()
             .find(|e| e.method == TOP_UP)
             .expect("asked to top up");
-        let (fuel_tx,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
-        assert_eq!(
-            asked_into(&mut p.broker, &vserver, "vserver", 7, top_up.request),
-            Ok(Some(fuel_tx))
-        );
+        // Handed no number: it is asked into the broker's own, which is
+        // not the one the purchase's opener submitted.
+        assert_eq!(top_up.body, psio::to_pssz(&()));
+        let fuel_tx = asked_into(&mut p.broker, &vserver, "vserver", 7, top_up.request)
+            .unwrap()
+            .expect("the broker's own transaction for fuel");
+        assert_ne!(fuel_tx, p.handle);
         // And a plugin the fuel app's plugin asks while it serves that.
         let for_fuel = asks(
             &mut p.broker,
@@ -9310,7 +9333,7 @@ mod tests {
             (asked.from.as_str(), asked.method.as_str()),
             ("host", TOP_UP)
         );
-        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked);
         // It asks the wallet's plugin for the transfer (the wallet adds its
         // own service's action), and adds its own.
         vserver.send_next(Envelope {
@@ -9387,7 +9410,7 @@ mod tests {
         let (_view, _tokens, calls) = a_send(&mut broker);
         assert!(calls.is_empty());
         let asked = vserver.last();
-        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked);
         vserver.send_next(host_request(
             "tx_add",
             8,
@@ -9460,7 +9483,7 @@ mod tests {
             broker.add_plugin("accounts", Box::new(accounts.clone()));
             let (_view, tokens, _calls) = a_send(&mut broker);
             let asked = vserver.last();
-            let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+            let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked);
             let callee = if called == "tokens" {
                 &tokens
             } else {
@@ -10569,7 +10592,7 @@ mod tests {
             ),
             ("host", TOP_UP, Some("vserver"))
         );
-        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked);
         // The plugin that asked for the transaction, serving the PAGE's
         // request (not the fuel app's), cannot add to the broker's
         // transaction; nor can the page's own plugin.
@@ -10613,7 +10636,7 @@ mod tests {
             let (_view, _tokens, calls) = a_send(&mut broker);
             assert!(calls.is_empty());
             let asked = vserver.last();
-            let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+            let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked);
             let calls = if outcome == "late" {
                 // It added, and then did not answer in time: nothing of it is in the transaction.
                 vserver.send_next(host_request(
@@ -10687,7 +10710,7 @@ mod tests {
             .filter(|e| e.method == TOP_UP)
             .collect();
         assert_eq!(asked.len(), 2);
-        let (handle,): (u64,) = psio::from_pssz(&asked[0].body).unwrap();
+        let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked[0]);
         vserver.send_next(host_request(
             "tx_add",
             3,
@@ -10846,7 +10869,7 @@ mod tests {
             .into_iter()
             .filter(|e| e.method == TOP_UP)
             .collect();
-        let (handle,): (u64,) = psio::from_pssz(&asked[0].body).unwrap();
+        let handle = fuel_transaction(&mut broker, &meter, "meter", &asked[0]);
         meter.send_next(host_request(
             "tx_add",
             3,
@@ -11218,7 +11241,7 @@ mod tests {
         broker.pump();
         let top_up = meter.seen().into_iter().find(|e| e.method == TOP_UP);
         if let Some(top_up) = top_up {
-            let (handle,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+            let handle = fuel_transaction(&mut broker, &meter, "meter", &top_up);
             meter.send_next(Envelope {
                 on_behalf_of: Some(top_up.request),
                 ..request("accounts", "set_code", 7)
@@ -11986,7 +12009,7 @@ mod tests {
             "the fuel app is asked first"
         );
         let asked = vserver.last();
-        let (handle,): (u64,) = psio::from_pssz(&asked.body).unwrap();
+        let handle = fuel_transaction(&mut broker, &vserver, "vserver", &asked);
         vserver.send_next(host_request(
             "tx_add",
             3,

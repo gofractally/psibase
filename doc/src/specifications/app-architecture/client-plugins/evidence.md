@@ -50,11 +50,11 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
      made for that transaction; the handle alone is not enough. **Each piece is the
      attaching plugin's**: the broker stamps it with that plugin's app (`Submit.evidence_by`;
      a plugin cannot say whose a piece is) and rule 1 is applied for THAT app, so a plugin
-     that was handed a transaction brings only what its own package's verify service checks,
+     that was asked into a transaction brings only what its own package's verify service checks,
      and the opener cannot name the other package's verifier itself. This is how one app's
      action carries a proof another app's verify service checks: bridge's plugin opens its
-     transaction with `bridge.receive(...)` and hands it to relay's plugin, which attaches
-     `verify-rly`'s claim, as an exchange hands its transaction to the wallet for a deposit.
+     transaction with `bridge.receive(...)` and asks relay's plugin, which attaches
+     `verify-rly`'s claim to it, as an exchange asks the wallet for a deposit into its transaction.
    - **Attached evidence needs no question**, because it adds no action: the transaction is
      still only the page's own app's actions, which are signed unasked with or without a
      proof.

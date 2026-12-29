@@ -34,7 +34,6 @@ impl ApiHandler for Echo {
         let tx = host::open_transaction().await?;
         let proven = carrier::api::Proxy(Remote::new(carrier::SERVICE))
             .prove_into(
-                tx.handle(),
                 relay_core::unhex(&from_chain).unwrap_or_default(),
                 seq,
                 None,

@@ -777,6 +777,7 @@ impl Host {
                             )
                         }
                     }
+                    (HOST, "tx_callers") => (OK, psio::to_pssz(&Some(Self::TX))),
                     (HOST, "tx_prove") => {
                         let a: args::tx_prove = psio::from_pssz(&envelope.body).unwrap();
                         self.attached.push((a.handle, a.evidence));
@@ -873,7 +874,8 @@ impl Host {
         self.call("bridge", "carried", psio::to_pssz(&(b(from), b(to), seq)))
             .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
-    /// The caller's transaction, by its handle.
+    /// The transaction the calling plugin has open: what the broker
+    /// answers `tx_callers`.
     const TX: u64 = 77;
     fn prove_into(&mut self, app: &str, from: &str, seq: u64) -> Result<Proven, String> {
         self.prove_on(app, from, seq, None)
@@ -888,7 +890,7 @@ impl Host {
         self.call(
             app,
             "prove_into",
-            psio::to_pssz(&(Self::TX, b(from), seq, channel.map(b))),
+            psio::to_pssz(&(b(from), seq, channel.map(b))),
         )
         .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
@@ -896,7 +898,7 @@ impl Host {
         self.call(
             app,
             "prove_from",
-            psio::to_pssz(&(Self::TX, proof.to_vec(), None::<Vec<u8>>)),
+            psio::to_pssz(&(proof.to_vec(), None::<Vec<u8>>)),
         )
         .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
@@ -934,12 +936,8 @@ impl Host {
             .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn register_from(&mut self, app: &str, claim: &[u8]) -> Result<Registered, String> {
-        self.call(
-            app,
-            "register_from",
-            psio::to_pssz(&(Self::TX, claim.to_vec())),
-        )
-        .map(|bytes| psio::from_pssz(&bytes).unwrap())
+        self.call(app, "register_from", psio::to_pssz(&(claim.to_vec(),)))
+            .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     fn export_name(&mut self, app: &str, changes: Option<u32>) -> Result<Vec<u8>, String> {
         self.call(app, "export_name", psio::to_pssz(&(changes,)))
@@ -949,7 +947,7 @@ impl Host {
         self.call(
             app,
             "set_name_from",
-            psio::to_pssz(&(Self::TX, name.to_vec(), b(channel))),
+            psio::to_pssz(&(name.to_vec(), b(channel))),
         )
         .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }

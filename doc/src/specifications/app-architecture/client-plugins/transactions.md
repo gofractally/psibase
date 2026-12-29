@@ -11,7 +11,8 @@ the wallet's) is one transaction built by two plugins, and
 the rule that a plugin acts only on its own service holds.
 
 **The broker decides which transaction a plugin joins, by the chain of requests.** A plugin
-that is asked takes `host::callers_transaction()`: the transaction open for the request it is
+that is asked takes `host::callers_transaction()` (or `host::join_callers_transaction()`, which
+fails in words where there is none): the transaction open for the request it is
 serving, opened by the plugin that asked it or by one further up the chain (the nearest, where
 several are open; none, where nobody above opened one). No handle passes between plugins, so a
 method that adds to its caller's transaction takes none as an argument. No plugin reads what
@@ -20,9 +21,9 @@ opened one for a request (the purchase of fuel) and the plugin serving that requ
 of its own, a plugin it asks is asked into the plugin's. Two transactions one plugin opened for
 one request cannot be told apart by the chain and are not joined that way.
 
-_Being moved:_ the broker also still takes a handle that one plugin passed to another
-(`host::join_transaction(handle)`), under the same rule of who may add. The to-do example
-(`examples/todo`) joins by the chain; the plugins of the packages still pass handles.
+Every plugin of the packages joins this way, and the plugin library has no call that takes a
+handle from another plugin. The client's own transaction for a purchase of fuel is joined the
+same way: the fuel app's plugin is asked `top_up()` and is asked into it.
 
 ## Before submission
 

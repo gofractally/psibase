@@ -5382,7 +5382,6 @@ impl ApiHandler for Tokens {
 
     async fn request_payment(
         &self,
-        tx: u64,
         token: u32,
         amount: String,
         from: api::Address,
@@ -5396,6 +5395,8 @@ impl ApiHandler for Tokens {
         // broker's stamps. Nothing of it is an argument.
         let sender = calling_app()?;
         signed_in()?;
+        // Its transaction, before anything is counted or used up for it.
+        let theirs = host::join_callers_transaction().await?;
         let (asker, user, now) = (host::origin(), host::user(), now_seconds());
         let info = known_token(token).await?;
         let units = units_of(&amount, info.precision)?;
@@ -5516,7 +5517,7 @@ impl ApiHandler for Tokens {
                         state::decisions_changed();
                         // THE WALLET'S WORD (gofractally/psibase#2463): the user approved exactly this, on the
                         // wallet's own page, and that approval is now used up. The host signs on it, unasked.
-                        add_allowed(&host::join_transaction(tx), pay, host::Allowed::Once).await?;
+                        add_allowed(&theirs, pay, host::Allowed::Once).await?;
                         return Ok(true);
                     }
                 }
@@ -5565,7 +5566,7 @@ impl ApiHandler for Tokens {
                     }
                     // THE WALLET'S WORD: a standing permission of the user's covers this, and it is counted.
                     // (A host that keeps a record of standing permissions signs only while its record stands.)
-                    add_allowed(&host::join_transaction(tx), pay, host::Allowed::Standing).await?;
+                    add_allowed(&theirs, pay, host::Allowed::Standing).await?;
                     return Ok(true);
                 }
             }
@@ -5674,13 +5675,7 @@ impl ApiHandler for Tokens {
         ))
     }
 
-    async fn refuel(
-        &self,
-        tx: u64,
-        token: u32,
-        at_most_units: String,
-        memo_text: String,
-    ) -> Result<String> {
+    async fn refuel(&self, token: u32, at_most_units: String, memo_text: String) -> Result<String> {
         let app = calling_app()?;
         if app != logic::RESOURCE_APP {
             return Err(Error::new(
@@ -5726,7 +5721,7 @@ impl ApiHandler for Tokens {
             TransferFlags::NONE,
             Terms::NONE,
         );
-        add(&host::join_transaction(tx), action).await?;
+        add(&host::join_callers_transaction().await?, action).await?;
         Ok(units.to_string())
     }
 
@@ -5787,11 +5782,13 @@ impl ApiHandler for Tokens {
         ))
     }
 
-    async fn accept_into(&self, tx: u64, token: u32, back: String) -> Result<String> {
+    async fn accept_into(&self, token: u32, back: String) -> Result<String> {
         // Who asks is the broker's word, as for a payment. The acceptance
         // is the signed-in account's own: there is no argument for whose.
         let sender = calling_app()?;
         signed_in()?;
+        // Its transaction, before an approval is used up for it.
+        let theirs = host::join_callers_transaction().await?;
         let (asker, user, now) = (host::origin(), host::user(), now_seconds());
         let info = known_token(token).await?;
         back_on_the_askers_origin(&back, &asker)?;
@@ -5837,12 +5834,8 @@ impl ApiHandler for Tokens {
                     if table.erase_if(&row.id, row).await? {
                         state::decisions_changed();
                         // THE WALLET'S WORD: the user approved exactly this on the wallet's own page.
-                        add_allowed(
-                            &host::join_transaction(tx),
-                            Service::pack().accept(token),
-                            host::Allowed::Once,
-                        )
-                        .await?;
+                        add_allowed(&theirs, Service::pack().accept(token), host::Allowed::Once)
+                            .await?;
                         return Ok(api::accepting::ADDED.to_string());
                     }
                 }

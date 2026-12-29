@@ -100,8 +100,9 @@ fn a_request_is_of_the_account_whichever_text_names_it() {
 fn accounts_own_view_publishes_no_pages() {
     let mut host = Host::start();
     for tx in [None, Some(7)] {
+        host.asker_opened = tx;
         assert_eq!(
-            host.view("set_entry", set_entry("alice", SITE_KIND, &FOLDER, tx)),
+            host.view("set_entry", set_entry("alice", SITE_KIND, &FOLDER)),
             Err("refused: Pages are published from the app that holds them.".to_string()),
             "{tx:?}"
         );
@@ -114,7 +115,7 @@ fn nobody_but_an_apps_own_plugin_on_its_own_page_has_pages_published() {
     // Trusted first, so that only WHO ASKS stands between a call and the action.
     trust_pages(&mut host, "files", "alice");
     for (origin, from, tx) in [
-        // another app's view, with or without a transaction's number
+        // another app's view, with or without a transaction open above it
         ("files", "files/view", Some(7)),
         ("files", "files/view", None),
         // the trusted app's plugin on a page of another app; on accounts' own page
@@ -128,12 +129,13 @@ fn nobody_but_an_apps_own_plugin_on_its_own_page_has_pages_published() {
         // the host
         ("files", HOST, Some(7)),
     ] {
+        host.asker_opened = tx;
         assert_eq!(
             host.call_on(
                 origin,
                 from,
                 "set_entry",
-                set_entry("alice", SITE_KIND, &FOLDER, tx)
+                set_entry("alice", SITE_KIND, &FOLDER)
             ),
             Err("refused: An account's pages are published by an app's own plugin while you are on that app's page.".to_string()),
             "{origin} {from}"
@@ -145,12 +147,13 @@ fn nobody_but_an_apps_own_plugin_on_its_own_page_has_pages_published() {
 fn another_apps_plugin_has_pages_published_only_in_a_transaction_it_opened() {
     let mut host = Host::start();
     trust_pages(&mut host, "files", "alice");
+    host.asker_opened = None;
     assert_eq!(
         host.call_on(
             "files",
             "files",
             "set_entry",
-            set_entry("alice", SITE_KIND, &FOLDER, None)
+            set_entry("alice", SITE_KIND, &FOLDER)
         ),
         Err("refused: Another app has an account's pages published in a transaction its own plugin opened.".to_string())
     );
@@ -168,7 +171,7 @@ fn an_entry_of_another_kind_than_the_pages_is_refused_in_words() {
                 "files",
                 "files",
                 "set_entry",
-                set_entry("alice", kind, &FOLDER, Some(7))
+                set_entry("alice", kind, &FOLDER)
             ),
             Err(format!(
                 "refused: Only an account's pages are published this way: an entry of kind {kind} is not."
