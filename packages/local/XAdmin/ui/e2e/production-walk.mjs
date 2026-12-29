@@ -1242,7 +1242,8 @@ export const partOne = async (options = {}) => {
         await W.page.waitForSelector(':text("Create network")', { timeout: T });
         await narrow("2-mode");
         await W.page.click(':text("Create network")');
-        await W.page.waitForSelector('button:has(h2:text-is("Production"))', { timeout: T });
+        // (The card of the set this walk boots: a node's package list names the sets it has, and not every list names both.)
+        await W.page.waitForSelector(`button:has(h2:text-is("${set === "dev" ? "Development" : "Production"}"))`, { timeout: T });
         // THE BOOT TEMPLATE'S CARDS ON A NARROW WINDOW, one under another: each is as tall as what it says, and
         // none lies over the next or over the Back/Continue row.
         // (The fault: cards that take no height of their own in a column, their text drawn over what follows.)
@@ -1252,7 +1253,13 @@ export const partOne = async (options = {}) => {
                 const cards = [...document.querySelectorAll("button")].filter((b) => b.querySelector("h2"));
                 return { cards: cards.map((c) => ({ title: c.querySelector("h2").textContent, ...box(c), needs: c.scrollHeight, has: c.clientHeight })), row: ((row) => (row ? box(row) : null))(document.querySelector('[data-testid="setup-buttons"]')) };
             });
-            expect(drawn.cards.length >= 2, `the template's cards: ${JSON.stringify(drawn.cards)}`);
+            // THE CARDS ARE THOSE OF THE SETS THE NODE'S PACKAGE LIST NAMES among a chain's packages: one for each, in the
+            // page's order, and no other. (The base's list names three; a network's own list may name one, as psinet's does.)
+            // (The faults: no card at all on a list that names ProdDefault and not DevDefault, so that no chain could be made
+            // from the page, gofractally/psibase#2395; a card for a set the list does not have.)
+            const listed = JSON.parse((await pageGet("/packages/index.json")).text).filter((pack) => pack.scope === undefined || pack.scope === "network").map((pack) => pack.name);
+            const offered = [["DevDefault", "Development"], ["ProdDefault", "Production"], ["PrivDefault", "Private"]].filter(([name]) => listed.includes(name)).map(([, title]) => title);
+            same(drawn.cards.map((card) => card.title), offered, "the template's cards, against the sets the node's package list names");
             const over = (a, b) => a.bottom > b.top + 1 && a.top < b.bottom - 1 && a.right > b.left + 1 && a.left < b.right - 1;
             for (const [i, card] of drawn.cards.entries()) {
                 expect(card.has + 1 >= card.needs && card.bottom - card.top > 60, `at 390px the card "${card.title}" is ${Math.round(card.bottom - card.top)}px tall and its text needs ${card.needs}px`);
