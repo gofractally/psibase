@@ -195,10 +195,19 @@ pub fn compare(cpp: &Value, here: &TransactionTrace) -> Result<Compared, String>
     let cpp_actions = cpp["actionTraces"].as_array().unwrap_or(&empty);
     let here_actions = here["actionTraces"].as_array().unwrap_or(&empty);
     if cpp_actions.len() != here_actions.len() {
+        // (the errors are equal, or the line above had said so: it is
+        // given, since it says which refusal the two disagree on)
         return Err(format!(
-            "actionTraces: {} in C++, {} here",
+            "actionTraces: {} in C++, {} here; the error of both: {}; the first one more: {}",
             cpp_actions.len(),
-            here_actions.len()
+            here_actions.len(),
+            short(&cpp["error"]),
+            short(
+                cpp_actions
+                    .get(here_actions.len())
+                    .or_else(|| here_actions.get(cpp_actions.len()))
+                    .unwrap_or(&Value::Null)
+            )
         ));
     }
     for (index, (c, h)) in cpp_actions.iter().zip(here_actions).enumerate() {
