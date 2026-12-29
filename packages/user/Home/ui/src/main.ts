@@ -2608,6 +2608,7 @@ const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
 // (`tabKeeper`: this tab's store AS THE BROWSER GIVES IT, for the two records of a place that are not filed by
 // network, each for the reason said where it is kept: the fragment's, kept-fragment.ts, and the visitor's round,
 // arrive.ts `visitorRound`. Everything else of this tab goes through `kept.tab`.)
+/* eslint-disable no-restricted-properties -- the one place this source names the tab's store: the two records above are not filed by network */
 const tabKeeper = (): Storage | undefined => {
     try {
         return window.sessionStorage;
@@ -2615,6 +2616,7 @@ const tabKeeper = (): Storage | undefined => {
         return undefined;
     }
 };
+/* eslint-enable no-restricted-properties */
 const placeForRound = () => roundPlace(tabKeeper(), hereNow(), Date.now());
 {
     const back = location.hash.length < 2 ? takeFragment(tabKeeper(), `${location.pathname}${location.search}`, Date.now()) : "";
