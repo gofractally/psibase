@@ -13,17 +13,6 @@
 # A field may run over several lines; those after the first are indented. An entry leaves
 # this file when its code leaves the tree, or when a test here covers it again.
 
-path:  packages/local/XSignup/include/services/local/XSignupAsksInvite.hpp
-what:  That what x-signup asks of an invite service is what such a service answers: three
-       calls (getGiftCost, getGift, getInvite), two constants (kindDeposit, favorMax) and
-       four types (InvPayload, InviteRecord, GiftRecord, GiftState), written there member
-       for member as the invite service's own header had them. Nothing in this tree
-       compares the two sides, and no test here makes the calls: on a chain with no invite
-       service x-signup does not make them.
-why:   The invite service's headers left with its package, Invite. Owed where the invite
-       service lives: a test that fails when either side changes a member, an order or a
-       number.
-
 path:  packages/system/Credentials/service/src/lib.rs
 what:  The theft of a reserve from a credential that the invite service issued: a service
        that holds a credential of its own names the key of an invite's credential, to have

@@ -14,6 +14,9 @@
 // service is told to bill in it, and billing is switched on, as a
 // network's boot does at its end. Neither chain has a favor service: this
 // tree has none, and x-signup asks for none.
+//
+// The last case holds x-signup's own statement of the invite service
+// (XSignupAsksInvite.hpp) to the invite service's headers.
 #include <services/local/XSignup.hpp>
 
 #include <algorithm>
@@ -27,6 +30,7 @@
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
 #include <services/local/XAdmin.hpp>
+#include <services/local/XSignupAsksInvite.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthNone.hpp>
@@ -2620,4 +2624,171 @@ TEST_CASE("x-signup: a configuration that is not one is refused with the name of
    }
    // A name that is one is taken as before
    CHECK(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
+}
+
+// X-SIGNUP'S OWN STATEMENT OF THE INVITE SERVICE, HELD TO THE SERVICE'S
+// HEADERS. x-signup is built without the invite service's source: what it
+// asks of one is written a second time, in XSignupAsksInvite.hpp, and an
+// answer is read as the bytes the service packed. This tree has both, so
+// the two are compared here.
+namespace
+{
+   namespace Asks = LocalService::AsksInvite;
+   namespace Own  = UserService::InviteNs;
+
+   // What one side packs, read as the other side's record and packed
+   // again: the same bytes.
+   template <typename To, typename From>
+   To readAcross(const From& value)
+   {
+      std::vector<char> bytes = psio::to_pssz(value);
+      To                read  = psio::from_pssz<To>(bytes);
+      std::vector<char> again = psio::to_pssz(read);
+      CHECK(again == bytes);
+      return read;
+   }
+
+   template <typename A, typename B>
+   void sameGift(const A& a, const B& b)
+   {
+      CHECK(a.id == b.id);
+      CHECK(a.inviter == b.inviter);
+      CHECK(a.token == b.token);
+      CHECK(a.fuel.value == b.fuel.value);
+      CHECK(a.gift.value == b.gift.value);
+      CHECK(a.favor == b.favor);
+      CHECK(a.expires == b.expires);
+      CHECK(int{a.state} == int{b.state});
+      CHECK(a.account == b.account);
+      CHECK(a.fromHost == b.fromHost);
+   }
+
+   template <typename A, typename B>
+   void sameInvite(const A& a, const B& b)
+   {
+      CHECK(a.id == b.id);
+      CHECK(a.cid == b.cid);
+      CHECK(a.inviter == b.inviter);
+      CHECK(a.numAccounts == b.numAccounts);
+      CHECK(a.useHooks == b.useHooks);
+      CHECK(a.secret == b.secret);
+   }
+}  // namespace
+
+// THE FAULT THIS HOLDS OFF: one side changes a member, an order or a number
+// and the other does not, and x-signup reads an invite's record wrongly, or
+// counts with a deposit kind or a limit the invite service does not have.
+TEST_CASE("x-signup: what it says an invite service answers is what the invite service answers")
+{
+   // The account, and the two constants x-signup counts with
+   {
+      const AccountNumber asksService = Asks::InviteInterface::service;
+      const AccountNumber ownService  = Own::Invite::service;
+      CHECK(asksService == ownService);
+      CHECK(asksService == AccountNumber{"invite"});
+      const std::uint8_t asksKind = Asks::InviteInterface::kindDeposit.value;
+      const std::uint8_t ownKind  = Own::Invite::kindDeposit.value;
+      CHECK(int{asksKind} == int{ownKind});
+      const std::uint64_t asksMax = Asks::InviteInterface::favorMax;
+      const std::uint64_t ownMax  = Own::Invite::favorMax;
+      CHECK(asksMax == ownMax);
+   }
+
+   // What became of a gift invite: the four numbers
+   {
+      const int asksStates[] = {Asks::GiftState::open, Asks::GiftState::used,
+                                Asks::GiftState::cancelled, Asks::GiftState::expired};
+      const int ownStates[]  = {Own::GiftState::open, Own::GiftState::used,
+                                Own::GiftState::cancelled, Own::GiftState::expired};
+      for (int i = 0; i < 4; ++i)
+      {
+         INFO(i);
+         CHECK(asksStates[i] == ownStates[i]);
+         CHECK(asksStates[i] == i);
+      }
+   }
+
+   // THE RECORDS, member for member in the same order: each member has a
+   // value no other has, so two that changed places are seen.
+   {
+      Own::GiftRecord own{};
+      own.id       = 7;
+      own.inviter  = AccountNumber{"alice"};
+      own.token    = 3;
+      own.fuel     = Quantity{std::uint64_t{11}};
+      own.gift     = Quantity{std::uint64_t{13}};
+      own.favor    = 17;
+      own.expires  = TimePointSec{Seconds{19}};
+      own.state    = Own::GiftState::cancelled;
+      own.account  = AccountNumber{"bob"};
+      own.fromHost = true;
+      Asks::GiftRecord asks = readAcross<Asks::GiftRecord>(own);
+      sameGift(asks, own);
+      Own::GiftRecord back = readAcross<Own::GiftRecord>(asks);
+      sameGift(back, own);
+   }
+   {
+      Own::InviteRecord own{};
+      own.id          = 5;
+      own.cid         = 6;
+      own.inviter     = AccountNumber{"alice"};
+      own.numAccounts = 2;
+      own.useHooks    = true;
+      own.secret      = "sealed";
+      Asks::InviteRecord asks = readAcross<Asks::InviteRecord>(own);
+      sameInvite(asks, own);
+      Own::InviteRecord back = readAcross<Own::InviteRecord>(asks);
+      sameInvite(back, own);
+   }
+   {
+      Own::InvPayload own{};
+      own.fingerprint.push_back(1);
+      own.fingerprint.push_back(2);
+      own.fingerprint.push_back(3);
+      own.secret = "sealed";
+      Asks::InvPayload asks = readAcross<Asks::InvPayload>(own);
+      CHECK(asks.fingerprint == own.fingerprint);
+      CHECK(asks.secret == own.secret);
+      Own::InvPayload back = readAcross<Own::InvPayload>(asks);
+      CHECK(back.fingerprint == own.fingerprint);
+      CHECK(back.secret == own.secret);
+   }
+
+   // THE THREE CALLS, answered by the invite service itself: each asked
+   // through the service's own header and through x-signup's statement of
+   // it, about an invite the node made.
+   Fixture f{true};
+   Key     key;
+   auto    made = f.invited(f.begun("dev").ticket, key);
+
+   auto ownCost  = f.t.from(producer).to<Own::Invite>().getGiftCost().returnVal();
+   auto asksCost = f.t.from(producer).to<Asks::InviteInterface>().getGiftCost().returnVal();
+   CHECK(asksCost.value == ownCost.value);
+   // (Billing is on: an invite keeps something for the transaction that uses it.)
+   CHECK(asksCost.value > 0);
+
+   auto ownGift  = f.t.from(producer).to<Own::Invite>().getGift(made.id).returnVal();
+   auto asksGift = f.t.from(producer).to<Asks::InviteInterface>().getGift(made.id).returnVal();
+   REQUIRE(ownGift.has_value());
+   REQUIRE(asksGift.has_value());
+   sameGift(*asksGift, *ownGift);
+   CHECK(asksGift->id == made.id);
+   CHECK(asksGift->inviter == inviter);
+   CHECK(asksGift->token == f.token);
+   CHECK(asksGift->gift.value == 100 * psi);
+   CHECK(asksGift->fuel.value > 0);
+   CHECK(int{asksGift->state} == int{Asks::GiftState::open});
+   CHECK(asksGift->fromHost);
+
+   auto ownInvite  = f.t.from(producer).to<Own::Invite>().getInvite(made.id).returnVal();
+   auto asksInvite = f.t.from(producer).to<Asks::InviteInterface>().getInvite(made.id).returnVal();
+   REQUIRE(ownInvite.has_value());
+   REQUIRE(asksInvite.has_value());
+   sameInvite(*asksInvite, *ownInvite);
+   CHECK(asksInvite->id == made.id);
+   CHECK(asksInvite->inviter == inviter);
+
+   // An id that never was an invite: nothing, by either statement.
+   CHECK(!f.t.from(producer).to<Asks::InviteInterface>().getGift(made.id + 1000).returnVal());
+   CHECK(!f.t.from(producer).to<Asks::InviteInterface>().getInvite(made.id + 1000).returnVal());
 }
