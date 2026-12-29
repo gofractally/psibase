@@ -6,7 +6,7 @@ How to write or restructure an `AGENTS.md`, a skill or a reference so that agent
 |---|---|
 | You state, move or repeat a rule | "Every rule has one home" in [SKILL.md](../SKILL.md#every-rule-has-one-home) |
 | You doubt a rule below, or want to change how guidance is structured or loaded | [guidance-research.md](guidance-research.md), the evidence and its limits |
-| Your subject depends on an unmade decision | "Open items" and "Open decisions" in [ai-findings.md](../../../../ai-findings.md#open-items) |
+| Your subject depends on an unmade decision | The relevant specification's open questions, such as [client plugin open work](../../../../doc/src/specifications/app-architecture/client-plugins/work.md) |
 
 ## Where it goes
 
@@ -40,7 +40,7 @@ Never present an unmade decision as settled, even if the code or a plan already 
 
 1. Say in the guidance that it is an open design question.
 2. Tell agents what to do until it is decided: leave existing code that depends on it as it is.
-3. List it in `ai-findings.md` with the document to update and the decision needed.
+3. Record the question in the relevant specification and link to it from the guidance. If it is already recorded, use the existing entry.
 
 Example: "**Who checks callers, the plugin or the broker, is an open design question.** Until it is decided, leave the access checks already in the code as they are."
 
