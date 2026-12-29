@@ -1,0 +1,16 @@
+# What falls due and when, as of the time `$now`: the bonds that had matured
+# then and are not redeemed, and those that mature later, by the closing at
+# which they do. Open while the Supply section is shown.
+query ($now: UInt64!) {
+    maturing(at: $now) {
+        from
+        matured
+        coming
+        closings {
+            maturity
+            maturesAt
+            name
+            bonds
+        }
+    }
+}

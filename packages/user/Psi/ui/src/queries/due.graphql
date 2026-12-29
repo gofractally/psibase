@@ -1,0 +1,9 @@
+# What each budget line is due and not paid at the time `$now`. Apart from
+# the rest, so that asking it again as the clock moves changes those figures
+# and nothing else on the page.
+query ($now: UInt64!) {
+    lines {
+        id
+        due(at: $now)
+    }
+}

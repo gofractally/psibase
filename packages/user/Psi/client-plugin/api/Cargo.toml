@@ -1,0 +1,11 @@
+[package]
+name = "psi-client-api"
+description = "The interface of psi's client plugin: the live query a view reads the auctions, the budget and its own payments by, and the intents it sends"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

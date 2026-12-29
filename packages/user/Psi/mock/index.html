@@ -1,0 +1,39 @@
+<!doctype html>
+<!--
+    psi: the page of the `psi` app, at psi.<network>, drawn in Home's frame.
+
+    A MOCK. Every figure comes from data.js, which stands where the app's
+    client plugin will be; nothing a press does reaches the chain.
+
+    Plain files, no bundler. The page library is the network's own.
+-->
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="referrer" content="no-referrer" />
+        <title>psi</title>
+        <!-- The person's appearance (dark, auto, light), before the first picture. The network serves it. -->
+        <script src="/common/preferences.js"></script>
+        <link rel="stylesheet" href="psi.css" />
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <div class="sample" role="note">Mock on sample data. Every figure is made up and nothing you press reaches the chain.</div>
+        <header class="top">
+            <div class="wrap top-row">
+                <!-- The dock's bar says which app this is and who is signed in: these two are hidden there. -->
+                <a class="brand" href="#auctions" data-dock-hide><span class="brand-name">psi</span><span class="brand-sub">the network's token</span></a>
+                <nav id="tabs" aria-label="Sections"></nav>
+                <div id="who" class="who" data-dock-hide></div>
+            </div>
+        </header>
+        <main class="wrap">
+            <p id="said" class="said" role="status" aria-live="polite" hidden></p>
+            <div id="view"></div>
+        </main>
+        <footer class="wrap foot" id="foot"></footer>
+        <script type="module" src="page.js"></script>
+    </body>
+</html>

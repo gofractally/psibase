@@ -1,0 +1,583 @@
+scalar UInt64
+
+type Query {
+  """
+  What psi runs by: its tokens, its calendar, what each pool and
+  each day sells. Null: psi has not been started.
+  """
+  config: Config
+  """
+  Psi's totals: its reserves, the bonds sold and redeemed, what was
+  paid out and how much of that was newly issued.
+  """
+  totals: Totals!
+  """
+  The pools of the closings `from` to `to`, both included, by
+  closing then term: those that took a payment (a pool nobody paid
+  into is not among them and sold nothing). At most 12 closings;
+  more is this field's failure.
+  """
+  pools(from: Int!, to: Int!): [Pool!]
+  """
+  The btc pools of the days `from` to `to`, both included: those
+  that took a payment. At most 31 days; more is this field's failure.
+  """
+  days(from: Int!, to: Int!): [Day!]
+  """
+  What is open at the time `at`: the closing a payment made then is
+  for, with its pool of each term, and the btc pool of the day that
+  time is in. Null: psi has not been started.
+
+  A pool nobody has paid into yet is said with what it sells as it
+  stands: its own and what rolled over into it (`Pool.carried`).
+
+  The answer is of that time whenever it is given, and it changes
+  as those pools are paid into. Nothing is read because time passes:
+  a view asks again with a later time once its clock has passed
+  `closesAt` or the day's `endsAt`.
+  """
+  open(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+  ): Open
+  "The budget lines, by number: at most 16."
+  lines: [Line!]!
+  """
+  The tokens of the bonds that mature at these closings: one entry
+  for each, in the order given; null where no token has been made
+  for that maturity yet. At most 64; more is this field's failure.
+  """
+  bonds(maturities: [Int!]!): [Bond]
+  """
+  The signed-in person's own: what they paid into pools and days and
+  have not taken, and what they hold at psi. It fails with
+  `not-signed-in` if nobody is signed in.
+  """
+  me: Mine
+  """
+  What a payment of `amount` psi made at the time `at` into the
+  pool of `term` would come to as that pool stands: the price a bond
+  would then cost, what that earns a year, the bonds the payment
+  would buy, and whether the pool has room for it. Nothing is sent.
+  Null: psi has not been started, or it sells no such term.
+
+  It changes as that pool is paid into, like `open`; with the
+  person's own unconfirmed payment into the pool counted, where
+  there is one.
+  """
+  quote(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+    "The term in moons."
+    term: Int!
+    "The payment, in the smallest unit of psi."
+    amount: UInt64!
+  ): Quote
+  """
+  What a payment of `amount` btc made at the time `at` into that
+  day's pool would come to as the pool stands: what a psi would then
+  cost, and the psi the payment would buy. Nothing is sent. Null:
+  psi has not been started, or it sells nothing for btc.
+
+  It changes as that day's pool is paid into, like `open`; with the
+  person's own unconfirmed payment into it counted, where there is
+  one.
+  """
+  quoteBtc(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+    "The payment, in the smallest unit of btc."
+    amount: UInt64!
+  ): BtcQuote
+  """
+  WHERE EVERY PSI IS: how much was ever issued and how much of it
+  retired (the token's own totals, which the wallet's plugin says),
+  psi's reserves and what its bonds will pay, and the three parts
+  they make. Null until the wallet's plugin has answered. It fails
+  in the wallet's words where the wallet could not say:
+  `not-signed-in` where nobody is signed in (the wallet says a
+  token's details to a signed-in person).
+  """
+  supply: Supply
+  """
+  WHAT FALLS DUE AND WHEN, as of the time `at`: the bonds that had
+  matured then and are not redeemed, and those that mature later,
+  by the closing at which they do. A bond that matures at the very
+  second `at` has matured. Null: psi has not been started.
+
+  The answer is of that time whenever it is given, and it changes
+  as bonds are sold and redeemed. Nothing is read because time
+  passes: a view asks again with a later time once its clock has
+  passed the first of `closings` (or the closing `open(at)` names).
+  Asked of the time it is, it is of every bond: at no time does psi
+  sell a bond that matures more than 120 closings after the one
+  then open.
+  """
+  maturing(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+  ): Maturing
+}
+
+"What psi runs by. From the service, but `terms`."
+type Config {
+  "The token of psi."
+  token: Int!
+  "The token the daily pool takes; 0: there is no btc pool yet."
+  btc: Int!
+  "Closing `n` is at `anchor + n * period` seconds since 1970."
+  anchor: Int!
+  "The seconds from one closing to the next."
+  period: Int!
+  "The seconds of a day: day `n` is from `n * day`."
+  day: Int!
+  """
+  The bonds each pool sells of its own. (What a pool before it did
+  not sell comes on top: `Pool.bonds` says all of it.)
+  """
+  forSale: UInt64!
+  """
+  The psi each day's btc pool sells of its own. (`Day.psi` says all
+  of it, with what rolled over.)
+  """
+  btcRate: UInt64!
+  "The decimal places of psi and of every bond."
+  precision: Int!
+  "The decimal places of btc; 0 while there is no btc pool."
+  btcPrecision: Int!
+  "The terms sold at each closing, in moons. Derived (fixed)."
+  terms: [Int!]!
+}
+
+"""
+Psi's totals, in the smallest unit of psi (`btc`: of btc). From the
+service, but `owed` and `minted`.
+"""
+type Totals {
+  "The psi held to pay from before any is issued."
+  reserves: UInt64!
+  "The bonds of every pool that took a payment."
+  sold: UInt64!
+  "The bonds redeemed."
+  redeemed: UInt64!
+  "The bonds not yet redeemed: `sold` less `redeemed`. Derived."
+  owed: UInt64!
+  "The psi paid to budget lines."
+  paidLines: UInt64!
+  "The psi paid to those who paid btc."
+  paidBtc: UInt64!
+  "Of what was paid out, the part newly issued: for the budget lines."
+  mintedLines: UInt64!
+  "The same, for redemptions."
+  mintedRedeem: UInt64!
+  "The same, for btc."
+  mintedBtc: UInt64!
+  "All that was newly issued: the three together. Derived."
+  minted: UInt64!
+  "The btc the day pools took in."
+  btc: UInt64!
+}
+
+"""
+The pool of one term at one closing: `bonds` are sold for `paid`. From
+the service, but the two times, the price, the yield and `carried`.
+"""
+type Pool {
+  closing: Int!
+  "The term in moons."
+  term: Int!
+  """
+  The psi paid in. With the person's own payment that the chain has
+  not yet confirmed, where there is one.
+  """
+  paid: UInt64!
+  """
+  The bonds the pool sells: its own (`config.forSale`) and what
+  rolled over into it (`carried`). A pool that takes no payment
+  sells nothing, and these are for sale at the next closing.
+  """
+  bonds: UInt64!
+  """
+  What one bond costs as the pool stands, in the smallest unit of
+  psi: `paid` over `bonds`, rounded down; 0 where nothing was paid
+  in. Everyone in the pool pays it. Derived.
+  """
+  price: UInt64!
+  "When the pool closes, in seconds since 1970. Derived."
+  closesAt: UInt64!
+  "When its bonds mature. Derived."
+  maturesAt: UInt64!
+  """
+  What a bond earns a year at `price`, in hundredths of a percent
+  (1234 is 12.34%): bought at the closing, paid one psi at its
+  maturity, compounded over a year of 365.2425 days. Nothing where
+  nothing was paid in; 0 where the pool is full. At most 100000000
+  (a million percent): more is said as that. Derived.
+  """
+  yearly: UInt64
+  """
+  Of `bonds`, what rolled over into this pool: the bonds of the
+  closings before it at which this term's pool took no payment,
+  back to the last that did. 0: none. Derived: `bonds` less
+  `config.forSale`.
+  """
+  carried: UInt64!
+}
+
+"A day's btc pool: `psi` is sold for `btc`. From the service, but `ends_at`."
+type Day {
+  day: Int!
+  """
+  The btc paid in. With the person's own unconfirmed payment, where
+  there is one.
+  """
+  btc: UInt64!
+  """
+  The psi the day sells: its own (`config.btcRate`) and what rolled
+  over into it (`carried`). A day nobody pays into sells nothing,
+  and this is for sale the next day.
+  """
+  psi: UInt64!
+  """
+  What one psi costs as the day stands, in the smallest unit of
+  btc: `btc` over `psi`, rounded down; 0 where nothing was paid in.
+  Derived.
+  """
+  price: UInt64!
+  "When the day is over, in seconds since 1970. Derived."
+  endsAt: UInt64!
+  """
+  Of `psi`, what rolled over into this day: the psi of the days
+  before it on which nobody paid in, back to the last on which
+  somebody did. 0: none. Derived: `psi` less `config.btcRate`.
+  """
+  carried: UInt64!
+}
+
+"""
+What is open at a time: the closing a payment made then is for, and
+the day that time is in. Derived, but what its pools took in.
+"""
+type Open {
+  "The closing a payment made at that time is for."
+  closing: Int!
+  "When it closes, in seconds since 1970."
+  closesAt: UInt64!
+  """
+  Its pools: one for each term, in the order of `config.terms`. A
+  pool nobody has paid into is among them, with `paid` 0.
+  """
+  pools: [Pool!]!
+  "The day that time is in."
+  day: Int!
+  """
+  That day's btc pool, with `btc` 0 where nobody has paid in; null
+  while there is no btc pool (`config.btc` is 0).
+  """
+  today: Day
+}
+
+"""
+A budget line: its address is due `carried` and `rate` a day from
+`since`, of which `paidSince` is paid. From the service, but `due`.
+"""
+type Line {
+  id: Int!
+  "The address paid: the account that keeps the funds."
+  trustee: String!
+  "The account they are kept for."
+  beneficiary: String!
+  "The address's kind and tag in the token service."
+  kind: Int!
+  tag: UInt64!
+  "Psi a day; 0: the line is ended."
+  rate: UInt64!
+  "From when the rate counts, in seconds since 1970."
+  since: Int!
+  "What it was due and not paid at `since`."
+  carried: UInt64!
+  "What was paid of the two since then."
+  paidSince: UInt64!
+  "All the line was ever paid."
+  paid: UInt64!
+  "The part of that newly issued."
+  minted: UInt64!
+  """
+  What the line is due and not paid at the time `at`: what
+  `payLine` would pay it then. Derived: `carried` and `rate` for the
+  time from `since` to `at`, less `paidSince`.
+  """
+  due(
+    "The time meant, in seconds since 1970, by the asker's clock."
+    at: UInt64!
+  ): UInt64!
+}
+
+"""
+The token of the bond that matures at a closing. `token` from the
+service; the rest derived.
+"""
+type Bond {
+  maturity: Int!
+  token: Int!
+  "The token's name as psi names it: `b271213`. Derived."
+  name: String!
+  "When it matures, in seconds since 1970. Derived."
+  maturesAt: UInt64!
+}
+
+"The signed-in person's own."
+type Mine {
+  "The person's account name."
+  account: String!
+  """
+  The payments into pools not yet taken, by closing then term: the
+  first 64.
+  """
+  bids: [Bid!]!
+  "There are more than those."
+  moreBids: Boolean!
+  "The payments into day pools not yet taken, by day: the first 64."
+  btcBids: [BtcBid!]!
+  "There are more than those."
+  moreBtcBids: Boolean!
+  """
+  What the person holds at psi, by token: of psi, of btc, and of
+  each bond (as `bonds` below says them with their maturity). Only
+  tokens of which there is a row. Null until the wallet has
+  answered. From the wallet.
+  """
+  held: [Held!]
+  "Why the wallet could not say, in its words; empty otherwise."
+  heldFailed: String!
+  """
+  The bond tokens the person holds at psi, by maturity: every bond
+  psi has made a token for and of which the person holds some there.
+  Null until the wallet has answered. (Bond tokens moved out into
+  the person's own balance are the wallet's to show.)
+  """
+  bonds: [HeldBond!]
+  """
+  Psi has made tokens for more bonds than are looked at here (the
+  first 64 by maturity): one after those is not among `bonds`.
+  """
+  moreBonds: Boolean!
+  """
+  THE PERSON IS KNOWN TO HAVE ACCEPTED PSI: the wallet said so when
+  it was asked (the plugin's `accept`), since this plugin started.
+  False is "not known", never "has not": the wallet says which
+  tokens a person accepted only to an app the person gave that read,
+  and psi asks for none.
+  """
+  accepted: Boolean!
+}
+
+"""
+What the person paid into a pool and has not taken. `paid` from the
+service; the rest derived from it and the pool.
+"""
+type Bid {
+  closing: Int!
+  term: Int!
+  paid: UInt64!
+  """
+  The bonds this buys as the pool stands: the pool's bonds times
+  `paid` over all that was paid in, rounded down. Derived.
+  """
+  bonds: UInt64!
+  "When the pool closes, and when the bonds mature. Derived."
+  closesAt: UInt64!
+  maturesAt: UInt64!
+  "The closing at which the bonds mature. Derived."
+  maturity: Int!
+}
+
+"""
+What the person paid into a day's pool and has not taken its psi for.
+`paid` from the service; the rest derived.
+"""
+type BtcBid {
+  day: Int!
+  paid: UInt64!
+  """
+  The psi this buys as the day stands: the day's psi times `paid`
+  over all the btc paid in, rounded down. Derived.
+  """
+  psi: UInt64!
+  "When the day is over. Derived."
+  endsAt: UInt64!
+}
+
+"What the person holds at psi of one token. From the wallet."
+type Held {
+  token: Int!
+  amount: UInt64!
+}
+
+"""
+A bond's tokens the person holds at psi: `amount` from the wallet,
+`token` from the service, the rest derived.
+"""
+type HeldBond {
+  "The closing at which it matures."
+  maturity: Int!
+  token: Int!
+  "The token's name as psi names it: `b271213`."
+  name: String!
+  """
+  When it matures, in seconds since 1970: from then on each is
+  redeemed for one psi (`redeem_bonds`).
+  """
+  maturesAt: UInt64!
+  amount: UInt64!
+}
+
+"""
+What a payment into an open pool would come to as the pool stands.
+Derived: nothing is sent, and the pool stays open to others until it
+closes, so the price can only rise from there.
+"""
+type Quote {
+  "The closing the payment would be for."
+  closing: Int!
+  "The term in moons."
+  term: Int!
+  "The payment asked about, in the smallest unit of psi."
+  amount: UInt64!
+  """
+  What the pool can take before it is full, at one psi a bond: its
+  `bonds` less its `paid`.
+  """
+  room: UInt64!
+  """
+  Whether the pool takes the payment: more than nothing, and no
+  more than `room`. Where it does not, `price` and `bonds` are 0
+  and `yearly` nothing.
+  """
+  fits: Boolean!
+  """
+  What one bond would cost with the payment in the pool, as
+  `Pool.price` says it. Everyone in the pool pays it.
+  """
+  price: UInt64!
+  "What a bond earns a year at that price, as `Pool.yearly` says it."
+  yearly: UInt64
+  """
+  The bonds the payment would buy at that price: its share of the
+  pool's bonds, rounded down.
+  """
+  bonds: UInt64!
+}
+
+"""
+What a payment of btc into a day's pool would come to as the day
+stands. Derived: nothing is sent, and the pool stays open to others
+until the day is over, so the price can only rise from there.
+"""
+type BtcQuote {
+  "The day the payment would be for."
+  day: Int!
+  "The payment asked about, in the smallest unit of btc."
+  amount: UInt64!
+  """
+  What one psi would cost with the payment in the pool, as
+  `Day.price` says it. Everyone in the pool pays it. 0 where the
+  payment is nothing.
+  """
+  price: UInt64!
+  """
+  The psi the payment would buy at that price: its share of the
+  day's psi, rounded down.
+  """
+  psi: UInt64!
+}
+
+"""
+WHERE EVERY PSI IS: every psi ever issued or promised, in three parts
+(`liquid`, `bonds`, `retired`) that make `whole`. `issued` and
+`retired` are the token's own totals, which the wallet's plugin says;
+the reserves and what the bonds will pay are psi's. The reserves are
+psi's own and are in no part: what is locked in bonds is what the
+bonds will pay, and the reserves are held to pay it.
+"""
+type Supply {
+  "How much psi was ever issued. From the wallet's plugin."
+  issued: UInt64!
+  """
+  How much of it was retired (destroyed for good). From the
+  wallet's plugin.
+  """
+  retired: UInt64!
+  "The psi that exists: `issued` less `retired`. Derived."
+  existing: UInt64!
+  """
+  Of that, psi's own reserves (as `Totals.reserves`, and no more
+  than exists).
+  """
+  reserves: UInt64!
+  """
+  The psi that exists and is not in the reserves: held by accounts,
+  free to send. It includes what was paid in as fuel: nothing
+  public says how much that is. Derived.
+  """
+  liquid: UInt64!
+  "What the bonds not yet redeemed will pay (as `Totals.owed`)."
+  bonds: UInt64!
+  """
+  `liquid`, `bonds` and `retired` together: every psi issued or
+  promised. Derived.
+  """
+  whole: UInt64!
+}
+
+"""
+WHAT FALLS DUE AND WHEN, at a time: the bonds not yet redeemed, by
+the closing at which they mature. `matured` and `coming` together are
+`Totals.owed`.
+"""
+type Maturing {
+  """
+  The first closing after that time: what matures at it or later
+  has not matured yet.
+  """
+  from: Int!
+  """
+  The bonds that had matured at that time and are not redeemed:
+  each is paid one psi when its holder asks. Derived: what is owed
+  less `coming`.
+  """
+  matured: UInt64!
+  """
+  The bonds that mature after that time: those of `closings`
+  together. Derived.
+  """
+  coming: UInt64!
+  """
+  The closings after that time at which bonds mature, soonest
+  first, with how many. A closing at which none do is not among
+  them. At most 256.
+  """
+  closings: [Due!]!
+}
+
+"""
+The bonds that mature at one closing and are not yet redeemed: those
+of every pool whose term ends then. `bonds` from the service; the rest
+derived.
+"""
+type Due {
+  "The closing at which they mature."
+  maturity: Int!
+  """
+  When that is, in seconds since 1970: from then on each is
+  redeemed for one psi. Derived.
+  """
+  maturesAt: UInt64!
+  """
+  The name of their token as psi names it: `b271213`. (The token
+  itself is made when the first of them are taken as tokens.) Derived.
+  """
+  name: String!
+  "How many they are: so much psi falls due then."
+  bonds: UInt64!
+}

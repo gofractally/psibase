@@ -1,0 +1,14 @@
+# Where every psi is: how much was ever issued and retired (the wallet's
+# plugin says those), psi's reserves, and the three parts that make the
+# whole. Open while the Supply section is shown.
+query {
+    supply {
+        issued
+        retired
+        existing
+        reserves
+        liquid
+        bonds
+        whole
+    }
+}
