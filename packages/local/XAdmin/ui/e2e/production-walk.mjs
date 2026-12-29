@@ -17,7 +17,12 @@
 //                  named. A certificate for the host is made in the chain
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
-//   OPEN_SIGNUP=1  also press "Open sign-up" (two more touches)
+//   OPEN_SIGNUP=1  also wait for sign-up to be open to visitors. NOT WALKED
+//                  SINCE THE BOOT STOPPED OPENING SIGN-UP (gofractally/
+//                  psibase#3474): that step waits for a sign-up account
+//                  which no boot makes now, and nothing in this walk
+//                  presses "Open sign-up" in its place: with it, that
+//                  step fails
 //   STALL_LAST_PUSH=1  the answer to the boot's last transaction never
 //                  reaches the page (the node takes the transaction): the
 //                  page has to come to the boot's end all the same
@@ -27,27 +32,10 @@
 //                  to this node" gets no answer, and one of its readings of
 //                  the vault is answered 503, as from a node too busy to
 //                  answer: the boot has to go on to its end all the same
-//   OPENING_FAILS=1  A TEST-ONLY PLANT, on a chain of its own: the node's
-//                  answer to "which account signs people up" is changed on
-//                  its way to the page to name an account a package already
-//                  made, so that the boot's own last step ("Opening the
-//                  network") is refused by the chain. (First, the node's
-//                  own setting is given such a name: Create is then
-//                  stopped at Boot, before anything is sent.) The walk holds the
-//                  page to what it says then (this network cannot be
-//                  finished: start over) and ENDS THERE: nothing after
-//                  Create is walked
 //   HAND_OVER=1    at the end, also pay the miner's pot and HAND THE PRODUCER'S
 //                  ACCOUNT OVER to keys the walk makes (standing for the keys of
 //                  a person's passkey), at Configuration → Sign-up, "Producer
-//                  account" (two more touches). Needs OPEN_SIGNUP=1 before it:
-//                  after it the page opens no sign-up
-//   CREATE_GIFT, CREATE_FUND, CREATE_POT   the sign-up choices typed on Create's
-//                  summary before Boot is pressed: the gift to each new
-//                  person, what is paid into the sign-up account, what is
-//                  paid into the miner's pot (default: nothing is typed, the
-//                  fields are left as the page fills them). With any of them
-//                  the walk also types amounts the page must refuse
+//                  account" (two more touches). It does not need OPEN_SIGNUP
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -122,25 +110,28 @@
 // them was rewritten when the apps left, and on a chain of this tree's
 // packages alone they were run nowhere:
 //   - THE MINING SERVICE (kept in a repository of its own), for the miner's
-//     pot: Create's third sign-up choice and its payment by the boot
-//     (CREATE_POT), `payMinerPot`, and with HAND_OVER=1 the steps "before
-//     the hand-over the operator can still pay the miner's pot", "after the
+//     pot: `payMinerPot`, and with HAND_OVER=1 the steps "before the
+//     hand-over the operator can still pay the miner's pot", "after the
 //     hand-over the page offers none of what the chain would refuse" and "a
 //     transaction as the producer's account SIGNED THROUGH THE NODE'S VAULT
 //     is refused by the chain".
 //   - A NODE'S INVITES: the chain's invite service (one of the packages a
 //     launched network adds), through which the node's sign-up service
-//     (x-signup) invites. The sign-up account that the boot makes and pays
-//     (Create's gift and what is paid in: CREATE_GIFT, CREATE_FUND), what
-//     x-signup's `/inviter` says of it (ready, what one invitation takes,
-//     how many it is enough for) in "WHAT THE SUMMARY SAID BEFORE THE BOOT
-//     IS WHAT THE NODE SAYS AFTER IT", "THE BOOT OPENED SIGN-UP BY ITSELF"
-//     and the steps at the Sign-up settings after them, "Open sign-up"
-//     (OPEN_SIGNUP=1, SIGNUP_GIFT, SIGNUP_FUNDS), and the hand-off's
-//     `signup` and its token.
+//     (x-signup) invites: the step of OPEN_SIGNUP=1 (with SIGNUP_GIFT,
+//     SIGNUP_FUNDS), and the hand-off's `signup` and its token.
 // The store's two lists (the step "the store of the new chain lists the
 // apps…") ARE this tree's: the accounts of the two sets' packages that
 // carry a listing, written by reading the packages, run nowhere.
+//
+// WHAT LEFT THE WALK WITH THE BOOT'S OWN OPENING (gofractally/psibase#3474:
+// the boot makes and pays no sign-up account and no miner's pot, and
+// Create's summary asks for no amount). Gone: the amounts typed on the
+// summary (CREATE_GIFT, CREATE_FUND, CREATE_POT), the plant OPENING_FAILS=1
+// with its screen "This network cannot be finished", and the steps "WHAT
+// THE SUMMARY SAID BEFORE THE BOOT IS WHAT THE NODE SAYS AFTER IT" and "THE
+// BOOT OPENED SIGN-UP BY ITSELF". In their place the walk holds that after
+// Boot the node has a chain whose producer is the one named, and that the
+// boot leaves sign-up off.
 //
 // WHAT IS NOT SHOWN: a real passkey device (the authenticator is
 // Chromium's virtual one), Safari, a real sign-in provider (GitHub cannot
@@ -1287,62 +1278,28 @@ export const partOne = async (options = {}) => {
         // (The fault: "admin is a name this network reserves" shown over a summary that names another producer.)
         same(await W.page.locator('[data-testid="producer-name-refused"]').count(), 0, `the refusal of "admin", shown after the name was changed to ${W.producer}`);
         await narrow("5-confirm");
-        // THE SIGN-UP CHOICES ARE ON THIS SCREEN, FILLED IN, and "Boot" is its one button: nothing has to be typed
-        // and nothing more pressed. The line under them says how many new people the first payment is enough for.
-        // (The faults, met by hand on 2026-12-15: the gift and the payments fixed by the boot, to be changed
-        // afterwards at a settings page in an order a person had to be told; fields that push "Boot" off the screen.)
-        const fields = async () => ({ gift: await W.page.locator('[data-testid="create-gift"]').inputValue(), fund: await W.page.locator('[data-testid="create-fund"]').inputValue(), pot: await W.page.locator('[data-testid="create-pot"]').inputValue() });
-        const line = async () => (await W.page.locator('[data-testid="create-signup-covers"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
-        await W.page.waitForSelector('[data-testid="create-gift"]', { timeout: T });
-        same(await fields(), { gift: "100", fund: "100000", pot: "1000000" }, "the sign-up choices as the summary starts");
-        same(await line(), "Enough for about 909 new people.", "the line under the sign-up choices, as the summary starts");
-        const typed = { gift: options.createGift, fund: options.createFund, pot: options.createPot };
-        if (Object.values(typed).some((v) => v !== undefined)) {
-            // WHAT CANNOT BE PAID IS REFUSED IN WORDS THAT NAME THE LIMIT, and nothing is sent.
-            // (The fault: a boot sent that pays more than the producer's account holds: it stops in its last step
-            // and leaves a chain that cannot be finished.)
-            await W.page.fill('[data-testid="create-fund"]', "497500000");
-            same((await W.page.locator('[data-testid="create-signup-refused"]').innerText({ timeout: T })).trim(), "The sign-up account and the miner's pot together can be paid 498,000,000 psi at most: your account starts with 500,000,000 psi and pays both.", "the refusal of payments the producer's account cannot make");
-            await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
-            await W.page.waitForTimeout(1500);
-            expect(await W.page.locator('[data-testid="setup-buttons"] button:has-text("Boot")').isVisible(), "Boot went on with payments the page had refused");
-            same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal of the payments");
-            await W.page.fill('[data-testid="create-fund"]', "100000");
-            await W.page.fill('[data-testid="create-gift"]', "ten");
-            same((await W.page.locator('[data-testid="create-signup-refused"]').innerText({ timeout: T })).trim(), 'Gift to each new person: "ten" is not an amount. Use digits only, such as 100 or 2.5.', "the refusal of a gift that is not an amount");
-            // A payment too small for anybody is allowed, and said plainly; one the account's fuel limits says so.
-            await W.page.fill('[data-testid="create-gift"]', "10000");
-            await W.page.fill('[data-testid="create-fund"]', "5000");
-            same(await line(), "Enough for 0 new people.", "the line for a payment too small for one new person");
-            await W.page.fill('[data-testid="create-gift"]', "0");
-            await W.page.fill('[data-testid="create-fund"]', "100000");
-            same(await line(), "Enough for about 1,846 new people. Limited by the sign-up account's fuel.", "the line where the account's fuel is the limit");
-            await W.page.fill('[data-testid="create-gift"]', "100");
-            for (const [field, value] of Object.entries(typed)) if (value !== undefined) await W.page.fill(`[data-testid="create-${field}"]`, value);
-        }
-        // (What the page says now, before there is a chain: held, further on, to what the node says after the boot.)
-        W.created = {
-            fields: await fields(),
-            line: await line(),
-            ...(await W.page.locator('[data-testid="create-signup-covers"]').evaluate((p) => ({ count: p.dataset.count, each: p.dataset.each }))),
-        };
-        console.log(`     the summary: gift ${W.created.fields.gift}, sign-up account ${W.created.fields.fund}, pot ${W.created.fields.pot}: "${W.created.line}"`);
-        // ONE PRIMARY BUTTON, "Boot", and it and the three fields are in the window at 1280x720 and at 390x844.
+        // THE SUMMARY AS THE PAGE HAS IT: the producer's name as it was typed, and that blocks are signed by the key in
+        // the node's vault. "Boot" is its one button: nothing is typed here and nothing more pressed.
+        // (It asks for no amount: the boot makes and pays no sign-up account, gofractally/psibase#3474.)
+        // (The faults: a summary that names another producer than the one typed; a block key to choose or to paste.)
+        const summary = (await W.page.locator("body").innerText()).replace(/\s+/g, " ");
+        expect(summary.includes("Installation summary") && summary.includes(`Block Producer Name ${W.producer}`) && summary.includes("Block signing key The node's vault"), `the summary says: ${summary.slice(0, 500)}`);
+        // ONE PRIMARY BUTTON, "Boot", and it is in the window at 1280x720 and at 390x844.
         for (const [width, height] of [[1280, 720], [390, 844]]) {
             const was = W.page.viewportSize() ?? { width: 1280, height: 720 };
             await W.page.setViewportSize({ width, height });
             await W.page.waitForTimeout(400);
             try {
-                if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-fields-${width}.png` }).catch(() => undefined);
+                if (process.env.SHOTS) await W.page.screenshot({ path: `${process.env.SHOTS}/create-summary-${width}.png` }).catch(() => undefined);
                 const drawn = await W.page.evaluate(() => {
                     const box = (el) => (({ top, bottom, left, right }) => ({ top, bottom, left, right }))(el.getBoundingClientRect());
                     const primary = [...document.querySelectorAll("button, a")].filter((b) => /(^|\s)bg-primary(\s|$)/.test(b.className) && b.checkVisibility() && !b.disabled);
-                    return { primary: primary.map((b) => ({ label: b.textContent.replace(/\s+/g, " ").trim(), ...box(b) })), fields: ["gift", "fund", "pot"].map((f) => box(document.querySelector(`[data-testid="create-${f}"]`))), covers: box(document.querySelector('[data-testid="create-signup-covers"]')), scrolled: document.scrollingElement.scrollTop };
+                    return { primary: primary.map((b) => ({ label: b.textContent.replace(/\s+/g, " ").trim(), ...box(b) })), scrolled: document.scrollingElement.scrollTop };
                 });
                 same(drawn.primary.map((b) => b.label), ["Boot"], `at ${width}x${height}, the summary's primary buttons`);
                 // (Said when the step ends, and fails it: the boot is still walked.)
-                for (const [what, b] of [["Boot", drawn.primary[0]], ["the gift's field", drawn.fields[0]], ["the sign-up account's field", drawn.fields[1]], ["the pot's field", drawn.fields[2]], ["the line under them", drawn.covers]])
-                    if (!(b.top >= 0 && b.left >= 0 && b.bottom <= height && b.right <= width)) createSaid.push(`at ${width}x${height} ${what} is not in the window without scrolling: ${JSON.stringify(b)}`);
+                const b = drawn.primary[0];
+                if (!(b.top >= 0 && b.left >= 0 && b.bottom <= height && b.right <= width)) createSaid.push(`at ${width}x${height} Boot is not in the window without scrolling: ${JSON.stringify(b)}`);
             } finally {
                 await W.page.setViewportSize(was);
                 await W.page.waitForTimeout(200);
@@ -1393,61 +1350,6 @@ export const partOne = async (options = {}) => {
                         return new Promise(() => undefined); // never answered
                     }
                     return reply;
-                };
-            });
-        // THE BOOT'S OWN LAST STEP IS MADE TO FAIL (asked for with OPENING_FAILS=1; a plant, nothing of the tree is
-        // changed): the page asks the node which account signs people up, and the answer is changed on its way to
-        // name an account a package of the boot makes. The opening then makes an account that exists.
-        // THE SIGN-UP ACCOUNT IS SET TO A NAME ONE OF THE BOOT'S PACKAGES MAKES (in the same mode, first: the node's
-        // own setting, set as an operator sets it): Create is stopped when Boot is pressed, with the words, and
-        // NOTHING IS SENT: the node has no chain and no producer name. The setting is then put back.
-        // (The fault: the boot sent, and stopped in its own last step by "account already exists": a chain that
-        // can never be finished, which is what the plant below then shows.)
-        if (options.openingFails) {
-            const asSet = JSON.parse((await pageAskNode("x-signup", "/config")).text);
-            const { oauth_callback: _said, ...settings } = asSet;
-            const set = async (inviter) => same((await pageAskNode("x-signup", "/config", { method: "PUT", body: JSON.stringify({ ...settings, inviter }) })).status, 200, `setting the sign-up account to ${inviter}`);
-            await set("producers");
-            const pushes = [];
-            const sent = (r) => r.method() === "POST" && /\/push_(boot|transaction)$/.test(new URL(r.url()).pathname) && pushes.push(r.url());
-            W.page.on("request", sent);
-            await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
-            const refused = (await W.page.locator('[data-testid="signup-account-refused"]').innerText({ timeout: T })).replace(/\s+/g, " ").trim();
-            same(refused, "The sign-up account is set to producers, which is the account of the package Producers. Change the sign-up account's name under Setup, Sign-up, and create the network again. Nothing was sent to the chain.", "what Create says of the sign-up account");
-            await W.page.waitForTimeout(3000);
-            W.page.off("request", sent);
-            same(pushes, [], "what was sent to the chain");
-            same(JSON.parse((await pageGet("/config")).text).producer, "", "the node's producer name after the refusal");
-            same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal");
-            expect(await W.page.locator('[data-testid="setup-buttons"] button:has-text("Boot")').isVisible(), "the Boot button is gone after the refusal");
-            W.signupRefused = refused;
-            await set(asSet.inviter);
-            same(JSON.parse((await pageAskNode("x-signup", "/config")).text).inviter, asSet.inviter, "the sign-up account's name, put back");
-        }
-        // (For the node's owner: every push of the boot as the page sent it and as it was answered.)
-        const pushesSeen = [];
-        if (options.openingFails) {
-            W.page.on("request", (r) => {
-                const at = new URL(r.url());
-                if (r.method() !== "POST" || !/^\/push_(boot|transaction)$/.test(at.pathname)) return;
-                const seen = { at: Date.now(), line: `POST ${at.pathname}${at.search} (host ${at.host})`, bytes: r.postDataBuffer()?.length ?? null, sha256: r.postDataBuffer() ? createHash("sha256").update(r.postDataBuffer()).digest("hex") : null, headers: r.headers(), answered: null };
-                pushesSeen.push(seen);
-                r.response().then(
-                    (reply) => (seen.answered = reply ? { status: reply.status(), afterMs: Date.now() - seen.at } : { none: true, afterMs: Date.now() - seen.at, why: r.failure()?.errorText ?? null }),
-                    (e) => (seen.answered = { none: true, afterMs: Date.now() - seen.at, why: String(e?.message ?? e).slice(0, 120) }),
-                );
-            });
-        }
-        if (options.openingFails)
-            await W.page.evaluate(() => {
-                const real = window.fetch;
-                window.fetch = async (input, init) => {
-                    const reply = await real(input, init);
-                    const address = new URL(String(input?.url ?? input), window.location.href);
-                    if (!address.host.startsWith("x-signup.") || address.pathname !== "/inviter" || !reply.ok) return reply;
-                    const said = await reply.json();
-                    window.__planted = (window.__planted ?? 0) + 1;
-                    return new Response(JSON.stringify({ ...said, account: "producers" }), { status: 200, headers: { "Content-Type": "application/json" } });
                 };
             });
         // (What the step "Preparing the transactions" says while it is the one going on, every time the page draws it:
@@ -1502,8 +1404,23 @@ export const partOne = async (options = {}) => {
                     });
                 }
             }
+            // (A PRESS THAT STARTED NOTHING: half a minute on, no progress was ever on the screen and no end is. The
+            // wait is left; what the node says of its chain, just below, is then the step's failure.)
+            if (progress.samples === 0 && Date.now() > pressedAt + T) break;
             await W.page.waitForTimeout(200);
         }
+        // AFTER BOOT THE NODE HAS A CHAIN: the node's own answer (GET /boot, which the step after this one reads to
+        // its end), and not the page's screen.
+        // (The faults: a press of Boot that sends nothing; an end screen drawn over a node that has no chain.)
+        const bootSaid = await pageGet("/boot");
+        const hasChain = (() => {
+            try {
+                return JSON.parse(bootSaid.text).chain;
+            } catch {
+                return undefined;
+            }
+        })();
+        if (!(bootSaid.status === 200 && hasChain === true)) throw new Error(`after Boot was pressed the node says it has no chain: GET /boot answered ${bootSaid.status} ${bootSaid.text.slice(0, 120)}; the page says: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 300)}`);
         if (progress.samples === 0) createSaid.push("between the press and the end no progress element was on the screen");
         else {
             if (progress.outside.length) createSaid.push(`the set-up's progress was not in the window without scrolling ${progress.outside.length} of ${progress.samples} times it was read (first: "${progress.outside[0]}")`);
@@ -1524,97 +1441,6 @@ export const partOne = async (options = {}) => {
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
         // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
         await W.page.waitForSelector(END, { timeout: T });
-        if (options.openingFails) {
-            // WHAT A PERSON SEES WHEN THE BOOT'S LAST STEP IS REFUSED: which step, the chain's own words, that this
-            // network cannot be finished, and what to do: start over. Not "Try again" as the thing to do.
-            // (The fault: a page that says to try again, for ever, on a chain that can never take the step.)
-            expect((await W.page.evaluate(() => window.__planted ?? 0)) > 0, "the walk did not change the node's answer about the sign-up account");
-            const card = W.page.locator('[data-testid="boot-failure"]');
-            const seen = {
-                step: (await card.locator('[data-testid="boot-failure-step"]').innerText({ timeout: T })).trim(),
-                words: (await card.locator('[data-testid="boot-failure-words"]').innerText()).trim(),
-                note: (await card.locator('[data-testid="boot-failure-note"]').innerText()).replace(/\s+/g, " ").trim(),
-                cannotFinish: await card.getAttribute("data-cannot-finish"),
-                button: (await card.locator('[data-testid="boot-try-again"]').innerText()).trim(),
-                steps: await card.locator('[data-testid="boot-steps"] li').evaluateAll((all) => all.map((li) => `${li.querySelector("span.flex-1")?.textContent}: ${li.dataset.status}`)),
-            };
-            W.openingFailed = seen;
-            await W.page.screenshot({ path: `${process.env.SHOTS ?? "/tmp"}/boot-cannot-finish.png`, fullPage: true }).catch(() => {});
-            // (The boot's last transaction carries the opening with the steps just before it: the page names them all.)
-            expect(/(^|, )Opening the network failed$/.test(seen.step), `the step the page names: "${seen.step}"`);
-            expect(seen.words !== "", "the page says none of the chain's words");
-            same(seen.cannotFinish, "true", "whether the page says this boot cannot finish");
-            expect(/^This network cannot be finished\./.test(seen.note) && seen.note.includes("Start over: stop this node, start it again with an empty data folder, and create the network again."), `the page's note: ${seen.note}`);
-            expect(!/Try again/.test(seen.note) && seen.button !== "Try again", `the page still offers "Try again" as the thing to do: button "${seen.button}"`);
-            // Every step is installed or failed, the failed ones last, and the opening among them.
-            const firstFailed = seen.steps.findIndex((x) => x.endsWith(": failed"));
-            expect(seen.steps.at(-1) === "Opening the network: failed" && firstFailed > 0 && seen.steps.slice(0, firstFailed).every((x) => x.endsWith(": done")) && seen.steps.slice(firstFailed).every((x) => x.endsWith(": failed")), `the steps: ${seen.steps.slice(-9).join("; ")}`);
-            same(seen.words, "account already exists", "the chain's words");
-            // THE NODE: a chain, whose boot is not finished and has one transaction left.
-            const boot = JSON.parse((await pageGet("/boot")).text);
-            same([boot.chain, boot.finished, boot.left], [true, false, 1], "where the node says the boot stands");
-            // SENT AGAIN ALL THE SAME, AS IT IS: the node answers AT ONCE with the same refusal (from its record of
-            // the failure: gofractally/psibase#2548; before that it held the request until the node stopped), and
-            // the screen is the same one: this network cannot be finished, start over; the boot is where it was.
-            // (The faults: a second sending that is held with no answer; the person who pressed it left on a
-            // screen that says to keep waiting, or to try again.)
-            // (The second sending is the one more push the page makes.)
-            const sends = pushesSeen.length;
-            const sentAgainAt = Date.now();
-            // (Whether the node answers anything else meanwhile: asked every ten seconds until the next screen.)
-            const meanwhile = [];
-            let asking = true;
-            const others = (async () => {
-                while (asking) {
-                    for (const target of ["/boot", "/native/admin/status"]) {
-                        const from = Date.now();
-                        const reply = await pageGet(target).catch((e) => ({ status: `no answer: ${String(e?.message ?? e).slice(0, 80)}`, text: "" }));
-                        meanwhile.push(`+${Math.round((from - sentAgainAt) / 1000)} s GET x-admin${target}: ${reply.status} in ${Date.now() - from} ms${target === "/boot" ? ` ${reply.text.slice(0, 80)}` : ""}`);
-                    }
-                    await pause(10000);
-                }
-            })();
-            await card.locator('[data-testid="boot-try-again"]').click();
-            for (let i = 0; i < 100 && (pushesSeen.length === sends || !pushesSeen.at(-1).answered); i += 1) await pause(100);
-            const second = pushesSeen.length > sends ? pushesSeen.at(-1) : undefined;
-            expect(second?.answered && !second.answered.none && second.answered.afterMs < 5000, `the second sending of the refused transaction: ${second ? (second.answered ? `answered ${JSON.stringify(second.answered)}` : "not answered in 10 s") : "not sent"}`);
-            const next = W.page.locator('[data-testid="boot-failure"][data-cannot-finish="true"]');
-            await next.waitFor({ timeout: 10000 });
-            const then = {
-                screen: await next.getAttribute("data-testid"),
-                said: (await next.locator('[data-testid="boot-failure-note"]').innerText()).replace(/\s+/g, " ").trim(),
-                words: (await next.locator('[data-testid="boot-failure-words"]').innerText()).trim(),
-                step: (await next.locator('[data-testid="boot-failure-step"]').innerText()).trim(),
-            };
-            W.sentAgain = then;
-            expect(seen.note.includes("exactly as it was, and it would be refused again: nothing can be changed"), `the first screen's note: ${seen.note}`);
-            same(then.said, seen.note.replace(", and it would be refused again", ". It was sent again and refused again"), "what the next screen says");
-            same(then.step, seen.step, "the step the next screen names");
-            same(then.words, seen.words, "the chain's words the second time");
-            same(JSON.parse((await pageGet("/boot")).text).finished, false, "whether the boot finished after the step was sent again");
-            asking = false;
-            await others;
-            const last = pushesSeen.slice(-2);
-            W.resend = {
-                tree: (() => {
-                    try {
-                        return execFileSync("git", ["-C", options.build, "rev-parse", "--short=10", "HEAD"], { encoding: "utf8" }).trim();
-                    } catch {
-                        return null;
-                    }
-                })(),
-                node: { path: W.commandLine[0], built: fs.statSync(W.commandLine[0]).mtime.toISOString(), log: path.join(W.chainDir, "node.log") },
-                pushes: pushesSeen.length,
-                first: last.length === 2 ? last[0] : null,
-                second: last.at(-1),
-                sameBytes: last.length === 2 && last[0].sha256 === last[1].sha256,
-                meanwhile,
-            };
-            console.log(`     THE TWO SENDS OF THE REFUSED TRANSACTION, for the node's owner:\n${JSON.stringify(W.resend, null, 2).split("\n").map((l) => `       ${l}`).join("\n")}`);
-            console.log(`     with the sign-up account set to producers, Create said: "${W.signupRefused}"`);
-            console.log(`     the page: "${seen.step}": "${seen.words}"; ${seen.note}; sent again: answered ${second.answered.status} in ${second.answered.afterMs} ms, and the page says "${then.words}": ${then.said.slice(0, 160)}…`);
-            return;
-        }
         if (options.dropWatch) {
             expect(dropped.state === 1 && dropped.vault === 1, `the walk did not cut off the page's questions: ${JSON.stringify(dropped)}`);
             console.log(`     one question of who the visitor is was cut off and one reading of the vault answered 503, during the boot's ${dropped.pushes} transactions`);
@@ -1625,32 +1451,27 @@ export const partOne = async (options = {}) => {
             console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - stalled) / 1000)} s after`);
         }
         if (await W.page.locator('[data-testid="boot-try-again"]').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
+        // AND ITS PRODUCER IS THE ONE THAT WAS NAMED: the node's own setting, and the chain's list of producers (the
+        // Producers app's answer, asked as the step about the block key asks it).
+        // (The fault: a chain booted under another name than the summary showed, or one with no producer.)
+        same(JSON.parse((await pageGet("/config")).text).producer, W.producer, "the node's producer name after the boot");
+        let seats = "";
+        let named;
+        for (let i = 0; i < 40 && !named?.length; i += 1) {
+            const reply = await askChain(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ network { producers { account keyVerifier key } } }" });
+            seats = `${reply.status} ${reply.text}`;
+            try {
+                named = (JSON.parse(reply.text).data?.network?.producers ?? []).map((seat) => seat.account);
+            } catch {
+                named = undefined;
+            }
+            if (!named?.length) await pause(500);
+        }
+        same(named?.length ? named : seats.slice(0, 300), [W.producer], "the chain's producers after the boot");
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
         expect(createSaid.length === 0, `on Create's screens: ${createSaid.join("; ")}`);
-    });
-    // (The plant's walk ends here: its chain can never be finished.)
-    if (options.openingFails) return { walk: { passed: results.passed, failed: [...results.failed], touches: touches() }, openingFailed: W.openingFailed ?? null, node: { pid: W.pid } };
-    await step(`WHAT THE SUMMARY SAID BEFORE THE BOOT IS WHAT THE NODE SAYS AFTER IT: the gift is ${W.created?.fields.gift}, the sign-up account holds ${W.created?.fields.fund}, and it is enough for exactly the number of new people the summary gave, with no passkey touched for any of it`, async () => {
-        // (The faults: the amounts typed on the summary not the ones the boot paid or the node gives; the page's
-        // count made with other terms than this chain's (src/lib/signup-count.ts keeps the two amounts a page
-        // cannot ask for before there is a chain: THIS is where they are held to the service's own).)
-        let inviter;
-        for (let i = 0; i < 60; i += 1) {
-            inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
-            if (inviter.ready && inviter.covers != null) break;
-            await pause(500);
-        }
-        expect(inviter.ready === true, `the sign-up account as the node sees it after the boot: ${JSON.stringify(inviter).slice(0, 400)}`);
-        const units = (decimal) => String(BigInt(String(decimal).split(".")[0]) * 10000n + BigInt((String(decimal).split(".")[1] ?? "").padEnd(4, "0")));
-        same(units(inviter.balance), units(W.created.fields.fund), "the sign-up account's balance, against what the summary said it would be paid");
-        same(units(inviter.invite_cost), W.created.each, "what one invitation takes as the node says it, against what the summary counted with (the token's smallest units)");
-        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
-        same(status.gift, W.created.fields.gift, "GET x-signup/status, the gift");
-        same(JSON.parse((await pageAskNode("x-signup", "/config")).text).gift, W.created.fields.gift, "the node's own setting, the gift");
-        same(String(inviter.covers), W.created.count, "how many new people the node says the account is enough for, against the summary's count");
-        same(touches(), { create: 1, get: 0 }, "touches of the passkey, with the sign-up choices in place");
     });
     await step("the node says the boot ran to its end; the page loaded again shows the boot's end until the admin leaves it, and then the admin pages, not Create", async () => {
         // (The faults: a page that knows the boot's end only from its own memory, so that a reload cannot tell a whole
@@ -1930,33 +1751,20 @@ export const partOne = async (options = {}) => {
     const offered = async () => JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text).providers;
     const githubsIn = (config) => config.providers.filter((p) => p.name === "github").map((p) => ({ name: p.name, client_id: p.client_id }));
     if (set !== "dev")
-        await step("Sign-up as the boot of a Production network leaves it: on and paid for, with ONE plain notice at its top that nobody new can sign up by themselves yet, and a link to the GitHub box", async () => {
-            // (The fault: "sign-up is on" read as "people can sign up", on a node that offers a visitor nothing to
-            // sign up with: no provider is set and the development sign-in is off.)
+        await step("Sign-up as the boot of a Production network leaves it: off, the development sign-in off, nothing offered to a visitor, and no notice that says it is on", async () => {
+            // (THE BOOT OPENS NO SIGN-UP: a Create asks the sign-up service nothing, gofractally/psibase#3474. The faults: a
+            // production chain that comes up with sign-up or the development sign-in switched on; the notice "Sign-up is on
+            // and paid for, but nobody new can sign up by themselves yet" on a node where sign-up is off.)
             await openTab("Sign-up");
-            const notice = W.page.locator('[data-testid="signup-no-provider"]');
-            await notice.waitFor({ timeout: T });
-            same(await notice.count(), 1, "notices at the top of Sign-up");
-            same(
-                (await notice.locator("p").innerText()).replace(/\s+/g, " ").trim(),
-                'Sign-up is on and paid for, but nobody new can sign up by themselves yet: this node has no way set up for a new person to show they are a person. Set up "Sign in with GitHub" below. Until then, people join by an invitation made in Home.',
-                "the notice's words",
-            );
-            // At the top: above the key, the switches and the GitHub box.
-            const above = await W.page.evaluate(() => {
-                const top = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect().top;
-                return { notice: top("signup-no-provider"), github: top("signup-github"), open: top("signup-open") };
-            });
-            expect(above.notice < above.open && above.notice < above.github, `the notice is not above the rest of Sign-up: ${JSON.stringify(above)}`);
+            const control = W.page.locator('[data-testid="signup-open"]');
+            await control.waitFor({ timeout: T });
             const config = await signupConfig();
-            same([config.open, config.dev_provider], [true, false], "sign-up and the development sign-in, as the notice is shown");
+            same([config.open, config.dev_provider], [false, false], "sign-up and the development sign-in, as the boot leaves them");
+            same(await control.getAttribute("aria-checked"), "false", "what the Sign-up switch shows after the boot");
             same(await offered(), [], "what a visitor is offered to sign up with");
-            // The link goes to the GitHub box: its field is on the screen and has the cursor.
-            await W.page.click('[data-testid="signup-no-provider-go"]');
-            await W.page.waitForFunction(() => document.activeElement?.id === "signup-github-id", null, { timeout: T });
-            const box = await W.page.locator("#signup-github-id").boundingBox();
-            const { height } = W.page.viewportSize();
-            expect(box && box.y >= 0 && box.y + box.height <= height, `after the link the GitHub box is at ${JSON.stringify(box)}: not on the screen`);
+            // (The notice is drawn from what the page read of the node: a moment for that, and then there is none.)
+            await W.page.waitForTimeout(1500);
+            same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 0, "the notice that sign-up is on with no way in, on a node where sign-up is off");
         });
 
     await step("the operator types a GitHub client ID at the Sign-up settings: it is kept, the page says what to register at GitHub and that the secret is not set, and no visitor is offered GitHub yet", async () => {
@@ -1978,8 +1786,6 @@ export const partOne = async (options = {}) => {
         expect((await secret.innerText()).includes("x-signup.github"), `the page does not name the secret to set: ${await secret.innerText()}`);
         // (The fault: a provider offered that cannot finish a sign-in.)
         same((await offered()).filter((p) => p.name === "github"), [], "GitHub among what a visitor is offered, with no secret set");
-        // (An id with no secret is offered to nobody: the notice is still there.)
-        if (set !== "dev") same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 1, "the notice, with a client ID and no secret");
         // The link goes to where the secret is set
         await W.page.click('[data-testid="signup-github-to-secrets"]');
         await W.page.waitForSelector('[data-testid="secret-add"]', { timeout: T });
@@ -2004,40 +1810,17 @@ export const partOne = async (options = {}) => {
         same((await offered()).filter((p) => p.name === "github"), [{ name: "github", label: "GitHub" }], "GitHub among what a visitor is offered");
         await openTab("Sign-up");
         await W.page.waitForSelector('[data-testid="signup-github-secret"][data-set="yes"]', { timeout: T });
-        // A PROVIDER IS SET: the notice is gone. (The fault: the notice left up over a node people can sign up at.)
-        await W.page.waitForTimeout(1500);
-        same(await W.page.locator('[data-testid="signup-no-provider"]').count(), 0, "the notice, with GitHub's client ID and secret set");
     });
 
     let signupKey = "";
-    await step("THE BOOT OPENED SIGN-UP BY ITSELF: the sign-up account is on the chain with the key the node signs as it with, it holds what it gives, sign-up is switched on, the development sign-in is not, and nobody pressed anything or touched a passkey for it", async () => {
-        // (The faults, met by hand on 2026-12-15: a chain whose admin had to find and press "Open sign-up" and "Pay
-        // the account" among the settings, and did not; a development sign-in switched on for a production chain.)
+    await step("the Sign-up tab shows this node's key for the sign-up account, and that key is in the node's vault", async () => {
+        // (Read here for the step after the restart, which holds that the service has the same key then.)
+        // (The faults: no key shown; a key shown that the vault does not hold.)
         await openTab("Sign-up");
         signupKey = (await W.page.locator('[data-testid="signup-key"]').inputValue({ timeout: T })).trim();
         expect(signupKey.includes("BEGIN PUBLIC KEY"), `the key shown: ${signupKey.slice(0, 60)}`);
         const view = await vaultView();
         expect((view.keys ?? []).some((k) => k.label === "x-signup.inviter"), "the vault holds no x-signup.inviter");
-        await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T }).catch(() => undefined);
-        same(await W.page.locator('[data-testid="signup-key-standing"]').getAttribute("data-ok"), "yes", "the sign-up account's standing after the boot");
-        let config;
-        for (let i = 0; i < 40; i += 1) {
-            config = await signupConfig();
-            if (config.open) break;
-            await pause(500);
-        }
-        same([config.open, config.dev_provider, config.inviter], [true, set === "dev", "signupsvc"], "sign-up switched on, the development sign-in, and the account's name, after the boot");
-        const inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
-        expect(inviter.ready === true && inviter.token === 1 && Number(inviter.balance ?? 0) > 0, `the sign-up account as the node sees it: ${JSON.stringify(inviter).slice(0, 400)}`);
-        // (No passkey was touched for it: the Create step holds that the boot's end was reached with the enrolment's
-        // one touch and no other.)
-        // THE SIGN-UP TAB SHOWS THE SERVICE'S OWN COUNT (the page computes none after the boot), and it is the
-        // number the summary gave before there was a chain.
-        const funds = (await W.page.locator('[data-testid="signup-funds"]').innerText({ timeout: T })).replace(/\s+/g, " ");
-        expect(funds.includes(`enough for ${inviter.covers} more invitations`), `the Sign-up tab's line: ${funds}`);
-        same(String(inviter.covers), W.created.count, "the count on the Sign-up tab, against the summary's before the boot");
-        same(await W.page.locator('[data-testid="signup-gift"]').inputValue(), W.created.fields.gift, "the gift shown at the Sign-up settings");
-        console.log(`     the sign-up account ${inviter.account} holds ${inviter.balance} ${inviter.unit ?? ""} and fuel ${inviter.fuel}; enough for ${inviter.covers} invitations`);
     });
 
     await step("the operator turns sign-up on with the development provider at the admin page", async () => {
@@ -2209,6 +1992,9 @@ export const partOne = async (options = {}) => {
             };
             W.page.on("websocket", listener);
         });
+        // (MADE BEFORE THE PAGE IS OPENED AND AWAITED AFTER IT, as the wait for /handover/begin is: where opening the
+        // page or `then` fails first, this wait's own end is taken here, and that failure is the step's.)
+        delivered.catch(() => undefined);
         try {
             // (From another of the pages, so that this one is opened anew and opens its socket.)
             await W.page.goto(adminUrl("#/dashboard"));
@@ -2351,6 +2137,10 @@ export const partOne = async (options = {}) => {
             let state;
             await changed("take", async () => {
                 const begun = W.page.waitForResponse((r) => new URL(r.url()).pathname === "/handover/begin" && r.request().method() === "POST", { timeout: T });
+                // (MADE BEFORE THE PRESS AND AWAITED AFTER IT: where the press itself fails, nobody is left to take
+                // this wait's own end, and a refusal nobody takes ends the whole walk. It is taken here: the press's
+                // failure is then the step's, in the press's words, and the walk goes on.)
+                begun.catch(() => undefined);
                 await block().locator('[data-testid="producer-take"]').click();
                 const reply = await begun;
                 same(reply.status(), 204, "the node's answer to the request");
@@ -2512,7 +2302,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", openingFails: process.env.OPENING_FAILS === "1", createGift: process.env.CREATE_GIFT || undefined, createFund: process.env.CREATE_FUND || undefined, createPot: process.env.CREATE_POT || undefined, handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean), behindProxy: process.env.BEHIND_PROXY === "1" });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean), behindProxy: process.env.BEHIND_PROXY === "1" });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
