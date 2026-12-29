@@ -21,6 +21,9 @@
 //             chain's block-signing key is found in CHAIN_DIR and signs
 //             nothing here (chain-cli.mjs: what the command line sends is
 //             signed, and BOOT_BLOCK_KEY)
+//   NETWORK_TOKEN_ID  the number of the network's token (chain-cli.mjs):
+//             not set, the steps of a new account's gift (0c, 0d) are not
+//             walked and the command line sends nobody fuel
 //   SHOTS     where screenshots go (default /tmp/tokens-shots)
 //   HISTORY_N how many extra transfers are made so that History has a
 //             second page (default 24; 0 skips the pagination check)
@@ -557,7 +560,10 @@ await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
 // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
 // window, accepts the token and takes the 100.0000, so they are its own when it first sees the wallet and nothing
 // waits. (Before, the 100.0000 waited, held by genesis, until the person accepted the token and claimed them on its
-// screen: welcome.mjs, which this script no longer walks.) The fuel is held by vserver and needs no acceptance.
+// screen: welcome.mjs, which this script no longer walks.) The fuel is held by the service that bills (the account
+// the chain names: chain-cli.mjs) and needs no acceptance.
+// WHICH TOKEN IS THE NETWORK'S, WHOEVER RUNS THIS SAYS (NETWORK_TOKEN_ID): not set, the two steps below are not
+// walked and nobody is given fuel.
 const PSI = cli.networkToken() || 0;
 /** An amount of a token with 4 decimal places as the wallet writes it, to its smallest unit and back. */
 const units4 = (text) => Number(text.replace(/[^\d]/g, ""));

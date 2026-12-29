@@ -6638,22 +6638,34 @@ fn who_bills(chain: &Chain, user: AccountNumber) -> serde_json::Value {
     compiled["data"]["billingService"].clone()
 }
 
-/// ON A CHAIN THAT NAMES NO BILLING SERVICE, NONE IS ANSWERED. A chain of
-/// this package set has nothing that bills (`transact` says the null
-/// account): the field is null, not an account without a name. The field
-/// takes no argument and is an account or nothing in the schema.
+/// WHERE `transact` NAMES NO BILLING SERVICE, NONE IS ANSWERED. THE TEST
+/// MAKES THAT STATE ITSELF, and takes it from no package set: a test
+/// chain is booted with the tester's own set before the packages named
+/// here are added, and that set installs the base's billing service,
+/// whose install has `transact` name it. So `transact` is first told that
+/// nobody bills (the null account, by a transaction the producer stages
+/// as `transact`), it is checked that `transact` then answers the null
+/// account, and only then is the query side asked: the field is null, not
+/// an account without a name. The field takes no argument and is an
+/// account or nothing in the schema. (The fault this catches: an account
+/// answered without `transact` being asked, or the null account answered
+/// as an account.)
 #[psibase::test_case(packages("Tokens"))]
 fn the_query_side_answers_that_nobody_bills_where_transact_names_no_service(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
+    use psibase::services::transact;
+    let producer = psibase::tester::PRODUCER_ACCOUNT;
     let alice = account!("alice");
     chain.new_account(alice)?;
+    chain
+        .propose::<transact::Wrapper>(producer, transact::SERVICE)
+        .setBillingService(AccountNumber::new(0))
+        .get()?;
     assert_eq!(
-        psibase::services::transact::Wrapper::push(&chain)
-            .getBillingService()
-            .get()?,
+        transact::Wrapper::push(&chain).getBillingService().get()?,
         AccountNumber::new(0),
-        "a chain of this package set names no billing service"
+        "`transact` was told that nobody bills, and does not answer the null account"
     );
     assert_eq!(who_bills(&chain, alice), serde_json::Value::Null);
     let sdl = String::from_utf8_lossy(&chain.get(Wrapper::SERVICE, "/graphql")?.body).to_string();
