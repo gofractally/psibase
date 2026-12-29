@@ -9,13 +9,13 @@ import { resolve } from "node:path";
 import * as psio from "../../../../../external/psio/js/src/index";
 import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import type { Checker } from "../../../CommonApi/common/packages/common-lib/src/checkers";
-import type { SigningHead } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import type { SigningHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 
 const { record, list, optional, nested, bytes, fixedBytes, u8, u16, u64, i64 } = psio;
 
 const Tapos = record("Tapos", { expiration: i64, flags: u16, refBlockIndex: u8, claimBudget: u16 }, { fixed: true });
 const Action = record("Action", { sender: u64, service: u64, method: u64, rawData: bytes });
-const Claim = record("Claim", { verifier: fixedBytes(8), rawData: bytes });
+const Claim = record("Claim", { verifier: fixedBytes(32), rawData: bytes });
 const Transaction = record("Transaction", { tapos: Tapos, actions: list(Action), claims: list(Claim) });
 const SignedTransaction = record("SignedTransaction", {
     transaction: nested(Transaction, { deferred: true }),
@@ -86,15 +86,15 @@ export const preimageOf = (transaction: Uint8Array, blockId: Uint8Array): Uint8A
 // ---- which code checks a key now (`GET /common/checkers`; gofractally/psibase#3275) ----
 
 /**
- * An id as the chain makes one (the first 8 bytes of the hash of code), for code this test only NAMES: so no id
- * here is an account's number, and none is copied from anywhere.
+ * A hash as the chain names code by one (SHA-256, all 32 bytes), for code this test only NAMES: so no hash here is
+ * an account's number, and none is copied from anywhere.
  */
-export const idOfCode = (named: string): Uint8Array<ArrayBuffer> => Uint8Array.from(createHash("sha256").update(named, "utf8").digest().subarray(0, 8));
+export const hashOfCode = (named: string): Uint8Array<ArrayBuffer> => Uint8Array.from(createHash("sha256").update(named, "utf8").digest());
 
-const Checkers = list(record("Checker", { account: u64, codeId: fixedBytes(8) }, { fixed: true }));
+const Checkers = list(record("Checker", { account: u64, codeHash: fixedBytes(32) }, { fixed: true }));
 
 /** A host's answer to `GET /common/checkers` for `checkers`, packed with psio's records: ANOTHER packer than the reader the page reads it with. */
-export const packCheckers = (checkers: Checker[]): Uint8Array<ArrayBuffer> => Uint8Array.from(Checkers.encodeChecked(checkers.map(({ account, codeId }) => ({ account, codeId }))));
+export const packCheckers = (checkers: Checker[]): Uint8Array<ArrayBuffer> => Uint8Array.from(Checkers.encodeChecked(checkers.map(({ account, codeHash }) => ({ account, codeHash }))));
 
 /**
  * What a host answers where each of these checker accounts holds code, with an account no page knows among them:
@@ -102,7 +102,7 @@ export const packCheckers = (checkers: Checker[]): Uint8Array<ArrayBuffer> => Ui
  * first entry nor its last.
  */
 export const HOST_CHECKERS: Checker[] = [
-    { account: accountNumber("verify-k1"), codeId: idOfCode("the code verify-k1 holds") },
-    { account: accountNumber("verify-r1"), codeId: idOfCode("the code verify-r1 holds") },
-    { account: accountNumber("another-checker"), codeId: idOfCode("the code of an account no page knows") },
+    { account: accountNumber("verify-k1"), codeHash: hashOfCode("the code verify-k1 holds") },
+    { account: accountNumber("verify-r1"), codeHash: hashOfCode("the code verify-r1 holds") },
+    { account: accountNumber("another-checker"), codeHash: hashOfCode("the code of an account no page knows") },
 ];

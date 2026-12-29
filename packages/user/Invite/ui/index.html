@@ -39,7 +39,6 @@
                 --muted: #9aa1b2;
                 --accent: #7c8cff;
                 --accent-ink: #0f1117;
-                --favor: #f0b849;
                 --ok: #57d28a;
                 --bad: #ff8a7a;
                 --bad-bg: #3a1d1a;
@@ -53,7 +52,6 @@
                     --muted: #5b6474;
                     --accent: #3b5bdb;
                     --accent-ink: #ffffff;
-                    --favor: #9a6700;
                     --ok: #1a7f37;
                     --bad: #b42318;
                     --bad-bg: #fde8e4;
@@ -76,7 +74,6 @@
             .row .what { flex: 1; min-width: 0; }
             .row .what small, .invite small { display: block; font-size: 0.8rem; color: var(--muted); }
             .row .amount { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-            .row .amount.favor { color: var(--favor); }
             .row label.amount { display: flex; align-items: center; gap: 0.4rem; }
             .row input { width: 5.5rem; min-height: 44px; padding: 0 0.6rem; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
             .row input:focus-visible { outline: 0; border-color: var(--accent); }
@@ -167,10 +164,6 @@
                         <div class="what">Network fee<small>For creating the account. Not returned.</small></div>
                         <span class="amount" id="cost"></span>
                     </div>
-                    <div class="row">
-                        <div class="what">Favor by <span id="me"></span><small>Recorded as a favor you did them</small></div>
-                        <span class="amount favor" id="favor"></span>
-                    </div>
                     <div class="row total">
                         <div class="what">You pay now<small id="from"></small></div>
                         <span class="amount" id="total"></span>
@@ -196,7 +189,8 @@
             <section id="ready" hidden>
                 <h1>Invite ready</h1>
                 <p class="lede">Anyone with this link can use it, once.</p>
-                <div class="link"><code id="link"></code><button class="small" id="copy">Copy</button></div>
+                <!-- The link is an address, not words: a browser that translates the page leaves it as it is. -->
+                <div class="link"><code translate="no" id="link"></code><button class="small" id="copy">Copy</button></div>
                 <div class="qr" id="qr"></div>
                 <div class="buttons">
                     <button id="cancel">Cancel invite</button>

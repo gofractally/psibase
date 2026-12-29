@@ -2203,6 +2203,18 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@psibase/invite-ui@workspace:packages/user/Invite/ui":
+  version: 0.0.0-use.local
+  resolution: "@psibase/invite-ui@workspace:packages/user/Invite/ui"
+  dependencies:
+    "@types/node": "npm:^22.15.0"
+    eslint: "npm:^9.15.0"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^5.4.1"
+    vitest: "npm:2.1.9"
+  languageName: unknown
+  linkType: soft
+
 "@psibase/ipfs-ui@workspace:packages/user/Ipfs/ui":
   version: 0.0.0-use.local
   resolution: "@psibase/ipfs-ui@workspace:packages/user/Ipfs/ui"
