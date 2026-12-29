@@ -34,8 +34,9 @@ import {
     SAY_ONCE_KEY,
     type View,
 } from "./context";
-import { clearHostState, forgetHostSession } from "../host/storage-keys";
-import { settleNetwork } from "./network-record";
+import { forgetHostSession } from "../host/storage-keys";
+import { networkOfLoad, openingNotice } from "./network-record";
+import { ownPasskeyOfName } from "./not-opened";
 import {
     type HandoverRequest,
     type KeyRecord,
@@ -1829,6 +1830,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
             // The password is half of the keys: a wrong one derives
             // keys that match nothing. It is asked for again, on the
             // vault's page, at the next try.
+            // (BEFORE WHAT THE PASSKEY'S LABEL SAYS, below, and never after it: a passkey carried over from the
+            // network that was at this address before may be the one that made this very name here. Its label
+            // still names the old chain, and with a wrong password the true sentence is this one. not-opened.ts.)
             setNotice(
                 `That password does not open ${name} with this passkey. Check the entry for ${name} in your password manager.`,
             );
@@ -1845,7 +1849,8 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
         // visitor's own creation still on its way. (A passkey that
         // needs its password never gets here; the wrong password is
         // the likelier reason, above.)
-        if (labelled && labelled.here && labelled.own && labelled.account === name) {
+        // (NEVER a passkey whose label names another chain: not-opened.ts `ownPasskeyOfName`.)
+        if (ownPasskeyOfName(name, labelled)) {
             const record = await fetchRecord(siblingOrigin("auth-sig"), name, session.token).catch(
                 () => undefined,
             );
@@ -1872,8 +1877,9 @@ const signIn = async (back?: Returned & { resume: { kind: "signin" } }, pressedH
         }
         // The device offered every passkey it has for this site and
         // another account's was picked: say whose, so the right one
-        // can be picked. (Where the account's secret key was typed in a passkey's place, the sentence names the
-        // key, and nothing is said of a passkey: not-its-key.ts.)
+        // can be picked. (Or one made for this name on the network that was at this address before: said as
+        // that, not-opened.ts. Where the account's secret key was typed in a passkey's place, the sentence names
+        // the key, and nothing is said of a passkey: not-its-key.ts.)
         setNotice(notItsKeyNotice(name, used.byKey, labelled));
         offerOwnAccount(name);
     } catch (e) {
@@ -2131,18 +2137,18 @@ const pageContext = (session: GuestSession): PageContext => ({
 // browser remembered would otherwise be offered for accounts that no longer
 // exist.
 
-let networkChanged = false;
-
-const forgetOtherNetwork = async () => {
-    let id: string;
-    try {
-        id = Array.from(await fetchChainId(), (b) => b.toString(16).padStart(2, "0")).join("");
-    } catch {
-        return; // The node is unreachable; nothing to compare.
-    }
-    // A DIFFERENT chain recorded, and only then (network-record.ts: no record is not another network; it is
-    // recorded and nothing is forgotten).
-    networkChanged = await settleNetwork(window.localStorage, NETWORK_KEY, id, async () => {
+// THE SWITCH (network-record.ts `settleSwitch`): a DIFFERENT chain recorded, and only then (no record is not another
+// network; it is recorded and nothing is forgotten). What goes is the session: this page's part, below, and the
+// host's own (its records of its own running and of who was here). NOTHING THE APPS SAVED ON THIS DEVICE IS ERASED:
+// it is filed by chain id, is never read on another chain, and erasing it is the person's own act.
+// (`networkSwitch.changed`: whether any settling of this load found another chain; the load settles it twice where
+// an arrival waited, `begin`.)
+const networkSwitch = networkOfLoad({
+    // (This browser's storage, reached when the switch is settled and not before.)
+    record: { getItem: (key) => window.localStorage.getItem(key), setItem: (key, value) => window.localStorage.setItem(key, value) },
+    key: NETWORK_KEY,
+    chainId: fetchChainId,
+    signIn: () => {
         // Everything this browser remembered about accounts is about
         // another chain and goes. The passkey is not about any chain: it
         // still works and derives new keys here. So when the chain was
@@ -2158,10 +2164,9 @@ const forgetOtherNetwork = async () => {
         clearGuestSession();
         window.localStorage.removeItem(WHO_KEY);
         window.localStorage.removeItem(APPS_KEY);
-        // What client plugins kept on this device is about that chain too.
-        await clearHostState();
-    });
-};
+    },
+});
+const forgetOtherNetwork = () => networkSwitch.settle();
 
 /**
  * Checks what this browser remembers against the chain before any of it is
@@ -2861,13 +2866,9 @@ const begin = async () => {
     // once; a reload does not repeat it.
     const said = window.sessionStorage.getItem(SAY_ONCE_KEY);
     window.sessionStorage.removeItem(SAY_ONCE_KEY);
-    if (said) setNotice(said.slice(0, 600));
-    if (said) return;
-    if (networkChanged) {
-        setNotice(
-            "This network was started afresh since you were last here. Your passkey still works: sign up again below, and it is used for your account here.",
-        );
-    }
+    // (Else, where this load found another chain at this address than the one recorded, that: network-record.ts.)
+    const notice = openingNotice(said, networkSwitch.changed);
+    if (notice) setNotice(notice);
 };
 
 void start().then(() => {

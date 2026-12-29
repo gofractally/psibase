@@ -24,9 +24,12 @@ and `packages/user/Chat/ui/src/identity.ts`.
 - **Nothing of a credential is kept at rest by the host.** The token is read from the legacy
   key store when a host starts and held in memory. What the host does keep is named in
   `host/storage-keys.ts` (the plugins' persistent tables, in IndexedDB, keyed by chain, user
-  and app), and `clearHostState(app?)` there removes it: all of it when the browser is signed
-  out or the network's chain id changes. With an app it removes one app's; logging one app
-  out does NOT call it (the next point says when it must).
+  and app), with the two functions that remove it. `forgetHostSession()` removes the host's
+  records of its own running and of who was here, when the browser is signed out and when
+  the network's chain id is another one than the last time; what the apps saved stays (it
+  is filed by chain id and is read on no other chain). `eraseHostKept()` removes what the
+  apps saved, of every account and chain, only at the person's own word ("Erase what this
+  browser kept"). Logging one app out removes nothing (the next point says when it must).
 - `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
 - **Logging one app out does not clear what its plugin keeps on this device** (the user's
   kept choices survive signing back in). Some of what is kept are grants another app relies
@@ -38,8 +41,8 @@ and `packages/user/Chat/ui/src/identity.ts`.
   yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
   nothing can exercise one; it MUST be enforced (a check of the granting app's session
   before any cross-app delivery, with a test) in the same change that builds loading such a
-  plugin. If that check is ever not possible, the one-app logout must call
-  `clearHostState(app)` instead.
+  plugin. If that check is ever not possible, the one-app logout must remove that app's
+  rows, of every user and network, instead.
 
 ## Reads and receipts
 
@@ -86,7 +89,7 @@ and `packages/user/Chat/ui/src/identity.ts`.
   below the user's own write; the frame that had the transaction signed therefore writes
   the receipt's block and the time at the supervisor's origin (`localStorage`,
   `psibase-client-host-floor:<chain>:<user>` = `{ floor, at }`: a block number and a time,
-  no credential, removed by `clearHostState()`), a frame that greets a host within ten
+  no credential, removed by `forgetHostSession()`), a frame that greets a host within ten
   seconds of it states that block in its hello, and a host started or joined with one takes
   the higher of it and its own (floor-record.ts; an older or malformed record is never
   stated: a stale block would hold every read until the bound). (On Safari that record is

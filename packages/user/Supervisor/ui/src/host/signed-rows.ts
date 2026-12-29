@@ -45,7 +45,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { InclusionProofRecord, checkInclusionProof } from "./inclusion-proof";
-import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type ProvenBlock, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
+import { NOTED_PROOF, type Note, type NotedAnswer, type NotedProof, type ProvenBlock, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, notesOf, readNote, removeNote } from "./signed-log";
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
@@ -634,13 +634,18 @@ export const memorySigned = (): SignedStore => {
     };
 };
 
-/** This network's chain id, asked of the node once for this page (as host-entry.ts asks it). */
+/**
+ * This network's chain id, asked of the node once for this page (as host-entry.ts asks it) AND OF THE NODE ITSELF: no
+ * answer kept by the browser from before is taken (`no-store`), since the rows are filed under what this says. The
+ * page's notes are told it (./signed-log.ts `notesOf`).
+ */
 let chainOfPage: Promise<string> | undefined;
 const pageChain = (): Promise<string> =>
-    (chainOfPage ??= fetch("/common/chainid", { credentials: "same-origin" })
+    (chainOfPage ??= fetch("/common/chainid", { credentials: "same-origin", cache: "no-store" })
         .then(async (r) => {
             const id: unknown = r.ok ? await r.json() : undefined;
             if (typeof id !== "string" || id === "") throw new Error("the network did not say which chain it is");
+            notesOf(id);
             return id;
         })
         .catch((e) => {
@@ -655,10 +660,16 @@ export const browserSigned = (): SignedStore => (pageStore ??= globalThis.indexe
 export type FoldDeps = { chain(): Promise<string>; store: SignedStore; notes?: Storage; most?: number; /** The time a proof is checked at (default: now). */ now?(): number };
 
 /**
- * EVERY NOTE BECOMES A ROW (or is written over its row, when its answer came after a first folding), and is then
- * removed: the notes in the store, of whatever page, and those this page could not write there. A note with no
- * answer is folded too (its row says "sent"); the page that waits for the answer writes the note again when it
- * comes, and it is folded again. Then each account written to is trimmed to `MOST_ROWS`.
+ * EVERY NOTE OF THIS CHAIN BECOMES A ROW (or is written over its row, when its answer came after a first folding),
+ * and is then removed: the notes in the store, of whatever page, and those this page could not write there. A note
+ * with no answer is folded too (its row says "sent"); the page that waits for the answer writes the note again when
+ * it comes, and it is folded again. Then each account written to is trimmed to `MOST_ROWS`.
+ * A NOTE OF ANOTHER CHAIN, OR ONE THAT NAMES NONE, IS NEITHER FILED NOR REMOVED. The store the notes wait in is this
+ * address's, and the chain that answers at an address can be another one than when a note was written: filed here,
+ * such a note would be a row of this chain's log for a transaction this chain was never sent. It stays where it is;
+ * "Erase what this browser kept" removes it (storage-keys.ts `eraseHostKept`). One note names no chain and is taken
+ * all the same: a note THIS PAGE wrote and still holds, from before it was told its chain: it is of the chain this
+ * page is on.
  * Returns how many rows were written. Rejects if the rows cannot be written (the notes stay).
  */
 export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: browserSigned() }): Promise<number> => {
@@ -677,6 +688,10 @@ export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: brow
             removeNote(name, deps.notes);
             continue;
         }
+        const own = held.get(name);
+        if (!(note.chain === chain || (note.chain === undefined && own !== undefined))) continue;
+        // (This page's own note says its chain from its next writing: the answer's, which may come after this fold.)
+        if (own && own.chain === undefined) own.chain = chain;
         let sent = heldBytes(name);
         if (!sent && note.bytes !== undefined) {
             try {

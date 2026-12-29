@@ -34,6 +34,7 @@
 import { CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientPluginRequest } from "@psibase/common-lib/messaging";
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
+import { askChainId } from "./host/chain-id";
 import { createClientPluginHost } from "./host/frame";
 import { helloAnswers, isDockEraseRequest } from "./host/erase-dock";
 import { isDockOutsideRequest } from "./host/outside-dock";
@@ -46,11 +47,8 @@ import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/or
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp, vaultSaid } from "./signed-mark";
 
-/** The network's chain id, as `/common/chainid` answers (host.html asks for it with the script). */
-const chainId: Promise<string> = fetch("/common/chainid", { credentials: "same-origin" }).then((r) => {
-    if (!r.ok) throw new Error(`the chain id could not be read (${r.status})`);
-    return r.json() as Promise<string>;
-});
+/** The network's chain id, as `/common/chainid` answers: asked of the node itself, once, as this script starts (host/chain-id.ts). */
+const chainId: Promise<string> = askChainId();
 // A failure is told to whoever awaits it, not to the console as unhandled.
 chainId.catch(() => undefined);
 

@@ -1,12 +1,14 @@
 // Everything the host of client plugins keeps AT REST in this browser, by
-// name, and the one function that removes all of it. This file imports
+// name, and the two functions that remove it. This file imports
 // nothing, so that the sign-in pages can call `forgetHostSession()` from
-// "sign out of this browser" and `clearHostState()` from a change of the
-// network's chain id, without loading the host. `eraseHostKept()` is the
-// host frame's own to call, at the dock's word from "Erase what this
+// "sign out of this browser" and from a change of the network's chain id
+// (sign-in/network-record.ts), without loading the host. `eraseHostKept()`
+// is the host frame's own to call, at the dock's word from "Erase what this
 // browser kept" in Home's settings (erase-dock.ts): no sign-in page
-// calls it. (Logging ONE app out does not call it: see the
-// condition at `clearHostState`.)
+// calls it, and NOTHING BUT THAT WORD OF THE PERSON DOES: not a sign-out,
+// and not a network that is another chain now (what is kept is filed by
+// chain id and is never read on another chain). (Logging ONE app out
+// removes nothing here: see the condition above `forgetHostSession`.)
 //
 // WHAT IS KEPT (on the supervisor's origin):
 //   - `HOST_TABLES_DB` (IndexedDB): the client plugins' persistent tables.
@@ -83,8 +85,8 @@ const DELETE_WAIT_MS = 2000;
 // why); `false`, it is gone. None rejects, and each ends: what throws inside the browser's callback (a database of
 // the name and version that cannot give its store) is caught there, so that whoever waits for an erasing is answered.
 
-/** The store's rows, all or one app's, removed in one transaction. Never rejects. */
-const removeRows = (idb: IDBFactory, app?: string) =>
+/** The store's rows, of every app, user and network, removed in one transaction. Never rejects. */
+const removeRows = (idb: IDBFactory) =>
     new Promise<boolean>((resolve) => {
         const failed = (e: unknown) => {
             console.error("client host: the plugins' tables could not be emptied:", e);
@@ -102,18 +104,8 @@ const removeRows = (idb: IDBFactory, app?: string) =>
                 db.onversionchange = () => db.close();
                 try {
                     const tx = db.transaction(ROWS, "readwrite");
-                    const store = tx.objectStore(ROWS);
-                    if (app === undefined) store.clear();
-                    else {
-                        const cursor = store.openKeyCursor();
-                        cursor.onsuccess = () => {
-                            const at = cursor.result;
-                            if (!at) return;
-                            // [chain id, user, app, table, key]
-                            if (Array.isArray(at.key) && at.key[2] === app) store.delete(at.key);
-                            at.continue();
-                        };
-                    }
+                    // (Every key: [chain id, user, app, table, key].)
+                    tx.objectStore(ROWS).clear();
                     tx.oncomplete = () => {
                         db.close();
                         resolve(false);
@@ -132,39 +124,8 @@ const removeRows = (idb: IDBFactory, app?: string) =>
         }
     });
 
-/**
- * With no argument: removes everything the host keeps for this browser
- * (a change of the network's chain id; signing out of the browser does NOT:
- * `forgetHostSession`). First the
- * rows, in one transaction, so that nothing readable remains whatever else
- * happens; then the database itself. Every host closes its connection when
- * it is told of the deletion (tables.ts), so the deletion completes at
- * once; it is waited for, for at most two seconds (a connection that does
- * not close, in a tab of an older version, cannot keep the sign-out
- * waiting: its rows are already gone).
- * With an app: removes only that app's rows, of every user and network.
- *
- * LOGGING ONE APP OUT DOES NOT CALL THIS. Logging one app out does not clear
- * what its plugin keeps on this device (the user's kept choices survive
- * signing back in). Some of what is kept are GRANTS another app relies on
- * (tokens's standing permissions, profiles' Permission table). That is safe
- * only because a grant is honoured only while the user is signed in to the
- * app that keeps it. FOR A TRANSACTION that is enforced where it is signed:
- * the check (consent.ts, STANDING and JOINED) requires the key store to
- * have the granting app entered as the same user, and that is tested (the
- * grant itself is the plugin's row and the plugin's decision). For a READ under a kept
- * grant (profiles' Permission) it is NOT yet enforced by the host: a
- * plugin no page opened is not loaded in the browser host, so nothing can
- * exercise one today; it MUST be enforced (a check of the granting app's
- * session before any cross-app delivery, with a test) in the same change
- * that builds loading such a plugin. If that check is ever not possible,
- * the one-app logout must call `clearHostState(app)` instead.
- *
- * Resolves when that is done; never rejects (what cannot be removed is
- * reported to the console).
- */
-/** Forgets which apps' plugins subscribed (subscribed.ts): one app's on every network, or all. Never rejects. */
-const removeHabits = (idb: IDBFactory, app?: string) =>
+/** Forgets which apps' plugins subscribed (subscribed.ts), on every network. Never rejects. */
+const removeHabits = (idb: IDBFactory) =>
     new Promise<boolean>((resolve) => {
         const failed = (e: unknown) => {
             console.error("client host: the record of which plugins subscribe could not be emptied:", e);
@@ -180,18 +141,8 @@ const removeHabits = (idb: IDBFactory, app?: string) =>
                 db.onversionchange = () => db.close();
                 try {
                     const tx = db.transaction(HOST_HABITS_STORE, "readwrite");
-                    const store = tx.objectStore(HOST_HABITS_STORE);
-                    if (app === undefined) store.clear();
-                    else {
-                        const cursor = store.openKeyCursor();
-                        cursor.onsuccess = () => {
-                            const at = cursor.result;
-                            if (!at) return;
-                            // [chain id, app]
-                            if (Array.isArray(at.key) && at.key[1] === app) store.delete(at.key);
-                            at.continue();
-                        };
-                    }
+                    // (Every key: [chain id, app].)
+                    tx.objectStore(HOST_HABITS_STORE).clear();
                     tx.oncomplete = () => (db.close(), resolve(false));
                     tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
                 } catch (e) {
@@ -204,8 +155,8 @@ const removeHabits = (idb: IDBFactory, app?: string) =>
         }
     });
 
-/** The user's list of outside hosts (outside-store.ts): what involves one app (as the page's or as the plugin's), or all. Never rejects. */
-const removeOutside = (idb: IDBFactory, app?: string) =>
+/** The user's list of outside hosts (outside-store.ts), of every app, user and network. Never rejects. */
+const removeOutside = (idb: IDBFactory) =>
     new Promise<boolean>((resolve) => {
         const failed = (e: unknown) => {
             console.error("client host: the list of outside hosts could not be emptied:", e);
@@ -221,18 +172,8 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
                 db.onversionchange = () => db.close();
                 try {
                     const tx = db.transaction(HOST_OUTSIDE_STORE, "readwrite");
-                    const store = tx.objectStore(HOST_OUTSIDE_STORE);
-                    if (app === undefined) store.clear();
-                    else {
-                        const cursor = store.openKeyCursor();
-                        cursor.onsuccess = () => {
-                            const at = cursor.result;
-                            if (!at) return;
-                            // [chain id, user, app, via, host]
-                            if (Array.isArray(at.key) && (at.key[2] === app || at.key[3] === app)) store.delete(at.key);
-                            at.continue();
-                        };
-                    }
+                    // (Every key: [chain id, user, app, via, host].)
+                    tx.objectStore(HOST_OUTSIDE_STORE).clear();
                     tx.oncomplete = () => (db.close(), resolve(false));
                     tx.onerror = tx.onabort = () => (db.close(), failed(tx.error));
                 } catch (e) {
@@ -246,11 +187,12 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
     });
 
 /**
- * The log of what this browser sent (signed-rows.ts). With no app: every row, every reader and every note not yet a
- * row. With an app: only that app's leave to read (a row is the person's record, not the app's: it stays). Whoever
- * watches the lines is told (the channel of the database's name), as for the switches below. Never rejects.
+ * The log of what this browser sent (signed-rows.ts): every row, every reader and every note not yet a row, of
+ * every chain (a note of another chain than the one at this address now waits here for nothing else: signed-rows.ts
+ * `foldNoted`). Whoever watches the lines is told (the channel of the database's name), as for the switches below.
+ * Never rejects.
  */
-const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
+const removeSigned = (idb: IDBFactory | undefined) =>
     new Promise<boolean>((resolve) => {
         const failed = (e: unknown) => {
             console.error("client host: the log of what this browser sent could not be emptied:", e);
@@ -258,19 +200,17 @@ const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
         };
         /** A note that could not be removed: the log is not empty, whatever becomes of its rows. */
         let noteLeft = false;
-        if (app === undefined) {
-            try {
-                const storage = globalThis.localStorage;
-                const names: string[] = [];
-                for (let i = 0; storage && i < storage.length; ++i) {
-                    const name = storage.key(i);
-                    if (name?.startsWith(HOST_SIGNED_PENDING_PREFIX)) names.push(name);
-                }
-                for (const name of names) storage.removeItem(name);
-            } catch (e) {
-                console.error("client host: a transaction noted before its push could not be removed:", e);
-                noteLeft = true;
+        try {
+            const storage = globalThis.localStorage;
+            const names: string[] = [];
+            for (let i = 0; storage && i < storage.length; ++i) {
+                const name = storage.key(i);
+                if (name?.startsWith(HOST_SIGNED_PENDING_PREFIX)) names.push(name);
             }
+            for (const name of names) storage.removeItem(name);
+        } catch (e) {
+            console.error("client host: a transaction noted before its push could not be removed:", e);
+            noteLeft = true;
         }
         if (!idb) return resolve(noteLeft);
         try {
@@ -288,20 +228,9 @@ const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
                 // erasing that never ends would hold up everything that waits for it.)
                 try {
                     const tx = db.transaction([HOST_SIGNED_STORE, HOST_SIGNED_READERS], "readwrite");
-                    const readers = tx.objectStore(HOST_SIGNED_READERS);
-                    if (app === undefined) {
-                        tx.objectStore(HOST_SIGNED_STORE).clear();
-                        readers.clear();
-                    } else {
-                        const cursor = readers.openKeyCursor();
-                        cursor.onsuccess = () => {
-                            const at = cursor.result;
-                            if (!at) return;
-                            // [chain id, account, app]
-                            if (Array.isArray(at.key) && at.key[2] === app) readers.delete(at.key);
-                            at.continue();
-                        };
-                    }
+                    tx.objectStore(HOST_SIGNED_STORE).clear();
+                    // (Every key: [chain id, account, app].)
+                    tx.objectStore(HOST_SIGNED_READERS).clear();
                     tx.oncomplete = () => {
                         db.close();
                         // (Whoever watches the lines is told, as of a writing of one: the store's own channel, signed-rows.ts `watch`.)
@@ -326,10 +255,10 @@ const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
     });
 
 /**
- * The user's switches "Background transactions" (background-store.ts): one app's, of every user and network, or
- * all. Whoever watches the switches is told (the channel of the database's name). Never rejects.
+ * The user's switches "Background transactions" (background-store.ts), of every app, user and network. Whoever
+ * watches the switches is told (the channel of the database's name). Never rejects.
  */
-const removeBackground = (idb: IDBFactory, app?: string) =>
+const removeBackground = (idb: IDBFactory) =>
     new Promise<boolean>((resolve) => {
         const failed = (e: unknown) => {
             console.error("client host: the background switches could not be emptied:", e);
@@ -345,18 +274,8 @@ const removeBackground = (idb: IDBFactory, app?: string) =>
                 db.onversionchange = () => db.close();
                 try {
                     const tx = db.transaction(HOST_BACKGROUND_STORE, "readwrite");
-                    const store = tx.objectStore(HOST_BACKGROUND_STORE);
-                    if (app === undefined) store.clear();
-                    else {
-                        const cursor = store.openKeyCursor();
-                        cursor.onsuccess = () => {
-                            const at = cursor.result;
-                            if (!at) return;
-                            // [chain id, user, app]
-                            if (Array.isArray(at.key) && at.key[2] === app) store.delete(at.key);
-                            at.continue();
-                        };
-                    }
+                    // (Every key: [chain id, user, app].)
+                    tx.objectStore(HOST_BACKGROUND_STORE).clear();
                     tx.oncomplete = () => {
                         db.close();
                         try {
@@ -431,8 +350,9 @@ const dropTables = (idb: IDBFactory) =>
 
 /**
  * EACH THING THE HOST KEEPS, and how all of it is removed (for every app, user and network). Two groups:
- *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER (`forgetHostSession`): `identity`, `floors`, `habits`:
- *     records of the host's own running and of who was here.
+ *   WHAT GOES WHEN THE PERSON SIGNS OUT OF THE BROWSER, and where the network at this address is another chain
+ *     now (`forgetHostSession`): `identity`, `floors`, `habits`: records of the host's own running and of who was
+ *     here.
  *   WHAT THE PERSON AND THEIR APPS SAVED ON THE DEVICE (`eraseHostKept`): `rows` (the plugins' tables, the
  *     standing permissions among them), `outside` (the person's own settings the host keeps, neither a key: their
  *     list of outside hosts, and their switches "Background transactions"), `signed` (the log of what this browser
@@ -472,10 +392,23 @@ const browserKept = (): HostKept => {
     return { identity: removeIdentity, floors: removeFloors, habits: each(removeHabits), outside: each(settings), rows: each(removeRows), signed: () => removeSigned(idb), tables: each(dropTables) };
 };
 
+// LOGGING ONE APP OUT REMOVES NOTHING HERE. It does not clear what the app's plugin keeps on this device (the
+// user's kept choices survive signing back in). Some of what is kept are GRANTS another app relies on (tokens's
+// standing permissions, profiles' Permission table). That is safe only because a grant is honoured only while the
+// user is signed in to the app that keeps it. FOR A TRANSACTION that is enforced where it is signed: the check
+// (consent.ts, STANDING and JOINED) requires the key store to have the granting app entered as the same user, and
+// that is tested (the grant itself is the plugin's row and the plugin's decision). For a READ under a kept grant
+// (profiles' Permission) it is NOT yet enforced by the host: a plugin no page opened is not loaded in the browser
+// host, so nothing can exercise one today; it MUST be enforced (a check of the granting app's session before any
+// cross-app delivery, with a test) in the same change that builds loading such a plugin. If that check is ever not
+// possible, the one-app logout must remove that app's rows, of every user and network, instead.
+
 /**
- * "SIGN OUT OF THIS BROWSER", the host's part: its records of its own running and of who was here go. WHAT THE APPS
- * SAVED ON THE DEVICE STAYS (the plugins' tables, the standing permissions among them): it is filed under
- * the account's name and is there when the account logs in again. Never rejects.
+ * THE HOST'S SESSION PART: its records of its own running and of who was here go. Called from "SIGN OUT OF THIS
+ * BROWSER", and where the network at this address is another chain now (sign-in/network-record.ts). WHAT THE APPS
+ * SAVED ON THE DEVICE STAYS (the plugins' tables, the standing permissions among them): it is filed under the
+ * chain's id and the account's name, is there when the account logs in again, and is read on no other chain.
+ * Never rejects.
  */
 export const forgetHostSession = async (kept: HostKept = browserKept()): Promise<void> => {
     kept.identity();
@@ -484,9 +417,12 @@ export const forgetHostSession = async (kept: HostKept = browserKept()): Promise
 };
 
 /**
- * "ERASE WHAT THIS BROWSER KEPT": what the apps saved on this device, of every account. First the rows, in one
+ * "ERASE WHAT THIS BROWSER KEPT": what the apps saved on this device, of every account AND OF EVERY CHAIN (so that
+ * what was kept under a chain that is no longer at this address can be removed too). First the rows, in one
  * transaction, so that nothing readable remains whatever else happens (the standing permissions are among those
- * rows); then the database itself. Never rejects.
+ * rows); then the database itself: every host closes its connection when it is told of the deletion (tables.ts),
+ * so the deletion completes at once; it is waited for, for at most two seconds (a connection that does not close,
+ * in a tab of an older version, cannot keep the erasing waiting: its rows are already gone). Never rejects.
  * IT ANSWERS WHAT IT COULD NOT EMPTY, by part (`ERASED_PARTS`), in the order they are erased; none: all of it is
  * gone. A part that was left does not stop the ones after it.
  */
@@ -495,21 +431,4 @@ export const eraseHostKept = async (kept: HostKept = browserKept()): Promise<Era
     for (const part of ERASED_PARTS) if ((await kept[part]()) === true) left.push(part);
     await kept.tables();
     return left;
-};
-
-export const clearHostState = async (app?: string, kept: HostKept = browserKept()): Promise<void> => {
-    if (app === undefined) {
-        // EVERYTHING (the network at this address is another chain now): both groups.
-        await forgetHostSession(kept);
-        await eraseHostKept(kept);
-        return;
-    }
-    removeIdentity();
-    const idb = globalThis.indexedDB;
-    if (!idb) return;
-    await removeRows(idb, app);
-    await removeHabits(idb, app);
-    await removeOutside(idb, app);
-    await removeBackground(idb, app);
-    await removeSigned(idb, app);
 };

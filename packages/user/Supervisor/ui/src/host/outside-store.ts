@@ -17,8 +17,8 @@
 // (host-entry.ts, `outsideHosts`).
 //
 // It is in the supervisor origin's IndexedDB (a database of its own), holds
-// no credential, and goes with everything else the host keeps
-// (storage-keys.ts `clearHostState`).
+// no credential, and goes with everything else the apps saved on the device,
+// at the person's own word (storage-keys.ts `eraseHostKept`).
 //
 // ON SAFARI storage of the framed supervisor is per TOP-LEVEL site (see
 // storage-keys.ts): a row is read under the page of the app it is for, which is

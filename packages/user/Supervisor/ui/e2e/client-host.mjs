@@ -191,14 +191,15 @@ await context.addInitScript(
     [HARNESS_PATH, LEGACY_HARNESS_PATH, HOST_FRAME_SWITCH],
 );
 /**
- * Makes `tab` a page of the supervisor's origin that has `clearHostState`
- * (src/host/storage-keys.ts, which imports nothing) as `window.clearHostState`:
- * a document the node serves there, and the function imported into it as
- * a module from a blob. Nothing is routed.
+ * Makes `tab` a page of the supervisor's origin that has the two removers of
+ * what the host keeps (src/host/storage-keys.ts, which imports nothing) as
+ * `window.forgetHostSession` and `window.eraseHostKept`: a document the node
+ * serves there, and the functions imported into it as a module from a blob.
+ * Nothing is routed.
  */
-const clearHostStatePage = async (tab) => {
+const hostKeptPage = async (tab) => {
     const source = fs.readFileSync(path.join(here, "../src/host/storage-keys.ts"), "utf8");
-    const script = `${stripTypeScriptTypes(source)}\nwindow.clearHostState = clearHostState; window.ready = true;`;
+    const script = `${stripTypeScriptTypes(source)}\nwindow.forgetHostSession = forgetHostSession; window.eraseHostKept = eraseHostKept; window.ready = true;`;
     await tab.goto(`https://supervisor.${root}/common/chainid`);
     await tab.evaluate(async (text) => {
         const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
@@ -748,14 +749,14 @@ await step("a tab that JOINS a live host right after a write in another tab read
     }
 });
 
-await step("clearHostState(), as sign-out will call it, while a tab's host holds the tables open: it resolves at once with the database gone, and the host goes on", async () => {
-    // The function itself (src/host/storage-keys.ts, which imports nothing),
+await step('eraseHostKept(), as "Erase what this browser kept" calls it, while a tab\'s host holds the tables open: it resolves at once with the database gone, and the host goes on; forgetHostSession(), as a sign-out calls it, removes the records of a last transaction\'s block', async () => {
+    // The functions themselves (src/host/storage-keys.ts, which imports nothing),
     // run in a page of the supervisor's origin in a second tab. A host that
     // did not close its connection when told would hold the deletion up.
     // The plugin keeps a row on the device first, so there is something to remove.
     await page.evaluate(() => window.plugin.call("watch", { token: 1, on: true }));
     const other = await context.newPage();
-    await clearHostStatePage(other);
+    await hostKeptPage(other);
     const rowsBefore = await other.evaluate(
         () =>
             new Promise((resolve) => {
@@ -768,19 +769,20 @@ await step("clearHostState(), as sign-out will call it, while a tab's host holds
             }),
     );
     expect(rowsBefore > 0, "the plugin kept nothing on the device, so the step proves nothing");
-    // The records of the last transaction's block (floor-record.ts) go too: this user's, written by the
-    // signing frame in the steps above, and one of another user on another network.
+    // The records of the last transaction's block (floor-record.ts) go with the host's session part: this
+    // user's, written by the signing frame in the steps above, and one of another user on another network.
     const floors = () => other.evaluate(() => Object.keys(window.localStorage).filter((k) => k.startsWith("psibase-client-host-floor:")));
     await other.evaluate(() => window.localStorage.setItem("psibase-client-host-floor:beef:somebody", JSON.stringify({ floor: 7, at: Date.now() })));
     const floorsBefore = await floors();
     expect(floorsBefore.length === 2, `the records of a last transaction's block before it are ${JSON.stringify(floorsBefore)}`);
     const took = await other.evaluate(async () => {
         const began = performance.now();
-        await window.clearHostState();
+        await window.forgetHostSession();
+        await window.eraseHostKept();
         return Math.round(performance.now() - began);
     });
     const floorsAfter = await floors();
-    expect(floorsAfter.length === 0, `after clearHostState() these records are left: ${JSON.stringify(floorsAfter)}`);
+    expect(floorsAfter.length === 0, `after forgetHostSession() these records are left: ${JSON.stringify(floorsAfter)}`);
     const left = await other.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
     await other.close();
     expect(took < 1500, `it took ${took} ms: the deletion was held up`);
@@ -915,9 +917,9 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         const OTHER = "echob";
         let otherTab;
         const chain = (await (await context.request.get(`https://${root}/common/chainid`)).text()).replace(/"/g, "");
-        // A page of the supervisor's origin: `clearHostState()` is called there, in the last STANDING step.
+        // A page of the supervisor's origin: `eraseHostKept()` is called there, in the last STANDING step.
         const sup = await context.newPage();
-        await clearHostStatePage(sup);
+        await hostKeptPage(sup);
         await sup.waitForFunction(() => window.ready === true, null, { timeout: 20000 });
         /** Enters the account at an app in this browser (the first tab has the passkey), coming back to `to`. */
         const enter = async (app, to) => {
@@ -1407,12 +1409,12 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 }
             }
 
-            await step("STANDING: clearHostState() removes the wallet's row of a permission the user really gave (the plugins' tables go), and the payment is refused afterwards", async () => {
+            await step("STANDING: eraseHostKept() removes the wallet's row of a permission the user really gave (the plugins' tables go), and the payment is refused afterwards", async () => {
                 await grant();
-                const paid = await charge("before clearHostState");
+                const paid = await charge("before eraseHostKept");
                 expect(paid.result.ok && paid.sent.length === 1, `with the permission given the payment ${paid.result.ok ? "pushed " + words(paid.sent) : "failed: " + said(paid.result)}`);
-                await sup.evaluate(() => window.clearHostState());
-                return refusedForNoStanding(await charge("after clearHostState"));
+                await sup.evaluate(() => window.eraseHostKept());
+                return refusedForNoStanding(await charge("after eraseHostKept"));
             });
 
             // A REQUEST ANOTHER APP'S PAGE MAKES OF THE WALLET: ONE FLOW, whether or not a page of the wallet is

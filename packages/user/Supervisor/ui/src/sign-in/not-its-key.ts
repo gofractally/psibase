@@ -9,25 +9,19 @@
 //   - the account step (account.ts `showKeyOffer`), where whoever holds the account's owner key is offered a signing
 //     key to install: `keyOfferWords`; and where the account is in use and nothing can be offered: `inUseWords`
 //
-// A PASSKEY'S SENTENCES ARE WORD FOR WORD WHAT THEY WERE. The key's sentence on the first screen is the one the
-// terminal sign-in page has for a typed key that is not the account's (Vault ui cli-login/words.ts `notOpened`). It
-// does not say "taken": the person is logging in, not choosing a name.
-
-/** What a passkey's label says of the account it was made for (Vault ui passkey/labels.ts `accountOfUserId`). */
-type Labelled = { account: string; here: boolean };
+// A PASSKEY'S SENTENCES ON THE FIRST SCREEN ARE THOSE OF not-opened.ts (`notOpenedNotice`: by what the passkey's
+// label says). On the account step they are word for word what they were. The key's sentence on the first screen is
+// the one the terminal sign-in page has for a typed key that is not the account's (Vault ui cli-login/words.ts
+// `notOpened`). It does not say "taken": the person is logging in, not choosing a name.
+import { type Labelled, notOpenedNotice } from "./not-opened";
 
 /**
  * THE FIRST SCREEN'S NOTICE. `byKey`: a secret key was typed, and no passkey was used. `labelled`: what the passkey
- * says it was made for, where it says anything. A device offers every passkey it has for the site: where another
- * account's was picked, on this network (`here`), it is said whose it is, so that the right one can be picked. A
- * typed key says nothing of whose it is, and nothing is said of a passkey after one.
+ * says it was made for, where it says anything. A typed key says nothing of whose it is, and nothing is said of a
+ * passkey after one. After a passkey: its own sentence, by its label (not-opened.ts).
  */
-export const notItsKeyNotice = (name: string, byKey: boolean, labelled: Labelled | undefined): string =>
-    byKey
-        ? `That secret key does not open ${name}.`
-        : labelled && labelled.here && labelled.account !== name
-          ? `That is the passkey for ${labelled.account}. Choose the one named ${name}.`
-          : `${name} is taken, and this passkey does not control it.`;
+export const notItsKeyNotice = (name: string, byKey: boolean, labelled: Labelled): string =>
+    byKey ? `That secret key does not open ${name}.` : notOpenedNotice(name, labelled);
 
 /**
  * THE ACCOUNT STEP'S OFFER to whoever holds the owner key of `name`: the line under "<name> is controlled by another

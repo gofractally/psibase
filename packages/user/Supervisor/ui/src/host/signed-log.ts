@@ -155,8 +155,13 @@ export type NotedProof = {
     proofOver?: number;
 };
 
-/** One note as it is kept until it is folded. `bytes`: the signed transaction as base64, absent above `NOTED_BYTES`. */
-export type Note = Who & NotedProof & { v: 1; at: number; to: string; size: number; bytes?: string; answer?: NotedAnswer };
+/**
+ * One note as it is kept until it is folded. `bytes`: the signed transaction as base64, absent above `NOTED_BYTES`.
+ * `chain`: THE CHAIN IT WAS SENT TO, as the node says its id (`notesOf`). The rows are filed by chain, and the store
+ * the notes wait in is this address's, whatever chain answers at it: a note says which chain it is of, and the fold
+ * takes only those of the chain it is on (./signed-rows.ts `foldNoted`).
+ */
+export type Note = Who & NotedProof & { v: 1; at: number; to: string; size: number; chain?: string; bytes?: string; answer?: NotedAnswer };
 
 /** A push that was noted: handed back to `noteAnswered`. */
 export type Sent = { name: string; note: Note; bytes: Uint8Array };
@@ -183,6 +188,19 @@ export const heldBytes = (name: string): Uint8Array | undefined => mine.get(name
 export const heldNotes = (): [string, Note][] => [...mine.values()].map((sent) => [sent.name, sent.note]);
 /** A note was folded (or is not to be): this page forgets it. */
 export const dropHeld = (name: string) => void mine.delete(name);
+
+/** The chain this page is on, once somebody of this page was told it by the node. */
+let ofChain: string | undefined;
+/**
+ * THIS PAGE'S CHAIN, said by whoever of this page asked the node for its id (`/common/chainid`, as it answers): every
+ * note written from now on names it, and so does each note this page still holds, from its next writing. (For a
+ * test: `undefined`, the page was not told.) Never throws.
+ */
+export const notesOf = (chain: string | undefined): void => {
+    ofChain = typeof chain === "string" && chain ? chain : undefined;
+    if (ofChain === undefined) return;
+    for (const sent of mine.values()) sent.note.chain ??= ofChain;
+};
 
 const said = new Set<string>();
 /** Said once for each kind of failure: the log must not fill the console of a page that cannot keep it. */
@@ -283,6 +301,7 @@ export const noteSending = (body: unknown, who: Who, to?: string, now: number = 
             origin = "";
         }
         const note: Note = { v: 1, at: now, to: origin, size: bytes.length, path: who.path };
+        if (ofChain !== undefined) note.chain = ofChain;
         if (typeof who.app === "string" && who.app) note.app = who.app;
         if (typeof who.shell === "string" && who.shell && who.shell !== who.app) note.shell = who.shell;
         if (typeof who.person === "string" && who.person) note.person = who.person;

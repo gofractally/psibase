@@ -154,6 +154,16 @@ describe("what the first screen says when what was used does not control the acc
     it("a passkey made for an account of another network: nothing is said of whose it is, as before", () => {
         expect(notItsKeyNotice("pat", false, { account: "kay", here: false })).toBe("pat is taken, and this passkey does not control it.");
     });
+    it("A PASSKEY MADE FOR THIS VERY NAME ON THE NETWORK THAT WAS AT THIS ADDRESS BEFORE: said as that (not-opened.ts's sentence, through this notice)", () => {
+        // FAULT (a passkey's sentences decided here, by the two cases this notice had): red here, the plain sentence.
+        expect(notItsKeyNotice("pat", false, { account: "pat", here: false })).toBe(
+            "That passkey was made for pat on the network that was at this address before; it does not open pat on this one. If you have a newer passkey for pat, choose that one.",
+        );
+    });
+    it("a secret key was typed, and a label of the network before is given beside it: the key's sentence all the same", () => {
+        // FAULT (the label is asked before what was used): red here, the old network's sentence.
+        expect(notItsKeyNotice("pat", true, { account: "pat", here: false })).toBe("That secret key does not open pat.");
+    });
 });
 
 describe("the account step's offer to whoever holds the owner key of an account that what was used does not control (`keyOfferWords`)", () => {
