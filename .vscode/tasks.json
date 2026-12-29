@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Build",
+      "label": "psibase: Build",
       "type": "shell",
       "command": ".editor-shared/scripts/build.sh",
       "group": {
@@ -11,37 +11,37 @@
       },
       "options": {
         "statusbar": {
-          "label": "$(tools) Build"
+          "label": "$(tools) psibase: Build"
         }
       }
     },
     {
-      "label": "Continue",
+      "label": "psibase: Continue",
       "type": "shell",
       "command": ".editor-shared/scripts/continue.sh 8080 myprod $HOST_IP",
       "options": {
         "statusbar": {
-          "label": "$(play) Continue"
+          "label": "$(play) psibase: Continue"
         }
       }
     },
     {
-      "label": "Launch",
+      "label": "psibase: Launch",
       "type": "shell",
       "command": ".editor-shared/scripts/launch.sh 8080 myprod $HOST_IP",
       "options": {
         "statusbar": {
-          "label": "$(play) Launch"
+          "label": "$(play) psibase: Launch"
         }
       }
     },
     {
-      "label": "Launch Secure",
+      "label": "psibase: Launch Secure",
       "type": "shell",
       "command": ".editor-shared/scripts/slaunch.sh 8080 myprod $HOST_IP /usr/lib/softhsm/libsofthsm2.so",
       "options": {
         "statusbar": {
-          "label": "$(play)$(lock) Launch Secure"
+          "label": "$(play)$(lock) psibase: Launch Secure"
         }
       }
     }

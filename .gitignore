@@ -4,6 +4,7 @@
 .DS_Store
 .nyc_output
 .vscode
+!/.vscode
 .zed/*
 !.zed/*.sample
 .trunk
