@@ -659,11 +659,13 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             .get()
     };
 
-    // Alice moves the billing of her transaction to the reserve: what it
-    // costs from then on (the record of the transaction, its CPU time) is
+    // Alice moves the billing of her transaction to the reserve: ALL IT
+    // COSTS (the record of the transaction, its CPU time, its bytes) is
     // charged there. What that comes to is found by trying: the reserve is
     // set to a guess, and the guess corrected by what was left over, or raised
     // when it was not enough, until a transaction takes exactly what is there.
+    // (The bytes were her main fuel's while the size was charged to the
+    // payer's own fuel whatever reserve was named.)
     let quote = |bytes: u64| -> Result<u64, psibase::Error> {
         let vserver = Wrapper::push_from(&chain, PRODUCER_ACCOUNT);
         Ok(vserver.get_disk_cost(bytes).get()?.value + vserver.get_cpu_cost(1).get()?.value)
@@ -699,10 +701,11 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
     //   record is the first guess: the reserve pays it for each
     //   transaction billed to it.
     //
-    // So a transaction costs the reserve the price of a record and one unit
-    // of CPU, whenever it runs. The first guess is short of that by the
-    // unit of CPU, and is refused for it; and a reserve that holds any
-    // guess affords a block's CPU (held below), so the limit is a block's.
+    // So a transaction costs the reserve the price of a record, one unit of
+    // CPU and the price of its own bytes, whenever it runs. The first
+    // guess is short of that by the unit of CPU and the bytes, and is
+    // refused for it; and a reserve that holds any guess affords a
+    // block's CPU (held below), so the limit is a block's.
     let block_cpu_ns = {
         use psibase::Table;
         chain
@@ -746,7 +749,10 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
             // Refused whole: the reserve still waits in its escrow.
             assert_eq!(escrow_balance(&chain, token, games.clone()), guess);
             refused += 1;
-            guess += (guess / 50).max(1);
+            // (Half as much again: what the bytes cost beside a record
+            // is not known here, and the tries are few. The try that
+            // passes is corrected to the unit by what it leaves.)
+            guess += (guess / 2).max(1);
             continue;
         }
         // The reserve's escrow was taken whole, whatever the transaction cost.
@@ -798,9 +804,21 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(
         reserve_row(&chain, alice, "games").is_none(),
         "an empty reserve kept its row"
     );
-    // What it took is the price, to the unit; and the one try that was
-    // short of it, the first, was refused.
-    assert_eq!((guess, refused), (record + cpu_unit, 1));
+    // What it took is the price, to the unit: a record, one unit of CPU,
+    // AND THE TRANSACTION'S OWN BYTES, which the reserve pays as it pays
+    // the rest; and every try that was short of it, the first among
+    // them, was refused. (It was the record and the unit of CPU alone,
+    // to the unit, with one try refused, while the bytes were charged
+    // to her main fuel. What the bytes come to is printed, not held to
+    // a figure: the length of the packed transaction is not told here.)
+    let bytes = guess
+        .checked_sub(record + cpu_unit)
+        .expect("the reserve paid less than a record and a unit of CPU");
+    println!("the reserve paid {record} for the record, {cpu_unit} for the CPU, {bytes} for the bytes; {refused} tries were short");
+    assert!(
+        bytes > 0 && refused >= 1,
+        "{guess} taken, a record {record}, a unit of CPU {cpu_unit}, {refused} tries short"
+    );
 
     // The next deposit opens it again, paid for by whoever makes it.
     top_up(7)?;

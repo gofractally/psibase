@@ -880,8 +880,13 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     pay_in(500_0000)?;
     billing_events(&chain);
 
-    // Billed to the reserve from her first action on: the bytes of the
-    // transaction are her main credit's, the rest the reserve's.
+    // Billed to the reserve by her first action: THE RESERVE PAYS FOR ALL
+    // OF THE TRANSACTION, ITS BYTES TOO, and her main credit is as it was.
+    // (The bytes were her main credit's, and she was told of both, while
+    // the size was charged to the payer's own fuel whatever reserve was
+    // named: a transaction whose reserve the payer's auth service names,
+    // a credential's, was then refused for its bytes where the payer held
+    // no fuel of its own.)
     let main = credit_of(&chain, alice, None);
     let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
     billed.get()?;
@@ -889,28 +894,17 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
     let reserve = credit_of(&chain, alice, Some("games"));
     assert!(reserve > 0 && reserve < 500_0000);
-    let main_now = credit_of(&chain, alice, None);
-    assert!(main_now < main);
-    // She is told of both, each with its own credit.
+    assert_eq!(credit_of(&chain, alice, None), main);
+    // She is told of the reserve alone, with its credit.
     let events = billing_events(&chain);
-    assert_eq!(events.ui.len(), 2);
-    let of_main = events
-        .ui
-        .iter()
-        .find(|(_, e)| !e.reserve)
-        .expect("the main credit's")
-        .1;
-    let of_reserve = events
-        .ui
-        .iter()
-        .find(|(_, e)| e.reserve)
-        .expect("the reserve's")
-        .1;
-    assert_eq!((of_main.account, of_main.credit), (alice, main_now));
-    assert_eq!((of_reserve.account, of_reserve.credit), (alice, reserve));
-    assert_eq!(of_main.cost as u64, main - main_now);
+    assert_eq!(events.ui.len(), 1);
+    let of_reserve = events.ui[0].1;
+    assert_eq!(
+        (of_reserve.account, of_reserve.reserve, of_reserve.credit),
+        (alice, true, reserve)
+    );
     assert_eq!(of_reserve.cost as u64, 500_0000 - reserve);
-    assert!(of_main.net_bytes > 0 && of_reserve.net_bytes == 0 && of_reserve.cpu_ns > 0);
+    assert!(of_reserve.net_bytes > 0 && of_reserve.cpu_ns > 0);
 
     // More is paid in; a second transaction billed to it has credit
     // enough, and the token service is not entered.
