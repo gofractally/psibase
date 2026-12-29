@@ -1178,8 +1178,9 @@ Each with the alternative that was not taken.
     way and checks it too, takes it only if it is a PNG, JPEG or WebP by
     its first bytes, and shows it as a `data:` address (the dock's
     `img-src`). Both are kept on the device (`home.brand`) so the next
-    load shows them at once. A network with no profile shows what it
-    showed before. NOTHING OF THIS IS THE DOCK'S DEFAULT: no name or
+    load shows them at once; the record carries the chain's id, and one
+    of another chain is dropped (decision 47). A network with no profile
+    shows what it showed before. NOTHING OF THIS IS THE DOCK'S DEFAULT: no name or
     picture of any network is in the package. WHAT IS STILL STATIC: the
     manifest's NAME is the network's (the worker personalises it from
     what the bar shows, decision 28), but its ICONS, the favicon and the
@@ -1286,6 +1287,51 @@ Each with the alternative that was not taken.
     or, for a listed app, its page in the store, under the line that it
     is not one of the person's apps (it never left their list: `Carried`,
     "silent"). NOT SHOWN ON A CHAIN YET.
+
+47. **What the dock keeps on a device is filed by network.** A network's
+    host name can come to stand for ANOTHER CHAIN (a test network is
+    replaced by a real one under the same name and certificate), and the
+    browsers that used the first meet the second with all they kept. A
+    name used on both is not the same account, and an app's name may be
+    another service there; and the settings' first load WRITES a device's
+    copy into an account that has no file yet, as a transaction nobody is
+    asked for. So every item the dock keeps of an account, or of what a
+    person arranged, carries the chain's id IN ITS NAME, whole
+    (`<name>@<64 small hex letters>`: `src/by-network.ts` `filedName`),
+    and is read and written through one door (`deviceStores`, opened
+    over the browser's stores in `src/kept.ts`): the desks, the icons the
+    apps told, each account's copy of its settings, the two notes of
+    what was dropped for an app that is gone, the network's starting
+    grid, and where the installed app was put away; in the tab, the role
+    an account was in and the accounts the tab was taken to the passkey
+    for.
+    WHERE THE ID COMES FROM: the node, `/common/chainid` at the dock's
+    own host, past the browser's cache, asked beside each asking of who
+    is signed in. The dock starts as nobody and as no account before
+    that asking's outcome is in (`chainAsker`, `startGate`; one asking
+    is waited for 8 s at most).
+    WHERE IT IS NOT HAD IN A LOAD (the request failed, or the answer is
+    no 32-byte id): the dock runs with what it starts with, reads nothing
+    it kept and keeps nothing. No name without an id stands in.
+    NOTHING OF BEFORE IS READ OR ERASED: an item under a name with no id
+    may be another chain's, and no reader of such a name is left. THE
+    COST: on each chain a browser's desk and device copy start once from
+    nothing (the settings come back from the account's own file where it
+    has one).
+    THE NETWORK'S NAME AND LOGO (`home.brand`, decision 42) are drawn
+    before the id is in, so that record carries the id INSIDE it: a
+    record of another chain, or of none, is dropped when the id is in
+    and the bar is drawn again without it; where the id is not had the
+    picture stands and nothing is written (`brand-core.ts`
+    `brandKeeper`).
+    NOT FILED BY NETWORK, each saying why where it is kept: the fragment
+    and the visitor's round of this tab (`kept-fragment.ts`,
+    `arrive.ts`), the tab's mark that it was started and what the worker
+    was last told (`pwa-core.ts`, `pwa.ts`), and the worker's caches
+    (`sw-core.ts`). A source of the dock's that names a browser's
+    storage outside `kept.ts`, `brand.ts` and `pwa.ts` fails the
+    package's lint (`eslint.config.mjs`). A walk that looks into the
+    browser's storage names an item through `e2e/filed.mjs`.
 
 ## An address that loads (gofractally/psibase#2740)
 
@@ -2078,6 +2124,7 @@ cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # worker, an installed app's answer, reduced motion, the installed app): `node e2e/improve.mjs <port>` (the same
 # environment; SHOTS for its pictures). ITS CHAIN must be branded (a Branding profile named Psinet with a 128 px
 # logo) and have a download published at @home/downloads (ui/downloads/publish.sh).
+# decision 47 (what the dock keeps is filed by network): `src/by-network.test.ts`, `src/brand-core.test.ts`.
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, chain-tool.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \

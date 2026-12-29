@@ -48,10 +48,13 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
+// (What the dock keeps on this device is filed by network: its two stores, and where this load's chain id comes from.)
+import { askNode, chainAsker, startGate } from "./by-network";
+import { kept } from "./kept";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askedFrom, askedOnce, sharedAsking, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedAdd, carriedPress, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, networksOwnKnown, asksStandingFirst, unframedGets, mayGoOn, mutedRemove, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForList, STORE_ASKS, strayWords } from "./arrive";
 import { askWaits } from "./ask-waits";
 import { type Goes, type Known, blockAsker, carrying as carryingFor, whatGoes } from "./what-goes";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, ROLE_KEY, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
@@ -134,10 +137,14 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 // ---------------------------------------------------------------------
 // What is kept.
 
-const stored = read(localStorage.getItem(STORE_KEY));
+// EVERYTHING KEPT HERE OF AN ACCOUNT, OR OF WHAT A PERSON ARRANGED, IS FILED BY NETWORK (by-network.ts): read and
+// written through `kept.local` (this device) and `kept.tab` (this tab), which say "nothing kept" and write nothing
+// until this load's chain id is in. So the desks, the icons and the starting grid begin as nothing kept and are READ
+// WHEN THE ID IS IN (`filedBy`, at the end of this file), before the dock starts as anybody.
+let stored = read(null);
 const save = () => {
     try {
-        localStorage.setItem(STORE_KEY, JSON.stringify(stored));
+        kept.local.setItem(STORE_KEY, JSON.stringify(stored));
     } catch {
         // Not kept.
     }
@@ -176,7 +183,8 @@ const keys = keyRound({
     who: () => knownWho(answered, who),
     how: () => parted(who, device),
     front: () => active,
-    keeper: () => tabKeeper(),
+    // (Which accounts this tab was taken to the passkey for: by network, as an account's name is another's on another chain.)
+    keeper: () => kept.tab,
     place: () => placeForRound(),
     go: (address) => location.assign(address),
     // (The app's page under the note is not drawn and takes no press or key while it is up, and has its place back
@@ -213,10 +221,11 @@ let openedBy: Opened | undefined;
  * it changes.
  * AN ACCOUNT THAT NEVER ADDED OR REMOVED AN APP HAS THE NETWORK'S STARTING GRID, asked of the chain at each load
  * (`askStart`); until the chain has answered, what this device kept of it is drawn, and no app is framed from that
- * either (`startKept`: the network's, one copy, under a name that holds nothing of any account).
+ * either (`startKept`: the network's, one copy, under a name that holds nothing of any account; filed by network,
+ * and read when this load's chain id is in, `filedBy`).
  */
-const startKept = startCopy(localStorage);
-let startHere = startKept.read();
+const startKept = startCopy(kept.local);
+let startHere: string[] | undefined;
 const list = gridList({
     chosen: () => settings?.get().apps,
     kept: () => startHere,
@@ -1185,8 +1194,8 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
     return made;
 };
 
-/** The icons the apps' own pages told the dock (desk.ts `isIcon`), kept for the next visit. */
-const icons = readIcons(localStorage.getItem(ICONS_KEY));
+/** The icons the apps' own pages told the dock (desk.ts `isIcon`), kept for the next visit (by network: read in `filedBy`). */
+let icons = readIcons(null);
 
 /** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
@@ -2596,6 +2605,9 @@ const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
 // tab to (sign-in, sign-up, a switch, "Account & keys") is `placeForRound()`: this address WITHOUT its fragment, the
 // fragment kept in this tab for the way back. Back at the same place, it is put on the address again, before
 // anything reads the address.
+// (`tabKeeper`: this tab's store AS THE BROWSER GIVES IT, for the two records of a place that are not filed by
+// network, each for the reason said where it is kept: the fragment's, kept-fragment.ts, and the visitor's round,
+// arrive.ts `visitorRound`. Everything else of this tab goes through `kept.tab`.)
 const tabKeeper = (): Storage | undefined => {
     try {
         return window.sessionStorage;
@@ -2950,7 +2962,9 @@ const takeSettings = () => {
     settingsKey = key;
     // (This device's copy, bound here to where these settings are kept and to no other place afterwards: a change
     // kept after a role was entered or left lands in the copy it was made for. settings-core.ts `settingsCopy`.)
-    const copy = settingsCopy(localStorage, who, rolePath);
+    // (THE COPY OF THIS NETWORK, and of no other: a copy kept for the same name on another chain is another
+    // account's, and the settings' first load would WRITE it into this account's file where it has none yet.)
+    const copy = settingsCopy(kept.local, who, rolePath);
     /** A change could not be put in the account's file now: the panel says the settings are on this device (till a later try succeeds). */
     const notWritten = () => {
         if (settings !== mine || !synced) return;
@@ -3158,17 +3172,15 @@ function listedNow(): string[] | undefined {
  * THE ACCOUNT IN USE CHANGED (a role entered or left): nothing of the account before stays loaded, the settings are
  * the new account's (kept per person, per role), and the app in front is loaded anew as it.
  */
-/**
- * Where Home keeps the stack of the account across a reload of its own page: THIS TAB'S session storage at Home's own
- * origin (no app's frame is of this origin; another tab has its own stack; it ends with the browser session). What is
- * read back is only a claim: the supervisor's frame asks each account's own auth service the person's level NOW, and
- * until it has, nothing an app sends goes out (the frame signs nothing for a page the dock says is in a role).
- */
-const ROLE_KEY = (account: string) => `psibase-home-role:${account}`;
+// Where Home keeps the stack of the account across a reload of its own page (roles-core.ts `ROLE_KEY`): THIS TAB'S
+// session storage at Home's own origin, by network (no app's frame is of this origin; another tab has its own stack;
+// it ends with the browser session). What is read back is only a claim: the supervisor's frame asks each account's
+// own auth service the person's level NOW, and until it has, nothing an app sends goes out (the frame signs nothing
+// for a page the dock says is in a role).
 /** The person signs out: the role they were in is not kept for the next one who logs in as them in this tab. */
 const forgetKeptRole = () => {
     try {
-        if (who) sessionStorage.removeItem(ROLE_KEY(who));
+        if (who) kept.tab.removeItem(ROLE_KEY(who));
     } catch {
         // No such storage: nothing was kept.
     }
@@ -3176,8 +3188,8 @@ const forgetKeptRole = () => {
 const keepRole = () => {
     if (!who) return;
     try {
-        if (rolePath.length) sessionStorage.setItem(ROLE_KEY(who), JSON.stringify(rolePath));
-        else sessionStorage.removeItem(ROLE_KEY(who));
+        if (rolePath.length) kept.tab.setItem(ROLE_KEY(who), JSON.stringify(rolePath));
+        else kept.tab.removeItem(ROLE_KEY(who));
     } catch {
         /* storage refused: the stack lasts as long as the page */
     }
@@ -3598,8 +3610,8 @@ const copyToRole = () => {
     if (!who || !rolePath.length || !settings) return;
     let own: Partial<HomeSettings> = {};
     try {
-        const kept = JSON.parse(localStorage.getItem(settingsKeyOf(who)) ?? "null") as { values?: Record<string, unknown> } | null;
-        own = cleanSettings(kept?.values ?? {});
+        const asPerson = JSON.parse(kept.local.getItem(settingsKeyOf(who)) ?? "null") as { values?: Record<string, unknown> } | null;
+        own = cleanSettings(asPerson?.values ?? {});
     } catch {
         // Nothing kept as the person on this device: nothing to copy.
     }
@@ -4371,7 +4383,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (isIcon(icon) && icons[app] !== icon) {
                 icons[app] = icon;
                 try {
-                    localStorage.setItem(ICONS_KEY, JSON.stringify(icons));
+                    kept.local.setItem(ICONS_KEY, JSON.stringify(icons));
                 } catch {
                     // Not kept.
                 }
@@ -5284,7 +5296,7 @@ const askedAt = new Map<string, number>();
  * person causes (`putSettings`), and the note is then cleared. (Removed and added again on another device between
  * two reads here: this device never saw it gone, and what it kept for the app stays.)
  */
-const dropped = goneApps({ account: () => who, store: () => localStorage });
+const dropped = goneApps({ account: () => who, store: () => kept.local });
 /** THE ACCOUNT'S SETTINGS AS THEY HOLD NOW: without what was dropped here. What an app may do is read of this, never of the settings themselves. */
 const settingsNow = (): HomeSettings | undefined => dropped.now(settings?.get());
 /** Which apps are blocked NOW. */
@@ -5604,7 +5616,7 @@ const start = (account_: string | null) => {
     // (Another account, or nobody: no role of the last one is in use. The account's own stack, kept across a reload of
     // this page, is taken up again; the supervisor's frame confirms it or it is left: `sayRole`, below.)
     // (Only for an account the network has answered, and only what was kept under it: roles-core.ts `stackOnStart`.)
-    rolePath = stackOnStart(knownWho(true, account_), (account) => sessionStorage.getItem(ROLE_KEY(account)));
+    rolePath = stackOnStart(knownWho(true, account_), (account) => kept.tab.getItem(ROLE_KEY(account)));
     roleAuth = [];
     roleConfirmed = false;
     // (A notice of the account before is not this one's to acknowledge.)
@@ -6042,20 +6054,43 @@ const onDevice = (user: string) => {
     },
 };
 
-draw();
-account.on("change", (now) => {
-    start(now);
-    // (The accounts to switch among became known, or changed: the panel that lists them is drawn again.)
-    drawPanels();
+// ---------------------------------------------------------------------
+// THIS LOAD'S CHAIN ID, AND THE START. What the dock keeps is filed by network (by-network.ts): the node is asked
+// its chain id beside each asking of who is signed in, and THE DOCK STARTS AS NOBODY AND AS NO ACCOUNT BEFORE THAT
+// ASKING'S OUTCOME IS IN. With the id, what this device kept on this network is read first (`filedBy`). Without it
+// (the request failed, or the answer was no id) this load reads nothing that was kept and keeps nothing.
+const network = chainAsker(askNode((input, init) => fetch(input, init)));
+/** The id's outcome is in (undefined: not had): told once for a load, before the dock starts as anybody (`gate`). */
+const filedBy = (id: string | undefined) => {
+    kept.took(id);
+    // (The network's own name and logo: a record of another chain, or of none, is dropped and the bar drawn again. brand.ts.)
+    brand.network(id);
+    stored = read(kept.local.getItem(STORE_KEY));
+    icons = readIcons(kept.local.getItem(ICONS_KEY));
+    startHere = startKept.read();
+    // (The installed app starts where it was put away ON THIS NETWORK: put on the address before `start` reads it. pwa.ts.)
+    pwa.filed();
+};
+/** Who the node says is signed in goes to `start` through this: held until the id's outcome is in (by-network.ts `startGate`). */
+const gate = startGate(network, {
+    filed: filedBy,
+    start: (now) => {
+        start(now);
+        // (The accounts to switch among became known, or changed: the panel that lists them is drawn again.)
+        drawPanels();
+    },
 });
+
+draw();
+account.on("change", (now) => gate.said(now));
 // (No answer: nothing is concluded, the node is asked again, and after a few seconds the dock's page says so. reach.ts.)
 askUntilAnswered(
-    { first: account.ready, again: () => account.refresh() },
+    { first: network.beside(account.ready), again: () => network.beside(account.refresh()) },
     {
-        answer: (answer, retried) => {
-            if (!retried || !answered) start(answer);
+        answer: (answer) => {
+            gate.answered(answer);
             // Nobody is signed in to the dock, and the browser is signed in to the network: entered with no question.
-            if (answer === null) account.enterQuietly();
+            if (answer === null && who === null) account.enterQuietly();
         },
         late: (is) => {
             $("unreached").hidden = !is;

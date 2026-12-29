@@ -10,28 +10,42 @@
 //
 // A network with no profile has no name of this kind and no logo: the bar shows what it showed before (the proven
 // name, or the host, and a letter). Nothing here is an account's.
-import { type Brand, BRAND_KEY, MAX_LOGO, MAX_PROFILE, byId, imageType, keptBrand, names, readProfile } from "./brand-core";
+//
+// THE RECORD IS HELD TO THE CHAIN IT WAS READ ON (brand-core.ts `brandKeeper`): the first picture is the record's,
+// and once this load's id is in (`brand.network`) a record of another chain, or of none, is dropped.
+import { type Brand, BRAND_KEY, MAX_LOGO, MAX_PROFILE, brandKeeper, byId, imageType, names, readProfile } from "./brand-core";
 import { type Who, throughHome } from "./asks";
 import { readPjson } from "./pjson";
 
-const kept = (): Brand | undefined => {
-    try {
-        return keptBrand(localStorage.getItem(BRAND_KEY));
-    } catch {
-        return undefined;
-    }
-};
-const keep = (brand: Brand | undefined) => {
-    try {
-        if (brand) localStorage.setItem(BRAND_KEY, JSON.stringify(brand));
-        else localStorage.removeItem(BRAND_KEY);
-    } catch {
-        // Not kept.
-    }
-};
-
-let now: Brand | undefined = kept();
 const listeners = new Set<() => void>();
+const keeper = brandKeeper(
+    {
+        read: () => {
+            try {
+                return localStorage.getItem(BRAND_KEY);
+            } catch {
+                return null;
+            }
+        },
+        write: (text) => {
+            try {
+                localStorage.setItem(BRAND_KEY, text);
+            } catch {
+                // Not kept.
+            }
+        },
+        drop: () => {
+            try {
+                localStorage.removeItem(BRAND_KEY);
+            } catch {
+                // Not kept.
+            }
+        },
+    },
+    () => {
+        for (const fn of listeners) fn();
+    },
+);
 
 /** The bytes an id names, checked; undefined: they did not come, are too many, or are not the id's. */
 const checked = async (who: Who, id: string, most: number): Promise<Uint8Array | undefined> => {
@@ -59,9 +73,9 @@ const read = async (who: Who) => {
     // (A branding service that does not have the field says so in an error: nothing is concluded.)
     if (!answer.data || !("networkProfile" in answer.data)) return;
     const id = answer.data.networkProfile;
-    let next: Brand | undefined;
+    let next: Omit<Brand, "network"> | undefined;
     if (typeof id === "string") {
-        if (now?.profile === id) return;
+        if (keeper.now?.profile === id) return;
         const document = await checked(who, id, MAX_PROFILE);
         if (!document) return;
         const said = readProfile(readPjson(document));
@@ -70,10 +84,7 @@ const read = async (who: Who) => {
         const type = image && imageType(image);
         if (image && type) next.logo = dataAddress(type, image);
     }
-    if (JSON.stringify(next) === JSON.stringify(now)) return;
-    now = next;
-    keep(next);
-    for (const fn of listeners) fn();
+    keeper.took(next);
 };
 
 export const brand = {
@@ -83,13 +94,15 @@ export const brand = {
      * device kept of the last reading.
      */
     read: (who: Who) => void read(who).catch(() => undefined),
+    /** This load's chain id is in, or is not had (undefined): said before the first `read` (main.ts). */
+    network: (id: string | undefined) => keeper.network(id),
     /** The network's name as people read it, where its profile says one. */
     get name(): string | undefined {
-        return now?.name;
+        return keeper.now?.name;
     },
     /** Its logo, as an address a picture can be shown from. */
     get logo(): string | undefined {
-        return now?.logo;
+        return keeper.now?.logo;
     },
     /** `fn` is called when either becomes another. */
     onChange: (fn: () => void) => void listeners.add(fn),

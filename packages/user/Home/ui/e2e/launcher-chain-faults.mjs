@@ -128,14 +128,17 @@ const OWN = [
     { name: "the store's list is asked for again whenever the account's list is said", own: true, file: MAIN, find: "const listSaid = () => {\n    takeList();", put: "const listSaid = () => {\n    takeList();\n    if (listRead()) readStore();" },
     // ---- whose it is ----
     { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "        storeUp = false;\n        return launcher.clear();", put: "        storeUp = false;\n        return;" },
-    { name: "signing out removes the device's copy of the settings", own: true, file: MAIN, find: "            return void account.signOut();", put: '            localStorage.removeItem(settingsStoreFor(who ?? "", rolePath));\n            return void account.signOut();' },
-    { name: "the device keeps one copy of the settings for every account", own: true, file: MAIN, find: "    const copy = settingsCopy(localStorage, who, rolePath);", put: '    const copy = settingsCopy(localStorage, "everybody", rolePath);' },
+    // (The device's copies are filed by network and reached through the dock's door, `kept.local`: src/by-network.ts.
+    // The two faults below are planted through it; the third reads the browser's store itself, past the door, which
+    // the package's lint refuses anywhere else: its line says so.)
+    { name: "signing out removes the device's copy of the settings", own: true, file: MAIN, find: "            return void account.signOut();", put: '            kept.local.removeItem(settingsStoreFor(who ?? "", rolePath));\n            return void account.signOut();' },
+    { name: "the device keeps one copy of the settings for every account", own: true, file: MAIN, find: "    const copy = settingsCopy(kept.local, who, rolePath);", put: '    const copy = settingsCopy(kept.local, "everybody", rolePath);' },
     {
         name: "an account with no copy on this device starts from a copy another account left here",
         own: true,
         file: MAIN,
         find: "            read: copy.read,",
-        put: '            read: () => copy.read() ?? localStorage.getItem(Object.keys(localStorage).find((name) => name.startsWith("home.settings.")) ?? ""),',
+        put: '            // eslint-disable-next-line no-restricted-globals\n            read: () => copy.read() ?? localStorage.getItem(Object.keys(localStorage).find((name) => name.startsWith("home.settings.")) ?? ""),',
     },
 ];
 

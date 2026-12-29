@@ -40,6 +40,7 @@ import { fileURLToPath } from "node:url";
 import { atRest, menuDrawnForGood, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+import { filed } from "./filed.mjs";
 import { badgesShown, calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, toScreenOf, until as untilIn, wide } from "./launcher-steps.mjs";
 
 const port = process.argv[2];
@@ -578,7 +579,8 @@ await step("3. WHAT IS KEPT, AND WHEN: while icons are moved, nothing (the setti
     need(same(await badgesShown(page), []), `with no network ${(await badgesShown(page)).length} icon(s) have a badge in edit mode: "Remove" is offered`);
     await pressOn(t, "#done", `"Done"`);
     const off = await homeState();
-    const copy = await page.evaluate((who) => Object.entries(localStorage).filter(([key]) => key.startsWith("home.settings.") && key.endsWith(`.${who}`)).map(([, text]) => JSON.parse(text).values?.launcher?.pages?.[0] ?? [])[0] ?? [], A);
+    // (The account's copy on this device, under the name the dock keeps it by on this network: filed.mjs.)
+    const copy = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "{}").values?.launcher?.pages?.[0] ?? [], await filed(page, `home.settings.v1.${A}`));
     need(same(keptFirst(off), offOrder) && same(copy.slice(0, 2).map(keyOf), offOrder), `with no network the account's settings hold ${JSON.stringify(off.settings.values.launcher?.pages?.[0])} and the device's copy ${JSON.stringify(copy)} after "Done"; the screen's first two are ${offOrder.join(", ")}`);
     await until("the write that cannot be made, tried and over", async () => {
         const s = (await homeState()).settings;

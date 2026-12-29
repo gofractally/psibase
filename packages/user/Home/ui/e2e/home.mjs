@@ -53,6 +53,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
+import { filed } from "./filed.mjs";
 import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
 import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, root, shots, step } from "./lib.mjs";
 import { accountNumberFromString } from "../../../../shared-ui/lib/account-codec.ts";
@@ -241,9 +242,9 @@ const signUp = async (q, name) => {
     return sent.find((n) => new URL(n.url).searchParams.has("welcome"))?.url ?? sent[0]?.url ?? q.arrived;
 };
 
-/** What the dock's page shows and holds: its own account of itself (`window.__home`), and what is on the page. */
-const seen = (tab) =>
-    tab.evaluate(() => {
+/** What the dock's page shows and holds: its own account of itself (`window.__home`), and what is on the page. (`desk`: the name the desks are kept under on this network, filed.mjs.) */
+const seen = async (tab) =>
+    tab.evaluate((desk) => {
         const h = window.__home;
         const shown = (id) => {
             const e = document.getElementById(id);
@@ -267,10 +268,10 @@ const seen = (tab) =>
                 // (The home screen's icons of the account's apps, by the names under them: launcher.tsx. The way to the store is an icon too, counted only where the store is one of the account's apps.)
                 tiles: [...document.querySelectorAll("#track .slot")].filter((slot) => h.store.apps.includes(slot.dataset.key)).map((slot) => slot.querySelector(".name")?.textContent ?? ""),
                 address: location.pathname + location.search,
-                kept: localStorage.getItem("home.desk.v1"),
+                kept: localStorage.getItem(desk),
             }),
         );
-    });
+    }, await filed(tab, "home.desk.v1"));
 /**
  * The frame of `app` in the dock, WAITED FOR. The dock lists a frame (`window.__home.frames`) as soon as it has made
  * the element and given it its address; the browser's own account of the frame has that address only once the
@@ -533,7 +534,7 @@ await step(p, `NO WELCOME WHERE NONE IS ASKED FOR: a device that holds no desk o
     // THIS DEVICE FORGETS THE DESK (as a device the account never used holds none): an account that comes to the
     // dock's own address, with no welcome asked for, is not taken for a new one.
     // (Looked at for longer than a welcome's first page took to come up; what is there then is said below.)
-    await page.evaluate(() => localStorage.removeItem("home.desk.v1"));
+    await page.evaluate((desk) => localStorage.removeItem(desk), await filed(page, "home.desk.v1"));
     await reloadHome(p, A);
     await page.waitForTimeout(2500);
     const s = await seen(page);

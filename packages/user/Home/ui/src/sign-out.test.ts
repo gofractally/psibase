@@ -23,13 +23,14 @@ describe("Home's Sign out", () => {
         expect(places(/case "sign-out":\s*(?:(?:\/\/[^\n]*|forgetFragment\(tabKeeper\(\)\);)\n\s*)*forgetKeptRole\(\);\s*return void account\.signOut\(\);/)).toEqual(signsOut);
         const holds = sources.find(({ text }) => text.includes("const forgetKeptRole = () => {"))?.text ?? "";
         const forget = holds.slice(holds.indexOf("const forgetKeptRole = () => {"), holds.indexOf("const keepRole = () => {"));
-        expect(forget).toMatch(/if \(who\) sessionStorage\.removeItem\(ROLE_KEY\(who\)\);/);
+        // (Through the dock's door for this tab, where the stack is kept by network: by-network.ts.)
+        expect(forget).toMatch(/if \(who\) kept\.tab\.removeItem\(ROLE_KEY\(who\)\);/);
     });
 
     it("a role's stack is taken up at the start only from what is kept under the signed-in account's own name", () => {
         // EVERY place a source of Home's takes the stack up at the start takes it from there.
         const takenUp = places(/rolePath = stackOnStart\(/);
         expect(takenUp).not.toEqual([]);
-        expect(places(/rolePath = stackOnStart\(knownWho\(true, account_\), \(account\) => sessionStorage\.getItem\(ROLE_KEY\(account\)\)\);/)).toEqual(takenUp);
+        expect(places(/rolePath = stackOnStart\(knownWho\(true, account_\), \(account\) => kept\.tab\.getItem\(ROLE_KEY\(account\)\)\);/)).toEqual(takenUp);
     });
 });
