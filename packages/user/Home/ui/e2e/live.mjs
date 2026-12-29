@@ -449,13 +449,28 @@ const front = (p = page) =>
             doc: (window.__walkDoc ??= `${performance.timeOrigin}/${Math.random()}`),
         };
     });
-/** The fuel marks that are drawn, in the account's button and (open) its menu: whether each has lost its green, its tip, how far it is filled, and the colour it is filled with. */
+/** The fuel marks that are drawn, in the account's button and (open) its menu: each one's tip, how far it is filled, and the colour it is filled with. */
 const marks = (p = page) =>
     p.evaluate(() =>
         [...document.querySelectorAll("#me .fuel, #panel-me.open .fuel")]
             .filter((node) => node.getClientRects().length > 0)
-            .map((node) => ({ where: node.closest("#me") ? "button" : "menu", off: node.classList.contains("off"), tip: node.title, filled: node.querySelector("i")?.style.width ?? null, colour: getComputedStyle(node.querySelector("i")).backgroundColor })),
+            .map((node) => ({ where: node.closest("#me") ? "button" : "menu", tip: node.title, filled: node.querySelector("i")?.style.width ?? null, colour: getComputedStyle(node.querySelector("i")).backgroundColor })),
     );
+/**
+ * WHERE THE DOCK SAYS "No network" IN WORDS: under the account's name (null: the name is not drawn at this width; "":
+ * drawn, with no words under it), as the account button's tip, and as the first line of the account's open menu (null:
+ * no such line is drawn).
+ */
+const saysOff = (p = page) =>
+    p.evaluate(() => {
+        const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+        const seen = (node) => !!node && node.getClientRects().length > 0;
+        return {
+            under: seen(document.querySelector("#me .who")) ? text([...document.querySelectorAll("#me-off")].find(seen)) : null,
+            tip: document.getElementById("me")?.title ?? null,
+            head: seen(document.getElementById("panel-off")) ? text(document.getElementById("panel-off")) : null,
+        };
+    });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** What the Roles section of the open account's menu says: each role's row, or that there are none, that it waits, or that it could not be read. */
 const rolesSay = (p = page) =>
@@ -524,7 +539,8 @@ await step("2. ONE APP'S PLUGIN CANNOT START (the App Store's host is refused fr
     await inView(page, "#net", "the bar's network button");
     await inView(page, "#me", "the bar's account button");
     check(f.title === `Signed in as ${A}` && f.dot === 0, `the account's button says "${f.title}" with ${f.dot} notice dot(s): no row of its menu failed`);
-    check((await marks()).every((m) => !m.off), `the fuel bar is grey with the network there: ${JSON.stringify(await marks())}`);
+    const quiet = await saysOff();
+    check(!quiet.under && !quiet.head, `the dock says "No network" with the network there: ${JSON.stringify(quiet)}`);
     await openMe();
     await inView(page, "#panel-me.open #me-who", "the account's menu, who is signed in");
     // (ON A FIRST VISIT THE STORE ALONE SAYS THAT RESOURCES AND THE WALLET ARE APPS HERE: what the menu shows of them before it answers is said, not held.)
@@ -699,7 +715,7 @@ const network = async (on) => {
     if (OFFLINE_BY === "switch") return context.setOffline(!on);
     fs.writeFileSync(BLOCK, on ? "" : "*\n");
 };
-await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline switch" : "the walk's proxy cuts and refuses every connection"}): the fuel bar loses its green, its tip says "No network", every figure stays as last seen and nothing else is marked; online again it is green with no press, and the figures are live`, async () => {
+await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline switch" : "the walk's proxy cuts and refuses every connection"}): the words "No network" stand under the account's name, as its button's tip and as the first line of its menu; the fuel line and every figure stay as last seen, and no row says that it could not be read; online again the words are gone with no press, and the figures are live`, async () => {
     await page.mouse.wheel(0, -20000);
     const was = await until("the bar's fuel mark and the dock's balance", async () => {
         const f = await figures();
@@ -707,7 +723,9 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
     }, MOVES_IN);
     check(showsFuel(was, was.fuel), `before, the bar does not say the fuel in one way: ${JSON.stringify(was)}`);
     const [frontWas, green] = [await front(), await marks()];
-    check(green.length > 0 && green.every((m) => !m.off && m.tip === `Fuel: ${was.fuel}%`), `before, the fuel marks are ${JSON.stringify(green)}`);
+    check(green.length > 0 && green.every((m) => m.tip === `Fuel: ${was.fuel}%`), `before, the fuel marks are ${JSON.stringify(green)}`);
+    const quiet = await saysOff();
+    check(!quiet.under && !quiet.head && quiet.tip === `Signed in as ${A}` && frontWas.dot === 0, `connected, the dock says ${JSON.stringify(quiet)} with ${frontWas.dot} notice dot(s) on the account's button`);
     // (The menu is opened and closed by its button once, connected: what its Roles section says is what was last seen.)
     await openMe();
     const rolesWas = await until("the menu's Roles section, read", async () => {
@@ -719,17 +737,20 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
     await page.locator("#panel-me.open").waitFor({ state: "hidden", timeout: T });
     let from = heard.length;
     await network(false);
-    const grey = await until(`the bar's fuel mark without its green, its tip "No network" (the marks are ${JSON.stringify(await marks())})`, async () => {
-        const now = await marks();
-        return now.length > 0 && now.every((m) => m.off && m.tip === "No network") ? now : undefined;
+    // (Under the name where the name is drawn; at a width that draws the picture alone, the button's tip says it.)
+    const off = await until(`the words "No network" on the account's button (the dock says ${JSON.stringify(await saysOff())})`, async () => {
+        const now = await saysOff();
+        return now.tip === "No network" && (now.under === null || now.under === "No network") ? now : undefined;
     }, MOVES_IN).catch(async (e) => {
-        throw new Error(`${e.message}; now ${JSON.stringify(await marks())}; the dock said: ${JSON.stringify(consoleSaid.slice(-4))}`);
+        throw new Error(`${e.message}; now ${JSON.stringify(await saysOff())}; the dock said: ${JSON.stringify(consoleSaid.slice(-4))}`);
     });
+    if (off.under !== null) await inView(page, "#me-off:visible", 'the words "No network" under the account\'s name');
     await inView(page, "#me .fuel:visible", "the bar's fuel mark");
-    check(grey.every((m) => m.filled === `${was.fuel}%`), `the bar is filled ${JSON.stringify(grey.map((m) => m.filled))}; it was ${was.fuel}%`);
-    check(grey.every((m) => m.colour !== green[0].colour), `the bar is filled with ${grey[0].colour}, as it was while connected`);
+    // THE FUEL LINE IS AS IT WAS: its tip, how far it is filled, and its colour.
+    const kept = await marks();
+    check(same(kept, green), `the fuel marks changed with the network gone: ${JSON.stringify(green)} before, now ${JSON.stringify(kept)}`);
     await shot("no-network");
-    // The menu, by its button: the same figures, the bar grey there too, and no reason in any row.
+    // The menu, by its button: the words as its first line, the same figures, the fuel line as it was, and no reason in any row.
     await openMe();
     const menu = await until("the menu's two lines", async () => {
         const now = await figures();
@@ -737,9 +758,13 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
     }, 10000);
     check(menu.fuel === was.fuel && menu.fuelLine === `${was.fuel}%` && menu.money === was.money && menu.moneyLine === was.money, `the figures did not stay as last seen: fuel ${was.fuel}% and "${was.money}" before, now ${JSON.stringify(menu)}`);
     const inMenu = await marks();
-    check(inMenu.some((m) => m.where === "menu") && inMenu.every((m) => m.off && m.tip === "No network" && m.filled === `${was.fuel}%`), `with the menu open the fuel marks are ${JSON.stringify(inMenu)}`);
+    check(inMenu.some((m) => m.where === "menu") && inMenu.every((m) => m.tip === `Fuel: ${was.fuel}%` && m.filled === `${was.fuel}%` && m.colour === green[0].colour), `with the menu open the fuel marks are ${JSON.stringify(inMenu)}`);
+    const first = await saysOff();
+    check(first.head === "No network", `the menu's first line says ${JSON.stringify(first.head)} while there is no network`);
+    await inView(page, "#panel-off:visible", 'the words "No network" as the menu\'s first line');
+    // (The one dot on the account's button is the sign of "no network" itself; no row's reason is drawn.)
     const dark = await front();
-    check(dark.cant.length === 0 && dark.dot === 0, `something else is marked while there is no network: ${JSON.stringify(dark.cant)}, ${dark.dot} notice dot(s) on the account's button`);
+    check(dark.cant.length === 0 && dark.dot === 1 && dark.title === "No network", `while there is no network: the reasons drawn are ${JSON.stringify(dark.cant)}, the account's button has ${dark.dot} notice dot(s) and the tip "${dark.title}"`);
     // (Nor does any other row of the menu say that it could not be read: the Roles section is as last seen.)
     check(same(await rolesSay(), rolesWas), `the menu's Roles section says ${JSON.stringify(await rolesSay())} while there is no network; it said ${JSON.stringify(rolesWas)}`);
     await page.waitForFunction(() => getComputedStyle(document.querySelector("#panel-me.open")).opacity === "1", null, { timeout: T });
@@ -750,9 +775,9 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
     // ONLINE AGAIN: nothing is pressed.
     from = heard.length;
     await network(true);
-    const back = await until(`the fuel marks green again, by themselves (they are ${JSON.stringify(await marks())})`, async () => {
-        const now = await marks();
-        return now.length > 0 && now.every((m) => !m.off && /^Fuel: \d+%$/.test(m.tip) && m.colour === green[0].colour) ? now : undefined;
+    const back = await until(`the words "No network" gone, by themselves (the dock says ${JSON.stringify(await saysOff())})`, async () => {
+        const [now, lines] = [await saysOff(), await marks()];
+        return now.tip !== "No network" && !now.under && !now.head && lines.length > 0 && lines.every((m) => /^Fuel: \d+%$/.test(m.tip) && m.colour === green[0].colour) ? lines : undefined;
     }, 90000);
     const after = await until("the figures and Home's front page as they were, with nothing marked", async () => {
         const [f, now] = [await figures(), await front()];
@@ -775,7 +800,7 @@ await step(`6. NO NETWORK (${OFFLINE_BY === "switch" ? "the context's offline sw
         moved = `a refill then moved the bar from ${tankWas.percent}% to ${tankWas.percent + 1}% by itself`;
     }
     await shot("online-again");
-    return `grey (${grey[0].colour}, was ${green[0].colour}) with "No network", fuel ${was.fuel}% and "${was.money}" unchanged on the button and in the menu, nothing else marked; green again with no press (${back.length} marks; the dock opened again: ${said(asked)}); ${moved}`;
+    return `"No network" ${off.under === null ? "as the account button's tip (its name is not drawn at this width)" : "under the account's name, as its button's tip"} and as the menu's first line; fuel ${was.fuel}% and "${was.money}" unchanged on the button and in the menu, the fuel line as it was (${green[0].colour}), no row marked; the words gone with no press (${back.length} fuel marks; the dock opened again: ${said(asked)}); ${moved}`;
 });
 
 noOldCalls();

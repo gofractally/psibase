@@ -827,9 +827,9 @@ describe("the dock's words over an approval page, and for a window of another ne
 });
 
 describe("the account's keys were not published with what the person did: what the dock says", () => {
-    it("says so, why, and that it is tried again; a locked vault says what the person can do; an unknown reason says no reason", async () => {
+    it("says so, why, and that it is tried again; a locked vault and low fuel say what the person can do; an unknown reason says no reason", async () => {
         const { unpublishedWords } = await import("./arrive");
-        for (const why of ["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "no-room", "failed", "something-new"]) {
+        for (const why of ["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "fuel-unread", "no-room", "failed", "something-new"]) {
             const words = unpublishedWords(why);
             expect(words.said).toBe("Your keys for apps are not published yet.");
             expect(words.hint, why).toContain("tried again with the next thing you do");
@@ -838,9 +838,10 @@ describe("the account's keys were not published with what the person did: what t
         expect(unpublishedWords("vault-not-here").hint).toContain("This browser does not let this page use your keys");
         // The keys placed for Home are from before they carried what the account's keys are made from: THE ONE THING THAT MENDS IT, and nothing that will not.
         expect(unpublishedWords("vault-no-secret").hint).toBe("Sign out and sign in again to finish setting up your keys.");
+        expect(unpublishedWords("fuel-short").hint).toContain("Your fuel is low");
         expect(unpublishedWords("something-new").hint).toBe("It is tried again with the next thing you do.");
         // Each reason the supervisor names has words of its own.
-        expect(new Set(["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "no-room", "failed"].map((why) => unpublishedWords(why).hint)).size).toBe(6);
+        expect(new Set(["vault-locked", "vault-not-here", "vault-unavailable", "directory-unread", "fuel-short", "fuel-unread", "no-room", "failed"].map((why) => unpublishedWords(why).hint)).size).toBe(8);
     });
 });
 

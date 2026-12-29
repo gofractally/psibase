@@ -76,10 +76,14 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 .caret { color: var(--dim); font-size: 14px; }
 .slash { color: var(--dim); }
 #here { padding: 0 9px; white-space: nowrap; }
-/* The account's name; on a phone its picture alone. */
-.who, .ava { display: inline-grid; line-height: 1.2; }
+/* The account's name with its fuel as a thin underline; on a phone the same line under the picture. */
+.who, .ava { position: relative; display: inline-grid; padding-bottom: 5px; line-height: 1.2; }
+.fuel { display: block; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.fuel i { display: block; height: 100%; background: var(--ok); border-radius: inherit; }
+.fuel.low i { background: var(--warn); }
+.who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
 /* NO NETWORK IS SAID IN WORDS, under the account's name, only while the page's own host is not connected
-   (host-link.ts `networkWords`). Nothing else changes: every value stays as last seen. */
+   (host-link.ts `networkWords`). Nothing else changes: every value stays as last seen, the fuel line too. */
 .who .off { font-size: 11px; line-height: 1.1; color: var(--dim); }
 #me .ava { display: none; }
 
@@ -166,6 +170,10 @@ body[data-width="narrow"] .choice small { font-size: 15px; }
 .close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; line-height: 1; }
 .close:hover { background: var(--hi); color: var(--text); }
 .close:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+/* The fuel section: one link. */
+.fuel-row { display: block; }
+.fuel-row .line { display: flex; justify-content: space-between; gap: 8px; }
+.fuel-row .fuel { margin-top: 6px; }
 /* The open apps as a grid (a phone). */
 .grid { display: none; }
 

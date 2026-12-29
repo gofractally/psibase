@@ -334,8 +334,8 @@ export type Carried = {
     asker?: string;
     /**
      * How it came about where no page asked and it was not an address: "pressed": THE PERSON PRESSED A ROW OF THE
-     * DOCK'S OWN for it (Profile, on a network that does not start an account with it): nobody sent
-     * them anywhere. "removed": the app was in front when it left the account's list (main.ts `dropGone`).
+     * DOCK'S OWN for it (the billing app, Profile, on a network that does not start an account with them): nobody
+     * sent them anywhere. "removed": the app was in front when it left the account's list (main.ts `dropGone`).
      * "silent": it was in front as one of the network's own pages (`isNetworksOwn`: framed without being in the
      * account's list), its page never came up in the dock's frame, and the frame was taken away (main.ts `slotIs`,
      * `dropGone`). It was not in the list, so it is said as a pressed row is ("is not one of your apps", never "no
@@ -453,7 +453,7 @@ export const namedApp = (app: string, name: string): string => {
  * THE ACCOUNT'S KEYS WERE DUE TO BE PUBLISHED WITH SOMETHING THE PERSON DID, AND WERE NOT (the supervisor's word,
  * carry.ts `unpublished`): what the dock says, by the reason. A reason the dock does not know is said without one.
  * Always with what happens next: it is tried again with the next thing they do, and nothing is asked of them but
- * where they can help (a locked vault).
+ * where they can help (a locked vault, fuel).
  */
 export const unpublishedWords = (why: string): { said: string; hint: string; ok: string } => {
     const again = "It is tried again with the next thing you do.";
@@ -468,9 +468,13 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
                 ? `Your keys could not be reached on this device. ${again}`
                 : why === "directory-unread"
                   ? `The network did not answer. ${again}`
-                  : why === "no-room"
-                    ? `What you just did had no room for it. ${again}`
-                    : again;
+                  : why === "fuel-short"
+                    ? `Your fuel is low: with more fuel, it is done with the next thing you do.`
+                    : why === "fuel-unread"
+                      ? `Your fuel could not be read. ${again}`
+                      : why === "no-room"
+                        ? `What you just did had no room for it. ${again}`
+                        : again;
     return { said: "Your keys for apps are not published yet.", hint, ok: "OK" };
 };
 

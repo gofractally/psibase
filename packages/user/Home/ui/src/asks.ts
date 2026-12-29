@@ -17,6 +17,7 @@ export type Who = string | null | undefined;
 
 // THE APPS WHOSE CLIENT PLUGINS THE DOCK ASKS BY NAME, as each app's own view (hooks-live.ts asks; `dockMayAsk`, below,
 // says which apps the dock's own questions may go to). The store's is in store.ts (`STORE_APP`); the dock's own in carry.ts.
+// (THE APP THAT BILLS IS NOT AMONG THEM: which app says the account's fuel is the chain's word, billing.ts.)
 export const PROFILE_APP = "profiles";
 export const KEY_ROOTS_APP = "key-roots";
 export const HOSTS_APP = "hosts";
@@ -29,14 +30,16 @@ export const REGISTRY_APP = "roles";
  * - `listed`: an app the store lists (the store itself).
  * - `dock`: the dock itself, whose own plugin keeps its settings file.
  * - `onStack`: an auth service on the stack of roles in use, listened to for a change of members.
+ * - `bills`: the app the chain names as the one that bills (billing.ts), asked the account's fuel, LISTED IN THE STORE
+ *   OR NOT: the chain's own word names it, and a network need not list it, or have a store at all.
  * AND FOUR OF THE NETWORK'S OWN, LISTED IN THE STORE OR NOT, each made by a package of the base: the Hosts registry
  * (the question about a host is put only after the registry is read, and a network whose store does not list Hosts
  * must not thereby answer every such question "not registered"), the key directory (the account's own panel), the
  * role registry (the Roles section) and profiles (where an account that is sent to is reached).
  * NO OTHER APP BY ITS NAME: an app the store does not list is not asked, whatever it is called.
  */
-export const dockMayAsk = (app: string, known: { listed: boolean; dock: boolean; onStack: boolean }): boolean =>
-    known.listed || known.dock || app === HOSTS_APP || app === KEY_ROOTS_APP || app === REGISTRY_APP || app === PROFILE_APP || known.onStack;
+export const dockMayAsk = (app: string, known: { listed: boolean; dock: boolean; onStack: boolean; bills: boolean }): boolean =>
+    known.listed || known.dock || app === HOSTS_APP || app === KEY_ROOTS_APP || app === REGISTRY_APP || app === PROFILE_APP || known.onStack || known.bills;
 
 /** Whether Home may ask anything of another app: only for an account that is signed in. Not for a visitor, and not before it is known. */
 export const mayAskApps = (who: Who): who is string => typeof who === "string" && who.length > 0;

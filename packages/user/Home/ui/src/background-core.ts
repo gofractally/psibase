@@ -298,7 +298,7 @@ export const switchesWhileShown = (hooks: Pick<BackgroundHooks, "backgroundList"
     };
 };
 
-/** A whole number in digits; anything else counts nothing. */
+/** A whole number in digits (hooks.ts `Fuel`); anything else counts nothing. */
 const whole = (digits: string) => (/^\d+$/.test(digits) ? BigInt(digits) : 0n);
 /**
  * Fuel used, as a share of the person's fuel when full: "0.4%", "12%", and "under 0.1%" for less than shows. None:

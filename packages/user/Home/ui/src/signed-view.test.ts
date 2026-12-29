@@ -200,7 +200,7 @@ const list = (lines: SignedLine[] = [], missed: SignedMissed = { ok: true, misse
         opened,
         told: (n: number, account = "alice1") => hear!({ kind: "dock-signed-elsewhere", session: 4, account, id: n.toString(16).padStart(64, "0"), block: 7, at: 1_800_000_000_000, name: n.toString(16).padStart(24, "0") }),
         acted: (app: string) => acted!({ kind: "dock-background-acted", session: 4, app, at: 1_800_000_000_000, fuel: "", applied: true, words: "" }),
-        html: () => renderToStaticMarkup(createElement(Notices, { notices, seen, app: NAMED, named: (app: string) => NAMED(app).name, open: (app: string) => void opened.push(app) })),
+        html: () => renderToStaticMarkup(createElement(Notices, { notices, seen, app: NAMED, named: (app: string) => NAMED(app).name, capacity: () => undefined, open: (app: string) => void opened.push(app) })),
     };
 };
 

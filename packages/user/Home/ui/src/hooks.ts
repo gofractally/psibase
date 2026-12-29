@@ -1,6 +1,6 @@
 // THE ONE CONTRACT between Home's page and whatever answers it for the apps' client plugins.
 //
-// Everything the dock shows of another app's state (the store's list, the keys that
+// Everything the dock shows of another app's state (the fuel, the store's list, the keys that
 // changed, the settings file, the roles, a caller's provider) and everything it does there for the person
 // (settle a changed key, write the settings) goes through a `HomeHooks` and through nothing else. There
 // are two: `hooks-live.ts` (the plugins, through the dock's one supervisor) and `hooks-dummy.ts` (sample data in
@@ -46,6 +46,8 @@ export interface Receipt {
 /** Something watched: `onItem` is handed each answer; the function returned stops it (nothing is handed after). */
 export type Watch<T> = (onItem: (now: Live<T>) => void) => () => void;
 
+/** The account's fuel: whether the network bills at all, the token it bills in, and two whole numbers of that token's smallest unit, in digits. */
+export type Fuel = { enabled: boolean; token: number; balance: string; capacity: string };
 /** A page of the store's list, and whether the list goes on. */
 export type StoreList = { cards: StoreCard[]; more: boolean };
 /** Somebody's key that is no longer the one this device last used: both keys as their fingerprints; `answer`: it is the account's own answer (it may be dismissed). */
@@ -75,7 +77,7 @@ export type BackgroundSaid = { ok: true } | { ok: false; why: BackgroundWhy };
 /**
  * An app submitted a transaction in the background (`dock-background-acted`): the supervisor's number for its host,
  * the app, when the network's answer was known (ms since 1970), the fuel it used (a whole number of the fuel token's
- * smallest unit, in digits; "": THE ANSWER DOES NOT SAY, and nothing is shown of fuel), whether
+ * smallest unit, in digits, as `Fuel` has them; "": THE ANSWER DOES NOT SAY, and nothing is shown of fuel), whether
  * the network applied it, and the app's own plain words for what it did (120 characters at most; none to show: "").
  */
 export type BackgroundActed = { kind: "dock-background-acted"; session: number; app: string; at: number; fuel: string; applied: boolean; words: string };
@@ -229,7 +231,9 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks, EraseHooks {
      */
     began(account: string | null): void;
 
-    // ---- the account's panel ----
+    // ---- the bar and the account's panel ----
+    /** The account's fuel, asked of `app`: the one the chain names as the one that bills (billing.ts). No hook names such an app. */
+    fuel(app: string): Watch<Fuel>;
     changedKeys: Watch<ChangedKeys>;
     /** The accounts `who` (the person, or the role in use) may act as: the rows reached directly from `who`. */
     rolesOf(who: string): Watch<Role[]>;

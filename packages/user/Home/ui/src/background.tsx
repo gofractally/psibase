@@ -29,7 +29,7 @@
 // THE NOTICE (`BackgroundNoticeList`): each transaction an app submits in the background is told, in a list that
 // hangs under the bar at the stage's top (never over the bar), takes no keyboard when it comes, and whose lines are
 // closed by their × (a button: the keyboard reaches it). One line for an app: Home's sentence with the count, Home's
-// facts (when, whether any was refused), and the app's own words for the last, set apart as in the sheet.
+// facts (when, the fuel, whether any was refused), and the app's own words for the last, set apart as in the sheet.
 // A line of Home's own that is no app's stands first in the same list (`first`: signed.tsx).
 //
 // A page that is not React's puts the sheet up with `mountBackground`, and the list with signed.tsx `mountNotices`.
@@ -214,11 +214,12 @@ export const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour
 
 export type NoticePage = {
     app: BackgroundPage["app"];
+    /** The person's fuel when full, in digits (hooks.ts `Fuel`); none: not known, or the network does not bill. */
+    capacity: () => string | undefined;
 };
 /**
  * `notices`: the person's notices (background-core.ts), heard since before this was first drawn. `first`: a line of
  * Home's own that is no app's, where there is one now (signed.tsx `SignedNotice`); it stands before the apps' lines.
- * NO SHARE IS SAID in a line's facts: Home knows no amount to say a share of, and hands none (`undefined`).
  */
 export function BackgroundNoticeList(props: NoticePage & { notices: BackgroundNotices; first?: ReactNode }) {
     const { notices } = props;
@@ -234,7 +235,7 @@ export function BackgroundNoticeList(props: NoticePage & { notices: BackgroundNo
                         <Mark app={{ app: line.app, name: app.label ?? app.name, about: "", icon: app.icon }} />
                         <div className="grow">
                             <b className="bg-notice-what">{BACKGROUND_WORDS.acted(app.name, line.count)}</b>
-                            <small className="bg-notice-facts">{noticeFacts(line, undefined, timeOf).join(" · ")}</small>
+                            <small className="bg-notice-facts">{noticeFacts(line, props.capacity(), timeOf).join(" · ")}</small>
                             {line.last.words ? <blockquote className="app-said">{line.last.words}</blockquote> : null}
                         </div>
                         <button className="ask-x" type="button" aria-label={BACKGROUND_WORDS.close} onClick={() => notices.close(line.app)}>
