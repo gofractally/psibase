@@ -1410,85 +1410,7 @@ fn refusal_logged(why: &str) {
 // ---------------------------------------------------------------------
 // psicl's side
 
-/// What a signing is for (`doc/consensus/claims.md`, sections 3 and 7):
-/// the block the transaction names, by the header's index and by its whole
-/// id, and the pair its budget is counted in. Taken from the head the node
-/// gave just before ([`crate::node::Node::signing_head`]), never from
-/// what this client remembers of the chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SignFor {
-    pub ref_block_index: u8,
-    /// What stands in the block's place in what the key signs.
-    pub block_id: psibase::Checksum256,
-    pub pair: psibase::claim_gas::Pair,
-}
-
-impl SignFor {
-    /// A transaction: it names the block the head says to name.
-    pub fn block(head: &psibase::SigningHead) -> SignFor {
-        SignFor {
-            ref_block_index: head.refBlockIndex,
-            block_id: head.refBlockId,
-            pair: head.pair(),
-        }
-    }
-
-    /// A sign-in, which is never put in a block and names none: index 0,
-    /// and 32 zero bytes in the block's place. It is held to the chain's
-    /// current pair, which is all it takes of a head.
-    pub fn sign_in(pair: psibase::claim_gas::Pair) -> SignFor {
-        SignFor {
-            ref_block_index: 0,
-            block_id: psibase::NO_BLOCK_ID,
-            pair,
-        }
-    }
-}
-
-/// A transaction as it is signed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToSign {
-    /// The packed transaction: what is sent, and what the id is of.
-    pub packed: Vec<u8>,
-    /// The transaction's id, SHA-256 of `packed`: what it is known by. No
-    /// key signs it.
-    pub id: [u8; 32],
-    /// What the key signs, and what the node's verify code is handed:
-    /// [`psibase::signed_hash`] of the named block's whole id and `id`.
-    /// The vault signs the 32 bytes it is given as they are (it does not
-    /// hash them again), so THIS is what it is asked to sign.
-    pub signed_hash: [u8; 32],
-}
-
-/// `transaction`, whose claims are complete, as it is signed for
-/// `sign_for`: its header states the smallest budget that covers one
-/// signature check for each claim under that pair (none: 0); then its id,
-/// and what the key signs.
-///
-/// ITS HEADER NAMES THE BLOCK IT IS SIGNED FOR, by `sign_for`'s index (a
-/// sign-in: 0), or nothing is made to sign
-/// ([`psibase::NOT_THE_HEADS_BLOCK`], the words every signer of the
-/// library refuses it in): the header is made from the head `sign_for` is
-/// of, and one that names another block would be signed with the id of a
-/// block it does not name. Nor is anything made to sign where the chain's
-/// limit does not cover its claims: a transaction with a claim never
-/// states the budget 0.
-pub fn to_sign(mut transaction: psibase::Transaction, sign_for: &SignFor) -> Result<ToSign> {
-    if transaction.tapos.refBlockIndex != sign_for.ref_block_index {
-        bail!("{}", psibase::NOT_THE_HEADS_BLOCK);
-    }
-    let needs = vec![psibase::claim_gas::SIGNATURE_CHECK; transaction.claims.len()];
-    transaction.tapos.claimBudget = psibase::claim_gas::budget(sign_for.pair, &needs)
-        .ok_or_else(|| anyhow!("{}", psibase::limit_does_not_cover(needs.len())))?;
-    let packed = psio::to_pssz(&transaction);
-    let id = psibase::sha256(&packed);
-    let signed_hash = psibase::signed_hash(&sign_for.block_id, &id);
-    Ok(ToSign {
-        packed,
-        id,
-        signed_hash,
-    })
-}
+pub use psibase::{to_sign, SignFor, ToSign};
 
 /// What came of telling the vault process to stop. Four things, kept
 /// apart: a process that runs on is never said to have ended, and one that
@@ -1965,7 +1887,7 @@ impl VaultClient {
         let (checker, from) = read.claim_checker(&spki)?;
         crate::dev_log(&from.to_string());
         transaction.claims.insert(0, checker.claim(spki));
-        to_sign(transaction, sign_for)
+        Ok(to_sign(transaction, sign_for)?)
     }
 
     /// The signed transaction, packed: for the node.
@@ -1977,13 +1899,9 @@ impl VaultClient {
     /// the claims' order): the signature is the first proof, as the key's
     /// claim is the first claim.
     pub fn assemble_with(packed: Vec<u8>, signature: Vec<u8>, proofs: Vec<Vec<u8>>) -> Vec<u8> {
-        let mut all = vec![signature.into()];
-        all.extend(proofs.into_iter().map(Into::into));
-        psio::to_pssz(&psibase::SignedTransaction {
-            transaction: psio::pssz::Nested::unchecked(packed),
-            proofs: all,
-            subjectiveData: None,
-        })
+        let mut all = vec![signature];
+        all.extend(proofs);
+        psibase::signed_transaction(packed, all)
     }
 }
 
@@ -4498,8 +4416,8 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // What a key signs (`doc/consensus/claims.md`, sections 2, 3 and 7),
-    // held to the vector file both nodes and the browser library read.
+    // What is pushed, held to the vector file both nodes and the browser
+    // library read.
 
     /// A vector file of `doc/consensus/vectors`: written by a generator
     /// that packs by itself and imports no node's code.
@@ -4521,111 +4439,6 @@ mod tests {
             .step_by(2)
             .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
             .collect()
-    }
-
-    fn hash_of(value: &serde_json::Value) -> [u8; 32] {
-        unhex(value).try_into().expect("32 bytes")
-    }
-
-    /// A pair under which the smallest budget that covers ONE signature
-    /// check is the pattern 0x2000, and two checks 0x4000: the budgets the
-    /// vector file's transactions state for one claim and for two. (Under
-    /// the limit `TOP * k` the pattern 0x2000 is `8192 * k` gas and the one
-    /// below it `8191 * k`; the setup makes one check need all of the
-    /// first.)
-    fn the_vectors_pair() -> psibase::claim_gas::Pair {
-        let check = psibase::claim_gas::SIGNATURE_CHECK;
-        let k = check / 8192 + 1;
-        psibase::claim_gas::Pair {
-            limit: psibase::claim_gas::TOP * k,
-            setup: 8192 * k - check,
-        }
-    }
-
-    #[test]
-    fn what_the_vault_is_asked_to_sign_is_the_signed_hash_of_the_vectors() {
-        use super::{to_sign, SignFor};
-        let file = vectors("signed-transaction.json");
-        let pair = the_vectors_pair();
-        let cases = file["transactions"].as_array().expect("the cases");
-        let (mut sign_ins, mut blocks, mut budgets) = (0, 0, std::collections::BTreeSet::new());
-        for case in cases {
-            let name = case["name"].as_str().unwrap();
-            let packed = unhex(&case["transaction"]);
-            let stated: psibase::Transaction = psio::from_pssz(&packed).unwrap();
-            // What it is signed for: no block (a sign-in), or the block
-            // the case names, by the index the case's header has.
-            let sign_for = match case["namedBlock"].is_null() {
-                true => {
-                    sign_ins += 1;
-                    SignFor::sign_in(pair)
-                }
-                false => {
-                    blocks += 1;
-                    SignFor {
-                        ref_block_index: stated.tapos.refBlockIndex,
-                        block_id: hash_of(&case["blockId"]),
-                        pair,
-                    }
-                }
-            };
-            // The transaction as it reaches the signer: its header names
-            // the block, and states a budget nobody counted.
-            let mut unsigned = stated.clone();
-            unsigned.tapos.claimBudget = 0xdead;
-            let signing = to_sign(unsigned, &sign_for).unwrap();
-            // The header states the budget: the file's bytes.
-            assert_eq!(signing.packed, packed, "{name}: the bytes");
-            assert_eq!(signing.id, hash_of(&case["id"]), "{name}: the id");
-            // What the vault is asked to sign: not the id.
-            assert_eq!(
-                signing.signed_hash,
-                hash_of(&case["signedHash"]),
-                "{name}: what the key signs"
-            );
-            budgets.insert((stated.claims.len(), stated.tapos.claimBudget));
-        }
-        // What was held: the file's sign-in, its transactions that name a
-        // block, and transactions of no, one and two claims (0, 0x2000,
-        // 0x4000).
-        assert_eq!(
-            (
-                sign_ins >= 1,
-                blocks >= 4,
-                budgets.into_iter().collect::<Vec<_>>()
-            ),
-            (true, true, vec![(0, 0), (1, 0x2000), (2, 0x4000)])
-        );
-    }
-
-    /// A transaction whose header names another block than the one it is
-    /// to be signed for is not signed: the key would sign the id of a
-    /// block the header does not name. The same for a sign-in, which
-    /// names none.
-    #[test]
-    fn a_transaction_whose_header_names_another_block_is_not_signed() {
-        use super::{to_sign, SignFor};
-        let file = vectors("signed-transaction.json");
-        let case = &file["transactions"][0];
-        let names: psibase::Transaction = psio::from_pssz(&unhex(&case["transaction"])).unwrap();
-        let another = SignFor {
-            ref_block_index: names.tapos.refBlockIndex ^ 1,
-            block_id: hash_of(&case["blockId"]),
-            pair: the_vectors_pair(),
-        };
-        let refused = |sign_for: &SignFor| match to_sign(names.clone(), sign_for) {
-            Ok(_) => "it was made to sign".to_string(),
-            Err(error) => error.to_string(),
-        };
-        let not_the_block =
-            "the transaction's header does not name the block it would be signed for";
-        assert_eq!(
-            [
-                refused(&another),
-                refused(&SignFor::sign_in(the_vectors_pair()))
-            ],
-            [not_the_block, not_the_block]
-        );
     }
 
     /// What is pushed is the outer record of the vector file
@@ -4662,77 +4475,6 @@ mod tests {
                 "one empty proof",
                 "an empty proof before one of 64 bytes"
             ]
-        );
-    }
-
-    #[test]
-    fn a_signing_is_for_the_block_the_head_names_and_a_sign_in_for_none() {
-        use super::SignFor;
-        let file = vectors("signed-transaction.json");
-        let case = &file["signingHead"][0];
-        let head: psibase::SigningHead = psio::from_pssz(&unhex(&case["packed"])).unwrap();
-        assert_eq!(
-            SignFor::block(&head),
-            SignFor {
-                ref_block_index: 3,
-                block_id: hash_of(&case["refBlockId"]),
-                pair: psibase::claim_gas::Pair {
-                    limit: case["claimGasLimit"].as_str().unwrap().parse().unwrap(),
-                    setup: case["claimGasSetup"].as_str().unwrap().parse().unwrap(),
-                },
-            }
-        );
-        // (It names the block the head says to name: 387, not the head, 390.)
-        // A sign-in takes the pair of a head, and nothing else of it.
-        assert_eq!(
-            SignFor::sign_in(head.pair()),
-            SignFor {
-                ref_block_index: 0,
-                block_id: [0; 32],
-                pair: head.pair(),
-            }
-        );
-    }
-
-    #[test]
-    fn more_claims_than_the_chains_limit_pays_for_are_not_signed() {
-        use super::{to_sign, SignFor};
-        let file = vectors("signed-transaction.json");
-        // (The file's transaction of two claims.)
-        let two: psibase::Transaction =
-            psio::from_pssz(&unhex(&file["transactions"][3]["transaction"])).unwrap();
-        let under = |limit: u64| SignFor {
-            ref_block_index: two.tapos.refBlockIndex,
-            block_id: [7; 32],
-            pair: psibase::claim_gas::Pair { limit, setup: 1 },
-        };
-        // What became of it: the budget its header states, or why nothing
-        // was made to sign.
-        let budget_of = |transaction: &psibase::Transaction, sign_for: &SignFor| {
-            to_sign(transaction.clone(), sign_for)
-                .map(|signing| {
-                    psio::from_pssz::<psibase::Transaction>(&signing.packed)
-                        .unwrap()
-                        .tapos
-                        .claimBudget
-                })
-                .map_err(|error| error.to_string())
-        };
-        // The whole limit is exactly one signature check and its setup.
-        let one_check = under(psibase::claim_gas::SIGNATURE_CHECK + 1);
-        assert_eq!(
-            budget_of(&two, &one_check),
-            Err("the chain's limit for proofs does not cover 2 signatures".to_string())
-        );
-        let mut one = two.clone();
-        one.claims.truncate(1);
-        // With a claim the budget is never 0: here it is the whole limit.
-        assert_eq!(budget_of(&one, &one_check), Ok(0xffff));
-        // A limit that does not cover one signature: said in the words
-        // the signers of a node say it in, and nothing is made to sign.
-        assert_eq!(
-            budget_of(&one, &under(psibase::claim_gas::SIGNATURE_CHECK)),
-            Err("the chain's limit for proofs does not cover one signature".to_string())
         );
     }
 }

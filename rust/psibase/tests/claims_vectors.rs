@@ -7,9 +7,9 @@
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
     account, compress_code, inflate_code, inflated_size, method, named_block, recent_block_slots,
-    sha256, signed_hash, signed_hash_preimage, stored_module, Checksum256, NoSigningHead, NotCode,
-    SigningHead, Tapos, TimePointSec, Transaction, FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID,
-    TRANSACTION_TAG,
+    sha256, signed_hash, signed_hash_preimage, signed_transaction, stored_module, to_sign,
+    Checksum256, NoSigningHead, NotCode, SignFor, SigningHead, Tapos, TimePointSec, Transaction,
+    FIRST_BLOCK, MAX_INFLATED_CODE, NO_BLOCK_ID, TRANSACTION_TAG,
 };
 use serde_json::Value;
 
@@ -391,6 +391,11 @@ fn a_pushed_transaction_packs_to_the_bytes_the_vectors_say() {
         };
         let packed = hex(&case["packed"]);
         assert_eq!(psio::to_pssz(&signed), packed, "{name}: packed");
+        assert_eq!(
+            signed_transaction(transaction.clone(), proofs.clone()),
+            packed,
+            "{name}: as it is pushed"
+        );
         let read: SignedTransaction = psio::from_pssz(&packed).unwrap();
         assert_eq!(read, signed, "{name}: unpacked");
         assert_eq!(read.transaction.bytes(), &transaction[..], "{name}");
@@ -1801,5 +1806,174 @@ fn stated_proof_gas_is_billed_as_time_rounded_up_and_clamped() {
     assert_eq!(
         billed(0, 1_000_000_000, claim_gas::DEFAULT_PICOSECONDS_A_UNIT),
         claim_gas::DEFAULT_PICOSECONDS_A_UNIT * 1_000_000
+    );
+}
+
+// `to_sign` and `signed_transaction`: what every signer that is handed a
+// hash to sign makes of a transaction, and what it pushes.
+
+/// A pair under which the smallest budget that covers ONE signature
+/// check is the pattern 0x2000, and two checks 0x4000: the budgets the
+/// vector file's transactions state for one claim and for two. (Under
+/// the limit `TOP * k` the pattern 0x2000 is `8192 * k` gas and the one
+/// below it `8191 * k`; the setup makes one check need all of the
+/// first.)
+fn the_vectors_pair() -> Pair {
+    let check = claim_gas::SIGNATURE_CHECK;
+    let k = check / 8192 + 1;
+    Pair {
+        limit: claim_gas::TOP * k,
+        setup: 8192 * k - check,
+    }
+}
+
+#[test]
+fn a_transaction_to_sign_is_the_bytes_the_id_and_the_signed_hash_of_the_vectors() {
+    let file = vectors("signed-transaction.json");
+    let pair = the_vectors_pair();
+    let cases = file["transactions"].as_array().expect("the cases");
+    let (mut sign_ins, mut blocks, mut budgets) = (0, 0, std::collections::BTreeSet::new());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let packed = hex(&case["transaction"]);
+        let stated: Transaction = psio::from_pssz(&packed).unwrap();
+        // What it is signed for: no block (a sign-in), or the block
+        // the case names, by the index the case's header has.
+        let sign_for = match case["namedBlock"].is_null() {
+            true => {
+                sign_ins += 1;
+                SignFor::sign_in(pair)
+            }
+            false => {
+                blocks += 1;
+                SignFor {
+                    ref_block_index: stated.tapos.refBlockIndex,
+                    block_id: hash(&case["blockId"]),
+                    pair,
+                }
+            }
+        };
+        // The transaction as it reaches the signer: its header names
+        // the block, and states a budget nobody counted.
+        let mut unsigned = stated.clone();
+        unsigned.tapos.claimBudget = 0xdead;
+        let signing = to_sign(unsigned, &sign_for).unwrap();
+        // The header states the budget: the file's bytes.
+        assert_eq!(signing.packed, packed, "{name}: the bytes");
+        assert_eq!(signing.id, hash(&case["id"]), "{name}: the id");
+        // What a key signs: not the id.
+        assert_eq!(
+            signing.signed_hash,
+            hash(&case["signedHash"]),
+            "{name}: what the key signs"
+        );
+        budgets.insert((stated.claims.len(), stated.tapos.claimBudget));
+    }
+    // What was held: the file's sign-in, its transactions that name a
+    // block, and transactions of no, one and two claims (0, 0x2000,
+    // 0x4000).
+    assert_eq!(
+        (
+            sign_ins >= 1,
+            blocks >= 4,
+            budgets.into_iter().collect::<Vec<_>>()
+        ),
+        (true, true, vec![(0, 0), (1, 0x2000), (2, 0x4000)])
+    );
+}
+
+/// A transaction whose header names another block than the one it is
+/// to be signed for is not signed: the key would sign the id of a
+/// block the header does not name. The same for a sign-in, which
+/// names none.
+#[test]
+fn a_transaction_whose_header_names_another_block_is_not_signed() {
+    let file = vectors("signed-transaction.json");
+    let case = &file["transactions"][0];
+    let names: Transaction = psio::from_pssz(&hex(&case["transaction"])).unwrap();
+    let another = SignFor {
+        ref_block_index: names.tapos.refBlockIndex ^ 1,
+        block_id: hash(&case["blockId"]),
+        pair: the_vectors_pair(),
+    };
+    let refused = |sign_for: &SignFor| match to_sign(names.clone(), sign_for) {
+        Ok(_) => "it was made to sign".to_string(),
+        Err(error) => error.to_string(),
+    };
+    let not_the_block = "the transaction's header does not name the block it would be signed for";
+    assert_eq!(
+        [
+            refused(&another),
+            refused(&SignFor::sign_in(the_vectors_pair()))
+        ],
+        [not_the_block, not_the_block]
+    );
+}
+
+#[test]
+fn a_signing_is_for_the_block_the_head_names_and_a_sign_in_for_none() {
+    let file = vectors("signed-transaction.json");
+    let case = &file["signingHead"][0];
+    let head: SigningHead = psio::from_pssz(&hex(&case["packed"])).unwrap();
+    assert_eq!(
+        SignFor::block(&head),
+        SignFor {
+            ref_block_index: 3,
+            block_id: hash(&case["refBlockId"]),
+            pair: Pair {
+                limit: case["claimGasLimit"].as_str().unwrap().parse().unwrap(),
+                setup: case["claimGasSetup"].as_str().unwrap().parse().unwrap(),
+            },
+        }
+    );
+    // (It names the block the head says to name: 387, not the head, 390.)
+    // A sign-in takes the pair of a head, and nothing else of it.
+    assert_eq!(
+        SignFor::sign_in(head.pair()),
+        SignFor {
+            ref_block_index: 0,
+            block_id: [0; 32],
+            pair: head.pair(),
+        }
+    );
+}
+
+#[test]
+fn more_claims_than_the_chains_limit_pays_for_are_not_signed() {
+    let file = vectors("signed-transaction.json");
+    // (The file's transaction of two claims.)
+    let two: Transaction = psio::from_pssz(&hex(&file["transactions"][3]["transaction"])).unwrap();
+    let under = |limit: u64| SignFor {
+        ref_block_index: two.tapos.refBlockIndex,
+        block_id: [7; 32],
+        pair: Pair { limit, setup: 1 },
+    };
+    // What became of it: the budget its header states, or why nothing
+    // was made to sign.
+    let budget_of = |transaction: &Transaction, sign_for: &SignFor| {
+        to_sign(transaction.clone(), sign_for)
+            .map(|signing| {
+                psio::from_pssz::<Transaction>(&signing.packed)
+                    .unwrap()
+                    .tapos
+                    .claimBudget
+            })
+            .map_err(|error| error.to_string())
+    };
+    // The whole limit is exactly one signature check and its setup.
+    let one_check = under(claim_gas::SIGNATURE_CHECK + 1);
+    assert_eq!(
+        budget_of(&two, &one_check),
+        Err("the chain's limit for proofs does not cover 2 signatures".to_string())
+    );
+    let mut one = two.clone();
+    one.claims.truncate(1);
+    // With a claim the budget is never 0: here it is the whole limit.
+    assert_eq!(budget_of(&one, &one_check), Ok(0xffff));
+    // A limit that does not cover one signature: said in the words
+    // the signers of a node say it in, and nothing is made to sign.
+    assert_eq!(
+        budget_of(&one, &under(claim_gas::SIGNATURE_CHECK)),
+        Err("the chain's limit for proofs does not cover one signature".to_string())
     );
 }
