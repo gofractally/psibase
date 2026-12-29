@@ -3,8 +3,9 @@
 # `cargo_psibase_service`. A workspace of its own, with its own lock file
 # beside this manifest: that is what the build asks of every Rust service
 # a C++ package carries (tools/build-time/check-rust-services.py), as of
-# the query service of Producers. It was a member of the workspace
-# packages/user, and its release profile below is that workspace's.
+# the query service of Producers. Its release profile below is the one
+# the Rust services of that build have: they are built into one target
+# folder, where cargo keeps what a crate compiles to by its profile too.
 [package]
 name = "r-invite-pql"
 description = "The invite service's pql queries"
@@ -23,8 +24,8 @@ serde_json = { version = "1.0.120", features = ["preserve_order"] }
 [workspace]
 
 [profile.release]
-codegen-units = 1
 opt-level = "s"
-debug = false
-strip = true
+panic = "abort"
 lto = true
+strip = true
+codegen-units = 1
