@@ -6,6 +6,11 @@
 #include <services/local/NodeVault.hpp>
 #include <services/system/Transact.hpp>
 
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+
 // A node-local service signs as a chain account with a key of its own in
 // the node's vault (rust/node/psinode/VAULT.md, section 7). The private
 // half never leaves the vault: the service is given the public key and
@@ -93,5 +98,58 @@ namespace LocalService::VaultSign
          return {};
       signedTrx.proofs.push_back(std::move(*proof));
       return signedTrx;
+   }
+
+   // A HEAD THAT IS OLD. A transaction that is not sequenced expires
+   // `hashSignAhead` after the time of the HEAD the signer read, and the
+   // chain takes it only into a block whose time is before that
+   // (Transact, `checkTapos`: "transaction has expired"). The head of a
+   // node that makes or receives blocks is a second or two old. It is
+   // older where the node was unlocked a moment ago and has made no block
+   // since its start, where it is behind its chain, and where the chain
+   // has stopped: a transaction signed on such a head has expired before
+   // a block can take it, or will have. Whoever spends something that is
+   // good once on the signature (an admin's consent, a grant) asks here
+   // BEFORE it is spent (gofractally/psibase#3474).
+   //
+   // This is the one place where the node's own clock is read for a
+   // transaction, and it is read to REFUSE: the expiration is still
+   // counted from the head's time and never from the clock.
+
+   /// How old the head may be, by this node's clock, for a transaction
+   /// that is not sequenced to be signed on it: half of what the signer
+   /// adds to the head's time, so that the other half is left for the way
+   /// into a block. In whole seconds, as a block's time is.
+   inline constexpr psibase::Seconds signHeadAge{SystemService::hashSignAhead.count() / 2};
+
+   /// Whether a head of the time `head` is too old to sign on at `clock`
+   /// (seconds since 1970). A head that is ahead of the clock is not old.
+   constexpr bool headTooOld(psibase::BlockTime head, std::int64_t clock)
+   {
+      return clock - psibase::secondsOf(head) > signHeadAge.count();
+   }
+   static_assert(signHeadAge.count() == 4);
+   static_assert(!headTooOld(psibase::BlockTime{psibase::seconds32(1'800'000'000)}, 1'800'000'000));
+   static_assert(!headTooOld(psibase::BlockTime{psibase::seconds32(1'800'000'000)}, 1'800'000'004));
+   static_assert(headTooOld(psibase::BlockTime{psibase::seconds32(1'800'000'000)}, 1'800'000'005));
+   static_assert(headTooOld(psibase::BlockTime{psibase::seconds32(1'800'000'000)}, 1'800'000'010));
+   static_assert(!headTooOld(psibase::BlockTime{psibase::seconds32(1'800'000'000)}, 1'799'996'400));
+   // (the tester's chains are dated from 1970)
+   static_assert(headTooOld(psibase::BlockTime{psibase::seconds32(30)}, 1'800'000'000));
+
+   /// Why nothing is signed on a head of the time `head` now, by this
+   /// node's clock, in words for a person; nothing where the head is not
+   /// too old.
+   inline std::optional<std::string> tooOldToSignOn(psibase::BlockTime head)
+   {
+      const std::int64_t clock = std::chrono::duration_cast<std::chrono::seconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+      if (!headTooOld(head, clock))
+         return {};
+      return "the newest block this node has is " +
+             std::to_string(clock - psibase::secondsOf(head)) +
+             " seconds old, and a transaction signed now would expire before a block could "
+             "take it";
    }
 }  // namespace LocalService::VaultSign

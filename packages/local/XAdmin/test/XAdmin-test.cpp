@@ -3225,8 +3225,35 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
       heal();
    }
 
+   // A HEAD THAT IS OLD BY THE NODE'S CLOCK, with the true keys and their
+   // proof: nothing is signed on it, and the request is left as it was.
+   // The tester's chain is such a head as it stands: its blocks are dated
+   // from 1970, a second apart. (The fault, gofractally/psibase#3474: a
+   // node that was unlocked a moment ago had made no block since its
+   // start; the transaction expired eight seconds after a head of long
+   // ago, the chain refused it, and the row and the admin's consent were
+   // used up for it.)
+   refusedWith(complete(good, mine), HttpStatus::serviceUnavailable, "seconds old");
+   CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+
+   // THE HEAD OF NOW: a block dated by the clock the node has, as a node
+   // that produces dates its blocks; nothing where the chain's time is
+   // at the clock or ahead of it.
+   auto headOfNow = [&]
+   {
+      auto at = chain.kvGet<StatusRow>(StatusRow::db, StatusRow::key());
+      REQUIRE(at.has_value());
+      REQUIRE(at->head.has_value());
+      const std::int64_t now = nowSeconds();
+      if (secondsOf(at->head->header.time) < now)
+         chain.startBlock(TimePointSec{Seconds{now}});
+   };
+   headOfNow();
+
    // ---- THE TRUE KEYS, WITH THEIR PROOF: the answer is the transaction,
-   // signed, and its id, and nothing else.
+   // signed, and its id, and nothing else. (Nothing was begun since the
+   // old head was refused: the row and the grant that sign here are the
+   // ones that refusal left.)
    auto take = [&](const HttpReply& reply)
    {
       INFO(text(reply));
@@ -3308,6 +3335,7 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
    CHECK(begin("prod", state, f.touch(session2, u), theirs).status == HttpStatus::conflict);
    REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
    CHECK(pendingStatus(f, "prod", state) == HttpStatus::noContent);
+   headOfNow();
    take(complete(good, mine));
    CHECK(complete(good, mine).status == HttpStatus::gone);
 
@@ -3315,6 +3343,8 @@ TEST_CASE("x-admin hand-over: the touch is spent at the begin, and the keys are 
    // row that outlives its grant answered as anything but "touch again".)
    REQUIRE(begin("prod", state, f.touch(session, u), mine).status == HttpStatus::noContent);
    REQUIRE(f.post("/vault/lock", "", mine).status == HttpStatus::ok);
+   // (On a head of now: what refuses is the vault, not the head's age.)
+   headOfNow();
    CHECK(complete(good, mine).status != HttpStatus::ok);
 }
 
