@@ -168,9 +168,8 @@ sleep 5
 P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { echo "XSignup install failed" >&2; kill $PID; exit 1; }
 
 # The network's token, in <chain-dir>/psi-token: the walks and the demo
-# scripts that fund an account from the treasury read it there
-# (packages/user/Home/ui/e2e/chain-tool.mjs, tools/apps-demo/fuel.sh and
-# their like).
+# scripts that fund an account from the treasury read it there (chain-tool.mjs
+# of the walks of Home's page, tools/apps-demo/fuel.sh and their like).
 #
 # IT IS ASKED OF THE SERVICE THE CHAIN NAMES AS THE ONE THAT BILLS: `transact`
 # says which account that is (getBillingService), and that account says which
