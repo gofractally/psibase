@@ -47,6 +47,10 @@
 #include <psibase/serviceEntry.hpp>
 
 #include <rapidjson/document.h>
+#include <boost/log/core.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
+#include <boost/smart_ptr/make_shared.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <charconv>
@@ -57,6 +61,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -182,6 +187,14 @@ namespace
       {
          block->db.kvPut(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable), row);
       }
+      // Code a claim can name: the row of `module` as a chain stores it.
+      // The hash a claim names it by.
+      Checksum256 holdCode(const std::vector<unsigned char>& module)
+      {
+         const auto row = codeRowOfModule(module, 0, 0);
+         block->db.kvPut(row.db, row.key(), row);
+         return row.codeHash;
+      }
 
       // What beforeRuns says of a transaction that came with `proofs`
       // proofs: its refusal, or what it found
@@ -253,6 +266,33 @@ namespace
       return made(slot, budget, claims, claims.size());
    }
 
+   // What the node writes in its log while this exists, and how often a
+   // text is in it.
+   struct Logged
+   {
+      using Sink = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+      boost::shared_ptr<std::ostringstream> stream = boost::make_shared<std::ostringstream>();
+      boost::shared_ptr<Sink>               sink   = boost::make_shared<Sink>();
+      Logged()
+      {
+         sink->locked_backend()->add_stream(stream);
+         boost::log::core::get()->add_sink(sink);
+      }
+      ~Logged() { boost::log::core::get()->remove_sink(sink); }
+      std::size_t times(std::string_view text) const
+      {
+         sink->flush();
+         const auto  all   = stream->str();
+         std::size_t count = 0;
+         for (auto at = all.find(text); at != std::string::npos; at = all.find(text, at + 1))
+            ++count;
+         return count;
+      }
+   };
+   // What the node says of a token that came and stands for no run of this
+   // state
+   const std::string notThisStates = "is out-dated or invalid";
+
    // What the one check says of a transaction: the refusal that left it
    // (or none), what its trace says, how often the question was asked,
    // and how many actions of claims the trace has.
@@ -300,24 +340,6 @@ namespace
       return result;
    }
 
-   // The token of the run of claim `i` of `trx` on a state (the envelope
-   // BlockContext.cpp hashes; PsizamTests has the same)
-   struct TokenOfRun
-   {
-      bool        success;
-      RunMode     mode;
-      Action      action;
-      Checksum256 context;
-      PSIO_REFLECT(TokenOfRun, success, mode, action, context)
-   };
-   Checksum256 tokenOf(AState& state, const SignedTransaction& trx, std::size_t i)
-   {
-      const auto id = sha256(trx.transaction.data(), trx.transaction.size());
-      return sha256(TokenOfRun{true, RunMode::verify,
-                               makeVerifyByHash(trx, state.block->signedHashOf(trx, id), i),
-                               state.block->getVerifyContextId()});
-   }
-
    // doc/consensus/vectors/claim-gas.json
    using Json = rapidjson::Value;
    rapidjson::Document vectors()
@@ -352,6 +374,167 @@ namespace
    {
       REQUIRE(v.IsUint());
       return v.GetUint();
+   }
+}  // namespace
+
+namespace
+{
+   // THE CODE OF THIS FILE'S CASES THAT IS RUN, assembled here:
+   //
+   //   (module
+   //     (import "env" "setRetval" (func (param i32 i32)))
+   //     (import "env" "call"
+   //       (func (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
+   //     (memory (export "memory") 1)
+   //     (data (i32.const 0) RETURNS)
+   //     (data (i32.const 32768) ASKS)
+   //     (func (export "psibase_alloc") (param i32) (result i32) (i32.const 49152))
+   //     (func (export "called") (param i64 i64 i64 i32 i32)
+   //       ;; only with ASKS: the code of that hash is called, with no
+   //       ;; flag and no argument, and what it answers is dropped
+   //       (drop (call 1 (i64.const 0) (i64.const 0) (i64.const 0)
+   //                     (i32.const 32768) (i32.const 32) (i64.const 0)
+   //                     (i32.const 40960) (i32.const 16)))
+   //       (call 0 (i32.const 0) (i32.const SIZE OF RETURNS))))
+   //
+   // and `mark` as the one byte of a custom section named "m" at its end,
+   // so that two marks are two codes. Its memory is one page.
+   using Module = std::vector<unsigned char>;
+   void uleb(Module& out, std::uint32_t value)
+   {
+      do
+      {
+         unsigned char byte = value & 0x7f;
+         value >>= 7;
+         out.push_back(value ? byte | 0x80 : byte);
+      } while (value);
+   }
+   // (a constant that is not negative)
+   void constant(Module& out, unsigned char op, std::uint32_t value)
+   {
+      out.push_back(op);
+      while (value >= 0x40)
+      {
+         out.push_back((value & 0x7f) | 0x80);
+         value >>= 7;
+      }
+      out.push_back(value);
+   }
+   void named(Module& out, std::string_view name)
+   {
+      uleb(out, name.size());
+      out.insert(out.end(), name.begin(), name.end());
+   }
+   void section(Module& out, unsigned char id, const Module& payload)
+   {
+      out.push_back(id);
+      uleb(out, payload.size());
+      out.insert(out.end(), payload.begin(), payload.end());
+   }
+   Module moduleOf(const Module&                     returns,
+                   const std::optional<Checksum256>& asks,
+                   unsigned char                     mark)
+   {
+      constexpr unsigned char i32 = 0x7f, i64 = 0x7e;
+      Module                  module{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00};
+      // types: 0 setRetval's, 1 psibase_alloc's, 2 called's, 3 call's
+      section(module, 1,
+              {4,   0x60, 2, i32,  i32, 0,   0x60, 1,   i32, 1,   i32, 0x60, 5,   i64, i64, i64,
+               i32, i32,  0, 0x60, 8,   i64, i64,  i64, i32, i32, i64, i32,  i32, 1,   i64});
+      Module imports{2};
+      named(imports, "env");
+      named(imports, "setRetval");
+      imports.insert(imports.end(), {0, 0});
+      named(imports, "env");
+      named(imports, "call");
+      imports.insert(imports.end(), {0, 3});
+      section(module, 2, imports);
+      // functions 2 and 3, of the types 1 and 2; one memory of one page
+      section(module, 3, {2, 1, 2});
+      section(module, 5, {1, 0, 1});
+      Module exports{3};
+      named(exports, "memory");
+      exports.insert(exports.end(), {2, 0});
+      named(exports, "psibase_alloc");
+      exports.insert(exports.end(), {0, 2});
+      named(exports, "called");
+      exports.insert(exports.end(), {0, 3});
+      section(module, 7, exports);
+      Module alloc{0};
+      constant(alloc, 0x41, 49152);
+      alloc.push_back(0x0b);
+      Module called{0};
+      if (asks)
+      {
+         for (int i = 0; i < 3; ++i)
+            constant(called, 0x42, 0);
+         constant(called, 0x41, 32768);
+         constant(called, 0x41, 32);
+         constant(called, 0x42, 0);
+         constant(called, 0x41, 40960);
+         constant(called, 0x41, 16);
+         called.insert(called.end(), {0x10, 1, 0x1a});
+      }
+      constant(called, 0x41, 0);
+      constant(called, 0x41, returns.size());
+      called.insert(called.end(), {0x10, 0, 0x0b});
+      Module code{2};
+      uleb(code, alloc.size());
+      code.insert(code.end(), alloc.begin(), alloc.end());
+      uleb(code, called.size());
+      code.insert(code.end(), called.begin(), called.end());
+      section(module, 10, code);
+      Module data{static_cast<unsigned char>(asks ? 2 : 1), 0};
+      constant(data, 0x41, 0);
+      data.push_back(0x0b);
+      uleb(data, returns.size());
+      data.insert(data.end(), returns.begin(), returns.end());
+      if (asks)
+      {
+         data.push_back(0);
+         constant(data, 0x41, 32768);
+         data.push_back(0x0b);
+         uleb(data, asks->size());
+         data.insert(data.end(), asks->begin(), asks->end());
+      }
+      section(module, 11, data);
+      section(module, 0, {1, 'm', mark});
+      return module;
+   }
+   // Code that accepts whatever it is handed (V5: it returns the one byte
+   // 01), and code that first calls the code of a hash and then accepts
+   Module accepting(unsigned char mark)
+   {
+      return moduleOf({1}, std::nullopt, mark);
+   }
+   Module calling(const Checksum256& asks, unsigned char mark)
+   {
+      return moduleOf({1}, asks, mark);
+   }
+
+   // What this node's own pre-check of a pushed transaction leaves on a
+   // state: the token of each claim's run (none where it refused), how
+   // many claims it ran, and what its trace says
+   struct PreChecked
+   {
+      std::vector<Checksum256> tokens;
+      std::size_t              runs = 0;
+      Said                     traced;
+   };
+   PreChecked preCheckOf(AState& state, const SignedTransaction& trx)
+   {
+      TransactionTrace trace;
+      const auto       packed = psio::to_pssz(trx);
+      const auto       left   = state.block->checkPushed(packed, std::nullopt, true, trace);
+      PreChecked       result{.runs = left.runs, .traced = saidOf(trace)};
+      REQUIRE(left.tokens.size() % 32 == 0);
+      for (std::size_t at = 0; at < left.tokens.size(); at += 32)
+      {
+         Checksum256 token;
+         std::copy_n(left.tokens.begin() + at, 32, token.begin());
+         result.tokens.push_back(token);
+      }
+      return result;
    }
 }  // namespace
 
@@ -624,12 +807,14 @@ TEST_CASE("The node's pre-check is asked once, after the checks before a run and
 
    SECTION("asked once for a transaction of two claims, and a token stands for its run")
    {
-      // The pre-check left the token of each claim's run on this state:
-      // no code is looked for, and the transaction is accepted with the
-      // whole gas it states.
+      // The node's own pre-check left the token of each claim's run on
+      // this state: no code is run, and the transaction is accepted with
+      // the whole gas it states.
       const auto budget = budgetOf(2 * claim_gas::defaultSetup + 12'345);
-      const auto trx    = made(held, budget, {neverStored(), neverStoredEither()});
-      const auto both   = std::vector{tokenOf(state, trx, 0), tokenOf(state, trx, 1)};
+      const auto trx =
+          made(held, budget, {state.holdCode(accepting(1)), state.holdCode(accepting(2))});
+      const auto both = preCheckOf(state, trx).tokens;
+      REQUIRE(both.size() == 2);
       REQUIRE(both[0] != both[1]);
       const auto taken2 = checkOf(state, trx, [&] { return both; });
       CHECK(taken2.asked == 1);
@@ -644,14 +829,8 @@ TEST_CASE("The node's pre-check is asked once, after the checks before a run and
       // answer shorter than the claims is zeros for the rest)
       const auto first = checkOf(state, trx, [&] { return std::vector{both[0]}; });
       CHECK(first.asked == 1);
-      CHECK(first.thrown.words == codeNotHeld);
+      CHECK(first.thrown == taken);
       CHECK(first.actions == 1);
-      // A token of another run stands for nothing: the first claim is
-      // run
-      const auto swapped = checkOf(state, trx, [&] { return std::vector{both[1], both[0]}; });
-      CHECK(swapped.asked == 1);
-      CHECK(swapped.thrown.words == codeNotHeld);
-      CHECK(swapped.actions == 1);
    }
 
    SECTION("a failure of the question is the node's own")
@@ -735,6 +914,301 @@ TEST_CASE("A node's own pre-check of a pushed transaction asks the same, in the 
    CHECK(refused.runs == 0);
 }
 
+// WHAT A TOKEN STANDS FOR (doc/consensus/claims-build.md, 3.2 and 4.5; the
+// Rust node's BlockContext::remembered_run). A node's own pre-check of a
+// pushed transaction leaves a token for each claim whose run accepted, and
+// a check that is handed the token may take the claim without running its
+// code. The pre-check was made on the state of ITS moment. The check is
+// made on the state of the block, which is a later one: code that was held
+// may be held no longer, and the limits for proofs may be others. So the
+// token stands for the run only on a state on which the run would be the
+// same run: it is made over the hash the claim names, as the state holds
+// it, and over that state's limits for proofs; and what the run of a claim
+// asks first (V1, V3) is asked whatever token came.
+//
+// Every token here is one this program's own pre-check made, of code that
+// is run: nothing of the token's form is written in this test.
+TEST_CASE("A token of a pre-check stands for a claim's run only on a state that makes the same run")
+{
+   const auto code   = accepting(1);
+   const auto budget = one();
+   // The state of the pre-check: it holds the code, under the limits for
+   // proofs of a chain that has written none
+   AState     found;
+   const auto hash = found.holdCode(code);
+   const auto trx  = made(held, budget, {hash});
+   const auto pre  = preCheckOf(found, trx);
+   REQUIRE(pre.traced == taken);
+   REQUIRE(pre.runs == 1);
+   REQUIRE(pre.tokens.size() == 1);
+   REQUIRE(pre.tokens[0] != none);
+   const auto with = [&] { return pre.tokens; };
+
+   SECTION("nothing changed: the claim is taken with no run")
+   {
+      // On the state of the pre-check, and on another that holds the same
+      const auto here = checkOf(found, trx, with);
+      CHECK(here.thrown == taken);
+      CHECK(here.actions == 0);
+      AState same;
+      REQUIRE(same.holdCode(code) == hash);
+      const auto there = checkOf(same, trx, with);
+      CHECK(there.thrown == taken);
+      CHECK(there.traced == taken);
+      CHECK(there.asked == 1);
+      CHECK(there.actions == 0);
+      CHECK(there.answer.budget == budget);
+      // (and with no token it is run, and its run accepts)
+      const auto run = checkOf(same, trx);
+      CHECK(run.thrown == taken);
+      CHECK(run.actions == 1);
+   }
+
+   SECTION("the code is held no longer: refused in the claim's words, with the token and without")
+   {
+      AState     later;
+      const auto without = checkOf(later, trx);
+      CHECK(without.thrown == Said{codeNotHeld, causeCode});
+      CHECK(without.actions == 1);
+      const auto handed = checkOf(later, trx, with);
+      CHECK(handed.thrown == Said{codeNotHeld, causeCode});
+      CHECK(handed.traced == Said{codeNotHeld, causeCode});
+      CHECK(handed.asked == 1);
+      // (with a token the state is asked for the code before anything is
+      // compared and before any run: the trace has no action of a claim)
+      CHECK(handed.actions == 0);
+      // (this state holds other code, and not the claim's)
+      later.holdCode(accepting(2));
+      CHECK(checkOf(later, trx, with).thrown == Said{codeNotHeld, causeCode});
+   }
+
+   SECTION("what a token hangs on is made from the state it is asked of")
+   {
+      // Of the state of the pre-check, for a run that made no call and for
+      // one that made one
+      const auto here = found.block->claimRunContext(hash, false);
+      REQUIRE(here.has_value());
+      CHECK(found.block->claimRunContext(hash, true).has_value());
+      CHECK(found.block->claimRunContext(hash, true) != here);
+      // None for a claim that names no code, and none for code the state
+      // does not hold
+      CHECK(found.block->claimRunContext(Checksum256{}, false) == std::nullopt);
+      AState other;
+      CHECK(other.block->claimRunContext(hash, false) == std::nullopt);
+      // The same on a state that holds the same, and another for other
+      // code that state holds
+      const auto second = other.holdCode(accepting(2));
+      REQUIRE(other.holdCode(code) == hash);
+      CHECK(other.block->claimRunContext(hash, false) == here);
+      REQUIRE(other.block->claimRunContext(second, false).has_value());
+      CHECK(other.block->claimRunContext(second, false) != here);
+      // The limits for proofs as the state stores them: a row that says
+      // what a chain with no row is held to is a row all the same
+      AState stated;
+      REQUIRE(stated.holdCode(code) == hash);
+      stated.holdLimits(WasmConfigRow::defaultFor(proofWasmConfigTable));
+      const auto ofStated = stated.block->claimRunContext(hash, false);
+      REQUIRE(ofStated.has_value());
+      CHECK(ofStated != here);
+      AState changed;
+      REQUIRE(changed.holdCode(code) == hash);
+      auto limits                = WasmConfigRow::defaultFor(proofWasmConfigTable);
+      limits.vmOptions.max_pages = 3;
+      changed.holdLimits(limits);
+      const auto ofChanged = changed.block->claimRunContext(hash, false);
+      REQUIRE(ofChanged.has_value());
+      CHECK(ofChanged != here);
+      CHECK(ofChanged != ofStated);
+   }
+
+   SECTION("limits for proofs under what the run needs: the claim is run again, and refused")
+   {
+      // The code's memory is one page, and these limits allow none
+      AState later;
+      REQUIRE(later.holdCode(code) == hash);
+      auto limits                = WasmConfigRow::defaultFor(proofWasmConfigTable);
+      limits.vmOptions.max_pages = 0;
+      later.holdLimits(limits);
+      const auto without = checkOf(later, trx);
+      REQUIRE(without.thrown.words.has_value());
+      CHECK(without.actions == 1);
+      const auto handed = checkOf(later, trx, with);
+      CHECK(handed.thrown == without.thrown);
+      CHECK(handed.traced == without.thrown);
+      CHECK(handed.actions == 1);
+   }
+
+   SECTION("a token of a state with other limits for proofs: the claim is run")
+   {
+      // Limits the run passes under too: the token is of another state all
+      // the same, and the code is run
+      AState later;
+      REQUIRE(later.holdCode(code) == hash);
+      auto limits = WasmConfigRow::defaultFor(proofWasmConfigTable);
+      REQUIRE(limits.vmOptions.max_pages != 3);
+      limits.vmOptions.max_pages = 3;
+      later.holdLimits(limits);
+      const auto handed = checkOf(later, trx, with);
+      CHECK(handed.thrown == taken);
+      CHECK(handed.actions == 1);
+      // (the pre-check of that state leaves another token, which is taken)
+      const auto again = preCheckOf(later, trx);
+      REQUIRE(again.tokens.size() == 1);
+      CHECK(again.tokens[0] != pre.tokens[0]);
+      const auto its = checkOf(later, trx, [&] { return again.tokens; });
+      CHECK(its.thrown == taken);
+      CHECK(its.actions == 0);
+   }
+
+   SECTION("a token of another claim's run, and of the same code under another transaction: run")
+   {
+      // Two claims of one transaction that name two codes the state holds
+      AState     state;
+      const auto first  = state.holdCode(code);
+      const auto second = state.holdCode(accepting(2));
+      REQUIRE(first != second);
+      const auto two  = made(held, budgetOf(2 * claim_gas::defaultSetup), {first, second});
+      const auto both = preCheckOf(state, two);
+      REQUIRE(both.traced == taken);
+      REQUIRE(both.tokens.size() == 2);
+      CHECK(both.runs == 2);
+      CHECK(both.tokens[0] != both.tokens[1]);
+      CHECK(checkOf(state, two, [&] { return both.tokens; }).actions == 0);
+      const auto swapped = std::vector{both.tokens[1], both.tokens[0]};
+      Logged     said;
+      const auto runBoth = checkOf(state, two, [&] { return swapped; });
+      CHECK(runBoth.thrown == taken);
+      CHECK(runBoth.actions == 2);
+      // (and the node says so of each of the two, in its log)
+      CHECK(said.times(notThisStates) == 2);
+      // (the token of the one claim's transaction is no token of this one)
+      const auto other = checkOf(state, two, with);
+      CHECK(other.thrown == taken);
+      CHECK(other.actions == 2);
+   }
+
+   SECTION("a run that made a call leaves a token no check takes: the claim is run")
+   {
+      // The claim's code calls other code by its hash and accepts. What
+      // such a run comes to hangs on the called code too, as the state of
+      // the check holds it, and this program keeps nothing of what a run
+      // called: so its token stands for no run.
+      AState     state;
+      const auto asked  = state.holdCode(accepting(3));
+      const auto asking = state.holdCode(calling(asked, 4));
+      const auto asks   = made(held, budget, {asking});
+      const auto its    = preCheckOf(state, asks);
+      REQUIRE(its.traced == taken);
+      REQUIRE(its.runs == 1);
+      REQUIRE(its.tokens.size() == 1);
+      Logged     said;
+      const auto here = checkOf(state, asks, [&] { return its.tokens; });
+      CHECK(here.thrown == taken);
+      CHECK(here.actions == 1);
+      // (with nothing said of the token: it is the token of a run, which
+      // no check takes, and neither out-dated nor invalid)
+      CHECK(said.times(notThisStates) == 0);
+      // A state that holds the claim's code and not the code it calls:
+      // the run is refused there, with that token as without
+      AState later;
+      REQUIRE(later.holdCode(calling(asked, 4)) == asking);
+      const auto without = checkOf(later, asks);
+      REQUIRE(without.thrown.words.has_value());
+      CHECK(without.actions == 1);
+      const auto handed = checkOf(later, asks, [&] { return its.tokens; });
+      CHECK(handed.thrown == without.thrown);
+      CHECK(handed.actions == 1);
+   }
+}
+
+// HOW THE TOKENS REACH A CHECK (4.5): a service of the node answers
+// `preverifyTransaction` with what the continuation of the node's own
+// pre-check was handed, as it got it: the tokens of all the claims of the
+// transaction as one string, in ONE entry. So an entry is the tokens of
+// the claims it holds, 32 bytes each, and the entries follow each other;
+// one that is none, or whose bytes are no whole number of tokens, stands
+// for one claim with no token (zeros). The cases of the Rust node's test
+// (a_pushed_transactions_pre_check_is_held_to_the_budget_it_states,
+// rust/node/psinode-native/tests/native_functions.rs) and four more.
+TEST_CASE("An entry of the pre-check's answer is the tokens of the claims it holds")
+{
+   AState                state;
+   constexpr std::size_t claims = 8;
+   const auto            trx = made(held, one(), std::vector<Checksum256>(claims, neverStored()));
+   // Eight tokens, as bytes: the reading is of bytes
+   std::vector<Checksum256> tokens(claims);
+   std::vector<char>        string;
+   for (std::size_t i = 0; i < claims; ++i)
+   {
+      tokens[i].fill(static_cast<std::uint8_t>(0xa0 + i));
+      tokens[i][31] = static_cast<std::uint8_t>(i);
+      string.insert(string.end(), tokens[i].begin(), tokens[i].end());
+   }
+   const auto part = [&](std::size_t from, std::size_t to)
+   { return std::optional{RunToken{string.begin() + from, string.begin() + to}}; };
+   using Entries = std::vector<std::optional<RunToken>>;
+   using Answer  = std::optional<Entries>;
+   // What the node reads where its service answers `answer`
+   const auto handed = [&](const Answer& answer)
+   {
+      const auto          packed = psio::to_pssz(answer);
+      const AccountNumber service{"x-tokens"};
+      const auto          byHash =
+          codeRowOfModule(moduleOf({packed.begin(), packed.end()}, std::nullopt, 0), 0, 0);
+      const CodeRow   code{.codeNum = service, .flags = 0, .codeHash = byHash.codeHash};
+      const NotifyRow asked{
+          .type    = NotifyType::preverifyTransaction,
+          .actions = {Action{.service = service, .method = MethodNumber{"tokens"}}}};
+      auto& writer = *state.block->writer;
+      auto& shared = state.system->sharedDatabase;
+      shared.kvPutSubjective(writer, DbId::nativeSubjective, psio::to_key(code.key()),
+                             psio::to_pssz(code));
+      shared.kvPutSubjective(writer, DbId::nativeSubjective, psio::to_key(byHash.key()),
+                             psio::to_pssz(byHash));
+      shared.kvPutSubjective(writer, DbId::nativeSubjective, psio::to_key(asked.key()),
+                             psio::to_pssz(asked));
+      return state.block->callPreverify(trx);
+   };
+   const std::vector<Checksum256> zeros(claims);
+
+   // The one string of the transaction's check, in one entry: the eight
+   CHECK(handed(Entries{part(0, 8 * 32)}) == tokens);
+   // Entries follow each other; one that is none, or whose bytes are no
+   // tokens, stands for one claim
+   auto some = tokens;
+   some[3] = some[5] = Checksum256{};
+   CHECK(handed(Entries{part(0, 3 * 32), std::nullopt, part(4 * 32, 5 * 32),
+                        part(5 * 32, 5 * 32 + 31), part(6 * 32, 8 * 32)}) == some);
+   // An entry for each claim, as a row of its own left them
+   {
+      Entries each;
+      for (std::size_t i = 0; i < claims; ++i)
+         each.push_back(part(i * 32, (i + 1) * 32));
+      CHECK(handed(each) == tokens);
+   }
+   // An entry of no byte stands for one claim
+   {
+      auto shifted = zeros;
+      std::copy(tokens.begin(), tokens.begin() + 7, shifted.begin() + 1);
+      CHECK(handed(Entries{std::optional{RunToken{}}, part(0, 7 * 32)}) == shifted);
+   }
+   // An answer shorter than the claims: no token for the rest. One that
+   // is longer: what is past the last claim is not read
+   {
+      auto first = zeros;
+      first[0]   = tokens[0];
+      first[1]   = tokens[1];
+      CHECK(handed(Entries{part(0, 2 * 32)}) == first);
+      auto longer = string;
+      longer.insert(longer.end(), 64, 'x');
+      CHECK(handed(Entries{std::optional{RunToken{longer.begin(), longer.end()}}}) == tokens);
+      CHECK(handed(Entries{part(0, 8 * 32), part(0, 32)}) == tokens);
+   }
+   // No answer, and an answer with no entry: no token
+   CHECK(handed(std::nullopt) == zeros);
+   CHECK(handed(Entries{}) == zeros);
+}
+
 TEST_CASE("The vectors' cases of a budget, as far as no run decides them")
 {
    const auto        file          = vectors();
@@ -759,7 +1233,8 @@ TEST_CASE("The vectors' cases of a budget, as far as no run decides them")
                                  .previousLimit = claim_gas::defaultLimit,
                                  .previousSetup = claim_gas::defaultSetup,
                                  .changeBlock   = heldNumber});
-      const auto trx = made(held, budget, std::vector<Checksum256>(claims, neverStored()));
+      const auto trx =
+          made(held, budget, std::vector<Checksum256>(claims, state.holdCode(accepting(1))));
       BlockContext::BeforeRuns found;
       const auto               said = state.before(trx, claims, &found);
 
@@ -800,15 +1275,12 @@ TEST_CASE("The vectors' cases of a budget, as far as no run decides them")
          CHECK(found.limit == n64(c["gas"]) - claims * pair.setup);
          if (outcome == "accepted")
          {
-            // With the token of each run for the run, the check answers
+            // Each claim's code is run and accepts, and the check answers
             // what the file says the sender is billed
-            std::vector<Checksum256> tokens;
-            for (std::size_t i = 0; i < claims; ++i)
-               tokens.push_back(tokenOf(state, trx, i));
-            const auto checked = checkOf(state, trx, [&] { return tokens; });
+            const auto checked = checkOf(state, trx);
             CHECK(checked.thrown == taken);
             CHECK(checked.asked == 1);
-            CHECK(checked.actions == 0);
+            CHECK(checked.actions == claims);
             CHECK(checked.answer.gas == n64(c["billed"]));
             CHECK(checked.answer.budget == budget);
          }

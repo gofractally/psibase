@@ -239,8 +239,10 @@ namespace psibase
       // (doc/consensus/header-v2.md, L5).
       bool servicesChangeDue = false;
 
-      // Initialized on first use
-      std::optional<Checksum256> verifyContextId;
+      // The hash of this state's limits for proofs, as the row is stored
+      // (claimRunContext). Made on first use: a context that checks
+      // claims is at one state.
+      std::optional<Checksum256> proofLimitsId;
 
       // Set by a block producer around a transaction it took from its queue
       // (ForkDb::pushTransaction): the transaction is not to compile service
@@ -564,7 +566,34 @@ namespace psibase
           bool                                     enableUndo,
           bool                                     commit);
 
-      Checksum256 getVerifyContextId();
+      // WHAT THE TOKEN OF A CLAIM'S RUN IS MADE OVER BESIDES ITS ACTION
+      // (doc/consensus/claims-build.md, 3.2 and 4.5): the hash the claim
+      // names, where THIS STATE holds a row of that code which it runs;
+      // the hash of this state's limits for proofs, as the row is stored
+      // (no row: the limits of a chain that has written none); and
+      // whether the run made a call. As the Rust node's claim_run_context
+      // makes it; no test holds the two to the same bytes, and none must.
+      //
+      // None: the hash names no code, or this state holds none of it (the
+      // lookup of H.3, codeOfHash). No token is then made or taken.
+      //
+      // A token is made where a claim's run accepted (a node's own
+      // pre-check) and handed back where the transaction is checked for a
+      // block, on a LATER state. It stands for the run only where the
+      // later state makes the same bytes: the same code held, the same
+      // limits. `madeCall` true is the value of a run whose outcome hangs
+      // on more than these (the codes it called, the limit of open
+      // calls): a check asks with `madeCall` false and so takes no such
+      // token, and the claim is run. (The Rust node remembers such a run
+      // and what it called, and takes it where all of that is as it was:
+      // doc/consensus/cpp-follows.md.)
+      //
+      // WHEN A RUN IS COUNTED (B3, B4), THE TOKEN ALONE MAY NOT STAND FOR
+      // IT: a claim taken by its token is priced by what its run used,
+      // which only a process that remembers the run knows, and the token
+      // is made of things anyone can work out. A token with no remembered
+      // run is then run, as the Rust node does (remembered_run).
+      std::optional<Checksum256> claimRunContext(const Checksum256& named, bool madeCall);
 
       psibase::BlockTime getHeadBlockTime();
    };  // BlockContext

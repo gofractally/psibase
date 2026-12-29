@@ -661,23 +661,24 @@ namespace psibase
          PSIO_REFLECT(VerifyTokenData, success, mode, action, context)
       };
    }  // namespace
-   Checksum256 BlockContext::getVerifyContextId()
+   std::optional<Checksum256> BlockContext::claimRunContext(const Checksum256& named, bool madeCall)
    {
       check(current.transactions.empty(),
             "Internal error: a block context used to verify signatures should not have any "
             "transactions applied.");
-      if (verifyContextId)
-         return *verifyContextId;
-      Checksum256 result{};
-      auto        status = db.kvGet<StatusRow>(StatusRow::db, statusKey());
-      if (status && status->head)
+      if (named == Checksum256{} || !codeOfHash(db, named))
+         return std::nullopt;
+      if (!proofLimitsId)
       {
-         auto& services = status->consensus.next ? status->consensus.next->consensus.services
-                                                 : status->consensus.current.services;
-         result         = sha256(services);
+         // The row as it is stored; none is the default limits
+         std::optional<std::vector<unsigned char>> stored;
+         if (auto row =
+                 db.kvGetRaw(WasmConfigRow::db,
+                             psio::encode(psio::key{}, WasmConfigRow::key(proofWasmConfigTable))))
+            stored.emplace(row->begin(), row->end());
+         proofLimitsId = sha256(stored);
       }
-      verifyContextId = result;
-      return result;
+      return sha256(std::tuple{named, *proofLimitsId, madeCall});
    }
 
    std::optional<SignedTransaction> BlockContext::callNextTransaction()
@@ -760,6 +761,39 @@ namespace psibase
       return {};
    }
 
+   namespace
+   {
+      // THE TOKEN OF EACH CLAIM, READ OUT OF THE ANSWER OF THE NODE'S
+      // `preverifyTransaction` (doc/consensus/claims-build.md, 4.5): an entry
+      // is the tokens of the claims it holds, 32 bytes each, and the entries
+      // follow each other; an entry that is none, or whose bytes are no whole
+      // number of tokens, stands for one claim with no token (zeros). What
+      // the answer has past the last claim is not read, and a claim it does
+      // not reach has none. (The pre-check of a pushed transaction hands its
+      // continuation the tokens of all the claims as one string, and the
+      // service answers with it as one entry.) The Rust node's
+      // BlockContext::call_preverify reads the same.
+      std::vector<Checksum256> tokensOfAnswer(const std::vector<std::optional<RunToken>>& answer,
+                                              std::size_t                                 claims)
+      {
+         std::vector<Checksum256> tokens(claims);
+         // The claim the next entry begins at
+         std::size_t claim = 0;
+         for (const auto& entry : answer)
+         {
+            if (entry && !entry->empty() && entry->size() % 32 == 0)
+            {
+               for (std::size_t at = 0; at < entry->size(); at += 32, ++claim)
+                  if (claim < tokens.size())
+                     std::copy_n(entry->begin() + at, 32, tokens[claim].begin());
+            }
+            else
+               ++claim;
+         }
+         return tokens;
+      }
+   }  // namespace
+
    std::vector<Checksum256> BlockContext::callPreverify(const SignedTransaction& trx)
    {
       std::vector<Checksum256> tokens(trx.proofs.size());
@@ -822,16 +856,7 @@ namespace psibase
                PSIBASE_LOG(trxLogger, debug) << "preverifyTransaction succeeded";
                if (result)
                {
-                  std::ranges::transform(std::views::take(*result, tokens.size()), tokens.begin(),
-                                         [](const auto& token)
-                                         {
-                                            Checksum256 value = {};
-                                            if (token && token->size() == value.size())
-                                            {
-                                               std::ranges::copy(*token, value.begin());
-                                            }
-                                            return value;
-                                         });
+                  tokens = tokensOfAnswer(*result, tokens.size());
                   break;
                }
             }
@@ -959,6 +984,9 @@ namespace psibase
       // The tokens of the claims' runs, where the row is of the mode
       // verifyTransaction
       std::optional<std::vector<unsigned char>> claimTokens;
+      // Whether the run of a row in the mode `verify` made a call
+      // (TransactionContext::verifyMadeCall): its token says so
+      bool verifyMadeCall = false;
       if (runMode == RunMode::verifyTransaction)
       {
          // A ROW OF THE MODE `verifyTransaction`: THE NODE'S OWN PRE-CHECK
@@ -1016,6 +1044,8 @@ namespace psibase
       {
          TransactionContext tc{*this, trx, trace, mode};
          auto&              atrace = trace.actionTraces.emplace_back();
+         // (read where this block ends, however the run ended)
+         auto madeCall = psibase::finally{[&] { verifyMadeCall = tc.verifyMadeCall; }};
 
          try
          {
@@ -1098,10 +1128,16 @@ namespace psibase
          {
             auto session = db.startWrite(writer);
             // The token: of the outcome, the mode and the action; of a
-            // pushed transaction's check, the tokens of its claims' runs
-            const auto ofRun = sha256(VerifyTokenData{
-                !result.error, row.mode(), action,
-                row.mode() == RunMode::verify ? getVerifyContextId() : Checksum256{}});
+            // pushed transaction's check, the tokens of its claims' runs.
+            // Of a row in the mode `verify`, also of what the run of a
+            // claim's code hangs on in this state (claimRunContext; an
+            // action that names no code, and code this state does not
+            // hold: zeros, and the run failed)
+            Checksum256 context{};
+            if (row.mode() == RunMode::verify)
+               if (const auto named = codeNamed(action))
+                  context = claimRunContext(named.codeHash, verifyMadeCall).value_or(Checksum256{});
+            const auto ofRun = sha256(VerifyTokenData{!result.error, row.mode(), action, context});
             auto       token =
                 claimTokens ? *claimTokens : std::vector<unsigned char>{ofRun.begin(), ofRun.end()};
             // Run the continuation
@@ -1798,19 +1834,46 @@ namespace psibase
                                bool                              withTokens)
    {
       auto act = makeVerifyByHash(trx, signedHash, i);
-      // The token of this run on this state
-      auto tokenOfRun = [&]
-      { return sha256(VerifyTokenData{true, RunMode::verify, act, getVerifyContextId()}); };
+      // (the hash is taken out of the action by the library's one
+      // function, as the run does)
+      const auto named = codeNamed(act);
+      // THE TOKEN OF THIS CLAIM'S RUN ON THIS STATE: of a run that accepted,
+      // in the mode `verify`, of this action, and of what the run hangs on
+      // in this state (claimRunContext). None where this state does not
+      // hold the claim's code.
+      auto tokenOfRun = [&](bool madeCall) -> std::optional<Checksum256>
+      {
+         if (!named)
+            return std::nullopt;
+         const auto context = claimRunContext(named.codeHash, madeCall);
+         if (!context)
+            return std::nullopt;
+         return sha256(VerifyTokenData{true, RunMode::verify, act, *context});
+      };
       if (token != Checksum256{})
       {
-         if (tokenOfRun() == token)
+         // A TOKEN STANDS FOR THE RUN ONLY ON A STATE THAT MAKES THE SAME
+         // RUN. The token that came was made on the state of a pre-check,
+         // which is an earlier one. So, before it is compared:
+         // V1 and V3 are asked whatever the token is, with the claim's
+         // texts, as the run asks them first (an action that names no
+         // code stands for no run, and the run's root refuses it in its
+         // own words). And what the token must equal is made from THIS
+         // state: code that is held no longer, or other limits for proofs,
+         // make another token or none, and the claim is run.
+         if (named)
+            checkClaimedCode(db, named.codeHash);
+         if (tokenOfRun(false) == token)
          {
             PSIBASE_LOG(trxLogger, debug) << "Skipped signature verification " << i
                                           << " because a matching token was provided";
             return;
          }
-         PSIBASE_LOG(trxLogger, warning)
-             << "Signature verification token " << i << "is out-dated or invalid";
+         // (the token of a run that made a call is neither: no check takes
+         // it, and the claim is run with nothing said)
+         if (tokenOfRun(true) != token)
+            PSIBASE_LOG(trxLogger, warning)
+                << "Signature verification token " << i << "is out-dated or invalid";
       }
       TransactionContext t{*this, trx, trace, DbMode::verify()};
       if (watchdogLimit)
@@ -1830,7 +1893,9 @@ namespace psibase
          throw std::runtime_error("proof called a subjective service");
       if (preCheck && withTokens)
       {
-         const auto made = tokenOfRun();
+         // (the state held the code a moment ago: the run entered it. Of a
+         // run that made a call: a token no check takes)
+         const auto made = tokenOfRun(t.verifyMadeCall).value_or(Checksum256{});
          preCheck->tokens.insert(preCheck->tokens.end(), made.begin(), made.end());
       }
    }

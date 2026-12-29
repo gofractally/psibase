@@ -1976,7 +1976,11 @@ namespace psibase
       // the result.
       std::int32_t callService(NativeFunctions& self, const Action& act, std::uint64_t flagsRaw)
       {
-         auto& tc               = self.transactionContext;
+         auto& tc = self.transactionContext;
+         // (said before the node looks at the call: what ends the run
+         // before this line leaves no run a token could stand for)
+         if (self.dbMode.verifyOnly)
+            tc.verifyMadeCall = true;
          auto& transactionStack = tc.remainingStack;
          auto  saved            = transactionStack;
          auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};

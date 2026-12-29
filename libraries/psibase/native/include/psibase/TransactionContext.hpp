@@ -137,6 +137,14 @@ namespace psibase
       // A service has aborted and a caller was told. The transaction is
       // failed whatever happens next.
       bool aborting = false;
+      // THE RUN OF A CLAIM'S CODE MADE A CALL (the host function `call`,
+      // which says so before it looks at the call). The outcome of such a
+      // run hangs on more of the state than the claim's own code and the
+      // limits for proofs: on each code it called, as the state holds it,
+      // and on the limit of calls open one inside another. A token is
+      // made over none of that here, so the token of such a run is one no
+      // check takes (BlockContext::claimRunContext).
+      bool verifyMadeCall = false;
       // The first abort, as the transaction's error reads today. A trace
       // is a developer's view, so with one the transaction's error stays
       // this whatever the callers above replaced it with.

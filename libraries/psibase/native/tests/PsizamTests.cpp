@@ -1529,10 +1529,9 @@ TEST_CASE("Preverified proof tokens skip only the matching verification request"
    };
    auto tokenFor = [&](const psibase::Checksum256& handed)
    {
-      return psibase::sha256(
-          PreverifiedToken{true, psibase::RunMode::verify,
-                           psibase::makeVerifyByHash(transaction, handed, 0),
-                           fixture.block.getVerifyContextId()});
+      return psibase::sha256(PreverifiedToken{
+          true, psibase::RunMode::verify, psibase::makeVerifyByHash(transaction, handed, 0),
+          *fixture.block.claimRunContext(held->codeHash, false)});
    };
    auto token = tokenFor(handedFor(named.blockId));
    psibase::TransactionTrace accepted;
