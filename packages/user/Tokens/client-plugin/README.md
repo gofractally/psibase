@@ -215,6 +215,19 @@ without a line in `CALLERS` is not answered, and `tests/callers.rs` fails.
   never an argument: `held_by_app(token, page)` takes no account, and the
   node is asked for the sender's rows alone. `first_fuel` is the same
   rule for one address (the fuel the resource app holds).
+- **Which app is the resource app, the network says.** The wallet names
+  no account for it. The refill (`refuel`) and `first_fuel` answer the
+  app of the account the chain's `transact` names as its billing service,
+  which the wallet asks of the chain at each call (the token query
+  service's `billingService`). Where the network names none, both are
+  refused to everybody; where the network did not answer, both are
+  refused in other words, and that is never taken to mean that nobody
+  bills. The rows are worded with the same answer: an escrow is "Fuel"
+  where its keeper is that account. The tables' rows use the answer the
+  tables were filled from, which is read again when the wallet's
+  subscription is opened again or the plugin is loaded anew (no event
+  says that the setting changed, and nothing reads it on a timer); a
+  token's groups and a page of history use their own answer.
 - **Anybody else's addresses: the person's grant.** The person's own
   balances, which tokens they accepted, what they created, what ANOTHER
   app holds for them: `request_read` and the reads under it
@@ -492,7 +505,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   transaction: its form says whose terms), `Send back`, `Take back`,
   `Withdraw` (all of it, at once), `Withdraw part`, `Deposit more`, `Add
   fuel`, a sub-account's `Put in` / `Take out`. Where the user may not
-  move it the row says who may (`only @vserver moves it`); a frozen row
+  move it the row says who may (`only @fuel moves it`); a frozen row
   and a cancelled token offer nothing and say so. FUEL: where a view
   passes on what the billing service's plugin told it (`FuelSaid`: the
   credit, which the token service knows nothing of, and what waits in the

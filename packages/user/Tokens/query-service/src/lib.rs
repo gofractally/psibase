@@ -92,6 +92,14 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
     asked.map(|n| n.clamp(0, MAX_IDS as i32))
 }
 
+/// The account `transact` answered when it was asked which service bills
+/// (`getBillingService`), as the field `billingService` says it: the null
+/// account is `transact`'s one way of saying that none is named, and is
+/// answered as nothing; any other account is answered as it is.
+pub fn named(told: psibase::AccountNumber) -> Option<psibase::AccountNumber> {
+    (told.value != 0).then_some(told)
+}
+
 /// One row a trustee holds for somebody else, as `heldBy` answers it.
 #[derive(
     Debug,
@@ -1512,6 +1520,30 @@ mod service {
                 })
                 .collect())
         }
+
+        /// WHICH SERVICE BILLS ON THIS CHAIN: the account `transact` names
+        /// as its billing service, or nothing where it names none (a chain
+        /// that does not bill). Public; no arguments.
+        ///
+        /// ASKED OF `transact`, WHEN THE FIELD IS ASKED (its action
+        /// `getBillingService`): this service reads no table of
+        /// `transact`'s and keeps no copy of the setting, so there is one
+        /// place that decides it. The setting is changed by the account
+        /// `transact` alone (`setBillingService`).
+        ///
+        /// What the wallet takes from it: which escrow is an account's
+        /// FUEL (the one this account holds for it under its fuel kind),
+        /// to word it and to tell its movements apart; and which app is
+        /// told an account's first fuel. No event says that the setting
+        /// changed: a reader that holds the answer holds it as of the
+        /// block it was read at (`headBlock`, asked beside it).
+        ///
+        /// (The last field of the root: a compiled query names a field by
+        /// its place, and the wallet's own picture of the first fields
+        /// keeps their places.)
+        fn billingService(&self) -> Option<AccountNumber> {
+            crate::named(psibase::services::transact::Wrapper::call().getBillingService())
+        }
     }
 
     /// Whether the sender asks as `trustee`: it is the trustee, or one of
@@ -1794,6 +1826,19 @@ mod tests {
         assert!(came_through_another_app(&request(vec![
             psibase::HttpHeader::new("x-psibase-via", "storeapp")
         ])));
+    }
+
+    /// The fault this catches: the null account answered as an account
+    /// (a wallet would then word fuel as held by an account with no name,
+    /// and tell "nobody bills" apart from nothing), or a named account
+    /// answered as nothing.
+    #[test]
+    fn the_null_account_is_nobody_and_any_other_account_is_the_service_that_bills() {
+        assert_eq!(named(psibase::AccountNumber::new(0)), None);
+        for name in ["fuel", "vserver"] {
+            let account = psibase::AccountNumber::from_exact(name).unwrap();
+            assert_eq!(named(account), Some(account), "{name}");
+        }
     }
 
     #[test]

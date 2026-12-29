@@ -973,6 +973,10 @@ pub struct AccountFacts<'a> {
     pub whole_only: bool,
     /// The token's issuer has frozen it.
     pub frozen: bool,
+    /// The account of the service that bills, as the network said it
+    /// (`logic::WhoBills::account`); empty: nobody bills, and no escrow
+    /// is fuel.
+    pub bills: &'a str,
 }
 
 /// An address as the token's issuer names it in a sentence: "@bob's
@@ -1014,8 +1018,8 @@ pub fn account_row(f: AccountFacts) -> api::AccountRow {
     let own = api::Address::own(f.me);
     let spendable = f.address.is_own() && !is_zero(f.amount);
     // The billing service's escrow of its own fuel kind: the token service
-    // knows nothing of fuel.
-    let fuel = crate::logic::is_fuel(&f.address.trustee, f.address.kind);
+    // knows nothing of fuel, and which account bills is given (`f.bills`).
+    let fuel = crate::logic::is_fuel(&f.address.trustee, f.address.kind, f.bills);
     let (what, detail, mut status, actions, group, keeper) = if f.address.is_own() {
         let mut notes = Vec::new();
         if !f.waiting.is_empty() && !is_zero(f.waiting) {
@@ -1816,6 +1820,11 @@ pub struct GroupFacts<'a> {
     pub refused: bool,
     /// What the billing service said of the user's fuel, if a view was told.
     pub fuel: Option<&'a api::FuelSaid>,
+    /// The account of the service that bills, as the network said it
+    /// (`logic::WhoBills::account`): the one whose escrow of the fuel kind
+    /// is the user's fuel. Empty: nobody bills; no row is fuel, and what
+    /// `fuel` says is of no account and is left unsaid.
+    pub bills: &'a str,
     /// For a token whose balances its issuer keeps: what the issuer's
     /// contract answered for the user's balance (`Err`: it did not).
     /// `None`: the network's ledger keeps this token's balances.
@@ -1942,10 +1951,10 @@ struct Sums {
     senders: Vec<String>,
 }
 
-fn is_fuel_row(address: &api::Address, me: &str) -> bool {
+fn is_fuel_row(address: &api::Address, me: &str, bills: &str) -> bool {
     api::same_account(&address.beneficiary, &me)
         && address.tag == 0
-        && crate::logic::is_fuel(&address.trustee, address.kind)
+        && crate::logic::is_fuel(&address.trustee, address.kind, bills)
 }
 
 /// What the fuel is in all, where the billing service said: its credit
@@ -1964,10 +1973,12 @@ fn sums<'a>(
     token: &api::TokenInfo,
     rows: impl Iterator<Item = (&'a api::Address, &'a str)>,
     fuel: Option<&api::FuelSaid>,
+    bills: &str,
 ) -> Sums {
     let precision = token.precision;
     let units = |amount: &str| to_units(amount, precision).unwrap_or(0);
-    let fuel = fuel.filter(|said| said.token == token.id);
+    // (Where nobody bills, what was said of fuel is of no account's.)
+    let fuel = fuel.filter(|said| said.token == token.id && !bills.is_empty());
     let mut s = Sums {
         yours: 0,
         for_you: 0,
@@ -1977,7 +1988,7 @@ fn sums<'a>(
     };
     let mut fuel_seen = false;
     for (address, amount) in rows {
-        let amount = if is_fuel_row(address, me) {
+        let amount = if is_fuel_row(address, me, bills) {
             fuel_seen = true;
             match fuel {
                 Some(said) => units(&fuel_total(said, Some(amount), precision).0),
@@ -2009,16 +2020,19 @@ fn sums<'a>(
 
 /// A token in the list of the user's tokens: its three figures. `rows`:
 /// every row of the token the plugin holds that the user is a party of.
+/// `bills`: the account of the service that bills, as the network said
+/// it (empty: nobody bills, and no row is fuel).
 pub fn token_figures<'a>(
     me: &str,
     token: &api::TokenInfo,
     rows: impl Iterator<Item = (&'a api::Address, &'a str)>,
     accepted: bool,
     fuel: Option<&api::FuelSaid>,
+    bills: &str,
 ) -> api::TokenFigures {
     let names = Names::default();
     let token_name = name_of(token);
-    let s = sums(me, token, rows, fuel);
+    let s = sums(me, token, rows, fuel, bills);
     let figure = |id: &str, label: &str, units: u64| api::Figure {
         id: id.to_string(),
         label: label.to_string(),
@@ -2067,7 +2081,11 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     let cancelled = token.cancelled != 0;
     let issuer = api::same_account(&token.issuer, &me) && !me.is_empty();
     let own = api::Address::own(me);
-    let fuel = f.fuel.filter(|said| said.token == token.id);
+    let bills = f.bills;
+    // (Where nobody bills, what was said of fuel is of no account's.)
+    let fuel = f
+        .fuel
+        .filter(|said| said.token == token.id && !bills.is_empty());
 
     let of = |kind: &str| api::Draft {
         token: token.id,
@@ -2334,6 +2352,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
                 withdrawable: true,
                 whole_only: line.terms.all_or_nothing,
                 frozen: line.frozen,
+                bills,
             })
             .shown;
             row.what = api::row::SUB.to_string();
@@ -2345,7 +2364,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             } else {
                 row.actions = shown.actions;
             }
-        } else if is_fuel_row(at, me) {
+        } else if is_fuel_row(at, me, bills) {
             let k = other.clone();
             row.what = api::row::FUEL.to_string();
             row.name = "Fuel".to_string();
@@ -2558,7 +2577,7 @@ pub fn groups(f: GroupFacts) -> api::Groups {
         if api::same_account(&at.trustee, &me) && api::same_account(&at.beneficiary, &me) {
             subs.push(row_of(line));
         } else if api::same_account(&at.beneficiary, &me) {
-            fuel_seen |= is_fuel_row(at, me);
+            fuel_seen |= is_fuel_row(at, me, bills);
             for_you.push(row_of(line));
         } else if api::same_account(&at.trustee, &me) {
             by_you.push(row_of(line));
@@ -2566,10 +2585,12 @@ pub fn groups(f: GroupFacts) -> api::Groups {
     }
     // Fuel whose escrow holds nothing (it was taken whole into the
     // credit) has no row at the token service: it is the account's all
-    // the same, as the billing service said.
+    // the same, as the billing service said. Its address is the one the
+    // service that bills would hold it at (`bills`; `fuel` is nothing
+    // where nobody bills).
     if let (false, Some(said), false) = (fuel_seen, fuel, me.is_empty()) {
         let escrow = GroupLine {
-            address: api::Address::held(crate::logic::BILLING_SERVICE, me, crate::logic::FUEL_KIND),
+            address: api::Address::held(bills, me, crate::logic::FUEL_KIND),
             amount: said.waiting.clone(),
             terms: api::EscrowTerms {
                 trustee_withdraws: true,

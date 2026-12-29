@@ -728,8 +728,10 @@ type GroupRow {
   figure: String!
   """
   What stands where an action would, when the user may not move it,
-  or beside the actions when something must be said: "only @vserver
-  moves it", "Frozen by the token's issuer". May be empty.
+  or beside the actions when something must be said: "only @fuel
+  moves it" (an account's fuel, where the service the network names
+  as billing is `fuel`), "Frozen by the token's issuer". May be
+  empty.
   """
   note: String!
   """
