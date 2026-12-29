@@ -2026,6 +2026,51 @@ TEST_CASE("A change of the claim gas pair is held to the proofs of its transacti
    }
 }
 
+// WHAT A PUSH WAS HANDED IS THAT PUSH'S ALONE (this file's own row, no
+// Rust row yet). The id of a transaction does not cover its proofs: the
+// same transaction can be pushed with one proof and then with another. A
+// push that ends before its run (here the transaction carries subjective
+// data, which a producer sets itself) ends with what it was handed, and
+// the next push of the same transaction is held to the check of THE PROOF
+// IT IS PUSHED WITH: a node that applies the block judges by the proof
+// the block holds, and so does the node that makes it.
+//
+// One transaction, two proofs. It changes the pair to a limit under which
+// its budget (318) states 1,272 and a page costs nothing; the run of the
+// one proof counts 1,272, which is within it, and the run of the other
+// 1,273, which is over by a unit.
+TEST_CASE("A transaction pushed again is held to the proof it is pushed with")
+{
+   using claim_gas::Pair;
+   const Pair        tight{.limit = 4 * 1'048'512, .setup = 0};
+   const std::string setByProducer = "Subjective data should be set by the block producer";
+   REQUIRE(budgetFor({300'000}) == 318);
+   // The first push carries subjective data and the proof whose run
+   // counts `firstCounts`; the second is of the same transaction with the
+   // proof whose run counts `thenCounts`: what the second ended with
+   auto pushedAgain = [&](std::uint64_t firstCounts, std::uint64_t thenCounts)
+   {
+      Changing   on;
+      auto       first = on.changes(tight, {300'000}, burning(firstCounts)(on));
+      const auto then  = on.changes(tight, {300'000}, burning(thenCounts)(on));
+      // (one transaction, two proofs)
+      REQUIRE(sha256(first.transaction.data(), first.transaction.size()) ==
+              sha256(then.transaction.data(), then.transaction.size()));
+      REQUIRE(first.proofs != then.proofs);
+      first.subjectiveData.emplace();
+      BlockContext block{*on.chain.system, on.chain.revision, on.chain.writer, true};
+      block.start();
+      CHECK(RunningChain::pushInto(block, first, on.chain.checkProofs(first)) ==
+            Refused{setByProducer});
+      return RunningChain::pushInto(block, then, on.chain.checkProofs(then));
+   };
+   // The first within, the second over by a unit: refused, by its own
+   // proof
+   CHECK(pushedAgain(1'272, 1'273) == Refused{notAcceptedUnder + over});
+   // The other way round: taken, by its own proof
+   CHECK(pushedAgain(1'273, 1'272) == Refused{});
+}
+
 // A BLOCK IS APPLIED BY THE SAME CHECK (4.3, 4.6): a node that applies a
 // block checks all the proofs of each of its transactions under the
 // transaction's budget on the state the block starts from
