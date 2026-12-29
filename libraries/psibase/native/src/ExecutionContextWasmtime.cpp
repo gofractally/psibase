@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <initializer_list>
 #include <list>
 #include <map>
 #include <mutex>
@@ -29,6 +30,8 @@
 #include <psibase/log.hpp>
 #include <psizam/wasmtime_admission.hpp>
 #include <psizam/wasmtime_backend.hpp>
+#include <stdexcept>
+#include <tuple>
 
 namespace wt = psizam::wasmtime;
 
@@ -68,7 +71,8 @@ namespace psibase::vm_wasmtime
       }
 
       // The slots of a pooled engine that counts gas: an index thread has
-      // one instance of each service it has events for in the block.
+      // one instance of each service it has events for in the block, and
+      // the verify code a transaction's claims name is a handful.
       std::uint32_t meteredPooledInstances()
       {
          return std::min<std::uint32_t>(pooledInstances(), 64);
@@ -82,14 +86,16 @@ namespace psibase::vm_wasmtime
       // adds what a developer can observe from outside the chain: the code it
       // compiles differs, what that code computes does not.
       //
-      // `metered`: the engine counts gas. Its code counts the operators it
-      // runs (wasmtime's fuel) and an instance stops when the gas it was
-      // given is used up. That is other code than an engine without makes
-      // of the same module: what counts gas has engines of its own.
+      // `counts`: what the engine's code counts as it runs (Counts). An
+      // engine that counts gas counts the operators it runs (wasmtime's
+      // fuel) and an instance stops when the gas it was given is used up.
+      // That is other code than an engine without makes of the same module:
+      // what counts gas has engines of its own, and what counts a claim's
+      // gas has its own again.
       wt::engine_options engineOptions(psizam::float_profile profile,
                                        bool                  debug,
-                                       bool                  pooled  = false,
-                                       bool                  metered = false)
+                                       bool                  pooled = false,
+                                       Counts                counts = Counts::nothing)
       {
          wt::engine_options o;
          // Mirrors NativeVMOptions; psizam's validator has the final word.
@@ -106,10 +112,18 @@ namespace psibase::vm_wasmtime
             o.backtrace_max_frames = backtraceFrames;
             o.debug_info           = true;
          }
-         o.fuel = metered;
+         o.fuel = counts != Counts::nothing;
+         // THE TABLE IS GIVEN WHERE A CLAIM'S GAS IS COUNTED AND NOWHERE
+         // ELSE (doc/consensus/claims-build.md, 4.1). Every other engine is
+         // told no table: an index thread's counts by the engine's own, as
+         // it did, and the code and the key of every other are what they
+         // were.
+         if (counts == Counts::claimGas)
+            o.operator_costs = claimOperatorCosts();
          if (pooled)
          {
-            o.pool_instances      = metered ? meteredPooledInstances() : pooledInstances();
+            o.pool_instances =
+                counts != Counts::nothing ? meteredPooledInstances() : pooledInstances();
             o.pool_table_elements = 65536;
          }
          return o;
@@ -121,23 +135,24 @@ namespace psibase::vm_wasmtime
       // engine's pool of slots.
       wt::runtime<ExecutionContextImpl> pooledRuntime(psizam::float_profile profile,
                                                       bool                  debug,
-                                                      bool                  metered)
+                                                      Counts                counts)
       {
          try
          {
-            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, true, metered)};
+            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, true, counts)};
          }
          catch (const wt::error&)
          {
             // The pool reserves address space for every slot up front. Where
             // the system refuses that, instances are created one at a time.
-            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, false, metered)};
+            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, false, counts)};
          }
       }
 
       // The engines of one debugging mode. Debugging is a property of an
       // engine, so services being debugged run on engines of their own. So is
-      // counting gas: what runs under a gas limit has its own as well.
+      // counting gas: what runs under a gas limit has its own as well, and
+      // so is the table the gas is counted by: a claim's run has its own.
       struct Runtimes
       {
          wt::runtime<ExecutionContextImpl> pooledStrict;
@@ -147,8 +162,14 @@ namespace psibase::vm_wasmtime
          wt::runtime<ExecutionContextImpl> unpooledStrict;
          wt::runtime<ExecutionContextImpl> unpooledPerformance;
 
+         // The whole table these engines count by, where they were given
+         // one (Counts::claimGas): what the engine itself says it has, the
+         // node's entries among the engine's own. It is part of the key of
+         // the code they compile (artifactKeyOf).
+         std::optional<wt::operator_cost_table> costs;
+
          // Links the host functions into every engine.
-         Runtimes(bool debug, bool metered);
+         Runtimes(bool debug, Counts counts);
 
          wt::runtime<ExecutionContextImpl>& pooled(psizam::float_profile profile)
          {
@@ -162,7 +183,44 @@ namespace psibase::vm_wasmtime
 
       // Made at first use, so a node that never debugs has no debugging
       // engines, and one that counts no gas has none that count it.
-      Runtimes& runtimes(bool debug, bool metered = false);
+      Runtimes& runtimes(bool debug, Counts counts = Counts::nothing);
+
+      psizam::float_profile profileOf(wt::float_profile profile)
+      {
+         return profile == wt::float_profile::strict ? psizam::float_profile::strict
+                                                     : psizam::float_profile::performance;
+      }
+
+      // THE WEIGHTS OF A CLAIM'S RUN: what one execution of an operator
+      // counts where it is more than 1 (the Rust node's `claim_weights`,
+      // rust/node/psizam/src/engine/config.rs, which says what each number
+      // was measured from). An entry of the engine's table is one byte.
+      namespace claimWeights
+      {
+         // A load and a store of any width and kind.
+         constexpr std::uint8_t load  = 16;
+         constexpr std::uint8_t store = 16;
+         // An integer div or rem, and an integer popcnt.
+         constexpr std::uint8_t divide = 4;
+         constexpr std::uint8_t popcnt = 4;
+         // A call: by its number, through a table, through a reference;
+         // and each as a tail call.
+         constexpr std::uint8_t call         = 64;
+         constexpr std::uint8_t callIndirect = 64;
+         constexpr std::uint8_t if_          = 8;
+         constexpr std::uint8_t brIf         = 4;
+         constexpr std::uint8_t brTable      = 8;
+         // The operator; its bytes or elements count 1 each besides.
+         constexpr std::uint8_t memoryCopy = 32;
+         constexpr std::uint8_t memoryInit = 8;
+         constexpr std::uint8_t tableCopy  = 4;
+         constexpr std::uint8_t tableInit  = 4;
+         constexpr std::uint8_t memoryFill = 128;
+         constexpr std::uint8_t elemDrop   = 8;
+         // A grow, granted or refused; nothing by its size.
+         constexpr std::uint8_t tableGrow  = 16;
+         constexpr std::uint8_t memoryGrow = 32;
+      }  // namespace claimWeights
    }  // namespace
 
    wt::engine_options serviceEngineOptions(wt::float_profile profile,
@@ -170,10 +228,134 @@ namespace psibase::vm_wasmtime
                                            bool              pooled,
                                            bool              metered)
    {
-      return engineOptions(profile == wt::float_profile::strict
-                               ? psizam::float_profile::strict
-                               : psizam::float_profile::performance,
-                           debug, pooled, metered);
+      return engineOptions(profileOf(profile), debug, pooled,
+                           metered ? Counts::indexGas : Counts::nothing);
+   }
+
+   wt::engine_options claimEngineOptions(wt::float_profile profile, bool debug, bool pooled)
+   {
+      return engineOptions(profileOf(profile), debug, pooled, Counts::claimGas);
+   }
+
+   const std::vector<wt::operator_cost>& claimOperatorCosts()
+   {
+      static const std::vector<wt::operator_cost> table = []
+      {
+         using namespace claimWeights;
+         std::vector<wt::operator_cost> entries;
+         auto weigh = [&](std::uint8_t cost, std::initializer_list<const char*> names)
+         {
+            for (const char* name : names)
+               entries.push_back({name, cost});
+         };
+         // The six operators the engine's own table counts nothing for
+         // and a claim's run counts: every operator the code executes
+         // counts. (Else and End stay at nothing: they are no instructions
+         // of their own, they mark where a block, a loop, an if or a
+         // function body ends.)
+         weigh(1, {"Nop", "Drop", "Block", "Loop", "Return", "Unreachable"});
+         // Every load the engine names, at one weight: of an integer, a
+         // float or a vector, atomic or not; and every store. (The code a
+         // claim names is to hold no float, no vector and no atomic
+         // operator, doc/consensus/claims.md, section 7. They are loads
+         // and stores all the same, and no entry is left to be thought of
+         // if that rule is ever changed.)
+         weigh(load, {"I32Load",          "I64Load",          "F32Load",         "F64Load",
+                      "I32Load8S",        "I32Load8U",        "I32Load16S",      "I32Load16U",
+                      "I64Load8S",        "I64Load8U",        "I64Load16S",      "I64Load16U",
+                      "I64Load32S",       "I64Load32U",       "I32AtomicLoad",   "I64AtomicLoad",
+                      "I32AtomicLoad8U",  "I32AtomicLoad16U", "I64AtomicLoad8U", "I64AtomicLoad16U",
+                      "I64AtomicLoad32U", "V128Load",         "V128Load8x8S",    "V128Load8x8U",
+                      "V128Load16x4S",    "V128Load16x4U",    "V128Load32x2S",   "V128Load32x2U",
+                      "V128Load8Splat",   "V128Load16Splat",  "V128Load32Splat", "V128Load64Splat",
+                      "V128Load32Zero",   "V128Load64Zero",   "V128Load8Lane",   "V128Load16Lane",
+                      "V128Load32Lane",   "V128Load64Lane"});
+         weigh(store,
+               {"I32Store",         "I64Store",        "F32Store",         "F64Store",
+                "I32Store8",        "I32Store16",      "I64Store8",        "I64Store16",
+                "I64Store32",       "I32AtomicStore",  "I64AtomicStore",   "I32AtomicStore8",
+                "I32AtomicStore16", "I64AtomicStore8", "I64AtomicStore16", "I64AtomicStore32",
+                "V128Store",        "V128Store8Lane",  "V128Store16Lane",  "V128Store32Lane",
+                "V128Store64Lane"});
+         weigh(divide, {"I32DivS", "I32DivU", "I32RemS", "I32RemU", "I64DivS", "I64DivU", "I64RemS",
+                        "I64RemU"});
+         weigh(popcnt, {"I32Popcnt", "I64Popcnt"});
+         weigh(call, {"Call", "ReturnCall"});
+         weigh(callIndirect, {"CallIndirect", "ReturnCallIndirect", "CallRef", "ReturnCallRef"});
+         weigh(if_, {"If"});
+         weigh(brIf, {"BrIf"});
+         weigh(brTable, {"BrTable"});
+         weigh(memoryCopy, {"MemoryCopy"});
+         weigh(memoryInit, {"MemoryInit"});
+         weigh(tableCopy, {"TableCopy"});
+         weigh(tableInit, {"TableInit"});
+         weigh(elemDrop, {"ElemDrop"});
+         weigh(tableGrow, {"TableGrow"});
+         weigh(memoryGrow, {"MemoryGrow"});
+         weigh(memoryFill, {"MemoryFill"});
+         // A GROW COSTS NOTHING BY ITS SIZE IN THIS TABLE, whatever is
+         // asked and whatever is granted: its operator's weight alone. A
+         // page a memory.grow is granted is paid besides, to the node and
+         // not by this table (doc/consensus/claims-build.md, 4.1,
+         // "Memory"). With a unit for each page or element here the count
+         // would hang on the engine's compiler, which counts them after
+         // the grow except where it sees their number as a constant.
+         weigh(0, {"memory_grow_per_page", "table_grow_per_element"});
+         return entries;
+      }();
+      return table;
+   }
+
+   Checksum256 costTableDigest(const wt::operator_cost_table& table)
+   {
+      auto entries = [](const std::vector<wt::operator_cost>& list)
+      {
+         std::vector<std::tuple<std::string, std::uint8_t>> result;
+         result.reserve(list.size());
+         for (const auto& entry : list)
+            result.emplace_back(entry.name, entry.cost);
+         return result;
+      };
+      return sha256(std::tuple{entries(table.operators), entries(table.by_size)});
+   }
+
+   NativeAotCache::Key artifactKeyOf(const Checksum256&             hash,
+                                     const VMOptions&               vmOptions,
+                                     std::uint8_t                   vmVersion,
+                                     const wt::engine_options&      options,
+                                     const wt::operator_cost_table* costs)
+   {
+      // An engine that was given entries counts by a table of its own, and
+      // the key of its code holds that table; no other key does.
+      if ((costs != nullptr) != !options.operator_costs.empty())
+         throw std::logic_error(
+             "the key of kept code holds a table of costs where the engine "
+             "was given one, and there alone");
+      auto fields = std::tuple{std::string("psibase-wasmtime-artifact-v5"), hash, vmOptions,
+                               vmVersion, options.features, std::uint32_t(options.fp),
+                               // Service debugging: the two debugging options an artifact is
+                               // tied to. A runtime only loads artifacts made with the same.
+                               options.backtrace_details, options.debug_info,
+                               std::string(wt::build_identity())};
+      // Code that counts gas is other code, and a runtime only loads what
+      // counts as it does. Only its key has the field: the key of every
+      // other module is the bytes it always was. And only the key of code
+      // that counts by a table of the node's has the two fields after it:
+      // the key of an index thread's module is the bytes it was too.
+      //
+      // (The code these engines compile is not yet held to the rule of the
+      // code a claim names, no float, no vector and no atomic operator.
+      // What builds that rule moves this key, or code kept before the rule
+      // would be found after it: doc/consensus/claims-build.md, 4.9.)
+      const auto digest = !options.fuel ? sha256(fields)
+                          : !costs
+                              ? sha256(std::tuple_cat(fields, std::tuple{std::string("fuel")}))
+                              : sha256(std::tuple_cat(fields, std::tuple{std::string("fuel"),
+                                                                         std::string("cost table"),
+                                                                         costTableDigest(*costs)}));
+      NativeAotCache::Key key;
+      std::copy(digest.begin(), digest.end(), key.begin());
+      return key;
    }
 
    // Compiled modules, most recently used last. A wasmtime module is shared:
@@ -234,55 +416,43 @@ namespace psibase::vm_wasmtime
       // Whether the services of this cache run with debugging support. Fixed
       // for the cache's lifetime: its modules belong to that mode's engines.
       const bool                                   debug = vm::serviceDebugging();
-      // Whether the modules of this cache count gas (WasmCache::metered).
-      // Fixed for the cache's lifetime, as `debug` is and for the same
-      // reason: such a module is of an engine that counts.
-      const bool metered;
+      // What the modules of this cache count (WasmCache::metered,
+      // WasmCache::forClaims). Fixed for the cache's lifetime, as `debug`
+      // is and for the same reason: such a module is of an engine that
+      // counts so.
+      const Counts counts;
 
       WasmCacheImpl(std::uint32_t                   cacheSize,
                     std::shared_ptr<NativeAotCache> store,
-                    bool                            metered = false)
+                    Counts                          counts = Counts::nothing)
           : cacheSize{cacheSize},
             artifacts(store ? std::move(store) : nativeAotCacheFromEnvironment()),
-            metered{metered}
+            counts{counts}
       {
          // An engine that cannot be made is known here, not at the first
          // module. (The engines that count no gas are made as the node
          // starts: registerHostFunctions.)
-         if (metered)
+         if (counts != Counts::nothing)
             engines();
       }
 
       // The engines the modules of this cache belong to.
-      Runtimes& engines() const { return runtimes(debug, metered); }
+      Runtimes& engines() const { return runtimes(debug, counts); }
 
-      bool isMetered() const override { return metered; }
+      bool isMetered() const override { return counts == Counts::indexGas; }
+      bool isForClaims() const override { return counts == Counts::claimGas; }
 
-      // Everything that determines the compiled code: the service, the chain
-      // limits it was admitted and metered under, the engine's proposal set
-      // and float profile, the debugging options that change what is
-      // compiled, whether the code counts gas, and the wasmtime build.
+      // Everything that determines the compiled code (artifactKeyOf): the
+      // table of costs too, where these engines count by one.
       NativeAotCache::Key artifactKey(const Checksum256&    hash,
                                       const VMOptions&      vmOptions,
                                       std::uint8_t          vmVersion,
                                       psizam::float_profile profile) const
       {
-         auto options = engineOptions(profile, debug, false, metered);
-         auto fields  = std::tuple{std::string("psibase-wasmtime-artifact-v5"), hash, vmOptions,
-                                  vmVersion, options.features, std::uint32_t(options.fp),
-                                  // Service debugging: the two debugging options an artifact is
-                                  // tied to. A runtime only loads artifacts made with the same.
-                                  options.backtrace_details, options.debug_info,
-                                  std::string(wt::build_identity())};
-         // Code that counts gas is other code, and a runtime only loads
-         // what counts as it does. Only its key has the field: the key of
-         // every other module is the bytes it always was.
-         auto                digest = options.fuel
-                                          ? sha256(std::tuple_cat(fields, std::tuple{std::string("fuel")}))
-                                          : sha256(fields);
-         NativeAotCache::Key key;
-         std::copy(digest.begin(), digest.end(), key.begin());
-         return key;
+         const auto& table = engines().costs;
+         return artifactKeyOf(hash, vmOptions, vmVersion,
+                              engineOptions(profile, debug, false, counts),
+                              table ? &*table : nullptr);
       }
 
       // The module for stored code that is not in memory: from the artifact
@@ -942,13 +1112,23 @@ namespace psibase::vm_wasmtime
 
    namespace
    {
-      Runtimes::Runtimes(bool debug, bool metered)
-          : pooledStrict{pooledRuntime(psizam::float_profile::strict, debug, metered)},
-            pooledPerformance{pooledRuntime(psizam::float_profile::performance, debug, metered)},
-            unpooledStrict{engineOptions(psizam::float_profile::strict, debug, false, metered)},
+      Runtimes::Runtimes(bool debug, Counts counts)
+          : pooledStrict{pooledRuntime(psizam::float_profile::strict, debug, counts)},
+            pooledPerformance{pooledRuntime(psizam::float_profile::performance, debug, counts)},
+            unpooledStrict{engineOptions(psizam::float_profile::strict, debug, false, counts)},
             unpooledPerformance{
-                engineOptions(psizam::float_profile::performance, debug, false, metered)}
+                engineOptions(psizam::float_profile::performance, debug, false, counts)}
       {
+         if (counts == Counts::claimGas)
+         {
+            // One table for the four: each was given the same entries, and
+            // each says the same of what it counts by.
+            costs = unpooledStrict.operator_costs();
+            for (auto* runtime : {&pooledStrict, &pooledPerformance, &unpooledPerformance})
+               if (runtime->operator_costs() != costs)
+                  throw std::runtime_error(
+                      "the engines of a claim's run do not count by one table of costs");
+         }
          // The list every engine registers and admission checks imports
          // against (NativeHostFunctions.hpp). The signature wasmtime derives
          // for each must be the admission table's, or the node does not
@@ -988,24 +1168,34 @@ namespace psibase::vm_wasmtime
          }
       }
 
-      Runtimes& runtimes(bool debug, bool metered)
+      Runtimes& runtimes(bool debug, Counts counts)
       {
-         if (metered)
+         if (counts == Counts::indexGas)
          {
             if (debug)
             {
-               static Runtimes debugging{true, true};
+               static Runtimes debugging{true, Counts::indexGas};
                return debugging;
             }
-            static Runtimes plain{false, true};
+            static Runtimes plain{false, Counts::indexGas};
+            return plain;
+         }
+         if (counts == Counts::claimGas)
+         {
+            if (debug)
+            {
+               static Runtimes debugging{true, Counts::claimGas};
+               return debugging;
+            }
+            static Runtimes plain{false, Counts::claimGas};
             return plain;
          }
          if (debug)
          {
-            static Runtimes debugging{true, false};
+            static Runtimes debugging{true, Counts::nothing};
             return debugging;
          }
-         static Runtimes plain{false, false};
+         static Runtimes plain{false, Counts::nothing};
          return plain;
       }
    }  // namespace
@@ -1103,7 +1293,16 @@ namespace psibase::vm_wasmtime
           true,
           +[](std::uint32_t                   cacheSize,
               std::shared_ptr<NativeAotCache> artifacts) -> std::shared_ptr<vm::Cache>
-          { return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts), true); }};
+          {
+             return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts),
+                                                    Counts::indexGas);
+          },
+          +[](std::uint32_t                   cacheSize,
+              std::shared_ptr<NativeAotCache> artifacts) -> std::shared_ptr<vm::Cache>
+          {
+             return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts),
+                                                    Counts::claimGas);
+          }};
       return result;
    }
 }  // namespace psibase::vm_wasmtime

@@ -321,6 +321,22 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_test(NAME GasVectorsTests COMMAND GasVectorsTests)
     set_tests_properties(GasVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
+    # The table of costs of a claim's run, the node's side of it
+    # (doc/consensus/claims-build.md, 4.1): the engines a claim's code is
+    # compiled on against the table the Rust node's engine crate writes
+    # out whole and against the counts of its recorded cases, that no
+    # other engine is given a table, and the table in the key of kept
+    # code. Only wasmtime counts gas.
+    add_executable(ClaimGasCostsTests ClaimGasCostsTests.cpp)
+    target_compile_definitions(ClaimGasCostsTests PRIVATE
+        PSIBASE_CLAIM_GAS_COST_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-costs.json"
+        PSIBASE_CLAIM_GAS_UNIT_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-unit.json"
+        PSIBASE_PSIZAM_DEBUG_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-debug-service.wasm")
+    target_link_directories(ClaimGasCostsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(ClaimGasCostsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME ClaimGasCostsTests COMMAND ClaimGasCostsTests)
+    set_tests_properties(ClaimGasCostsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
     # Index requests (INDEX-THREADS.md, "Index requests"): which indexEvent
     # calls a node refuses, against the vectors the Rust node writes from
     # its own rule, and the three host functions as a service calls them.

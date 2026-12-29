@@ -679,6 +679,21 @@ namespace psibase
    {
       return impl->cache->isMetered();
    }
+   WasmCache WasmCache::forClaims(uint32_t cacheSize, std::shared_ptr<NativeAotCache> artifacts)
+   {
+      auto& engine = vm::selected();
+      if (!engine.makeClaimsCache)
+         throw std::runtime_error("execution engine " + std::string(engine.name) +
+                                  " cannot count a claim's gas");
+      if (vm::serviceDebugging() && !engine.serviceDebugging)
+         throw std::runtime_error("execution engine " + std::string(engine.name) +
+                                  " cannot debug services");
+      return WasmCache{engine, engine.makeClaimsCache(cacheSize, std::move(artifacts))};
+   }
+   bool WasmCache::isForClaims() const
+   {
+      return impl->cache->isForClaims();
+   }
    WasmCache::WasmCache(const WasmCache& src) : impl{src.impl} {}
    WasmCache::WasmCache(WasmCache&& src) : impl{std::move(src.impl)} {}
    WasmCache::~WasmCache() {}

@@ -87,8 +87,37 @@ namespace psibase
       /// Throws if the selected engine cannot count gas (only wasmtime can).
       static WasmCache metered(uint32_t                        cacheSize,
                                std::shared_ptr<NativeAotCache> artifacts = nullptr);
-      /// Whether the modules of this cache count gas (WasmCache::metered).
+      /// Whether the modules of this cache count an index thread's gas
+      /// (WasmCache::metered). A cache of a claim's run counts gas too and
+      /// is not of this kind: isForClaims.
       bool isMetered() const;
+      /// A cache whose modules count a claim's gas
+      /// (doc/consensus/claims.md, section 7; doc/consensus/claims-build.md,
+      /// 4.1): every operator the code executes counts, 1 or its weight,
+      /// by the table of costs the node gives the engine
+      /// (vm_wasmtime::claimOperatorCosts). The table, whole, is
+      /// doc/consensus/vectors/claim-gas-costs.json, and what a run counts
+      /// by it is held to doc/consensus/vectors/claim-gas-unit.json.
+      ///
+      /// Such a module is other code than any other cache makes of the
+      /// same code, the cache of an index thread too: it is compiled by
+      /// engines of its own, the only ones that are given a table, and
+      /// kept under a key of its own, which holds the table.
+      ///
+      /// NO RUN OF THE NODE IS MADE THROUGH SUCH A CACHE YET: a claim's
+      /// code runs on the engines that count nothing, as it did. This is
+      /// the node's side of the table and no more. What makes a run on
+      /// these engines has this to do first: an instance of them begins
+      /// with all the gas there is, where the Rust node's begins with
+      /// none, so it is to be given its gas, or none, before anything of
+      /// the module runs.
+      ///
+      /// Throws if the selected engine cannot count gas (only wasmtime can).
+      static WasmCache forClaims(uint32_t                        cacheSize,
+                                 std::shared_ptr<NativeAotCache> artifacts = nullptr);
+      /// Whether the modules of this cache count a claim's gas
+      /// (WasmCache::forClaims).
+      bool isForClaims() const;
       WasmCache(const WasmCache&);
       WasmCache(WasmCache&&);
       ~WasmCache();
