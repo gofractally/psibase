@@ -25,10 +25,13 @@
 //!   adds to a transaction has a method and arguments; the service is the
 //!   plugin's, written by the broker.
 //! - **One transaction across plugins.** A plugin opens a transaction and
-//!   may pass its handle, in a message, to another app's plugin, which adds
-//!   actions of its own service. Only a plugin that is serving a request
-//!   that descends from the opener's can add; only the opener submits; the
-//!   transaction ends with the request the opener was serving.
+//!   asks another app's plugin, which adds actions of its own service.
+//!   Which transaction a plugin joins is decided by the chain of requests
+//!   (`tx_callers`): the nearest one open above the request it is serving.
+//!   No handle passes between plugins and none reads what another added.
+//!   Only a plugin that is serving a request that descends from the
+//!   opener's can add; only the opener submits; the transaction ends with
+//!   the request the opener was serving.
 //! - **Only the broker talks to the vault.** No plugin and no view can
 //!   address it (a message to `vault` is refused). What reaches it is the
 //!   digest of a transaction the broker handed its host to sign
@@ -1775,6 +1778,7 @@ impl Broker {
                         | "submit_with"
                         | "submit_under"
                         | "tx_open"
+                        | "tx_callers"
                         | "tx_add"
                         | "tx_add_allowed"
                         | "tx_prove"
@@ -2182,6 +2186,48 @@ impl Broker {
         false
     }
 
+    /// The transaction a plugin serving `serving` was asked into: the one
+    /// open for the nearest request at or above it in the chain of
+    /// requests. Its own, opened for the very request it serves, is not one
+    /// it was asked into. At one request, what the plugin serving it opened
+    /// is nearer than what the client opened for it (fuel). Two that one
+    /// plugin opened for one request cannot be told apart by the chain and
+    /// are refused.
+    fn callers_transaction(
+        &self,
+        from: &str,
+        instance: u64,
+        serving: Option<u64>,
+    ) -> std::result::Result<Option<u64>, String> {
+        let mut at = serving;
+        for _ in 0..32 {
+            let Some(id) = at else {
+                return Ok(None);
+            };
+            // What the plugin serving this request opened, then what the
+            // client opened for it.
+            for by_client in [false, true] {
+                let mut open = self.txs.iter().filter(|(_, tx)| {
+                    tx.request == Some(id)
+                        && (tx.opener == HOST) == by_client
+                        && !(at == serving && tx.opener == from && tx.opener_instance == instance)
+                });
+                match (open.next(), open.next()) {
+                    (Some((handle, _)), None) => return Ok(Some(*handle)),
+                    (Some((_, tx)), Some(_)) => {
+                        return Err(format!(
+                            "{} has more than one transaction open for one request: which one is joined cannot be told",
+                            tx.opener
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+            at = self.pending.get(&id).and_then(|p| p.parent);
+        }
+        Ok(None)
+    }
+
     /// A transaction ends with the request its opener was serving, and with
     /// the opener.
     fn sweep_transactions(&mut self) {
@@ -2362,6 +2408,12 @@ impl Broker {
                     },
                 );
                 Ok(Some(psio::to_pssz(&handle)))
+            }
+            "tx_callers" => {
+                let found = self
+                    .callers_transaction(&call.from, instance, serving)
+                    .inspect_err(|_| self.counters.refused += 1)?;
+                Ok(Some(psio::to_pssz(&found)))
             }
             "tx_add" => {
                 let a: args::tx_add = psio::from_pssz(&call.body).map_err(bad)?;
@@ -7760,6 +7812,263 @@ mod tests {
         p.broker.expire(REQUEST_TIMEOUT_MS + 1, 0);
         p.broker.pump();
         assert_eq!(p.broker.open_transactions(), 0);
+    }
+
+    /// What `module`, saying it serves `serving`, is answered when it asks
+    /// which transaction it was asked into.
+    fn asked_into(
+        broker: &mut Broker,
+        module: &Fake,
+        address: &str,
+        local: u64,
+        serving: u64,
+    ) -> std::result::Result<Option<u64>, String> {
+        module.send_next(host_request("tx_callers", local, vec![], serving));
+        poke(broker, address);
+        let answer = answer_to(module, local);
+        match answer.method.as_str() {
+            "ok" => Ok(psio::from_pssz(&answer.body).unwrap()),
+            _ => Err(psio::from_pssz(&answer.body).unwrap()),
+        }
+    }
+
+    /// `asker`, serving `serving`, asks the plugin at `address`: the
+    /// request as that plugin sees it.
+    fn asks(
+        broker: &mut Broker,
+        asker: (&Fake, &str),
+        serving: u64,
+        asked: (&Fake, &str),
+        local: u64,
+    ) -> u64 {
+        asker.0.send_next(Envelope {
+            on_behalf_of: Some(serving),
+            ..request(asked.1, "do", local)
+        });
+        poke(broker, asker.1);
+        asked.0.last().request
+    }
+
+    #[test]
+    fn a_plugin_joins_the_transaction_of_the_plugin_that_asked_it_with_no_handle_passed() {
+        let mut p = purchase();
+        // tokens was handed no number: the broker says which transaction
+        // it was asked into, by who asked whom.
+        assert_eq!(
+            asked_into(&mut p.broker, &p.tokens, "tokens", 5, p.at_tokens),
+            Ok(Some(p.handle))
+        );
+        p.tokens.send_next(host_request(
+            "tx_add",
+            6,
+            psio::to_pssz(&(p.handle, action("credit"))),
+            p.at_tokens,
+        ));
+        poke(&mut p.broker, "tokens");
+        assert_eq!(answer_to(&p.tokens, 6).method, "ok");
+        // A plugin tokens asks in turn is under the same chain.
+        let fees = Fake::default();
+        p.broker.add_plugin("fees", Box::new(fees.clone()));
+        let at_fees = asks(
+            &mut p.broker,
+            (&p.tokens, "tokens"),
+            p.at_tokens,
+            (&fees, "fees"),
+            7,
+        );
+        assert_eq!(
+            asked_into(&mut p.broker, &fees, "fees", 1, at_fees),
+            Ok(Some(p.handle))
+        );
+        // The opener was asked into nobody's: its own is not one it joins.
+        assert_eq!(
+            asked_into(&mut p.broker, &p.symbol, "symbol", 8, p.at_symbol),
+            Ok(None)
+        );
+        let submit: Submit = psio::from_pssz(&handed_on(&mut p, 9).body).unwrap();
+        assert_eq!(
+            services(&submit),
+            [("symbol", "create"), ("tokens", "credit")]
+        );
+    }
+
+    #[test]
+    fn a_plugin_nobody_above_opened_a_transaction_for_is_asked_into_none() {
+        let mut p = purchase();
+        let (evil, evil_view) = (Fake::default(), Fake::default());
+        p.broker.add_plugin("evil", Box::new(evil.clone()));
+        evil_view.send_next(request("evil", "go", 1));
+        p.broker.add_view("evil", Box::new(evil_view.clone()));
+        p.broker.pump();
+        let serving = evil.last().request;
+        assert_eq!(
+            asked_into(&mut p.broker, &evil, "evil", 4, serving),
+            Ok(None)
+        );
+        // Nor by claiming to serve a request that is not its own.
+        assert_eq!(
+            asked_into(&mut p.broker, &evil, "evil", 5, p.at_tokens),
+            Ok(None)
+        );
+        // And tokens, once it has answered symbol, is under no request.
+        p.tokens.send_next(Envelope {
+            in_reply_to: Some(p.at_tokens),
+            method: "ok".into(),
+            ..Envelope::default()
+        });
+        poke(&mut p.broker, "tokens");
+        assert_eq!(
+            asked_into(&mut p.broker, &p.tokens, "tokens", 8, p.at_tokens),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn the_nearest_transaction_open_above_is_the_one_a_plugin_is_asked_into() {
+        let mut p = purchase();
+        // tokens opens one of its own and asks fees.
+        p.tokens
+            .send_next(host_request("tx_open", 5, vec![], p.at_tokens));
+        poke(&mut p.broker, "tokens");
+        let inner: u64 = psio::from_pssz(&answer_to(&p.tokens, 5).body).unwrap();
+        let fees = Fake::default();
+        p.broker.add_plugin("fees", Box::new(fees.clone()));
+        let at_fees = asks(
+            &mut p.broker,
+            (&p.tokens, "tokens"),
+            p.at_tokens,
+            (&fees, "fees"),
+            6,
+        );
+        assert_eq!(
+            asked_into(&mut p.broker, &fees, "fees", 1, at_fees),
+            Ok(Some(inner))
+        );
+        // tokens itself was asked into symbol's, not into its own.
+        assert_eq!(
+            asked_into(&mut p.broker, &p.tokens, "tokens", 7, p.at_tokens),
+            Ok(Some(p.handle))
+        );
+        // With tokens' own gone, fees is under symbol's.
+        p.tokens.send_next(host_request(
+            "tx_drop",
+            8,
+            psio::to_pssz(&(inner,)),
+            p.at_tokens,
+        ));
+        poke(&mut p.broker, "tokens");
+        assert_eq!(
+            asked_into(&mut p.broker, &fees, "fees", 2, at_fees),
+            Ok(Some(p.handle))
+        );
+    }
+
+    #[test]
+    fn a_plugin_asked_back_under_its_own_transaction_is_asked_into_it() {
+        let mut p = purchase();
+        // tokens, serving symbol, asks symbol something in turn.
+        let back_at_symbol = asks(
+            &mut p.broker,
+            (&p.tokens, "tokens"),
+            p.at_tokens,
+            (&p.symbol, "symbol"),
+            5,
+        );
+        assert_eq!(
+            asked_into(&mut p.broker, &p.symbol, "symbol", 6, back_at_symbol),
+            Ok(Some(p.handle))
+        );
+        // What it adds there is its own, as the opener's.
+        p.symbol.send_next(host_request(
+            "tx_add",
+            7,
+            psio::to_pssz(&(p.handle, action("name"))),
+            back_at_symbol,
+        ));
+        poke(&mut p.broker, "symbol");
+        assert_eq!(answer_to(&p.symbol, 7).method, "ok");
+        let call = handed_on(&mut p, 9);
+        let submit: Submit = psio::from_pssz(&call.body).unwrap();
+        assert_eq!(
+            services(&submit),
+            [("symbol", "create"), ("symbol", "name")]
+        );
+        assert_eq!(submit.own, Some(vec![0, 1]));
+    }
+
+    #[test]
+    fn two_transactions_open_for_one_request_are_not_joined_by_the_chain() {
+        let mut p = purchase();
+        p.symbol
+            .send_next(host_request("tx_open", 4, vec![], p.at_symbol));
+        poke(&mut p.broker, "symbol");
+        let second: u64 = psio::from_pssz(&answer_to(&p.symbol, 4).body).unwrap();
+        let refused = asked_into(&mut p.broker, &p.tokens, "tokens", 5, p.at_tokens);
+        assert!(refused
+            .unwrap_err()
+            .contains("symbol has more than one transaction open for one request"));
+        // With one of them dropped the other is found.
+        p.symbol.send_next(host_request(
+            "tx_drop",
+            6,
+            psio::to_pssz(&(second,)),
+            p.at_symbol,
+        ));
+        poke(&mut p.broker, "symbol");
+        assert_eq!(
+            asked_into(&mut p.broker, &p.tokens, "tokens", 7, p.at_tokens),
+            Ok(Some(p.handle))
+        );
+    }
+
+    #[test]
+    fn the_fuel_apps_plugin_is_asked_into_the_clients_own_transaction_by_the_chain() {
+        let mut p = purchase();
+        let vserver = Fake::default();
+        p.broker.add_plugin("vserver", Box::new(vserver.clone()));
+        p.broker.set_fuel_app("vserver");
+        p.symbol.send_next(host_request(
+            "tx_submit",
+            9,
+            psio::to_pssz(&(p.handle,)),
+            p.at_symbol,
+        ));
+        poke(&mut p.broker, "symbol");
+        let top_up = vserver
+            .seen()
+            .into_iter()
+            .find(|e| e.method == TOP_UP)
+            .expect("asked to top up");
+        let (fuel_tx,): (u64,) = psio::from_pssz(&top_up.body).unwrap();
+        assert_eq!(
+            asked_into(&mut p.broker, &vserver, "vserver", 7, top_up.request),
+            Ok(Some(fuel_tx))
+        );
+        // And a plugin the fuel app's plugin asks while it serves that.
+        let for_fuel = asks(
+            &mut p.broker,
+            (&vserver, "vserver"),
+            top_up.request,
+            (&p.symbol, "symbol"),
+            8,
+        );
+        assert_eq!(
+            asked_into(&mut p.broker, &p.symbol, "symbol", 11, for_fuel),
+            Ok(Some(fuel_tx))
+        );
+        // With one of its own open, the fuel app's plugin is still asked
+        // into the client's, and a plugin it asks into its own.
+        vserver.send_next(host_request("tx_open", 12, vec![], top_up.request));
+        poke(&mut p.broker, "vserver");
+        let its_own: u64 = psio::from_pssz(&answer_to(&vserver, 12).body).unwrap();
+        assert_eq!(
+            asked_into(&mut p.broker, &vserver, "vserver", 13, top_up.request),
+            Ok(Some(fuel_tx))
+        );
+        assert_eq!(
+            asked_into(&mut p.broker, &p.symbol, "symbol", 14, for_fuel),
+            Ok(Some(its_own))
+        );
     }
 
     #[test]
