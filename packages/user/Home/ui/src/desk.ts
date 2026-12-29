@@ -84,6 +84,11 @@ export interface Desk {
     welcome?: Welcome;
 }
 
+/**
+ * Where this device keeps the desks, each by its account's name. FILED BY NETWORK, as each name below that the dock
+ * keeps something of an account under (by-network.ts): the page reads and writes it through that door, with the
+ * chain's id in the name it is kept under, so a name used on two chains has two desks.
+ */
 export const STORE_KEY = "home.desk.v1";
 type Stored = { v: 1; desks: Record<string, Desk> };
 
@@ -333,7 +338,10 @@ export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined }): "no-r
 export const MAX_ICON = 8192;
 export const isIcon = (icon: unknown): icon is string => typeof icon === "string" && icon.length <= MAX_ICON && /^data:image\/(svg\+xml|png)[;,]/.test(icon);
 
-/** Where the icons the apps told are kept, for every account of this browser (an app's icon is the app's, not an account's). */
+/**
+ * Where the icons the apps told are kept, for every account of this browser (an app's icon is the app's, not an
+ * account's). Filed by network (by-network.ts): an app's name may be another service's on another chain.
+ */
 export const ICONS_KEY = "home.icons.v1";
 export const readIcons = (text: string | null): Record<string, string> => {
     const icons = byName<string>();
@@ -533,7 +541,7 @@ export type AppSettings = Pick<HomeSettings, ByApp>;
 export type GoneWhen = "allowed" | "blocks";
 const GOES_ON: Readonly<Record<ByApp, GoneWhen>> = { reach: "allowed", media: "allowed", asks: "blocks" };
 const BY_APP = Object.keys(GOES_ON) as ByApp[];
-/** The device's note of what was dropped on a "when", an account's own (`noteOf`). (A block's is where it was before the other was kept.) */
+/** The device's note of what was dropped on a "when", an account's own (`noteOf`). (A block's is where it was before the other was kept.) Filed by network: the store handed in is the dock's door (by-network.ts). */
 const GONE_NOTE: Readonly<Record<GoneWhen, string>> = { allowed: "home.allowed.gone.v1", blocks: "home.asks.gone.v1" };
 const WHENS = Object.keys(GONE_NOTE) as GoneWhen[];
 const noteOf = (when: GoneWhen, account: string) => `${GONE_NOTE[when]}.${account}`;
@@ -637,7 +645,10 @@ const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
     );
 };
 export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
-/** The device's copy of them, for one account. */
+/**
+ * The device's copy of them, for one account. FILED BY NETWORK (by-network.ts): the same name on another chain is
+ * another account, and the settings' first load writes a device's copy into an account that has no file yet.
+ */
 export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
 /** The most apps an account's list names. */
 export const MAX_APPS = 256;

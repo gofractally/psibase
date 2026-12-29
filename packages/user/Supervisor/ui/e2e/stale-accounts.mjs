@@ -168,7 +168,7 @@ await step(a, "a browser whose data is from another chain starts clean, keeping 
     if (kept.accounts.length || kept.current || kept.pendingName || state.session || !state.passkey) throw new Error(JSON.stringify(state));
     if (text.includes(A)) throw new Error("still greets the old account: " + text);
     const said = (await page.locator("#view-welcome").innerText()).replace(/\s+/g, " ");
-    if (!said.includes("This network was started afresh since you were last here")) throw new Error("the page does not say the network was started afresh: " + said.slice(0, 200));
+    if (!said.includes("The network at this address is a new one since you were last here. Accounts of the one before are not on it.")) throw new Error("the page does not say the network at this address is a new one: " + said.slice(0, 200));
     // The passkey still works: the account is on this (unchanged) chain, so it comes back.
     if (await page.inputValue("#start-name")) throw new Error("the name field still holds a name from the other chain");
     await page.fill("#start-name", A);

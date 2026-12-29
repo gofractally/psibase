@@ -2,9 +2,16 @@
 // does the rest). README, "Installed as an app".
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 
-/** Where the installed app was when it was last put away: the dock's own address, for the next launch. */
+/**
+ * Where the installed app was when it was last put away: the dock's own address, for the next launch. FILED BY
+ * NETWORK (by-network.ts; pwa.ts reads and writes it through that door): it names a place of an app, and on another
+ * chain under the same host name that app's name may be another service, which the installed app must not open.
+ */
 export const LAST_KEY = "home.pwa.last";
-/** This tab has been started already (the session's storage): a reload is not a launch. */
+/**
+ * This tab has been started already (the session's storage): a reload is not a launch. NOT FILED BY NETWORK: one
+ * mark with no content, of this tab alone; it says nothing of an account, an app or a place.
+ */
 export const SESSION_KEY = "home.pwa.session";
 
 /**

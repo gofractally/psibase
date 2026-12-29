@@ -630,6 +630,10 @@ export const pageAskGets = (who: string | null | undefined): "panel" | "round" |
  *
  * One record, in the tab's own storage (it is this tab's history that Back walks), on the dock's origin; never in a
  * request. Nothing here touches the page: the storage is handed in.
+ *
+ * NOT FILED BY NETWORK (by-network.ts): the record says that THIS TAB was taken to sign in from a place, as nobody,
+ * within the last ten minutes. It names no account and nothing a person arranged, and it is about this tab's
+ * history whatever chain answers under the host.
  */
 export const SENT_KEY = "psibase-home-visitor-sent";
 export const SENT_MS = 10 * 60 * 1000;

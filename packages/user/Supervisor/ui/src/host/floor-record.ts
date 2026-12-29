@@ -30,7 +30,7 @@
 // until the bound (host.ts, `ASK_AGAIN`). (A read is never held long: a
 // floor far above what the node answers is dropped, floor.ts.) What is
 // read is checked (two whole numbers in range, a time not in the future);
-// anything else is absent. `clearHostState()` removes the records.
+// anything else is absent. `forgetHostSession()` removes the records.
 //
 // ON SAFARI (checked on Safari itself, 26.3.1: gofractally/psibase#2376) localStorage at this origin is
 // per TOP-LEVEL origin: the record is seen by frames under pages of the SAME

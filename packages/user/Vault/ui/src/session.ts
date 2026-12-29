@@ -22,10 +22,17 @@ let chain: Promise<Uint8Array> | undefined;
  * A QUESTION THAT FAILED IS NOT KEPT (no network, a node that does not answer it, an answer that is no id): the next
  * call asks again. It was kept, and a page or frame of the vault's whose first question fell into a moment without
  * the network failed at everything that needs the id until it was loaded anew.
+ *
+ * IT IS ASKED OF THE NODE ITSELF, never out of the browser's cache (`no-store`): the vault files its keys by the
+ * chain's id and labels a passkey with it, and an answer the browser kept from before would name a chain that may
+ * no longer be the one at this address. For the same reason no page of the vault asks for it ahead with a
+ * `<link rel="preload">`: that request is the browser's own, in its own cache mode whatever this one says, and a
+ * browser either hands its answer to this request or asks twice. One asker, one mode; the cost is that the id is
+ * asked when the script runs, not while the page is parsed.
  */
 export const chainId = (): Promise<Uint8Array> => {
     if (chain) return chain;
-    const asked = fetch("/common/chainid")
+    const asked = fetch("/common/chainid", { cache: "no-store" })
         .then((r) => {
             if (!r.ok) throw new Error("The network could not be asked which it is.");
             return r.json();

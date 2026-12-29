@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { PjsonObject, pjsonEncode } from "../../../../../external/psio/js/src/pjson";
-import { BRAND_KEY, byId, digestOf, imageType, keptBrand, names, readProfile } from "./brand-core";
+import { BRAND_KEY, brandKeeper, byId, digestOf, imageType, keptBrand, names, readProfile } from "./brand-core";
 import { readPjson } from "./pjson";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -65,5 +65,115 @@ describe("the network's name and logo, from its profile document", () => {
         expect(keptBrand(JSON.stringify({ profile, logo: "data:image/svg+xml;base64,AAAA" }))).toEqual({ profile });
         expect(keptBrand(JSON.stringify({ profile, logo: "https://elsewhere.example/a.png" }))).toEqual({ profile });
         for (const not of [null, "", "{", JSON.stringify({ name: "Psinet" }), JSON.stringify({ profile: "x" })]) expect(keptBrand(not)).toBeUndefined();
+    });
+});
+
+// Two chains' ids, as they stand in a record.
+const A = "a1".repeat(32);
+const B = "b2".repeat(32);
+const LOGO = "data:image/png;base64,iVBORw0KGgo=";
+const PROFILE = idOf(PNG);
+const OTHER_PROFILE = idOf(Uint8Array.from([...PNG, 0]));
+/** A device with the one item as `text`, the keeper over it, what was done to the item and how often the bar was drawn again. */
+const deviceWith = (text: string | null) => {
+    const device = { held: text, did: [] as string[], drawn: 0 };
+    const keeper = brandKeeper(
+        {
+            read: () => device.held,
+            write: (now) => {
+                device.held = now;
+                device.did.push("write");
+            },
+            drop: () => {
+                device.held = null;
+                device.did.push("drop");
+            },
+        },
+        () => {
+            device.drawn += 1;
+        },
+    );
+    return { device, keeper };
+};
+const recordOf = (network?: unknown) => JSON.stringify({ profile: PROFILE, name: "Psinet", logo: LOGO, ...(network === undefined ? {} : { network }) });
+
+describe("the record of the network's name and logo is held to the chain it was read on", () => {
+    it("the record carries the chain's whole id, small; anything else in its place is no id", () => {
+        expect(keptBrand(recordOf(A))).toEqual({ profile: PROFILE, name: "Psinet", logo: LOGO, network: A });
+        for (const not of [A.toUpperCase(), A.slice(2), `${A}0`, `${A.slice(0, 63)}g`, "", 7, null, [A]]) expect(keptBrand(recordOf(not)), String(not)).toEqual({ profile: PROFILE, name: "Psinet", logo: LOGO });
+    });
+    it("THE FIRST PICTURE IS THE RECORD'S, before this load's id is in: with an id in it or none", () => {
+        for (const record of [recordOf(A), recordOf()]) {
+            const { device, keeper } = deviceWith(record);
+            expect([keeper.now?.name, keeper.now?.logo, device.drawn, device.did, device.held]).toEqual(["Psinet", LOGO, 0, [], record]);
+        }
+    });
+    it("A RECORD OF ANOTHER CHAIN IS DROPPED when this load's id is in, and the bar is drawn again without it", () => {
+        const { device, keeper } = deviceWith(recordOf(A));
+        keeper.network(B);
+        expect([keeper.now, device.held, device.did, device.drawn]).toEqual([undefined, null, ["drop"], 1]);
+    });
+    it("A RECORD WITH NO ID IN IT (each one kept before records carried it) is dropped the same way", () => {
+        for (const record of [recordOf(), recordOf(B.toUpperCase()), recordOf(B.slice(1))]) {
+            const { device, keeper } = deviceWith(record);
+            keeper.network(B);
+            expect([keeper.now, device.held, device.did, device.drawn], record).toEqual([undefined, null, ["drop"], 1]);
+        }
+    });
+    it("A RECORD OF THIS CHAIN STAYS: nothing is done to the item and the bar is NOT drawn again", () => {
+        const { device, keeper } = deviceWith(recordOf(A));
+        keeper.network(A);
+        expect([keeper.now, device.held, device.did, device.drawn]).toEqual([{ profile: PROFILE, name: "Psinet", logo: LOGO, network: A }, recordOf(A), [], 0]);
+    });
+    it("WHERE THE ID IS NOT HAD IN THIS LOAD the picture stands and nothing is written", () => {
+        for (const record of [recordOf(A), recordOf()]) {
+            const { device, keeper } = deviceWith(record);
+            keeper.network(undefined);
+            expect([keeper.now?.name, keeper.now?.logo, device.held, device.did, device.drawn]).toEqual(["Psinet", LOGO, record, [], 0]);
+        }
+    });
+    it("the id's outcome is said once for a load: what is said afterwards drops nothing", () => {
+        const stood = deviceWith(recordOf(A));
+        stood.keeper.network(undefined);
+        stood.keeper.network(B);
+        expect([stood.keeper.now?.name, stood.device.held, stood.device.did, stood.device.drawn]).toEqual(["Psinet", recordOf(A), [], 0]);
+        const same = deviceWith(recordOf(A));
+        same.keeper.network(A);
+        same.keeper.network(B);
+        expect([same.keeper.now?.name, same.device.held, same.device.did, same.device.drawn]).toEqual(["Psinet", recordOf(A), [], 0]);
+    });
+    it("A READING OF THIS LOAD IS KEPT WITH THIS LOAD'S ID: the next load on that chain keeps it, a load on another drops it", () => {
+        const { device, keeper } = deviceWith(null);
+        keeper.network(A);
+        keeper.took({ profile: PROFILE, name: "Psinet", logo: LOGO });
+        expect([keeper.now, JSON.parse(device.held ?? "null"), device.did, device.drawn]).toEqual([{ profile: PROFILE, name: "Psinet", logo: LOGO, network: A }, { profile: PROFILE, name: "Psinet", logo: LOGO, network: A }, ["write"], 1]);
+        // (The same reading once more: the picture is the same, so nothing is written and nothing drawn again.)
+        keeper.took({ profile: PROFILE, name: "Psinet", logo: LOGO });
+        expect([device.did, device.drawn]).toEqual([["write"], 1]);
+        const there = deviceWith(device.held);
+        there.keeper.network(A);
+        expect([there.keeper.now?.name, there.device.held, there.device.did, there.device.drawn]).toEqual(["Psinet", device.held, [], 0]);
+        const elsewhere = deviceWith(device.held);
+        elsewhere.keeper.network(B);
+        expect([elsewhere.keeper.now, elsewhere.device.held, elsewhere.device.drawn]).toEqual([undefined, null, 1]);
+    });
+    it("a reading that says the network has no profile takes the record of this chain away", () => {
+        const { device, keeper } = deviceWith(recordOf(A));
+        keeper.network(A);
+        keeper.took(undefined);
+        expect([keeper.now, device.held, device.did, device.drawn]).toEqual([undefined, null, ["drop"], 1]);
+    });
+    it("A READING WHERE THE ID IS NOT HAD is shown and NOT kept: the item is as it was", () => {
+        const { device, keeper } = deviceWith(recordOf(A));
+        keeper.network(undefined);
+        keeper.took({ profile: OTHER_PROFILE, name: "Open Network" });
+        expect([keeper.now, device.held, device.did, device.drawn]).toEqual([{ profile: OTHER_PROFILE, name: "Open Network" }, recordOf(A), [], 1]);
+        keeper.took(undefined);
+        expect([keeper.now, device.held, device.did, device.drawn]).toEqual([undefined, recordOf(A), [], 2]);
+    });
+    it("a reading that comes before the id's outcome is said is not taken", () => {
+        const { device, keeper } = deviceWith(recordOf(A));
+        keeper.took({ profile: OTHER_PROFILE, name: "Open Network" });
+        expect([keeper.now?.name, device.held, device.did, device.drawn]).toEqual(["Psinet", recordOf(A), [], 0]);
     });
 });

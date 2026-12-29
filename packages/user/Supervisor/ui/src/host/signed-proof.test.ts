@@ -307,10 +307,11 @@ describe("notes with a proof become rows", () => {
         const rows = await store.list(CHAIN, "alice");
         expect(rows.map(said)).toEqual([{ ...NOTHING, proof: { packed: packedProof(mine.proof), block: mine.block, at: 3000 } }]);
     });
-    it("A NOTE WRITTEN BY THE CODE OF BEFORE (no proof beside its answer) folds to the row it always did: nothing of proofs is in it", async () => {
+    it("A NOTE WITH NO PROOF BESIDE ITS ANSWER (as a node that gives none leaves it) folds to the row it always did: nothing of proofs is in it", async () => {
         const { id, bytes } = signed();
         const answer = { at: 1500, status: 200, level: "block", outcome: "ok", id, block: { number: 379, id: "cd".repeat(32) } };
-        localStorage.setItem(`${HOST_SIGNED_PENDING_PREFIX}old`, JSON.stringify({ v: 1, at: 1000, to: "https://transact.net.example", size: bytes.length, path: "plugin", app: "wallet", bytes: btoa(String.fromCharCode(...bytes)), answer }));
+        // (Another page's note, of this chain: one that names no chain is not folded, signed-log.test.ts.)
+        localStorage.setItem(`${HOST_SIGNED_PENDING_PREFIX}old`, JSON.stringify({ v: 1, at: 1000, to: "https://transact.net.example", size: bytes.length, chain: CHAIN, path: "plugin", app: "wallet", bytes: btoa(String.fromCharCode(...bytes)), answer }));
         const { store, run } = fold(2000);
         await run();
         expect(await store.list(CHAIN, "alice")).toStrictEqual([

@@ -16,7 +16,11 @@
 //
 // Nothing here touches the page: the storage is handed in, so that it is tested without a browser.
 
-/** Where the one record is kept. */
+/**
+ * Where the one record is kept. NOT FILED BY NETWORK (by-network.ts): it holds a place of this tab's own address and
+ * the fragment that address came with, nothing of an account; it is given back only at that exact place, in this
+ * tab, within ten minutes; and it must be read BEFORE anything reads the address, which is before the chain's id is in.
+ */
 export const FRAGMENT_KEY = "psibase-home-fragment";
 /** How long it is kept. */
 export const FRAGMENT_MS = 10 * 60 * 1000;

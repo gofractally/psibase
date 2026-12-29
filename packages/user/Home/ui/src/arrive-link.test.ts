@@ -119,7 +119,8 @@ describe("Home (main.ts): no round is given this address with its fragment", () 
         expect(main.slice(back, back + 400)).toContain("if (back) history.replaceState(history.state, \"\", `${location.pathname}${location.search}${back}`);");
         // (The dock's start is called at the end of the file, after this.)
         expect(main.lastIndexOf("parse(location.pathname, location.search, location.hash)")).toBeGreaterThan(back);
-        expect(main.lastIndexOf('account.on("change", (now) => {\n    start(now);')).toBeGreaterThan(back);
+        // (Who the node says is signed in reaches `start` through the gate that waits for the chain's id: by-network.ts.)
+        expect(main.lastIndexOf('account.on("change", (now) => gate.said(now));')).toBeGreaterThan(back);
     });
     it("a visitor at an app's address: the place is kept in the tab as they arrive, whatever they press next", () => {
         expect(main).toMatch(/if \(!who\) \{\s*\/\/[^\n]*\n\s*const at = parse\(location\.pathname, location\.search, location\.hash\);\s*\/\/[^\n]*\n\s*if \(at\) placeForRound\(\);/);

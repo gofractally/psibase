@@ -1,11 +1,11 @@
 // @vitest-environment node
 // The record of the user's last transaction's block that outlives a host
 // (floor-record.ts): what a frame writes when a receipt passes, what a frame
-// states to a host it greets, and that `clearHostState()` removes it.
+// states to a host it greets, and that `forgetHostSession()` removes it.
 import { afterEach, describe, expect, it } from "vitest";
 
 import { FLOOR_STATED_MS, freshFloor, hostFloorKey, recordFloor, statedBlock } from "./floor-record";
-import { HOST_FLOOR_PREFIX, HOST_IDENTITY_KEY, clearHostState } from "./storage-keys";
+import { HOST_FLOOR_PREFIX, HOST_IDENTITY_KEY, forgetHostSession } from "./storage-keys";
 
 /** A localStorage: the items by name. */
 const storage = (items: Record<string, string> = {}) => {
@@ -128,7 +128,7 @@ describe("what a frame states to the host it greets", () => {
     });
 });
 
-describe("clearHostState()", () => {
+describe("forgetHostSession()", () => {
     const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     afterEach(() => {
         if (before) Object.defineProperty(globalThis, "localStorage", before);
@@ -142,15 +142,8 @@ describe("clearHostState()", () => {
         recordFloor(s, CHAIN, "bob", { block: 12 }, T);
         recordFloor(s, "beef", "alice", { block: 5 }, T);
         withStorage(s);
-        await clearHostState();
+        await forgetHostSession();
         expect([...s.map.keys()].sort()).toEqual(["psibase.accounts.v1", "unrelated"]);
         expect(freshFloor(s, CHAIN, "alice", T)).toBeUndefined();
-    });
-    it("with ONE app named it leaves them: they are no app's (and are ignored ten seconds after they were written)", async () => {
-        const s = storage();
-        recordFloor(s, CHAIN, "alice", { block: 379 }, T);
-        withStorage(s);
-        await clearHostState("profiles");
-        expect(freshFloor(s, CHAIN, "alice", T)).toBe(379);
     });
 });

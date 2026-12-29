@@ -21,10 +21,14 @@
 //
 // NOTHING HERE IS AN ACCOUNT'S. What is kept is the device's: the network's
 // name, and the dock's own address when the app was put away (forgotten
-// when the account signs out).
+// when the account signs out). THAT ADDRESS IS FILED BY NETWORK
+// (by-network.ts): it names a place of an app, and on another chain under
+// the same host name that app's name may be another service.
 import { account, preferences } from "@psibase/common-lib/account";
 
 import { brand } from "./brand";
+import type { Kept } from "./by-network";
+import { kept } from "./kept";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
@@ -38,14 +42,14 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
     return made;
 };
 const store = {
-    get: (key: string, from: Storage = localStorage) => {
+    get: (key: string, from: Kept = localStorage) => {
         try {
             return from.getItem(key);
         } catch {
             return null;
         }
     },
-    set: (key: string, value: string | null, to: Storage = localStorage) => {
+    set: (key: string, value: string | null, to: Kept = localStorage) => {
         try {
             if (value === null) to.removeItem(key);
             else to.setItem(key, value);
@@ -58,18 +62,25 @@ const store = {
 const startedAt = Date.now();
 
 // ---------------------------------------------------------------------
-// THE INSTALLED APP STARTS WHERE IT WAS PUT AWAY. Done before the dock reads
-// its address (this file is read before main.ts starts): the address is put
-// right, and the dock then does what it does for any address.
+// THE INSTALLED APP STARTS WHERE IT WAS PUT AWAY ON THIS NETWORK. The place
+// is filed by network, so it is read once this load's chain id is in
+// (`pwa.filed`, which main.ts calls before the dock reads its address for
+// whoever is signed in): the address is put right, and the dock then does
+// what it does for any address. Where the id is not had, the place is not
+// read and the app starts at its start address.
+//
+// THE TAB IS MARKED AS STARTED THEN, not before: a load that ended before
+// the id was in (a new build taking over at once) was no launch yet, and
+// the load after it still starts where the app was put away.
 
 const firstOfSession = store.get(SESSION_KEY, sessionStorage) === null;
-store.set(SESSION_KEY, "1", sessionStorage);
-{
-    const to = resumeAt({ standalone: standalone(), first: firstOfSession, path: location.pathname, search: location.search, hash: location.hash, last: store.get(LAST_KEY) });
+const resume = () => {
+    store.set(SESSION_KEY, "1", sessionStorage);
+    const to = resumeAt({ standalone: standalone(), first: firstOfSession, path: location.pathname, search: location.search, hash: location.hash, last: store.get(LAST_KEY, kept.local) });
     if (to) history.replaceState(null, "", to);
-}
+};
 // (`at.active`: the app the dock has in front, as it last drew itself; an address the dock frames nothing for has none.)
-const putAway = () => store.set(LAST_KEY, lastOf(`${location.pathname}${location.search}${location.hash}`, at.active));
+const putAway = () => store.set(LAST_KEY, lastOf(`${location.pathname}${location.search}${location.hash}`, at.active), kept.local);
 document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") putAway();
 });
@@ -378,6 +389,9 @@ void account.ready.then((answer) => {
 // status bar of a phone) is the bar's, in the scheme in use; and the worker
 // is told the network's name and the scheme, for the manifest it sends.
 
+// (NOT FILED BY NETWORK: the name and the scheme the worker was last told, so that it is not told the same twice. It
+// holds nothing of an account, and it is compared with what the bar shows at every draw: on another chain the bar's
+// name is another, and the worker is told.)
 const META_KEY = "home.pwa.meta";
 const metaOf = (name: string) => document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
 const syncLook = () => {
@@ -566,7 +580,7 @@ new MutationObserver(watchPanel).observe(document.body, { attributes: true, attr
 let was: string | null | undefined;
 account.on("change", (who) => {
     if (who && !firefox) void keepStorage();
-    if (!who && was) store.set(LAST_KEY, null);
+    if (!who && was) store.set(LAST_KEY, null, kept.local);
     was = who;
 });
 
@@ -594,6 +608,8 @@ document.addEventListener("click", (event) => {
 const row = (act: string, title: string, about: string, attrs: Record<string, string> = {}) => el("button", { class: "item", type: "button", "data-pwa": act, ...attrs }, el("div", {}, title, el("small", {}, about)));
 
 export const pwa = {
+    /** This load's chain id is in, or is not had: what was kept by network can be read (main.ts `filedBy`). Once for a load. */
+    filed: () => resume(),
     /** The dock drew itself: who is signed in, which app is in front, the network's name as the bar has it. */
     seen(now: { who: string | null; active: string | undefined; network: string }) {
         at = now;
