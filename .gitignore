@@ -3,8 +3,7 @@
 .cache
 .DS_Store
 .nyc_output
-**/.vscode/*
-!/.vscode/extensions.json
+.vscode
 .zed/*
 !.zed/*.sample
 .trunk
