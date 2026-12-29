@@ -1837,6 +1837,13 @@ barred from a statement for ever, because Remove is the ordinary cure for a row 
 and must not cost the account its statement key or the right to have one. THE LAYOUT OF `Account` AND `InitKeys`
 DID NOT MOVE (pins unchanged); only the table is new. STILL OPEN: `initAccount` checks its sender and "no row,
 no tombstone", not that the account was created in the same transaction; whatever calls it must hold to that.
+**The terminal.** A terminal can no longer read a note sealed in the browser until M is handed to it; signing
+in the terminal and sealing FROM the terminal still work. (The terminal's vault refuses the app's own keys in
+words, `rust/clpsi/src/appkeys.rs`; walked: `KeyNotes/e2e/key-roots-terminal.mjs`. Known and wrong meanwhile:
+the terminal view of `notes-x` says "Your account has published no key roots yet" where it means it cannot use
+the app's key. And `auth-sig` pays for `initAccount` as its sender: on a chain where `auth-sig` has no fuel the
+action cannot be sent at all.)
+
 `initAccount`'s only wall is sender == auth-sig, so it is exactly as strong as the chain's producer keys; on a
 chain booted without a block key anyone can send it. (Read: package accounts are under auth-delegate owned by
 `root`, `root` by the producers' strong account, `rust/psibase/src/boot.rs`; the producers' auth counts a
