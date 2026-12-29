@@ -249,7 +249,7 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
          // The rest of the resources go to the credential, to subsidize the `create` action,
          // which could (via hooks) require more resources than the simple default `createAccount` action.
-         // A credential's fuel is the reserve of `cred-sys` named by its id.
+         // A credential's fuel is the reserve of `cred-sys` under the credential's number.
          auto credential_resources = resources - resource_buffers_reserve;
          moveFunds(token, deposit,
               VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, std::to_string(cid)),
