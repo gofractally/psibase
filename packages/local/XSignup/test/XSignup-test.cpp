@@ -332,6 +332,10 @@ namespace
    // token and holds some. Without it (the chain every test shares) nothing
    // bills and there is no invite service, so no invite can be made: what
    // is asked before an invite is the same.
+   //
+   // `inviterPaid` (of a funded network): whether the inviting account was
+   // paid. Without it the account is there with the node's key and holds
+   // nothing: no fuel, no acceptance of the token, no balance.
    struct Fixture
    {
       std::unique_ptr<DefaultTestChain> chain;
@@ -339,7 +343,7 @@ namespace
       int                               sent  = 0;
       std::uint32_t                     token = 0;
 
-      explicit Fixture(bool funded = false)
+      explicit Fixture(bool funded = false, bool inviterPaid = true)
           : chain(funded ? std::make_unique<DefaultTestChain>(fundedPackages())
                          : std::make_unique<DefaultTestChain>()),
             t(*chain)
@@ -365,7 +369,8 @@ namespace
                      .newAccount(inviter, KeySpec::of(key), KeySpec::of(key), std::nullopt)
                      .succeeded());
          REQUIRE(t.http(XSignup::service).get<InviterInfo>("/inviter").ready);
-         payInviter();
+         if (inviterPaid)
+            payInviter();
       }
 
       // THE CHAIN'S TOKEN IS MADE HERE: the base system has none of its
@@ -2538,6 +2543,57 @@ TEST_CASE("x-signup: the operator is told what the inviting account holds and ho
    CHECK(!none.ready);
    CHECK(!none.balance.has_value());
    CHECK(!none.covers.has_value());
+}
+
+// THE FAULT THIS HOLDS OFF (gofractally/psibase#3561): the first page is
+// told sign-up is open while the inviting account cannot pay for one invite.
+// The visitor goes to a provider and back, and only the request for the
+// invite fails: with nothing said before, and nothing a person can act on.
+TEST_CASE("x-signup: sign-up is not open while the inviting account cannot pay for an invite")
+{
+   // A network that bills, with an invite service; a node set to invite;
+   // the inviting account there with the node's key. It holds nothing.
+   Fixture f{true, false};
+   auto    status = [&] { return f.t.http(XSignup::service).get<Why>("/status"); };
+   auto    funds  = [&] { return f.t.http(XSignup::service).get<InviterFunds>("/inviter"); };
+
+   // What the operator is told of it: ready, and what it holds pays for no
+   // invite.
+   {
+      auto told = funds();
+      REQUIRE(told.ready);
+      CHECK(unitsIn(told.balance) == 0);
+      CHECK(unitsIn(told.deposit) == 0);
+      CHECK(unitsIn(told.fuel) == 0);
+      CHECK(told.covers == std::optional<std::uint64_t>{0});
+   }
+
+   // THE FIRST PAGE IS TOLD IT IS NOT OPEN, AND WHY, in words for a person.
+   {
+      auto now = status();
+      CHECK(!now.open);
+      CHECK(now.why ==
+            "Sign-up is not available right now: the account this node invites with cannot pay "
+            "for an invite. Ask someone who has an account to invite you, or come back later.");
+   }
+   // (What an invite would carry is said all the same: the terms are the
+   // node's setting, not what the account holds.)
+   CHECK(f.status().gift == "100");
+
+   // The operator pays the account: fuel, its acceptance of the token,
+   // tokens to give. Open, and no reason is said.
+   f.payInviter();
+   {
+      auto told = funds();
+      REQUIRE(told.covers.has_value());
+      CHECK(*told.covers > 0);
+      auto now = status();
+      CHECK(now.open);
+      CHECK(now.why.empty());
+   }
+   // ... and an invite is made.
+   Key k;
+   CHECK(f.invited(f.begun("dev").ticket, k).id != 0);
 }
 
 TEST_CASE("x-signup: the configuration says the callback address a provider is to be given")
