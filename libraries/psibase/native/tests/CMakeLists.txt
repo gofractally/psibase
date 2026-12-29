@@ -158,6 +158,18 @@ target_link_libraries(ChainLimitsTests PRIVATE psibase Catch2::Catch2WithMain Th
 add_test(NAME ChainLimitsTests COMMAND ChainLimitsTests)
 set_tests_properties(ChainLimitsTests PROPERTIES TIMEOUT 120)
 
+# The claim gas record's row (native table 32) in the node: a service's
+# put and its removal, the put that changes the pair, and the row in a
+# state delta, over doc/consensus/vectors/claim-gas.json (the Rust node
+# runs the same cases; doc/consensus/claims-build.md, 4.2).
+add_executable(ClaimGasTableTests ClaimGasTableTests.cpp)
+target_link_directories(ClaimGasTableTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(ClaimGasTableTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(ClaimGasTableTests PRIVATE
+    PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+add_test(NAME ClaimGasTableTests COMMAND ClaimGasTableTests)
+set_tests_properties(ClaimGasTableTests PROPERTIES TIMEOUT 120)
+
 # The node's answer to a run of `serve` that failed
 # (doc/consensus/host-api.md, section 16).
 add_executable(ServeRefusalTests ServeRefusalTests.cpp)

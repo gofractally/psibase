@@ -8,6 +8,7 @@
 #include <psibase/Failure.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/Watchdog.hpp>
+#include <psibase/claims.hpp>
 #include <psibase/finally.hpp>
 
 namespace psizam::detail
@@ -21,6 +22,42 @@ namespace psibase
    struct TransactionContextImpl;
    struct VerifyCallOpen;
 
+   // WHAT THE CHECK OF A TRANSACTION'S PROOFS LEFT FOR ITS RUN
+   // (doc/consensus/claims-build.md, 4.2, G6: a put that changes the
+   // claim gas pair is held to the proofs of the transaction that makes
+   // it). The Rust node's `ProofsOf`.
+   struct ProofsOf
+   {
+      enum Kind
+      {
+         // No transaction whose proofs this node checked is being run:
+         // the block's start, a callback, a query, anything a node runs
+         // for itself. Such a run changes no pair.
+         unchecked,
+         // The transaction being run, accepted by the check of its
+         // proofs: its budget and what each claim's run left.
+         checked,
+         // A transaction of a block that a node executes without running
+         // the code of its claims: a node that takes the producers' word
+         // for proofs. What it knows of the transaction with no run, the
+         // budget it states and how many claims it has, is held to the
+         // two parts of the rule that need no more; the two that need
+         // what the runs left are the producers' word.
+         notRun,
+         // The rule is not this run's to ask: a node's trial run of a
+         // transaction decides no block, and has no check of its proofs
+         // in hand.
+         notJudged,
+      };
+      Kind kind = unchecked;
+      // The transaction's claimBudget (checked, notRun)
+      std::uint16_t budget = 0;
+      // What each claim's run left, in the order of the claims (checked)
+      std::vector<claim_gas::Run> runs;
+      // How many claims the transaction has (notRun)
+      std::size_t claims = 0;
+   };
+
    // TODO: handle unpacking within TransactionContext?
    //       * Verify unpack of signed, no extra fields
    //       * Allow inner Transaction to have extra fields; transact should verify instead
@@ -33,6 +70,13 @@ namespace psibase
       ConfigRow                           config;
       // Counted by kvPut and kvRemove; read by kvGetStorageUsage
       StorageUsage                        storageUsage;
+      // What the check of this transaction's proofs left (ProofsOf). No
+      // caller says anything else yet than a trial run's notJudged: the
+      // one function that checks all the proofs of a transaction and
+      // keeps what each run left is not built in this node
+      // (doc/consensus/claims-build.md, 4.3), so here no put changes the
+      // claim gas pair.
+      ProofsOf                            proofs;
       std::uint32_t                       remainingStack = 0;
       // Gas: what the service the node enters next may use, counted by the
       // engine (WasmCache::metered). Set by what runs a service under a gas

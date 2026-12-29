@@ -295,6 +295,7 @@ namespace psibase
    //   12 scheduledSnapshot  the form, the key
    //   25 deltaCommit        the form, the key (the node alone writes
    //   26 deltaAttest        these; they are state as the others are)
+   //   32 claim gas          the form, the key (never removed)
    //   34 code entries       the canonical form (codeEntriesRowRefusal):
    //                         the form, the key, the account, the entries
    //   any other             refused
@@ -309,6 +310,42 @@ namespace psibase
    // The removal of a row of `native` likewise: the key is of one of the
    // tables above.
    void verifyNativeRemovalOfDelta(std::span<const char> key);
+
+   // THE CLAIM GAS RECORD'S ROW (native table 32,
+   // doc/consensus/claims-build.md, 4.2). The texts of a put for the
+   // row's form and its key, and of its removal; the texts of the
+   // record's own rule are the library's (claim_gas::NotWritten). The
+   // Rust node's CLAIM_GAS_ROW_FORMAT, CLAIM_GAS_ROW_KEY and
+   // CLAIM_GAS_ROW_REMOVED; `table.removed` of
+   // doc/consensus/vectors/claim-gas.json.
+   inline constexpr std::string_view claimGasRowFormat  = "ClaimGasRow has invalid format";
+   inline constexpr std::string_view claimGasRowKey     = "ClaimGasRow has incorrect key";
+   inline constexpr std::string_view claimGasRowRemoved = "the claim gas record is not removed";
+
+   // A service's put of the row of the claim gas record, in the block
+   // with the number `block`, where `existing` is the row under `key`
+   // before the put. In this order: the row's form (G1) and its key (G2);
+   // then the record's own rule, which is the library's
+   // (claim_gas::written, G3 to G5): a put that keeps the pair in force
+   // keeps the whole record, and one that changes the pair is made no
+   // sooner than 1,048,576 blocks after the last change and is the record
+   // changed in this block. No value of the limit or the setup is
+   // refused. Throws with the text of the first that fails; a refusal
+   // fails the put and its transaction. What a put that CHANGES the pair
+   // is held to besides (G6: the proofs of the transaction that makes it)
+   // is asked where the put is made, of the context that makes it. The
+   // twin is native_functions::verify_claim_gas_put, held to the same
+   // cases (`table.puts` of doc/consensus/vectors/claim-gas.json).
+   void verifyClaimGasPut(std::span<const char>                key,
+                          std::span<const char>                value,
+                          std::optional<std::span<const char>> existing,
+                          BlockNum                             block);
+
+   // The claim gas record of the state `database` reads: the row of
+   // native table 32, or the default record where the chain never wrote
+   // one. A row that is not a row of the table is an error: no put and no
+   // delta leaves one. The twin is native_functions::claim_gas_record.
+   claim_gas::Record claimGasRecord(Database& database);
 
    // WHAT A ROW COSTS in the count of storage
    // (doc/consensus/storage-billing.md): storageCost of its key and its

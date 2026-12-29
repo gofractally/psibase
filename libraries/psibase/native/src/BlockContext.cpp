@@ -1055,6 +1055,11 @@ namespace psibase
                // what it needs is outside it (BillingPause), bounded on its own
                // (WasmCache::speculativeCompileWait).
                tc.speculativeRun = true;
+               // A trial run decides no block and has no check of the
+               // transaction's proofs in hand: the one rule that asks for
+               // it (a put that changes the claim gas pair, G6) is asked
+               // where the transaction is applied.
+               tc.proofs.kind = ProofsOf::notJudged;
                db.checkoutEmptySubjective();
                auto _ =
                    psibase::finally{[&]

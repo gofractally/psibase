@@ -931,6 +931,76 @@ namespace psibase
          }
       }
 
+      // THE ROW OF THE CLAIM GAS RECORD (native table 32,
+      // doc/consensus/claims-build.md, 4.2) that `value` under `key` is:
+      // its bytes exactly a packing of the row (G1), its key the table's
+      // one key (G2). The Rust node's `verify_claim_gas_row`, and its two
+      // texts.
+      ClaimGasRow verifyClaimGasRow(std::span<const char> key, std::span<const char> value)
+      {
+         check(psio::validate_strict<ClaimGasRow>(psio::pssz{}, value).ok(), Cause::argument,
+               claimGasRowFormat);
+         auto row          = psio::from_pssz<ClaimGasRow>(psio::trusted{value});
+         auto expected_key = psio::to_key(ClaimGasRow::key());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               Cause::argument, claimGasRowKey);
+         return row;
+      }
+
+      // The record a chain is held to whose row of the claim gas record is
+      // `row`: the default record where it has none. A row that is no row
+      // of the table is one no put and no delta leaves (each is held to
+      // the row's form): it is the node's own failure and no refusal of
+      // what a service did. (The Rust node says `row does not decode: `
+      // and its reader's words.)
+      claim_gas::Record claimGasRecordOf(std::optional<std::span<const char>> row)
+      {
+         if (!row)
+            return claim_gas::defaultRecord;
+         check(psio::validate_strict<ClaimGasRow>(psio::pssz{}, *row).ok(),
+               "row does not decode: the row of the claim gas record is no ClaimGasRow");
+         return psio::from_pssz<ClaimGasRow>(psio::trusted{*row}).record();
+      }
+
+      // G6 (doc/consensus/claims-build.md, 4.2): whether the transaction a
+      // context runs may make the put that changes the claim gas pair to
+      // `put`. It has a claim, and its own proofs are accepted under the
+      // pair it writes as they were under the pair in force, by what the
+      // check of its proofs left: the runs are not made again (the
+      // library's claim_gas::changedBy). A run that is no transaction
+      // whose proofs were checked changes no pair.
+      //
+      // The rule refuses for four things, in this order: the transaction
+      // has no claim; its budget does not cover its setups under the pair
+      // written; one of its runs is over what that leaves; its runs
+      // together are. The first two need no run: a node that ran no code
+      // of the transaction's claims asks those two (ProofsOf::notRun), by
+      // the same function, with runs that used nothing; the last two it
+      // takes on the producers' word. The Rust node's
+      // `claim_gas_changed_by`.
+      void claimGasChangedBy(claim_gas::Pair put, const ProofsOf& proofs)
+      {
+         std::optional<claim_gas::NotWritten> answer;
+         switch (proofs.kind)
+         {
+            case ProofsOf::notJudged:
+               return;
+            case ProofsOf::unchecked:
+               answer = claim_gas::NotWritten{.kind = claim_gas::NotWritten::noClaim};
+               break;
+            case ProofsOf::checked:
+               answer = claim_gas::changedBy(put, proofs.budget, proofs.runs);
+               break;
+            case ProofsOf::notRun:
+               answer = claim_gas::changedBy(put, proofs.budget,
+                                             std::vector<claim_gas::Run>(proofs.claims));
+               break;
+         }
+         if (answer)
+            fail(Cause::argument, to_string(*answer));
+      }
+
       void verifyWriteConstrained(TransactionContext&               context,
                                   std::span<const char>                key,
                                   std::span<const char>                value,
@@ -960,6 +1030,16 @@ namespace psibase
          {
             if (auto refusal = indexConfigRowRefusal(key, value))
                fail(Cause::argument, *refusal);
+         }
+         else if (table == claimGasTable)
+         {
+            verifyClaimGasPut(key, value, existing, context.blockContext.current.header.blockNum);
+            // G6, after G5 and like it before the put's condition is
+            // looked at: a put whose pair differs from the record there is
+            // held to the proofs of the transaction that makes it.
+            const auto put = psio::from_pssz<ClaimGasRow>(psio::trusted{value}).record();
+            if (!(put.current == claimGasRecordOf(existing).current))
+               claimGasChangedBy(put.current, context.proofs);
          }
          else if (table == codeEntryTable)
             verifyCodeEntriesRow(key, value);
@@ -1145,14 +1225,16 @@ namespace psibase
       // doc/consensus/delta-set-attestation.md, section 9) or is not a
       // table of this database: a service neither puts nor removes there.
       // An account's row of code entries (34) is put and removed by a
-      // service: an account with no entry has no row.
+      // service: an account with no entry has no row. The row of the
+      // claim gas record (32) is put by a service and removed by nothing
+      // (verifyRemoveConstrained, verifyNativeRemovalOfDelta).
       bool serviceWrittenNativeTable(NativeTableNum table)
       {
          return table == statusTable || table == codeTable || table == codeByHashTable ||
                 table == configTable || table == transactionWasmConfigTable ||
                 table == proofWasmConfigTable || table == notifyTable ||
                 table == scheduledSnapshotTable || table == indexConfigTable ||
-                table == codeEntryTable;
+                table == claimGasTable || table == codeEntryTable;
       }
 
       // The removal of a row of `native` (of a key with no row nothing is
@@ -1168,6 +1250,9 @@ namespace psibase
          check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
          check(serviceWrittenNativeTable(table), Cause::argument, "Unrecognized key in nativeConstrained");
+         // A chain that has set its pair does not fall back to the default
+         // record (doc/consensus/claims-build.md, 4.2).
+         check(table != claimGasTable, Cause::argument, claimGasRowRemoved);
          if (table == codeTable)
             verifyRemoveCodeRow(context, key, value);
          else if (table == codeByHashTable)
@@ -1272,6 +1357,28 @@ namespace psibase
       }
    }  // namespace
 
+   // A service's put of the row of the claim gas record
+   // (NativeFunctions.hpp). In this order: the row's form (G1) and its
+   // key (G2); then the record's own rule, which is the library's
+   // (claim_gas::written, G3 to G5).
+   void verifyClaimGasPut(std::span<const char>                key,
+                          std::span<const char>                value,
+                          std::optional<std::span<const char>> existing,
+                          BlockNum                             block)
+   {
+      const auto row = verifyClaimGasRow(key, value);
+      // (the key is the table's one key: `existing` is the record's row)
+      const auto before = claimGasRecordOf(existing);
+      if (auto refusal = claim_gas::written(before, row.record(), block))
+         fail(Cause::argument, to_string(*refusal));
+   }
+
+   claim_gas::Record claimGasRecord(Database& database)
+   {
+      const auto key = psio::to_key(ClaimGasRow::key());
+      return claimGasRecordOf(database.kvGetRaw(ClaimGasRow::db, key));
+   }
+
    // A row of `native` that reaches the store without a block that writes
    // it (NativeFunctions.hpp). The tables are those of
    // verifyWriteConstrained and the three the node alone writes; each is
@@ -1322,6 +1429,11 @@ namespace psibase
          verifyDeltaAttestRow(key, value);
       else if (table == recentBlockTable)
          verifyRecentBlockRow(key, value);
+      else if (table == claimGasTable)
+         // (the row alone is looked at: its form and its key. What a put
+         // in a block is held to besides needs the row before and the
+         // block, which a delta does not have.)
+         verifyClaimGasRow(key, value);
       else if (table == codeEntryTable)
          verifyCodeEntriesRow(key, value);
       else if (table == deploymentTable)
@@ -1332,7 +1444,9 @@ namespace psibase
 
    // (A row of the record of recent blocks is never removed: its table is
    // not among these. A row of the deployment tree is, where a leaf goes
-   // or a fork is taken out: it is held to its key.)
+   // or a fork is taken out: it is held to its key. The row of the claim
+   // gas record is never removed either: no block removes it, so the
+   // delta of no block has its removal.)
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;
@@ -1343,8 +1457,8 @@ namespace psibase
          verifyDeploymentRow(key, std::nullopt);
          return;
       }
-      check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
-                table == deltaAttestTable,
+      check((serviceWrittenNativeTable(table) && table != claimGasTable) ||
+                table == deltaCommitTable || table == deltaAttestTable,
             Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
