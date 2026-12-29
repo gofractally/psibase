@@ -791,6 +791,11 @@ class TestConsensusRecord(unittest.TestCase):
             time.sleep(0.5)
         waiting(self, a2, 0)
         self.assertNotIn('--skip-consensus-record-wait was given', read_log(a2))
+        # The last block of the producer that is gone is a new block for
+        # a moment more (new_block takes one of the last second), and a2
+        # has it from b. So the chain is at rest first, at the node a2 has
+        # its blocks from, and then no block comes.
+        b.wait(no_new_blocks())
         with self.assertRaises(TimeoutError):
             a2.wait(new_block(), timeout=5)
 
