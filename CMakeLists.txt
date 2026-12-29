@@ -2651,7 +2651,7 @@ psibase_package(
         #   packages/system/VirtualServer/plugin/src/lib.rs:181
         explorer
         # Let through by packages/user/Sites/plugin/src/lib.rs:68; named by the dock's page,
-        #   packages/user/Home/ui/src/asks.ts:21
+        #   packages/user/Home/ui/src/asks.ts:23
         profiles
         # Let through by packages/user/Sites/plugin/src/lib.rs:68
         branding

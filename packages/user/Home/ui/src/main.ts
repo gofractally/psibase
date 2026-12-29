@@ -58,7 +58,7 @@ import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLe
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, makeWaysAsker, menuOffers, roles, tellRole } from "./roles-hooks";
 import { accountWayRows } from "./account-ways";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
-import { PROFILE_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
+import { PROFILE_APP, WALLET_APP, dockMayAsk, mayAskApps, throughHome } from "./asks";
 // (Which app bills is the chain's word: no such service is named here.)
 import { askBilling, billing, keyWords } from "./billing";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
@@ -1660,6 +1660,9 @@ const noteCards = (cards: readonly StoreCard[]) => {
         takeList();
         drawLauncher();
     }
+    // (The store has named the app the balance is asked of: it is watched from now on, where the figures are shown
+    // already and the fuel has named its token. The chain is not asked here: the store's answers are no reason to.)
+    if (figuresShown) openMoney();
     // (The store has named the app that bills: its row of the account's panel is a link from now on. `fuelRows`)
     if (figuresShown && cards.some((card) => card.account === fuelApp())) drawPanels();
 };
@@ -2306,13 +2309,14 @@ const homeAsked = (app: string) => {
 //
 // THE NETWORK'S PANEL: the open apps, each with its close (net-panel.ts), then Home and
 // "Get more apps". THE ACCOUNT'S PANEL: who it is; its fuel, as ONE row (a link to the billing app's page where the
-// dock lists that app); the other accounts of this device; the rows that make an account under an auth service and
-// "Log in to another account"; Profile, Account & keys, Settings, Sign out.
+// dock lists that app); its balance of the system token and of no other; the other accounts of this device; the rows
+// that make an account under an auth service and "Log in to another account"; Profile, Account & keys, Settings,
+// Sign out.
 //
-// THE FUEL is the account's own. The dock asks the app that says it,
-// through the one supervisor (the dock's hooks), and shows what that
-// app's client plugin answers: no amount is worked out here except the
-// one percentage (desk.ts `fuelPercent`).
+// THE FIGURES (fuel, balance) are the account's own. The dock asks the app
+// that owns each, through the one supervisor (the dock's hooks), and shows
+// what that app's client plugin answers: no amount is worked out here
+// except the one percentage (desk.ts `fuelPercent`).
 //
 // WHICH APP THE FUEL IS ASKED OF IS THE CHAIN'S WORD (billing.ts): no
 // billing service is named here. Where the chain names none, nobody bills:
@@ -2338,6 +2342,8 @@ const accountSettingsPath = (account: string) => `/${account}/profile`;
 let fuel: { percent: number } | "none" | undefined;
 /** The account's fuel when full, in digits, as the billing app last said it (for the share a background transaction used: `drawBackground`). */
 let fuelFull = "";
+/** The account's balance of the system token, as the wallet's plugin writes it, with the token's own name ("40.0000 psi"). */
+let money: string | undefined;
 /**
  * THE ACCOUNT'S PUBLISHED KEYS, ONE AN APP (packages/user/KeyRoots/APP-KEYS-DESIGN.md): what others seal to for the
  * account in that app. An app's key is published with something the person does in the app; HERE THE PERSON SEES
@@ -2574,6 +2580,8 @@ const keyRowsList = (): Node[] => {
         ...unread,
     ];
 };
+/** The system token: the one the network bills in, as the billing app says. 0: not known. */
+let sysToken = 0;
 /**
  * WHICH APP BILLS, AS THE CHAIN NAMES IT (billing.ts): asked through the dock's own host for the account signed in,
  * where it is not known. An app, or "nobody bills", once answered is this load's. A READ THAT FAILED IS NOT "NOBODY":
@@ -2586,48 +2594,79 @@ const fuelApp = () => billed.app ?? "";
 /** What that app is called, as the dock calls an app (its account, where it knows no name for it). */
 const fuelName = () => appOf(fuelApp())?.name || `@${fuelApp()}`;
 /**
- * THE FUEL IS WATCHED (the dock's hooks: a live query of the billing app's plugin, which answers again whenever the
- * figure changes). Nothing here asks a second time, and nothing runs on a clock. `fuelWatch`: the way to stop it.
- * `fuelAgain`: where the last thing the watch was handed is a failure, the way to open it again: taken when the
- * person opens their panel, and when they act as themselves again (`watchFigures`).
+ * THE FUEL AND THE BALANCE ARE WATCHED (the dock's hooks: each a live query of its app's plugin, which answers again
+ * whenever the figure changes). Nothing here asks a second time, and nothing runs on a clock. `…Watch`: the way to
+ * stop each. `moneyToken`: the token the balance's is open for (the one the fuel names). `…Again`: where the last
+ * thing a watch was handed is a failure, the way to open it again: taken when the person opens their panel, and when
+ * they act as themselves again (`watchFigures`).
  * WHILE THERE IS NO ANSWER, OR THE ANSWER IS A FAILURE, NO FIGURE IS SHOWN: a figure that is not being followed is
  * not left standing.
  */
 let fuelWatch: (() => void) | undefined;
+let moneyWatch: (() => void) | undefined;
+let moneyToken = 0;
 let fuelAgain: (() => void) | undefined;
-/** Why the fuel could not be read, in the watch's own words; undefined: it was (or has not answered yet). THE FIGURE AS LAST SEEN STAYS beside it: which of the two its place shows is `placeShows`. */
+let moneyAgain: (() => void) | undefined;
+/** Why the fuel, and the balance, could not be read, in the watch's own words; undefined: it was (or has not answered yet). THE FIGURE AS LAST SEEN STAYS beside it: which of the two a place shows is `placeShows`. */
 let fuelCant: string | undefined;
+let moneyCant: string | undefined;
 /** Whether the page's host, and the host behind each of the dock's channels, is connected to the network, as that host says it (host-link.ts). */
 const link = hostLink(DOCK_APP);
 /** THE SHORT REASONS, each the answering app's own, as a person would say it. */
 // (`apps`: the network could not be asked which apps it starts an account with. Who answers that is the chain itself, no app.)
-const CANT = { store: "Can't reach the App Store", apps: CANT_APPS } as const;
+const CANT = { money: "Can't reach the wallet", store: "Can't reach the App Store", apps: CANT_APPS } as const;
 /** (The fuel's: the billing app by the name the dock calls it.) */
 const cantFuel = () => `Can't reach ${fuelName()}`;
 /** The reason and the one press, as a row in the value's own place. `which`: what its press opens again. */
-const cantRow = (why: string, which: "fuel" | "store" | "apps", id?: string) =>
+const cantRow = (why: string, which: "fuel" | "money" | "store" | "apps", id?: string) =>
     el("button", { class: "item cant", type: "button", ...(id ? { id } : {}), "data-do": "again", "data-again": which }, el("span", { class: "dot notice", "aria-hidden": "true" }), el("span", { class: "why" }, why), el("span", { class: "again" }, "Try again"));
 /** Whether the fuel could not be read of the app that bills, and its place says so (the host is connected; the app does not say that the network does not bill). */
 const fuelIsCant = () => !!fuelApp() && fuel !== "none" && placeShows(fuelCant, link.dark(fuelApp())) === "cant";
 /** The first of the account's menu rows that could not start, as its short reason; "": none, or the host is not connected (then nothing is marked: the words "No network" say so). */
-const menuCant = (): string => (rolePath.length ? "" : fuelIsCant() ? cantFuel() : "");
-/** Whether the figures were shown for this account yet: from then on the chain's word on who bills is asked for again where it is not read (`onHostState`), and the fuel's row is drawn again when the store names its app (`noteCards`). */
+const menuCant = (): string =>
+    rolePath.length ? "" : fuelIsCant() ? cantFuel() : isListed(WALLET_APP) && placeShows(moneyCant, link.dark(WALLET_APP)) === "cant" ? CANT.money : "";
+/** Whether the figures were shown for this account yet: from then on the chain's word on who bills is asked for again where it is not read (`onHostState`), the balance is opened as soon as the store names the wallet, and the fuel's row is drawn again when the store names its app (`noteCards`). */
 let figuresShown = false;
-/** The fuel is watched no longer (a role is in use, or this device's supervisor is not the account's: nothing is asked then). */
+/** Neither is watched any longer (a role is in use, or this device's supervisor is not the account's: nothing is asked then). */
 const stopFigures = () => {
     fuelWatch?.();
-    fuelWatch = fuelAgain = undefined;
-    fuelCant = undefined;
+    moneyWatch?.();
+    fuelWatch = moneyWatch = fuelAgain = moneyAgain = undefined;
+    fuelCant = moneyCant = undefined;
+    moneyToken = 0;
 };
 /** Whether the account's own figures may be watched now. (IN A ROLE NOTHING IS: no bar is shown for a role, and the figures are the person's, not the role's.) */
 const figuresMay = () => !!carry && !!who && apart === undefined && !rolePath.length;
 
-/** The fuel is opened where it is not watched and may be; the bar is drawn with each answer as it comes. */
+/** The balance is watched, once the fuel has named the token it is in: opened where it is not open (or is open for another token). */
+const openMoney = () => {
+    const as = who;
+    if (!figuresMay() || !sysToken || !isListed(WALLET_APP) || (moneyWatch && moneyToken === sysToken)) return;
+    moneyWatch?.();
+    moneyAgain = undefined;
+    moneyToken = sysToken;
+    moneyWatch = hooks.money(sysToken)((now) => {
+        if (who !== as) return;
+        moneyAgain = now.error?.retry;
+        // Not read: the amount as last seen stays, and which of the two its place shows is `placeShows`. (Said where somebody looking can read it.)
+        if (now.error) {
+            console.debug(`dock: the balance of ${as} was not read: ${now.error.reason}`);
+            moneyCant = now.error.reason;
+        } else if (now.data === undefined) return;
+        else {
+            moneyCant = undefined;
+            money = now.data ? `${now.data.amount} ${now.data.label}`.slice(0, 48) : undefined;
+        }
+        drawTop();
+        drawPanels();
+    });
+};
+/** Each of the two that is not watched is opened, where it may be; the bar is drawn with each answer as it comes. */
 const openFigures = () => {
     const as = who;
     if (!figuresMay()) return;
     // WHICH APP BILLS IS NOT READ (not asked yet, or its read failed): the chain is asked, and with its answer the
-    // fuel is opened. A read that fails opens nothing and draws nothing; the next call here asks again.
+    // figures are opened. A read that fails opens nothing and draws nothing; the next call here asks again.
     if (billed.app === undefined)
         return void billed.read().then((named) => {
             if (named === undefined || who !== as) return;
@@ -2654,17 +2693,20 @@ const openFigures = () => {
                     const percent = fuelPercent(now.data.balance, now.data.capacity);
                     fuel = percent === undefined ? undefined : { percent };
                     fuelFull = now.data.capacity;
+                    if (now.data.token) sysToken = now.data.token;
                 }
             }
             drawTop();
             drawPanels();
+            openMoney();
         });
+    openMoney();
 };
 /**
- * THE FUEL IS SHOWN FROM NOW ON, AND WATCHED: when the dock has started as the account, when the person opens
+ * THE FIGURES ARE SHOWN FROM NOW ON, AND WATCHED: when the dock has started as the account, when the person opens
  * their panel, and when they act as themselves again (a role was left, this device's supervisor is the account's
- * again). Not watched, it is opened; being answered, or with a failure as its last answer, it is left as it is:
- * a failure is opened again by the person's "Try again" in its place (`again`), or when the host says it is
+ * again). One that is not watched is opened; one that is being answered, or whose last answer was a failure, is left
+ * as it is: a failure is opened again by the person's "Try again" in its place (`again`), or when the host says it is
  * connected again (`onHostState`). Never by a clock.
  */
 const watchFigures = () => {
@@ -2681,6 +2723,7 @@ const watchFigures = () => {
  */
 const again = (which: string | undefined) => {
     if (which === "fuel") fuelAgain?.();
+    else if (which === "money") moneyAgain?.();
     else if (which === "store") storeAgain();
     // (The network's starting grid: asked of the chain again.)
     else if (which === "apps") askStart();
@@ -2709,6 +2752,10 @@ const onHostState = (app: string, status: string, session: number | undefined) =
         if (app === fuelApp() && fuelAgain) {
             fuelCant = undefined;
             fuelAgain();
+        }
+        if (app === WALLET_APP && moneyAgain) {
+            moneyCant = undefined;
+            moneyAgain();
         }
         if (app === STORE_APP) {
             if (listAgain) storeCant = undefined;
@@ -3789,6 +3836,17 @@ const fuelRows = (): Node[] => {
         ? [el("button", { class: "item fuel-row", type: "button", id: "me-fuel", "data-open": app, "data-path": GET_RESOURCES, title: `Opens ${fuelName()}` }, el("div", { class: "line" }, figure, el("span", { class: "dim" }, "Get resources ›")), ...only(fuelLine()))]
         : [el("div", { class: "item fuel-row", id: "me-fuel" }, el("div", { class: "line" }, figure), ...only(fuelLine()))];
 };
+/**
+ * THE SYSTEM TOKEN, and no other: the amount and the token's own name, as the wallet says them.
+ * (THE ROW STANDS FROM THE PANEL'S FIRST PICTURE, its amount filled in when it is read: a row that appeared
+ * a moment after the panel opened moved every row under it down by one, under the pointer.)
+ */
+const moneyRows = (): Node[] =>
+    !isListed(WALLET_APP)
+        ? []
+        : placeShows(moneyCant, link.dark(WALLET_APP)) === "cant"
+          ? [cantRow(CANT.money, "money", "me-money")]
+          : [el("button", { class: "item", type: "button", id: "me-money", "data-open": WALLET_APP }, el("span", { class: "name" }, money ?? "\u00a0"), el("span", { class: "grow" }), el("span", { class: "dim" }, "Wallet ›"))];
 
 const mePanel = (): (Node | string)[] => {
     if (!who) return [];
@@ -3796,8 +3854,8 @@ const mePanel = (): (Node | string)[] => {
     const rest = account.accounts.filter((name) => name !== who);
     // (NO NETWORK: the words the bar's button led to, as the panel's first line, while the page's own host is not connected.)
     const off = networkWords(link.down);
-    // (The account's fuel, and the rule under it where it is drawn.)
-    const figures = fuelRows();
+    // (The account's figures, and the rule under them where there is one of them.)
+    const figures = [...fuelRows(), ...moneyRows()];
     return [
         ...(off ? [el("p", { class: "said", id: "panel-off", role: "status" }, off)] : []),
         el("div", { class: "item", id: "me-who" }, mark(who, who, "avatar big"), el("div", {}, el("b", {}, acct(who)), el("small", {}, "Signed in, for every app here"))),
@@ -5741,6 +5799,7 @@ const start = (account_: string | null) => {
     stopWatches();
     carry?.forgetOwn();
     fuel = undefined;
+    money = undefined;
     figuresShown = false;
     rows = undefined;
     changedKeys = [];
@@ -5752,6 +5811,7 @@ const start = (account_: string | null) => {
     rowBusy = "";
     rowSaid = "";
     rowsUnread = false;
+    sysToken = 0;
     active = undefined;
     stray = undefined;
     pending = undefined;
@@ -5881,7 +5941,7 @@ const start = (account_: string | null) => {
         // waiting: what-goes.ts `carrying`, by the same word of `serves` and what the dock knows now.
         carrying: (app) => carryingFor(app, mayShow(app) || app === DOCK_APP, knownNow()),
         parted: () => apart !== undefined,
-        // THE DOCK'S OWN QUESTIONS go to any app the store lists (the store itself), to the
+        // THE DOCK'S OWN QUESTIONS go to any app the store lists (the balance, the store itself), to the
         // dock's own plugin, to an auth service on the stack in use (listened to for a change of members,
         // `hearMembers`), to the app the chain names as the one that bills (the fuel), and to four of the
         // network's own, listed or not. WHICH, AND WHY EACH, is asks.ts
@@ -5894,8 +5954,8 @@ const start = (account_: string | null) => {
         // (What the supervisor's frame said that the dock did not take, a question about background transactions on a channel that is not its app's page: said where somebody looking can read it.)
         dropped: (why) => console.warn(`dock: ${why}`),
     });
-    // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, a
-    // listing changed, an account named another node - comes with what is watched: hooks-live.ts.)
+    // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its
+    // balance moved, a listing changed, an account named another node - comes with what is watched: hooks-live.ts.)
     hooks.connect(carry);
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {
@@ -6170,7 +6230,7 @@ const onDevice = (user: string) => {
     get apart() {
         return apart;
     },
-    /** What the bar has open ("net", "me"), and the account's fuel in percent ("none": the network does not bill). */
+    /** What the bar has open ("net", "me"), the account's fuel in percent ("none": the network does not bill), and its balance of the system token as shown. */
     get panel() {
         return panel ?? null;
     },
@@ -6180,6 +6240,9 @@ const onDevice = (user: string) => {
     /** The app the chain names as the one that bills ("none": it names none; null: its word is not read). */
     get billing() {
         return billed.app === undefined ? null : (billed.app ?? "none");
+    },
+    get money() {
+        return money ?? null;
     },
     /** The account's published keys, an app each, as the supervisor's frame said (null: not said); the app whose row is being removed. */
     get keyRows() {

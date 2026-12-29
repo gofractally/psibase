@@ -12,6 +12,7 @@ const watching = <T>(watch: Watch<T>) => {
 /** Everything watched, by its name. */
 const WATCHED: [Watched, (hooks: HomeHooks & BackgroundHooks) => Watch<unknown>][] = [
     ["fuel", (h) => h.fuel("vserver")],
+    ["money", (h) => h.money(1)],
     ["changedKeys", (h) => h.changedKeys],
     ["rolesOf", (h) => h.rolesOf("alice1")],
     ["apps", (h) => h.apps("", "")],
@@ -34,6 +35,8 @@ describe("the dummy's sample: one person's dock", () => {
         const got = (watch: Watch<unknown>) => watching(watch).items;
         // (The fuel, of the app the sample's chain names as the one that bills.)
         expect(got(hooks.fuel(data.billing))).toEqual([{ pending: false, followed: true, data: data.fuel }]);
+        expect(got(hooks.money(1))).toEqual([{ pending: false, followed: true, data: { amount: "40.0000", label: "psi" } }]);
+        expect(got(hooks.money(2))[0].data).toBeNull();
         expect(got(hooks.changedKeys)[0].data).toEqual(data.changedKeys);
         expect(got(hooks.rolesOf("alice1"))[0].data).toEqual(data.roles.alice1);
         expect(got(hooks.rolesOf("bakery5"))[0].data).toEqual([]);

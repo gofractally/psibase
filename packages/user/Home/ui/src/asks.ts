@@ -18,6 +18,8 @@ export type Who = string | null | undefined;
 // THE APPS WHOSE CLIENT PLUGINS THE DOCK ASKS BY NAME, as each app's own view (hooks-live.ts asks; `dockMayAsk`, below,
 // says which apps the dock's own questions may go to). The store's is in store.ts (`STORE_APP`); the dock's own in carry.ts.
 // (THE APP THAT BILLS IS NOT AMONG THEM: which app says the account's fuel is the chain's word, billing.ts.)
+/** The app whose plugin says a balance. */
+export const WALLET_APP = "tokens";
 export const PROFILE_APP = "profiles";
 export const KEY_ROOTS_APP = "key-roots";
 export const HOSTS_APP = "hosts";
@@ -27,7 +29,7 @@ export const REGISTRY_APP = "roles";
 /**
  * WHICH APPS' PLUGINS THE DOCK'S OWN QUESTIONS MAY GO TO, with what the dock's page knows of `app` (main.ts hands
  * it; the dock's carrier holds every question, channel and live query of the dock's own to it: carry.ts `asks`):
- * - `listed`: an app the store lists (the store itself).
+ * - `listed`: an app the store lists (the balance, the store itself).
  * - `dock`: the dock itself, whose own plugin keeps its settings file.
  * - `onStack`: an auth service on the stack of roles in use, listened to for a change of members.
  * - `bills`: the app the chain names as the one that bills (billing.ts), asked the account's fuel, LISTED IN THE STORE

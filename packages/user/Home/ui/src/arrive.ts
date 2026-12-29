@@ -334,8 +334,9 @@ export type Carried = {
     asker?: string;
     /**
      * How it came about where no page asked and it was not an address: "pressed": THE PERSON PRESSED A ROW OF THE
-     * DOCK'S OWN for it (the billing app, Profile, on a network that does not start an account with them): nobody
-     * sent them anywhere. "removed": the app was in front when it left the account's list (main.ts `dropGone`).
+     * DOCK'S OWN for it (the billing app, the wallet, Profile, on a network that does not start an account with
+     * them): nobody sent them anywhere.
+     * "removed": the app was in front when it left the account's list (main.ts `dropGone`).
      * "silent": it was in front as one of the network's own pages (`isNetworksOwn`: framed without being in the
      * account's list), its page never came up in the dock's frame, and the frame was taken away (main.ts `slotIs`,
      * `dropGone`). It was not in the list, so it is said as a pressed row is ("is not one of your apps", never "no

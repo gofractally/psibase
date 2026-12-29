@@ -17,6 +17,7 @@ import { loadSchema, prepareArtifact } from "../../../../external/psio/js/src/in
 const SCHEMAS: Record<string, string> = {
     appstore: path.resolve(__dirname, "../../AppStore/client-plugin/api/schema.bin"),
     profiles: path.resolve(__dirname, "../../Profiles/client-plugin/api/schema.bin"),
+    tokens: path.resolve(__dirname, "../../Tokens/client-plugin/api/schema.bin"),
     vserver: path.resolve(__dirname, "../../../system/VirtualServer/client-plugin/schema.bin"),
 };
 

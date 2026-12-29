@@ -10,10 +10,12 @@ import appsQuery from "./queries/appstore/apps.graphql";
 import categoriesQuery from "./queries/appstore/categories.graphql";
 import featuredQuery from "./queries/appstore/featured.graphql";
 import providerQuery from "./queries/profiles/provider.graphql";
+import moneyQuery from "./queries/tokens/money.graphql";
 import fuelQuery from "./queries/vserver/fuel.graphql";
 
 export const PREPARED: Queries = {
     fuel: loadPrepared(fuelQuery),
+    money: loadPrepared(moneyQuery),
     provider: loadPrepared(providerQuery),
     featured: loadPrepared(featuredQuery),
     categories: loadPrepared(categoriesQuery),
