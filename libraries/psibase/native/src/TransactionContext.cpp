@@ -1231,7 +1231,7 @@ namespace psibase
       // (The instances of an open verify call are not alt: they take the
       // memories after those of the caller's own that are kept aside.)
       auto  memidx = impl->altMode ? blockContext.systemContext.executionMemories.size() -
-                                         impl->altExecContexts.size() - 1
+                                        impl->altExecContexts.size() - 1
                                    : asideOwn + impl->executionContexts.size();
       auto& memory = blockContext.systemContext.executionMemories[memidx];
       // In a verify run the first code a check enters is the one that was
