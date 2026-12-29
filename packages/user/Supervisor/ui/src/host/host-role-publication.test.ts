@@ -57,7 +57,7 @@ const made = (told: string | undefined) => {
     inner.open.set(7, { channel, id: 1 });
     let last = 100;
     const submit = async () => {
-        inner.hostCall({ id: ++last, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions: [{ service: "shop", method: "act", data: "00" }] }), from: "shop", app: "shop", origin: "shop", root: 7 } as unknown as HostCall);
+        inner.hostCall({ id: ++last, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions: [{ service: "shop", method: "act", data: "00" }] }), from: "shop", app: "shop", origin: "shop", root: 7, fuel: 0 } as unknown as HostCall);
         await turns();
     };
     return { sent, due, submit, host };

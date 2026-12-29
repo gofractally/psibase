@@ -42,9 +42,10 @@ const act = (service: string, method = "act") => ({ service, method, data: Uint8
 const packed = (actions: ReturnType<typeof act>[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
 const stores = (entered: Record<string, string | undefined>, asked: string[] = []): ConsentStores => ({
     enteredAs: async (app) => (asked.push(app), entered[app]),
+    autoFill: async () => ({ ok: false, why: "not asked here" }),
     verifiers: async () => ["verify-x"],
 });
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "tokens", opener: "tokens", under: undefined, confirm: false, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "tokens", opener: "tokens", under: undefined, fuel: 0, confirm: false, ...change });
 const check = async (actions: ReturnType<typeof act>[], change: Partial<Claims>, entered: Record<string, string | undefined>, asked: string[] = []) => {
     const result = await checkHostTransaction(packed(actions), claims(change), stores(entered, asked));
     return result.ok ? result.checked.branch : result.why;
@@ -127,7 +128,7 @@ const made = () => {
     let last = 100;
     const call = (method: string, stamps: { app: string; origin: string; root: number }, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ from: stamps.app, notification: false, confirm: false, method, json: JSON.stringify(args), under: null, ...stamps, id } as HostCall);
+        inner.hostCall({ from: stamps.app, notification: false, confirm: false, method, json: JSON.stringify(args), under: null, fuel: 0, ...stamps, id } as HostCall);
         return id;
     };
     const answerTo = (id: number) => answers.filter((a) => a.id === id).map((a) => ({ method: a.method, value: JSON.parse(a.json) }));

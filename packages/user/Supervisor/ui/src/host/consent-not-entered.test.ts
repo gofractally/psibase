@@ -17,7 +17,7 @@ import { packTransaction } from "./transaction";
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act"): Act => ({ service, method, data: Uint8Array.of(1, 2, 3) });
 const packed = (actions: Act[]) => packTransaction(actions.map((a) => ({ sender: "alice", ...a })));
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "shop", opener: "shop", under: undefined, confirm: false, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "shop", opener: "shop", under: undefined, fuel: 0, confirm: false, ...change });
 /**
  * The key store of a browser: `entered[app]` is who `app` is entered as (none: nobody). A LIST is what the key store
  * answers for that app at each read IN TURN (the last of it from then on): a record that changes between two reads
@@ -33,6 +33,7 @@ const stores = (entered: Record<string, string | undefined | (string | undefined
             reads.set(app, turn + 1);
             return said[Math.min(turn, said.length - 1)];
         },
+        autoFill: async () => ({ ok: false, why: "no fuel is asked about here" }),
     };
 };
 const refused = async (actions: Act[], change: Partial<Claims>, entered: Parameters<typeof stores>[0]) => {
@@ -112,7 +113,7 @@ describe("NO OTHER ANSWER OF THE CHECK carries the field", () => {
 });
 
 describe("`checkSubmit` THROWS THE REFUSAL WITH THE FIELD ON IT AS A MARK", () => {
-    const request = (actions: Act[], more: object = {}) => ({ actions, confirm: false, under: undefined, opener: "shop", ...more });
+    const request = (actions: Act[], more: object = {}) => ({ actions, confirm: false, under: undefined, fuel: 0, opener: "shop", ...more });
     const thrown = (work: Promise<unknown>) =>
         work.then(
             () => {

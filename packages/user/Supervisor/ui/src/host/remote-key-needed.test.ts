@@ -63,7 +63,7 @@ describe("a submit the vault refused to sign, across the port", () => {
         });
         s.host.attach(s.channel("tokens", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "tokens", method: "send", data: new Uint8Array([1]) }], confirm: false, app: "tokens", origin: "tokens", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [{ service: "tokens", method: "send", data: new Uint8Array([1]) }], confirm: false, app: "tokens", origin: "tokens", under: undefined, fuel: 0, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error) => [e.message, keyNeededOf(e)]);
         expect(await failedWith()).toEqual([LOCKED, { why: "locked" }]);
         expect(await failedWith()).toEqual(["needs-user: no key", { why: "no-key", enter: "rq.A_b~c-9" }]);
@@ -76,7 +76,7 @@ describe("a submit the vault refused to sign, across the port", () => {
         const s = setup(() => new Promise(() => undefined));
         s.host.attach(s.channel("tokens", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "tokens", method: "send", data: new Uint8Array([1]) }], confirm: false, app: "tokens", origin: "tokens", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [{ service: "tokens", method: "send", data: new Uint8Array([1]) }], confirm: false, app: "tokens", origin: "tokens", under: undefined, fuel: 0, channel: at };
         const said = async (keyNeeded: unknown) => {
             const before = s.toFrameSeen.length;
             const failed = s.services().submit(request).then(() => undefined, (e: Error) => keyNeededOf(e));

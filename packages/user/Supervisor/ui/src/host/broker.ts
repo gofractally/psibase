@@ -40,6 +40,8 @@ export type HostCall = {
     under?: string | null;
     /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
     joined?: { service: string; how: string }[] | null;
+    /** `submit` only: how many leading actions the broker itself obtained from the billing app's plugin. An older broker says none. */
+    fuel?: number;
     /**
      * `submit` only: for a transaction a plugin sent by `submit_under`, the words it said it is sent under (its
      * `permission` argument: the plugin's text, and nothing a host decides by; `Broker::permission_of`). None for

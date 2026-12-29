@@ -105,7 +105,7 @@ export type Legacy = {
     /**
      * One transaction of these actions as `user`, signed by the key store;
      * resolves when the node has it in a block. With the broker's words on
-     * it (`under`, `confirm`): whoever signs makes THE CHECK
+     * it (`under`, `fuel`, `confirm`): whoever signs makes THE CHECK
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
@@ -276,6 +276,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             confirm: request.confirm,
             under: request.under,
             ...(request.joined?.length ? { joined: request.joined } : {}),
+            fuel: request.fuel,
             opener: request.app,
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
@@ -320,9 +321,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
     };
 
+    /** Who bills on this network, as THIS frame read it from the chain (./billing.ts): its own reading, kept once it is an answer. */
+    let whoBills: import("./billing").WhoBillsKept | undefined;
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const { readVerifiers } = await import("./verifiers");
+        const [{ readAutoFill }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }, { readWhoBills, whoBillsKept }] = await Promise.all([
+            import("./consent"),
+            import("./verifiers"),
+            import("./tables"),
+            import("./transaction"),
+            import("./billing"),
+        ]);
         const page = serviceFromOrigin(origin);
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
         const ask = async (service: string, query: string) => {
@@ -352,6 +361,12 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 const door = legacy.appKeys;
                 return door && u === user ? (await import("./app-keys")).ownKeysOf((request) => door(u, request), app) : undefined;
             },
+            // WHO BILLS, read by THIS frame from the chain itself (./billing.ts), with the token of the user the check
+            // is for: never a name the host handed over with the transaction. Asked only for a transaction with a fuel
+            // prefix; an answer is kept for this frame's life, and no answer is asked for again by the next such check.
+            billing: () => (whoBills ??= whoBillsKept())(() => readWhoBills(ask)),
+            // (The device's row: the host's tables for this user and network, where the billing app's plugin keeps it.)
+            autoFill: async (u, bills) => readAutoFill(u, bills, ask, async () => indexedDbBackend(await chainIdPromise, u)(bills, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions", read here again from this origin's own record.
             background: async (u, app) => u === user && (await backgrounds().get(await chainIdPromise, u, app))?.on === true,
         };

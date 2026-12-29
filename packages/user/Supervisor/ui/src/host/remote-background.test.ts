@@ -122,7 +122,7 @@ describe("a transaction sent in the background", () => {
         const page = s.channel("ex", { shell: "home", page: true });
         s.host.attach(page);
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", channel: at };
+        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", fuel: 0, channel: at };
         expect(await s.services().submit({ ...request, background: { words: "cancel order 7 at its time" } })).toMatchObject({ id: "tx" });
         expect(await s.services().submit({ ...request, under: undefined })).toMatchObject({ id: "tx" });
         expect(signed.map((r) => [r.channel === page, r.background])).toEqual([[true, { words: "cancel order 7 at its time" }], [true, undefined]]);
@@ -136,7 +136,7 @@ describe("a transaction sent in the background", () => {
         });
         s.host.attach(s.channel("ex", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", background: { words: "cancel order 7 at its time" }, channel: at };
+        const request: SubmitRequest = { actions: [{ service: "ex", method: "cancel", data: new Uint8Array([1]) }], confirm: false, app: "ex", origin: "ex", under: "ex", fuel: 0, background: { words: "cancel order 7 at its time" }, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error & { sent?: unknown }) => [e.message, e.sent]);
         expect(await failedWith()).toEqual(["chain: the order is gone", true]);
         expect(await failedWith()).toEqual([REFUSED, undefined]);

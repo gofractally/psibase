@@ -54,6 +54,14 @@ export const leftThisBrowser = (failed: unknown): boolean => {
     return /^unknown-outcome: /.test(String((failed as { message?: unknown } | null)?.message ?? failed));
 };
 
+/**
+ * How it is said that a background transaction would BUY FUEL (the broker put a fuel prefix on it): by the host before
+ * anything is prepared (host.ts) and by the check (consent.ts), in the same words. The switch allows the app's own
+ * actions; a refill is paid with the person's tokens, and nothing buys one while nobody is there. It runs on the fuel
+ * the account has, until an app has a fuel budget of its own (gofractally/psibase#2531).
+ */
+export const NEEDS_FUEL = "it needs fuel: a refill is not bought in the background";
+
 /** What plain words have none of: the control characters, the line separators, and the marks that turn the direction of text around (first and last code point of each run). */
 const NOT_PLAIN: readonly (readonly [number, number])[] = [
     [0x00, 0x1f],

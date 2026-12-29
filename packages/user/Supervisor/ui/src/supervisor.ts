@@ -1729,6 +1729,9 @@ export class Supervisor implements AppInterface {
         guard.left = true;
     }
 
+    /** Who bills on this network, as THIS frame read it from the chain (host/billing.ts): its own reading, kept once it is an answer. */
+    private whoBills: import("./host/billing").WhoBillsKept | undefined;
+
     // THE CHECK before a client plugin's transaction is signed here: the one
     // function of host/consent.ts (`checkSubmit` -> `checkHostTransaction`),
     // on the transaction's packed bytes, with the page's app as THIS frame
@@ -1741,11 +1744,14 @@ export class Supervisor implements AppInterface {
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
     private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
-        const [{ checkSubmit }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
+        const [{ checkSubmit, readAutoFill }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }, { readWhoBills, whoBillsKept }] = await Promise.all([
             import("./host/consent"),
             import("./host/session-reader"),
             import("./host/token-reader"),
             import("./host/verifiers"),
+            import("./host/tables"),
+            import("./host/transaction"),
+            import("./host/billing"),
         ]);
         const chain = await chainIdPromise;
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
@@ -1788,6 +1794,12 @@ export class Supervisor implements AppInterface {
             // The hash of the code an account named in evidence holds, read by THIS round's check and written into
             // the claim by the host alone (host/key-ids.ts `readCodeHash`: `setcode`'s row, and no flag asked).
             codeHash: async (account) => (await import("./host/key-ids")).readCodeHash(account, ask),
+            // WHO BILLS, read by THIS side from the chain itself (host/billing.ts), with the user's token: never a
+            // name the host or the frame handed over. Asked only for a transaction with a fuel prefix; an answer is
+            // kept for this frame's life, and no answer is asked for again by the next such check.
+            billing: () => (this.whoBills ??= whoBillsKept())(() => readWhoBills(ask)),
+            // (The device's row: the host's tables for this user and network, where the billing app's plugin keeps it.)
+            autoFill: (u, bills) => readAutoFill(u, bills, ask, () => indexedDbBackend(chain, u)(bills, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
             // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
             // transaction no page asked for (host/consent.ts BACKGROUND). Loaded only for one.
             background: async (u, other) => u === user && (await (await import("./host/background-store")).idbBackground(indexedDB).get(chain, u, other))?.on === true,

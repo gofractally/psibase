@@ -100,7 +100,7 @@ const made = (options: { enteredAs?: (app: string) => Promise<string | undefined
     const submitInBackground = (app: string) => {
         const id = ++calls;
         const args = { actions: [{ service: app, method: "cancel", data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], permission: "cancel order 7 at its time" } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], fuel: 0, permission: "cancel order 7 at its time" } as unknown as HostCall);
         return answerTo(id);
     };
     /** The plugin ends the page's call `root`: with a failure's `text` (what the broker hands out when a plugin fails a request), or with `ok`. */

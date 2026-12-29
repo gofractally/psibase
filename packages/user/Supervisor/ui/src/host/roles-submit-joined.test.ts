@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { type Checked, type ConsentStores, type HostTransaction, checkSubmit } from "./consent";
 import { NOT_THE_CHECKED, forDock, handedInRole, passedBy } from "./roles-handed";
 import { ROLES_SUBMIT, type RoleDoors, submitInRole, whyNotHanded } from "./roles-submit";
-import { actionsOf, packTransaction } from "./transaction";
+import { NO_ARGUMENTS, accountNumber, actionsOf, packTransaction, packTransfer } from "./transaction";
 
 const bytes = (...b: number[]) => new Uint8Array(b);
 const act = (service: string, method: string, ...data: number[]) => ({ service, method, data: bytes(...data) });
@@ -75,6 +75,23 @@ describe("a transaction several apps' plugins built, in a role: what the dock is
         const marked = { ...led, fuel: 2 } as Parameters<typeof handedInRole>[0];
         expect([sent(led), sent(marked)]).toEqual([{ no: NOT_THE_CHECKED }, { no: NOT_THE_CHECKED }]);
     });
+    // THE FAULT: a refill the door passed goes to the dock with the rest (and the sheet shows a transfer nobody in the
+    // role made), or the door is asked only about what is handed and never saw the actions in front.
+    it("A REFILL THE DOOR PASSED IN FRONT is left out of what is handed, by the door's count; the door was asked about all of it", () => {
+        const led = { actions: [act("ledger", "transfer", 7), act("meter", "refill"), ...publish()], joined: ACCOUNTS };
+        let asked: readonly { service: string }[] = [];
+        const got = handedInRole(led, "files", (actions) => ((asked = actions), true), undefined, 2);
+        expect(["no" in got ? got.no : got.actions.map((a) => `${a.service} by ${a.by}`), asked.map((a) => a.service)]).toEqual([
+            ["files by files", "setcode by accounts"],
+            ["ledger", "meter", "files", "setcode"],
+        ]);
+    });
+    // THE FAULT: a count that covers every action hands the dock an empty send as if the door had passed one.
+    it("a count that leaves no action, or is no count, is no door's answer: nothing is handed", () => {
+        const own = { actions: [act("files", "publish", 1)] };
+        const counts = [1, 2, -1, 0.5, NaN].map((count) => handedInRole(own, "files", passed, undefined, count));
+        expect(counts).toEqual(new Array(5).fill({ no: NOT_THE_CHECKED }));
+    });
     // THE FAULT: evidence rides a role's send because other apps' actions are now let through.
     it("with evidence attached nothing is handed, whoever else added an action", () => {
         expect(sent({ actions: publish(), joined: ACCOUNTS, evidence: [{}] })).toEqual({ no: "a transaction with evidence attached cannot be sent in a role" });
@@ -142,6 +159,18 @@ describe("what the dock is asked with, for the account the plugin that made the 
     it("told a role, with the door's answer for these bytes: they are handed, each with who added it", () => {
         expect(forDock(t(), "files", "alice", "team", checkedFor(publish(), "alice")).actions.map((a) => a.by)).toEqual(["files", "accounts"]);
     });
+    // THE FAULT: what leads is left out by the count THE SEND carries, where the door's answer says no refill led.
+    it("a count the send carries leaves nothing out: the door's answer names no refill, so the two in front are judged as any action is", () => {
+        const all = [act("ledger", "transfer", 7), act("meter", "refill"), ...publish()];
+        const led = { actions: all, joined: ACCOUNTS, fuel: 2 } as Parameters<typeof forDock>[0];
+        expect(forDock(led, "files", "alice", "team", checkedFor(all, "alice"))).toEqual({ no: NOT_THE_CHECKED, actions: [], joined: [] });
+    });
+    // THE FAULT: the door's own count is dropped on the way to the hand-over, and a refill it passed is refused in a role.
+    it("the count the DOOR answered with is the one used: the two it passed as a refill are left out", () => {
+        const all = [act("ledger", "transfer", 7), act("meter", "refill"), ...publish()];
+        const passed = { ...checkedFor(all, "alice"), fuel: 2 };
+        expect(forDock({ actions: all, joined: ACCOUNTS }, "files", "alice", "team", passed).actions.map((a) => `${a.service} by ${a.by}`)).toEqual(["files by files", "setcode by accounts"]);
+    });
 });
 
 // THE FAULT'S SENTENCE (`NOT_THE_CHECKED`) IS ON NO ROAD THE DOOR PASSES: each kind of send the door passes for a
@@ -149,7 +178,7 @@ describe("what the dock is asked with, for the account the plugin that made the 
 // (Where it IS reached, above: the bytes are not the door's, or the list does not fit the actions.)
 describe("what the door itself passed is handed in a role, whichever way it passed", () => {
     const stores: ConsentStores = { enteredAs: async () => "alice" };
-    const road = (page: string, actions: HostTransaction["actions"], more: Partial<HostTransaction> = {}): [string, HostTransaction] => [page, { actions, confirm: false, under: undefined, opener: page, ...more }];
+    const road = (page: string, actions: HostTransaction["actions"], more: Partial<HostTransaction> = {}): [string, HostTransaction] => [page, { actions, confirm: false, under: undefined, fuel: 0, opener: page, ...more }];
     const roads: Record<string, [string, HostTransaction]> = {
         // THE FAULT: only a send other apps added to is handed, and an app's own is taken for one whose list is missing.
         "an app's own send": road("files", [act("files", "publish", 1)]),
@@ -170,6 +199,40 @@ describe("what the door itself passed is handed in a role, whichever way it pass
     it("under the page's own app's kept permission: the door does not pass it as a page's send", async () => {
         const [page, t] = road("ex", [act("ex", "cancel", 1)], { under: "ex" });
         await expect(checkSubmit(t, page, "alice", stores)).rejects.toThrow("a standing permission is another app's");
+    });
+    // A REFILL IN FRONT, with THE DOOR'S OWN ANSWER for it. The door of this case reads from its chain that `meter`
+    // bills, and the person's setting allows the refill.
+    const billed: ConsentStores = { ...stores, billing: async () => "meter", autoFill: async () => ({ ok: true, setting: { token: 1, capacity: 1000n, thresholdPercent: 20 } }) };
+    const number = (name: string) => accountNumber(name)!;
+    const refill = () => [
+        {
+            service: "tokens",
+            method: "transfer",
+            data: packTransfer({
+                token: 1,
+                from: { trustee: number("alice"), beneficiary: number("alice"), kind: 0, tag: 0n },
+                to: { trustee: number("meter"), beneficiary: number("alice"), kind: 31, tag: 0n },
+                amount: 5n,
+                memo: "Refilling resource buffer",
+                data: new Uint8Array(0),
+                flags: 0,
+                terms: 0,
+            }),
+        },
+        { service: "meter", method: "refresh_res", data: NO_ARGUMENTS },
+    ];
+    // THE FAULT: the dock is handed by a count other than the door's (none: the refill is another app's action and
+    // nothing is handed; the send's: whoever built the send says what the sheet leaves out).
+    it("a refill the door passed in front of a send: the dock is handed the send without it, each action with who added it", async () => {
+        const [page, t] = road("files", [...refill(), ...publish()], { joined: ACCOUNTS, fuel: 2 });
+        const checked = await checkSubmit(t, page, "alice", billed);
+        const handed = forDock(t, page, "alice", "team", checked);
+        expect([checked.fuel, handed.no, handed.actions.map((a) => `${a.service} by ${a.by}`)]).toEqual([2, undefined, ["files by files", "setcode by accounts"]]);
+    });
+    // THE FAULT: the send's own count is believed where the door read no billing app and passed nothing as fuel.
+    it("the same send where the door read nobody who bills: the door does not pass it, so there is nothing to hand", async () => {
+        const [page, t] = road("files", [...refill(), ...publish()], { joined: ACCOUNTS, fuel: 2 });
+        await expect(checkSubmit(t, page, "alice", { ...billed, billing: async () => null })).rejects.toThrow("an action of a service that is neither files nor one whose plugin said the user allowed it is not signed for a page of files");
     });
 });
 

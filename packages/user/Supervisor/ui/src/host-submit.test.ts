@@ -17,7 +17,7 @@ import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
 import { keyNeededOf } from "./host/failure";
 import { fakeIndexedDb } from "./host/idb-fake";
-import { KEY_PLAIN, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, signedOf, transactionOfSigned } from "./host/transaction";
+import { KEY_PLAIN, NO_ARGUMENTS, type Tapos, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
@@ -54,6 +54,9 @@ vi.mock("./guest-session", async (original) => ({
 
 // The sealed record of who another app is entered as (the app that keeps a permission).
 const sealed = vi.hoisted(() => ({ users: {} as Record<string, string | undefined> }));
+// The host's tables on this device: what the resource app's plugin keeps of the user's auto-fill setting (one row).
+const kept = vi.hoisted(() => ({ row: null as string | null }));
+vi.mock("./host/tables", () => ({ indexedDbBackend: () => () => ({ get: async () => kept.row }) }));
 vi.mock("./host/session-reader", () => ({
     readSession: async (app: string) => ({ ok: true, session: { user: sealed.users[app] ?? null, accounts: [] }, names: undefined }),
 }));
@@ -315,11 +318,12 @@ const txCalls = (calls: Call[]) => calls.filter((c) => c.plugin.startsWith("tran
 /** A transaction as the host hands it over: the broker's words with the actions. */
 const tx = (
     actions: { service: string; method: string; data: Uint8Array }[],
-    words: { confirm?: boolean; under?: string; evidence?: Evidence[] } = {},
+    words: { confirm?: boolean; under?: string; fuel?: number; evidence?: Evidence[] } = {},
 ) => ({
     actions,
     confirm: words.confirm ?? false,
     under: words.under,
+    fuel: words.fuel ?? 0,
     opener: "tokens",
     ...(words.evidence ? { evidence: words.evidence } : {}),
 });
@@ -332,6 +336,23 @@ const signedTransaction = (
     checker: Uint8Array = KEY_CHECKER,
 ) => packSignedTransaction(transactionFor(actions, evidence, key, checker), [...(key ? [signature] : []), ...evidence.map((e) => e.proof)]);
 const n = (name: string) => accountNumber(name)!;
+const refill = [
+    {
+        service: "tokens",
+        method: "transfer",
+        data: packTransfer({
+            token: 1,
+            from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
+            to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
+            amount: 801n,
+            memo: "Refilling resource buffer",
+            data: new Uint8Array(0),
+            flags: 0,
+            terms: 0,
+        }),
+    },
+    { service: "vserver", method: "refresh_res", data: NO_ARGUMENTS },
+];
 
 describe("Supervisor.hostSubmit", () => {
     beforeEach(() => {
@@ -690,6 +711,97 @@ describe("Supervisor.hostSubmit", () => {
         // Never for an account-control service, whatever its plugin said.
         sealed.users = { "auth-sig": "alice" };
         await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("auth-sig", "setKey")], { under: "auth-sig" }))).rejects.toThrow(/never signed under a standing permission/);
+    });
+
+    /**
+     * THE NODE, for a refill: who bills (`transact`'s read; `bills`: the answer's body, or "refused": the node refuses
+     * that request), the billing token (the billing service), and the account's first fuel in whole units (the token
+     * service's history). `whoBillsAsked`: the addresses the first question went to.
+     */
+    const billingNode = (world: { bills: unknown; first: string }) => {
+        const whoBillsAsked: string[] = [];
+        const fetched = vi.fn(async (url: unknown, init?: { body?: unknown }) => {
+            const body = String(init?.body);
+            const whoBills = body === "query { billingService }";
+            if (whoBills) whoBillsAsked.push(String(url));
+            return {
+                ok: !(whoBills && world.bills === "refused"),
+                json: async () => ({ data: { depsFor: null } }),
+                text: async () =>
+                    whoBills
+                        ? JSON.stringify(world.bills)
+                        : body.includes("history(")
+                          ? JSON.stringify({ data: { history: { edges: [{ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0" }, amount: world.first } } }] } } })
+                          : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 } } }),
+            };
+        });
+        vi.stubGlobal("fetch", fetched);
+        return whoBillsAsked;
+    };
+    it("FUEL: a prefix of the pinned shape is signed with the page's own actions, and what is pushed has it first", async () => {
+        // The node's answers: who bills, the billing token, and the account's first fuel. The device keeps nothing:
+        // on, up to the first fuel.
+        const world = { bills: { data: { billingService: "vserver" } } as unknown, first: "1000" };
+        kept.row = null;
+        billingNode(world);
+        const { supervisor, pushed } = supervisorWith("alice");
+        // (The page is symbol's here: the wallet's transfer in the prefix is another service's.)
+        const origin = "http://symbol.psibase.localhost:8080";
+        await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
+        expect(actionsOf(transactionOfSigned(pushed[0])).map((a) => a.service)).toEqual([n("tokens"), n("vserver"), n("symbol")]);
+        // The same actions not marked as fuel are another service's, unasked.
+        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")]))).rejects.toThrow(/another service/);
+        // More than the top-up level allows (a first fuel of 1000 units: 801 passes; of 800, it does not).
+        world.first = "800";
+        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(
+            /more than the user's auto-fill setting allows/,
+        );
+        // The user's own level on this device (405000 units, below 35%) stands over the first fuel: 801 passes again.
+        kept.row = "13000123082e0600000000007bf2ec40a2010000";
+        await supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }));
+        expect(pushed).toHaveLength(2);
+        // Turned off on this device (the same row, `on` false): no refill is signed.
+        kept.row = "13000023082e0600000000007bf2ec40a2010000";
+        await expect(supervisor.hostSubmit(origin, "alice", tx([...refill, action("symbol", "create")], { fuel: 2 }))).rejects.toThrow(/has not turned auto-fill on/);
+        kept.row = null;
+        expect(pushed).toHaveLength(2);
+    });
+    // WHO BILLS IS THIS SIDE'S OWN READING (host/billing.ts), asked of the chain where the key is reached. The refill
+    // of these cases is built for `vserver`: it is one only where the chain names that app to THIS side.
+    const SYMBOL = "http://symbol.psibase.localhost:8080";
+    const refilled = () => tx([...refill, action("symbol", "create")], { fuel: 2 });
+    it("FUEL: the node refuses this side's question who bills (no answer): the prefix is another service's actions, nothing is signed, and the next send asks again", async () => {
+        const world = { bills: "refused" as unknown, first: "1000" };
+        kept.row = null;
+        const asked = billingNode(world);
+        const { supervisor, pushed } = supervisorWith("alice");
+        await expect(supervisor.hostSubmit(SYMBOL, "alice", refilled())).rejects.toThrow(/an action of another service is not signed for a page of symbol unasked/);
+        expect([pushed.length, asked.length]).toEqual([0, 1]);
+        // The node answers now: the same send is signed, and the answer is kept for the sends after it.
+        world.bills = { data: { billingService: "vserver" } };
+        await supervisor.hostSubmit(SYMBOL, "alice", refilled());
+        await supervisor.hostSubmit(SYMBOL, "alice", refilled());
+        expect([pushed.length, asked.length]).toEqual([2, 2]);
+        // It is asked of `transact`, by its text door, as this side's other chain reads are.
+        expect(asked.map((url) => new URL(url).pathname)).toEqual(["/graphql", "/graphql"]);
+        expect(asked.map((url) => new URL(url).hostname.split(".")[0])).toEqual(["transact", "transact"]);
+    });
+    it("FUEL: the chain says nobody bills: the prefix is another service's actions, and that answer is kept", async () => {
+        const world = { bills: { data: { billingService: null } } as unknown, first: "1000" };
+        kept.row = null;
+        const asked = billingNode(world);
+        const { supervisor, pushed } = supervisorWith("alice");
+        await expect(supervisor.hostSubmit(SYMBOL, "alice", refilled())).rejects.toThrow(/an action of another service is not signed for a page of symbol unasked/);
+        await expect(supervisor.hostSubmit(SYMBOL, "alice", refilled())).rejects.toThrow(/an action of another service is not signed for a page of symbol unasked/);
+        expect([pushed.length, asked.length]).toEqual([0, 1]);
+    });
+    it("FUEL: the chain names ANOTHER app than the prefix is built for: it is no refill of that app's, whatever the host that handed it on took it for", async () => {
+        const world = { bills: { data: { billingService: "meter" } } as unknown, first: "1000" };
+        kept.row = null;
+        billingNode(world);
+        const { supervisor, pushed } = supervisorWith("alice");
+        await expect(supervisor.hostSubmit(SYMBOL, "alice", refilled())).rejects.toThrow(/fuel: fuel action 2 is not meter\.refresh_res/);
+        expect(pushed.length).toBe(0);
     });
 
     describe("EVIDENCE (a plugin's `submit_with`)", () => {

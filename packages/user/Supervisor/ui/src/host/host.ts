@@ -37,7 +37,8 @@ import { ownAnswers } from "./answers";
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { Broker, type HostCall, type Outcome } from "./broker";
-import { type ConsentStores, type Evidence, checkSubmit } from "./consent";
+import { type WhoBills, readWhoBills, whoBillsKept } from "./billing";
+import { type ConsentStores, type Evidence, checkSubmit, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
@@ -48,9 +49,10 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
-import { REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
+import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
 import type { BackgroundStore } from "./background-store";
 import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
@@ -300,6 +302,8 @@ export type SubmitRequest = {
     under: string | undefined;
     /** The services whose own plugins said the user allowed their actions (the broker's word); none: absent. */
     joined?: { service: string; how: string }[];
+    /** How many leading actions the broker obtained from the fuel app's plugin (the broker's word). */
+    fuel: number;
     /**
      * The evidence the plugin's `submit_with` carries (the broker's
      * `Submit.evidence`), in its order; absent: none. The plugin's bytes:
@@ -1944,6 +1948,7 @@ export class ClientHost {
                     origin: call.origin,
                     under: call.under ?? undefined,
                     ...(Array.isArray(call.joined) && call.joined.length > 0 ? { joined: call.joined.map((j) => ({ service: j?.service, how: j?.how })) } : {}),
+                    fuel: call.fuel ?? 0,
                     ...(evidence ? { evidence } : {}),
                     ...(background ? { background: { words: background.words } } : {}),
                     channel,
@@ -2438,6 +2443,9 @@ export class ClientHost {
      *     (the broker sets it so for a `submit_under` that no view of the app asked for);
      *   - `from` and `origin` are that app too: its own plugin, on a chain of requests its own plugin started,
      *     not something another app's plugin had it do;
+     *   - `fuel` is 0: the broker put no fuel prefix on it. NO FUEL IS BOUGHT IN THE BACKGROUND (consent.ts, NO FUEL
+     *     IN THE BACKGROUND): where a refill would be needed the transaction is refused here, before the switch is
+     *     read or anything is prepared, and the plugin is told that it needs fuel;
      *   - `permission`: the plugin's words for it, plain, at most `WORDS_MAX` characters;
      * and on what this host knows itself: no role is in use, A PAGE OF THE APP IS ATTACHED NOW (`appPage`: the
      * dock's own channel to the app's plugin is not one), and THE PERSON CAN BE TOLD: one
@@ -2454,6 +2462,8 @@ export class ClientHost {
         if (carried !== undefined && carried !== null && (!Array.isArray(carried) || carried.length > 0)) return "a transaction with evidence is not sent in the background";
         if (call.under !== app) return `it is not ${app}'s own plugin's alone: in the background a plugin sends its own service's actions, with \`submit_under\``;
         if (call.from !== app || call.origin !== app) return `${call.origin} started this: in the background an app sends only what its own plugin started`;
+        // (The broker's count of the leading actions it obtained from the fuel app's plugin: any is a refill.)
+        if ((call.fuel ?? 0) !== 0) return NEEDS_FUEL;
         if (this.deps.told !== undefined) return "nothing is sent in the background while a role is in use";
         const words = wordsFault(call.permission, WORDS_MAX);
         if (words) return `the words it is sent under: ${words}`;
@@ -2947,7 +2957,32 @@ export class ClientHost {
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
             // The person's switch, read again by the check: of the user this host is for, and nobody else's.
             background: async (user, app) => !!deps.backgroundStore && user === deps.user && (await deps.backgroundStore.get(deps.chain, user, app))?.on === true,
+            // Who bills, as THIS host read it from the chain (`whoBills`): asked only for a transaction with a fuel prefix.
+            billing: () => this.whoBills(),
+            autoFill: (user, bills) =>
+                readAutoFill(
+                    user,
+                    bills,
+                    (service, query) => this.asked(service, query),
+                    // The billing app's own row in this host's tables: where its plugin reads it.
+                    () => deps.tables.get(bills, AUTO_FILL_TABLE, AUTO_FILL_KEY),
+                ),
         };
+    }
+
+    /** One GraphQL query of a service, as this host asks the chain (compiled for a service that publishes a schema: ./pql.ts): the answer's text. */
+    private async asked(service: string, query: string): Promise<string> {
+        return new TextDecoder().decode(await this.deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor()));
+    }
+
+    /** This host's own reading of who bills (./billing.ts), kept once it is an answer; no answer is read again by the next asking. */
+    private readonly bills = whoBillsKept();
+    /**
+     * WHO BILLS ON THIS NETWORK, as the chain says it (./billing.ts): an app's name; null: nobody; undefined: no
+     * answer this time. Read by this host with its own request, through the door its other chain reads use.
+     */
+    private whoBills(): Promise<WhoBills> {
+        return this.bills(() => readWhoBills((service, query) => this.asked(service, query)));
     }
 
     // On a cache miss the first answer waits for Accounts. Events and later

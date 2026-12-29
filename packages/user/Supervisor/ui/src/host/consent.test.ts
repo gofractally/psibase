@@ -5,10 +5,13 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type Claims, type ConsentStores, DENIED, DENIED_PREFIX, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, sameActions } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENIED, DENIED_PREFIX, FUEL_MEMO, type OwnKeys, FRONT, JOINABLE_GUARDED, checkHostTransaction, checkSubmit, denied, ownerOf, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { accountName as hashedText, accountNumber as encodeAccountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import type { WhoBills } from "./billing";
 import { fromHex } from "./host";
+import fixture from "./transaction.fixture.json";
 import writeIf from "./set-app-path-if.vectors.json";
-import { KEY_EXTENDED, KEY_PLAIN, accountNumber, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packSignedTransaction, packTransaction, setAppPathIfOf, setAppPathOf } from "./transaction";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packSignedTransaction, packTransaction, packTransfer, setAppPathIfOf, setAppPathOf } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
@@ -17,6 +20,23 @@ const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1
 /** Two actions of two other services, as something that would stand in front of what a page's plugins built. */
 const lead = (): Act[] => [act("ledger", "transfer"), act("meter", "refill", Uint8Array.of(0))];
 
+/** WHO BILLS on the chain of these tests, unless a test says otherwise: what the place's own reader answers (`world`). */
+const BILLS = "vserver";
+const refill = (change: Partial<Transfer> = {}, user = "alice", bills = BILLS): Transfer => ({
+    token: 1,
+    from: { trustee: n(user), beneficiary: n(user), kind: 0, tag: 0n },
+    to: { trustee: n(bills), beneficiary: n(user), kind: 31, tag: 0n },
+    amount: 801n,
+    memo: "Refilling resource buffer",
+    data: new Uint8Array(0),
+    flags: 0,
+    terms: 0,
+    ...change,
+});
+/** The fuel prefix as the billing app's and the wallet's plugins add it. `bills`: the app it is built for. */
+const fuel = (change: Partial<Transfer> = {}, bills = BILLS): Act[] => [act("tokens", "transfer", packTransfer(refill(change, "alice", bills))), act(bills, "refresh_res", NO_ARGUMENTS)];
+
+const AUTO: AutoFill = { token: 1, capacity: 1000n, thresholdPercent: 20 };
 // A vault's keys, made up for the check (which compares bytes and never asks whether they are points): each depends
 // on the user and the app, as the real ones do.
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -44,10 +64,36 @@ const pubRoots = (user = "alice") => act("key-roots", "set", packSetRoots(rootsO
 const pubAccount = (user = "alice") => act("key-roots", "publishAccount", packPublishAccount(firstContactOf(user)));
 const pubKey = (app = "shop", kind: 1 | 2 = KEY_PLAIN, user = "alice", label = "enc") => act("key-roots", "publishAppKey", packPublishAppKey(n(app), kind, kind === KEY_PLAIN ? plainOf(user, app, label) : extendedOf(user, app, label)));
 /** The stores of a browser where alice is entered at every app named. */
-const world = async (options: { entered?: Record<string, string | undefined>; ownKeys?: ((user: string, app: string) => OwnKeys | undefined) | "none" } = {}) => {
+/**
+ * `billing`: what this place's own reader of who bills answers, one answer for each time it is asked (the last one
+ * again after that): an app's name; null: the chain says nobody; undefined: no answer; "throws". "no reader": the
+ * place has none. Not said: `BILLS`, every time. `autoFill` "no reader": the place has no reader of the setting.
+ */
+type Billing = (string | null | undefined)[] | "no reader";
+const world = async (options: { entered?: Record<string, string | undefined>; autoFill?: AutoFillRead | "throws" | "no reader"; billing?: Billing; ownKeys?: ((user: string, app: string) => OwnKeys | undefined) | "none" } = {}) => {
     const asked: string[] = [];
+    const answers = options.billing === undefined || options.billing === "no reader" ? [BILLS] : [...options.billing];
     const stores: ConsentStores = {
         enteredAs: async (app) => (asked.push(`entered ${app}`), options.entered ? options.entered[app] : "alice"),
+        ...(options.billing === "no reader"
+            ? {}
+            : {
+                  billing: async (): Promise<WhoBills> => {
+                      asked.push("billing");
+                      const answer = answers.length > 1 ? answers.shift() : answers[0];
+                      if (answer === "throws") throw new Error("the node did not answer");
+                      return answer;
+                  },
+              }),
+        ...(options.autoFill === "no reader"
+            ? {}
+            : {
+                  autoFill: async (user: string, app: string) => {
+                      asked.push(`autoFill ${user} ${app}`);
+                      if (options.autoFill === "throws") throw new Error("the node did not answer");
+                      return (options.autoFill as AutoFillRead | undefined) ?? { ok: true, setting: AUTO };
+                  },
+              }),
         // The vault of this browser: alice's, with her keys in every app (below), unless a test says otherwise.
         ...(options.ownKeys === "none" ? {} : { ownKeys: async (user: string, app: string) => (asked.push(`ownKeys ${user} ${app}`), options.ownKeys ? (options.ownKeys as (user: string, app: string) => OwnKeys | undefined)(user, app) : vaultKeys(user, app)) }),
     };
@@ -58,6 +104,7 @@ const claims = (_actions: Act[], change: Partial<Claims> = {}): Claims => ({
     page: "shop",
     opener: "shop",
     under: undefined,
+    fuel: 0,
     confirm: false,
     ...change,
 });
@@ -81,7 +128,7 @@ describe("OWN: a page's own app's actions, unasked", () => {
     it("refused: an action of another service, also last, also the wallet's or the resource app's", async () => {
         expect(await check([act("tokens")])).toMatch(/another service is not signed for a page of shop unasked/);
         expect(await check([act("shop"), act("shop"), act("tokens")])).toMatch(/another service/);
-        expect(await check([act("shop"), act("vserver", "refresh_res", Uint8Array.of(0))])).toMatch(/another service/);
+        expect(await check([act("shop"), act("vserver", "refresh_res", NO_ARGUMENTS)])).toMatch(/another service/);
     });
     it("refused: the key store has the page's app entered as another account, or as nobody", async () => {
         expect(await check([act("shop")], {}, { entered: { shop: "bob" } })).toMatch(/^not-signed-in: shop is not entered as alice/);
@@ -98,7 +145,7 @@ describe("OWN: a page's own app's actions, unasked", () => {
     it("refused: bytes that are not a transaction, and one with no action", async () => {
         const { stores } = await world();
         // (The third: a transaction that would be signed, inside the record that carries its proofs.)
-        for (const bytes of [new Uint8Array(0), Uint8Array.of(1, 2, 3), packSignedTransaction(packed([act("shop")]), [Uint8Array.of(0xcc, 0xdd)]), pubAccount().data]) {
+        for (const bytes of [new Uint8Array(0), Uint8Array.of(1, 2, 3), packSignedTransaction(packed([act("shop")]), [Uint8Array.of(0xcc, 0xdd)]), fromHex(fixture.transfer)]) {
             const r = await checkHostTransaction(bytes, claims([]), stores);
             expect(!r.ok && r.why).toMatch(/cannot be read/);
         }
@@ -170,7 +217,7 @@ describe("STANDING: under a permission its own plugin keeps and decides on", () 
         expect(result.ok && result.checked.branch).toBe("standing");
         // ALL the stores were asked: the two sessions. (A store that says a grant exists is not in `ConsentStores`.)
         expect(asked).toEqual(["entered shop", "entered tokens"]);
-        expect(Object.keys(stores).sort()).toEqual(["enteredAs", "ownKeys"]);
+        expect(Object.keys(stores).sort()).toEqual(["autoFill", "billing", "enteredAs", "ownKeys"]);
     });
     it("refused: an action that is not the service's whose plugin spoke, the page's own included (a plugin speaks for its own service only)", async () => {
         const rx = /another service is not signed under a standing permission of tokens/;
@@ -266,7 +313,8 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
         expect(await check([chunk, put()], { ...under, shell: "home" }, { entered: { home: "alice" } })).toBe("app-folder");
         expect(await check([chunk, put("home")], { ...under, shell: "home" }, { entered: { home: "alice" } })).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's$/);
     });
-    it("no evidence rides on it", async () => {
+    it("fuel leads it as it leads any transaction, and no evidence rides on it", async () => {
+        expect(await check([...fuel(), chunk, put()], { ...under, fuel: 2 })).toBe("app-folder");
         expect(await check([chunk, put()], { ...under, evidence: [{ verifyService: "verify-eth", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "shop" }] })).toMatch(/evidence/);
     });
     it("THE CONDITIONAL WRITE (setAppPathIf: refused by the chain where the file changed since it was read) is the same write, held to the same shape", async () => {
@@ -425,6 +473,10 @@ describe("JOINED: a transaction several apps' plugins built, each other app's pl
         expect(await check(both, { joined: once, confirm: true })).toMatch(rx);
         expect(await check(both, { joined: once, under: "tokens" })).toMatch(rx);
     });
+    it("fuel leads it as it leads any transaction, and is held to its shape", async () => {
+        expect(await check([...fuel(), ...both], { joined: once, fuel: 2 })).toBe("joined");
+        expect(await check([...fuel({ amount: 5000n }), ...both], { joined: once, fuel: 2 })).toMatch(/^fuel: /);
+    });
     it("an action sent by another account is not signed, joined or not", async () => {
         const { stores } = await world();
         const result = await checkHostTransaction(packTransaction([{ sender: "alice", ...both[0] }, { sender: "bob", ...both[1] }]), claims(both, { joined: once }), stores);
@@ -454,38 +506,188 @@ describe("CONFIRMED and the exclusive branches", () => {
     });
 });
 
-describe("NOTHING LEADS A TRANSACTION BY A RULE OF ITS OWN: two actions of other services in front are judged by the branch's rule, as any action is", () => {
-    // What each branch signs by itself, and the same with the two in front of it: a transfer of one other service
-    // and a refill of another. `marked`: handed on with a count of leading actions, as a caller might still say one;
-    // the count is no part of what the check reads.
+describe("FUEL: the one case where another service's action is signed unasked", () => {
+    it("is signed as a prefix of an own transaction, and of one under a standing permission", async () => {
+        expect(await check([...fuel(), act("shop")], { fuel: 2 })).toBe("own");
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, under: "tokens" })).toBe("standing");
+        // A page of the wallet itself: its own actions after its own refill.
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, page: "tokens" })).toBe("own");
+        // Up to the whole capacity.
+        expect(await check([...fuel({ amount: 1000n }), act("shop")], { fuel: 2 })).toBe("own");
+    });
+    it("the setting is read only when there is a prefix, and so is who bills", async () => {
+        const { stores, asked } = await world();
+        await checkHostTransaction(packed([act("shop")]), claims([act("shop")]), stores);
+        expect(asked).toEqual(["entered shop"]);
+        // With a prefix: who bills first, then the setting WITH THAT APP, then the branch's own questions.
+        const led = await world();
+        await checkHostTransaction(packed([...fuel(), act("shop")]), claims([], { fuel: 2 }), led.stores);
+        expect(led.asked).toEqual(["billing", `autoFill alice ${BILLS}`, "entered shop"]);
+    });
+    it("THE SHAPE IS THE ONLY PROTECTION: the claims carry no copy of the prefix to compare it with", async () => {
+        // (A copy handed over with the request it is compared with would compare the prefix with itself.)
+        expect(Object.keys(claims([])).sort()).toEqual(["confirm", "fuel", "opener", "page", "under", "user"]);
+        // The two actions unmarked are another service's, unasked; marked, they are what the shape says or nothing.
+        expect(await check([...fuel(), act("shop")], { fuel: 0 })).toMatch(/another service/);
+    });
+    it("the memo is EXACTLY the refill plugin's text: no text a page could choose, not even none", async () => {
+        expect(FUEL_MEMO).toBe("Refilling resource buffer");
+        for (const memo of ["", "Refilling resource buffeR", "Refilling resource buffer ", "pay bob", "x".repeat(80)])
+            expect(await check([...fuel({ memo }), act("shop")], { fuel: 2 }), memo).toMatch(/memo is not a refill's/);
+    });
+    it("refused: the mark is not a prefix of this transaction (all of it, more than it, negative, not a number)", async () => {
+        const rx = /not a prefix of this transaction/;
+        expect(await check(fuel(), { fuel: 2 })).toMatch(rx);
+        for (const count of [3, 9, -1, 1.5, NaN]) expect(await check([...fuel(), act("shop")], { fuel: count })).toMatch(rx);
+    });
+    it("refused: not the pinned shape", async () => {
+        const shaped = (prefix: Act[], rest: Act[] = [act("shop")], options: Parameters<typeof world>[0] = {}) =>
+            check([...prefix, ...rest], { fuel: prefix.length }, options);
+        // The pairs and their order.
+        expect(await shaped([fuel()[0]])).toMatch(/exactly 2 actions/);
+        expect(await shaped([...fuel(), fuel()[1]])).toMatch(/exactly 2 actions/);
+        expect(await shaped([fuel()[1], fuel()[0]])).toMatch(/fuel action 1 is not tokens.transfer/);
+        expect(await shaped([act("tokens", "burn", fuel()[0].data), fuel()[1]])).toMatch(/fuel action 1 is not tokens.transfer/);
+        expect(await shaped([act("symbol", "transfer", fuel()[0].data), fuel()[1]])).toMatch(/fuel action 1 is not tokens.transfer/);
+        expect(await shaped([fuel()[0], act("vserver", "conf_buffer", NO_ARGUMENTS)])).toMatch(/fuel action 2 is not vserver.refresh_res/);
+        expect(await shaped([fuel()[0], act("tokens", "refresh_res", NO_ARGUMENTS)])).toMatch(/fuel action 2 is not vserver.refresh_res/);
+        // The transfer: from the user's own balance, to the user's OWN fuel escrow.
+        expect(await shaped(fuel({ to: { ...refill().to, beneficiary: n("bob") } }))).toMatch(/not to the user's own fuel/);
+        expect(await shaped(fuel({ to: { ...refill().to, trustee: n("bob") } }))).toMatch(/not to the user's own fuel/);
+        expect(await shaped(fuel({ to: { ...refill().to, kind: 0 } }))).toMatch(/not to the user's own fuel/);
+        expect(await shaped(fuel({ to: { ...refill().to, kind: 16 } }))).toMatch(/not to the user's own fuel/);
+        expect(await shaped(fuel({ to: { ...refill().to, tag: 0x0011223344556677n } }))).toMatch(/not to the user's own fuel/);
+        expect(await shaped(fuel({ from: { ...refill().from, beneficiary: n("bob") } }))).toMatch(/not from the user's own balance/);
+        expect(await shaped(fuel({ from: { ...refill().from, kind: 31 } }))).toMatch(/not from the user's own balance/);
+        // Bounded by the user's own auto-fill setting.
+        expect(await shaped(fuel({ amount: 1001n }))).toMatch(/more than the user's auto-fill setting allows/);
+        expect(await shaped(fuel({ amount: 2n ** 64n - 1n }))).toMatch(/more than the user's auto-fill setting allows/);
+        expect(await shaped(fuel({ amount: 0n }))).toMatch(/more than the user's auto-fill setting allows/);
+        expect(await shaped(fuel(), undefined, { autoFill: { ok: true, setting: { ...AUTO, thresholdPercent: 0 } } })).toMatch(/has not turned auto-fill on/);
+        // Why there is no setting is said as it is: a network that could not be asked is not auto-fill turned off.
+        const unasked = await shaped(fuel(), undefined, { autoFill: { ok: false, why: "the network could not be asked for the user's auto-fill setting" } });
+        expect(unasked).toMatch(/^fuel: the network could not be asked/);
+        expect(unasked).not.toMatch(/turned auto-fill on/);
+        expect(await shaped(fuel(), undefined, { autoFill: "throws" })).toMatch(/unexpected/);
+        expect(await shaped(fuel({ token: 2 }))).toMatch(/not of the billing token/);
+        // Nothing a refill does not carry.
+        expect(await shaped(fuel({ data: Uint8Array.of(1) }))).toMatch(/carries what a refill does not/);
+        expect(await shaped(fuel({ flags: 2 }))).toMatch(/carries what a refill does not/);
+        // (Terms stated: a refill states none.)
+        expect(await shaped(fuel({ terms: 37 }))).toMatch(/carries what a refill does not/);
+        expect(await shaped([act("tokens", "transfer", Uint8Array.of(1, 2, 3)), fuel()[1]])).toMatch(/arguments are not a transfer's/);
+        expect(await shaped([fuel()[0], act("vserver", "refresh_res", new Uint8Array(0))])).toMatch(/refresh_res has no arguments/);
+        expect(await shaped([fuel()[0], act("vserver", "refresh_res", Uint8Array.of(0, 0))])).toMatch(/refresh_res has no arguments/);
+        // Nothing else of the resource app later in the list.
+        expect(await check([...fuel(), act("vserver", "conf_buffer")], { fuel: 2, page: "vserver" })).toMatch(/an action of vserver follows the fuel prefix/);
+    });
+    it("refused: a fuel prefix does not excuse what follows it", async () => {
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2 })).toMatch(/another service is not signed for a page of shop unasked/);
+        expect(await check([...fuel(), act("shop")], { fuel: 2, confirm: true })).toMatch(/^declined/);
+        expect(await check([...fuel(), act("symbol")], { fuel: 2, under: "tokens" })).toMatch(/another service is not signed under a standing permission of tokens/);
+        expect(await check([...fuel(), act("tokens")], { fuel: 2, under: "tokens" }, { entered: { shop: "alice" } })).toMatch(/^not-signed-in: tokens, which keeps the permission/);
+    });
+});
+
+describe("WHO BILLS IS THE CHAIN'S ANSWER, as the place that checks read it: the shape is held to THAT app, and no name is written in the check", () => {
+    // (`meter`: an app the chain of these tests names in place of the usual one. Nothing in the check knows either name.)
+    const OTHER = "meter";
+    it("THE CHAIN NAMES AN APP: a refill built for it is signed, and the answer says how many actions led as fuel", async () => {
+        const { stores } = await world({ billing: [OTHER] });
+        const actions = [...fuel({}, OTHER), act("shop")];
+        const result = await checkHostTransaction(packed(actions), claims(actions, { fuel: 2 }), stores);
+        expect(result.ok && [result.checked.branch, result.checked.fuel, result.checked.actions.length]).toEqual(["own", 2, 3]);
+        // (No refill: the answer says none led.)
+        const plain = await checkHostTransaction(packed([act("shop")]), claims([]), stores);
+        expect(plain.ok ? Object.keys(plain.checked).sort() : "refused").toEqual(["actions", "branch", "evidence"]);
+    });
+    it("a refill built for ANOTHER app than the chain names is no refill: each of its two actions is held to the named app", async () => {
+        // The whole prefix is another app's (what a host that still wrote a name down would pass).
+        expect(await check([...fuel(), act("shop")], { fuel: 2 }, { billing: [OTHER] })).toBe(`fuel: fuel action 2 is not ${OTHER}.refresh_res`);
+        // The refresh is the named app's, the transfer fills fuel held by another.
+        expect(await check([fuel()[0], fuel({}, OTHER)[1], act("shop")], { fuel: 2 }, { billing: [OTHER] })).toBe("fuel: the fuel transfer is not to the user's own fuel");
+        // And the other way about: on the usual chain, the prefix built for `meter` is not one.
+        expect(await check([...fuel({}, OTHER), act("shop")], { fuel: 2 })).toBe(`fuel: fuel action 2 is not ${BILLS}.refresh_res`);
+    });
+    it("no action of the NAMED app follows its prefix; an action of the app another chain names is an action like any other", async () => {
+        expect(await check([...fuel({}, OTHER), act(OTHER, "conf_buffer")], { fuel: 2, page: OTHER }, { billing: [OTHER] })).toBe(`fuel: an action of ${OTHER} follows the fuel prefix`);
+        // (On a page of the usual app, where the chain names `meter`: its own action after a refill is its own.)
+        expect(await check([...fuel({}, OTHER), act(BILLS, "conf_buffer")], { fuel: 2, page: BILLS }, { billing: [OTHER] })).toBe("own");
+    });
+    it("the user's setting is asked WITH the app the chain named", async () => {
+        const { stores, asked } = await world({ billing: [OTHER] });
+        await checkHostTransaction(packed([...fuel({}, OTHER), act("shop")]), claims([], { fuel: 2 }), stores);
+        expect(asked.filter((a) => a.startsWith("autoFill"))).toEqual([`autoFill alice ${OTHER}`]);
+    });
+    it("a place that reads who bills and has no reader of the setting signs no refill", async () => {
+        expect(await check([...fuel(), act("shop")], { fuel: 2 }, { autoFill: "no reader" })).toBe("fuel: the user's auto-fill setting cannot be read here");
+    });
+    it("IN THE BACKGROUND a prefix is refused before who bills is read", async () => {
+        const { stores, asked } = await world();
+        const told = claims([], { fuel: 2, shell: "home", under: "shop", background: { words: "tidy the list" } });
+        const result = await checkHostTransaction(packed([...fuel(), act("shop")]), told, { ...stores, background: async () => true });
+        expect([!result.ok && result.why, asked]).toEqual(["it needs fuel: a refill is not bought in the background", []]);
+    });
+});
+
+describe("WHERE THE PLACE THAT CHECKS HAS NO APP TO NAME, NOTHING LEADS A TRANSACTION BY A RULE OF ITS OWN: two actions in front are judged by the branch's rule, as any action is", () => {
+    // Why the place has none: the chain says nobody bills; its own read gave no answer (none, a reader that throws,
+    // what is no app's name); it has no reader at all. For each: what a branch signs by itself, the same with two
+    // actions of other services in front, and the same handed on with a count of them (`marked`), and then THE VERY
+    // REFILL the usual chain would pass, with its count.
+    const reasons: Record<string, Billing> = {
+        "the chain says nobody bills": [null],
+        "no answer": [undefined],
+        "the reader throws": ["throws"],
+        "what is named is no app": ["Not An App"],
+        "no reader": "no reader",
+    };
     const marked = (change: Partial<Claims> = {}) => ({ ...change, fuel: 2 }) as Partial<Claims>;
-    const three = async (rest: Act[], change: Partial<Claims>, run: typeof check = check) => ({
-        alone: await run(rest, change),
-        led: await run([...lead(), ...rest], change),
-        marked: await run([...lead(), ...rest], marked(change)),
+    const three = async (rest: Act[], change: Partial<Claims>, billing: Billing, run: typeof check = check) => ({
+        alone: await run(rest, change, { billing }),
+        led: await run([...lead(), ...rest], change, { billing }),
+        marked: await run([...lead(), ...rest], marked(change), { billing }),
+        refill: await run([...fuel(), ...rest], marked(change), { billing }),
     });
     /** The same check for a transaction no page asked for: through a page the dock carries, with the person's switch on. */
-    const inBackground: typeof check = async (actions, change = {}) => {
-        const { stores } = await world();
+    const inBackground: typeof check = async (actions, change = {}, options = {}) => {
+        const { stores } = await world(options);
         const told = claims(actions, { shell: "home", under: "shop", background: { words: "tidy the list" }, ...change });
         const result = await checkHostTransaction(packed(actions), told, { ...stores, background: async () => true });
         return result.ok ? result.checked.branch : result.why;
     };
-    it("OWN: refused as another service's action, unasked", async () => {
+    it.each(Object.entries(reasons))("OWN (%s): refused as another service's action, unasked", async (_why, billing) => {
         const no = "an action of another service is not signed for a page of shop unasked";
-        expect(await three([act("shop", "buy")], {})).toEqual({ alone: "own", led: no, marked: no });
+        expect(await three([act("shop", "buy")], {}, billing)).toEqual({ alone: "own", led: no, marked: no, refill: no });
     });
-    it("STANDING: refused as not the service's whose plugin keeps the permission", async () => {
+    it.each(Object.entries(reasons))("STANDING (%s): refused as not the service's whose plugin keeps the permission", async (_why, billing) => {
         const no = "an action of another service is not signed under a standing permission of depot";
-        expect(await three([act("depot", "store")], { under: "depot", opener: "depot" })).toEqual({ alone: "standing", led: no, marked: no });
+        expect(await three([act("depot", "store")], { under: "depot", opener: "depot" }, billing)).toEqual({ alone: "standing", led: no, marked: no, refill: no });
     });
-    it("JOINED: refused as neither the page's nor a service whose plugin said the user allowed it", async () => {
+    it.each(Object.entries(reasons))("JOINED (%s): refused as neither the page's nor a service whose plugin said the user allowed it", async (_why, billing) => {
         const no = "an action of a service that is neither shop nor one whose plugin said the user allowed it is not signed for a page of shop";
-        expect(await three([act("shop", "order"), act("depot", "store")], { joined: [{ service: "depot", how: "once" }] })).toEqual({ alone: "joined", led: no, marked: no });
+        expect(await three([act("shop", "order"), act("depot", "store")], { joined: [{ service: "depot", how: "once" }] }, billing)).toEqual({ alone: "joined", led: no, marked: no, refill: no });
     });
-    it("BACKGROUND: refused as another service's action", async () => {
+    it("BACKGROUND: two actions in front with no count are another service's; with a count it needs fuel, whoever bills or nobody", async () => {
         const no = "an action of another service is not sent in the background for shop";
-        expect(await three([act("shop", "tidy")], {}, inBackground)).toEqual({ alone: "background", led: no, marked: no });
+        const fuelled = "it needs fuel: a refill is not bought in the background";
+        for (const billing of Object.values(reasons)) expect(await three([act("shop", "tidy")], {}, billing, inBackground)).toEqual({ alone: "background", led: no, marked: fuelled, refill: fuelled });
+    });
+    it("the setting is not read where no app is named, and nothing says that fuel led", async () => {
+        for (const billing of Object.values(reasons)) {
+            const { stores, asked } = await world({ billing });
+            const result = await checkHostTransaction(packed([...fuel(), act("shop")]), claims([], { fuel: 2 }), stores);
+            expect([result.ok, asked.filter((a) => a.startsWith("autoFill"))]).toEqual([false, []]);
+        }
+        // (On the wallet's own page the transfer in front is the page's own, and the refresh is another service's.)
+        expect(await check([...fuel(), act("tokens", "transfer")], { fuel: 2, page: "tokens" }, { billing: [null] })).toBe("an action of another service is not signed for a page of tokens unasked");
+    });
+    it("NO ANSWER IS NOT NOBODY, AND IS NOT KEPT BY THE CHECK: the next check asks its place again, and with an answer the refill is signed", async () => {
+        const { stores, asked } = await world({ billing: [undefined, BILLS] });
+        const actions = [...fuel(), act("shop")];
+        const first = await checkHostTransaction(packed(actions), claims(actions, { fuel: 2 }), stores);
+        const second = await checkHostTransaction(packed(actions), claims(actions, { fuel: 2 }), stores);
+        expect([!first.ok && first.why, second.ok && second.checked.fuel, asked.filter((a) => a === "billing").length]).toEqual(["an action of another service is not signed for a page of shop unasked", 2, 2]);
     });
 });
 
@@ -503,7 +705,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([...own, pubAccount()])).toBe("own");
         expect(await check([...own, act("shop", "ship"), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
     });
-    it("every branch keeps its rule for what the plugins built: standing, joined, an app's folder, evidence", async () => {
+    it("every branch keeps its rule for what the plugins built: standing, joined, an app's folder, fuel before it, evidence", async () => {
         expect(await check([act("tokens", "transfer"), pubAccount(), pubKey()], { under: "tokens", opener: "tokens" })).toBe("standing");
         expect(await check([act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" }, { entered: { shop: "alice" } })).toMatch(/^not-signed-in: tokens, which keeps the permission/);
         expect(await check([act("shop", "order"), act("tokens", "transfer"), pubKey()], { joined: [{ service: "tokens", how: "once" }] })).toBe("joined");
@@ -512,6 +714,8 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([put, pubAccount(), pubKey()], { under: "ipfs", opener: "ipfs" })).toBe("app-folder");
         // The folder's own shape is read without the suffix, and is still held: its LAST is setAppPath.
         expect(await check([put, act("ipfs", "putChunks"), pubKey()], { under: "ipfs", opener: "ipfs" })).not.toBe("app-folder");
+        expect(await check([...fuel(), ...own, pubAccount(), pubKey()], { fuel: 2 })).toBe("own");
+        expect(await check([...fuel({ amount: 5000n }), ...own, pubKey()], { fuel: 2 })).toMatch(/^fuel: /);
         // Another service's action is as refused as it was.
         expect(await check([...own, act("tokens", "transfer"), pubKey()])).toMatch(/another service is not signed for a page of shop unasked/);
     });
@@ -553,11 +757,12 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect((await checkHostTransaction(packed(actions), claims(actions), second.stores)).ok).toBe(true);
         expect(second.asked.filter((a) => a.startsWith("ownKeys"))).toEqual(["ownKeys alice shop"]);
     });
-    it("refused: ALONE. A publication rides a transaction the user is making", async () => {
+    it("refused: ALONE. A publication rides a transaction the user is making, with fuel before it or not", async () => {
         const rx = /a publication rides a transaction the user is making: it is not sent alone/;
         expect(await check([pubKey()])).toMatch(rx);
         expect(await check([pubAccount(), pubKey()])).toMatch(rx);
         expect(await check([pubAccount()])).toMatch(rx);
+        expect(await check([...fuel(), pubAccount(), pubKey()], { fuel: 2 })).toMatch(rx);
     });
     it("refused: to be confirmed (as everything is); from the dock it is the app's page's", async () => {
         expect(await check([...own, pubKey()], { confirm: true })).toMatch(/^declined: this needs your confirmation/);
@@ -642,6 +847,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check([...own, pubRoots(), pubAccount()])).toBe("own");
         expect(await check([...own, pubRoots(), pubKey()])).toBe("own");
         expect(await check([...own, pubRoots(), pubAccount(), pubKey("shop", KEY_EXTENDED)])).toBe("own");
+        expect(await check([...fuel(), ...own, pubRoots(), pubAccount(), pubKey()], { fuel: 2 })).toBe("own");
         expect(publicationSuffixOf([...own, pubRoots(), pubAccount(), pubKey()], "shop")).toBe(3);
         // What was checked is the whole list, the roots too.
         const actions = [...own, pubRoots(), pubAccount()];
@@ -654,6 +860,7 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
     });
     it("`set` refused: ALONE, to be confirmed, twice, NOT FIRST in the suffix", async () => {
         expect(await check([pubRoots()])).toMatch(/a publication rides a transaction the user is making: it is not sent alone/);
+        expect(await check([...fuel(), pubRoots()], { fuel: 2 })).toMatch(/it is not sent alone/);
         expect(await check([...own, pubRoots()], { confirm: true })).toMatch(/^declined: /);
         expect(await check([...own, pubRoots(), pubRoots()])).toMatch(/^publication: a publication names a key once/);
         const order = /^publication: a publication is the account's older key roots, then its first-contact key, then an app's key/;
@@ -779,16 +986,16 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
 
 describe("nothing is added after the check", () => {
     it("the transaction about to be sent has EXACTLY the checked actions, or it is not the one", async () => {
-        const actions = [act("shop", "open"), act("shop", "pick"), act("shop", "buy"), act("shop", "ship")];
+        const actions = [...fuel(), act("shop", "buy"), act("shop", "ship")];
         const { stores } = await world();
-        const result = await checkHostTransaction(packed(actions), claims(actions), stores);
+        const result = await checkHostTransaction(packed(actions), claims(actions, { fuel: 2 }), stores);
         if (!result.ok) throw new Error(result.why);
         const tapos = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 3, claimBudget: 0x2000 };
         const signedAs = (list: Act[], user = "alice") => packTransaction(list.map((a) => ({ sender: user, ...a })), tapos);
         // The same actions with the signer's tapos: the one that was checked.
         expect(sameActions(signedAs(actions), result.checked)).toBe(true);
-        // Two of other services appended, one appended, one prepended, one missing, two swapped.
-        expect(sameActions(signedAs([...actions, ...lead()]), result.checked)).toBe(false);
+        // One appended (a refill the legacy path would add), one prepended, one missing, two swapped.
+        expect(sameActions(signedAs([...actions, ...fuel()]), result.checked)).toBe(false);
         expect(sameActions(signedAs([...actions, act("shop", "tip")]), result.checked)).toBe(false);
         expect(sameActions(signedAs([act("shop", "tip"), ...actions]), result.checked)).toBe(false);
         expect(sameActions(signedAs(actions.slice(0, 3)), result.checked)).toBe(false);
@@ -806,16 +1013,158 @@ describe("nothing is added after the check", () => {
 describe("the check as each place that hands a transaction on makes it (`checkSubmit`)", () => {
     it("packs what the host was given, with the user as every sender, and rejects with a failure's text", async () => {
         const { stores } = await world();
-        const tx = { actions: [act("shop")], confirm: false, under: undefined, opener: "shop" };
+        const tx = { actions: [act("shop")], confirm: false, under: undefined, fuel: 0, opener: "shop" };
         const checked = await checkSubmit(tx, "shop", "alice", stores);
         expect(checked.branch).toBe("own");
         expect(checked.actions.every((a) => a.sender === n("alice"))).toBe(true);
         await expect(checkSubmit({ ...tx, actions: [act("tokens")] }, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service/);
         await expect(checkSubmit({ ...tx, confirm: true }, "shop", "alice", stores)).rejects.toThrow(/^declined: /);
         await expect(checkSubmit({ ...tx, actions: [act("Not An App")] }, "shop", "alice", stores)).rejects.toThrow(/^host: the transaction cannot be packed/);
-        // Two of other services in front, handed on with a count of them: judged as any action is.
-        const led = { ...tx, actions: [...lead(), act("shop")], fuel: 2 };
-        await expect(checkSubmit(led, "shop", "alice", stores)).rejects.toThrow(/^host: an action of another service is not signed for a page of shop unasked$/);
+        // The fuel prefix is what leads the list the broker handed out.
+        const fuelled = { ...tx, actions: [...fuel(), act("shop")], fuel: 2 };
+        expect((await checkSubmit(fuelled, "shop", "alice", stores)).actions).toHaveLength(3);
+    });
+});
+
+describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the smallest unit (`readAutoFill`)", () => {
+    // The plugin's own row (its test `the_devices_row_is_these_bytes_under_this_key`): on, below 35%, up to 405000 units.
+    const ROW = "13000123082e0600000000007bf2ec40a2010000";
+    const OFF = "13000023082e0600000000007bf2ec40a2010000";
+    /** The same row with no level of the user's own (top_up 0): on, below 35%, up to the first fuel. */
+    const NO_LEVEL = "1300012300000000000000007bf2ec40a2010000";
+    /** The account's oldest entry of its fuel address: a transfer INTO it. `to`: what the address it went to differs in. */
+    const first = (fields: Record<string, unknown> = {}, to: Record<string, unknown> = {}) => ({
+        data: { history: { edges: [{ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0", ...to }, amount: "1000000", ...fields } } }] } },
+    });
+    const NONE = { data: { history: { edges: [] } } };
+    /** A node: its answer to the billing query (asked of `bills`, the app that bills there) and to the first-fuel query. What is asked is recorded. */
+    const node = (answers: { billing?: unknown; first?: unknown } = {}, bills = BILLS) => {
+        const asked: string[] = [];
+        const ask = async (service: string, query: string) => {
+            asked.push(`${service} ${query}`);
+            const answer =
+                service === bills && query === "query { getBillingConfig { enabled token } }"
+                    ? "billing" in answers
+                        ? answers.billing
+                        : { data: { getBillingConfig: { enabled: true, token: 1 } } }
+                    : service === "tokens" && /^query \{ history\(/.test(query)
+                      ? "first" in answers
+                          ? answers.first
+                          : first()
+                      : undefined;
+            if (answer === "throws") throw new Error("no answer");
+            return answer === undefined || answer === "none" ? undefined : JSON.stringify(answer);
+        };
+        return { ask, asked };
+    };
+    const kept = (row: string | null) => async () => row;
+
+    it("NOTHING KEPT on the device: on, below 20%, up to the account's FIRST FUEL, which the token service's history says in whole units", async () => {
+        const { ask, asked } = node();
+        expect(await readAutoFill("alice", BILLS,ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+        expect(asked).toEqual([
+            "vserver query { getBillingConfig { enabled token } }",
+            'tokens query { history(user: "alice", tokenId: 1, first: 100) { edges { node { transfer { tokenId to amount } } } } }',
+        ]);
+        expect(wholeUnits("0")).toBe(0n);
+        expect(wholeUnits("18446744073709551615")).toBe(2n ** 64n - 1n);
+    });
+    it("THE BILLING APP IS THE ONE HANDED IN: the billing query is asked of IT, and the first fuel is the movement into the fuel IT holds, no other app's", async () => {
+        const { ask, asked } = node({ first: first({}, { trustee: "meter" }) }, "meter");
+        expect(await readAutoFill("alice", "meter", ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+        expect(asked[0]).toBe("meter query { getBillingConfig { enabled token } }");
+        // (A movement into the fuel ANOTHER app holds for the account is not its first fuel with this one.)
+        const other = await readAutoFill("alice", "meter", node({}, "meter").ask, kept(null));
+        expect(!other.ok && other.why).toMatch(/keeps no first fuel for this account/);
+    });
+    it("THE USER'S OWN LEVEL on this device stands, and then the history is not asked", async () => {
+        const { ask, asked } = node({ first: "throws" });
+        expect(await readAutoFill("alice", BILLS,ask, kept(ROW))).toEqual({ ok: true, setting: { token: 1, capacity: 405000n, thresholdPercent: 35 } });
+        expect(asked).toEqual(["vserver query { getBillingConfig { enabled token } }"]);
+        // The user's percent with no level of their own: the first fuel.
+        expect(await readAutoFill("alice", BILLS,node().ask, kept(NO_LEVEL))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 35 } });
+    });
+    it("TURNED OFF on this device: no refill, and nothing is asked of the network", async () => {
+        const { ask, asked } = node();
+        expect(await readAutoFill("alice", BILLS,ask, kept(OFF))).toEqual({ ok: false, why: "the user has not turned auto-fill on" });
+        expect(asked).toEqual([]);
+    });
+    it("a row that is not the plugin's row, or cannot be read, is refused: never the defaults in its place", async () => {
+        for (const row of ["", "00", ROW.slice(2), ROW + "00", ROW.replace("0123", "0100"), ROW.replace("0123", "0165"), ROW.replace("130001", "130101"), "zz"]) {
+            const read = await readAutoFill("alice", BILLS,node().ask, kept(row));
+            expect(!read.ok && read.why, row).toMatch(/is not one: it is not guessed/);
+        }
+        const read = await readAutoFill("alice", BILLS,node().ask, async () => {
+            throw new Error("the store is closed");
+        });
+        expect(read).toEqual({ ok: false, why: "the auto-fill setting this device keeps could not be read" });
+    });
+    it("refuses a first fuel that is not all digits: never a decimal's text, a number, or more than an amount holds", async () => {
+        for (const written of ["122.0000", "1e6", "-1", "+1", " 1", "1 ", "01", "", "0x10", "1_000", 1220000, null, undefined, { value: "1" }, "18446744073709551616", "9".repeat(21)]) {
+            expect(wholeUnits(written), String(written)).toBeUndefined();
+            const read = await readAutoFill("alice", BILLS,node({ first: first({ amount: written }) }).ask, kept(null));
+            expect(!read.ok && read.why, String(written)).toMatch(/not a whole number of the billing token's smallest unit/);
+        }
+    });
+    it("THE FIRST FUEL IS THE FIRST ENTRY OF THE PAGE THAT IS INTO THE FUEL: other movements of the token before it, and a later purchase after it, are not it", async () => {
+        const into = (amount: string, to: Record<string, unknown> = {}) => ({ node: { transfer: { tokenId: 1, to: { trustee: "vserver", beneficiary: "alice", kind: 31, tag: "0", ...to }, amount } } });
+        const page = {
+            data: { history: { edges: [into("5", { trustee: "alice", kind: 0 }), { node: { transfer: null } }, into("1000000"), into("77")] } },
+        };
+        expect(await readAutoFill("alice", BILLS,node({ first: page }).ask, kept(null))).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+    });
+    it("finds the first fuel of an account whose name is hashed: the history names it by the text of its number, and accounts are compared by number", async () => {
+        const hashed = hashedText(encodeAccountName("tkbznonku"));
+        expect(hashed).toMatch(/^#/);
+        const read = await readAutoFill("tkbznonku", BILLS, node({ first: first({}, { beneficiary: hashed }) }).ask, kept(null));
+        expect(read).toEqual({ ok: true, setting: { token: 1, capacity: 1000000n, thresholdPercent: 20 } });
+        // Another account's fuel, under either text, is not this one's.
+        const other = await readAutoFill("alice", BILLS,node({ first: first({}, { beneficiary: hashed }) }).ask, kept(null));
+        expect(!other.ok && other.why).toMatch(/keeps no first fuel for this account/);
+    });
+    it("a history with no movement into THIS account's fuel is no first fuel: there is nothing to fill to", async () => {
+        // (And an entry that is no transfer at all: a change of a token, a sweep.)
+        const noTransfer = { data: { history: { edges: [{ node: { transfer: null } }] } } };
+        for (const answer of [NONE, noTransfer, first({}, { beneficiary: "bob" }), first({}, { trustee: "exchange" }), first({}, { kind: 0 }), first({ tokenId: 2 }), first({}, { tag: "7" }), first({}, { tag: 0 }), first({}, { tag: "" }), first({}, { tag: null }), first({ to: null })]) {
+            const read = await readAutoFill("alice", BILLS,node({ first: answer }).ask, kept(null));
+            expect(!read.ok && read.why, JSON.stringify(answer)).toMatch(/keeps no first fuel for this account/);
+        }
+    });
+    it("says the network could not be asked when it could not: never that auto-fill is off", async () => {
+        const cases: [string, { billing?: unknown; first?: unknown }][] = [
+            ["no answer", { billing: "none" }],
+            ["throws", { billing: "throws" }],
+            ["errors", { billing: { errors: [{ message: "unauthorized" }], data: null } }],
+            ["no token", { billing: { data: { getBillingConfig: { enabled: true, token: null } } } }],
+            ["no history answer", { first: "none" }],
+            ["the history throws", { first: "throws" }],
+            ["the history refuses", { first: { errors: [{ message: "the index is being built" }], data: null } }],
+            ["no edges", { first: { data: { history: null } } }],
+        ];
+        for (const [name, answers] of cases) {
+            const read = await readAutoFill("alice", BILLS,node(answers).ask, kept(null));
+            expect(!read.ok && read.why, name).toMatch(/the network could not be asked/);
+        }
+        const read = await readAutoFill("Not An Account", BILLS, node().ask, kept(null));
+        expect(!read.ok && read.why).toMatch(/the network could not be asked/);
+    });
+    it("says a network that does not bill does not bill", async () => {
+        for (const config of [{ enabled: false, token: 1 }, null]) {
+            const read = await readAutoFill("alice", BILLS,node({ billing: { data: { getBillingConfig: config } } }).ask, kept(ROW));
+            expect(!read.ok && read.why).toMatch(/does not bill/);
+        }
+    });
+    it("the row's bytes and key are the plugin's own, pinned in its test", () => {
+        const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
+        expect(source).toContain(`const AUTO_FILL_ROW: &str = "${ROW}";`);
+        expect(source).toContain(`const AUTO_FILL_KEY: &str = "${AUTO_FILL_KEY}";`);
+        expect(source).toContain("table!(AutoFill, persistent, u8, |row| row.id);");
+        expect(AUTO_FILL_TABLE).toBe("AutoFill");
+        expect(autoFillRowOf(ROW)).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
+        expect(autoFillRowOf(OFF)).toEqual({ on: false, thresholdPercent: 35, topUp: 405000n });
+        // (As the plugin's runtime writes it into the host's table: capitals. Read from a browser's table on a chain.)
+        expect(autoFillRowOf("13000164E0C8100000000000CA62EC66A2010000")).toEqual({ on: true, thresholdPercent: 100, topUp: 1100000n });
+        expect(autoFillRowOf(ROW.toUpperCase())).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
     });
 });
 
@@ -842,5 +1191,16 @@ describe("the fronts are the broker's ONE list", () => {
         expect(names("GUARDED").sort()).toEqual([...DENIED].sort());
         expect(names("JOINABLE_GUARDED").sort()).toEqual([...JOINABLE_GUARDED].sort());
         expect(/^pub const GUARDED_PREFIX: &str = "([^"]*)";$/m.exec(source)?.[1]).toBe(DENIED_PREFIX);
+    });
+});
+
+describe("the pinned memo is the resource app's client plugin's ONE constant", () => {
+    it("FUEL_MEMO is the text of `REFILL_MEMO` in vserver's client plugin, and its top_up writes that constant", () => {
+        const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
+        const constant = /^pub const REFILL_MEMO: &str = "([^"\\]*)";$/m.exec(source);
+        expect(constant?.[1]).toBe(FUEL_MEMO);
+        // The automatic refill passes the constant to the wallet's `refuel`, and no literal.
+        const topUp = source.slice(source.indexOf("async fn top_up("));
+        expect(topUp.slice(0, topUp.indexOf("\n    }\n"))).toMatch(/wallet\s*\.refuel\(tx, token, missing\.to_string\(\), REFILL_MEMO\.to_string\(\)\)/);
     });
 });
