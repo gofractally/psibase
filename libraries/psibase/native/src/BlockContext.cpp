@@ -8,6 +8,7 @@
 #include <psibase/TransactionContext.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/UsageMeter.hpp>
+#include <psibase/chainLimits.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/deltaAttest.hpp>
 #include <psibase/deploymentTree.hpp>
@@ -864,6 +865,82 @@ namespace psibase
          speculativeCompileHook(run, time);
    }
 
+   // THE CHECK A `verifyTransaction` ROW ASKS FOR, for whoever runs such a
+   // row: the node's queue (callRun) and the tester, which runs a posted
+   // row by its mode (programs/psitest). The Rust node's check_pushed and
+   // pre_check_proofs, WITHOUT THE BUDGET: this program has no claim gas
+   // yet (doc/consensus/cpp-follows.md, "The budget of a transaction's
+   // proofs, the node's half"), so each claim's run is held to the clock
+   // alone, as at the door of a block here.
+   //
+   // `pushed`: the packed SignedTransaction, read by the serialization
+   // library's checked reader. `limit`: the time limit of each claim's
+   // run, if there is one. `withTokens`: the token of each run is made
+   // (the one the door of a block takes the run by, verifyProof).
+   //
+   // The claims are checked in their order as the door of a block checks
+   // them, the first that fails ending the check. `trace` gets the
+   // actions of the claims that were run, in their order, and where the
+   // transaction was refused the refusal's words. A refused transaction
+   // has no token.
+   BlockContext::PushedChecked BlockContext::checkPushed(std::span<const char>             packed,
+                                                         std::optional<RunClock::duration> limit,
+                                                         bool              withTokens,
+                                                         TransactionTrace& trace)
+   {
+      PushedChecked made;
+      try
+      {
+         if (!psio::validate_pssz<SignedTransaction>(packed).ok())
+            throw std::runtime_error("invalid transaction");
+         const auto pushed = psio::from_pssz<SignedTransaction>(psio::trusted{packed});
+         if (!psio::validate_pssz<Transaction>(
+                  std::span<const char>{pushed.transaction.data(), pushed.transaction.size()})
+                  .ok())
+            throw std::runtime_error("invalid transaction");
+         check(pushed.proofs.size() == pushed.transaction->claims().size(),
+               "proofs and claims must have same size");
+         const auto id = sha256(pushed.transaction.data(), pushed.transaction.size());
+         for (std::size_t i = 0; i < pushed.proofs.size(); ++i)
+         {
+            const auto         act = makeVerifyByHash(pushed, signedHashOf(pushed, id), i);
+            TransactionContext claim{*this, pushed, trace, DbMode::verify()};
+            if (limit)
+               claim.setWatchdog(*limit);
+            auto& atrace = trace.actionTraces.emplace_back();
+            ++made.runs;
+            auto count = psibase::finally{[&] { made.time += claim.getBillableTime(); }};
+            try
+            {
+               claim.execNonTrxAction(0, act, atrace);
+               if (!claim.subjectiveData.empty())
+                  throw std::runtime_error("proof called a subjective service");
+            }
+            catch (...)
+            {
+               // (the context is gone before the failure is written into
+               // the trace: whose failure it is, is said here)
+               if (claim.serviceAbort)
+                  trace.cause = 0;
+               throw;
+            }
+            if (withTokens)
+            {
+               const auto token =
+                   sha256(VerifyTokenData{true, RunMode::verify, act, getVerifyContextId()});
+               made.tokens.insert(made.tokens.end(), token.begin(), token.end());
+            }
+         }
+      }
+      catch (std::exception& e)
+      {
+         failTrace(trace, e.what());
+         // The tokens are of the transaction: a refused one has none.
+         made.tokens.clear();
+      }
+      return made;
+   }
+
    bool BlockContext::callRun(psio::pssz_view<RunRow> row,
                               std::optional<std::chrono::microseconds> proofTimeout)
    {
@@ -880,6 +957,11 @@ namespace psibase
             break;
          case RunMode::rpc:
             mode = DbMode::rpc();
+            break;
+         case RunMode::verifyTransaction:
+            // (the row's action is not run: it holds the transaction,
+            // checkPushed below)
+            mode = DbMode::verify();
             break;
          default:
             PSIBASE_LOG(trxLogger, warning) << "Wrong run mode should be caught earlier";
@@ -898,66 +980,125 @@ namespace psibase
             usage->add(UsageField::verifyRuns, 1);
       }
 
-      SignedTransaction  trx;
-      TransactionTrace   trace;
-      TransactionContext tc{*this, trx, trace, mode};
-      auto&              atrace = trace.actionTraces.emplace_back();
-
-      try
+      SignedTransaction trx;
+      TransactionTrace  trace;
+      // The tokens of the claims' runs, where the row is of the mode
+      // verifyTransaction
+      std::optional<std::vector<unsigned char>> claimTokens;
+      if (runMode == RunMode::verifyTransaction)
       {
-         auto session = db.startWrite(writer);
-         auto maxTime = saturatingCast<RunClock::duration>(row.maxTime().unpack());
-         if (row.mode() == RunMode::verify && proofTimeout)
-            maxTime = saturatingCast<RunClock::duration>(*proofTimeout);
-         tc.setWatchdog(std::max(maxTime, RunClock::duration::zero()));
-         if (row.mode() == RunMode::speculative)
+         // A ROW OF THE MODE `verifyTransaction`: THE NODE'S OWN PRE-CHECK
+         // OF ALL THE CLAIMS OF THE PUSHED TRANSACTION THE ROW HOLDS
+         // (doc/consensus/claims-build.md, 4.5; the Rust node's
+         // check_transaction and pre_check_proofs). The row's action is
+         // not run: its data is the packed SignedTransaction, and the
+         // node itself asks what the door of a block asks (verifyProof),
+         // on the head this context reads: the claims in their order,
+         // the first that fails ending the check. The service that posts
+         // the row hands the node the transaction and has no part in the
+         // rule.
+         //
+         // NOT HELD TO THE BUDGET THE TRANSACTION STATES (checkPushed).
+         //
+         // The row's time limit (the node's proof timeout if it has one)
+         // is of each claim's run.
+         //
+         // WHAT THE CONTINUATION IS GIVEN. The trace: the actions of the
+         // claims that were run, in their order, and where the
+         // transaction was refused the refusal's words. The token: the
+         // tokens of the claims' runs, 32 bytes each in the order of the
+         // claims, each standing for its claim's run where the
+         // transaction is checked for a block (verifyProof); no byte
+         // where the transaction was refused.
+         PushedChecked made;
+         try
          {
-            // The limit measures the transaction's own execution: compiling
-            // what it needs is outside it (BillingPause), bounded on its own
-            // (WasmCache::speculativeCompileWait).
-            tc.speculativeRun = true;
-            db.checkoutEmptySubjective();
-            auto _ = psibase::finally{[&]
-                                      {
-                                         db.abortSubjective();
-                                         reportSpeculativeCompile(row.id(), tc.startedCompileTime);
-                                      }};
-            tc.execNonTrxAction(0, action, atrace);
+            auto session = db.startWrite(writer);
+            auto maxTime = saturatingCast<RunClock::duration>(row.maxTime().unpack());
+            if (proofTimeout)
+               maxTime = saturatingCast<RunClock::duration>(*proofTimeout);
+            made = checkPushed(action.rawData, std::max(maxTime, RunClock::duration::zero()), true,
+                               trace);
          }
-         else
+         catch (std::exception& e)
          {
-            tc.execNonTrxAction(0, action, atrace);
+            failTrace(trace, e.what());
          }
+         if (trace.actionTraces.empty())
+            trace.actionTraces.emplace_back();
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          PSIBASE_LOG(trxLogger, debug)
-             << "async " << action.service.str() << "::" << action.method.str() << " succeeded";
-      }
-      catch (std::exception& e)
-      {
-         // The context outlives this handler (its time is read below), so
-         // its destructor has not said whose failure this is
-         if (tc.serviceAbort)
-            trace.cause = 0;
-         failTrace(trace, e.what());
-         BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
-         PSIBASE_LOG(trxLogger, debug) << "async " << action.service.str()
-                                       << "::" << action.method.str() << " failed: " << e.what();
-      }
-
-      if (usage)
-      {
-         // The time the action ran, compiles excluded (they are charged in
-         // reportSpeculativeCompile).
-         auto time = tc.getBillableTime();
-         if (runMode == RunMode::speculative)
+             << "async check of a pushed transaction "
+             << (trace.error ? "failed: " + *trace.error : std::string{"succeeded"});
+         if (usage)
          {
-            usage->add(trace.error ? UsageField::trialFailed : UsageField::trialOk, 1);
-            usage->add(UsageField::trialNs, time);
+            usage->add(UsageField::verifyRuns, made.runs);
+            usage->add(UsageField::verifyNs, made.time);
          }
-         else if (runMode == RunMode::verify)
-            usage->add(UsageField::verifyNs, time);
-         else
-            usage->add(UsageField::callbackNs, time);
+         claimTokens = std::move(made.tokens);
+      }
+      else
+      {
+         TransactionContext tc{*this, trx, trace, mode};
+         auto&              atrace = trace.actionTraces.emplace_back();
+
+         try
+         {
+            auto session = db.startWrite(writer);
+            auto maxTime = saturatingCast<RunClock::duration>(row.maxTime().unpack());
+            if (row.mode() == RunMode::verify && proofTimeout)
+               maxTime = saturatingCast<RunClock::duration>(*proofTimeout);
+            tc.setWatchdog(std::max(maxTime, RunClock::duration::zero()));
+            if (row.mode() == RunMode::speculative)
+            {
+               // The limit measures the transaction's own execution: compiling
+               // what it needs is outside it (BillingPause), bounded on its own
+               // (WasmCache::speculativeCompileWait).
+               tc.speculativeRun = true;
+               db.checkoutEmptySubjective();
+               auto _ =
+                   psibase::finally{[&]
+                                    {
+                                       db.abortSubjective();
+                                       reportSpeculativeCompile(row.id(), tc.startedCompileTime);
+                                    }};
+               tc.execNonTrxAction(0, action, atrace);
+            }
+            else
+            {
+               tc.execNonTrxAction(0, action, atrace);
+            }
+            BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
+            PSIBASE_LOG(trxLogger, debug)
+                << "async " << action.service.str() << "::" << action.method.str() << " succeeded";
+         }
+         catch (std::exception& e)
+         {
+            // The context outlives this handler (its time is read below), so
+            // its destructor has not said whose failure this is
+            if (tc.serviceAbort)
+               trace.cause = 0;
+            failTrace(trace, e.what());
+            BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
+            PSIBASE_LOG(trxLogger, debug) << "async " << action.service.str()
+                                          << "::" << action.method.str() << " failed: " << e.what();
+         }
+
+         if (usage)
+         {
+            // The time the action ran, compiles excluded (they are charged in
+            // reportSpeculativeCompile).
+            auto time = tc.getBillableTime();
+            if (runMode == RunMode::speculative)
+            {
+               usage->add(trace.error ? UsageField::trialFailed : UsageField::trialOk, 1);
+               usage->add(UsageField::trialNs, time);
+            }
+            else if (runMode == RunMode::verify)
+               usage->add(UsageField::verifyNs, time);
+            else
+               usage->add(UsageField::callbackNs, time);
+         }
       }
 
       // The continuation is what tells the service that posted the run how
@@ -976,9 +1117,13 @@ namespace psibase
          try
          {
             auto session = db.startWrite(writer);
-            auto token   = sha256(VerifyTokenData{
+            // The token: of the outcome, the mode and the action; of a
+            // pushed transaction's check, the tokens of its claims' runs
+            const auto ofRun = sha256(VerifyTokenData{
                 !result.error, row.mode(), action,
                 row.mode() == RunMode::verify ? getVerifyContextId() : Checksum256{}});
+            auto       token =
+                claimTokens ? *claimTokens : std::vector<unsigned char>{ofRun.begin(), ofRun.end()};
             // Run the continuation
             Action action{
                 .sender  = {},
@@ -1167,9 +1312,9 @@ namespace psibase
       auto& oldWasmConfig =
           (status.consensus.next ? status.consensus.next->consensus : status.consensus.current)
               .wasmConfig;
-      auto proofWasmConfig =
-          db.kvGet<WasmConfigRow>(WasmConfigRow::db, WasmConfigRow::key(proofWasmConfigTable))
-              .value_or(WasmConfigRow{});
+      // (a chain that wrote no limits for proofs has the default of
+      // their table, and its headers say that default: wasmConfigOf)
+      auto proofWasmConfig = wasmConfigOf(db, proofWasmConfigTable);
       auto newWasmConfig =
           BlockHeaderWasmConfig{.numExecutionMemories = proofWasmConfig.numExecutionMemories,
                                 .vmOptions            = proofWasmConfig.vmOptions};
@@ -1532,7 +1677,7 @@ namespace psibase
       try
       {
          checkActive();
-         auto act = makeVerify(trx, signedHashOf(trx, id), i);
+         auto act = makeVerifyByHash(trx, signedHashOf(trx, id), i);
          if (token != Checksum256{})
          {
             auto expectedToken =

@@ -1402,7 +1402,7 @@ TEST_CASE("the size and shape of the headers of a snapshot", "[unasked-headers][
       for (std::size_t i = 0; i < n; ++i)
          bft.producers.push_back(Producer{
              AccountNumber{"producer"},
-             Claim{AccountNumber{"verify-sig"}, std::vector<char>(keyBytes, 'k')}, std::nullopt});
+             Claim{sha256("verify-sig", 10), std::vector<char>(keyBytes, 'k')}, std::nullopt});
       c.data         = std::move(bft);
       h.newConsensus = std::move(c);
       return psio::to_pssz(h).size();

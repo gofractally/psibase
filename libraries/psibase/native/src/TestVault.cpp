@@ -815,7 +815,7 @@ namespace psibase
    std::vector<char> TestVaultProver::prove(std::span<const char> data, const Claim& claim) const
    {
       auto spki = publicKey();
-      if (spki.empty() || claim.rawData != spki)
+      if (spki.empty() || !answersFor(spki, claim))
          return {};
       VaultRequest request;
       request.method = "sign";
@@ -831,12 +831,12 @@ namespace psibase
       return reply.error ? std::vector<char>{} : std::move(reply.bytes);
    }
 
-   void TestVaultProver::get(std::vector<Claim>& out) const
+   void TestVaultProver::get(std::vector<HeldKey>& out) const
    {
       auto spki = publicKey();
       if (spki.empty())
          return;
       if (auto service = verifierFor(std::span<const char>(spki)))
-         out.push_back(Claim{*service, std::move(spki)});
+         out.push_back(HeldKey{*service, std::move(spki)});
    }
 }  // namespace psibase

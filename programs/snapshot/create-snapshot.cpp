@@ -518,17 +518,33 @@ int main(int argc, const char* const* argv)
       auto                  hash = psibase::sha256(preimage.data(), preimage.size());
       for (const auto& key : keys)
       {
-         psibase::Claim         pubkey{.service = psibase::requireVerifierFor(key.first.data),
-                                       .rawData = {key.first.data.begin(), key.first.data.end()}};
-         psibase::AccountNumber account;
+         // A KEY NAMES NO CODE, AND A CLAIM IS FORMED WHERE A CHAIN IS AT
+         // HAND (doc/consensus/claims-build.md, 5.5): the claim of a
+         // producer's key is the one the state's record has for it, with
+         // the hash of the code that checks it. A key no producer of the
+         // record has gets the hash of the code that the account of the
+         // key's type holds in this state.
+         const std::vector<char> spki{key.first.data.begin(), key.first.data.end()};
+         psibase::Claim          pubkey;
+         psibase::AccountNumber  account;
          for (const auto& prod :
               std::visit([](auto& c) { return c.producers; }, status->consensus.current.data))
          {
-            if (prod.auth == pubkey)
+            if (!prod.auth.namesNoCode() && prod.auth.rawData == spki)
             {
                account = prod.name;
+               pubkey  = prod.auth;
                break;
             }
+         }
+         if (pubkey.namesNoCode())
+         {
+            const auto type = psibase::requireVerifierFor(key.first.data);
+            const auto code = chain.kvGet<psibase::CodeRow>(DbId::native, psibase::codeKey(type));
+            psibase::check(
+                code && code->codeHash != Checksum256{},
+                "the state holds no code of " + type.str() + ", which checks this kind of key");
+            pubkey = psibase::Claim{code->codeHash, spki};
          }
          auto           sigData = sign(key.second, hash);
          StateSignature sig{

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <psibase/Prover.hpp>
 #include <psibase/bft.hpp>
 #include <psibase/blocknet.hpp>
 #include <psibase/cft.hpp>
@@ -418,6 +419,20 @@ psibase::Transaction setProducers(const psibase::ConsensusData& producers);
 // Makes `service` a verify service whose code is the named wasm file
 // (MockTransact::setVerify), in the block being built.
 void setVerify(psibase::BlockContext* ctx, std::string_view service, std::string_view wasmFile);
+
+// How a chain of these tests names the code of the module in `wasmFile`: by
+// the hash of the stream the code is stored as. makeBoot stores a module
+// compressed (genesisServiceOfModule); setVerify stores it as it is
+// (MockTransact::setVerify). So one module has two names, and a claim
+// names the one its chain holds.
+psibase::Checksum256 bootCodeHash(std::string_view wasmFile);
+psibase::Checksum256 setVerifyCodeHash(std::string_view wasmFile);
+// The claim of `key` under the code of the hash `code`
+psibase::Claim claimOf(const psibase::HeldKey& key, const psibase::Checksum256& code);
+// The claim of `key` on a chain that makeBoot started with its verify
+// services: the code makeBoot gave the account that checks keys of the
+// key's type, and the key
+psibase::Claim claimOf(const psibase::HeldKey& key);
 
 // In hand-scripted elections a..g denote successive slots in the numeric
 // leader schedule. Keep the scope local to those scripts, as in the Rust

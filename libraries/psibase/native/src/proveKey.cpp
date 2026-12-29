@@ -13,7 +13,7 @@ namespace psibase
                                                                               AccountNumber account,
                                                                               const Claim&  claim)
    {
-      if (claim.service == AccountNumber{})
+      if (claim.namesNoCode())
          return {};
       // (a prover signs the SHA-256 of what it is given)
       const auto preimage = candidateKeyPreimage(account, claim);
