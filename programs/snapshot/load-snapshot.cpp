@@ -108,7 +108,8 @@ bool compareProducers(const psibase::Producer& lhs, const psibase::Producer& rhs
 
 // A block of the log: the row is the stored form
 // (doc/consensus/block-sections.md, section 11)
-std::optional<psibase::Block> getBlock(psibase::TestChain& chain, BlockNum num)
+template <typename Chain>
+std::optional<psibase::Block> getBlock(Chain&& chain, BlockNum num)
 {
    auto row = chain.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, num));
    if (!row)
