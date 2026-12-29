@@ -30,13 +30,15 @@ fn body(event: Event) -> Vec<u8> {
 }
 
 /// What the node answers the wallet query: the first page of each of the
-/// account's two lists, each row with its token, and the watched tokens.
+/// account's two lists, each row with its token, the watched tokens, and
+/// which service bills. (THIS NETWORK NAMES `fuel`, not the base's
+/// `vserver`: the wallet names no account of its own.)
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
     "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
-  "tokens":[]}}"#;
+  "tokens":[],"billingService":"fuel"}}"#;
 
 /// What the plugin sent, without the runtime's own word to the host that
 /// the plugin's state changed (`card_changed`: tested for itself).
@@ -109,9 +111,14 @@ fn start() -> u64 {
 }
 
 fn answer(subscription: u64, block: u32) -> Vec<Envelope> {
+    answer_with(subscription, block, SNAPSHOT)
+}
+
+/// The same, with a wallet of the test's own.
+fn answer_with(subscription: u64, block: u32, snapshot: &str) -> Vec<Envelope> {
     let update = host::Update {
         block,
-        answer: Some(SNAPSHOT.as_bytes().to_vec()),
+        answer: Some(snapshot.as_bytes().to_vec()),
         events: vec![],
         time: None,
     };
@@ -3583,13 +3590,16 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     answer(subscription, 40);
     // (As the service answers: newest first, each entry by its number, a
     // movement as `transfer` with its two addresses; an entry that is no
-    // movement, a change of a token alice issues, is no row.)
+    // movement, a change of a token alice issues, is no row. And WHO
+    // BILLS, beside the page: this network names `fuel`, not the base's
+    // `vserver`. The wallet names no account: a movement is the fuel's by
+    // the account the page's own answer names.)
     let history = r#"{"data":{"history":{"edges":[
       {"cursor":"7669584326409289730","node":{"seq":"7669584326409289730","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"to":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob","waited":null}}},
       {"cursor":"7669584326409289729","node":{"seq":"7669584326409289729","transfer":null}},
-      {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"vserver","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"vserver","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"vserver","waited":null}}},
+      {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"fuel","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"fuel","beneficiary":"fuel","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"fuel","waited":null}}},
       {"cursor":"7669584322114322432","node":{"seq":"7669584322114322432","transfer":{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"exchange","beneficiary":"alice","kind":16,"tag":"0"},"amount":"1250000","flags":0,"memo":"to trade","by":"alice","waited":null}}}
-    ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"headBlock":40}}"#;
+    ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"billingService":"fuel","headBlock":40}}"#;
     let read =
         |request: u64, address: Option<api::Address>| -> (String, Connection<api::ActivityRow>) {
             broker::request(
@@ -3661,7 +3671,7 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
                 "thanks @mallory"
             ),
             (
-                "@vserver took your fuel into your credit with it",
+                "@fuel took your fuel into your credit with it",
                 "",
                 "0.0100 psi",
                 ""
@@ -5324,6 +5334,185 @@ fn the_list_of_tokens_is_said_from_the_tables_and_fuel_as_the_view_was_told() {
             .method,
         ERROR
     );
+}
+
+/// WHAT THE NETWORK SAID OF WHO BILLS, as a played answer has it: the
+/// field with an account, the field null (nobody bills), or no field.
+#[derive(Clone, Copy, Debug)]
+enum Bills {
+    Named(&'static str),
+    Nobody,
+    NotSaid,
+}
+
+impl Bills {
+    /// The field, with the comma before it; nothing where it is left out.
+    fn field(self) -> String {
+        match self {
+            Bills::Named(account) => format!(r#","billingService":"{account}""#),
+            Bills::Nobody => r#","billingService":null"#.to_string(),
+            Bills::NotSaid => String::new(),
+        }
+    }
+    /// The account whose escrow of the fuel kind is the fuel, if any is.
+    fn account(self) -> Option<&'static str> {
+        match self {
+            Bills::Named(account) => Some(account),
+            Bills::Nobody | Bills::NotSaid => None,
+        }
+    }
+}
+
+/// THE ROWS OF THE TABLES ARE WORDED BY THE ACCOUNT THE WALLET'S OWN
+/// ANSWER NAMES AS BILLING (the field `billingService` of the answer the
+/// tables were filled from): what THAT account holds for the user under
+/// the fuel kind is the fuel, in the list of accounts and in the figures
+/// of the list of tokens. Alice has two escrows of that kind, one with
+/// `fuel` and one with the base's `vserver`: which is the fuel follows
+/// the answer, and neither is where the network names nobody or the
+/// answer does not say. The fault this catches: an account written into
+/// the wallet again, and an answer's word not carried to the rows.
+#[test]
+fn the_tables_fuel_is_what_the_account_the_wallets_own_answer_names_holds() {
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    for bills in [
+        Bills::Named("fuel"),
+        Bills::Named("vserver"),
+        Bills::Nobody,
+        Bills::NotSaid,
+    ] {
+        std::thread::scope(|scope| {
+            let run = scope.spawn(move || {
+                let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
+                let row = |trustee: &str, kind: u8, amount: u64, terms: u8| {
+                    format!(
+                        r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{terms},"orders":0,{token}}}}}"#
+                    )
+                };
+                let snapshot = format!(
+                    r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]{}}}}}"#,
+                    row("alice", 0, 1_000_000, 3),
+                    row("fuel", kind, 4_500, 5),
+                    row("vserver", kind, 3_000, 5),
+                    bills.field(),
+                );
+                let subscription = start();
+                answer_with(subscription, 40, &snapshot);
+                let rows: Connection<api::AccountRow> =
+                    call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
+                let mut said: Vec<(&str, &str)> = rows
+                    .edges
+                    .iter()
+                    .filter(|e| !e.node.keeper.is_empty())
+                    .map(|e| (e.node.keeper.as_str(), e.node.shown.detail.as_str()))
+                    .collect();
+                // (By the keeper's name: the list's own order is its keys'.)
+                said.sort();
+                let other = format!("account type {kind}");
+                let word = |keeper: &str| match bills.account() == Some(keeper) {
+                    true => "fuel",
+                    false => other.as_str(),
+                };
+                assert_eq!(
+                    said,
+                    [("fuel", word("fuel")), ("vserver", word("vserver"))],
+                    "{bills:?}"
+                );
+                // The figures: the credit a view was told of counts with
+                // the named account's escrow (2.0000 and what waits in
+                // that escrow), beside the other escrow; and where nobody
+                // is named it counts nowhere.
+                let told = Some(api::FuelSaid {
+                    token: 1,
+                    credit: "2.0000".into(),
+                    waiting: "0.0000".into(),
+                });
+                let page: Connection<api::TokenFigures> =
+                    call("figures", psio::to_pssz(&(told, Page::first(10)))).unwrap();
+                let held = match bills.account() {
+                    Some(_) => "2.7500",
+                    None => "0.7500",
+                };
+                assert_eq!(page.edges[0].node.figures[1].figure, held, "{bills:?}");
+            });
+            if let Err(panic) = run.join() {
+                std::panic::resume_unwind(panic);
+            }
+        });
+    }
+}
+
+/// A TOKEN'S GROUPS ARE WORDED BY THE ACCOUNT THEIR OWN ANSWER NAMES AS
+/// BILLING: the page of the token's rows is read of the node, and who
+/// bills is asked in that same query and taken from that same answer,
+/// not from what the wallet's tables were filled with (this wallet's
+/// tables were told `fuel`; the page is told what each case says). The
+/// fault this catches: the page's fuel worded by an account written into
+/// the wallet, or by an older answer than the rows'.
+#[test]
+fn a_tokens_fuel_is_what_the_account_its_own_answer_names_holds() {
+    let kind = tokens_client_plugin::logic::FUEL_KIND;
+    let subscription = start();
+    answer(subscription, 40);
+    let holding = format!("Holding · type {kind}");
+    for (request, bills) in [
+        (931, Bills::Named("fuel")),
+        (932, Bills::Named("vserver")),
+        (933, Bills::Nobody),
+        (934, Bills::NotSaid),
+    ] {
+        let none: Option<api::FuelSaid> = None;
+        broker::request(
+            plugin,
+            VIEW,
+            request,
+            "groups",
+            psio::to_pssz(&(1u32, none, 0u32)),
+        );
+        let asked = one(sent(), "query");
+        let text = query_of(&asked);
+        assert!(
+            text.contains("billingService") && !text.contains("vserver") && !text.contains("fuel"),
+            "the page asks who bills, and names no account: {text}"
+        );
+        let row = |trustee: &str, kind: u8, amount: u64, terms: u8| {
+            format!(
+                r#"{{"node":{{"tokenId":1,"trustee":"{trustee}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{terms},"orders":0}}}}"#
+            )
+        };
+        let rows = format!(
+            r#"{{"data":{{"mine":{{"edges":[{},{},{}],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}}{},"headBlock":77}}}}"#,
+            row("alice", 0, 1_000_000, 3),
+            row("fuel", kind, 4_500, 5),
+            row("vserver", kind, 3_000, 5),
+            bills.field(),
+        );
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
+        let reply = sent()
+            .into_iter()
+            .find(|e| e.in_reply_to == Some(request))
+            .expect("the groups");
+        assert_eq!(
+            reply.method,
+            OK,
+            "{:?}",
+            psio::from_pssz::<String>(&reply.body)
+        );
+        let g: api::Groups = psio::from_pssz(&reply.body).unwrap();
+        let name = |keeper: &str| match bills.account() == Some(keeper) {
+            true => "Fuel",
+            false => holding.as_str(),
+        };
+        assert_eq!(
+            g.held_for_you
+                .rows
+                .iter()
+                .map(|r| (r.party.as_str(), r.name.as_str()))
+                .collect::<Vec<_>>(),
+            [("fuel", name("fuel")), ("vserver", name("vserver"))],
+            "{bills:?}"
+        );
+    }
 }
 
 #[test]

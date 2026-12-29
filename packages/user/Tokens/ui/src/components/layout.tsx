@@ -285,8 +285,11 @@ export const Layout = () => {
     // `withFuelCredit`).
     const fuel = useFuel(live ? user : undefined);
     const wallet = useMemo(
-        () => (live ? withFuelCredit(live, fuel.data ?? undefined) : live),
-        [live, fuel.data],
+        () =>
+            live
+                ? withFuelCredit(live, fuel.data ?? undefined, fuel.service)
+                : live,
+        [live, fuel.data, fuel.service],
     );
 
     const value = useMemo(

@@ -2318,8 +2318,10 @@ pub struct GroupRow {
     /// The same grouped in thousands ("1,204.5000"): what a view shows.
     pub figure: String,
     /// What stands where an action would, when the user may not move it,
-    /// or beside the actions when something must be said: "only @vserver
-    /// moves it", "Frozen by the token's issuer". May be empty.
+    /// or beside the actions when something must be said: "only @fuel
+    /// moves it" (an account's fuel, where the service the network names
+    /// as billing is `fuel`), "Frozen by the token's issuer". May be
+    /// empty.
     pub note: String,
     /// More that is said of the row, a sentence each (fuel: what is
     /// credit and what waits in the escrow). A view shows them under the
@@ -3862,32 +3864,43 @@ interface! {
         /// with its id, as `request_payment`'s. `back`: as there. Another
         /// app's plugin, signed in.
         fn accept_into(tx: u64, token: u32, back: String) -> String;
-        /// For the network's resource app (`vserver`) only: adds, to the
-        /// transaction `tx`, a deposit of the user's into their FUEL (what
-        /// the resource service holds for them, under its own kind): at most
-        /// `at_most_units` (the smallest unit, as digits), and no more
-        /// than the user has, so that a
+        /// For the app of the service the network names as billing, and
+        /// no other: adds, to the transaction `tx`, a deposit of the
+        /// user's into their FUEL (what that service holds for them,
+        /// under its own kind): at most `at_most_units` (the smallest
+        /// unit, as digits), and no more than the user has, so that a
         /// refill the user cannot afford in full never fails the
         /// transaction it travels with. Answers how much was added, in
         /// the smallest unit, as digits; "0": nothing was added. Nobody is
         /// asked: the user's auto-fill setting on the device is their word,
-        /// and the resource app's plugin acts on it. The action:
-        /// `transfer(token, {user, user, 0}, {vserver, user, the fuel
-        /// kind}, units, memo, no data, 0, 0)`. Any other caller is
-        /// refused with `fuel is refilled by the network's resource app
-        /// only`.
+        /// and the billing service's plugin acts on it. The action:
+        /// `transfer(token, {user, user, 0}, {the caller, user, the fuel
+        /// kind}, units, memo, no data, 0, 0)`.
+        ///
+        /// WHICH SERVICE THAT IS, THE NETWORK SAYS: it is `transact`'s own
+        /// setting, asked of the chain at each call. The wallet names no
+        /// account. Any other caller is refused with `fuel is refilled by
+        /// the service that bills on this network only`. Where the
+        /// network names none, every caller is refused: `no service bills
+        /// on this network: there is no fuel to refill`. Where the network
+        /// did not answer, every caller is refused in other words (`the
+        /// network did not answer which service bills: fuel is not
+        /// refilled`): a read that failed is never taken to mean that
+        /// nobody bills, and no account is fallen back to.
         fn refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String;
-        /// For the network's resource app (`vserver`) only: THE FIRST FUEL
+        /// For the app of the service the network names as billing, and
+        /// no other (as `refuel`: asked of the chain at each call, with
+        /// the same three refusals in this call's words): THE FIRST FUEL
         /// the signed-in account was given, in `token`'s smallest unit,
-        /// as digits: the oldest movement into what the resource service
+        /// as digits: the oldest movement into what the billing service
         /// holds for it, which is what the account was created with (an
         /// invite's fuel, a sign-up's standard buffer). Read from the
         /// stored history of that one address. Empty: none is kept.
         ///
-        /// The address is the resource app's own (it is its trustee), so
-        /// its plugin is answered whichever page began the chain of calls
-        /// (the landing page's card, its own page), with no grant: the
-        /// read is made with the calling app as the trustee.
+        /// The address is the billing service's own (it is its trustee),
+        /// so its plugin is answered whichever page began the chain of
+        /// calls (the landing page's card, its own page), with no grant:
+        /// the read is made with the calling app as the trustee.
         fn first_fuel(token: u32) -> String;
         /// WHAT THE ASKING APP ITSELF HOLDS for the signed-in account in
         /// one token: the addresses whose trustee is the app whose plugin

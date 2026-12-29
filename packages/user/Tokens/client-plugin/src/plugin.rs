@@ -822,6 +822,64 @@ fn own_data_app() -> Result<String> {
     Ok(host::sender())
 }
 
+/// The words of the three refusals of a call that answers the app of the
+/// service that bills, and no other ([`billing_app_only`]). Each is a
+/// whole sentence a person may read; none names an account.
+struct BillingOnly {
+    /// The caller is not the service that bills.
+    other: &'static str,
+    /// The network names no service that bills.
+    nobody: &'static str,
+    /// The network did not say which service bills. (NOT the words of
+    /// `nobody`: a read that failed is no word that nobody bills.)
+    unanswered: &'static str,
+}
+
+/// The refill of an account's fuel ([`api::Wallet::refuel`]).
+const REFILL: BillingOnly = BillingOnly {
+    other: "fuel is refilled by the service that bills on this network only",
+    nobody: "no service bills on this network: there is no fuel to refill",
+    unanswered: "the network did not answer which service bills: fuel is not refilled",
+};
+
+/// The first fuel an account was given ([`api::Wallet::first_fuel`]).
+const FIRST_FUEL: BillingOnly = BillingOnly {
+    other: "an account's first fuel is told to the service that bills on this network only",
+    nobody: "no service bills on this network: there is no first fuel to tell",
+    unanswered:
+        "the network did not answer which service bills: an account's first fuel is not told",
+};
+
+/// HELD TO THE APP OF THE SERVICE THE NETWORK NAMES AS BILLING: `app`
+/// (the caller, by the broker's stamp) is answered only where it is the
+/// account `transact`'s own setting names. NO ACCOUNT IS NAMED IN THE
+/// WALLET: the setting is asked of the chain, through the token service's
+/// query side (`logic::who_bills_query`).
+///
+/// ASKED AT EACH CALL, and not taken from what the wallet's state holds
+/// (`state::bills`, which is as of the last answer of its subscription):
+/// this decides who may move a person's tokens without the person being
+/// asked, so a change of the setting is in force at the very next call.
+///
+/// THREE REFUSALS, EACH IN ITS OWN WORDS ([`BillingOnly`]): another app;
+/// nobody bills; and the network did not answer. THE LAST IS NEVER TAKEN
+/// FOR THE SECOND, and there is no account to fall back to: a read that
+/// failed, an answer that cannot be read and an answer without the field
+/// all refuse the call.
+async fn billing_app_only(app: &str, words: &BillingOnly) -> Result<()> {
+    let said = match host::query(logic::who_bills_query()).await {
+        Ok(answer) => logic::who_bills_from_json(&answer).map_err(|e| e.to_string()),
+        Err(error) => Err(error.text().to_string()),
+    };
+    match said {
+        Ok(logic::WhoBills::Service(bills)) if api::same_account(&bills, app) => Ok(()),
+        Ok(logic::WhoBills::Service(_)) => Err(Error::new(words.other)),
+        Ok(logic::WhoBills::Nobody) => Err(Error::new(words.nobody)),
+        Ok(logic::WhoBills::NotSaid) => Err(Error::new(words.unanswered)),
+        Err(why) => Err(Error::new(format!("{} ({why})", words.unanswered))),
+    }
+}
+
 thread_local! {
     /// (app, token): the user declined that app a standing permission for
     /// that token; until this instance ends it is not asked about again.
@@ -2241,6 +2299,9 @@ impl Tokens {
         }
         state::ready().await?;
         let shown = state::shown().unwrap_or_default();
+        // (Which escrow is the account's fuel: by the account the answer
+        // the rows were read from names as billing.)
+        let bills = state::bills();
         let mut tokens: BTreeMap<u32, api::TokenInfo> = shown
             .tokens
             .iter()
@@ -2284,6 +2345,7 @@ impl Tokens {
                 withdrawable: false,
                 whole_only: false,
                 frozen: balance.is_some_and(|b| b.frozen),
+                bills: &bills,
             });
             rows.insert(account_key(&me, id, &own), row);
             for h in shown.held_for_me.iter().filter(|h| h.token_id == id) {
@@ -2315,6 +2377,7 @@ impl Tokens {
                     withdrawable: h.withdrawable,
                     whole_only: h.whole_only,
                     frozen: h.frozen,
+                    bills: &bills,
                 });
                 rows.insert(account_key(&me, id, &address), row);
             }
@@ -2996,6 +3059,10 @@ impl ApiHandler for Tokens {
             };
             let (mut after_mine, mut after_held) = (Some(String::new()), Some(String::new()));
             let (mut lines, mut block, mut read) = (Vec::new(), 0, 0);
+            // Which escrow is the account's fuel: by the account THESE
+            // PAGES' OWN ANSWERS name as billing (the last one read; each
+            // says it as of its own block). No account is named here.
+            let mut bills = String::new();
             while (after_mine.is_some() || after_held.is_some()) && read < want {
                 let query = logic::addresses_query(
                     &user,
@@ -3004,7 +3071,8 @@ impl ApiHandler for Tokens {
                     after_mine.as_deref(),
                     after_held.as_deref(),
                 )?;
-                let (view, at) = logic::address_view_from_json(&host::query(query).await?, me)?;
+                let (view, at, said) = logic::addresses_from_json(&host::query(query).await?, me)?;
+                bills = said.account().to_string();
                 let memos = state::sent_memos(&user, &logic::waiting_in(&view)).await;
                 let page = logic::address_page(&view, at, info.precision, &memos);
                 // (A list that was not asked for has no cursor: it stays ended.)
@@ -3082,6 +3150,7 @@ impl ApiHandler for Tokens {
                     accepted,
                     refused,
                     fuel: fuel.as_ref(),
+                    bills: &bills,
                     kept: kept.clone(),
                     more_mine: after_mine.is_some(),
                     more_held: after_held.is_some(),
@@ -3109,6 +3178,7 @@ impl ApiHandler for Tokens {
             }
             state::ready().await?;
             let shown = state::shown().unwrap_or_default();
+            let bills = state::bills();
             let mut tokens: BTreeMap<u32, api::TokenInfo> = shown
                 .tokens
                 .iter()
@@ -3140,6 +3210,7 @@ impl ApiHandler for Tokens {
                             .map(|(address, amount)| (address, amount.as_str())),
                         accepted,
                         fuel.as_ref(),
+                        &bills,
                     ),
                 );
             }
@@ -5682,11 +5753,9 @@ impl ApiHandler for Tokens {
         memo_text: String,
     ) -> Result<String> {
         let app = calling_app()?;
-        if app != logic::RESOURCE_APP {
-            return Err(Error::new(
-                "fuel is refilled by the network's resource app only",
-            ));
-        }
+        // (Whoever the network names as billing, asked now: no account is
+        // written here.)
+        billing_app_only(&app, &REFILL).await?;
         let me = signed_in()?;
         let at_most: u64 = at_most_units
             .trim()
@@ -5735,13 +5804,10 @@ impl ApiHandler for Tokens {
         // SENDER holds for the signed-in account (the query names the
         // sender as its trustee, and a row of any other address is not
         // told), so whichever page began the chain of calls does not
-        // matter. Fuel is one app's: the resource app's.
+        // matter. Fuel is one app's: that of the service the network
+        // names as billing, asked now.
         let app = own_data_app()?;
-        if app != logic::RESOURCE_APP {
-            return Err(Error::new(
-                "an account's first fuel is told to the network's resource app only",
-            ));
-        }
+        billing_app_only(&app, &FIRST_FUEL).await?;
         signed_in()?;
         let user = host::user();
         let answer = host::query(logic::first_fuel_query(&user, token)?).await?;

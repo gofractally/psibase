@@ -3846,7 +3846,7 @@ asking once for each request (`serveSys`, `packages/user/Tokens/query-service/sr
 
 A request with no asker is answered what anybody is answered: the public fields (`token`,
 `tokens`, `tokenByName`, `tokensByName`, `tokenStats`, `tokensStats`, `tokenDays`, `offer`,
-`headBlock`, `tokensDisplay`, `marks`, `kindNames`). Every field that takes `user` refuses it, in these words (`lib.rs:396`):
+`headBlock`, `tokensDisplay`, `marks`, `kindNames`, `billingService`). Every field that takes `user` refuses it, in these words (`lib.rs:396`):
 
 > permission denied: '<user>' must authorize your app to make this query. Send it through
 > `tokens:plugin/authorized::graphql`.
@@ -4597,8 +4597,8 @@ its rows. What a view shows less of, it leaves out of the pages it reads:
 | View | What it reads | What it keeps of a page |
 |---|---|---|
 | A row's Details (one address) | `history(user, tokenId, ...)` | The entries whose `from` or `to` is that address |
-| Activity, without fuel use | `history(user, ...)` | Everything but what the billing service did by itself with the user's fuel: a movement out of `{vserver, user, 31}` that did not go to the user's own balance, and one into it out of the billing service's own balance |
-| The first fuel | `history(user, tokenId, first: 100)` | The first entry into `{vserver, user, 31}` |
+| Activity, without fuel use | `history(user, ...)` | Everything but what the billing service did by itself with the user's fuel: a movement out of `{the service that bills, user, 31}` that did not go to the user's own balance, and one into it out of the billing service's own balance. Which account bills is asked in the same query (`billingService`); where it names none, nothing is left out |
+| The first fuel | `history(user, tokenId, first: 100)` | The first entry into `{the asking app, user, 31}`; the wallet answers the app of the service that bills, and no other |
 
 Such a view can show fewer rows than the page has, or none, and goes on from `endCursor`.
 (The two entries of a transfer that waited need no reading by address: the entry that
@@ -4695,6 +4695,39 @@ is kept current by `KindNamed`.
 Source: `packages/user/Tokens/query-service/src/lib.rs` (`kindNames`),
 `service/src/chain.rs` (`kind_names`); test `service/src/display_tests.rs`
 (`an_accounts_mark_and_a_trustees_kind_names_are_their_own`)
+
+##### billingService (query)
+
+`billingService: AccountNumber`
+
+Which service bills on this chain: the account `transact` names as its billing service.
+
+**Answered:** anybody. It takes no argument.
+
+**Result:** the account, or null where `transact` names none (a chain that does not bill).
+The query service asks `transact` when the field is asked (its action `getBillingService`,
+which answers the null account for none). It reads no table of `transact`'s and keeps no
+copy of the setting, so one place decides it. Only the account `transact` changes the
+setting (`setBillingService`).
+
+**What the wallet takes from it.** The wallet names no account as the billing service.
+Which escrow is an account's *fuel* is the one this account holds for it under its fuel
+kind (31): the wallet words that row, tells its movements apart in a history, and answers
+`refuel` and `first_fuel` to this account's app alone. Every query of the wallet's that
+brings rows to be worded asks this field beside them, so the rows and the account are of
+one block.
+
+**No event says that the setting changed.** A reader that holds the answer holds it as of
+the block it was read at (`headBlock`, asked beside it) until it reads again.
+
+**Cost:** one call of `transact`, which reads one row.
+
+Source: `packages/user/Tokens/query-service/src/lib.rs` (`billingService`, `named`);
+tests `packages/user/Tokens/query-service/src/lib.rs`
+(`the_null_account_is_nobody_and_any_other_account_is_the_service_that_bills`),
+`service/src/tests.rs`
+(`the_query_side_answers_that_nobody_bills_where_transact_names_no_service`,
+`the_query_side_answers_the_account_transact_names_and_follows_a_change`)
 
 #### Actions of the query service
 
@@ -5576,8 +5609,8 @@ wallet's own page. Another app asks through the methods meant for it, and the pe
 | `to_units` | `Anyone` | anyone |  | `callers.rs:183` |
 | `to_decimal` | `Anyone` | anyone |  | `callers.rs:184` |
 | `accept_into` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:185` |
-| `refuel` | `OtherApp` | another app's plugin, for its own page | the plugin of `vserver` only | `callers.rs:188` |
-| `first_fuel` | `OwnData` | another app's plugin, about that app's own account | the plugin of `vserver` only | `callers.rs:192` |
+| `refuel` | `OtherApp` | another app's plugin, for its own page | the plugin of the service the network names as billing only | `callers.rs:188` |
+| `first_fuel` | `OwnData` | another app's plugin, about that app's own account | the plugin of the service the network names as billing only | `callers.rs:192` |
 | `held_by_app` | `OwnData` | another app's plugin, about that app's own account |  | `callers.rs:195` |
 
 Notes to the table.
@@ -8066,22 +8099,32 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2793`;
 
 `refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String`
 
-The network's resource app adds a deposit into the user's fuel to a transaction.
+The app of the service that bills adds a deposit into the user's fuel to a transaction.
 
-"Fuel" is what the resource service (`vserver`) holds for an account to pay for its transactions.
-The deposit is at most `at_most_units` and no more than the user has, so a refill the user cannot
-afford in full never fails the transaction it travels with. The answer is how much was added, in
-the smallest unit, as digits; "0" means nothing was added. Nobody is asked.
+"Fuel" is what the service the network names as billing holds for an account to pay for its
+transactions. The deposit is at most `at_most_units` and no more than the user has, so a refill
+the user cannot afford in full never fails the transaction it travels with. The answer is how
+much was added, in the smallest unit, as digits; "0" means nothing was added. Nobody is asked.
+
+Which service bills is the network's to say: it is `transact`'s own setting, and the wallet asks
+the chain at each call (the query `billingService`). The wallet names no account. On a network
+that names `fuel`, the app `fuel` is answered and the base's `vserver` is refused; where the
+network names none, every caller is refused.
 
 - Arguments: `tx` the handle of the caller's transaction; `token` the token fuel is bought with;
   `at_most_units` the most to add, in the smallest unit, as digits; `memo` may be empty.
-- Caller: the plugin of the app `vserver` only; signed in. Class `OtherApp` (`callers.rs:188`).
-- On chain: the wallet adds `transfer(token, {user, user, 0}, {vserver, user, fuel kind}, units,
-  memo, data empty, 0, 0)` to `tx`. The fuel kind is the resource service's own (`virtual_server::KIND_FUEL`, a `Kind`).
+- Caller: the plugin of the app of the service the network names as billing only; signed in.
+  Class `OtherApp` (`callers.rs:188`).
+- On chain: the wallet adds `transfer(token, {user, user, 0}, {the caller, user, fuel kind}, units,
+  memo, data empty, 0, 0)` to `tx`. The fuel kind is `virtual_server::KIND_FUEL` (a `Kind`).
 - Emits: nothing.
-- Refused when: not another app's plugin; another app: `fuel is refilled by the network's resource
-  app only`; not signed in; `at_most_units` is not digits: `an amount in the smallest unit is
-  digits`; the token rule; the memo rule.
+- Refused when: not another app's plugin; another app than the service that bills: `fuel is
+  refilled by the service that bills on this network only`; the network names no billing service:
+  `no service bills on this network: there is no fuel to refill`; the network did not answer
+  which service bills (the read failed, or its answer does not say): `the network did not answer
+  which service bills: fuel is not refilled`, which is never taken to mean that nobody bills;
+  not signed in; `at_most_units` is not digits: `an amount in the smallest unit is digits`; the
+  token rule; the memo rule.
 - See also: `first_fuel`, `deposit`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2978`;
@@ -8091,24 +8134,28 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2978`;
 
 `first_fuel(token: u32) -> String`
 
-The first fuel the signed-in account was given, for the network's resource app.
+The first fuel the signed-in account was given, for the app of the service that bills.
 
-It is the oldest movement into what the resource service holds for the account, read from the
+It is the oldest movement into what the billing service holds for the account, read from the
 history log: the account's history of the token is asked oldest first, one page
 (`history(user, tokenId, first: 100)`), and the first entry of it that is into the fuel
 address is taken. The answer is the amount in the token's smallest unit, as digits; empty
 where none is found: the log keeps an entry 18 months, and an account whose first fuel is
-not among its first 100 entries of the token is answered none. The address is the resource app's own (it is its trustee), so
+not among its first 100 entries of the token is answered none. The address is the billing service's own (it is its trustee), so
 its plugin is answered whichever page began the chain of calls, with no grant: the read is made
 with the calling app as the trustee.
 
 - Arguments: `token` the token fuel is bought with.
-- Caller: the plugin of the app `vserver` only; signed in. Class `OwnData` (`callers.rs:192`).
-- On chain: nothing; one query of the node.
+- Caller: the plugin of the app of the service the network names as billing only (asked of the
+  chain at each call, as `refuel`); signed in. Class `OwnData` (`callers.rs:192`).
+- On chain: nothing; two queries of the node (which service bills, then the history).
 - Emits: nothing.
-- Refused when: not another app's plugin; another app: `an account's first fuel is told to the
-  network's resource app only`; not signed in; `token` 0: `Query failed: an account's fuel is of
-  one token`.
+- Refused when: not another app's plugin; another app than the service that bills: `an account's
+  first fuel is told to the service that bills on this network only`; the network names no
+  billing service: `no service bills on this network: there is no first fuel to tell`; the
+  network did not answer which service bills: `the network did not answer which service bills:
+  an account's first fuel is not told`; not signed in; `token` 0: `Query failed: an account's
+  fuel is of one token`.
 - See also: `refuel`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2986`;
@@ -9779,7 +9826,7 @@ Used by: `history`, `token_history`, `address_history` list it; member of `Activ
 - `kind` values, from the two addresses and `by`: "minted" (out of the issuer's unissued
   amount); "taken" (by an account that is no party of the address it left: the issuer using
   its right); "burned" (into the retired amount); "fueled", "fuel-used", "fuel-returned"
-  (into or out of the fuel the billing service `vserver` holds for an account); "credited"
+  (into or out of the fuel the service the network names as billing holds for an account); "credited"
   (into a waiting transfer); "debited" (out of one, to its receiver); "returned" (out of
   one, back to its sender); "transferred" (own balance to own balance); "held" (own balance
   to escrow); "released" (escrow to own balance); "moved" (escrow to escrow); "reported"
@@ -10044,8 +10091,8 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1858`; filled at
 
 #### `FuelSaid` (client plugin type)
 
-What the network's billing service said of the user's fuel. *Fuel* is what the billing
-service (`vserver`) holds for an account to pay for that account's transactions. A view that
+What the network's billing service said of the user's fuel. *Fuel* is what the service the
+network names as billing holds for an account to pay for that account's transactions. A view that
 was told this by the billing service's own plugin passes it on; the wallet's plugin asks
 nobody.
 
@@ -10177,7 +10224,7 @@ Used by: `Group.rows`, `Groups.balance`.
   type 16" for any other escrow, or its tag where that is a name ("deal-7 · type 20").
 - For fuel, where a `FuelSaid` was given, `amount` and `figure` are the credit and what
   waits together, and `detail` says each part.
-- `note` examples: "only @vserver moves it"; a sentence that the row is frozen; a sentence
+- `note` examples: "only @fuel moves it" (fuel, where the network names `fuel` as billing); a sentence that the row is frozen; a sentence
   that the token is cancelled. A frozen row and a row of a cancelled token have no
   `actions`.
 - `actions` labels: "Claim", "Accept <token>'s terms to claim", "Send back", "Take back",
@@ -11937,9 +11984,11 @@ Notes.
 - `host::query` is answered by "the plugin's own service" (the runtime's words for the failure
   kind `refused`, `rust/psibase_client_plugin/src/lib.rs:127`). How the host routes it to the
   query service was not read.
-- The billing service (`vserver`) is never called. The plugin only names its account and its fuel
-  kind to word one escrow and to build `refuel`'s address
-  (`packages/user/Tokens/plugin/src/logic.rs:33`).
+- The billing service is never called, and the plugin names no account for it: which account
+  bills is asked of the token service's query side (`billingService`, which asks `transact`).
+  The plugin uses that account and the fuel kind to word one escrow, and builds `refuel`'s
+  address from the caller it has checked against it
+  (`packages/user/Tokens/plugin/src/logic.rs`, `WhoBills`).
 - Two more crates are linked for their interfaces only: `ipfs-client-api` (the Files app) and
   `profiles-client-api` (`packages/user/Tokens/client-plugin/Cargo.toml:27`).
 
