@@ -36,46 +36,26 @@ pub fn decimal(value: u64, precision: u8) -> String {
     )
 }
 
-/// The unit a gift invite's favor is recorded in: the `favor` service's
-/// `PSI` (its `INVITE_UNIT`). A record's `favor` is a whole number of this
-/// unit's smallest steps: what the invite service passes, and what `favor`
-/// records as it is given.
-pub const FAVOR_UNIT: favor_core::Unit = favor_core::PSI;
-
-/// An amount of one of Favor's units, as an invite's row says it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FavorSaid {
-    /// A decimal with ALL the unit's places (`200.0000` for 200 `PSI`).
-    /// It is not what a person reads: that is written from `units` by
-    /// Favor's one rule, `favor_core::written` (`200.00`), as the client
-    /// plugin does, and by no rule of this app's own.
-    pub decimal: String,
-    /// The whole number of the unit's smallest steps, as digits.
-    pub units: String,
-    /// The unit's letters.
-    pub letters: &'static str,
-}
-
-/// `steps` smallest steps of `unit`. The places and the letters are the
-/// unit's row of favor-core's table, the one place they are written:
-/// neither is written here.
-pub fn favor_said(unit: favor_core::Unit, steps: u64) -> FavorSaid {
-    let row = favor_core::row(unit).expect("not one of Favor's built-in units");
-    FavorSaid {
-        decimal: decimal(steps, row.places),
-        units: steps.to_string(),
-        letters: row.letters,
+/// A gift invite's favor as this service's answers carry it: THE BARE
+/// NUMBER THE INVITE SERVICE STORED (its record's `favor`), in digits, and
+/// nothing where that number is 0.
+///
+/// The number counts the smallest steps of a unit of the `favor`
+/// service's. Which unit that is, how many decimal places it has, what
+/// letters it goes by and how a person reads an amount of it are all the
+/// `favor` service's own: nothing of that is written in this crate, and
+/// this is NOT what a person reads. A reader that wants to show it asks
+/// Favor's own plugin to word it.
+///
+/// 0 is every invite a host's sign-up made, and every invite of a network
+/// that has no `favor` service: then there is no favor to speak of, and
+/// the answer is empty.
+pub fn favor_steps(steps: u64) -> String {
+    if steps == 0 {
+        String::new()
+    } else {
+        steps.to_string()
     }
-}
-
-/// `steps` smallest steps of `unit` AS A PERSON READS THEM, with the unit's
-/// letters: `200.00 PSI`. What an invite's own page says of its favor.
-/// Written by Favor's one rule, `favor_core::written`, so that it reads
-/// here as it does in Favor and in the invite app's list; no rule of this
-/// app's own is put to it ([`plain`] is for an amount of the token).
-pub fn favor_read(unit: favor_core::Unit, steps: u64) -> String {
-    let row = favor_core::row(unit).expect("not one of Favor's built-in units");
-    format!("{} {}", favor_core::written(row, steps), row.letters)
 }
 
 /// What a gift invite's state is called, at `now` (seconds).
@@ -93,7 +73,7 @@ pub fn state_name(state: u8, expires: i64, now: i64) -> &'static str {
 
 /// An amount OF THE TOKEN as a person reads it: a decimal without the
 /// zeros that say nothing (`100.0000` is `100`, `0.5000` is `0.5`). A favor
-/// is not written by this: [`favor_read`].
+/// is no amount of the token and is not written by this: [`favor_steps`].
 pub fn plain(decimal: &str) -> String {
     match decimal.split_once('.') {
         Some((whole, part)) => {
@@ -453,16 +433,16 @@ mod service {
         /// until it accepts the token), likewise.
         gift: String,
         gift_units: String,
-        /// The favor the inviter shows the new account, as the `favor` service
-        /// will record it: `fuel + gift` in favor's unit `PSI`
-        /// ([`crate::FAVOR_UNIT`]), which has the network token's own 4
-        /// decimal places. `favor`: a decimal with all of the unit's places
-        /// (`200.0000`); `favor_units`: the whole number of the unit's
-        /// smallest steps (`2000000`); `favor_symbol`: the unit's letters
-        /// (`PSI`). The places and the letters are favor-core's.
-        favor: String,
+        /// The favor the inviter shows the new account: THE BARE NUMBER
+        /// THE INVITE SERVICE STORED in the invite's record, in digits
+        /// (`2000000`), and `0` where it stored none (a host's invite, and
+        /// every invite of a network with no `favor` service: a reader
+        /// says nothing of favor then). It counts the smallest steps of a
+        /// unit of the `favor` service's. The unit, its decimal places,
+        /// its letters and how a person reads an amount of it are that
+        /// service's own and are not said here: this is not what a person
+        /// reads.
         favor_units: String,
-        favor_symbol: String,
         /// From when on the invite cannot be used: seconds since 1970.
         expires: u32,
         /// `open`: it can be used. `used`: it created an account. `expired`:
@@ -607,9 +587,6 @@ mod service {
         } = others;
         let expires = gift.expires.ticks();
         let state = crate::state_name(gift.state, expires, now);
-        // The record's `favor` is in the smallest steps of favor's unit,
-        // whatever the token's places are: said by that unit's row.
-        let favor = crate::favor_said(crate::FAVOR_UNIT, gift.favor);
         GiftInvite {
             id: gift.id,
             address: crate::id_text(gift.id),
@@ -621,9 +598,8 @@ mod service {
             fuel_units: gift.fuel.value.to_string(),
             gift: crate::decimal(gift.gift.value, precision),
             gift_units: gift.gift.value.to_string(),
-            favor: favor.decimal,
-            favor_units: favor.units,
-            favor_symbol: favor.letters.to_string(),
+            // The record's number as it is: no unit's places are put to it.
+            favor_units: gift.favor.to_string(),
             expires: expires.clamp(0, u32::MAX as i64) as u32,
             state: state.to_string(),
             account,
@@ -664,8 +640,8 @@ mod service {
     }
 
     /// What an invite's page says of the row `gift`: nothing is asked
-    /// here. `favor`: the record's favor, the whole number of steps of
-    /// favor's unit (what the row's `favor_units` says in digits);
+    /// here. `favor`: the record's favor, the bare number of steps the
+    /// invite service stored (what the row's `favor_units` says in digits);
     /// `secret`: the invite's sealed key, empty where it is not handed
     /// out. WHO INVITES is the row's own word, the registered spelling: the
     /// page and the record name one account one way.
@@ -691,8 +667,9 @@ mod service {
             from_host: gift.from_host,
             fuel: amount(&gift.fuel, &gift.fuel_units),
             gift: amount(&gift.gift, &gift.gift_units),
-            // The favor is no amount of the token: Favor's own rule writes it.
-            favor: crate::favor_read(crate::FAVOR_UNIT, favor),
+            // The favor is no amount of the token, and no rule of this
+            // app's words it: the bare steps, and nothing where there are none.
+            favor: crate::favor_steps(favor),
             secret,
             state: gift.state,
             account: gift.account,
@@ -1070,52 +1047,46 @@ mod service {
         )
     }
 
-    /// The invite service records a gift invite's favor in the smallest
-    /// steps of favor's unit `PSI`, which has the token's own 4 places: 200
-    /// PSI is 2,000,000, and the row says it so.
-    /// (The faults: the favor written with other places than the unit has,
-    /// the 8 it once had among them; its steps or its letters taken from
-    /// anything but the record and the unit; the row naming its inviter by
-    /// the text of the record's number, which is `#...` for a name with no
-    /// short number (gofractally/psibase#3157), or naming another account.)
+    /// A gift invite's row says the favor its record holds AS THE BARE
+    /// NUMBER OF STEPS the invite service stored, in digits, and nothing
+    /// more of it: no decimal, no unit's letters. Those are the `favor`
+    /// service's to say, and this crate holds no rule of it.
+    /// (The faults: the number written as a decimal, with the token's
+    /// places or any other; the number taken from what the invite gave
+    /// and not from its record; the row naming its inviter by the text of
+    /// the record's number, which is `#...` for a name with no short
+    /// number (gofractally/psibase#3157), or naming another account.)
     #[test]
-    fn a_gift_invites_favor_is_said_in_the_steps_of_favors_unit() {
-        let said = |row: &GiftInvite| {
-            (
-                row.favor.clone(),
-                row.favor_units.clone(),
-                row.favor_symbol.clone(),
-            )
-        };
-        let is = |decimal: &str, units: &str, letters: &str| {
-            (decimal.to_string(), units.to_string(), letters.to_string())
-        };
+    fn a_gift_invites_row_says_the_bare_steps_of_its_records_favor() {
         // The inviter under a readable name and under hashed ones: BY NAME.
         for inviter in inviters() {
-            // 100 PSI and 100 PSI: every place of the unit is written.
             let row = row_of(inviter, 2_000_000, false);
-            assert_eq!(said(&row), is("200.0000", "2000000", "PSI"));
+            assert_eq!(row.favor_units, "2000000");
             assert_eq!(row.inviter, inviter);
-            // One step more is no whole number of PSI: all four places.
+            // One step more: the record's number, digit for digit.
             let row = row_of(inviter, 2_000_001, false);
-            assert_eq!(said(&row), is("200.0001", "2000001", "PSI"));
-            // A host's invite records no favor: nothing, in the same form.
+            assert_eq!(row.favor_units, "2000001");
+            // A host's invite, and every invite of a network with no
+            // `favor` service: the record holds 0, and the row says 0.
             let row = row_of(inviter, 0, true);
-            assert_eq!(said(&row), is("0.0000", "0", "PSI"));
+            assert_eq!(row.favor_units, "0");
+            let row = row_of(inviter, 0, false);
+            assert_eq!(row.favor_units, "0");
         }
     }
 
-    /// AN INVITE'S OWN PAGE says its favor as a person reads it, by Favor's
-    /// one rule (two of `PSI`'s four decimal places where no more say
-    /// anything), while the fuel and the gift, amounts of the token, are
-    /// said as they were: a favor is no amount of the token.
-    /// (The faults: the favor written by this app's own rule for a token
-    /// amount, "200 PSI"; the row's decimal handed on, "200.0000 PSI"; the
-    /// favor made of what the invite gave and not of its record; the
-    /// token's amounts written by Favor's rule, "100.00 psi"; the page
-    /// naming who invites by anything but the row's own word for it.)
+    /// AN INVITE'S OWN PAGE is given the favor as the bare steps of its
+    /// record, and NOTHING where the record holds 0, while the fuel and
+    /// the gift, amounts of the token, are said as a person reads them: a
+    /// favor is no amount of the token, and no rule of this app's words it.
+    /// (The faults: the favor written by this app's rule for a token
+    /// amount, "200 psi", or as a decimal of any places, "200.0000"; a
+    /// unit's letters put to it; a favor of 0 said as "0" and not as
+    /// nothing; the favor made of what the invite gave and not of its
+    /// record; the page naming who invites by anything but the row's own
+    /// word for it.)
     #[test]
-    fn an_invites_page_says_its_favor_by_favors_one_rule() {
+    fn an_invites_page_is_given_the_bare_steps_of_its_favor_or_nothing() {
         // The inviter under a readable name and under hashed ones.
         for inviter in inviters() {
             let page = |favor: u64| {
@@ -1127,16 +1098,23 @@ mod service {
                     String::new(),
                 )
             };
-            // 100 PSI and 100 PSI.
+            // 100 psi and 100 psi were given; the record holds 2,000,000.
             let shown = page(2_000_000);
             assert_eq!(shown.inviter, inviter);
-            assert_eq!(shown.favor, "200.00 PSI");
+            assert_eq!(shown.favor, "2000000");
             assert_eq!(
                 (shown.fuel.as_str(), shown.gift.as_str()),
                 ("100 psi", "100 psi")
             );
-            // One step more: every digit that is no trailing zero.
-            assert_eq!(page(2_000_001).favor, "200.0001 PSI");
+            assert_eq!(page(2_000_001).favor, "2000001");
+            // No favor on record (a network with no `favor` service): the
+            // same invite gives what it gave, and nothing is said of favor.
+            let shown = page(0);
+            assert_eq!(shown.favor, "");
+            assert_eq!(
+                (shown.fuel.as_str(), shown.gift.as_str()),
+                ("100 psi", "100 psi")
+            );
         }
     }
 
@@ -1432,45 +1410,16 @@ mod tests {
         assert_eq!(decimal(200_0000_0000, 8), "200.00000000");
     }
 
-    /// The places and the letters of a favor are its unit's row of
-    /// favor-core's table: `PSI` is said by its own, and so is another unit
-    /// (the same steps of `BTC`, which has 8 places and other letters).
-    /// (The faults: the places or the letters written here, as the 8 and
-    /// the `PSI` once were, and not taken from the unit's row; a gift
-    /// invite's favor said in another unit than `PSI`.)
+    /// A favor is carried as the bare steps the record holds, digit for
+    /// digit, and as nothing where it holds none.
+    /// (The faults: any decimal point put into it; 0 said as "0".)
     #[test]
-    fn a_favor_has_the_places_and_the_letters_of_its_unit() {
-        let said = |unit, steps| {
-            let said = favor_said(unit, steps);
-            (said.decimal, said.units, said.letters)
-        };
-        let is = |decimal: &str, units: &str, letters: &'static str| {
-            (decimal.to_string(), units.to_string(), letters)
-        };
-        assert_eq!(
-            said(FAVOR_UNIT, 2_000_001),
-            is("200.0001", "2000001", "PSI")
-        );
-        assert_eq!(
-            said(favor_core::BTC, 2_000_001),
-            is("0.02000001", "2000001", "BTC")
-        );
-    }
-
-    /// What a person reads of a favor is written by Favor's one rule from
-    /// the unit's row, with the unit's letters: at least two decimal
-    /// places where the unit has two or more, and no trailing zeros beyond.
-    /// (The faults: every place of the unit written, as the query's
-    /// decimal has them; every trailing zero cut, as for an amount of the
-    /// token; two places and no more; the places or the letters written
-    /// here and not taken from the unit's row.)
-    #[test]
-    fn a_favor_is_read_as_favors_one_rule_writes_it() {
-        assert_eq!(favor_read(FAVOR_UNIT, 2_000_000), "200.00 PSI");
-        assert_eq!(favor_read(FAVOR_UNIT, 15_000), "1.50 PSI");
-        assert_eq!(favor_read(FAVOR_UNIT, 12_345), "1.2345 PSI");
-        // Another unit, by its own row: 8 places and other letters.
-        assert_eq!(favor_read(favor_core::BTC, 100_000), "0.001 BTC");
+    fn a_favor_is_carried_as_bare_steps_and_none_as_nothing() {
+        assert_eq!(favor_steps(2_000_000), "2000000");
+        assert_eq!(favor_steps(12_345), "12345");
+        assert_eq!(favor_steps(1), "1");
+        assert_eq!(favor_steps(u64::MAX), "18446744073709551615");
+        assert_eq!(favor_steps(0), "");
     }
 
     #[test]

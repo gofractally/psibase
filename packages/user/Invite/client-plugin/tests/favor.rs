@@ -1,18 +1,18 @@
-//! AN INVITE'S FAVOR AS A PERSON READS IT, against the plugin itself with
-//! the host played here: the query it has the host make of the invite
-//! service, and what it gives its view of the answer. No browser, no node,
-//! no chain.
+//! AN INVITE'S FAVOR AS THE PLUGIN HANDS IT ON, against the plugin itself
+//! with the host played here: the query it has the host make of the
+//! invite service, and what it gives its view of the answer. No browser,
+//! no node, no chain.
 //!
-//! What is held: the favor is written by Favor's one rule (favor-core's
-//! `written`: at least two decimal places where the unit has two or more,
-//! and no trailing zeros beyond), from the whole number of steps and the
-//! unit's letters the query says; it is not the query's decimal handed on,
-//! and not that decimal with its zeros cut, which is how a token amount is
-//! said. The unit is the one the query names, whatever it is: the plugin
-//! names none.
+//! What is held: the favor is THE BARE NUMBER OF STEPS the invite's record
+//! holds, in digits as the query says them, and NOTHING where that number
+//! is 0. It is not written as an amount: no decimal point, no unit's
+//! letters. The unit, its places, its letters and how a person reads an
+//! amount of it are the `favor` service's own; this plugin holds no rule
+//! of it and asks the query for none of it.
 //!
 //! The host answers as a query service does: only the members the query
-//! asks for. A plugin that does not ask for the steps has none to write.
+//! asks for, and it has no other member to give. A plugin that asks for a
+//! decimal of the favor or for a unit's letters asks for what is not there.
 #![cfg(not(target_arch = "wasm32"))]
 
 use invite_client_plugin::__dispatcher as plugin;
@@ -25,29 +25,16 @@ use psibase_client_plugin::store::Store;
 /// The inviter signed in: under a readable name and under a hashed one.
 const INVITERS: [&str; 2] = ["alice", "abcdefghijklmnopqrstuvwx"];
 
-/// A used invite's favor as the invite service's query gives it: `favor`
-/// (the decimal with all of the unit's places), `favorUnits` (the whole
-/// number of the unit's smallest steps) and `favorSymbol` (its letters).
+/// A used invite's favor as the invite service's query gives it:
+/// `favorUnits`, the bare number of steps its record holds, in digits.
 #[derive(Clone, Copy)]
 struct Favor {
     id: u32,
-    decimal: &'static str,
     units: &'static str,
-    letters: &'static str,
 }
 
-const fn favor(
-    id: u32,
-    decimal: &'static str,
-    units: &'static str,
-    letters: &'static str,
-) -> Favor {
-    Favor {
-        id,
-        decimal,
-        units,
-        letters,
-    }
+const fn favor(id: u32, units: &'static str) -> Favor {
+    Favor { id, units }
 }
 
 struct Host {
@@ -90,9 +77,7 @@ impl Host {
                     "gift": "100.0000",
                     "giftUnits": "1000000",
                     "label": "psi",
-                    "favor": row.decimal,
                     "favorUnits": row.units,
-                    "favorSymbol": row.letters,
                     "state": "used",
                     "account": "bob",
                     "expires": 1_797_000_000 + row.id,
@@ -177,90 +162,60 @@ impl Host {
         }
     }
 
-    /// (favor, favor_symbol) of the invite `id`, as the view is given them.
-    fn said(&mut self, id: u32) -> (String, String) {
-        let invite = self
-            .invites()
+    /// The favor of the invite `id`, as the view is given it.
+    fn said(&mut self, id: u32) -> String {
+        self.invites()
             .unwrap()
             .into_iter()
             .find(|invite| invite.id == id)
-            .expect("the invite is listed");
-        (invite.favor, invite.favor_symbol)
+            .expect("the invite is listed")
+            .favor
     }
 }
 
-fn is(favor: &str, letters: &str) -> (String, String) {
-    (favor.to_string(), letters.to_string())
-}
-
-/// 100 PSI of fuel and 100 PSI as a gift: a favor of 2,000,000 steps of
-/// `PSI`, which the query writes with all four places and a person reads
-/// with two.
-/// (The faults: the query's decimal handed on as it is, "200.0000"; that
-/// decimal with its zeros cut as a token amount's are, "200"; the steps
-/// taken from what the invite gave and not from its favor, so that a host's
-/// invite reads as a favor of 200; nothing written as anything but the
-/// rule's "0.00".)
+/// 100 psi of fuel and 100 psi as a gift, of which the record holds a
+/// favor of 2,000,000 steps: the view is given those digits and no more.
+/// An invite whose record holds no favor (a host's sign-up; any invite of
+/// a network with no `favor` service) gives the view NOTHING, so that
+/// nothing is said of favor.
+/// (The faults: the steps written as a decimal of any places, "200.0000"
+/// or "200.00"; a unit's letters put to them; the steps taken from what
+/// the invite gave and not from its favor, so that an invite with no
+/// favor reads as one of 2000000; no favor handed on as "0", which a view
+/// would have to know to leave out.)
 #[test]
-fn an_invites_favor_is_written_by_favors_one_rule() {
+fn an_invites_favor_is_handed_on_as_the_bare_steps_of_its_record() {
     for inviter in INVITERS {
         let mut host = Host::start(
             inviter,
             &[
-                favor(1, "200.0000", "2000000", "PSI"),
-                favor(2, "1.2345", "12345", "PSI"),
-                favor(3, "1.5000", "15000", "PSI"),
-                // A host's sign-up: no favor came of it.
-                favor(4, "0.0000", "0", "PSI"),
+                favor(1, "2000000"),
+                favor(2, "12345"),
+                favor(3, "15000"),
+                // No favor on record.
+                favor(4, "0"),
             ],
         );
-        assert_eq!(host.said(1), is("200.00", "PSI"), "{inviter}");
-        // Every digit that is no trailing zero is kept.
-        assert_eq!(host.said(2), is("1.2345", "PSI"), "{inviter}");
-        // No zeros beyond the two places.
-        assert_eq!(host.said(3), is("1.50", "PSI"), "{inviter}");
-        assert_eq!(host.said(4), is("0.00", "PSI"), "{inviter}");
+        assert_eq!(host.said(1), "2000000", "{inviter}");
+        assert_eq!(host.said(2), "12345", "{inviter}");
+        // No digit is cut and none is added.
+        assert_eq!(host.said(3), "15000", "{inviter}");
+        assert_eq!(host.said(4), "", "{inviter}");
     }
 }
 
-/// The unit is the one the query names: its places and its letters are its
-/// row's in Favor's table, found by the letters. The same path with units
-/// of other places than `PSI`'s 4: 8 (`BTC`), 2 (`USD`) and none (`JPY`).
-/// (The faults: the unit named in the plugin, `PSI` or its 4 places, so
-/// that 100,000 steps of `BTC` read "10.00" and 7 yen "0.0007"; the letters
-/// written by the plugin and not taken from the answer.)
+/// An answer that is no number of steps is a failure, in words, and no
+/// guess.
+/// (The faults: steps that are no number taken for none, or handed on as
+/// they are.)
 #[test]
-fn the_favor_is_written_in_the_unit_the_query_names() {
-    for inviter in INVITERS {
-        let mut host = Host::start(
-            inviter,
-            &[
-                favor(1, "0.00100000", "100000", "BTC"),
-                favor(2, "19.50", "1950", "USD"),
-                favor(3, "7", "7", "JPY"),
-            ],
+fn a_favor_that_is_no_number_is_a_failure_and_no_guess() {
+    for units in ["200.0000", "", "-1", "2000000 PSI"] {
+        let mut host = Host::start("alice", &[favor(1, units)]);
+        assert_eq!(
+            host.invites(),
+            Err("the invite service's answer: a favor that is not a number".to_string()),
+            "{units:?}"
         );
-        assert_eq!(host.said(1), is("0.001", "BTC"), "{inviter}");
-        assert_eq!(host.said(2), is("19.50", "USD"), "{inviter}");
-        assert_eq!(host.said(3), is("7", "JPY"), "{inviter}");
     }
-}
-
-/// An answer the rule cannot write is a failure, in words, and no guess:
-/// letters that are no unit of Favor's, and steps that are no number.
-/// (The faults: a unit that is not known taken for `PSI`, or its decimal
-/// handed on; steps that are no number taken for none.)
-#[test]
-fn a_favor_that_cannot_be_written_is_a_failure_and_no_guess() {
-    let mut host = Host::start("alice", &[favor(1, "200.0000", "2000000", "XYZ")]);
-    assert_eq!(
-        host.invites(),
-        Err("the invite service's answer: a favor in a unit that is none of Favor's".to_string())
-    );
-
-    let mut host = Host::start("alice", &[favor(1, "200.0000", "200.0000", "PSI")]);
-    assert_eq!(
-        host.invites(),
-        Err("the invite service's answer: a favor that is not a number".to_string())
-    );
 }

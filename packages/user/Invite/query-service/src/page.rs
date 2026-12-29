@@ -24,9 +24,12 @@ pub struct Shown {
     /// The amounts with the token's label (`100 psi`).
     pub fuel: String,
     pub gift: String,
-    /// The favor as a person reads it, with its unit's letters (`200.00
-    /// PSI`): written by Favor's one rule (`crate::favor_read`), not as an
-    /// amount of the token is.
+    /// The favor: THE BARE NUMBER OF STEPS the invite's record holds, in
+    /// digits (`2000000`), and EMPTY where it holds none (a host's invite,
+    /// and every invite of a network with no `favor` service: the page
+    /// says nothing of favor then). Not what a person reads: the unit, its
+    /// places and its letters are the `favor` service's, and wording the
+    /// number is owed to Favor's own plugin (`crate::favor_steps`).
     pub favor: String,
     /// `open`, `used`, `expired`, `cancelled`; `unknown` for no record.
     pub state: String,
@@ -282,7 +285,7 @@ mod tests {
             from_host: false,
             fuel: "100 psi".into(),
             gift: "100 psi".into(),
-            favor: "200.00 PSI".into(),
+            favor: "2000000".into(),
             state: state.into(),
             account: String::new(),
             expires: 1_797_465_600,

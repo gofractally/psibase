@@ -205,23 +205,15 @@ fn gives_of(fuel: &str, gift: &str, label: &str) -> String {
 /// What became of an invite, as the page says it.
 fn about(invite: &api::Invite) -> String {
     match invite.state.as_str() {
-        // (A favor is said only where one came of the invite: a host's
-        // sign-up records none, and the plugin writes nothing of the
-        // favor's unit, by Favor's rule: "0.00" of `PSI`, "0" of a unit of
-        // no places. The favor is shown AS THE PLUGIN WROTE IT, "200.00":
-        // no rule of this view's own is put to it.)
-        "used"
-            if invite
-                .favor
-                .parse::<f64>()
-                .map_or(true, |favor| favor <= 0.0) =>
-        {
-            format!("Made @{}.", invite.account)
-        }
-        "used" => format!(
-            "Made @{}. A favor of {} {} is on record.",
-            invite.account, invite.favor, invite.favor_symbol
-        ),
+        // (A favor is said only where one came of the invite: the plugin
+        // hands on nothing where the record holds none, which is a host's
+        // sign-up and every invite of a network with no `favor` service.
+        // Where one did, ITS AMOUNT IS NOT SAID: what the plugin hands on
+        // is the record's bare steps, which is not what a person reads,
+        // and no rule of this view's own is put to it. Wording the amount
+        // is owed to Favor's own plugin.)
+        "used" if invite.favor.is_empty() => format!("Made @{}.", invite.account),
+        "used" => format!("Made @{}. A favor is on record.", invite.account),
         "open" => "Open: nobody has used it yet.".to_string(),
         _ if invite.reclaimable => {
             "Ran out unused. Its fuel and gift can be taken back.".to_string()
@@ -800,23 +792,21 @@ mod tests {
             state: "used".into(),
             account: "bob".into(),
             favor: favor.into(),
-            favor_symbol: "PSI".into(),
             ..api::Invite::default()
         };
-        // A person's invite: the favor on record, as the plugin wrote it
-        // by Favor's rule (two places; its zeros are not cut here).
-        assert_eq!(
-            about(&used("200.00")),
-            "Made @bob. A favor of 200.00 PSI is on record."
-        );
-        // A host's sign-up: no favor came of it, and none is spoken of.
-        // ("0.00": nothing of `PSI` as the rule writes it; "0": of a unit
-        // of no places.)
-        for none in ["0.00", "0", ""] {
-            let said = about(&used(none));
-            assert_eq!(said, "Made @bob.", "{none:?}");
-            assert!(!said.to_lowercase().contains("favor"));
+        // A person's invite on a network that keeps favors: the plugin
+        // hands on the record's bare steps. That a favor is on record is
+        // said; the steps are not shown, and no amount is made of them.
+        for steps in ["2000000", "1"] {
+            let said = about(&used(steps));
+            assert_eq!(said, "Made @bob. A favor is on record.", "{steps:?}");
+            assert!(!said.contains(steps), "{said}");
         }
+        // No favor on record (a host's sign-up; a network with no `favor`
+        // service): the plugin hands on nothing, and none is spoken of.
+        let said = about(&used(""));
+        assert_eq!(said, "Made @bob.");
+        assert!(!said.to_lowercase().contains("favor"));
     }
 
     #[test]

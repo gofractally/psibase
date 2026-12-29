@@ -53,14 +53,17 @@ pub struct Invite {
     pub fuel: String,
     pub gift: String,
     pub label: String,
-    /// The favor on record once it is used, AS A PERSON READS IT: an
-    /// amount of the unit of Favor's whose letters are `favor_symbol`,
-    /// written by Favor's one rule (favor-core's `written`), as Favor
-    /// itself writes it: `200.00` of `PSI`. A view shows it as it is and
-    /// writes it by no rule of its own. An invite of which no favor came
-    /// (a host's sign-up) has nothing of the unit: `0.00` of `PSI`.
+    /// The favor on record once it is used: THE BARE NUMBER OF STEPS the
+    /// invite's record holds, in digits (`2000000`), and EMPTY where it
+    /// holds none: a host's sign-up, and every invite of a network with
+    /// no `favor` service. A view says nothing of favor then.
+    ///
+    /// It is NOT what a person reads, and a view does not show it as an
+    /// amount: the steps are of a unit of the `favor` service's, and the
+    /// unit, its decimal places, its letters and how an amount of it is
+    /// written are that service's own. Wording it is owed to Favor's own
+    /// plugin, asked when it is shown.
     pub favor: String,
-    pub favor_symbol: String,
     /// `open`, `used`, `expired`, `cancelled`.
     pub state: String,
     /// The account it made; empty while there is none.

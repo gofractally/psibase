@@ -169,27 +169,27 @@ pub mod words {
             .map_err(|_| format!("{what} is too large."))
     }
 
-    /// An invite's favor as a person reads it: `units` smallest steps (the
-    /// query's `favorUnits`, digits) of the unit of Favor's whose letters
-    /// are `letters` (the query's `favorSymbol`). WRITTEN BY FAVOR'S ONE
-    /// RULE, [`favor_core::written`], and by nothing of this app's own:
-    /// 2000000 of `PSI` is `200.00`, 12345 is `1.2345`, nothing is `0.00`.
-    /// So it reads here as it does in Favor.
+    /// An invite's favor as this plugin hands it on: THE BARE NUMBER OF
+    /// STEPS the invite's record holds (the query's `favorUnits`, digits),
+    /// as it was given, and NOTHING where that number is 0: there is no
+    /// favor to speak of then (a host's invite, and every invite of a
+    /// network with no `favor` service).
     ///
-    /// No unit is named here. Which unit an invite's favor is in is said
-    /// in one place, the invite service's query (its `FAVOR_UNIT`), which
-    /// gives that unit's letters; the row is found by them in favor-core's
-    /// table, where no letters are two units'. Why not, otherwise: the
-    /// letters are no unit's, or the steps are no number.
-    pub fn favor(units: &str, letters: &str) -> Result<String, String> {
-        let row = favor_core::UNITS
-            .iter()
-            .find(|row| row.letters == letters)
-            .ok_or("the invite service's answer: a favor in a unit that is none of Favor's")?;
+    /// It is NOT what a person reads. The steps are of a unit of the
+    /// `favor` service's; which unit, how many places it has, its letters
+    /// and how an amount of it is written are that service's own, and no
+    /// rule of it is in this crate. Wording the number for a person is
+    /// owed to Favor's own plugin, asked when it is shown. Why not,
+    /// otherwise: the steps are no number.
+    pub fn favor(units: &str) -> Result<String, String> {
         let steps = units
             .parse::<u64>()
             .map_err(|_| "the invite service's answer: a favor that is not a number")?;
-        Ok(favor_core::written(row, steps))
+        Ok(if steps == 0 {
+            String::new()
+        } else {
+            steps.to_string()
+        })
     }
 
     /// A label as it is kept: one line, without spaces around it; why not, otherwise.
@@ -356,11 +356,9 @@ impl ApiHandler for Plugin {
             fuel: String,
             gift: String,
             label: String,
-            /// The favor: the whole number of its unit's smallest steps,
-            /// and the unit's letters. (The query's decimal of it, `favor`,
-            /// is not asked for: `words::favor` writes what a person reads.)
+            /// The favor: the bare number of steps the invite's record
+            /// holds, in digits; `0` where it holds none.
             favor_units: String,
-            favor_symbol: String,
             state: String,
             account: String,
             expires: u32,
@@ -372,7 +370,7 @@ impl ApiHandler for Plugin {
             gift_invites: Vec<Row>,
         }
         let rows = ask::<Data>(format!(
-            "query {{ giftInvites(inviter: \"{user}\") {{ id address fuel gift label favorUnits favorSymbol state account expires reclaimable }} }}"
+            "query {{ giftInvites(inviter: \"{user}\") {{ id address fuel gift label favorUnits state account expires reclaimable }} }}"
         ))
         .await?
         .gift_invites;
@@ -422,8 +420,7 @@ impl ApiHandler for Plugin {
                 fuel: plain_decimal(&row.fuel),
                 gift: plain_decimal(&row.gift),
                 label: row.label,
-                favor: words::favor(&row.favor_units, &row.favor_symbol).map_err(Error::new)?,
-                favor_symbol: row.favor_symbol,
+                favor: words::favor(&row.favor_units).map_err(Error::new)?,
                 state: row.state,
                 expires: row.expires,
                 reclaimable: row.reclaimable,
