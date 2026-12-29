@@ -21,8 +21,9 @@
 // 6. The cases `budget` of doc/consensus/vectors/claim-gas.json, as far
 //    as no run decides them: the two refusals of a budget, the
 //    transaction with no claim, and of every other case what the budget
-//    leaves its runs. What a run used decides the rest (B3 and B4), which
-//    this node does not count yet: those outcomes are held nowhere here.
+//    leaves its runs. What a run used decides the rest (B3 and B4):
+//    ClaimBudgetTests has those outcomes, with code that uses what a case
+//    says.
 // 7. The cases `inForce` of the same file that name a block: the pair a
 //    transaction that names it is held to.
 //
@@ -246,6 +247,15 @@ namespace
    std::uint16_t one()
    {
       return budgetOf(claim_gas::defaultSetup);
+   }
+   // The budget that covers the setup of one claim and a run of the code
+   // of this file. A run is counted: it is held to what the budget leaves
+   // after the setup, and pays out of that for its page, for what little
+   // it runs, and where it calls other code for that code's setup and
+   // page.
+   std::uint16_t ran()
+   {
+      return budgetOf(claim_gas::defaultSetup + 2'000'000);
    }
 
    // A transaction that names the block of `slot`, states `budget`, and
@@ -947,12 +957,16 @@ TEST_CASE("The node's pre-check is asked once, after the checks before a run and
       CHECK(other.traced.words == codeNotHeld);
    }
 
-   SECTION("asked once for a transaction of two claims, and a token stands for its run")
+   SECTION("asked once for a transaction of two claims, whatever tokens it is answered")
    {
       // The node's own pre-check left the token of each claim's run on
-      // this state: no code is run, and the transaction is accepted with
-      // the whole gas it states.
-      const auto budget = budgetOf(2 * claim_gas::defaultSetup + 12'345);
+      // this state. NOT YET A TOKEN THAT STANDS FOR A RUN: a claim taken
+      // by a token is held to the budget by what its run used, and this
+      // program remembers no run (doc/consensus/cpp-follows.md). So each
+      // claim is run, and the transaction is accepted with the whole gas
+      // it states.
+      const auto runs   = 2 * claim_gas::page(claim_gas::defaultSetup) + 12'345;
+      const auto budget = budgetOf(2 * claim_gas::defaultSetup + runs);
       const auto trx =
           made(held, budget, {state.holdCode(accepting(1)), state.holdCode(accepting(2))});
       const auto both = preCheckOf(state, trx).tokens;
@@ -962,17 +976,19 @@ TEST_CASE("The node's pre-check is asked once, after the checks before a run and
       CHECK(taken2.asked == 1);
       CHECK(taken2.thrown == taken);
       CHECK(taken2.traced == taken);
-      CHECK(taken2.actions == 0);
+      CHECK(taken2.actions == 2);
       CHECK(taken2.answer.id == sha256(trx.transaction.data(), trx.transaction.size()));
       CHECK(taken2.answer.budget == budget);
       CHECK(taken2.answer.gas == claim_gas::gas(claim_gas::defaultLimit, budget));
-      CHECK(taken2.answer.gas >= 2 * claim_gas::defaultSetup + 12'345);
-      // A token for the first claim alone: the second claim is run (an
-      // answer shorter than the claims is zeros for the rest)
+      CHECK(taken2.answer.gas >= 2 * claim_gas::defaultSetup + runs);
+      CHECK(taken2.answer.runs.size() == 2);
+      // A token for the first claim alone (an answer shorter than the
+      // claims is zeros for the rest): the same
       const auto first = checkOf(state, trx, [&] { return std::vector{both[0]}; });
       CHECK(first.asked == 1);
       CHECK(first.thrown == taken);
-      CHECK(first.actions == 1);
+      CHECK(first.actions == 2);
+      CHECK(first.answer.runs == taken2.answer.runs);
    }
 
    SECTION("a failure of the question is the node's own")
@@ -1056,24 +1072,31 @@ TEST_CASE("A node's own pre-check of a pushed transaction asks the same, in the 
    CHECK(refused.runs == 0);
 }
 
-// WHAT A TOKEN STANDS FOR (doc/consensus/claims-build.md, 3.2 and 4.5; the
-// Rust node's BlockContext::remembered_run). A node's own pre-check of a
-// pushed transaction leaves a token for each claim whose run accepted, and
-// a check that is handed the token may take the claim without running its
-// code. The pre-check was made on the state of ITS moment. The check is
-// made on the state of the block, which is a later one: code that was held
-// may be held no longer, and the limits for proofs may be others. So the
-// token stands for the run only on a state on which the run would be the
-// same run: it is made over the hash the claim names, as the state holds
-// it, and over that state's limits for proofs; and what the run of a claim
-// asks first (V1, V3) is asked whatever token came.
+// WHAT A TOKEN IS MADE OVER, AND WHAT A CHECK THAT IS HANDED ONE ASKS
+// (doc/consensus/claims-build.md, 3.2 and 4.5; the Rust node's
+// BlockContext::remembered_run). A node's own pre-check of a pushed
+// transaction leaves a token for each claim whose run accepted. The
+// pre-check was made on the state of ITS moment. The check is made on the
+// state of the block, which is a later one: code that was held may be held
+// no longer, and the limits for proofs may be others. So the token is made
+// over the hash the claim names, as the state holds it, and over that
+// state's limits for proofs; and what the run of a claim asks first (V1,
+// V3) is asked whatever token came.
+//
+// NOT YET: A TOKEN THAT STANDS FOR A RUN. A claim's run is counted, and a
+// claim taken by a token is held to the budget by what its run used, which
+// only a process that remembers the run knows. This program remembers no
+// run yet (doc/consensus/cpp-follows.md), so a check that is handed a
+// token RUNS THE CLAIM ALL THE SAME, on every state of these rows: the
+// same verdict as a node that was handed none.
 //
 // Every token here is one this program's own pre-check made, of code that
 // is run: nothing of the token's form is written in this test.
-TEST_CASE("A token of a pre-check stands for a claim's run only on a state that makes the same run")
+TEST_CASE(
+    "A check that is handed the token of a pre-check asks the state first, and runs the claim")
 {
    const auto code   = accepting(1);
-   const auto budget = one();
+   const auto budget = ran();
    // The state of the pre-check: it holds the code, under the limits for
    // proofs of a chain that has written none
    AState     found;
@@ -1086,24 +1109,27 @@ TEST_CASE("A token of a pre-check stands for a claim's run only on a state that 
    REQUIRE(pre.tokens[0] != none);
    const auto with = [&] { return pre.tokens; };
 
-   SECTION("nothing changed: the claim is taken with no run")
+   SECTION("nothing changed: the claim is run all the same, and its run accepts")
    {
       // On the state of the pre-check, and on another that holds the same
       const auto here = checkOf(found, trx, with);
       CHECK(here.thrown == taken);
-      CHECK(here.actions == 0);
+      CHECK(here.actions == 1);
       AState same;
       REQUIRE(same.holdCode(code) == hash);
       const auto there = checkOf(same, trx, with);
       CHECK(there.thrown == taken);
       CHECK(there.traced == taken);
       CHECK(there.asked == 1);
-      CHECK(there.actions == 0);
+      CHECK(there.actions == 1);
       CHECK(there.answer.budget == budget);
-      // (and with no token it is run, and its run accepts)
+      // (and with no token: the same run, and the same answer)
       const auto run = checkOf(same, trx);
       CHECK(run.thrown == taken);
       CHECK(run.actions == 1);
+      REQUIRE(run.answer.runs.size() == 1);
+      CHECK(there.answer.runs == run.answer.runs);
+      CHECK(there.answer.gas == run.answer.gas);
    }
 
    SECTION("the code is held no longer: refused in the claim's words, with the token and without")
@@ -1193,36 +1219,39 @@ TEST_CASE("A token of a pre-check stands for a claim's run only on a state that 
       const auto handed = checkOf(later, trx, with);
       CHECK(handed.thrown == taken);
       CHECK(handed.actions == 1);
-      // (the pre-check of that state leaves another token, which is taken)
+      // (the pre-check of that state leaves another token; handed that
+      // one, the claim is run too)
       const auto again = preCheckOf(later, trx);
       REQUIRE(again.tokens.size() == 1);
       CHECK(again.tokens[0] != pre.tokens[0]);
       const auto its = checkOf(later, trx, [&] { return again.tokens; });
       CHECK(its.thrown == taken);
-      CHECK(its.actions == 0);
+      CHECK(its.actions == 1);
    }
 
-   SECTION("a token of another claim's run, and of the same code under another transaction: run")
+   SECTION("the tokens of two claims, in their order, swapped, and of another transaction: run")
    {
       // Two claims of one transaction that name two codes the state holds
       AState     state;
       const auto first  = state.holdCode(code);
       const auto second = state.holdCode(accepting(2));
       REQUIRE(first != second);
-      const auto two  = made(held, budgetOf(2 * claim_gas::defaultSetup), {first, second});
+      const auto two =
+          made(held, budgetOf(2 * claim_gas::defaultSetup + 1'000'000), {first, second});
       const auto both = preCheckOf(state, two);
       REQUIRE(both.traced == taken);
       REQUIRE(both.tokens.size() == 2);
       CHECK(both.runs == 2);
       CHECK(both.tokens[0] != both.tokens[1]);
-      CHECK(checkOf(state, two, [&] { return both.tokens; }).actions == 0);
+      CHECK(checkOf(state, two, [&] { return both.tokens; }).actions == 2);
       const auto swapped = std::vector{both.tokens[1], both.tokens[0]};
       Logged     said;
       const auto runBoth = checkOf(state, two, [&] { return swapped; });
       CHECK(runBoth.thrown == taken);
       CHECK(runBoth.actions == 2);
-      // (and the node says so of each of the two, in its log)
-      CHECK(said.times(notThisStates) == 2);
+      // (with nothing said of a token in the node's log: no token of a
+      // counted run is compared)
+      CHECK(said.times(notThisStates) == 0);
       // (the token of the one claim's transaction is no token of this one)
       const auto other = checkOf(state, two, with);
       CHECK(other.thrown == taken);
@@ -1406,32 +1435,20 @@ TEST_CASE("The vectors' cases of a budget, as far as no run decides them")
       }
       else
       {
-         // WHAT ITS RUNS USED DECIDES THE REST (B3 and B4), and this node
-         // does not count a run yet: all that is asked before a run lets
-         // the transaction by, under the case's pair, with what the budget
-         // leaves its runs.
+         // WHAT ITS RUNS USED DECIDES THE REST (B3 and B4): all that is
+         // asked before a run lets the transaction by, under the case's
+         // pair, with what the budget leaves its runs. The outcome is
+         // ClaimBudgetTests', where each claim's code uses what the case
+         // says its run used.
          CHECK(said == taken);
          CHECK(!found.noClaim);
          CHECK(found.pair == pair);
          CHECK(found.budget == budget);
          CHECK(found.limit == n64(c["gas"]) - claims * pair.setup);
-         if (outcome == "accepted")
-         {
-            // Each claim's code is run and accepts, and the check answers
-            // what the file says the sender is billed
-            const auto checked = checkOf(state, trx);
-            CHECK(checked.thrown == taken);
-            CHECK(checked.asked == 1);
-            CHECK(checked.actions == claims);
-            CHECK(checked.answer.gas == n64(c["billed"]));
-            CHECK(checked.answer.budget == budget);
-         }
-         else
-         {
-            const bool byARun = outcome == "refused: a run is over the budget" ||
-                                outcome == "refused: the runs together are over the budget";
-            CHECK(byARun);
-         }
+         const bool byARun = outcome == "accepted" ||
+                             outcome == "refused: a run is over the budget" ||
+                             outcome == "refused: the runs together are over the budget";
+         CHECK(byARun);
          ++letBy;
       }
    }
@@ -1515,7 +1532,7 @@ TEST_CASE("A claim's run is refused the three section calls, and no other run is
          // check, and at this node's own pre-check, which leaves no token
          AState     state;
          const auto hash    = state.holdCode(module);
-         const auto trx     = made(held, one(), {hash});
+         const auto trx     = made(held, ran(), {hash});
          const auto checked = checkOf(state, trx);
          CHECK(checked.thrown == refused);
          CHECK(checked.actions == 1);
@@ -1543,7 +1560,7 @@ TEST_CASE("A claim's run is refused the three section calls, and no other run is
       const auto module = sectionCalls({}, ++mark);
       AState     state;
       const auto hash = state.holdCode(module);
-      CHECK(checkOf(state, made(held, one(), {hash})).thrown == taken);
+      CHECK(checkOf(state, made(held, ran(), {hash})).thrown == taken);
       CHECK(listedOf(state, hash) == taken);
       CHECK(actionOf(state, hash) == taken);
    }

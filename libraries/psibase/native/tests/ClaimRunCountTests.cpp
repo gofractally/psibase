@@ -33,8 +33,9 @@
 // these rows is one the run can cover where it is made, but those of the
 // rows of a price no run can hold, which say so.
 //
-// No door of the node counts a claim's run yet: every run here is made by
-// the test's own hand, as the Rust tests of the same names make theirs.
+// Every run here is made by the test's own hand, as the Rust tests of the
+// same names make theirs. The doors that count a claim's run, and the
+// budget they hold it to, are ClaimBudgetTests'.
 // The modules are assembled by hand, operator for operator the modules
 // the Rust tests write as text, and the counts are the same numbers.
 //

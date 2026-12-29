@@ -269,9 +269,11 @@ namespace psibase
       // left is a run over what it was given. The Rust node's
       // `count_claim`.
       //
-      // NO DOOR OF THIS NODE ASKS IT YET: a transaction's claim, a node's
-      // own pre-check and a service's question run as they did, on the
-      // engines that count nothing (doc/consensus/cpp-follows.md).
+      // THE CHECK OF A TRANSACTION'S PROOFS ASKS IT, at the door of a
+      // block and in a node's own pre-check of a pushed transaction
+      // (BlockContext::runClaim). A service's question and a check run by
+      // itself do not yet: they run as they did, on the engines that
+      // count nothing (doc/consensus/cpp-follows.md).
       void countClaim(std::uint64_t gas, ClaimDraws draws);
       // What a counted run that has ended left, apart from the pair it was
       // made under. None: the run is not counted, or it is OVER what it

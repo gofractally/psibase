@@ -455,16 +455,30 @@ namespace psibase
       // the whole stated amount under the pair it is held to (0 with no
       // claim), which is what its sender is billed.
       //
-      // NOT YET what each claim's run counted (the Rust node's
-      // ProofsChecked::runs): no run here is counted
-      // (doc/consensus/cpp-follows.md, "The budget of a transaction's
-      // proofs, the node's half").
+      // `runs`: for each claim in the order of the claims, what its run
+      // left: a put of the transaction that changes the claim gas pair is
+      // held to them (4.2, G6). The Rust node's ProofsChecked.
       struct ProofsChecked
       {
-         Checksum256   id     = {};
-         std::uint64_t gas    = 0;
-         std::uint16_t budget = 0;
+         Checksum256                 id     = {};
+         std::uint64_t               gas    = 0;
+         std::uint16_t               budget = 0;
+         std::vector<claim_gas::Run> runs   = {};
       };
+      // WHAT THE RUNS OF CLAIMS' CODE COST THIS THREAD, summed since the
+      // thread began: the runs the checks of transactions' proofs made
+      // here (checkProofs), and the units those runs used of what they
+      // were given (all of it, for a run that was over). A statistic, and
+      // what holds the bound of doc/consensus/claims-build.md, 4.3 ("What
+      // a check costs a node") in the tests. The Rust node's ClaimWork.
+      struct ClaimWork
+      {
+         std::uint64_t runs  = 0;
+         std::uint64_t units = 0;
+
+         friend bool operator==(const ClaimWork&, const ClaimWork&) = default;
+      };
+      static ClaimWork claimWork();
       // For each claim what a pre-check of this node left, zeros for
       // none: the answer of callPreverify.
       using TokensQuestion = std::function<std::vector<Checksum256>()>;
@@ -478,11 +492,28 @@ namespace psibase
       // count of proofs themselves first; they ask this now and nothing
       // before it. In its order, the first that fails refusing the
       // transaction: everything beforeRuns asks; then each claim in the
-      // order of the claims, its code found and run (verifyProof's run).
+      // order of the claims, its code found and run (runClaim).
       //
-      // B3 AND B4 ARE NOT HELD TO A COUNT YET: no engine of this program
-      // counts a claim's gas, so a run is held to the clock alone, and
-      // the transaction is accepted where every claim's code accepts.
+      // THE WORK DONE HERE FOR ONE TRANSACTION IS WITHIN THE BUDGET IT
+      // STATES (4.3, "What a check costs a node"). B3 and B4 are asked
+      // claim by claim, in the order of the claims: a claim's code is
+      // found and run, GIVEN WHAT THE RUNS BEFORE IT LEFT OF `R`, and one
+      // more, so that it is held to the unit (a run that ends with
+      // nothing left is over, whatever else it did). The first run that
+      // cannot end in what is left ends the check, and the claims after
+      // it are not run. So the runs of one check use `R + 1` units at
+      // most, however many claims the transaction has. The verdict is
+      // that of running every claim under `R` and adding up afterwards.
+      // A run that is over what is left is refused as a run over the
+      // budget where it had the whole of `R`, and otherwise as the runs
+      // together being over it: whether it is over `R` by itself too is
+      // not found out.
+      //
+      // Each run is counted on the engines that count a claim's gas, and
+      // the node draws from the same gas what its calls cost, the `setup`
+      // of each code it calls and the page of each 64 KiB of memory its
+      // instances hold (4.1). The texts are the library's
+      // (claim_gas::Refusal). The Rust node's check_proofs.
       //
       // `tokens`: THE QUESTION of a door that has a pre-check of the node
       // to ask (4.5). It is asked ONCE, AFTER EVERYTHING beforeRuns ASKS
@@ -519,18 +550,44 @@ namespace psibase
                                 const TokensQuestion&             tokens,
                                 PushedChecked*                    preCheck,
                                 bool                              withTokens);
+      // What a claim's run is counted under (4.3, B3 and B4): `left`,
+      // what the runs before it left of the budget; `over`, what a run
+      // that cannot end in that is refused as; `pair`, the pair the
+      // transaction is held to, whose draws the node makes from the run.
+      struct ClaimCount
+      {
+         std::uint64_t      left = 0;
+         claim_gas::Refusal over = claim_gas::Refusal::runOver;
+         claim_gas::Pair    pair = {};
+      };
       // The run of the code of claim `i` of `trx`, whose keys signed
-      // `signedHash`: its action is added to `trace`. A `token` that is
-      // this run's on this state stands for it, and the code is not run.
-      // The failure of the run leaves here as it was thrown.
-      void runClaim(const SignedTransaction&          trx,
-                    TransactionTrace&                 trace,
-                    std::size_t                       i,
-                    const Checksum256&                signedHash,
-                    std::optional<RunClock::duration> watchdogLimit,
-                    const Checksum256&                token,
-                    PushedChecked*                    preCheck,
-                    bool                              withTokens);
+      // `signedHash`, in a context of its own in the mode of a
+      // transaction's claim: its action is added to `trace`. The failure
+      // of the run leaves here as it was thrown.
+      //
+      // `count`: the run is COUNTED, given `left` and one more (`left`
+      // itself where one more does not fit 64 bits). What is answered is
+      // what is kept of the run. A run that has nothing left is OVER,
+      // whatever else it did (returned, aborted, failed): it is refused
+      // in the words of `over`, with the cause of gas. A node's own time
+      // limit is told apart: it says nothing of the budget.
+      //
+      // A COUNTED RUN IS NOT TAKEN BY ITS TOKEN: a claim taken by a token
+      // is held to the budget by what its run used, which only a process
+      // that remembers the run knows, and this program remembers none
+      // yet (doc/consensus/cpp-follows.md). So with a count every claim
+      // is run, whatever `token` is. Without one (verifyProof, which no
+      // door asks) a `token` that is this run's on this state stands for
+      // it, the code is not run and nothing is answered.
+      std::optional<claim_gas::Run> runClaim(const SignedTransaction&          trx,
+                                             TransactionTrace&                 trace,
+                                             std::size_t                       i,
+                                             const Checksum256&                signedHash,
+                                             const std::optional<ClaimCount>&  count,
+                                             std::optional<RunClock::duration> watchdogLimit,
+                                             const Checksum256&                token,
+                                             PushedChecked*                    preCheck,
+                                             bool                              withTokens);
 
       // THE CHECK OF ONE CLAIM, BY ITSELF: checkActive, B0 and the run of
       // claim `i` (runClaim), with the refusal written and told as

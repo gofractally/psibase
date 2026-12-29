@@ -351,6 +351,21 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_test(NAME ClaimRunCountTests COMMAND ClaimRunCountTests)
     set_tests_properties(ClaimRunCountTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
+    # The budget of a transaction's proofs, held by what each claim's run
+    # used (doc/consensus/claims-build.md, 4.3: B3, B4 and what a check
+    # costs a node; 4.5), through the one check every door asks and a
+    # node's own pre-check asks: the cases `budget` of
+    # doc/consensus/vectors/claim-gas.json with code that uses what a case
+    # says, the checks in their order, the work within the budget. Only
+    # wasmtime counts gas.
+    add_executable(ClaimBudgetTests ClaimBudgetTests.cpp)
+    target_compile_definitions(ClaimBudgetTests PRIVATE
+        PSIBASE_CLAIM_GAS_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas.json")
+    target_link_directories(ClaimBudgetTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(ClaimBudgetTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME ClaimBudgetTests COMMAND ClaimBudgetTests)
+    set_tests_properties(ClaimBudgetTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
     # Index requests (INDEX-THREADS.md, "Index requests"): which indexEvent
     # calls a node refuses, against the vectors the Rust node writes from
     # its own rule, and the three host functions as a service calls them.
