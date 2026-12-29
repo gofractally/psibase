@@ -154,9 +154,9 @@ transaction whose actions fit can still fail there, at a chain service,
 with the limit's message. On the default test chain 6 names are counted
 before and during the first action that writes (`transact`, `db`,
 `vserver`, `accounts`, `auth-any`, and the action's own service) and 1
-after; the vectors pin them. (`cpu-limit`, which a trace shows among them,
-is not counted: it is asked in RPC mode only, see "Calls in another run
-mode".) On a chain that names no billing service `vserver` is not called
+after; the vectors pin them. (`cpu-limit`, which a trace shows after the
+actions, where `transact` asks it for the time the run took, is not
+counted: it is asked in RPC mode only, see "Calls in another run mode".) On a chain that names no billing service `vserver` is not called
 either, and nothing is asked of `cpu-limit`: 5 names are counted there
 before and during the first action that writes (`transact`, `db`,
 `accounts`, `auth-any`, and the action's own service), and none of the

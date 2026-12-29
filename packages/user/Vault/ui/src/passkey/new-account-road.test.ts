@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Jar, fakeIndexedDBOver, fakeJar } from "../browser.testkit";
 import type { VaultRecord } from "../store";
 import { HOST_CHECKERS, packCheckers } from "./new-form.testkit";
+import { exportedSecretKey } from "./secret-key";
 import type { Described } from "./wire";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -33,8 +34,8 @@ const ID = `${bytesToHex(CHAIN)}:alice`;
 /** The passkey the device makes in this visit, and another that made a vault here before: the number each one's id is made of, and the number its answer is made of. */
 const MADE_NOW = { id: 0x09, answers: 0x2a };
 const ANOTHER = { id: 0x0b, answers: 0x3c };
-/** A secret key as it is typed: 128 hex characters, of no account. */
-const TYPED = "5a".repeat(64);
+/** A secret key as it is typed: its 52 characters, of no account. */
+const TYPED = exportedSecretKey(new Uint8Array(32).fill(0x5a));
 /** The cookie alice's epoch is kept in (../enter/epoch.ts), and the beginning of the name of one that a hold of what a passkey unlocked is sealed under. */
 const EPOCH = "__Host-VE-alice";
 const HOLD = "__Host-VH-";
@@ -61,14 +62,18 @@ interface Made {
     value: string;
     disabled: boolean;
     children: Made[];
+    /** What the script set on it by name: its id among them. */
+    attributes: Record<string, string>;
     listeners: Record<string, ((event: { preventDefault(): void }) => void)[]>;
-    setAttribute: () => void;
+    setAttribute: (name: string, value: string) => void;
+    getAttribute: (name: string) => string | null;
     removeAttribute: () => void;
     addEventListener: (kind: string, run: (event: { preventDefault(): void }) => void) => void;
     append: (...children: Made[]) => void;
-    querySelector: (tag: string) => Made | undefined;
+    /** The first element inside it, however deep, of that tag, or (`#id`) of that id. */
+    querySelector: (wanted: string) => Made | undefined;
     focus: () => void;
-    /** What a person's typing or press sets off. */
+    /** What a person's typing or press sets off: what listens for it, and the element's own handler (`oninput`, `onsubmit`). */
     fire: (kind: string) => void;
 }
 
@@ -101,20 +106,27 @@ const played = (): Played => {
     return el;
 };
 const made = (tag: string): Made => {
+    const inside = (of: Made): Made[] => of.children.flatMap((child) => [child, ...inside(child)]);
     const el: Made = {
         tag,
         textContent: "",
         value: "",
         disabled: false,
         children: [],
+        attributes: {},
         listeners: {},
-        setAttribute: () => undefined,
+        setAttribute: (name, value) => void (el.attributes[name] = value),
+        getAttribute: (name) => el.attributes[name] ?? null,
         removeAttribute: () => undefined,
         addEventListener: (kind, run) => void (el.listeners[kind] ??= []).push(run),
         append: (...children) => void el.children.push(...children),
-        querySelector: (wanted) => el.children.find((child) => child.tag === wanted),
+        querySelector: (wanted) => inside(el).find((child) => (wanted.startsWith("#") ? child.attributes.id === wanted.slice(1) : child.tag === wanted)),
         focus: () => undefined,
-        fire: (kind) => (el.listeners[kind] ?? []).forEach((run) => run({ preventDefault: () => undefined })),
+        fire: (kind) => {
+            const event = { preventDefault: () => undefined };
+            (el.listeners[kind] ?? []).forEach((run) => run(event));
+            (el as unknown as Record<string, ((event: { preventDefault(): void }) => void) | undefined>)[`on${kind}`]?.(event);
+        },
     };
     return el;
 };
@@ -202,7 +214,7 @@ const holds = () => jar.names().filter((name) => name.startsWith(HOLD)).length;
 /** What the passkey `of` unlocks on this chain; whoever asks wipes it. */
 const unlockedBy = async (of: typeof MADE_NOW) => {
     const passkeys = await import("./passkey");
-    return passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(of.id), secret: passkeys.passkeySecret({ first: new Uint8Array(32).fill(of.answers) })!, secretIs: "passkey" });
+    return passkeys.unlockWith({ credentialId: new Uint8Array(16).fill(of.id), secret: passkeys.passkeyAnswer({ first: new Uint8Array(32).fill(of.answers) })!, secretIs: "answer" });
 };
 /** Alice's own vault in this browser, made with what the passkey `ANOTHER` makes for her, and open: no mark. */
 const ownVaultHere = async () => {
@@ -245,7 +257,8 @@ const typeKey = async (typed: string) => {
     const shown = () => (up("sk") ? (elements.get("sk")?.children[0] as Made | undefined) : undefined);
     await vi.waitFor(() => expect(shown() !== undefined || went.length > 0, `the page says "${text("title")}: ${text("lede")}"`).toBe(true), { timeout: 20_000, interval: 5 });
     const form = shown();
-    const field = form?.querySelector("input");
+    // (The key's own field: the account's name has the one before it.)
+    const field = form?.querySelector("#sk-field");
     if (!form || !field) return;
     field.value = typed;
     field.fire("input");

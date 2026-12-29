@@ -212,7 +212,7 @@ namespace psibase
       {
          if (response.status != HttpStatus::ok)
          {
-            if (response.contentType == "text/html")
+            if (response.contentType == "text/html" || response.contentType == "text/plain")
             {
                abortMessage(std::to_string(static_cast<std::uint16_t>(response.status)) + " " +
                             std::string(response.body.begin(), response.body.end()));

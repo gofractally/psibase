@@ -18,8 +18,6 @@
         <meta name="color-scheme" content="dark light" />
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230f172a'/%3E%3Cpath d='M10 15v-3a6 6 0 0 1 12 0v3' fill='none' stroke='%2336d6c3' stroke-width='2.4'/%3E%3Crect x='8' y='15' width='16' height='11' rx='3' fill='%2336d6c3'/%3E%3C/svg%3E" />
         <title>Vault</title>
-        <!-- Which chain this is: asked for with the page's files, not after them. -->
-        <link rel="preload" href="/common/chainid" as="fetch" crossorigin />
         <link rel="stylesheet" href="/src/vault.css" />
         <script type="module" src="/src/cli-login/page.ts"></script>
     </head>
@@ -73,14 +71,16 @@
                     <label for="pw-name">Username</label>
                     <input id="pw-name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" readonly />
                     <label for="pw-input">Password</label>
-                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" />
-                    <button class="primary" type="submit">Continue</button>
+                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="pw-why" />
+                    <p class="small" id="pw-why" role="status" hidden></p>
+                    <button class="primary" id="pw-go" type="submit" aria-disabled="true">Continue</button>
                 </form>
                 <button id="pw-cancel" type="button">Cancel</button>
             </div>
 
-            <!-- The account's secret key, typed in a passkey's place: what is handed, and the one field, which the
-                 script makes (src/passkey/secret-key.ts `secretKeyForm`) -->
+            <!-- The account's secret key, typed in a passkey's place: what is handed, and the key's form (the account's
+                 name and its key, as a username and a password), which the script makes
+                 (src/passkey/secret-key.ts `secretKeyForm`) -->
             <div id="view-key" hidden>
                 <h1 id="key-title"></h1>
                 <p id="key-detail"></p>

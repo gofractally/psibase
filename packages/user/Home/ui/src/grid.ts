@@ -60,7 +60,7 @@ export const removed = (now: AppSettings | undefined, names: readonly string[], 
  */
 export const arranged = (layout: NonNullable<HomeSettings["launcher"]>): Partial<HomeSettings> => ({ launcher: layout });
 
-/** Where this device keeps the network's starting grid (`startCopy`). The name says nothing of any account. */
+/** Where this device keeps the network's starting grid (`startCopy`). The name says nothing of any account. Filed by network (by-network.ts): it is one chain's grid, and the same host name may come to stand for another chain. */
 export const START_KEY = "home.grid.start.v1";
 /**
  * THIS DEVICE'S COPY OF THE NETWORK'S STARTING GRID, names only: what the chain answered the last time it was asked

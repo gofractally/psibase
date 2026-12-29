@@ -15,6 +15,7 @@ import { noteTakeover, reloginParams } from "./switch-sent";
 import { type RowDoors, chooserOther, chooserRow, pressRow } from "./chooser-row";
 import { enterParams } from "./enter";
 import { IMPORT_WORDS, quietField } from "./name-fields";
+import { inUseWords, keyOfferWords } from "./not-its-key";
 import { takeSent } from "./switch-sent";
 import { handoverKeys, lastHandle, personChose, unlockedByHandle } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
@@ -562,14 +563,12 @@ export const runAccountStep = async (ctx: PageContext) => {
 
     // An account this passkey does not control: how its owner lets this
     // passkey sign for it. Only a public key is shown; the owner's key never
-    // comes near this page.
-    const showKeyOffer = (name: string, offer?: { key: string; seq: string }) => {
-        frame(
-            `${name} is controlled by another key`,
-            offer
-                ? `If you hold the owner key of ${name}, you can let this passkey sign for it. The owner key stays where it is and keeps control of the account.`
-                : `${name} is in use and this passkey does not control it.`,
-        );
+    // comes near this page. (`byKey`: what was used was the secret key typed in a passkey's place. The key that is
+    // offered is then the one the vault makes of that secret key, and the lines that say whose it is name the secret
+    // key: not-its-key.ts.)
+    const showKeyOffer = (name: string, offer: { key: string; seq: string } | undefined, byKey: boolean) => {
+        const words = keyOfferWords(name, byKey);
+        frame(`${name} is controlled by another key`, offer ? words.lede : inUseWords(name, byKey));
         if (offer) {
             const actions = JSON.stringify(
                 [
@@ -591,7 +590,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             list.textContent = "";
             const step1 = document.createElement("p");
             step1.className = "si-hint";
-            step1.textContent = "1. Save this file. It holds only this passkey's public signing key for the account.";
+            step1.textContent = words.step1;
             const download = document.createElement("button");
             download.type = "button";
             download.className = "si-btn si-provider";
@@ -1002,7 +1001,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // this passkey the account's signing key, and keep the owner
                 // key to themselves.
                 const offer = await signingKeyOffer(net, unlocked, name);
-                showKeyOffer(name, offer);
+                showKeyOffer(name, offer, unlocked.byKey);
                 return;
             }
 

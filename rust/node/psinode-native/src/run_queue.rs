@@ -18,6 +18,10 @@
 //!
 //! * `verify`: the action is a claim's `verifySys`; the limit is the
 //!   node's proof timeout if it has one.
+//! * `verifyTransaction`: the row holds a pushed transaction, and its
+//!   action is not run: the node checks all the transaction's claims
+//!   under the budget the transaction states (`check_transaction`).
+//!   The limit, likewise, is of each claim's run.
 //! * `speculative`: a transaction is tried; it runs in `transaction` mode
 //!   on empty node-local databases that are thrown away.
 //! * `rpc`: an ordinary callback.
@@ -37,7 +41,8 @@
 //!
 //! * [`run_action`]: the row's action. For a `speculative` or a `verify`
 //!   row it writes nothing that outlives it (a speculative run is on empty
-//!   node-local databases that are thrown away, a proof reads no database).
+//!   node-local databases that are thrown away, a proof reads no database);
+//!   nor does the check of a `verifyTransaction` row.
 //! * [`run_continuation`]: the row's continuation with that result
 //!   ([`ActionResult`]), in `rpc` mode, on the head the thread reads then.
 //!   It writes node-local rows (it removes the run's row, and
@@ -45,10 +50,10 @@
 //!   on any thread, and answers sockets, which are other threads'
 //!   (`socket.rs`, `SocketRouter`).
 //!
-//! The node gives `speculative` and `verify` rows to a pool of at most two
-//! workers (`psinode-http`, `run_pool.rs`), each of which runs both halves
-//! ([`run_row`]) and tells the queue's thread that the row has ended
-//! ([`RunQueue::release`]). Which thread runs a row is decided by the row's
+//! The node gives `speculative`, `verify` and `verifyTransaction` rows to
+//! a pool of at most two workers (`psinode-http`, `run_pool.rs`), each of
+//! which runs both halves ([`run_row`]) and tells the queue's thread that
+//! the row has ended ([`RunQueue::release`]). Which thread runs a row is decided by the row's
 //! mode before the run starts, never by how the run goes. `rpc` rows and the
 //! timer run whole on the queue's thread ([`RunQueue::run_taken`]), as does
 //! everything where there is no pool ([`RunQueue::run_one`]: a tool, a
@@ -77,26 +82,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-/// C++ `VerifyTokenData` (`BlockContext.cpp`): what a run token is the hash
-/// of.
-#[derive(psio::PsszPack, psio::PsszUnpack)]
-struct VerifyTokenData {
-    success: bool,
-    mode: RunMode,
-    action: Action,
-    context: Checksum256,
-}
-
 /// What the action of a row ended with ([`run_action`]): everything its
 /// continuation is given. Plain data: it crosses threads.
 #[derive(Debug, Clone)]
 pub struct ActionResult {
     pub trace: TransactionTrace,
-    /// The run token (`VerifyTokenData`), made with the verify context of
-    /// the state the action ran on. An error here is the continuation's
-    /// failure, as when the C++ makes the token inside the continuation's
-    /// `try`.
-    pub token: Result<Checksum256>,
+    /// The run token (`VerifyTokenData`, 32 bytes), made with the verify
+    /// context of the state the action ran on. Of a row of the mode
+    /// `verifyTransaction`: the tokens of the claims' runs in the order
+    /// of the claims, 32 bytes each, and no byte where the transaction
+    /// was refused. An error here is the continuation's failure, as when
+    /// the C++ makes the token inside the continuation's `try`.
+    pub token: Result<psibase::RunToken>,
 }
 
 /// What [`RunQueue::take`] took.
@@ -121,7 +118,9 @@ pub enum Taken {
 /// Whether a row's action may run on a thread that is not the node thread:
 /// see the module documentation.
 pub fn runs_on_a_worker(row: &RunRow) -> bool {
-    row.mode == RunMode::SPECULATIVE || row.mode == RunMode::VERIFY
+    row.mode == RunMode::SPECULATIVE
+        || row.mode == RunMode::VERIFY
+        || row.mode == RunMode::VERIFY_TRANSACTION
 }
 
 /// What [`RunQueue::run_one`] did.
@@ -396,7 +395,9 @@ pub fn origin(system: &SystemContext, row: &RunRow) -> Option<crate::usage_meter
     usage
 }
 
-/// Counts the run itself, once, where it begins.
+/// Counts the run itself, once, where it begins. (A row of the mode
+/// `verifyTransaction` is as many verify runs as claims it came to: they
+/// are counted where they are made, `check_transaction`.)
 pub fn count_run(usage: Option<&crate::usage_meter::UsageHandle>, row: &RunRow) {
     if let Some(usage) = usage {
         if row.mode == RunMode::SPECULATIVE {
@@ -412,6 +413,17 @@ pub fn count_run(usage: Option<&crate::usage_meter::UsageHandle>, row: &RunRow) 
 /// hash, written as the line for a producer's signature writes a code's
 /// hash (`fork_db.rs`). Every other run is named by its service.
 fn action_report(row: &RunRow, done: &ActionResult) -> String {
+    if row.mode == RunMode::VERIFY_TRANSACTION {
+        // (the row names no service and no method: its action is not run)
+        return format!(
+            "async check of a transaction's claims{}",
+            if done.trace.error.is_some() {
+                " failed"
+            } else {
+                " succeeded"
+            }
+        );
+    }
     let code = (row.mode == RunMode::VERIFY)
         .then(|| nt::code_named(&row.action).ok())
         .flatten();
@@ -459,13 +471,6 @@ pub fn run_action(
     proof_timeout: Option<Duration>,
     usage: Option<&crate::usage_meter::UsageHandle>,
 ) -> ActionResult {
-    let action = row.action.clone();
-    let mode = match row.mode {
-        RunMode::VERIFY => DbMode::verify(),
-        RunMode::SPECULATIVE => DbMode::transaction(),
-        // (C++ default: "Wrong run mode should be caught earlier")
-        _ => DbMode::rpc(),
-    };
     let Some(writer) = bc.writer.clone() else {
         return ActionResult {
             trace: TransactionTrace {
@@ -475,6 +480,17 @@ pub fn run_action(
             },
             token: Err(Error::msg("block context has no writer")),
         };
+    };
+    if row.mode == RunMode::VERIFY_TRANSACTION {
+        // (the row's action is not run: it holds the transaction)
+        return check_transaction(bc, row, &writer, proof_timeout, usage);
+    }
+    let action = row.action.clone();
+    let mode = match row.mode {
+        RunMode::VERIFY => DbMode::verify(),
+        RunMode::SPECULATIVE => DbMode::transaction(),
+        // (C++ default: "Wrong run mode should be caught earlier")
+        _ => DbMode::rpc(),
     };
     // WHAT THE TOKEN OF A CLAIM'S RUN IS MADE OVER besides its action
     // (doc/consensus/claims-build.md, 4.5). A run that made no call: the
@@ -502,12 +518,9 @@ pub fn run_action(
         } else {
             [0u8; 32]
         };
-        Ok(psibase::sha256(&psio::to_pssz(&VerifyTokenData {
-            success: !failed,
-            mode: row.mode,
-            action: action.clone(),
-            context,
-        })))
+        Ok(crate::block_context::run_token(
+            !failed, row.mode, &action, context,
+        ))
     };
     if let Some(usage) = usage {
         if bc.usage.borrow().is_none() {
@@ -630,7 +643,109 @@ pub fn run_action(
         let called = calls.as_ref().map(|calls| calls.called.as_slice());
         crate::claim_memory::remember_run(token, run, called);
     }
-    ActionResult { trace, token }
+    ActionResult {
+        trace,
+        token: token.map(|token| token.to_vec()),
+    }
+}
+
+/// A ROW OF THE MODE `verifyTransaction`: THE NODE'S OWN PRE-CHECK OF ALL
+/// THE CLAIMS OF THE PUSHED TRANSACTION THE ROW HOLDS, UNDER THE BUDGET
+/// THE TRANSACTION STATES (doc/consensus/claims-build.md, 4.5). The row's
+/// action is not run: its data is the packed `SignedTransaction`, and the
+/// node itself asks the check a block's door asks
+/// (`BlockContext::pre_check_proofs`), on the head this thread reads. So
+/// what a transaction pushed this way can make this node run before the
+/// transaction is in a block is within the gas it states, by the rule
+/// every node holds it to in a block. The service that posts the row
+/// hands the node the transaction and has no part in the rule: it counts
+/// no claim and adds up no run.
+///
+/// The row's time limit (the node's proof timeout if it has one) is of
+/// each claim's run, as it was of each when a claim was a row of its own.
+///
+/// WHAT THE CONTINUATION IS GIVEN. The trace: the actions of the claims
+/// that were run, in their order, and where the transaction was refused
+/// the refusal's words, which are the check's (a sender can act on them:
+/// "the budget is under the setup of its claims", "the runs together are
+/// over the budget", a claim's own failure). The token: the tokens of the
+/// claims' runs, 32 bytes each in the order of the claims, each standing
+/// for its claim's run where the transaction is checked for a block
+/// (`BlockContext::remembered_run`); no byte where the transaction was
+/// refused.
+fn check_transaction(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    writer: &WriterPtr,
+    proof_timeout: Option<Duration>,
+    usage: Option<&crate::usage_meter::UsageHandle>,
+) -> ActionResult {
+    let limit = match proof_timeout {
+        Some(proof_timeout) => proof_timeout,
+        None => Duration::from_micros(row.maxTime.ticks().max(0) as u64),
+    };
+    let (trace, made) = match bc.db.start_write(writer.clone()) {
+        Ok(_session) => check_pushed(bc, &row.action.rawData, Some(limit)),
+        Err(e) => {
+            let mut trace = TransactionTrace {
+                action_traces: vec![empty_action_trace()],
+                error: None,
+                cause: None,
+            };
+            crate::error::fail_trace(&mut trace, &Error::from(e));
+            (trace, Default::default())
+        }
+    };
+    if let Some(usage) = usage {
+        usage.add(UsageField::VerifyRuns, made.runs);
+        usage.add_time(UsageField::VerifyNs, made.time);
+    }
+    ActionResult {
+        trace,
+        token: Ok(made.tokens.concat()),
+    }
+}
+
+/// THE CHECK A `verifyTransaction` ROW ASKS FOR, for whoever runs such a
+/// row: the node's queue (`check_transaction`) and the tester's host,
+/// which runs a posted row by its mode (`psitest`). `pushed`: the packed
+/// `SignedTransaction`, read by the serialization library's checked
+/// reader. `limit`: the time limit of each claim's run, if there is one.
+///
+/// One trace: the actions of the claims that were run, in their order,
+/// and what the check ended with (the refusal's words, where it refused).
+/// And what the check made (`BlockContext::pre_check_proofs`).
+pub fn check_pushed(
+    bc: &BlockContext,
+    pushed: &[u8],
+    limit: Option<Duration>,
+) -> (TransactionTrace, crate::block_context::PreChecked) {
+    let (traces, verdict, made) = match psio::from_pssz::<SignedTransaction>(pushed) {
+        Ok(pushed) => bc.pre_check_proofs(pushed.transaction.bytes(), &pushed.proofs, limit),
+        Err(e) => (
+            Vec::new(),
+            Err(Error::msg(format!("invalid transaction: {e}"))),
+            Default::default(),
+        ),
+    };
+    let mut trace = TransactionTrace {
+        action_traces: Vec::new(),
+        error: None,
+        cause: None,
+    };
+    for of_claim in traces {
+        trace.action_traces.extend(of_claim.action_traces);
+        // (the last is the one a refusal is in)
+        trace.error = of_claim.error;
+        trace.cause = of_claim.cause;
+    }
+    if let (Err(e), None) = (&verdict, &trace.error) {
+        crate::error::fail_trace(&mut trace, e);
+    }
+    if trace.action_traces.is_empty() {
+        trace.action_traces.push(empty_action_trace());
+    }
+    (trace, made)
 }
 
 /// Of a pre-check that made a call and accepted: the chain's limit of
@@ -763,7 +878,7 @@ pub fn deliver(
         attempt(done);
         return true;
     };
-    let token = *token;
+    let token = token.clone();
     let outcome = done.trace.clone();
     let Some(failed) = attempt(done) else {
         return true;

@@ -11,6 +11,12 @@
 //! 4.5): it is given one more than the larger limit of the two pairs of
 //! the chain's claim gas record. No other run mode is counted.
 //!
+//! And in the run mode `verifyTransaction`, which is the mode of the row
+//! `x-run::verify` posts for a pushed transaction: no action is run there,
+//! the action's data is the transaction, and the tester checks all its
+//! claims under the budget it states, by the function the node's run
+//! queue asks (`run_queue::check_pushed`; 4.5).
+//!
 //! The chain of each test is made by its test module from modules written
 //! here as text, each test its own set: no package is needed.
 
@@ -18,10 +24,10 @@
 mod index_services;
 
 use index_services::{account, escaped, requesting};
-use psibase::claim_gas::{Pair, Record, DEFAULT_PAIR};
+use psibase::claim_gas::{self, Pair, Record, DEFAULT_PAIR};
 use psibase::{
-    AccountNumber, Action, ClaimGasRow, CodeByHashRow, CodeRow, GenesisActionData, GenesisService,
-    MethodNumber, RunMode, SignedTransaction, Transaction, TransactionTrace,
+    AccountNumber, Action, Claim, ClaimGasRow, CodeByHashRow, CodeRow, GenesisActionData,
+    GenesisService, MethodNumber, RunMode, SignedTransaction, Tapos, Transaction, TransactionTrace,
 };
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -409,4 +415,99 @@ fn a_counted_run_is_given_one_more_than_the_larger_limit_of_the_two_pairs() {
     }
     assert_eq!(traces[6].action_traces[0].raw_retval, [1]);
     assert_eq!(traces[7].action_traces[0].raw_retval, [1]);
+}
+
+/// The action of a row in the mode `verifyTransaction`: its data is a
+/// pushed transaction that states `budget` and has a claim for each of
+/// `checkers` (the code the chain's first block stored for the module, by
+/// its hash), each with an empty proof. It names the chain's first block
+/// (slot 128), which the head's state holds.
+fn holds_pushed(budget: u16, checkers: &[&[u8]]) -> Action {
+    let pushed = SignedTransaction {
+        transaction: psio::pssz::Nested::new(&Transaction {
+            tapos: Tapos {
+                refBlockIndex: 0x80,
+                claimBudget: budget,
+                ..Default::default()
+            },
+            actions: Vec::new(),
+            claims: checkers
+                .iter()
+                .map(|module| Claim {
+                    verifier: CodeByHashRow::of_module(module, 0, 1).codeHash,
+                    rawData: Vec::<u8>::new().into(),
+                })
+                .collect(),
+        })
+        .unwrap(),
+        proofs: vec![Vec::new(); checkers.len()],
+        subjectiveData: None,
+    };
+    Action {
+        rawData: psio::to_pssz(&pushed).into(),
+        ..Default::default()
+    }
+}
+
+/// THE ROW OF A PUSHED TRANSACTION'S CHECK IS RUN AS THE NODE RUNS IT: all
+/// the claims, under the budget the transaction states (4.5). A test's
+/// chain runs the rows its services post by `runAction` in the row's mode
+/// (`TestChain::runQueueItem` of the tester library), so this is the
+/// pre-check every pushed transaction of a test gets.
+///
+/// * Two claims within the budget: both run, both answered.
+/// * Two claims under a budget that pays the setup of one: refused in the
+///   budget rule's words, and no code of a claim is run (the trace has no
+///   action of one).
+/// * A claim whose code never ends, first: it is given what the budget
+///   leaves and no more, is over it, and the claim after it is not run.
+/// * The same claim second: the runs together are over the budget.
+///
+/// THE FAULTS THIS CATCHES: a tester that does not know the mode (each of
+/// the four answers `Unknown RunMode`, and no test that pushes a
+/// transaction with a claim gets past its pre-check); one that runs the
+/// row's action, which names nobody; and one that runs each claim by
+/// itself (the second case runs both and is answered; the third ends as
+/// a run over the chain's limit and not over what the budget leaves).
+#[test]
+fn the_row_of_a_transactions_check_is_run_under_the_budget_it_states() {
+    const UNDER_SETUP: Option<&str> = Some("the budget is under the setup of its claims");
+    const OVER: Option<&str> = Some("a run is over the budget");
+    const TOGETHER: Option<&str> = Some("the runs together are over the budget");
+    let (accepts, never) = (checker(ACCEPTS), checker(NEVER_ENDS));
+    let boot = genesis(&[("accepts", &accepts), ("never", &never)]);
+    // (each claim's run is paid a need of 1,000,000 beyond its setup; a
+    // run of `accepts` uses its page, 250,000, and a few hundred more)
+    let for_two = claim_gas::budget(DEFAULT_PAIR, &[1_000_000; 2]).unwrap();
+    let for_one = claim_gas::budget(DEFAULT_PAIR, &[0]).unwrap();
+    let stated = claim_gas::gas(DEFAULT_PAIR.limit, for_one);
+    assert!(stated >= DEFAULT_PAIR.setup && stated < 2 * DEFAULT_PAIR.setup);
+    let check = RunMode::VERIFY_TRANSACTION;
+    let runs = [
+        Step::Runs(check, true, holds_pushed(for_two, &[&accepts, &accepts])),
+        Step::Runs(check, true, holds_pushed(for_one, &[&accepts, &accepts])),
+        Step::Runs(check, true, holds_pushed(for_two, &[&never, &accepts])),
+        Step::Runs(check, true, holds_pushed(for_two, &[&accepts, &never])),
+    ];
+    let traces = traces("check", &module(&boot, &runs), 1 + runs.len());
+    assert_eq!(traces[0].error_text(), None, "the boot");
+    // What each check ended with, and the actions of claims' code in its
+    // trace (an action that was run names its code: 32 bytes and more)
+    let ran = |trace: &TransactionTrace| {
+        trace
+            .action_traces
+            .iter()
+            .filter(|action| action.action.rawData.len() >= 32)
+            .count()
+    };
+    let ended: Vec<(Option<String>, usize)> = traces[1..]
+        .iter()
+        .map(|trace| (trace.error_text(), ran(trace)))
+        .collect();
+    let expected = [(None, 2), (UNDER_SETUP, 0), (OVER, 1), (TOGETHER, 2)]
+        .map(|(error, ran)| (error.map(str::to_string), ran));
+    assert_eq!(ended, expected);
+    for answered in &traces[1].action_traces {
+        assert_eq!(answered.raw_retval, [1]);
+    }
 }

@@ -410,7 +410,7 @@ namespace SystemService
       // Each table's own default: the limits for proofs allow fewer pages
       // of memory than the limits for transactions
       // (WasmConfigRow::defaultFor; doc/consensus/claims-build.md, 4.1,
-      // "Memory", "The limits for proofs"). WRITTEN, NOT COMPILED.
+      // "Memory", "The limits for proofs").
       native.open<transactionWasmConfigTable>().put(
           WasmConfigRow::defaultFor(transactionWasmConfigTable));
       native.open<proofWasmConfigTable>().put(WasmConfigRow::defaultFor(proofWasmConfigTable));

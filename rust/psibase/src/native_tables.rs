@@ -1808,6 +1808,13 @@ impl RunMode {
     pub const SPECULATIVE: RunMode = RunMode(1);
     pub const RPC: RunMode = RunMode(2);
     pub const CALLBACK: RunMode = RunMode(3);
+    /// The node's own check of all the claims of one pushed transaction,
+    /// under the budget the transaction states. The row's action is not
+    /// run: its `rawData` is the packed `SignedTransaction`, and nothing
+    /// else of it is read. The token its continuation is given is the
+    /// tokens of the claims' runs in the order of the claims, 32 bytes
+    /// each; no byte where the transaction was refused.
+    pub const VERIFY_TRANSACTION: RunMode = RunMode(4);
 }
 
 pub type RunToken = Vec<u8>;

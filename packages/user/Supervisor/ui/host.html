@@ -9,8 +9,9 @@
              this origin alone, refused them. -->
         <meta name="referrer" content="strict-origin-when-cross-origin" />
         <title>Client host</title>
-        <!-- Asked for with the script, not after it: the host needs the chain id before it can name its worker. -->
-        <link rel="preload" href="/common/chainid" as="fetch" crossorigin="anonymous" />
+        <!-- (The chain's id is NOT asked for ahead here: the script asks it of the node itself, with the browser's
+             cache left out, and a request made ahead would be the browser's own, in its own cache mode:
+             src/host/chain-id.ts.) -->
         <!-- The script's largest import, which the build does not list (it is served by the node, not built here). -->
         <link rel="modulepreload" href="/common/common-lib.js" />
     </head>

@@ -5,8 +5,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
+import { settleSwitch } from "../sign-in/network-record";
 import { idbSigned } from "./signed-rows";
-import { HOST_SIGNED_DB, HOST_SIGNED_PENDING_PREFIX, HOST_SIGNED_READERS, HOST_SIGNED_STORE, clearHostState, eraseHostKept, forgetHostSession } from "./storage-keys";
+import { HOST_SIGNED_DB, HOST_SIGNED_PENDING_PREFIX, HOST_SIGNED_READERS, HOST_SIGNED_STORE, eraseHostKept, forgetHostSession } from "./storage-keys";
 
 const CHAIN = "c".repeat(64);
 
@@ -103,19 +104,14 @@ describe("signing out, erasing, and the log of what this browser sent (storage-k
         }
     });
 
-    it("a network that is another chain now removes it too", async () => {
+    it("A NETWORK THAT IS ANOTHER CHAIN NOW KEEPS IT (the sign-in pages' switch, on this browser's own stores): the rows, who may read them, and what was noted before a push", async () => {
         const { storage, rows, readers } = await browser();
-        await clearHostState();
-        expect(rows()).toEqual([]);
-        expect(readers()).toEqual([]);
-        expect(storage.names()).toEqual(["another-key"]);
-    });
-
-    it("one app cleared: that app's leave goes, of every account; the rows are the person's and stay, with the notes and the other apps' leave", async () => {
-        const { storage, rows, readers } = await browser();
-        await clearHostState("activity");
+        const record = new Map([["network", "ab".repeat(32)]]);
+        const changed = await settleSwitch({ record: { getItem: (key) => record.get(key) ?? null, setItem: (key, id) => void record.set(key, id) }, key: "network", chainId: async () => new Uint8Array(32).fill(0xcd), signIn: () => undefined });
+        expect(changed).toBe(true);
+        // FAULT (the switch erases what the apps saved, as it did): red at each of the three.
         expect(rows()).toEqual(["a", "b", "c"]);
-        expect(readers()).toEqual(["alice1 wallet"]);
+        expect(readers()).toEqual(["alice1 activity", "alice1 wallet", "bob2 activity"]);
         expect(storage.names()).toEqual(["another-key", `${HOST_SIGNED_PENDING_PREFIX}n1`]);
     });
 
@@ -148,29 +144,6 @@ describe("signing out, erasing, and the log of what this browser sent (storage-k
         await eraseHostKept();
         expect(told).toHaveBeenCalledTimes(1);
         expect(await store.readers(CHAIN, "alice1")).toEqual([]);
-    });
-
-    it("one app cleared: who watches the lines is told of that too", async () => {
-        const heard: (() => void)[] = [];
-        vi.stubGlobal(
-            "BroadcastChannel",
-            class {
-                constructor(private name: string) {}
-                postMessage() {
-                    if (this.name === HOST_SIGNED_DB) heard.forEach((tell) => tell());
-                }
-                addEventListener(_type: string, tell: () => void) {
-                    if (this.name === HOST_SIGNED_DB) heard.push(tell);
-                }
-                close() {}
-            },
-        );
-        const { fake } = await browser();
-        const store = idbSigned(fake.idb);
-        const told = vi.fn();
-        store.watch(told);
-        await clearHostState("activity");
-        expect(told).toHaveBeenCalledTimes(1);
     });
 
     it("AN ERASING ALWAYS ENDS: a database that cannot give the two stores is reported and the rest is erased all the same", async () => {

@@ -133,8 +133,9 @@ the broker still hold is everything that is not the plugin's to say: WHOSE plugi
 which action (a plugin speaks for its own service's actions, and those of a service it is
 the front of, and no other), that `s` is entered as `u`, which services may be spoken for
 this way at all (the denylist below, and the one of them that may join), and the pinned
-shapes. `clearHostState()` removes the plugins' tables, the permissions among them; on a new
-device the plugin has no row, so the user gives the permission again there.
+shapes. `eraseHostKept()` ("Erase what this browser kept") removes the plugins' tables, the
+permissions among them; on a new device the plugin has no row, so the user gives the
+permission again there.
 
 Legacy plugins and client plugins keep grants separately.
 

@@ -46,6 +46,7 @@ import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { isHashed, kindOf } from "../../../Tokens/ui/e2e/names.mjs";
 import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 import { chainTool } from "./chain-tool.mjs";
+import { filed } from "./filed.mjs";
 
 const port = process.argv[2];
 const lacking = ["PSIBASE_HOST", "PSIBASE_CA", "PSIBASE", "CHAIN_DIR"].filter((name) => !process.env[name]);
@@ -415,7 +416,8 @@ await step("4. Appearance set to Dark in General: chosen at once, kept under the
     const before = await stored();
     await press(page, '#settings [data-do="look-dark"]', "General, Appearance");
     await until("Dark chosen", async () => (await shown()).look === "look-dark" && (await homeState()).appearance === "dark");
-    const key = `home.settings.v1.${NAME}`;
+    // (The account's own name on this network: with the chain's id, as the dock files what it keeps. filed.mjs.)
+    const key = await filed(page, `home.settings.v1.${NAME}`);
     const after = await until(`the choice kept under ${key}`, async () => {
         const s = await stored();
         return s[key] === "dark" ? s : undefined;
@@ -531,13 +533,14 @@ await step(`7b. as a member of ${TEAM}: "Settings" is that role's own page, the 
     await press(page, '#settings [data-do="look-light"]', "the role's settings, Appearance");
     await until("Light chosen in the role", async () => (await shown()).look === "look-light");
     await shot("role");
-    const own = `home.settings.v1.${NAME}`, roles = `${own}/roles/${TEAM}`;
+    const own = await filed(page, `home.settings.v1.${NAME}`), roles = await filed(page, `home.settings.v1.${NAME}/roles/${TEAM}`);
     const kept = await until("the role's choice kept under the role's own name", async () => {
         const all = await stored();
         return all[roles] === "light" ? all : undefined;
     });
     check(kept[own] === "dark", `the person's own appearance is now ${kept[own]}: the role's choice was written to it`);
-    check(Object.keys(kept).join() === [own, roles].join(), `the settings are kept under ${Object.keys(kept).join(", ")}`);
+    // (`stored` lists the names in order; with the chain's id at the end of each, the role's comes before the person's.)
+    check(Object.keys(kept).join() === [own, roles].sort().join(), `the settings are kept under ${Object.keys(kept).join(", ")}`);
     // (Out of the role, by the menu's own row; the person's settings are their own again. Settings is in front at
     // this switch and no app is: Home loads no page afresh, so nothing is waited for but the person's own Settings.)
     await openMe();

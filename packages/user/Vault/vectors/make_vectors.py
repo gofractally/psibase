@@ -5,16 +5,24 @@ It shares no code with the vault's TypeScript or Rust; both are held to what it 
 
     python3 -I packages/user/Vault/vectors/make_vectors.py packages/user/Vault/vectors/derivation-v3.json
 
-makes `about`, `verifiers`, `cases`, `secretKeys` and `reductions` of that file again and keeps
-the rest of it (`prfInput`, `passkeySecretLabel`, `purposes`, `passkeys`) as it is. With no
-argument it prints what it makes. `passkeys` are written by the vault's TypeScript, afterwards:
+writes the whole of that file. With no argument it prints what it makes.
 
-    cd packages/user/Vault/ui && VAULT_WRITE_VECTORS=1 yarn vitest run src/passkey/derivation-v3.test.ts
+THE SEED. Everything of one person on one network is made of that network's SEED S: 32 bytes
+that are a secp256k1 key number (above 0, below the group's order n).
 
-THE ROOT. `cases` start from W, a passkey's secret of 64 bytes, whose root on a network is
-H(1, W). `secretKeys` start from a SECRET KEY as a person types it: its 64 bytes ARE the root
-of the network it is typed on, with nothing hashed and no network put to it. And the secret key
-shown for a root (`secretKey`, in both) is that root, as 128 small hex characters.
+    a passkey that answers : S = the first 32 bytes of H(11, answer), `answer` its 32 bytes
+    a secret key, typed    : S = the 32 bytes the text holds
+    W    = SHA-512("psibase/vault/passkey-secret/v1\n" || S)
+    root = H(1, W)                 and everything below the root as before
+
+A SECRET KEY IS A SEED AS IT IS WRITTEN: Bitcoin's wallet import format (WIF), 52 characters
+that start with K or L (`secretKey` here). It is read in that form and in the older one of 51
+characters that start with 5, with spaces and line ends dropped; a test network's forms and
+anything that is no key are refused, each with its reason (`refused`). 32 bytes that are no key
+number (0, or n and above: about 1 in 2^128, so no answer of a passkey that gives them can be
+found) are made one by the rule every key number here is made by, (them mod (n - 1)) + 1
+(`seedRule`). `passkeys` start from a passkey's answer, `secretKeys` from a key as a person
+types it, and `cases` from W (64 bytes), which is where the root and all below it start.
 
 An account's number goes into the keys (`account_number` below is psibase::AccountNumber):
 when the coding of account numbers changes, change that one function, run both commands, and
@@ -142,6 +150,63 @@ def key(chain, seed, verifier):
 def keys(chain, seed, verifiers):
     return {v: key(chain, seed, v) for v in verifiers}
 
+# ---- a seed as it is written: Bitcoin's wallet import format, base58 with a check
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+N = CURVES["secp256k1"]["n"]
+PASSKEY_SECRET_LABEL = b"psibase/vault/passkey-secret/v1\n"
+STAND_IN_ID_LABEL = b"psibase/vault/secret-key/stand-in-id/v1\n"
+
+def b58(data):
+    n, out = int.from_bytes(data, "big"), ""
+    while n:
+        n, r = divmod(n, 58)
+        out = B58[r] + out
+    return "1" * (len(data) - len(data.lstrip(b"\0"))) + out
+
+def unb58(text):
+    n = 0
+    for ch in text: n = n * 58 + B58.index(ch)
+    return b"\0" * (len(text) - len(text.lstrip("1"))) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+
+def check4(payload):
+    return hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+
+def wif(secret, compressed=True, version=0x80, flag=1):
+    """base58(version || secret || [flag] || check). What is written is compressed, version 0x80."""
+    payload = bytes([version]) + secret + (bytes([flag]) if compressed else b"")
+    return b58(payload + check4(payload))
+
+def read_typed(text):
+    """A secret key as a person types it: (its 32 bytes, None), or (None, why it is none)."""
+    t = "".join(ch for ch in text if ch in B58)
+    if not t: return None, "empty"
+    if t[0] in "c9": return None, "test-network"
+    if t[0] not in "KL5": return None, "start"
+    want = 51 if t[0] == "5" else 52
+    if len(t) < want: return None, "too-short"
+    if len(t) > want: return None, "too-long"
+    raw = unb58(t)
+    if len(raw) not in (37, 38): return None, "not-a-key"
+    payload, check = raw[:-4], raw[-4:]
+    if check4(payload) != check: return None, "check"
+    if payload[0] != 0x80 or (len(payload) == 34 and payload[33] != 1): return None, "not-a-key"
+    if not 0 < int.from_bytes(payload[1:33], "big") < N: return None, "not-a-key"
+    return payload[1:33], None
+
+def as_seed(b32):
+    """32 bytes as a seed: themselves where they are a key number, else (them mod (n - 1)) + 1."""
+    assert len(b32) == 32
+    v = int.from_bytes(b32, "big")
+    return b32 if 0 < v < N else ((v % (N - 1)) + 1).to_bytes(32, "big")
+
+def seed_of(chain, answer):
+    assert len(answer) == 32
+    return as_seed(H(chain, 11, answer)[:32])
+
+def widened(seed):
+    assert len(seed) == 32
+    return hashlib.sha512(PASSKEY_SECRET_LABEL + seed).digest()
+
 def below(name, chain, start, root, account, owner_seq, active_seq):
     """What a root makes on one network. `start`: what the root was arrived at from."""
     assert len(root) == 64
@@ -157,8 +222,6 @@ def below(name, chain, start, root, account, owner_seq, active_seq):
         "account": account, "accountNumber": str(n),
         "ownerSeq": str(owner_seq), "activeSeq": str(active_seq),
         "root": root.hex(),
-        # The secret key shown for this root: the root, written out.
-        "secretKey": root.hex(),
         "guestSeed": guest.hex(), "guest": keys(chain, guest, ["verify-k1"]),
         "ownerSeed": owner.hex(), "owner": keys(chain, owner, all3),
         "activeSeed": active.hex(), "active": keys(chain, active, all3),
@@ -173,18 +236,38 @@ def case(name, chain, secret, account, owner_seq, active_seq):
     assert len(secret) == 64
     return below(name, chain, {"secret": secret.hex()}, H(chain, 1, secret), account, owner_seq, active_seq)
 
-HEX = "0123456789abcdef"
+def from_seed(name, chain, start, seed, account, owner_seq, active_seq):
+    """From a network's seed: W, the root, and what the root makes there. `secretKey`: the seed as it is written."""
+    assert as_seed(seed) == seed
+    w = widened(seed)
+    written = wif(seed)
+    assert len(written) == 52 and written[0] in "KL" and read_typed(written) == (seed, None)
+    start = {**start, "seed": seed.hex(), "secretKey": written, "standInId": hashlib.sha256(STAND_IN_ID_LABEL + seed).hexdigest(), "secret": w.hex()}
+    return below(name, chain, start, H(chain, 1, w), account, owner_seq, active_seq)
+
+def passkey_case(name, chain, answer, account, owner_seq, active_seq):
+    """From a passkey's answer: this network's seed is the first 32 bytes of H(11, answer)."""
+    return from_seed(name, chain, {"answer": answer.hex()}, seed_of(chain, answer), account, owner_seq, active_seq)
 
 def secret_key_case(name, chain, typed, account, owner_seq, active_seq):
-    """From a secret key as it is typed: its 64 bytes are the root, as they are."""
-    text = typed.lstrip()
-    if text[:2].lower() == "0x": text = text[2:]
-    digits = "".join(ch for ch in text.lower() if ch in HEX)
-    assert len(digits) == 128
-    root = bytes(int(digits[i:i + 2], 16) for i in range(0, 128, 2))
-    made = below(name, chain, {"typed": typed}, root, account, owner_seq, active_seq)
-    assert made["root"] == made["secretKey"] == digits
-    return made
+    """From a secret key as it is typed: the 32 bytes it holds are the seed of the network it is typed on."""
+    seed, why = read_typed(typed)
+    assert why is None, (name, why)
+    return from_seed(name, chain, {"typed": typed}, seed, account, owner_seq, active_seq)
+
+def refused(what, typed, reason):
+    assert read_typed(typed) == (None, reason), (what, read_typed(typed))
+    return {"what": what, "typed": typed, "reason": reason}
+
+def seed_rule():
+    out = []
+    for what, v in [("one", 1), ("n-1", N - 1), ("an ordinary 32 bytes", int.from_bytes(hashlib.sha256(b"an ordinary 32 bytes").digest(), "big")),
+                    ("zero", 0), ("n", N), ("n+1", N + 1), ("all ones", 2**256 - 1)]:
+        b32 = v.to_bytes(32, "big")
+        seed = as_seed(b32)
+        assert 0 < int.from_bytes(seed, "big") < N and (seed == b32) == (0 < v < N)
+        out.append({"what": what, "bytes": b32.hex(), "seed": seed.hex()})
+    return out
 
 def reductions():
     out = []
@@ -198,24 +281,85 @@ def reductions():
             out.append({"curve": curve, "what": label, "wide": v.to_bytes(w, "big").hex(), "privateKey": d.to_bytes(c["size"], "big").hex()})
     return out
 
-ABOUT = ("Suite 3 key derivation (gofractally/psibase#2554). `cases` (from W, a passkey's secret of 64 bytes: the root is "
-         "H(1, W) on the case's network), `secretKeys` (from a secret key as it is typed: its 64 bytes ARE the root of the network it "
-         "is typed on) and `reductions` are made by an independent script (python3 standard library only). `secretKey`, wherever it "
-         "is, is the secret key shown for that root: the root itself, 128 small hex characters. `passkeys` (a passkey's answer of 32 "
-         "bytes made into W, W's root on one network, and that root written as a secret key) are written by the vault's TypeScript "
-         "(packages/user/Vault/ui/src/passkey/derivation-v3.test.ts, VAULT_WRITE_VECTORS=1). The TypeScript and the Rust "
-         "implementations are both held to all of it. u64 values are decimal strings; everything else is hex.")
+ABOUT = ("Suite 3 key derivation (gofractally/psibase#2554), all of it made by an independent script (make_vectors.py beside this "
+         "file: python3 standard library only). `passkeys`: from a passkey's answer of 32 bytes, this network's seed S (the first 32 "
+         "bytes of H(11, answer)), S as it is written (`secretKey`: a WIF of 52 characters), W = SHA-512(label || S), the root H(1, W) "
+         "and what the root makes. `secretKeys`: from a secret key as a person types it (`typed`), the seed it holds and the same below "
+         "it. `refused`: what is typed and is no secret key, and why. `seedRule`: 32 bytes as a seed (themselves where they are a "
+         "secp256k1 key number; else (them mod (n - 1)) + 1). `cases`: from W (64 bytes), the root and what it makes. `reductions`: a "
+         "wide number as a private key, at the edges. Purpose 10 is reserved and not used here. The TypeScript and the Rust "
+         "implementations are both held to all of it. u64 values are decimal strings; a secret key is its text; everything else is hex.")
+
+PURPOSES = {"root": 1, "guest": 2, "owner": 3, "active": 4, "listLocator": 5, "listKey": 6, "vaultWrap": 7, "vaultSecret": 8, "typeSeed": 9, "seed": 11}
 
 def seq_bytes(start, n):
     return bytes((start + i) & 0xFF for i in range(n))
 
 def main():
     one, other = bytes([0x11]) * 32, hashlib.sha256(b"another network").digest()
-    key = seq_bytes(0, 64).hex()
-    pasted = "  0x " + " ".join(key.upper()[i:i + 8] for i in range(0, 64, 8)) + "\n" + key.upper()[64:] + "\n"
+    answer, answer2 = seq_bytes(0, 32), hashlib.sha256(b"another passkey").digest()
+    passkeys = [
+        passkey_case("a passkey's answer, alice", one, answer, "alice", 0, 0),
+        passkey_case("the same passkey on another network: another seed, another secret key, other keys", other, answer, "alice", 0, 0),
+        passkey_case("another passkey, large sequence numbers", other, answer2, "carol9", 2**32 + 5, 2**64 - 1),
+    ]
+    here, there = passkeys[0], passkeys[1]
+    assert here["answer"] == there["answer"] and here["seed"] != there["seed"] and here["secretKey"] != there["secretKey"]
+    assert here["secret"] != there["secret"] and here["root"] != there["root"] and here["owner"] != there["owner"]
+    key = here["secretKey"]
+    seed = bytes.fromhex(here["seed"])
+    pasted = "  " + " ".join(key[i:i + 4] for i in range(0, 28, 4)) + "\r\n" + key[28:] + "\n"
+    older = wif(seed, compressed=False)
+    assert len(older) == 51 and older[0] == "5" and pasted != key
+    secret_keys = [
+        secret_key_case("the first passkey's secret key, typed where it was shown: the passkey's own seed, root and keys", one, key, "alice", 0, 0),
+        secret_key_case("the same secret key typed on another network: the same seed, another root, and not the passkey's keys there", other, key, "alice", 0, 0),
+        secret_key_case("a secret key as a person pastes it (spaces, line ends), large sequence numbers", one, pasted, "bob-2", 2**32 + 5, 2**64 - 1),
+        secret_key_case("the older form of 51 characters: the same seed, written again in 52", one, older, "alice", 0, 0),
+    ]
+    for name in ["seed", "secretKey", "secret", "root", "owner", "active", "guest", "vaultSecret"]:
+        assert secret_keys[0][name] == here[name] and secret_keys[3][name] == here[name], name
+    assert secret_keys[1]["seed"] == here["seed"] and secret_keys[1]["secret"] == here["secret"]
+    assert secret_keys[1]["root"] not in (here["root"], there["root"]) and secret_keys[1]["owner"] not in (here["owner"], there["owner"])
+    assert secret_keys[2]["seed"] == here["seed"] and secret_keys[2]["root"] == here["root"]
+
+    swapped = key[:20] + key[21] + key[20] + key[22:]
+    typo = key[:30] + ("x" if key[30] != "x" else "y") + key[31:]
+    assert swapped != key and len(typo) == 52
+    old_hex = "4b" + seq_bytes(1, 63).hex()
+    other_version = wif(seed, version=0x81)
+    assert other_version[0] in "KL" and len(other_version) == 52
     made = {
         "about": ABOUT,
+        "suite": SUITE,
+        "prfInput": "psibase/prf/application-key/v1",
+        "passkeySecretLabel": PASSKEY_SECRET_LABEL.decode(),
+        "purposes": PURPOSES,
         "verifiers": {v: {"number": str(account_number(v)), "curve": c} for v, c in VERIFIER_CURVE.items()},
+        "passkeys": passkeys,
+        "secretKeys": secret_keys,
+        "refused": [
+            refused("nothing typed", "", "empty"),
+            refused("spaces and line ends only", "  \r\n\t ", "empty"),
+            refused("the last character lost", key[:-1], "too-short"),
+            refused("the first characters only", key[:8], "too-short"),
+            refused("the older form, one character lost", older[:-1], "too-short"),
+            refused("one character more", key + "3", "too-long"),
+            refused("the key twice", key + " " + key, "too-long"),
+            refused("a typo: one character is another", typo, "check"),
+            refused("a typo: two characters changed places", swapped, "check"),
+            refused("the older form with a typo", older[:25] + ("A" if older[25] != "A" else "B") + older[26:], "check"),
+            refused("a test network's key (52 characters, starts with c)", wif(seed, version=0xEF), "test-network"),
+            refused("a test network's key in the older form (51 characters, starts with 9)", wif(seed, compressed=False, version=0xEF), "test-network"),
+            refused("a test network's key, not yet whole", wif(seed, version=0xEF)[:10], "test-network"),
+            refused("128 hex characters, as a secret key once was written", old_hex, "start"),
+            refused("a first character that no secret key starts with", "M" + key[1:], "start"),
+            refused("zero as the key number, with a right check", wif(bytes(32)), "not-a-key"),
+            refused("the group's order as the key number, with a right check", wif(N.to_bytes(32, "big")), "not-a-key"),
+            refused("another mark than 01 after the key number, with a right check", wif(seed, flag=2), "not-a-key"),
+            refused("another version than 0x80, with a right check", other_version, "not-a-key"),
+        ],
+        "seedRule": seed_rule(),
         "cases": [
             case("alice, first keys", bytes([0x11]) * 32, seq_bytes(0, 64), "alice", 0, 0),
             case("alice, both keys changed", bytes([0x11]) * 32, seq_bytes(0, 64), "alice", 3, 7),
@@ -223,24 +367,16 @@ def main():
             case("another network and passkey, large sequence numbers", hashlib.sha256(b"another network").digest(),
                  hashlib.sha256(b"out1").digest() + hashlib.sha256(b"out2").digest(), "carol9", 2**32 + 5, 2**64 - 1),
         ],
-        # (The bytes of the first case's W, typed as a secret key: another root, and other keys.)
-        "secretKeys": [
-            secret_key_case("a secret key typed, alice", one, key, "alice", 0, 0),
-            secret_key_case("the same secret key typed on another network: the same root, and other keys", other, key, "alice", 0, 0),
-            secret_key_case("a secret key as a person pastes it, large sequence numbers", one, pasted, "bob-2", 2**32 + 5, 2**64 - 1),
-        ],
         "reductions": reductions(),
     }
-    assert made["secretKeys"][0]["root"] == made["secretKeys"][1]["root"] == made["secretKeys"][2]["root"] == key
-    assert made["secretKeys"][0]["root"] == made["cases"][0]["secret"] and made["secretKeys"][0]["root"] != made["cases"][0]["root"]
-    assert made["secretKeys"][0]["owner"] != made["secretKeys"][1]["owner"] and made["secretKeys"][0]["owner"] != made["cases"][0]["owner"]
+    # (The codec against Bitcoin's own example: the key number 0c28...aa1d in its two forms.)
+    wiki = bytes.fromhex("0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d")
+    assert wif(wiki) == "KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617" and wif(wiki, compressed=False) == "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+    assert read_typed("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617") == (wiki, None) and read_typed("5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ") == (wiki, None)
     # sanity on the name encoder against known shapes
     assert account_number("") == 0 and account_number("-a") == 0 and account_number("a-") == 0 and account_number("A") == 0
     if len(sys.argv) > 1:
-        doc = json.load(open(sys.argv[1]))
-        for name in made:
-            doc[name] = made[name]
-        open(sys.argv[1], "w").write(json.dumps(doc, indent=2) + "\n")
+        open(sys.argv[1], "w").write(json.dumps(made, indent=2) + "\n")
     else:
         sys.stdout.write(json.dumps(made, indent=2) + "\n")
 

@@ -1,5 +1,4 @@
 #include <psibase/dispatch.hpp>
-#include <psibase/serviceEntry.hpp>
 #include <services/local/XRun.hpp>
 #include <services/system/RTransact.hpp>
 #include <services/user/Nop.hpp>
@@ -23,12 +22,16 @@ namespace
 std::uint64_t XRun::post(RunMode mode, Action action, MicroSeconds maxTime, MethodNumber callback)
 {
    checkAuth(getSender());
-   // A verify run has sender 0 and names its code by hash, and `verify`
-   // alone forms one (doc/consensus/claims-build.md, H.5). Through here an
-   // action has the poster's account as its sender, so no row in the mode
-   // `verify` is written here: the node's root would refuse it where it is
-   // run.
-   check(mode != RunMode::verify, "a verify run is posted by verify");
+   // The code of a claim is run for a transaction, under the budget the
+   // transaction states, and `verify` alone posts that
+   // (doc/consensus/claims-build.md, 4.5 and H.5). So no row in the mode
+   // `verify` is written here (a run of one claim's code by itself, held
+   // to no transaction's budget; through here its action would have the
+   // poster's account as its sender besides, and the node's root would
+   // refuse it where it is run), and none in the mode `verifyTransaction`
+   // (whose row holds a transaction and no action).
+   check(mode != RunMode::verify && mode != RunMode::verifyTransaction,
+         "a verify run is posted by verify");
    check(action.sender == getSender(), "Wrong sender");
    auto   table = Native::subjective().open<RunTable>();
    RunRow row{
@@ -60,23 +63,23 @@ std::uint64_t XRun::postFor(AccountNumber account,
    return id;
 }
 
-std::uint64_t XRun::verify(Checksum256       transactionHash,
-                           psibase::Claim    claim,
-                           std::vector<char> proof,
-                           MicroSeconds      maxTime,
-                           MethodNumber      callback)
+std::uint64_t XRun::verify(psio::pssz_view<SignedTransaction> transaction,
+                           MicroSeconds                       maxTime,
+                           MethodNumber                       callback)
 {
    checkAuth(getSender());
-   // The entry of a claim's code is formed in one place for everything
-   // written in C++ (`makeVerify`, psibase/serviceEntry.hpp): an action by
-   // hash, sender 0, service 0, the claim's hash before the arguments.
-   Action act   = makeVerify(transactionHash, claim, proof);
-   auto   table = Native::subjective().open<RunTable>();
+   // ONE ROW FOR THE TRANSACTION, which holds it as it was pushed: the
+   // node checks all its claims under the budget it states, by the rule
+   // it holds the transaction to in a block (psibase/nativeTables.hpp,
+   // RunMode::verifyTransaction). Nothing of that rule is asked here, and
+   // no action is formed for a claim: the row's action is not run.
+   auto   packed = psio::bytes(transaction);
+   auto   table  = Native::subjective().open<RunTable>();
    RunRow row{
        .id           = 0,
-       .mode         = RunMode::verify,
+       .mode         = RunMode::verifyTransaction,
        .maxTime      = maxTime,
-       .action       = std::move(act),
+       .action       = {.rawData = {packed.begin(), packed.end()}},
        .continuation = {.service = getSender(), .method = callback},
    };
    if (auto prev = table.last())

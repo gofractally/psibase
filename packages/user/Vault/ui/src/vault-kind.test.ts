@@ -90,11 +90,11 @@ describe("the vault's record of what opens it, written where the vault is made a
 describe("what was just used says which kind it is (passkey/ops.ts `openVaultWith`)", () => {
     it("the account's secret key, typed: the vault is marked", async () => {
         // (What the unlock reads where it begins, as a page reads it before it asks: `unlockBegins`.)
-        await ops.openVaultWith(await passkey.unlockWith(inPlaceOfPasskey(new Uint8Array(64).fill(0x11))), "kay", false, await ops.unlockBegins("kay"), ...FOUND);
+        await ops.openVaultWith(await passkey.unlockWith(inPlaceOfPasskey(new Uint8Array(32).fill(0x11))), "kay", false, await ops.unlockBegins("kay"), ...FOUND);
         expect(await marked("kay")).toBe(true);
     });
     it("a passkey: no mark", async () => {
-        await ops.openVaultWith(await passkey.unlockWith({ credentialId: new Uint8Array(32).fill(0x5c), secret: new Uint8Array(64).fill(0x22), secretIs: "passkey" }), "pat", false, await ops.unlockBegins("pat"), ...FOUND);
+        await ops.openVaultWith(await passkey.unlockWith({ credentialId: new Uint8Array(32).fill(0x5c), secret: new Uint8Array(32).fill(0x22), secretIs: "answer" }), "pat", false, await ops.unlockBegins("pat"), ...FOUND);
         expect(await marked("pat")).toBe(false);
     });
 });

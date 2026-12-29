@@ -16,6 +16,7 @@
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
 #include <psibase/verifier.hpp>
+#include <psio/json.hpp>
 #include <services/system/CommonApi.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/system/Transact.hpp>
@@ -755,4 +756,52 @@ TEST_CASE("set-host-cookie answers another origin 403 before it reads keep")
          CHECK(cookiesSet(reply).empty());
       }
    }
+}
+
+// A REFUSAL IN PLAIN WORDS IS PLAIN TEXT. `/common/pack/Transaction`
+// takes JSON: a body of another type is refused 415 in words. The refusal
+// is `text/plain` and carries `X-Content-Type-Options: nosniff` (the type
+// the answer names is the type it is taken as); its status, its words
+// and the type it names in `Allow` are as they were.
+//
+// Fails where the refusal names another type or is without the header,
+// and where its status, its words or its `Allow` are others.
+TEST_CASE("pack refuses a body that is not JSON in plain text that forbids type guessing")
+{
+   DefaultTestChain t;
+   const auto       reply = t.http(HttpRequest{.host        = supervisorsHost,
+                                               .method      = "POST",
+                                               .target      = "/common/pack/Transaction",
+                                               .contentType = "text/plain",
+                                               .body        = std::vector<char>{'{', '}'}});
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   CHECK(static_cast<int>(reply.status) == 415);
+   CHECK(reply.contentType == "text/plain");
+   CHECK(header(reply, "X-Content-Type-Options") == "nosniff");
+   CHECK(textOf(reply) == "Content-Type must be application/json");
+   CHECK(header(reply, "Allow") == "application/json");
+}
+
+// THE CHAIN'S ID IS NEVER ANSWERED OUT OF A CACHE. `/common/chainid` is
+// what a page tells a chain started anew under an address it knows from
+// the chain it knew by. A copy of the answer kept by a browser, or by a
+// proxy in front of the node, would let a page take one chain for the
+// other (gofractally/psibase#3552). The answer is the id the chain's
+// status holds, as JSON, to anybody, and it says `Cache-Control: no-store`.
+//
+// Fails where the header is missing or says something else, and where
+// the body is not the id of the status row.
+TEST_CASE("the chain's id is answered as the status row holds it and never out of a cache")
+{
+   DefaultTestChain t;
+   const auto       status = t.kvGet<StatusRow>(StatusRow::db, statusKey());
+   REQUIRE(status.has_value());
+   // No token: nobody is signed in.
+   const auto reply = t.get(CommonApi::service, "/common/chainid");
+   INFO("the reply: " << static_cast<int>(reply.status) << " " << textOf(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(reply.contentType == "application/json");
+   CHECK(textOf(reply) == psio::to_ijson(status->chainId));
+   CHECK(header(reply, "Access-Control-Allow-Origin") == "*");
+   CHECK(header(reply, "Cache-Control") == "no-store");
 }

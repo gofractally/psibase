@@ -54,8 +54,16 @@ pub mod service {
     /// Fails unless `proof` proves `claim`. `transactionHash` is not
     /// used: what a relay claim says does not depend on the transaction
     /// that carries it.
+    ///
+    /// ACCEPTS BY RETURNING `true`, and in no other way: the node takes a
+    /// claim's code as accepting only where it returns the one byte 01
+    /// (doc/consensus/claims-build.md, H.3, V5). A run that ends without
+    /// a value is refused with "the claim's code did not accept the
+    /// proof", as this service was while it returned nothing
+    /// (gofractally/psibase#3546). Every refusal above is an abort; the
+    /// one `true` is the last line.
     #[action]
-    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) -> bool {
         let _ = transactionHash;
         let Ok(ClaimProof {
             claim: relay_claim,
@@ -87,5 +95,6 @@ pub mod service {
             }
             _ => abort_message("the claim proof is not of the claim's kind"),
         }
+        true
     }
 }

@@ -8,7 +8,7 @@
 // It is in the supervisor origin's IndexedDB (a database of its own). It
 // holds no credential, no user's name and nothing of anybody's data: the
 // key is [chain id, app] and the fact is about the app's code.
-// `clearHostState` (storage-keys.ts) removes it with everything else.
+// `forgetHostSession` (storage-keys.ts) removes it, with the host's other records of its own running.
 // (On Safari IndexedDB here is per top-level origin (checked on Safari itself, 26.3.1: gofractally/psibase#2376):
 // the fact is then kept per app's pages, which is all it is asked for.)
 import { HOST_HABITS_DB, HOST_HABITS_STORE } from "./storage-keys";
@@ -30,7 +30,7 @@ export const idbSubscribed = (idb: IDBFactory, chain: string): SubscribedStore =
             request.onblocked = () => reject(new Error("being removed"));
             request.onsuccess = () => {
                 const db = request.result;
-                // Somebody is deleting the database (`clearHostState`): this connection must not hold it up.
+                // Somebody is deleting or changing the database: this connection must not hold it up.
                 db.onversionchange = () => db.close();
                 try {
                     const tx = db.transaction(HOST_HABITS_STORE, mode);

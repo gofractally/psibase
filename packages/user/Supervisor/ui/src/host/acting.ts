@@ -236,7 +236,7 @@ export const keysRefusal = (kind: unknown, told: { as: string | undefined } | un
 
 /**
  * THE RULE ABOVE FOR A LEGACY PLUGIN'S `host:vault`: every operation that reads or uses the person's secrets (the
- * public keys, `sign`, `derive-secret`, the seeds and their lists, the export / import / destroy tickets) is refused
+ * public keys, `sign`, the seeds and their lists, the export / import / destroy tickets) is refused
  * in plain words BEFORE the vault is asked, so nothing is derived. The words, or undefined (the vault is asked, as
  * ever): no role, the status, or one of the three callers on the legacy call stack that keep meaning the person
  * (`legacySaid`).

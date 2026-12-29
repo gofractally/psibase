@@ -75,7 +75,6 @@ describe("the per-service step", () => {
             expect(bytesToHex(part.publicKey("btcwallet", ref))).toBe(bytesToHex(whole.publicKey("btcwallet", ref)));
         }
         expect(bytesToHex(part.settingsKey("btcwallet"))).toBe(bytesToHex(whole.settingsKey("btcwallet")));
-        expect(bytesToHex(part.deriveSecret("btcwallet", "s", "l", 32))).toBe(bytesToHex(whole.deriveSecret("btcwallet", "s", "l", 32)));
         const ref = { seed: "bitcoin", suite: "bip39-bip32-k1-v1" as const, path: [0] };
         expect(() => part.publicKey("tokens", ref)).toThrow(VaultError);
         expect(() => part.settingsKey("tokens")).toThrow(/not kept under this app's pages/);
@@ -257,16 +256,9 @@ describe("the keys of one service", () => {
         // Forgotten: the same vault secret, without the bytes.
         const forgotten = new Keys(V, scope);
         expect(() => forgotten.publicKey("mail", key)).toThrow(/destroyed/);
-        expect(() => forgotten.deriveSecret("mail", "erasable/2026-12", "x", 32)).toThrow(/destroyed/);
         // Other bytes are another sub-seed; another service's is not this one.
         const other = new Keys(V, scope, new Map(), new Map([["mail\nerasable/2026-12", new Uint8Array(32).fill(8)]]));
         expect(bytesToHex(other.publicKey("mail", key))).not.toBe(bytesToHex(pub));
         expect(() => kept.publicKey("chat", key)).toThrow(/destroyed/);
-    });
-    it("derived secrets differ by service, seed and label", () => {
-        const a = keys.deriveSecret("chat", "s", "one", 32);
-        expect(a.length).toBe(32);
-        const all = [a, keys.deriveSecret("chat", "s", "two", 32), keys.deriveSecret("chat", "t", "one", 32), keys.deriveSecret("mail", "s", "one", 32)];
-        expect(new Set(all.map(bytesToHex)).size).toBe(4);
     });
 });

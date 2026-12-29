@@ -8,9 +8,9 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, NOTED_PROOF, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, readNote, replyOf, setFold } from "./signed-log";
+import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, NOTED_PROOF, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, notesOf, readNote, replyOf, setFold } from "./signed-log";
 import { KEPT_BYTES, MOST_ACTIONS, foldNoted, idDiffers, memorySigned, merged, readSent, rowOf, stateOf } from "./signed-rows";
-import { HOST_SIGNED_PENDING_PREFIX, clearHostState } from "./storage-keys";
+import { HOST_SIGNED_PENDING_PREFIX, eraseHostKept, forgetHostSession } from "./storage-keys";
 import { packSignedTransaction, packTransaction } from "./transaction";
 
 const CHAIN = "c0ffee";
@@ -65,6 +65,8 @@ beforeEach(() => {
     local = storage();
     Object.defineProperty(globalThis, "localStorage", { value: local, configurable: true, writable: true });
     for (const [name] of heldNotes()) dropHeld(name);
+    // (A page that was not told its chain yet: a test that needs one told says so.)
+    notesOf(undefined);
     // (The fold is run by each test itself, where it looks at the notes first.)
     setFold(undefined);
 });
@@ -393,6 +395,8 @@ describe("notes become rows", () => {
     });
     it("A PAGE THAT ENDED BEFORE THE ANSWER leaves `sent, outcome not known`: the note another page finds is folded as it is", async () => {
         const { bytes } = signed();
+        // (The page that sent it knew its chain, as every page that pushes does.)
+        notesOf(CHAIN);
         const sent = noteSending(bytes, { path: "plugin", app: "wallet" }, undefined, 1000);
         // (The page is gone: nothing of it is in memory.)
         dropHeld(sent!.name);
@@ -425,6 +429,7 @@ describe("notes become rows", () => {
     });
     it("a large transaction folded after its page ended keeps its size and says the bytes were not kept", async () => {
         const { bytes } = signed(1, new Uint8Array(NOTED_BYTES + 1));
+        notesOf(CHAIN);
         const sent = noteSending(bytes, { path: "plugin", person: "alice" }, undefined, 1000);
         dropHeld(sent!.name);
         const { store, run } = fold();
@@ -467,6 +472,59 @@ describe("notes become rows", () => {
         const store = memorySigned();
         await foldNoted({ chain: async () => CHAIN, store, most: 3 });
         expect((await store.list(CHAIN, "alice")).map((r) => r.at)).toEqual([5, 4, 3]);
+    });
+});
+
+describe("a note is of one chain", () => {
+    /** A note as another page left it in the store: of `chain`, or naming none. */
+    const left = (name: string, at: number, chain?: string) => {
+        const { bytes } = signed();
+        localStorage.setItem(
+            `${HOST_SIGNED_PENDING_PREFIX}${name}`,
+            JSON.stringify({ v: 1, at, to: "", size: bytes.length, path: "plugin", app: "wallet", bytes: btoa(String.fromCharCode(...bytes)), ...(chain === undefined ? {} : { chain }) }),
+        );
+    };
+    it("THE FOLD TAKES ONLY THE NOTES OF THE CHAIN IT IS ON: one of another chain, and one that names none, is neither filed nor removed", async () => {
+        left("other", 1000, "beef");
+        left("here", 2000, CHAIN);
+        left("unnamed", 3000);
+        const { store, run } = fold();
+        // FAULT (the fold files every waiting note under the chain it is on, as it did): red here, 3.
+        expect(await run()).toBe(1);
+        expect((await store.list(CHAIN, "alice")).map((r) => r.name)).toEqual(["here"]);
+        // FAULT (a note is filed under the chain IT names, whatever chain the fold is on): red here, a row of a chain nobody is on.
+        expect(await store.list("beef", "alice")).toEqual([]);
+        // FAULT (a note that is not taken is removed, as what is not a note is): red here, none left.
+        expect(notedNames()).toEqual(["other", "unnamed"]);
+        // (They are still notes, as they were written: the erasing the person asks for removes them, nothing else does.)
+        expect(readNote("other")).toMatchObject({ at: 1000, chain: "beef" });
+    });
+    it("A PAGE THAT WAS TOLD ITS CHAIN NAMES IT IN THE NOTE BEFORE THE PUSH LEAVES; a note of before it was told names it from its next writing", () => {
+        const early = noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+        expect(readNote(early!.name)?.chain).toBeUndefined();
+        notesOf(CHAIN);
+        const sent = noteSending(signed().bytes, { path: "plugin" }, undefined, 2000);
+        // FAULT (`noteSending` writes no chain): red here.
+        expect(readNote(sent!.name)?.chain).toBe(CHAIN);
+        noteAnswered(early, 200, okReply(), 1500);
+        // FAULT (the telling does not reach the notes this page still holds): red here.
+        expect(readNote(early!.name)?.chain).toBe(CHAIN);
+    });
+    it("A NOTE THIS PAGE WROTE BEFORE IT WAS TOLD ITS CHAIN IS OF THE CHAIN THIS PAGE IS ON: its own fold files it", async () => {
+        const sent = noteSending(signed().bytes, { path: "plugin" }, undefined, 1000);
+        expect(readNote(sent!.name)?.chain).toBeUndefined();
+        const { store, run } = fold();
+        // FAULT (the fold asks every note for a chain, this page's own too): red here, 0.
+        expect(await run()).toBe(1);
+        expect(await store.list(CHAIN, "alice")).toHaveLength(1);
+        expect(notedNames()).toEqual([]);
+        // ITS ANSWER, WRITTEN AFTER THAT FOLD (and after the page stopped holding the note's bytes): the note names
+        // the chain, and the next fold writes the answer to the row.
+        noteAnswered(sent, 200, okReply("final"), 9000);
+        // FAULT (the fold takes this page's note and does not say its chain on it): red here, undefined.
+        expect(readNote(sent!.name)?.chain).toBe(CHAIN);
+        await run();
+        expect((await store.list(CHAIN, "alice")).map(stateOf)).toEqual(["final"]);
     });
 });
 
@@ -538,11 +596,11 @@ describe("who may read", () => {
 });
 
 describe("what removes the log", () => {
-    it("a network that is another chain now removes the notes too; one app's removal leaves them (they are the person's)", async () => {
+    it("the erasing the person asks for removes the notes too; what goes at a sign-out, or with a network that is another chain now, leaves them (they are the person's)", async () => {
         noteSending(signed().bytes, { path: "plugin", app: "wallet" });
-        await clearHostState("wallet");
+        await forgetHostSession();
         expect(notedNames()).toHaveLength(1);
-        await clearHostState();
+        await eraseHostKept();
         expect(notedNames()).toEqual([]);
     });
 });

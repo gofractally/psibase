@@ -1,5 +1,5 @@
 {
-  "about": "Suite 3 key derivation (gofractally/psibase#2554). `cases` (from W, a passkey's secret of 64 bytes: the root is H(1, W) on the case's network), `secretKeys` (from a secret key as it is typed: its 64 bytes ARE the root of the network it is typed on) and `reductions` are made by an independent script (python3 standard library only). `secretKey`, wherever it is, is the secret key shown for that root: the root itself, 128 small hex characters. `passkeys` (a passkey's answer of 32 bytes made into W, W's root on one network, and that root written as a secret key) are written by the vault's TypeScript (packages/user/Vault/ui/src/passkey/derivation-v3.test.ts, VAULT_WRITE_VECTORS=1). The TypeScript and the Rust implementations are both held to all of it. u64 values are decimal strings; everything else is hex.",
+  "about": "Suite 3 key derivation (gofractally/psibase#2554), all of it made by an independent script (make_vectors.py beside this file: python3 standard library only). `passkeys`: from a passkey's answer of 32 bytes, this network's seed S (the first 32 bytes of H(11, answer)), S as it is written (`secretKey`: a WIF of 52 characters), W = SHA-512(label || S), the root H(1, W) and what the root makes. `secretKeys`: from a secret key as a person types it (`typed`), the seed it holds and the same below it. `refused`: what is typed and is no secret key, and why. `seedRule`: 32 bytes as a seed (themselves where they are a secp256k1 key number; else (them mod (n - 1)) + 1). `cases`: from W (64 bytes), the root and what it makes. `reductions`: a wide number as a private key, at the edges. Purpose 10 is reserved and not used here. The TypeScript and the Rust implementations are both held to all of it. u64 values are decimal strings; a secret key is its text; everything else is hex.",
   "suite": 3,
   "prfInput": "psibase/prf/application-key/v1",
   "passkeySecretLabel": "psibase/vault/passkey-secret/v1\n",
@@ -12,7 +12,8 @@
     "listKey": 6,
     "vaultWrap": 7,
     "vaultSecret": 8,
-    "typeSeed": 9
+    "typeSeed": 9,
+    "seed": 11
   },
   "verifiers": {
     "verify-k1": {
@@ -28,6 +29,627 @@
       "curve": "P-384"
     }
   },
+  "passkeys": [
+    {
+      "name": "a passkey's answer, alice",
+      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "answer": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "seed": "b51b018ae5d7f0f8bb4a01c81dce4c7781252c88f575131873f9aa3e21ddafee",
+      "secretKey": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "standInId": "5f9dbd6a5a7b60894ce7c20b31a7b619c2d1184847da47fa171c870f8f549f57",
+      "secret": "d4fd8a1fb2114f36c8c1b546770a543dad8e2f83a6e508a5009f448c97abca97283e09775c10c4af21859cda537c410b7a998eda16783851dad5212766b78705",
+      "account": "alice",
+      "accountNumber": "655149500968468480",
+      "ownerSeq": "0",
+      "activeSeq": "0",
+      "root": "5aa92827a53bb84469c1fddd16417f1d1edf0d0b2e6764c07345d408874fcaa286a66fd0c4ec9f67988e016aaf411b9e2ae81997cd0b81670a054c54e49a823e",
+      "guestSeed": "09af05de9effbeae9f5ba8de7d40262300a2911f8ef030a0af4e4ae76454f2ea3f3ce3d122c37afb0c760e50a5638f016817dd5d0dceb52b3737f640a6a5b411",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "247607cedf96b5f06f54e969742e7ffe189cb914f90132b98b7f136aa80d00d215b1a95ceeb7858b916d50ec225c79e92e7d4b9ffd1bbd1a6ceba91d6654dbe4",
+          "privateKey": "a339545b4759355a658cd9a0f8924ef940d7040875ee79df5f7117933ba02c84",
+          "publicKey": "03569d9ab3233bbbbae93ee7fa97f2e4f895d251a58480556bb57cfdaaeb494c4b"
+        }
+      },
+      "ownerSeed": "ed680c666ad23317d31388676667bfdf8bc3a929dd204c6e90b483fadda66c9b21022d9bb7c73e886b9b704a6c5bcc1f7c1bdc30877824289ca7f746a970a71c",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "4baf9fa9eed15f340e6be0d0a39fa141b2defa4f3bca0fd6135c7fc7b8eccf697decc107c0a2d9e74073f63c12543618817b553b88ad4a945631f8c60ec5de28",
+          "privateKey": "5eedc9df147d4fa78a54b18a46a16d46e556d8aa5aebdebe27be385e98e45760",
+          "publicKey": "02e865ff42ba0e3096d92da3fc1aed2750dc9cd70c3902716785c4e0a89202e45f"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "a95502ecd4058962b52128d5be82b80f0a9d1966b36b795f83332ceee545bd32dcb076727db26c76170b60f4fad3942628b41241191c87ef555145e3d13af2c6",
+          "privateKey": "820edf8d12632d991955bcb91c0209c9923705dbc9817989ece46a582a1f714e",
+          "publicKey": "027ba215891ae3d292090069032c5442b32c893ebfe31e9e64e61050ac59ff132a"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "76c71d4b70f00bb57baa5aa644739e5fd7940c7a46c10bc668d84648aafccde41beab4c40809e0f1203ca64c3fc7e2d0c1c115c83e79d06f68791c8e2caccfa6",
+          "privateKey": "40a8599e5e01addedb0b190248cbca77a9915c9d31144c614d3806c4491bc2701d0a600abf5ebbc0ccd218369474908e",
+          "publicKey": "032b3a3524928efffb9f8609de0709b980f684de801a9228069547c1ffb614b5ee8f180328406a2bee9a4c98d5c180975e"
+        }
+      },
+      "activeSeed": "e5280963dd897629765753ebfbf51bd50f2d723eea0a8014329403b807a7b11b5ed4d7d2a6db466b526a82880558d496591a8a38ab7a0ec47c11841a76577c4d",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "874831e0b51791d549e596f95e393b253c63a7ebfe152e7ecc20dbdeb6bd0152d218169d05a6e61a4786c844d462256684835ba26173059bfcfd8671327a6d41",
+          "privateKey": "95f073de4221ba78184c55834270e900a8bf4fd43acec40fa04fdf5f6327a3ae",
+          "publicKey": "03b105285035ebe3856cc9deddc0e11f7129a298e94bda0c608fb177c82c6b401f"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "4a85322fe9bb4401209d1003f1973dd8552ec9027a7da3c9a7dd38aa50b0ef66ef693fc750d728cb268500bedfa7d1475f4f7b4c8aeb769f58789e8357938103",
+          "privateKey": "35219e55c762e9f740db95b4e7ab2a871328ad88f251b9a9862613ea0e6b09b8",
+          "publicKey": "0242ef7a44032ee0fc67dad094548e5b043faa5092c647397aa2104aa532cb64e8"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "8d2c2dd279258ff894a212c61024a86aff2658953a7222e6d6da4a689980f62ee99881ab5e38497fede8436d6007042c27fa14a392aefe5c643d0af2e3777e3d",
+          "privateKey": "016192f7aa9065a1bd7b1410d94ed16af174dc926ea107e7a72fc338a876533a8251972813217e8dc43446a8bcd5dd04",
+          "publicKey": "03739a1838e963adc0d682f1b47949af747c2eec490c1280932f1dca62444f70eb7a0632ef9b69a84206b821999dcf2218"
+        }
+      },
+      "listLocator": "64a642a81dd38f8488a36f22aeedeefb290350deed51499650cfed71ec9dbf7f",
+      "listKey": "4ecb9efa822beffdd6e6bfd85c39126a4eb6a1e1919ef29f5ce278fe2fb05001",
+      "vaultWrapKey": "60330aa35235e8a5e99a8ecd53ceed2440fc14c33079ab55e255ba4e9c4c7591",
+      "vaultSecret": "ca008f3097dba6190b110bc2f92bea1d7f7b6730b1d0c348f2a0c4115f93e5aa"
+    },
+    {
+      "name": "the same passkey on another network: another seed, another secret key, other keys",
+      "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
+      "answer": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "seed": "edc6920ece0f7e1d7eec1ab12fcf7bb4b540beb6c2891dbb475f036e22b10cd7",
+      "secretKey": "L5Bv4giWexGNJEY5mjL21To4BJmM9YusTWCTWMZFxmXJBisygHX8",
+      "standInId": "c8677891a23e4981df6209d0c9acb8cbf154e037864972efa123daa1096be9d5",
+      "secret": "de68fe308cffe697f549ca4cf715873b010f54f8a7007ede2bec173d70278de6405265dca802ba8d23ec509cf81fb6757be48adf5f802f1b0401286e709836e4",
+      "account": "alice",
+      "accountNumber": "655149500968468480",
+      "ownerSeq": "0",
+      "activeSeq": "0",
+      "root": "e9c8239ef4eab7df2d24a36c8ab92fe00ac52ae34e12d61d6c80c2fff2d6bfcbe20aa204adb878d5662620ddc3a8b4bdbde8a5da0159c29af96ffbab8d8e011d",
+      "guestSeed": "4a1e12eeee5622aec382d7fcd5c805f7c99d59c328fafa94c5e079fa8323650f4e305ac1b72fa07c95533a2fbc32e33b6e5fb5dcb0d64cae15cce68c89ccf112",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "c9b98a2699d8edc28e72750744f0390e785dc61bbc7ba223bafbf513c8741bec51b2cec27d40bb2bb734c94885f6fc9645bf219ffd07291eb0f3e69d85aebe39",
+          "privateKey": "7f262c8d42399c81c6efeb2e3ce1a24e68c1500598898c0405730d223806bb3a",
+          "publicKey": "022f1fb210ca3a1232d85d7255a1b48d1428566cbf2a432834b2f6613202f92cab"
+        }
+      },
+      "ownerSeed": "cb2666006d4f0839097c4972215203fceb0ffd9cea592febfc670abc73925e79b64097a4cb8532b2015d92ea7fd1f7ca128aeeb04b0e8f8601260505969ac1f4",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "a6e78d4da063ddd79f0686f520cf1f5569285f5f03371ba97d1e735efd71f9b1bbc827814c4af3cc0d126ec6b3cb9353ca43b79830a51f5e08173b1a90793acb",
+          "privateKey": "c879a5c50bb715c562a4fa6a70f3578aadebdb296c31e7173c6f200d7bef13ca",
+          "publicKey": "03a57faed02d37c81508a4ae3aedc2298b672c960d5abb1d6ee226049f502ccdaa"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "5310adb1e59e0297aa3cb3f9464fabae1b647e3358b86e04956c0d3dc3adb9610e6e5b96e42509bdee4eda279b7da8ee697e9d7e71fa157a00dd5a2ebba5b2e9",
+          "privateKey": "8be99e9900fd59d48826209a500de8427a11051940f474420fed5568742ea23a",
+          "publicKey": "03521526fbb63404349fa2f8e3cc8dd657727692fd1a83693935d0ca2c686fee2d"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "e162ce3288de66950a515a1dbb65f5b995462979d58b080abfc34d7f66dbe392825a7c6cb222be3a2ee55a25a7b5fdccd96ac0dcd6fc1e57d91930ba18fa895d",
+          "privateKey": "29ee320f5e45a6f1c5a7d8fbed6b40b928128ef25bc86c0722e992d756e35656b21639faca34aad1d971cb301512ec2d",
+          "publicKey": "0235ef298ebc0f5c90d765141d173beb6ad629b0cadcd434374c65254d495fbf0bb726a759b2ea8447045a0e00ca3c45d4"
+        }
+      },
+      "activeSeed": "1a671311a73fd62ee96eea569074226a1036fdc98984c0e0e82aec8581f80090b6a4376c98b25ea86b557c37e4b3a216069817e9127c940693f16bb87138dcdc",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "f095f0e95612bf3d1f49777b0c683bb0a2b1612789c4ed9d55a89ebfc0e003cb06806150aa76a5e40bf1dc49bfd983cc14d89f665d118246596de153c5e51129",
+          "privateKey": "a2e70424b90a542defe7425074c20d5463a8d140a0bf48574cdf486285db0e59",
+          "publicKey": "03b6747296c729a38d983d9681768623b135386ab6b89aba7bb67c70f230b4a083"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "3811b800b649c5b6f514d8e9dfad05a6c913fa7434f2ef22118aa3d870fcc4f87b190e2521caad307670b75be6a80e3dcdd62b8c3168ff04edfa0fac1896815a",
+          "privateKey": "4fde336cbbe048f860d037cc4c4f66ffcc708d78b54e85d42ddde9fa8f5b886f",
+          "publicKey": "03cd98d781d280c8a02f4984619b70535c6f986608d9b41fe5367553324201e0db"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "f309bc3a84107cc1aab8662e92cfbb8c6c23da481d6aa513fd84d32ed3529aa481bd70a511a53d0ab3957d9b3e39c45f969f9fbc8e0b051a814142c3d6ec4ee1",
+          "privateKey": "d83aefe7e9d9c25ee0800b33f8ce5db0dd393efba06f8e5952e4de796d831287eb1727b006250ec9562e9bedc6bfd8dc",
+          "publicKey": "031b3a9c9b5eca45ab8e79c2eaffb8fc1bf7046a858c3db476bcb9307b85590fdab29294ed56b6e75063081113f59dc49e"
+        }
+      },
+      "listLocator": "6ec613d27d675e0a2f6a04e1ac1ff888453f1b15bd5caf555e262fcaa6b25a89",
+      "listKey": "7fa2764a81775302cc6484e0fdf0f3c243ad4f2cddb474df97f3f69987457267",
+      "vaultWrapKey": "67deef33901aa0d1be1dc6415eb442a990cfebb91dd5ecf6bbd6bdc455c88ed6",
+      "vaultSecret": "d64fc42aa5ea58178e84d53a7e35db96dd05479601f7c528ef85384c542585fb"
+    },
+    {
+      "name": "another passkey, large sequence numbers",
+      "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
+      "answer": "2127f5fd83e9dc6cbf9927938a74365f6e9abbc05e625d7a1141f54ff5f37e4a",
+      "seed": "c605cabc764d2e54c993d9817102cdab5406215d29800cedb4898baa1329a04a",
+      "secretKey": "L3re8Xygx7PeqY3dQCzzVZ4Ys1vrwLYHLPFt7JLkV5LSifDG78dM",
+      "standInId": "d1b981d2ffe5a92918574dcceafad01e843ca0e737ea3a2ef0bd1bf8543d6d57",
+      "secret": "b14889c4c3e753f2d2eb06b0d1b019ac2494457588cf5570ec58c358d9868994348e14f88c18a327d1d333d327d1b35abe46adc93b590630a9b5d2463f97b7fd",
+      "account": "carol9",
+      "accountNumber": "5402348515043049472",
+      "ownerSeq": "4294967301",
+      "activeSeq": "18446744073709551615",
+      "root": "995e5c58e04b263927d3f5d0852f080978e07480a089c1633934c18b827d335a4ce823e53424f93ee79d6fbbe342dd52f706e7cae9d18de3c451f440df362a13",
+      "guestSeed": "4acc3e3f082d370f9273f81d2c1f566838de4c3993041bb0ee1415b9637c8375d946bdb6a1aa45132d99ac42c6377d528cf43852866d7af900fb98edd26c0994",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "8b916b7c2dc9e5878cc68468c3da57f93a06a06b5197d8cd3cc80d0bcc3ad49132ea61c4bad95d49540a4589b5e141d7ab8740dee0f01fb2b5bbf29de31c21fe",
+          "privateKey": "e092c61acd6bfcdebca71346fbf2232449b5dbd805c115cc405aa4990c6a2b91",
+          "publicKey": "02f472861c72c87dab7b15a2a8001bfb99becda2a1d8d630a8724f6e2832791830"
+        }
+      },
+      "ownerSeed": "d5f75e646a784936f83d09937c2eae28a126d2de8b08ed82564aafaf9ecd3935b0656b7b4c90ee6ff5af72c15966cfdbeca274708deb4711c08dc1721653d233",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "fa2e83c889126282c5505e78c432fa7a3d62f369cb4d8a30f6f58cdb1b2a7265a1d6d0bfca391e26851d7bb40e9baf94747d1678270e4d0cdf82d41db1941788",
+          "privateKey": "49f0ae66a5af248f942b63c31537fcc8b846c52f6e790d7c43de4b6ba2d498ca",
+          "publicKey": "0312d02fa5622bb8a2978c979934eaa4db880c7e2f7f68d168525a5821155debb3"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "f139f9b97798eb2b14534a536a50c75007270113442905fbab095ded7751b1c733937bff4b325e8c29030a873e924b8ffd252788237850613f2d1f9bc81af636",
+          "privateKey": "7c5bc0b0682f4c631ffac73143822dd0eb9c14a5babc7fb3ce6ee55d9b29d39f",
+          "publicKey": "03cd6c7d11996e6060a05eabab47ffbe1c0d240235e87b3901afbd0c0e12128065"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "5265c8d271c2793ad8918577cdfca7a0e51d925efc8cf8bdbff683744249e9bcb51115738d84adabbbb162da5a2e6de2437ea734b2d50fa5e6ade4cdb6ed1b6a",
+          "privateKey": "85ad5f565f445c933619c360164f5ae32c562184d07b0b80b573192e6cfc80a3f733026b9c46433a981f507a274cd415",
+          "publicKey": "0251ac70189b7bc4e8df15226e49db34f0198d6a65184be0cab1eaf00b249768a5f449a0aff8f860d756c746afebe8efef"
+        }
+      },
+      "activeSeed": "5494ba0b1d9879686f0f293e31ac3eb52e669fe814b6e73e1b499f4329d6aab0bbdd7dd5e37bbc1d6fb930c1443b43985c2ccc21717c5cf665552b1d6c9f4528",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "99affa35106878f1cfc9e0405a6594c66f33379756fe7471dff3b0398239eac82726f94e80c5cd9005601358e3db44e7aa4cf4f3afb20659e5b5bf448b1f8fe0",
+          "privateKey": "1a2ea4f37701b93ed07ba43cbd49f5d9b59e4355a13f340e3c56dab136b21aaf",
+          "publicKey": "03f06943eaf544f29f4e053651954fea138565ce912ff14535bf10ac8a18f3973b"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "ef295d4d5f26a60ab5c1f6d5dea0e994daf8e89951561728318b9f683d44f400db4424e3a73f6c1ba0de6a5569494b8f3a78177f96155654e23d74f1e1bc6248",
+          "privateKey": "f88173135472cb0a4c6b0e6fa3e3185bd17430cf50f720842cecdc4952e4a576",
+          "publicKey": "023f6fefb1347ab102875c704740e04ea6a79a80c78174610ee0f48300ca353869"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "6884e45bf31aca5783bfe077635091b9ec8da5b1a333d204b3dc0e80c9af3c9af46307f9b65b6f7bd426255f863c5b61c334f56724aa08304cd177f88f676552",
+          "privateKey": "27faf673dfbd23352874cced755277fa90a4f72600501b1f5b3eb235146e14e2813428e4c92e80bc4c50afd71fcf0312",
+          "publicKey": "034326a072954bb45b4bcd832ed82b49253b2333fece40c47f5db638a0526111a461328382afc51bb9030a8bbb403d8b05"
+        }
+      },
+      "listLocator": "378df4ec59024dc38fb2dc582220e1ed47ee69c536c8a2a3091e51c6cbfd6f70",
+      "listKey": "f09529505061179b813bb67d0d2e2503aaab75d386c5d34c081777e858cc76c3",
+      "vaultWrapKey": "a5e4696c83cf534557c4f3f0a393cf7147292b0c5718e1fc7d50f2928d4a7245",
+      "vaultSecret": "4817cafd430c8ab5eed93a377fc01792c4e052f5cba2fa57910b8bd31bbde94c"
+    }
+  ],
+  "secretKeys": [
+    {
+      "name": "the first passkey's secret key, typed where it was shown: the passkey's own seed, root and keys",
+      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "seed": "b51b018ae5d7f0f8bb4a01c81dce4c7781252c88f575131873f9aa3e21ddafee",
+      "secretKey": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "standInId": "5f9dbd6a5a7b60894ce7c20b31a7b619c2d1184847da47fa171c870f8f549f57",
+      "secret": "d4fd8a1fb2114f36c8c1b546770a543dad8e2f83a6e508a5009f448c97abca97283e09775c10c4af21859cda537c410b7a998eda16783851dad5212766b78705",
+      "account": "alice",
+      "accountNumber": "655149500968468480",
+      "ownerSeq": "0",
+      "activeSeq": "0",
+      "root": "5aa92827a53bb84469c1fddd16417f1d1edf0d0b2e6764c07345d408874fcaa286a66fd0c4ec9f67988e016aaf411b9e2ae81997cd0b81670a054c54e49a823e",
+      "guestSeed": "09af05de9effbeae9f5ba8de7d40262300a2911f8ef030a0af4e4ae76454f2ea3f3ce3d122c37afb0c760e50a5638f016817dd5d0dceb52b3737f640a6a5b411",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "247607cedf96b5f06f54e969742e7ffe189cb914f90132b98b7f136aa80d00d215b1a95ceeb7858b916d50ec225c79e92e7d4b9ffd1bbd1a6ceba91d6654dbe4",
+          "privateKey": "a339545b4759355a658cd9a0f8924ef940d7040875ee79df5f7117933ba02c84",
+          "publicKey": "03569d9ab3233bbbbae93ee7fa97f2e4f895d251a58480556bb57cfdaaeb494c4b"
+        }
+      },
+      "ownerSeed": "ed680c666ad23317d31388676667bfdf8bc3a929dd204c6e90b483fadda66c9b21022d9bb7c73e886b9b704a6c5bcc1f7c1bdc30877824289ca7f746a970a71c",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "4baf9fa9eed15f340e6be0d0a39fa141b2defa4f3bca0fd6135c7fc7b8eccf697decc107c0a2d9e74073f63c12543618817b553b88ad4a945631f8c60ec5de28",
+          "privateKey": "5eedc9df147d4fa78a54b18a46a16d46e556d8aa5aebdebe27be385e98e45760",
+          "publicKey": "02e865ff42ba0e3096d92da3fc1aed2750dc9cd70c3902716785c4e0a89202e45f"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "a95502ecd4058962b52128d5be82b80f0a9d1966b36b795f83332ceee545bd32dcb076727db26c76170b60f4fad3942628b41241191c87ef555145e3d13af2c6",
+          "privateKey": "820edf8d12632d991955bcb91c0209c9923705dbc9817989ece46a582a1f714e",
+          "publicKey": "027ba215891ae3d292090069032c5442b32c893ebfe31e9e64e61050ac59ff132a"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "76c71d4b70f00bb57baa5aa644739e5fd7940c7a46c10bc668d84648aafccde41beab4c40809e0f1203ca64c3fc7e2d0c1c115c83e79d06f68791c8e2caccfa6",
+          "privateKey": "40a8599e5e01addedb0b190248cbca77a9915c9d31144c614d3806c4491bc2701d0a600abf5ebbc0ccd218369474908e",
+          "publicKey": "032b3a3524928efffb9f8609de0709b980f684de801a9228069547c1ffb614b5ee8f180328406a2bee9a4c98d5c180975e"
+        }
+      },
+      "activeSeed": "e5280963dd897629765753ebfbf51bd50f2d723eea0a8014329403b807a7b11b5ed4d7d2a6db466b526a82880558d496591a8a38ab7a0ec47c11841a76577c4d",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "874831e0b51791d549e596f95e393b253c63a7ebfe152e7ecc20dbdeb6bd0152d218169d05a6e61a4786c844d462256684835ba26173059bfcfd8671327a6d41",
+          "privateKey": "95f073de4221ba78184c55834270e900a8bf4fd43acec40fa04fdf5f6327a3ae",
+          "publicKey": "03b105285035ebe3856cc9deddc0e11f7129a298e94bda0c608fb177c82c6b401f"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "4a85322fe9bb4401209d1003f1973dd8552ec9027a7da3c9a7dd38aa50b0ef66ef693fc750d728cb268500bedfa7d1475f4f7b4c8aeb769f58789e8357938103",
+          "privateKey": "35219e55c762e9f740db95b4e7ab2a871328ad88f251b9a9862613ea0e6b09b8",
+          "publicKey": "0242ef7a44032ee0fc67dad094548e5b043faa5092c647397aa2104aa532cb64e8"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "8d2c2dd279258ff894a212c61024a86aff2658953a7222e6d6da4a689980f62ee99881ab5e38497fede8436d6007042c27fa14a392aefe5c643d0af2e3777e3d",
+          "privateKey": "016192f7aa9065a1bd7b1410d94ed16af174dc926ea107e7a72fc338a876533a8251972813217e8dc43446a8bcd5dd04",
+          "publicKey": "03739a1838e963adc0d682f1b47949af747c2eec490c1280932f1dca62444f70eb7a0632ef9b69a84206b821999dcf2218"
+        }
+      },
+      "listLocator": "64a642a81dd38f8488a36f22aeedeefb290350deed51499650cfed71ec9dbf7f",
+      "listKey": "4ecb9efa822beffdd6e6bfd85c39126a4eb6a1e1919ef29f5ce278fe2fb05001",
+      "vaultWrapKey": "60330aa35235e8a5e99a8ecd53ceed2440fc14c33079ab55e255ba4e9c4c7591",
+      "vaultSecret": "ca008f3097dba6190b110bc2f92bea1d7f7b6730b1d0c348f2a0c4115f93e5aa"
+    },
+    {
+      "name": "the same secret key typed on another network: the same seed, another root, and not the passkey's keys there",
+      "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "seed": "b51b018ae5d7f0f8bb4a01c81dce4c7781252c88f575131873f9aa3e21ddafee",
+      "secretKey": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "standInId": "5f9dbd6a5a7b60894ce7c20b31a7b619c2d1184847da47fa171c870f8f549f57",
+      "secret": "d4fd8a1fb2114f36c8c1b546770a543dad8e2f83a6e508a5009f448c97abca97283e09775c10c4af21859cda537c410b7a998eda16783851dad5212766b78705",
+      "account": "alice",
+      "accountNumber": "655149500968468480",
+      "ownerSeq": "0",
+      "activeSeq": "0",
+      "root": "0c7d988a88ea37da21a359689f3b58f56f28929d9150a667b169aa71138b29c64b416ae480dade8d2710e2216bdd8fcd626ba2aaf5accd66e1e8ddcd8710477a",
+      "guestSeed": "fc780e552a3873b3e4f928b4ce9d1426ab1dad6969569e043dc93302e7fc474bf594df9bbc33fcdf9eafaf1459ae16481331eb57c65ff1ae935a5b28ae0119cc",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "b873e7087dba1c0b7d4a23ee38f9c9a5bcbc81ab04b95370f3bdc0cce6db38aecf3e56d8915bfdf09e8fe3c832ead3735eafb2fab5b35ed15bfaf5c942c60d21",
+          "privateKey": "23c9903dd1f2f80d1d9e9d75aa88bbe1dcb255ab72cb3aa2653c2b196ee8cb77",
+          "publicKey": "03b23e4f5d8463cb0d740a96a9915ac8a01e35badf90812e66574ffe5e691d4d25"
+        }
+      },
+      "ownerSeed": "e7bbdcec3fa3d536db164858c5578491f9ab931faa860859bf82728ff592e2204c029260019744b3f64dffeea8222d34ab5905ea7905dda0ca6c932a18dc172a",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "f60d3afecc82f652268a947f7524c738725b151dea8b0c9aa11728116a939156dc0250885141ae78db2a222d937b22dfab8e6b11d0dfdb538f02a7c9960d7f5b",
+          "privateKey": "8ebc8d32559fa8d4632e8eef80e53c6130d74ced1d18f5023ad3568de243de81",
+          "publicKey": "025938b8a6147aafc94b7d1b6c2d4f939c072423a1297969ff66a86d2a100bc76e"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "eaffe18e8d5817362c7c86f0d89b2cb2d04160d3ab6a37b38f75522a7046dc312dd484948d66c3c08959b318988dedbc0b3410f5021fccc33cadc4eb43c12ad9",
+          "privateKey": "7bcdd08e26570514ce797d0792d5e3369f1f8c4574af2cd8ca158e9f2defaa9d",
+          "publicKey": "03f4c1c0e3063c53c3a54ee78db4c4450cdadbf60818402000ea9f7d6f7bbf0152"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "5f444e2b78fd2bc057ba737e8a11fb9adb090d7b2429663de53bae0a0617eebd3c7d807adb62be7a45f51cf69edd8fdfd8fc18d64ee6ac99d052655607d47893",
+          "privateKey": "5ec201e8bccab59c7a5a3e700a280d105effa3450d89094a838c0883e55d7a954a198e72b213acc87710f4fa01f69600",
+          "publicKey": "03b38f91013e06ce59c0e809f8b77cad4a99d2bfd57b2c295566d5390548a875d7762cf6b772e668a6788eb0f02f44ddd3"
+        }
+      },
+      "activeSeed": "b69944d03ad36d910d45db152fa6c75a740bccab78970e4f7056ed422ffd58feba76c218bafc35d9fe4f7b0eae7dded298c9b5047fb88b5a884f4cc42261172b",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "3a6444121096648216dce8643e2b2b986168ee768c689e14afbb86e01d6cdf5d5e0eb95e44931af0ca0aa65bf4d78c34314fe6c7172c12adb46f496253056007",
+          "privateKey": "94d7273110488265d3a78ee19e5928cb16eff38ad596ad29409603e8976ecb6c",
+          "publicKey": "031348b320e8be34aee4932f4fc81697ef2a3d825682830d80fb0b1e88d91c8435"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "b1b3f2b91540ecb5f3716233d1c8a6727db86c4ad8d1279e7428e7128a7277db814d5279b2f8d1a26eba45062ea55ecd3c1ec13ce131f285226074dcb73f019c",
+          "privateKey": "713c98ee814b0a51a22e970471eb247c848dc8396adb2b0d57dfd46a1dfb5bb2",
+          "publicKey": "03e0e62c64d6028cdca3ddce2acb5c68806bf88d385ba52fd79d6ca674a79cc509"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "ea7d2a7c69f2ff1f538425de50760f9bb398dad5c808b9df1426b9d468216745a29e108e35d1a1b6a74062514ffe80ce496d4058872cc6053043fdc82d5b9d1f",
+          "privateKey": "71715b347c6242d3b8ac7599e4d74bfc6616f5db23584053541c15bcf3310b7d61db72f73cbf25e0d54127ef974c7704",
+          "publicKey": "0361d068f9cdb113d2d306de79d45ee6b3e8211be9df87f3c1e11354518338c8fc623c653195d3e8da38e91dd17db1f982"
+        }
+      },
+      "listLocator": "00e3e836eb0f7d8c2c403112a374ad6d99461c0b87956e69b1fd49b71d48e562",
+      "listKey": "1055185f1c3a4fe8b1810912bfda9af54f97f5da805dff1c0960cbed44ad995d",
+      "vaultWrapKey": "bce1467dc31d882ccf13dc7406fb81c2b9603829ccb931fa2518d0e420962cae",
+      "vaultSecret": "a3aab1d77138188a2cfbaa85d03a5733937fa2e08d84792370533a4f0e71bba8"
+    },
+    {
+      "name": "a secret key as a person pastes it (spaces, line ends), large sequence numbers",
+      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "typed": "  L3Hk pRPW yeJL MX5q jEx8 xGTw EboD\r\nMf991p1VN4Hbcg6UaUYoKzYL\n",
+      "seed": "b51b018ae5d7f0f8bb4a01c81dce4c7781252c88f575131873f9aa3e21ddafee",
+      "secretKey": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "standInId": "5f9dbd6a5a7b60894ce7c20b31a7b619c2d1184847da47fa171c870f8f549f57",
+      "secret": "d4fd8a1fb2114f36c8c1b546770a543dad8e2f83a6e508a5009f448c97abca97283e09775c10c4af21859cda537c410b7a998eda16783851dad5212766b78705",
+      "account": "bob-2",
+      "accountNumber": "6656538966168174592",
+      "ownerSeq": "4294967301",
+      "activeSeq": "18446744073709551615",
+      "root": "5aa92827a53bb84469c1fddd16417f1d1edf0d0b2e6764c07345d408874fcaa286a66fd0c4ec9f67988e016aaf411b9e2ae81997cd0b81670a054c54e49a823e",
+      "guestSeed": "09af05de9effbeae9f5ba8de7d40262300a2911f8ef030a0af4e4ae76454f2ea3f3ce3d122c37afb0c760e50a5638f016817dd5d0dceb52b3737f640a6a5b411",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "247607cedf96b5f06f54e969742e7ffe189cb914f90132b98b7f136aa80d00d215b1a95ceeb7858b916d50ec225c79e92e7d4b9ffd1bbd1a6ceba91d6654dbe4",
+          "privateKey": "a339545b4759355a658cd9a0f8924ef940d7040875ee79df5f7117933ba02c84",
+          "publicKey": "03569d9ab3233bbbbae93ee7fa97f2e4f895d251a58480556bb57cfdaaeb494c4b"
+        }
+      },
+      "ownerSeed": "2f3609b064b00f5b4105e86cc0563816d9121af2d78a231b8249958621b13174ece6f4daccb12c8bb9da50faf73177e465d6189f5ded99385eaea2676db7d247",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "15553fe2dfe1481cd1eb4f2b2dc18c0d5116ae2399a97796001cb7e505cc7adaaf124e649c93044f4f341fc17ff46f4e51c67062dce07daa81f4672811f4bdab",
+          "privateKey": "969d0b341d818ed251487837b109f0104a0c4e7779ff84639def3786b1c23d5f",
+          "publicKey": "0392b80f53c44ceb76938f18b58cdf84dae3676ca34afb8cdb94902950559909c5"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "eef9ce69e4d568ed1d9ea59d885bf9d86468bffe45dca3d8bbd510031b8a3869b9e32b0313248f4d0e20d5fb337b2bfb24c8756c26688341139d70d099dfd3aa",
+          "privateKey": "160cfd1a8f8bd17059a30c8a4488334c8eb23685cea994810650987c103ba59e",
+          "publicKey": "027a70580af991dc94fa1104867e87e6d6b409d9771b5bf1b5eb48c0591ce6a995"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "57056766b7880869b88242558b1f8759ad42f4318afd5b3e2ae8900cd224905506b1041c101914cc1077f5aa247ca61d3a172d912596c320ad6a8a62285ecbf6",
+          "privateKey": "a8f4db515da2ba3b37072eb93cc249ebdfc084937f0284ed7c260eecb48f66c9aecff0f732ecb13daead54191dd6e4ac",
+          "publicKey": "0200367dc9730658834a30bb91644c83abdcd61b833bf230e590f20d681ab6773b9f41870bc208c8a6071c76c217459284"
+        }
+      },
+      "activeSeed": "7e2a984c3f2da97a9be56d6b2000aa1d29df5c8177af215943919600e4b87450643cf52564c565501b1a44d58fcc1c90762ebc10774fcb3ebcabce507fb7b9f7",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "d24078c591a4fccd5be4cc0b904f09217a7d0cbd9dc8ce5c5fb6842e4c493dcec99758d9ac0403ce540d5d146574daff645a6e1eb3ceac0667b56b9185c0de46",
+          "privateKey": "9d327605111e8ac694c1a2b71c72f26af95ea3f34d81290455660550e022fc79",
+          "publicKey": "03d6f3dc226681926435803d6410a6f94a03e5260ef150ec589a9fe3d0acdbc822"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "d6927338dd31c56e2229c3fb2f841a6b9361d6ffd43ce999c83a785d3465457ffc874eb654bbc09c82391932ff538927bb5b869f7255a11911255896389b2ad4",
+          "privateKey": "962d03688824679808f48fda2513d8018f8418143c965bd22270ab01e617db5b",
+          "publicKey": "039055f0b5d18078226fd28403bd596bd4680579ce318195e7ddc2c75d9d5b432c"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "80a37b8e723e6b85156a43e9da6677b3738caf775e4fec4cba9bd28935d9b1bf80f0222d339277e0133784b1993a9876a8cf07393522b163ec7d550eb8cba3dc",
+          "privateKey": "4fb486dc4de55b40120ad25a3328e647e0aaa41509359bf03caf640328621bd57b972b8fb84d951f157380bf8019f3d7",
+          "publicKey": "0212ce8fac6a57c3728ef68fc9834c1b9f6c66f4632533b1f58e5f8dd4074660ca4102fd940cd6e10a843213e92c477304"
+        }
+      },
+      "listLocator": "64a642a81dd38f8488a36f22aeedeefb290350deed51499650cfed71ec9dbf7f",
+      "listKey": "4ecb9efa822beffdd6e6bfd85c39126a4eb6a1e1919ef29f5ce278fe2fb05001",
+      "vaultWrapKey": "8d1c864ce51cb54bb4b4c6410d345102cfc9105c78125d4c0f062fef908972bc",
+      "vaultSecret": "3036c25ba2e30c0f9cd0aa9a39aedbdb51c0da80a3f1b19e71b0fc93894506e8"
+    },
+    {
+      "name": "the older form of 51 characters: the same seed, written again in 52",
+      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "typed": "5KC3gHrWSyUwgYHWAa4tCAPsMJQA9Jhp8S9imeSxsgDZz2zZQLo",
+      "seed": "b51b018ae5d7f0f8bb4a01c81dce4c7781252c88f575131873f9aa3e21ddafee",
+      "secretKey": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "standInId": "5f9dbd6a5a7b60894ce7c20b31a7b619c2d1184847da47fa171c870f8f549f57",
+      "secret": "d4fd8a1fb2114f36c8c1b546770a543dad8e2f83a6e508a5009f448c97abca97283e09775c10c4af21859cda537c410b7a998eda16783851dad5212766b78705",
+      "account": "alice",
+      "accountNumber": "655149500968468480",
+      "ownerSeq": "0",
+      "activeSeq": "0",
+      "root": "5aa92827a53bb84469c1fddd16417f1d1edf0d0b2e6764c07345d408874fcaa286a66fd0c4ec9f67988e016aaf411b9e2ae81997cd0b81670a054c54e49a823e",
+      "guestSeed": "09af05de9effbeae9f5ba8de7d40262300a2911f8ef030a0af4e4ae76454f2ea3f3ce3d122c37afb0c760e50a5638f016817dd5d0dceb52b3737f640a6a5b411",
+      "guest": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "247607cedf96b5f06f54e969742e7ffe189cb914f90132b98b7f136aa80d00d215b1a95ceeb7858b916d50ec225c79e92e7d4b9ffd1bbd1a6ceba91d6654dbe4",
+          "privateKey": "a339545b4759355a658cd9a0f8924ef940d7040875ee79df5f7117933ba02c84",
+          "publicKey": "03569d9ab3233bbbbae93ee7fa97f2e4f895d251a58480556bb57cfdaaeb494c4b"
+        }
+      },
+      "ownerSeed": "ed680c666ad23317d31388676667bfdf8bc3a929dd204c6e90b483fadda66c9b21022d9bb7c73e886b9b704a6c5bcc1f7c1bdc30877824289ca7f746a970a71c",
+      "owner": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "4baf9fa9eed15f340e6be0d0a39fa141b2defa4f3bca0fd6135c7fc7b8eccf697decc107c0a2d9e74073f63c12543618817b553b88ad4a945631f8c60ec5de28",
+          "privateKey": "5eedc9df147d4fa78a54b18a46a16d46e556d8aa5aebdebe27be385e98e45760",
+          "publicKey": "02e865ff42ba0e3096d92da3fc1aed2750dc9cd70c3902716785c4e0a89202e45f"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "a95502ecd4058962b52128d5be82b80f0a9d1966b36b795f83332ceee545bd32dcb076727db26c76170b60f4fad3942628b41241191c87ef555145e3d13af2c6",
+          "privateKey": "820edf8d12632d991955bcb91c0209c9923705dbc9817989ece46a582a1f714e",
+          "publicKey": "027ba215891ae3d292090069032c5442b32c893ebfe31e9e64e61050ac59ff132a"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "76c71d4b70f00bb57baa5aa644739e5fd7940c7a46c10bc668d84648aafccde41beab4c40809e0f1203ca64c3fc7e2d0c1c115c83e79d06f68791c8e2caccfa6",
+          "privateKey": "40a8599e5e01addedb0b190248cbca77a9915c9d31144c614d3806c4491bc2701d0a600abf5ebbc0ccd218369474908e",
+          "publicKey": "032b3a3524928efffb9f8609de0709b980f684de801a9228069547c1ffb614b5ee8f180328406a2bee9a4c98d5c180975e"
+        }
+      },
+      "activeSeed": "e5280963dd897629765753ebfbf51bd50f2d723eea0a8014329403b807a7b11b5ed4d7d2a6db466b526a82880558d496591a8a38ab7a0ec47c11841a76577c4d",
+      "active": {
+        "verify-k1": {
+          "curve": "secp256k1",
+          "typeSeed": "874831e0b51791d549e596f95e393b253c63a7ebfe152e7ecc20dbdeb6bd0152d218169d05a6e61a4786c844d462256684835ba26173059bfcfd8671327a6d41",
+          "privateKey": "95f073de4221ba78184c55834270e900a8bf4fd43acec40fa04fdf5f6327a3ae",
+          "publicKey": "03b105285035ebe3856cc9deddc0e11f7129a298e94bda0c608fb177c82c6b401f"
+        },
+        "verify-r1": {
+          "curve": "P-256",
+          "typeSeed": "4a85322fe9bb4401209d1003f1973dd8552ec9027a7da3c9a7dd38aa50b0ef66ef693fc750d728cb268500bedfa7d1475f4f7b4c8aeb769f58789e8357938103",
+          "privateKey": "35219e55c762e9f740db95b4e7ab2a871328ad88f251b9a9862613ea0e6b09b8",
+          "publicKey": "0242ef7a44032ee0fc67dad094548e5b043faa5092c647397aa2104aa532cb64e8"
+        },
+        "verify-384": {
+          "curve": "P-384",
+          "typeSeed": "8d2c2dd279258ff894a212c61024a86aff2658953a7222e6d6da4a689980f62ee99881ab5e38497fede8436d6007042c27fa14a392aefe5c643d0af2e3777e3d",
+          "privateKey": "016192f7aa9065a1bd7b1410d94ed16af174dc926ea107e7a72fc338a876533a8251972813217e8dc43446a8bcd5dd04",
+          "publicKey": "03739a1838e963adc0d682f1b47949af747c2eec490c1280932f1dca62444f70eb7a0632ef9b69a84206b821999dcf2218"
+        }
+      },
+      "listLocator": "64a642a81dd38f8488a36f22aeedeefb290350deed51499650cfed71ec9dbf7f",
+      "listKey": "4ecb9efa822beffdd6e6bfd85c39126a4eb6a1e1919ef29f5ce278fe2fb05001",
+      "vaultWrapKey": "60330aa35235e8a5e99a8ecd53ceed2440fc14c33079ab55e255ba4e9c4c7591",
+      "vaultSecret": "ca008f3097dba6190b110bc2f92bea1d7f7b6730b1d0c348f2a0c4115f93e5aa"
+    }
+  ],
+  "refused": [
+    {
+      "what": "nothing typed",
+      "typed": "",
+      "reason": "empty"
+    },
+    {
+      "what": "spaces and line ends only",
+      "typed": "  \r\n\t ",
+      "reason": "empty"
+    },
+    {
+      "what": "the last character lost",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzY",
+      "reason": "too-short"
+    },
+    {
+      "what": "the first characters only",
+      "typed": "L3HkpRPW",
+      "reason": "too-short"
+    },
+    {
+      "what": "the older form, one character lost",
+      "typed": "5KC3gHrWSyUwgYHWAa4tCAPsMJQA9Jhp8S9imeSxsgDZz2zZQL",
+      "reason": "too-short"
+    },
+    {
+      "what": "one character more",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL3",
+      "reason": "too-long"
+    },
+    {
+      "what": "the key twice",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "reason": "too-long"
+    },
+    {
+      "what": "a typo: one character is another",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMfx91p1VN4Hbcg6UaUYoKzYL",
+      "reason": "check"
+    },
+    {
+      "what": "a typo: two characters changed places",
+      "typed": "L3HkpRPWyeJLMX5qjEx8GxTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "reason": "check"
+    },
+    {
+      "what": "the older form with a typo",
+      "typed": "5KC3gHrWSyUwgYHWAa4tCAPsMAQA9Jhp8S9imeSxsgDZz2zZQLo",
+      "reason": "check"
+    },
+    {
+      "what": "a test network's key (52 characters, starts with c)",
+      "typed": "cTekHLPNQhzbWxZ77emGKaxzrq6d27Eq5r9xUUk77nkUqDauhJ5X",
+      "reason": "test-network"
+    },
+    {
+      "what": "a test network's key in the older form (51 characters, starts with 9)",
+      "typed": "92xgG2g43CZ5ebnnnuxo4kwpzxksJUF1UP1frGoUDQxcm2e9H52",
+      "reason": "test-network"
+    },
+    {
+      "what": "a test network's key, not yet whole",
+      "typed": "cTekHLPNQh",
+      "reason": "test-network"
+    },
+    {
+      "what": "128 hex characters, as a secret key once was written",
+      "typed": "4b0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "reason": "start"
+    },
+    {
+      "what": "a first character that no secret key starts with",
+      "typed": "M3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUYoKzYL",
+      "reason": "start"
+    },
+    {
+      "what": "zero as the key number, with a right check",
+      "typed": "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73Nd2Mcv1",
+      "reason": "not-a-key"
+    },
+    {
+      "what": "the group's order as the key number, with a right check",
+      "typed": "L5oLkpV3aqBjhki6LmvChTCV6odsp4SXM6FfU2Gppt5kFqRzExJJ",
+      "reason": "not-a-key"
+    },
+    {
+      "what": "another mark than 01 after the key number, with a right check",
+      "typed": "L3HkpRPWyeJLMX5qjEx8xGTwEboDMf991p1VN4Hbcg6UaUegKtnW",
+      "reason": "not-a-key"
+    },
+    {
+      "what": "another version than 0x80, with a right check",
+      "typed": "LBsPPakR9oDUL36cHKM2kSZRV2zsC5QsBFdcvWdh79rBrojseGwq",
+      "reason": "not-a-key"
+    }
+  ],
+  "seedRule": [
+    {
+      "what": "one",
+      "bytes": "0000000000000000000000000000000000000000000000000000000000000001",
+      "seed": "0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+      "what": "n-1",
+      "bytes": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+      "seed": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140"
+    },
+    {
+      "what": "an ordinary 32 bytes",
+      "bytes": "43d8dea75d15b5c7a35d5cfed077e35117004efcf8edd2ebcbfed1acd7f3aad8",
+      "seed": "43d8dea75d15b5c7a35d5cfed077e35117004efcf8edd2ebcbfed1acd7f3aad8"
+    },
+    {
+      "what": "zero",
+      "bytes": "0000000000000000000000000000000000000000000000000000000000000000",
+      "seed": "0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+      "what": "n",
+      "bytes": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+      "seed": "0000000000000000000000000000000000000000000000000000000000000002"
+    },
+    {
+      "what": "n+1",
+      "bytes": "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
+      "seed": "0000000000000000000000000000000000000000000000000000000000000003"
+    },
+    {
+      "what": "all ones",
+      "bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "seed": "000000000000000000000000000000014551231950b75fc4402da1732fc9bec0"
+    }
+  ],
   "cases": [
     {
       "name": "alice, first keys",
@@ -38,7 +660,6 @@
       "ownerSeq": "0",
       "activeSeq": "0",
       "root": "1df7eb36eb5cd923e89927942d35a15fc4ba03c25e5a9ccb10be55d8e4f471ba2e4e0155a1558581c1d774a51a36487500375ef6c1fb63e5d2da679c7c66c0b4",
-      "secretKey": "1df7eb36eb5cd923e89927942d35a15fc4ba03c25e5a9ccb10be55d8e4f471ba2e4e0155a1558581c1d774a51a36487500375ef6c1fb63e5d2da679c7c66c0b4",
       "guestSeed": "2a0b695710c803bacb72e71e4234d8420020d4dddaffeefad10143201d0cb53de644cf88b788472d9620ea4ae6665e4983f2b150645bdd71e1d23193be1b54cd",
       "guest": {
         "verify-k1": {
@@ -104,7 +725,6 @@
       "ownerSeq": "3",
       "activeSeq": "7",
       "root": "1df7eb36eb5cd923e89927942d35a15fc4ba03c25e5a9ccb10be55d8e4f471ba2e4e0155a1558581c1d774a51a36487500375ef6c1fb63e5d2da679c7c66c0b4",
-      "secretKey": "1df7eb36eb5cd923e89927942d35a15fc4ba03c25e5a9ccb10be55d8e4f471ba2e4e0155a1558581c1d774a51a36487500375ef6c1fb63e5d2da679c7c66c0b4",
       "guestSeed": "2a0b695710c803bacb72e71e4234d8420020d4dddaffeefad10143201d0cb53de644cf88b788472d9620ea4ae6665e4983f2b150645bdd71e1d23193be1b54cd",
       "guest": {
         "verify-k1": {
@@ -170,7 +790,6 @@
       "ownerSeq": "0",
       "activeSeq": "1",
       "root": "1df7eb36eb5cd923e89927942d35a15fc4ba03c25e5a9ccb10be55d8e4f471ba2e4e0155a1558581c1d774a51a36487500375ef6c1fb63e5d2da679c7c66c0b4",
-      "secretKey": "1df7eb36eb5cd923e89927942d35a15fc4ba03c25e5a9ccb10be55d8e4f471ba2e4e0155a1558581c1d774a51a36487500375ef6c1fb63e5d2da679c7c66c0b4",
       "guestSeed": "2a0b695710c803bacb72e71e4234d8420020d4dddaffeefad10143201d0cb53de644cf88b788472d9620ea4ae6665e4983f2b150645bdd71e1d23193be1b54cd",
       "guest": {
         "verify-k1": {
@@ -236,7 +855,6 @@
       "ownerSeq": "4294967301",
       "activeSeq": "18446744073709551615",
       "root": "508dc317748c82b1ba369330846fbef59691150cf6522b3780bb2940715c1dc746cac62dc51ba5ee2e332b3e67163493bd6d19a7d348b68098eeeab6ad443bb8",
-      "secretKey": "508dc317748c82b1ba369330846fbef59691150cf6522b3780bb2940715c1dc746cac62dc51ba5ee2e332b3e67163493bd6d19a7d348b68098eeeab6ad443bb8",
       "guestSeed": "a6562e6077bfa78fedd067cc9ae95dd4a60f4922e6c63144d1ed43c2a2c632c5891c752ef7059aeffab5b5716d590b429aa897e2e1fac0b54bdb5c06b82bcfcb",
       "guest": {
         "verify-k1": {
@@ -292,36 +910,6 @@
       "listKey": "2243f796377305475888b45ac625221a13c366277f9a767eb70f33957b794461",
       "vaultWrapKey": "24694f9b6c28e17e6462b8af14d4c0a7f7a280f7efad6902c90d6ede49e33dbc",
       "vaultSecret": "a267e00b1f12039a88a1c94fd5adc1a6efa2b4448978feac63825820d84ced60"
-    }
-  ],
-  "passkeys": [
-    {
-      "name": "a passkey's answer, alice",
-      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
-      "answer": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "account": "alice",
-      "ownerSeq": "0",
-      "activeSeq": "0",
-      "secret": "eee39783d784a52a23140fe61d64e1d1893659e6fa25d4f7b38e4ad228942e6756bcc50453457dbdd63f1f5414b740702a84b81c24c9258057751b4e4e14d9c5",
-      "secretKeyText": "b7240f099895a98ff561fbc5a2318bbf51aa6e10b6c1188f244732c21932e516c961210064411f34e23e1d40fa8ab1e82d19a93300ba64cc8c0e35b4096bfd31",
-      "root": "b7240f099895a98ff561fbc5a2318bbf51aa6e10b6c1188f244732c21932e516c961210064411f34e23e1d40fa8ab1e82d19a93300ba64cc8c0e35b4096bfd31",
-      "ownerPublicKey": "039f8cf608c992ae8eafa8122ef724f77a896ddd1ffe2ea0e6da5f1a2caf4c509f",
-      "activePublicKey": "026c17ede476054735269be931e2b4031efbfd61557830f7bed9a9d236518ec569",
-      "guestPublicKey": "027e28ca4d26416ccc694f90f22996de01040475a64f961fa91be4f7a4e566a507"
-    },
-    {
-      "name": "another passkey and network, large sequence numbers",
-      "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
-      "answer": "bb619172719d183053c27a2dedd8eb7f1ca3f3728781137c6cbe8c2825f4fac7",
-      "account": "carol9",
-      "ownerSeq": "4294967301",
-      "activeSeq": "18446744073709551615",
-      "secret": "cfe144a427d3f395b9ddd01dd445f568cc54226309f6ff5b4474cd77689049db78c0b368c9dbaa63653872f43fb2f1078a8f8726114c08049dc4ec9f8a0ea526",
-      "secretKeyText": "093b3774c9953557f6ed7c7aa017dc01c17e579d9339bbb9b55998733dd663c0e1d7ce3ca491a3d46c344eb4a1c367dc86050c4c166e9cba22edb48227211088",
-      "root": "093b3774c9953557f6ed7c7aa017dc01c17e579d9339bbb9b55998733dd663c0e1d7ce3ca491a3d46c344eb4a1c367dc86050c4c166e9cba22edb48227211088",
-      "ownerPublicKey": "034ca8265fe1b8cbbe33687a3f4f0db45ac20b4d5ad126f285b6d136c67c1c4129",
-      "activePublicKey": "03d56d2dd8053e78391d2a48bcfa975fc478d6bcd11baa91f6446226e6a7ae93c3",
-      "guestPublicKey": "024a1e7189df46d3d2257854ab712fbf528a2865e59c6cf4188f871f121a666a61"
     }
   ],
   "reductions": [
@@ -486,206 +1074,6 @@
       "what": "one below it",
       "wide": "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52971ffffffffffffffffffffffffffffffffffffffffffffffff",
       "privateKey": "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52972"
-    }
-  ],
-  "secretKeys": [
-    {
-      "name": "a secret key typed, alice",
-      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
-      "typed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "account": "alice",
-      "accountNumber": "655149500968468480",
-      "ownerSeq": "0",
-      "activeSeq": "0",
-      "root": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "secretKey": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "guestSeed": "30f5736c713f381a5eddde75bb4eadfafe359b9e287cd785fcffd863a9f9fd5d209facd50f70b52fa7aeb8f3ea8ab2657b1556a35b3f2c7b0aabe76e26ae11d8",
-      "guest": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "c508d53851a9662dffe52852c66bb18ec2d570e825f690e03a72617fff713c3084217045649b9111716c11c8b44830dd4f1b1378e165350c04fc97a9b2cee9ec",
-          "privateKey": "abe965fa00d96a81eac724c03f013c28cf7dab09be064837c03a25ae38c0742b",
-          "publicKey": "03b628b936399a58b551e1354c2299b2f4aebfcb99b3d4ed39947ee23e845178d7"
-        }
-      },
-      "ownerSeed": "7bd0a9f7341774e0112ac932c8fcc16fe400ed8216a48ebb9dc405ae2744679f2d739467edf8c3f4d6471376871047801920565867f405f5528e3c06fbea886a",
-      "owner": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "3980ba682d5d34f12741c1c49f90630202ab919e2d8403ce1fbc4d35f2d5380612cba2a6ce7996d12cc404240444c8d90c116fa35cd30cf2e7b269033dbafddd",
-          "privateKey": "7cf6a13040a17224af5cc86a4994c89c480d803f6f842e4955129520736b19f8",
-          "publicKey": "034c5069d005011e6d09664bf83d310e178601a344e05f3a1846a7ab35ea21a754"
-        },
-        "verify-r1": {
-          "curve": "P-256",
-          "typeSeed": "0dda25d64a889ca4a4ac69d3dc049d274ae748363eaa59622859179b66126788f55cfded535d24dacf85730842645934dc595442911fa7066a8ac0662ac66a32",
-          "privateKey": "f34e9810e782a22b9e5a07e1f937b02295d0a398921c4a80e648c46cd2d08288",
-          "publicKey": "028f2ed02d5a370394d705945dfc9d19074c3c7c29de42c2335ae15e6849903d52"
-        },
-        "verify-384": {
-          "curve": "P-384",
-          "typeSeed": "e2caf34c84281ab23b03c5003f465468c2d0961d1906adfe8b3300cf36bbec6f31f1d641fb9277599e69de038965381ee709ff950d50d8a7870ab28b2f049d44",
-          "privateKey": "7658e189da585ad16c63bc7090cb35b3aeae69a6fa26209081d51fef0977722476ae89df8677c4632d43d099cba1c3f6",
-          "publicKey": "03848f65c7ed9ea9625e032add610b8512eabbdad84df3c8374be4e5c944292675021576401964576da0174135854f0d55"
-        }
-      },
-      "activeSeed": "609853ec4130cbfa7e081c4a7d97493d89dd758c88a041989b7d5531788fdb989170b4f5421c0370200933b225a1caf9c2737c89522001a181e44d58ff14bcfd",
-      "active": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "c1b4319d5750c058c9532d09cf571003f414d5a340cf56a54c80ff266c0620a341ec84c4b3b462fd00b2a2000d8e9a825d25c3004e4d457b7a95b16f24e8126b",
-          "privateKey": "5f6cbc5429b7a846dcc917994435371a2e8c77898103530d04330c2b0db24893",
-          "publicKey": "0375cc2a74436444554b0468edf2f5936c508b34bfcb7eef13575bfb5300c2001b"
-        },
-        "verify-r1": {
-          "curve": "P-256",
-          "typeSeed": "435547124d584602f71f854a3499b148712134679c648c80c01d669f90bada99cf061d452a9bedd81bcd375f69cafecd9b23f2ae5fe5a9d6523be99764071449",
-          "privateKey": "3a59902fd906654bbffed4d2174e709ef71bbc0d74335b8550d9877d431ed582",
-          "publicKey": "026b42faf819f3ac57622b0c3b684608bf6bfc4c54dc81d0cf7e0ea3a29be48a59"
-        },
-        "verify-384": {
-          "curve": "P-384",
-          "typeSeed": "2f665ae1aeb0f482a4525777c120897136813f301ddaeada1fae254b13abf55790e5ef4d4eafc4c624f7e06798cdd68bcc668d5d611a165e4b68aa710e2d8b12",
-          "privateKey": "dea110a02972179e42beca689ec2c1a752c1a1e23adc791a32cac08053d1e7f1648cd98056899afbccee6c05d1ccaacb",
-          "publicKey": "02562e1d917d572c79945e84fe4251ca19804db91cb9cd4f99655b03d1010270ac6bbc01be36692de3032dcd12199e9b78"
-        }
-      },
-      "listLocator": "d3654149bb05cf1b9abad4ad4fa682a8cb140f448c7fdaa095a533a72574539e",
-      "listKey": "95bbabf688a11b5f475309d204765481062ba71e2154a29f46bbc22184f7b264",
-      "vaultWrapKey": "3b0ec56625da872fe83c843c2d003779e159d10f8f071e6c73af14e56a93478e",
-      "vaultSecret": "9776aa2002882f9b315f8855139b0602790034887e06ec09fed0bed2df4eaddd"
-    },
-    {
-      "name": "the same secret key typed on another network: the same root, and other keys",
-      "chainId": "846aff4fd6d2927c778e61054697f7353c903766384ae6c797055bbfc0e2962e",
-      "typed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "account": "alice",
-      "accountNumber": "655149500968468480",
-      "ownerSeq": "0",
-      "activeSeq": "0",
-      "root": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "secretKey": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "guestSeed": "570bc8442b4a74351dd54899f601e443842c36c30844504accc30bc374977302386ad76f2ddf53126732455ae4f323465d32069236dbca805b840d98ea4324a4",
-      "guest": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "d5b28be1f4144be49941acb5c09f670b0c77531253f73d97d27bef41f1c1d2962e86855268073345aac5d5bc023b884caeaff9e78a6aaae57204eff276c8270d",
-          "privateKey": "797dccda547e3f5a018494c4ee9fb2d02868d92c4454590ff990f534ce9a0862",
-          "publicKey": "038ae37528e2fc3ad83994c75a7948a0924aea3e064d1362958bdc177f6d522875"
-        }
-      },
-      "ownerSeed": "a655d730f693f37a481dd31eb73e0e9eb00f81a2e059e35d7f881637ce8e8428f1e86f114ebdb2d1dbc5ee34cdc5d63e3e1d09790509781d9a1fc6e087fa2868",
-      "owner": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "4ea99b22f183258c26134e4d44eb37f3fb652743540d7184c9b51b482f8795d8d6f1e2827197440af777bbc136633199125aea9916d089bb3fad42c0210e5138",
-          "privateKey": "45625a23d132f6a46624621a87d3cf5878e41bb927132417d43b8d808f4157d4",
-          "publicKey": "0370f81dab6ae45bd23dcdc547770d4f0733666b5cfa09b0ec9dd25d8070124c22"
-        },
-        "verify-r1": {
-          "curve": "P-256",
-          "typeSeed": "033c65bdf21758bce473704e9cc112fca6943fc7578ebb5dd9ca809c5b724a2dcdd5548bba1eb12a0693cdf5471dbd2d9d56c9f39db7565b7438e77aac1d0a36",
-          "privateKey": "ab2d57e7e98a971c0ac7a8eee4ccef00c1b8e2fdf652c1644c2a15f4a3580142",
-          "publicKey": "02e4f15a298350efc05d8c29537da01f10349a55409d08b25d6f7eb2a95045d2f9"
-        },
-        "verify-384": {
-          "curve": "P-384",
-          "typeSeed": "acd776bd80d95fcba34ab6898e25d2727a34648f7d20e3b9376dfbc05f815656f9ad6d4c802a53756461435584c3ce4ff237408db9f8156bafae9ba25c97b396",
-          "privateKey": "74cc91f5e92d4b13f1ed396d81d5e531dbe554735ef461fc4c1ae38b17a5459d1b937b9f1fd5c197ac3804ce64438bb5",
-          "publicKey": "03906280a850d5702049044e17dae1f8b1e3428e28817351b4fcfd1a8a9855c701aa128863eee5f08d0b4a2f5d1cb94e01"
-        }
-      },
-      "activeSeed": "7d6e6e92693bb327874dc4900790f576304f4fde0d7b932bb70a92074def442cf6546b450f533a2bad6200c3acfb739d78fd12623a9130d2cba98bd209c57889",
-      "active": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "0722b0fd0a1b96e8032b0443372377b99f94c1ad899a9942b82e3702a2caeb8fc64fc99e8cbacc5a542d18efaf6b8604d0772983c971e345ca3f16cddab1414d",
-          "privateKey": "4e66c5658d21c85510105f0a49966708ef29e9a00649d0e964461b08f4a07e30",
-          "publicKey": "02b99ae0a21848015e6191047cf53c16e91fcb487aa5aa1485ade607eb77faa8b6"
-        },
-        "verify-r1": {
-          "curve": "P-256",
-          "typeSeed": "3ddde97d71eb374066926707149002e023aada3ab9ec3d40906d9bf5b4fe47676fb676863d6a11c585839c38420617576a9c3a115e783e9f0eb399564583f3af",
-          "privateKey": "f4b1072973745e550f3a8831ecd6999098234be1627653112537f0378040ddee",
-          "publicKey": "026446dec287af7d8ae741b82b17190ea71d3324480ffd4f5e908f9adeb804ae05"
-        },
-        "verify-384": {
-          "curve": "P-384",
-          "typeSeed": "f32aa1c7f0db2ed8cb204fa9ad2c256652f88edd90cc599483fcde2e2dc26eb857af10d758ae38ef52b64301d9610b466fb946edd9f1a267a02522f0a370e723",
-          "privateKey": "41c99bb8c0ba99824c25dc162229af014db144b5c2e4f67b7c52704209c3b5f6f417920a1325f196974f1e5d817e5ce6",
-          "publicKey": "03909ee82f85a35d6f1e22597ff78f4692c1466e438f99bd0cd3165b8709b4380a34a3565f8e489feb89aba8031545c0bf"
-        }
-      },
-      "listLocator": "20f4496eedb1ccf57c1f7a8cece8d9b6223db9e5c6c7d6d971b8919b40f96be1",
-      "listKey": "653f2975aa654a681b6eb7faf6c67aca87f017ef7f2c2711951c53c8a13c7f62",
-      "vaultWrapKey": "d2bd3c24c40dd5cc1ff97edb1f9e87327b42b2797036f814e498aa83efb79e8f",
-      "vaultSecret": "2babb6fd20e3b360a571da65285c4a4d362f9b9d35a01aa06f00c733e0603c17"
-    },
-    {
-      "name": "a secret key as a person pastes it, large sequence numbers",
-      "chainId": "1111111111111111111111111111111111111111111111111111111111111111",
-      "typed": "  0x 00010203 04050607 08090A0B 0C0D0E0F 10111213 14151617 18191A1B 1C1D1E1F\n202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D3E3F\n",
-      "account": "bob-2",
-      "accountNumber": "6656538966168174592",
-      "ownerSeq": "4294967301",
-      "activeSeq": "18446744073709551615",
-      "root": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "secretKey": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
-      "guestSeed": "30f5736c713f381a5eddde75bb4eadfafe359b9e287cd785fcffd863a9f9fd5d209facd50f70b52fa7aeb8f3ea8ab2657b1556a35b3f2c7b0aabe76e26ae11d8",
-      "guest": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "c508d53851a9662dffe52852c66bb18ec2d570e825f690e03a72617fff713c3084217045649b9111716c11c8b44830dd4f1b1378e165350c04fc97a9b2cee9ec",
-          "privateKey": "abe965fa00d96a81eac724c03f013c28cf7dab09be064837c03a25ae38c0742b",
-          "publicKey": "03b628b936399a58b551e1354c2299b2f4aebfcb99b3d4ed39947ee23e845178d7"
-        }
-      },
-      "ownerSeed": "14599f9f8a377a06a50dc6034b8c0a1d815ed989600a1c4c4b52074ef8dcc4d6386af54d6182918f92d832a85f457277d12c4b0c6a34f6fa55568d06c15dfee8",
-      "owner": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "f131e3c0f00e376fdfacde7b81a8afd00a924f417407bf075ae7d02a8f910b0be9cf2df4555a79e424eb00ebe316d615a93d0bff7399e63255893bd2c9780199",
-          "privateKey": "106234808f8f6dbc3ad26df4863dc38b71be23d1a747dfe1fe1840835c614c38",
-          "publicKey": "02c4b4b9cbfbf0016b6579e70ab963515b0bc9cd55f5474ccd20a6adef776f4c54"
-        },
-        "verify-r1": {
-          "curve": "P-256",
-          "typeSeed": "f1356663fa65baabcde8e5da529ed46bdca0759d60dd13006e6b3189872ba4fb8a99b1a09f690edcdc64ce4416212870758fff0b880d8a9748e2ab5e52d6f22a",
-          "privateKey": "d8d075b6d391a20a8128be31bd25fcf84809a9f403db0b7c00495453b815f8c9",
-          "publicKey": "02fb6d6cf55ca6fea753770d2bb43a4c47329f99f807ed3afb796b90ee55a4d128"
-        },
-        "verify-384": {
-          "curve": "P-384",
-          "typeSeed": "c21c8eca072e7a7b33e0c94ff4577d6c251f32dd6347383581b3466227368131e5f6a009a91fb6182f4ba62c48ff915d447495bd6e03dbe072463e93bb0c295e",
-          "privateKey": "406e29a1a03380730acf93c463be5c009a9a0c3b7634786006c46873c14a4a187c154404bf7dc0875aded39b909ae0cb",
-          "publicKey": "03cbf7e1a24a0c25d7680466ec1c8285a6bc2e13a1808def5d9ebe8e91facef84956b65f0b16308971b424de96ec7cf4a7"
-        }
-      },
-      "activeSeed": "df90c10b3f3b408f7407c4c5279fb5c9b29aa34ec85e49c6e4698a69514312af30717b66a68cd4977895ea8891fd7c0d725d8816849a56853613fdd808ce1b5e",
-      "active": {
-        "verify-k1": {
-          "curve": "secp256k1",
-          "typeSeed": "c23a4187f8d883013e4720613573373bef0c454caa54e6c8ac44c9353ea4466d79d2622505c916663d92a213c4ca475b5ecebcf469df363697eb4bc9594fd6c8",
-          "privateKey": "95ef2a0e3b2d840496686487df1152bccc16cfe607e6ab165f89be91398d5b63",
-          "publicKey": "03a6c111fd8084b423bc864136f8064c3259a6e6f58f1ad9436dd711cbfbe032fb"
-        },
-        "verify-r1": {
-          "curve": "P-256",
-          "typeSeed": "ce02e9b783bb3391341050011a00d50dfede531ac63a858c49b6ce1e072cd534737d0f31f8c7be90da1e0fdc16a163d31a83283493a4b354aa1b611f9933ee5a",
-          "privateKey": "695e3558bd652240d40645014b5799a50696c81bef51030b86c6dc65d79393e2",
-          "publicKey": "03cae78a1bec5c3819ef7d726d0fde0d30e38988b84d12022a5f5b765b8b0f6dcc"
-        },
-        "verify-384": {
-          "curve": "P-384",
-          "typeSeed": "227031127083576827171eaea35500c68a490853fe2d1f48eeb4217267c7c1d29d0456a34266060efd406a614f11dcffd306e3cd708a186ca4853a51b7d3ab71",
-          "privateKey": "c290739bad24e4998177af988cb5683ff05533cf7e63ccd84c38112c1b9597103ea7e88bb24f9d67b4819692f0a3f178",
-          "publicKey": "034120a6657de340e21e550fe89a5bfac93c513a881ae1899ebceba0c9d9b6a164a0bb624e7f94ae73598d5ae6c2854aaf"
-        }
-      },
-      "listLocator": "d3654149bb05cf1b9abad4ad4fa682a8cb140f448c7fdaa095a533a72574539e",
-      "listKey": "95bbabf688a11b5f475309d204765481062ba71e2154a29f46bbc22184f7b264",
-      "vaultWrapKey": "b0f9d4395da51b33afbe2975448af92cdd36db1f5a0a6a25de1ac9914b38942f",
-      "vaultSecret": "95b8c7289111fb901cabcbada5716011d568fe1d28ebc70141718b238602b05e"
     }
   ]
 }

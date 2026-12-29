@@ -96,6 +96,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
+import { filed } from "./filed.mjs";
 import { walkLimit } from "./walk-limit.mjs";
 import { hearHosts } from "./host-console.mjs";
 import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
@@ -681,7 +682,8 @@ try {
 
     // i. A ROLE THE FRAME DOES NOT CONFIRM AT ALL. The stack kept for this tab is made one of an account the person
     // has no role in (the same way through the dock as a role lost while the tab was away).
-    await page.evaluate(([who, account]) => sessionStorage.setItem(`psibase-home-role:${who}`, JSON.stringify([{ account, name: account, level: "approve" }])), [name, other]);
+    // (Under the name the dock keeps it by on this network: filed.mjs.)
+    await page.evaluate(([note, account]) => sessionStorage.setItem(note, JSON.stringify([{ account, name: account, level: "approve" }])), [await filed(page, `psibase-home-role:${name}`), other]);
     await page.goto(`${HOME}/@profiles/`);
     const up = await page.waitForSelector("#role-left", { timeout: 40000 }).then(() => true, () => false);
     await page.waitForTimeout(6000);

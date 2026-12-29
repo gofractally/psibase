@@ -3909,18 +3909,23 @@ a `PAGE` of 0: on such a chain memory costs nothing, which is that chain's choic
     five. `verify-br1`, which has a C++ build only, declares one page as the packages
     of a Linux build hold it. A Rust service linked with the linker's own stack of 1
     MiB declares 17 pages and is no longer admitted as a claim's code under the
-    default. (The conformance module of the node's tests declares 22: the four tests
+    default. (The relay's checker, `verify-rly`, was such a service until it named one
+    page, gofractally/psibase#3546; `cargo-psibase` now refuses to build a service
+    flagged `isVerify` that names no `stack-size`.)
+    (The conformance module of the node's tests declares 22: the four tests
     that run it as verify code give their chains limits for proofs that admit it.)
   - THE STATE OF THE TWO BUILDS. `Transact` writes the limits of both tables where a
     chain's boot ends (`finishBoot`). Its Rust build writes each table's own default
     (`a_booted_chain_holds_the_default_limits_of_each_table`, which is RED with the
     stored module of that build until the stored modules are rebuilt, and passes with
     a module built from this tree and named by `PROOF_LIMITS_TRANSACT_WASM`). Its C++
-    build, which is the one the packages hold, has the same lines WRITTEN AND NOT
-    COMPILED (`WasmConfigRow::defaultFor` beside the C++ row type, asked by
-    `Transact.cpp` for each table): until they are compiled and packaged, a chain
-    booted from the packages announces 8 pages in its first block and KEEPS 512 PAGES
-    for proofs from `finishBoot` on. The native node program written in C++ has
+    build, which is the one the packages hold, has the same lines
+    (`WasmConfigRow::defaultFor` beside the C++ row type, asked by `Transact.cpp` for
+    each table). They were written on a machine that did not compile them; every Linux
+    build since compiles and packs them, so a chain booted from the packages holds 8
+    pages for proofs from `finishBoot` on. (Seen 28 Dec at c255d855f1: a test chain
+    booted from the packages refused the relay's checker, then of 17 pages, with
+    `17 is more than 8`.) The native node program written in C++ has
     neither the default of the proofs' table for a missing row nor the ceiling of 512
     yet: that is its catching up, and its tests of the two recorded files fail until
     then.
@@ -4556,7 +4561,8 @@ before: 4.9). Each can change as is said with it.
       limit is worth in count at the unit of that host's costliest checker, 0.34 s (item
       3 of "The numbers", `limit`, further down; not the item 3 just below this one).
       That is of the check a block's or a producer's queue's transaction gets; a node's
-      own pre-check on a request thread is not held to it (4.5).
+      own pre-check of a pushed transaction is the same check and is held to it too
+      (4.5).
    3. TAKEN SINCE, for the memory: the default limits for proofs allow 8 pages and a
       chain's limits for proofs at most 512 (4.1, "Memory", "The limits for proofs").
       The instances of 512 pages measured here are therefore the largest a chain's own
@@ -6015,8 +6021,10 @@ node asks them is below ("What a check costs a node").
     of proofs against claims that a producer's queue and the tester make at their own
     doors, before they enter the check, read with the trusted reader until the reading
     after: they read with the checked one now.)
-- **What a check costs a node: at most the budget, on every path but one** (BUILT in the
-  Rust node; `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`). THE
+- **What a check costs a node: at most the budget, on every path a transaction takes**
+  (BUILT in the Rust node;
+  `the_work_for_a_transactions_proofs_is_within_the_budget_it_states`, and for a node's
+  own pre-check `a_pushed_transactions_pre_check_is_held_to_the_budget_it_states`). THE
   WORK A NODE DOES FOR THE PROOFS OF ONE TRANSACTION IS BOUNDED BY THE BUDGET THE
   TRANSACTION STATES. The node asks B3 and B4 claim by claim, in the order of the claims:
   a run is given WHAT THE RUNS BEFORE IT LEFT OF `R`, and one unit more; the first run
@@ -6027,16 +6035,37 @@ node asks them is below ("What a check costs a node").
   numbers", 3). A refused transaction is still billed nothing; what it can cost a node
   is what it stated, and no more.
   - The paths: a block that is applied, a producer's queue, the door of a chain's first
-    block (4.6), the tester and the replay tool. All five ask the one function.
-  - THE ONE PATH THE BOUND DOES NOT REACH is a node's own pre-check of a transaction on
-    a request thread (4.5). There each claim is run by itself, bounded as before this
-    step: each run by the chain's limit for one run (the larger `limit` of the record's
-    two pairs) and by the time limit of its row, and metered to the request's origin.
-    Nothing there adds the runs of one transaction up, so a transaction of many claims
-    can cost the node that takes it in up to the number of its claims times that limit,
-    before a producer's queue refuses it within its budget. Holding the pre-check to the
-    transaction's budget is a piece of work of its own (the node-local services queue
-    one run for each claim): not built in this step.
+    block (4.6), the tester, the replay tool, and a node's own pre-check of a
+    transaction it is pushed (4.5). All six ask the one function.
+  - A NODE'S OWN PRE-CHECK OF A PUSHED TRANSACTION WAS THE ONE PATH THE BOUND DID NOT
+    REACH, AND IT REACHES IT NOW. Before, the node-local services queued one run for
+    each claim, and each claim was run by itself: bounded by the chain's limit for one
+    run (the larger `limit` of the record's two pairs) and by the time limit of its
+    row. Nothing added the runs of one transaction up, so a transaction of many claims
+    could cost the node that took it in up to the number of its claims times that
+    limit, before a producer's queue refused it within its budget; and the claims after
+    one that failed were run all the same where a worker had them already. Now the
+    services hand the node the TRANSACTION: `x-run` writes one row for it, in the mode
+    `verifyTransaction`, that holds it as it was pushed, and the node makes the check
+    of this section for it on a worker of its run queue
+    (`run_queue::check_transaction`, `BlockContext::pre_check_proofs`, which is the
+    function of a block's check and no second one). So a transaction with more claims
+    than the gas it states pays setups for is refused with nothing run (B2); the claims
+    are run in their order and none after one that failed; and the runs together use
+    `R + 1` units at the most. The service counts no claim and adds up no run, so it
+    has no rule of its own that could differ from the node's. THIS DECIDES NO BLOCK: it
+    is what a node does at its own door, for a transaction nobody has paid for yet, and
+    a transaction it refuses there is one a block's check refuses too, in the same
+    words.
+  - WHAT IS LEFT OF THE OLD PATH. The node still runs a row in the mode `verify` (one
+    claim's action by itself, counted as 4.5 has it: `count_pre_check`) if one is
+    written. No service writes one: `x-run` posts the transaction's row and refuses
+    the mode in `post` and `postFor`. The tests of 4.5 make their pre-checks by such a
+    row, and the tester's and the replay tool's own run of one claim's action is
+    counted the same way. Taking the row out of the node, and moving those tests to the
+    transaction's row, is a piece of work of its own: not built in this step. The node
+    program written in C++ does not know the transaction's row
+    (`doc/consensus/cpp-follows.md`).
   - Before this was written every run was given `R` anew and the sum was looked at after
     the last. A transaction of `n` claims, each within `R` and together over it, made a
     node run up to `n * R` and was then refused and billed nothing; `n` is at most `gas
@@ -6319,8 +6348,45 @@ called back).
 3.2's token stands for a run only where everything the outcome hangs on is the same.
 With a budget the outcome hangs on what the run USED. So:
 
-- A posted verify run (a node's pre-check) IS COUNTED like any run of a claim's code
-  (`count_pre_check`): the same engines, the same table, the node's calls. It has the
+- A NODE'S PRE-CHECK OF A TRANSACTION IT IS PUSHED IS THE CHECK OF 4.3, MADE ON THE
+  HEAD, UNDER THE BUDGET THE TRANSACTION STATES (`RunMode::verifyTransaction`;
+  `run_queue::check_transaction`, `BlockContext::pre_check_proofs`;
+  `a_pushed_transactions_pre_check_is_held_to_the_budget_it_states`). The row of the
+  run queue holds the transaction as it was pushed (its action is not run: the action's
+  data is the packed signed transaction, and `x-run::verify` writes the row). A worker
+  reads it with the checked reader and asks what a block's check asks, by the same
+  function: everything asked before any run (B0, B0a, B2, B2a to B2d), then the claims
+  in their order, each run given what the runs before it left of `R` and one unit
+  more, with the node's draws for a called code and for a page under the pair the
+  transaction is held to. The first claim that fails ends the check. The words of a
+  refusal are the check's, and the row's continuation is handed them in the trace, so
+  a waiting sender is told `the budget is under the setup of its claims`, `a run is
+  over the budget`, `the runs together are over the budget`, or what a claim's code
+  refused with.
+  - Each run that accepted is remembered under its token as below, and the token is
+    the bytes it has always been (made over the claim's action in the run mode
+    `verify`). THE TOKEN THE CONTINUATION IS HANDED IS THE TOKENS OF THE CLAIMS' RUNS,
+    32 bytes each in the order of the claims; no byte where the transaction was
+    refused. The service keeps it as it came and answers the node's
+    `preverifyTransaction` with it, one entry for the transaction; the node reads each
+    claim's token out of the entry (`BlockContext::call_preverify`: an entry is the
+    tokens of the claims it holds, the entries follow each other, and one that is none
+    or is no whole number of tokens stands for one claim with no token).
+  - The row's time limit (a producer's proof timeout where it has one) is of each
+    claim's run, as it was of each when a claim was a row of its own. It is the node's
+    own and decides no block.
+  - A RULE OF A NODE'S OWN DOOR. It decides what this node queues and sends on, and no
+    block: a transaction it refuses is refused by every block's check in the same
+    words, and one it accepts is checked again where it goes into a block (by its
+    tokens or by its runs). A node with no local services makes no pre-check, and the
+    node program written in C++ does not know the row (`doc/consensus/cpp-follows.md`);
+    both take the same blocks.
+- A posted verify run of ONE claim (a row in the mode `verify`) IS COUNTED like any run
+  of a claim's code (`count_pre_check`): the same engines, the same table, the node's
+  calls. NO SERVICE POSTS ONE ANY MORE (`x-run` refuses the mode, and posts the row
+  above for a transaction's claims); the node runs one that is written, the tests of
+  this section make their pre-checks by it, and the tester and the replay tool count
+  their own run of one claim's action the same way. It has the
   claim's action in hand and no transaction, so no budget and no pair. It is given the
   larger `limit` of the record's two pairs, as a bound of its own: no transaction can
   give one run more. The node draws nothing from it for a code it calls or for a page,
@@ -6330,9 +6396,9 @@ With a budget the outcome hangs on what the run USED. So:
   (`ExecutionContext::new`, into `claim_called_codes`). A pre-check that ends with
   nothing left is refused with `a run is over the budget`, and its token stands for a
   run that failed. Its time limit stays: it is the node's own and decides no block.
-  THE PRE-CHECKS OF ONE TRANSACTION'S CLAIMS ARE NOT HELD TO ITS BUDGET TOGETHER: each is
-  a run of its own, bounded by that limit and that time. It is the one path the bound of
-  4.3 ("What a check costs a node") does not reach.
+  SUCH A RUN IS HELD TO NO TRANSACTION'S BUDGET, having none: it is bounded by that
+  limit and that time. Taking the row out of the node is not built (4.3, "What is left
+  of the old path").
 - THE TOKEN IS 32 BYTES, AS IT WAS: the hash of the outcome, the run mode, the action
   and a context, which is itself a hash of what the run hangs on in the chain's state
   (`run_queue::run_action`, which asks the run whether it made a call:
@@ -8717,7 +8783,11 @@ today a code id rides in `service` in four places (read: `exec_root_called`,
 3. a service's question: `call` with `flags` 3 and `service` the id (3.5);
 4. a posted run in the mode `verify`, whose row holds such an action (the node-local
    service `x-run` writes the row; read: `packages/local/XRun/src/XRun.cpp`, and
-   `run_queue.rs`, which runs it).
+   `run_queue.rs`, which runs it). SINCE 4.5 HOLDS A PRE-CHECK TO ITS BUDGET `x-run`
+   writes no such row: it posts one row for a pushed transaction, which holds the
+   transaction, and the node forms each claim's action itself, by `make_verify_of`, as
+   at a block. The node runs a row in the mode `verify` that is written all the same,
+   by this rule.
 
 THESE FOUR ARE NOT ALL. Beside them the number is read where NOTHING IS ENTERED: a run
 keeps its instances by it, three lookups find a claim's code by it and run nothing, and
@@ -8909,11 +8979,14 @@ lookups above will call. They live in the libraries and not in the node programs
 because the testers and the tools need them too. After Hc no other line writes `service`
 0 beside a hash, and none reads 32 bytes off the front of an action's data.
 
-BOTH FORMERS ARE LIVE ON ONE NETWORK of the Rust node program: `make_verify` for a
+BOTH FORMERS WERE LIVE ON ONE NETWORK of the Rust node program: `make_verify` for a
 block's check, and the C++ `makeVerify` inside `x-run` for a posted check. The node's
 shortcut takes a token only where the two actions are the same bytes. A difference
-costs the shortcut and no safety, since the root's rule is the rule; test 9a of H.8
-holds the two equal.
+cost the shortcut and no safety, since the root's rule is the rule. SINCE 4.5 HOLDS A
+PRE-CHECK TO ITS BUDGET ONE FORMER IS: `x-run` hands the node the transaction and
+forms no action, and the node forms the action of a claim by `make_verify_of` for a
+pre-check as for a block. (The C++ `makeVerify` stays the library's, for the node
+program written in C++ and the testers.)
 
 WHERE THE ENTRY IS FORMED BY HAND TODAY (a search for `verifySys`, in both languages; each
 place read), and the step that folds each into the one place:
@@ -8951,6 +9024,14 @@ posted by verify`; the words are ours): a verify run has sender 0, and `verify` 
 forms one. Behind the service the node's root refuses such a row where it is run, in the
 root's words, whoever wrote it. (Only `RTransact` may post at all: `checkAuth`, read.
 That it posts a claim's check through `verify` is the second reading's.)
+
+SINCE 4.5 HOLDS A PRE-CHECK TO ITS BUDGET (`packages/local/XRun/src/XRun.cpp`,
+`packages/system/Transact/src/RTransact.cpp`, `scheduleVerify`): `verify` takes the
+pushed TRANSACTION and posts ONE row for it, in the mode `verifyTransaction`, whose
+action holds the transaction's bytes and is not run; `RTransact` calls it once for a
+transaction with a claim and not at all for one with none. `post` and `postFor` refuse
+that mode with the mode `verify`, in the same words. `x-run` forms no action for a
+claim and writes no row in the mode `verify`.
 
 THE SERVICES THE PACKAGE SET BUILDS FROM C++, AND WHAT EACH DOES WITH A CLAIM. READ on 27
 December 2026, in the build list and in each source named; NOTHING OF IT IS EDITED OR
@@ -9226,7 +9307,11 @@ written before what it tests and seen to fail for the reason given.
    hash; a `service` other than 0 under `flags` 3 is refused with the new text; test 2
    of 3.5 expects 0 and 0 (H.5, the pin).
 9a. (N) The doors (H.5). `x-run`'s `post` and `postFor` refuse the mode `verify` in the
-   service's words, and `verify` posts a row whose action the vector's entry equals. The
+   service's words, and `verify` posts a row whose action the vector's entry equals
+   (SINCE 4.5: they refuse the mode `verifyTransaction` too, and `verify` posts one row
+   for the transaction that holds the pushed bytes;
+   `packages/psibase_tests/test/test_verify_run_doors.cpp`, which also pushes two claims
+   under a budget for one and reads the budget's words in the answer). The
    replay tool takes a recorded run of `verifyPop` for a claim's, by its form. Every test
    that formed an entry by hand forms it by `make_verify`, and a search of the tree for
    `verifySys` beside a struct's member `service` finds the one place of each language
@@ -10150,7 +10235,8 @@ first is the one to read before the rest is taken:
 5. The vector file's name. SETTLED: `code-hash.json` (H.4).
 6. A posted run in the mode `verify`. SETTLED, the row's writer read (`x-run`, H.5):
    `verify` forms the entry in the one place; `post` and `postFor` refuse the mode; the
-   node's root holds the row whoever wrote it.
+   node's root holds the row whoever wrote it. (SINCE 4.5: `verify` posts the
+   transaction's row and forms no entry; nothing writes a row in the mode `verify`.)
 7. Bytes of the old form. SETTLED: no claim; test 2 of H.8 says how the unpacker is held
    to it.
 8. The compile step at V4 (H.3). SETTLED as the second reading has it: admission refuses a

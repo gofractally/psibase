@@ -537,9 +537,18 @@ TEST_CASE("auth-delg: at a gateway an owned account is its owner's sign-in's")
    const auto       first   = AuthInterface::firstAuthFlag;
    const auto       none    = std::optional<AccountNumber>{};
 
-   // owned is owner's, and kiosk is owned's: two steps to the owner
+   // owned is owner's, and kiosk is owned's: two steps to the owner.
+   // BOTH LINES OF EACH: addAccount makes an account of auth-any, and
+   // setOwner writes who its owner is and no more. It is an owned account
+   // once auth-delg is its auth service; until then its own service
+   // answers for it. Without setAuthServ here, the question about kiosk
+   // went to auth-any about owned, which has no host data: yes to anybody,
+   // and nothing was asked about owner (one step and an open account).
    REQUIRE(owned.to<AuthDelegate>().setOwner(owner.id).succeeded());
+   REQUIRE(owned.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
    REQUIRE(kiosk.to<AuthDelegate>().setOwner(owned.id).succeeded());
+   REQUIRE(kiosk.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   REQUIRE(other.to<Accounts>().getAuthOf(owned.id).returnVal() == AuthDelegate::service);
 
    auto asked =
        [&](std::uint32_t flags, AccountNumber sender, std::optional<AccountNumber> signedIn)

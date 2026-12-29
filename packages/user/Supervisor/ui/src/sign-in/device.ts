@@ -8,6 +8,7 @@ import { isAccountName } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
 import { type AuthRecord, RECORD_PATH, RECORD_TYPE, type RecordKey, recordOf, recordRequest, requestsOf, requestsRequest } from "../auth-record";
+import { askChainId } from "../host/chain-id";
 import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
 import { keyStandsIn } from "../host/sign-out";
 import { nodeOwn } from "./node-own";
@@ -1080,9 +1081,8 @@ export const logoutFor = (app: string) =>
  */
 export const enteredHereAs = async (): Promise<string | undefined> => {
     const [{ readSession }, { browserEnv }] = await Promise.all([import("../host/session-reader"), import("../host/token-reader")]);
-    const chain = await fetch("/common/chainid", { credentials: "same-origin" });
-    if (!chain.ok) throw new Error(`the chain id could not be read (${chain.status})`);
-    const read = await readSession(SUPERVISOR_APP, (await chain.json()) as string, browserEnv());
+    // (Asked of the node itself, never out of the browser's cache: the record is read under what this says.)
+    const read = await readSession(SUPERVISOR_APP, await askChainId(), browserEnv());
     if (!read.ok) throw new Error(`who this host is entered as could not be read: ${read.why}`);
     return read.session.user ?? undefined;
 };

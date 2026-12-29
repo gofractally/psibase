@@ -7,6 +7,14 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
+# The stack, in bytes: what the linker of the module is told (cargo-psibase
+# reads this key). One page. A claim's code is admitted under the limits for
+# proofs, 8 pages of memory where a chain wrote none: with the linker's own
+# stack of 1 MiB this module declared 17 and was refused
+# (gofractally/psibase#3546). This code decodes a proof and hashes; every
+# signature is asked of other code. The stack lies first in memory, below
+# the data: running out of it traps.
+stack-size = 65536
 flags = ["isVerify"]
 
 [dependencies]

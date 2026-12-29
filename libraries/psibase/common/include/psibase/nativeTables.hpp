@@ -330,10 +330,10 @@ namespace psibase
       // what a block's header says of the limits has the same members, so
       // the initializers stay. The twin is WasmConfigRow::default_for.
       //
-      // WRITTEN, NOT COMPILED. Transact asks it. The native node program's
-      // own readers of a missing row of limits for proofs (BlockContext.cpp,
-      // TransactionContext.cpp) do not ask it yet: they take the member
-      // initializers, 512 pages.
+      // Transact asks it where a chain's boot ends. The native node
+      // program's own readers of a missing row of limits for proofs
+      // (BlockContext.cpp, TransactionContext.cpp) do not ask it yet: they
+      // take the member initializers, 512 pages.
       static WasmConfigRow defaultFor(NativeTableNum table)
       {
          WasmConfigRow row;
@@ -874,6 +874,20 @@ namespace psibase
       // to subjective state. When running in an async context,
       // changes to chain state will be discarded.
       callback,
+      // The mode of a RunRow only, and of no action: the node's own
+      // check of all the claims of one pushed transaction, under the
+      // budget the transaction states (doc/consensus/claims-build.md,
+      // 4.5). The row's action is not run: its rawData is the packed
+      // SignedTransaction, and nothing else of it is read. The node
+      // asks what it asks of the transaction in a block: every check
+      // made before a claim's code runs, then the claims in their
+      // order, each run given what the runs before it left of the
+      // budget, the first that fails ending the check. The token the
+      // continuation is given is the tokens of the claims' runs in
+      // the order of the claims, 32 bytes each; no byte where the
+      // transaction was refused, and the trace then has the
+      // refusal's words.
+      verifyTransaction,
    };
 
    // A RunToken is an opaque value that can be used to
