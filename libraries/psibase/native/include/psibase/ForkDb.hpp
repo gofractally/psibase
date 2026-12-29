@@ -1866,29 +1866,14 @@ namespace psibase
          }
       }
       // TODO: this can run concurrently.
-      void validateTransactionSignatures(BlockContext&           bc,
-                                         const Block&            b,
-                                         const ConstRevisionPtr& revision)
+      std::vector<BlockContext::ProofsChecked> validateTransactionSignatures(
+          BlockContext&           bc,
+          const Block&            b,
+          const ConstRevisionPtr& revision)
       {
-         BlockContext verifyBc(*systemContext, revision);
-         verifyBc.start(b.header.time);
-         // A node that verifies proofs needs the section
-         // (doc/consensus/block-sections.md, R7)
-         check(!!b.proofs, "block has no proofs section");
-         for (std::size_t i = 0; i < b.transactions.size(); ++i)
-         {
-            const auto trx = b.signedTransaction(i);
-            // All its proofs, by the one function, of every transaction,
-            // also one with no claim (doc/consensus/claims-build.md,
-            // 4.3). THIS DOOR ASKS NOTHING OF THE TRANSACTION FIRST: the
-            // count of its proofs is the check's to ask, in its place,
-            // and the node's pre-check is asked through the check, which
-            // asks it once and only for a transaction with claims that
-            // nothing before a run refuses.
-            TransactionTrace trace;
-            verifyBc.verifyProofs(trx, trace, std::nullopt, nullptr,
-                                  [&] { return bc.callPreverify(trx); });
-         }
+         // (the one function of this door, which the tester asks too and
+         // a test can: BlockContext.hpp)
+         return psibase::validateTransactionSignatures(*systemContext, bc, b, revision);
       }
       // \pre the state of prev has been set
       bool execute_block(BlockHeaderState* prev, BlockHeaderState* state, auto&& on_accept_block)
@@ -1932,9 +1917,11 @@ namespace psibase
                   ctx.storedRow = std::make_shared<const std::vector<char>>(
                       storedFromPacked(packedSignedBlockBlockBytes(psio::bytes(blockPtr))));
                const auto t1 = clock::now();
-               validateTransactionSignatures(ctx, ctx.current, prev->revision);
+               // (what each check left, in the block's order: the run of
+               // the block's transactions takes them by position)
+               auto       checked = validateTransactionSignatures(ctx, ctx.current, prev->revision);
                const auto t2 = clock::now();
-               ctx.execAllInBlock();
+               ctx.execAllInBlock(std::move(checked));
                const auto t3 = clock::now();
                auto [newRevision, id] = ctx.writeRevision(FixedProver(blockPtr->signature().unpack()), claim,
                                                           state->getProdsAuthRevision());
@@ -4186,10 +4173,14 @@ namespace psibase
                // failure of that question is the node's own, leaves the
                // check with no trace, and leaves here as this function's
                // error.
-               proofBC.verifyProofs(trx, trace, proofWatchdogLimit, bc,
-                                    [&] { return bc->callPreverify(trx); });
+               //
+               // What the check left is handed to the push, which hands
+               // it to the run (G6).
+               auto checked = proofBC.verifyProofs(trx, trace, proofWatchdogLimit, bc,
+                                                   [&] { return bc->callPreverify(trx); });
 
-               bc->pushTransaction(std::move(trx), trace, std::nullopt);
+               bc->pushTransaction(std::move(trx), trace, std::nullopt, true, true,
+                                   std::move(checked));
             }
          }
          catch (std::bad_alloc&)

@@ -569,7 +569,9 @@ namespace
          bc.makeDelta     = true;
          bc.previousDelta = previousDelta;
          bc.start(std::move(block));
-         bc.execAllInBlock();
+         // (with no check of its transactions' proofs: none of them
+         // changes a claim gas pair)
+         bc.execAllInBlock(std::nullopt);
          auto [revision, id] = bc.writeRevision(FixedProver{{}}, Claim{});
          database.setHead(*writer, revision);
          first         = false;

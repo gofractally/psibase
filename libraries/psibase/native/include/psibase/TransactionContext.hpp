@@ -65,7 +65,8 @@ namespace psibase
          // for proofs. What it knows of the transaction with no run, the
          // budget it states and how many claims it has, is held to the
          // two parts of the rule that need no more; the two that need
-         // what the runs left are the producers' word.
+         // what the runs left are the producers' word. (No node of this
+         // program is such a node: no code sets this kind but a test.)
          notRun,
          // The rule is not this run's to ask: a node's trial run of a
          // transaction decides no block, and has no check of its proofs
@@ -93,12 +94,11 @@ namespace psibase
       ConfigRow                           config;
       // Counted by kvPut and kvRemove; read by kvGetStorageUsage
       StorageUsage                        storageUsage;
-      // What the check of this transaction's proofs left (ProofsOf). No
-      // caller says anything else yet than a trial run's notJudged: the
-      // one function that checks all the proofs of a transaction and
-      // keeps what each run left is not built in this node
-      // (doc/consensus/claims-build.md, 4.3), so here no put changes the
-      // claim gas pair.
+      // What the check of this transaction's proofs left (ProofsOf). The
+      // block context that runs a transaction gives it what the run was
+      // handed (BlockContext::exec); a trial run has notJudged
+      // (BlockContext::callRun). Every other context has `unchecked`,
+      // and its puts change no claim gas pair.
       ProofsOf                            proofs;
       std::uint32_t                       remainingStack = 0;
       // Gas: what the service the node enters next may use, counted by the

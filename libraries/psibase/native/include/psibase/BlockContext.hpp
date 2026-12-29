@@ -602,26 +602,53 @@ namespace psibase
                        BlockContext*                            errorContext,
                        const Checksum256&                       token = {});
 
+      // WHAT THE CHECK OF A TRANSACTION'S PROOFS LEFT IS HANDED TO ITS RUN
+      // (doc/consensus/claims-build.md, 4.2, G6: a put that changes the
+      // claim gas pair is held to the proofs of the transaction that
+      // makes it). `checked`: what a door's check of all the proofs of
+      // this transaction answered where it accepted them (verifyProofs,
+      // on a context at the state of the start of this block). The door
+      // hands it to the push as an argument, and the push hands it to
+      // the run. A push handed nothing runs the transaction as one whose
+      // proofs were not checked, and it changes no pair.
       void pushTransaction(SignedTransaction&&                      trx,
                            TransactionTrace&                        trace,
                            std::optional<std::chrono::microseconds> initialWatchdogLimit,
                            bool                                     enableUndo = true,
-                           bool                                     commit     = true);
-      void replayTransaction(SignedTransaction&& trx, TransactionTrace& trace);
+                           bool                                     commit     = true,
+                           std::optional<ProofsChecked>             checked    = std::nullopt);
+      // (`checked`: as pushTransaction is handed it. Its caller writes
+      // what it hands, also where that is nothing.)
+      void replayTransaction(SignedTransaction&&          trx,
+                             TransactionTrace&            trace,
+                             std::optional<ProofsChecked> checked);
 
       // The action has the same database access rules as queries
       void execAsyncAction(Action&& action);
       auto execAsyncExport(std::string_view fn, Action&& action, TransactionTrace& trace)
           -> ActionTrace&;
 
-      void execAllInBlock();
+      // THE BLOCK'S TRANSACTIONS ARE RUN, each in its turn. `checked`:
+      // what the check of all the proofs of each answered, one for each
+      // transaction in the block's order (validateTransactionSignatures
+      // below the class): the run of the transaction at a position takes
+      // the answer at that position (G6). They are as many as the block
+      // has transactions, or the block is not run. Handed none, every
+      // transaction is run as one whose proofs were not checked, and
+      // none changes a pair: THE CALLER WRITES WHAT IT HANDS, also where
+      // that is nothing, so that no door of a block's transactions
+      // leaves the checks out unseen.
+      void execAllInBlock(std::optional<std::vector<ProofsChecked>> checked);
 
+      // (`checked`: what the check of this transaction's proofs left,
+      // from the push or the run of a block's transactions)
       std::vector<std::vector<char>> exec(
           const SignedTransaction&                 trx,
           TransactionTrace&                        trace,
           std::optional<std::chrono::microseconds> initialWatchdogLimit,
           bool                                     enableUndo,
-          bool                                     commit);
+          bool                                     commit,
+          std::optional<ProofsChecked>             checked = std::nullopt);
 
       // WHAT THE TOKEN OF A CLAIM'S RUN IS MADE OVER BESIDES ITS ACTION
       // (doc/consensus/claims-build.md, 3.2 and 4.5): the hash the claim
@@ -654,4 +681,21 @@ namespace psibase
 
       psibase::BlockTime getHeadBlockTime();
    };  // BlockContext
+
+   // THE DOOR OF A BLOCK'S TRANSACTIONS, for a node that applies the block
+   // (doc/consensus/claims-build.md, 4.3 and 4.6): all the proofs of each
+   // of its transactions, by the one function (BlockContext::verifyProofs),
+   // on a context of its own at `revision`, the state the block starts
+   // from. IT ANSWERS WHAT EACH CHECK LEFT, one for each transaction in the
+   // block's order: the context that then runs the block's transactions
+   // takes them by position (BlockContext::execAllInBlock, G6). `bc` is
+   // that context: it is asked the node's pre-check (callPreverify) and
+   // nothing else. The first transaction that is refused ends it, as the
+   // exception that refused it. The Rust node's
+   // fork_db::validate_transaction_signatures.
+   std::vector<BlockContext::ProofsChecked> validateTransactionSignatures(
+       SystemContext&          systemContext,
+       BlockContext&           bc,
+       const Block&            block,
+       const ConstRevisionPtr& revision);
 }  // namespace psibase

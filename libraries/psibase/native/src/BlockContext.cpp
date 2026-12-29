@@ -1857,6 +1857,39 @@ namespace psibase
       return claimWorkOfThread;
    }
 
+   std::vector<BlockContext::ProofsChecked> validateTransactionSignatures(
+       SystemContext&          systemContext,
+       BlockContext&           bc,
+       const Block&            block,
+       const ConstRevisionPtr& revision)
+   {
+      BlockContext verifyBc(systemContext, revision);
+      verifyBc.start(block.header.time);
+      // A node that verifies proofs needs the section
+      // (doc/consensus/block-sections.md, R7)
+      check(!!block.proofs, "block has no proofs section");
+      std::vector<BlockContext::ProofsChecked> checked;
+      checked.reserve(block.transactions.size());
+      for (std::size_t i = 0; i < block.transactions.size(); ++i)
+      {
+         const auto trx = block.signedTransaction(i);
+         // All its proofs, by the one function, of every transaction,
+         // also one with no claim (doc/consensus/claims-build.md, 4.3).
+         // THIS DOOR ASKS NOTHING OF THE TRANSACTION FIRST: the count of
+         // its proofs is the check's to ask, in its place, and the
+         // node's pre-check is asked through the check, which asks it
+         // once and only for a transaction with claims that nothing
+         // before a run refuses.
+         //
+         // What the check left is answered at the transaction's
+         // position (G6).
+         TransactionTrace trace;
+         checked.push_back(verifyBc.verifyProofs(trx, trace, std::nullopt, nullptr,
+                                                 [&] { return bc.callPreverify(trx); }));
+      }
+      return checked;
+   }
+
    std::optional<claim_gas::Run> BlockContext::runClaim(
        const SignedTransaction&          trx,
        TransactionTrace&                 trace,
@@ -2016,10 +2049,12 @@ namespace psibase
                                       TransactionTrace&                        trace,
                                       std::optional<std::chrono::microseconds> initialWatchdogLimit,
                                       bool                                     enableUndo,
-                                      bool                                     commit)
+                                      bool                                     commit,
+                                      std::optional<ProofsChecked>             checked)
    {
       check(!trx.subjectiveData, "Subjective data should be set by the block producer");
-      trx.subjectiveData = exec(trx, trace, initialWatchdogLimit, enableUndo, commit);
+      trx.subjectiveData =
+          exec(trx, trace, initialWatchdogLimit, enableUndo, commit, std::move(checked));
       transactionBytes += blockBytes(trx);
       addToBlock(std::move(trx));
    }
@@ -2049,11 +2084,13 @@ namespace psibase
       return startBytes + blockBytes(trx) <= maxBlockSize;
    }
 
-   void BlockContext::replayTransaction(SignedTransaction&& trx, TransactionTrace& trace)
+   void BlockContext::replayTransaction(SignedTransaction&&          trx,
+                                        TransactionTrace&            trace,
+                                        std::optional<ProofsChecked> checked)
    {
       assert(!isProducing);
       check(!!trx.subjectiveData, "Missing subjective data");
-      exec(trx, trace, std::nullopt, false, true);
+      exec(trx, trace, std::nullopt, false, true, std::move(checked));
       addToBlock(std::move(trx));
    }
 
@@ -2080,8 +2117,11 @@ namespace psibase
 
    // TODO: call callStartBlock() here? caller's responsibility?
    // TODO: caller needs to verify proofs
-   void BlockContext::execAllInBlock()
+   void BlockContext::execAllInBlock(std::optional<std::vector<ProofsChecked>> checked)
    {
+      // One check for each transaction, in the block's order
+      check(!checked || checked->size() == current.transactions.size(),
+            "the checks of a block's proofs are not one for each of its transactions");
       // The sections are the block's already: each transaction runs with
       // its entry of each (the hashes are taken from the sections when the
       // block is finished)
@@ -2089,7 +2129,11 @@ namespace psibase
       {
          auto             trx = current.signedTransaction(i);
          TransactionTrace trace;
-         exec(trx, trace, std::nullopt, false, true);
+         // (the check at the transaction's position is its own: G6)
+         std::optional<ProofsChecked> own;
+         if (checked)
+            own = std::move((*checked)[i]);
+         exec(trx, trace, std::nullopt, false, true, std::move(own));
       }
    }
 
@@ -2098,7 +2142,8 @@ namespace psibase
        TransactionTrace&                        trace,
        std::optional<std::chrono::microseconds> initialWatchdogLimit,
        bool                                     enableUndo,
-       bool                                     commit)
+       bool                                     commit,
+       std::optional<ProofsChecked>             checked)
    {
       auto id = sha256(trx.transaction.data(), trx.transaction.size());
       BOOST_LOG_SCOPED_THREAD_TAG("TransactionId", id);
@@ -2140,6 +2185,13 @@ namespace psibase
          std::vector<std::vector<char>> result;
          {
             TransactionContext t{*this, trx, trace, DbMode::transaction()};
+            // What the check of its proofs left, where this run was
+            // handed it (G6, asked at the put that changes the claim gas
+            // pair)
+            if (checked)
+               t.proofs = {.kind   = ProofsOf::checked,
+                           .budget = checked->budget,
+                           .runs   = std::move(checked->runs)};
             if (initialWatchdogLimit)
                t.setWatchdog(*initialWatchdogLimit);
             t.execTransaction();

@@ -271,7 +271,9 @@ namespace
          BlockContext context{system, revision, writer, false};
          context.keepUiEvents = ofTheChain;
          context.start(std::move(block));
-         context.execAllInBlock();
+         // (with no check of its transactions' proofs: none of them
+         // changes a claim gas pair)
+         context.execAllInBlock(std::nullopt);
          auto [after, id] = context.writeRevision(NullProver{}, Claim{});
          revision         = after;
          return id;
