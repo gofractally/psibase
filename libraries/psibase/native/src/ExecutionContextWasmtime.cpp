@@ -426,7 +426,13 @@ namespace psibase::vm_wasmtime
                     std::shared_ptr<NativeAotCache> store,
                     Counts                          counts = Counts::nothing)
           : cacheSize{cacheSize},
-            artifacts(store ? std::move(store) : nativeAotCacheFromEnvironment()),
+            // (A cache of the claim engines keeps compiled code between
+            // runs only in a store it was handed: the store a node
+            // configures is the other caches'. WasmCache::claims hands
+            // none.)
+            artifacts(store                        ? std::move(store)
+                      : counts == Counts::claimGas ? nullptr
+                                                   : nativeAotCacheFromEnvironment()),
             counts{counts}
       {
          // An engine that cannot be made is known here, not at the first
@@ -782,6 +788,14 @@ namespace psibase::vm_wasmtime
          // none) nothing is taken.
          takeGas = [](NativeFunctions& self, std::uint64_t gas)
          { return static_cast<ExecutionContextImpl&>(self).instance->charge_fuel(gas); };
+         // The gas of a counted run goes with a call between codes
+         // (NativeFunctions.hpp), and a claim's run pays for its calls to
+         // the node.
+         gasLeft = [](NativeFunctions& self)
+         { return static_cast<ExecutionContextImpl&>(self).instance->fuel(); };
+         setGas = [](NativeFunctions& self, std::uint64_t gas)
+         { static_cast<ExecutionContextImpl&>(self).instance->set_fuel(gas); };
+         claimGas = cache.isForClaims();
          // Which code runs, the database its record is in and the version
          // its stored row is under: the one place every engine asks
          // (findCode, ExecutionContext.hpp). Code named by its hash runs by
@@ -829,6 +843,24 @@ namespace psibase::vm_wasmtime
          floatProfile = *profile;
          checkStackSetting(vmOptions);
 
+         // What the node draws from this run where it is a counted run of
+         // verify code named by its hash (TransactionContext::countClaim).
+         const auto draws = transactionContext.dbMode.verifyByHash() ? transactionContext.claimDraws
+                                                                     : std::nullopt;
+         if (draws && called)
+         {
+            // A CODE THE RUN CALLS DRAWS `setup` the first time the check
+            // enters it (doc/consensus/claims-build.md, 4.1): here, after
+            // the code was found (V2, V3) and before it is loaded. A run
+            // that cannot pay is over its budget, and nothing is loaded
+            // for it.
+            ++transactionContext.claimCalled;
+            // (which code it is, by its hash: a node's own pre-check
+            // remembers the run by them, 4.5)
+            transactionContext.claimCalledCodes.push_back(code.codeHash);
+            transactionContext.draw(draws->setup);
+         }
+
          auto compiled = cache.get(code.codeHash, vmOptions, code.vmVersion);
          // Loading or compiling the code is not billed to the transaction.
          std::optional<TransactionContext::BillingPause> unbilled;
@@ -861,6 +893,20 @@ namespace psibase::vm_wasmtime
          }
          module   = compiled->module;
          poolless = compiled->poolless;
+      }
+
+      // What an instance that exists is given where it is entered again:
+      // what the run has left, where it states an amount. ON THE ENGINES
+      // THAT COUNT A CLAIM'S GAS A RUN THAT STATES NO AMOUNT HAS NONE, and
+      // not what an earlier run left in the instance. (An instance that
+      // is being made: `init`.)
+      std::optional<std::uint64_t> given() const
+      {
+         if (transactionContext.fuel)
+            return transactionContext.fuel;
+         if (cache.isForClaims())
+            return std::uint64_t{0};
+         return std::nullopt;
       }
 
       // Instantiates the service and runs its initialization with `stack`
@@ -905,6 +951,23 @@ namespace psibase::vm_wasmtime
                                     *module);
             unpooled();
          }
+         // AN INSTANCE OF A CLAIM ENGINE HAS NO GAS UNTIL IT IS GIVEN SOME
+         // (doc/consensus/claims-build.md, 4.4, "The order of calls"). The
+         // engine's library makes an instance of an engine that counts
+         // with all the gas there is, and what is left of that is no gas
+         // of the module's. So here, in the one function that makes an
+         // instance, straight after it is made and before anything of the
+         // module runs: on the engines that count a claim's gas the
+         // instance is set to none, whatever the run states, and then to
+         // what the run has, where it states an amount. A run that states
+         // none ends at once, in the module's start function too: it is
+         // not a run without a limit.
+         if (cache.isForClaims())
+            instance->set_fuel(0);
+         // The start function and the `start` export run under the gas of
+         // the call that needed the instance.
+         if (transactionContext.fuel)
+            instance->set_fuel(*transactionContext.fuel);
          {
             std::lock_guard lock{interruptMutex};
             interrupter.emplace(instance->make_interrupter());
@@ -919,10 +982,6 @@ namespace psibase::vm_wasmtime
          // 16-bit memory is the one whose storage is larger than the
          // memory the module sees. Set before anything of the module runs.
          psizam_memory16 = instance->memory_storage().size() != instance->memory().size();
-         // The start function and the `start` export run under the gas of
-         // the call that needed the instance.
-         if (transactionContext.fuel)
-            instance->set_fuel(*transactionContext.fuel);
          hasAlloc = instance->has_entry(wt::entry_point::alloc);
          {
             initializing = true;
@@ -1000,19 +1059,25 @@ namespace psibase::vm_wasmtime
          // this one finishes, however it finishes.
          const bool          wasInitialized = initialized;
          const std::uint32_t previousStack  = wasInitialized ? instance->stack_remaining() : 0;
-         // Gas (TransactionContext::fuel) is the instance's from where the
-         // node enters the service until that call ends. A call that comes
-         // back into the service while one of its own waits in a host
-         // function goes on with what is left.
-         const bool       entered = prev == nullptr;
-         auto             restore = psibase::finally{[&]
+         // Gas (TransactionContext::fuel) is the instance's from where it
+         // is entered until that entry ends: it is given what the run has
+         // left (`given`), and what it leaves is the run's again. So too
+         // an instance that is entered again while a call of its own
+         // waits in a host function: in a run that is counted its gas went
+         // with that call (NativeFunctions' callService), and what this
+         // entry leaves is handed back to the call that waits.
+         auto restore = psibase::finally{[&]
                                          {
                                             currentActContext = prev;
                                             if (wasInitialized)
                                                instance->set_stack_remaining(previousStack);
-                                            if (entered && transactionContext.fuel && instance)
-                                               transactionContext.fuel = instance->fuel();
                                          }};
+         // What the entry left, however it ended
+         auto left = [&]
+         {
+            if (transactionContext.fuel && instance)
+               transactionContext.fuel = instance->fuel();
+         };
          RecordActionTime timer{actionContext};
          try
          {
@@ -1022,8 +1087,8 @@ namespace psibase::vm_wasmtime
             else
             {
                instance->set_stack_remaining(stack);
-               if (entered && transactionContext.fuel)
-                  instance->set_fuel(*transactionContext.fuel);
+               if (const auto gas = given())
+                  instance->set_fuel(*gas);
             }
             // (a test's: TransactionContext::engineFailsNext)
             if (transactionContext.engineFailsNext) [[unlikely]]
@@ -1035,6 +1100,7 @@ namespace psibase::vm_wasmtime
          }
          catch (const accounting::Cancelled&)
          {
+            left();
             logFailureBacktrace();
             // A synchronous storage check can observe expiry before the
             // watchdog thread has delivered asyncTimeout to this VM.
@@ -1042,6 +1108,7 @@ namespace psibase::vm_wasmtime
          }
          catch (...)
          {
+            left();
             logFailureBacktrace();
             if (timedOut)
                throw TimeoutException{};
@@ -1049,6 +1116,7 @@ namespace psibase::vm_wasmtime
                rethrowForIndexThread();
             throw;
          }
+         left();
       }
 
       // Tells the developer at this node where in the service the call that

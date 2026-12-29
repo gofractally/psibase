@@ -104,13 +104,17 @@ namespace psibase
       /// engines of its own, the only ones that are given a table, and
       /// kept under a key of its own, which holds the table.
       ///
-      /// NO RUN OF THE NODE IS MADE THROUGH SUCH A CACHE YET: a claim's
-      /// code runs on the engines that count nothing, as it did. This is
-      /// the node's side of the table and no more. What makes a run on
-      /// these engines has this to do first: an instance of them begins
-      /// with all the gas there is, where the Rust node's begins with
-      /// none, so it is to be given its gas, or none, before anything of
-      /// the module runs.
+      /// NO DOOR OF THE NODE RUNS A CLAIM THROUGH SUCH A CACHE YET: a
+      /// claim's code runs on the engines that count nothing, as it did,
+      /// unless its run was told to count
+      /// (TransactionContext::countClaim, which only tests call).
+      ///
+      /// AN INSTANCE OF THESE ENGINES HAS NO GAS UNTIL IT IS GIVEN SOME
+      /// (4.4, "The order of calls"): where the node makes one it sets it
+      /// to none, and then to what the run states, if the run states an
+      /// amount. So a run through such a cache that states none ends at
+      /// once, in the module's start function too, and is not a run
+      /// without a limit.
       ///
       /// Throws if the selected engine cannot count gas (only wasmtime can).
       static WasmCache forClaims(uint32_t                        cacheSize,
@@ -118,6 +122,22 @@ namespace psibase
       /// Whether the modules of this cache count a claim's gas
       /// (WasmCache::forClaims).
       bool isForClaims() const;
+      /// THE CACHE A COUNTED RUN OF VERIFY CODE NAMED BY ITS HASH IS
+      /// COMPILED AND RUN ON, whichever cache its thread has
+      /// (doc/consensus/claims-build.md, 4.4): the engines that count a
+      /// claim's gas, on which a run has the gas it was given and no
+      /// other. A cache of those engines is its own. Made at the first
+      /// call and kept for as long as this cache is; it holds `claimModules`
+      /// modules in memory and has no store of artifacts on disk (the
+      /// store a node was given is the other cache's: a node compiles
+      /// verify code again after a restart). The Rust node's
+      /// `WasmCache::claims`.
+      ///
+      /// Throws if the selected engine cannot count gas (only wasmtime can).
+      WasmCache claims() const;
+      /// How many modules the cache of `claims` keeps in memory: the verify
+      /// code a chain's keys name is a handful.
+      static constexpr std::uint32_t claimModules = 64;
       WasmCache(const WasmCache&);
       WasmCache(WasmCache&&);
       ~WasmCache();

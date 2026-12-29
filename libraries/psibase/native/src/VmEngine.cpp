@@ -277,6 +277,10 @@ namespace psibase
       std::list<std::pair<Key, GivenUp>>                            givenUp;
       std::map<Key, std::list<std::pair<Key, GivenUp>>::iterator> givenUpIndex;
       std::atomic<std::uint64_t>                                    notRetried{0};
+      // WasmCache::claims: the cache of the engines that count a claim's
+      // gas, made at the first call. Under `claimsMutex`.
+      std::mutex                     claimsMutex;
+      std::shared_ptr<WasmCacheImpl> claims;
 
       WasmCacheImpl(const vm::Engine* engine, std::shared_ptr<vm::Cache> cache)
           : engine(engine), cache(std::move(cache))
@@ -694,6 +698,17 @@ namespace psibase
    {
       return impl->cache->isForClaims();
    }
+   WasmCache WasmCache::claims() const
+   {
+      if (isForClaims())
+         return *this;
+      std::lock_guard lock{impl->claimsMutex};
+      if (!impl->claims)
+         impl->claims = forClaims(claimModules, nullptr).impl;
+      WasmCache result{*this};
+      result.impl = impl->claims;
+      return result;
+   }
    WasmCache::WasmCache(const WasmCache& src) : impl{src.impl} {}
    WasmCache::WasmCache(WasmCache&& src) : impl{std::move(src.impl)} {}
    WasmCache::~WasmCache() {}
@@ -1020,7 +1035,9 @@ namespace psibase
                                       const Named&        named,
                                       bool                called)
    {
-      auto& cache   = *transactionContext.blockContext.systemContext.wasmCache.impl;
+      // (kept for as long as the thread's own cache is: WasmCache::claims)
+      const auto picked = transactionContext.codeCache();
+      auto&      cache  = *picked.impl;
       impl          = std::make_unique<ExecutionContextImpl>();
       impl->context =
           cache.engine->makeContext(transactionContext, vmOptions, memory.impl->get(*cache.engine),

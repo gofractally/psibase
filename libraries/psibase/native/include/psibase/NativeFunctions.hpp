@@ -54,10 +54,32 @@ namespace psibase
       // counted (the thread of the services that cannot fail). Set by the
       // engine that counts gas.
       bool (*takeGas)(NativeFunctions&, std::uint64_t gas) = nullptr;
+      // THE INSTANCE IS OF THE ENGINES THAT COUNT A CLAIM'S GAS
+      // (WasmCache::forClaims): its calls to the node are paid from its
+      // gas (doc/consensus/claims-build.md, 4.1, "The node's calls";
+      // psibase/claimDraws.hpp). Set by the engine, once, where the
+      // context is made.
+      bool claimGas = false;
+      // The gas the running instance has left, and what it may use from
+      // here on: for the call between codes, with which the gas of a
+      // counted run goes (4.4, "The order of calls"). Nothing, and nothing
+      // set, where no gas is counted. Set by the engine that counts gas.
+      std::optional<std::uint64_t> (*gasLeft)(NativeFunctions&) = nullptr;
+      void (*setGas)(NativeFunctions&, std::uint64_t gas)       = nullptr;
       // Every host function begins here when the instance is making room
-      // (inAlloc), the transaction is aborting or the service is an index
-      // service: refused, or paid for.
+      // (inAlloc), the transaction is aborting, the service is an index
+      // service or the run is a counted claim's: refused, or paid for.
       void hostEnter(std::string_view name, index_gas::Rule rule);
+      // A counted run of verify code pays `gas` from its instance, or is
+      // over its budget (failClaimRunOver).
+      void claimCharge(std::uint64_t gas);
+      // THE BYTES THE NODE COPIES out of or into the caller's memory, in
+      // the calls verify code may make: a counted run of verify code pays
+      // claim_draws::byteCopied for each and nothing more; any other
+      // execution pays as for the bytes of any call (chargeBytes). Taken
+      // once the bytes are found inside the memory and before they are
+      // copied.
+      void chargeCopied(std::uint64_t bytes);
       // An index service enters a host function: refused, or paid for.
       void indexEnter(std::string_view name, index_gas::Rule rule);
       // An index service pays `gas`, or its event is out of gas.

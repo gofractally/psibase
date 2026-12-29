@@ -337,6 +337,20 @@ if(vm_default_engine STREQUAL "WASMTIME")
     add_test(NAME ClaimGasCostsTests COMMAND ClaimGasCostsTests)
     set_tests_properties(ClaimGasCostsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
 
+    # The count of a claim's run (doc/consensus/claims-build.md, 4.1 and
+    # 4.4), by the node's own functions: what the code runs while it
+    # starts and what a code it calls runs, no gas until some is given,
+    # what the node takes for its calls (held to the member `node` of
+    # claim-gas-costs.json too), and the setup of a called code. Only
+    # wasmtime counts gas.
+    add_executable(ClaimRunCountTests ClaimRunCountTests.cpp)
+    target_compile_definitions(ClaimRunCountTests PRIVATE
+        PSIBASE_CLAIM_GAS_COST_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/claim-gas-costs.json")
+    target_link_directories(ClaimRunCountTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(ClaimRunCountTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME ClaimRunCountTests COMMAND ClaimRunCountTests)
+    set_tests_properties(ClaimRunCountTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
     # Index requests (INDEX-THREADS.md, "Index requests"): which indexEvent
     # calls a node refuses, against the vectors the Rust node writes from
     # its own rule, and the three host functions as a service calls them.

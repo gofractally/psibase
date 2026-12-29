@@ -791,6 +791,54 @@ namespace psibase
       execNonTrxAction(0, action, transactionTrace.actionTraces.emplace_back());
    }
 
+   void failClaimRunOver()
+   {
+      fail(Cause::gas, claim_gas::to_string(claim_gas::Refusal::runOver));
+   }
+
+   void TransactionContext::countClaim(std::uint64_t gas, ClaimDraws draws)
+   {
+      fuel        = gas;
+      claimDraws  = draws;
+      claimGiven  = gas;
+      claimCalled = 0;
+      claimPages  = 0;
+      claimCalledCodes.clear();
+   }
+
+   std::optional<claim_gas::Run> TransactionContext::claimRun() const
+   {
+      if (!claimDraws || !fuel || *fuel == 0)
+         return std::nullopt;
+      // (what the node drew for the codes and the pages is in what the run
+      // used: it is kept apart, by their numbers)
+      return claim_gas::Run{.counted = (claimGiven - *fuel) - claimCalled * claimDraws->setup -
+                                       claimPages * claimDraws->page,
+                            .called  = claimCalled,
+                            .pages   = claimPages};
+   }
+
+   void TransactionContext::draw(unsigned __int128 amount)
+   {
+      if (!fuel)
+         return;
+      if (*fuel < amount)
+      {
+         fuel         = 0;
+         serviceAbort = false;
+         failClaimRunOver();
+      }
+      fuel = *fuel - static_cast<std::uint64_t>(amount);
+   }
+
+   WasmCache TransactionContext::codeCache() const
+   {
+      auto& own = blockContext.systemContext.wasmCache;
+      if (dbMode.verifyByHash() && claimDraws)
+         return own.claims();
+      return own;
+   }
+
    void TransactionContext::execCalledAction(uint64_t      callerFlags,
                                              const Action& action,
                                              ActionTrace&  atrace)
@@ -1338,7 +1386,9 @@ namespace psibase
                                         const std::function<std::span<const char>()>& code,
                                         bool                                          written)
    {
-      auto&       cache   = blockContext.systemContext.wasmCache;
+      // (the cache the code is to run on: for a counted run of verify
+      // code the one of the claim engines, where the module is another)
+      auto        cache   = codeCache();
       const auto& options = impl->wasmConfig.vmOptions;
       // A transaction of a block, as opposed to a callback, a query or a
       // signature check.

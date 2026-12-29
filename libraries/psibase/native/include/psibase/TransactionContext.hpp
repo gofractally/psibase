@@ -22,6 +22,29 @@ namespace psibase
    struct TransactionContextImpl;
    struct VerifyCallOpen;
 
+   // WHAT THE NODE DRAWS FROM A COUNTED RUN OF VERIFY CODE besides what its
+   // calls to the node cost (doc/consensus/claims-build.md, 4.1): the
+   // chain's `setup` for each code the run calls, the first time the check
+   // enters it, and for each 64 KiB page of memory an instance of the
+   // check holds, the chain's page (a quarter of the `setup`, rounded
+   // down). The Rust node's `ClaimDraws`.
+   struct ClaimDraws
+   {
+      std::uint64_t setup = 0;
+      std::uint64_t page  = 0;
+
+      // The draws under a chain's pair
+      static constexpr ClaimDraws of(const claim_gas::Pair& pair)
+      {
+         return {.setup = pair.setup, .page = claim_gas::page(pair.setup)};
+      }
+      // Nothing for a code or a page: a run that has no transaction and so
+      // no pair. What it called and how many pages it held are counted all
+      // the same.
+      static constexpr ClaimDraws nothing() { return {}; }
+      friend bool                 operator==(const ClaimDraws&, const ClaimDraws&) = default;
+   };
+
    // WHAT THE CHECK OF A TRANSACTION'S PROOFS LEFT FOR ITS RUN
    // (doc/consensus/claims-build.md, 4.2, G6: a put that changes the
    // claim gas pair is held to the proofs of the transaction that makes
@@ -86,9 +109,26 @@ namespace psibase
       // is put back here when that call ends, however it ends. Only an
       // engine that counts gas has anything to put back: after a call
       // through any other cache this has no value. Without a value nothing
-      // is given and nothing is read. A service that runs under a gas
-      // limit calls no other service.
+      // is given and nothing is read. An index service, which runs under
+      // a gas limit, calls no other service; in a counted run of verify
+      // code the gas goes with a call between codes and comes back with
+      // what the called code left (NativeFunctions' callService).
       std::optional<std::uint64_t> fuel;
+      // THE COUNT OF A CLAIM'S RUN (countClaim; doc/consensus/claims-build.md,
+      // 4.1 and 4.4). The draws the node makes from the run's gas; what
+      // the run was given; how many codes it called (each drew a `setup`),
+      // which, by their hashes in the order they were first entered; and
+      // how many pages of memory its instances held, those they were made
+      // with and those the node found them grown by (each drew a page).
+      // Without draws no run of this context is a counted claim's.
+      // (NOTHING DRAWS A PAGE YET, so `claimPages` stays 0: the pages wait
+      // for the engine's library to say how many a module's memory
+      // declares, doc/consensus/cpp-follows.md.)
+      std::optional<ClaimDraws> claimDraws;
+      std::uint64_t             claimGiven  = 0;
+      std::uint64_t             claimCalled = 0;
+      std::uint64_t             claimPages  = 0;
+      std::vector<Checksum256>  claimCalledCodes;
       // For a test: the engine fails under the next call into a service,
       // once (the engine's own error, where the node would meet one).
       bool engineFailsNext = false;
@@ -223,6 +263,40 @@ namespace psibase
       // this action only. If it throws, the caller drops the context: what
       // the service did to its memory cannot be undone.
       void execAgain(std::uint64_t gas, const Action& act);
+
+      // THE NEXT RUN OF VERIFY CODE THIS CONTEXT MAKES IS COUNTED: it has
+      // `gas` and no more, across every code it enters, and the node draws
+      // from the same gas by `draws` (doc/consensus/claims-build.md, 4.1,
+      // 4.4). It runs on the engines that count a claim's gas
+      // (WasmCache::claims). What is left afterwards is in `fuel`: nothing
+      // left is a run over what it was given. The Rust node's
+      // `count_claim`.
+      //
+      // NO DOOR OF THIS NODE ASKS IT YET: a transaction's claim, a node's
+      // own pre-check and a service's question run as they did, on the
+      // engines that count nothing (doc/consensus/cpp-follows.md).
+      void countClaim(std::uint64_t gas, ClaimDraws draws);
+      // What a counted run that has ended left, apart from the pair it was
+      // made under. None: the run is not counted, or it is OVER what it
+      // was given (4.4): the engine stopped it for gas, a draw of the node
+      // was more than it had left, or it ended, in whatever way, with
+      // nothing left. Given one more than a limit, each of the three is so
+      // exactly where the run used more than the limit. The Rust node's
+      // `claim_run`.
+      std::optional<claim_gas::Run> claimRun() const;
+      // Draws `amount` from what a counted run has left, between two
+      // entries of its code (while an instance runs the gas is the
+      // instance's). A run that has less has none from here on, and is
+      // refused as a run over its budget is (claim_gas::Refusal::runOver,
+      // Cause::gas): the node's refusal and no abort of a service. Nothing
+      // where no gas is counted. The Rust node's `draw`.
+      void draw(unsigned __int128 amount);
+      // THE CACHE THE CODE THIS CONTEXT ENTERS IS COMPILED AND RUN ON: the
+      // thread's own, or, for a run of verify code named by its hash that
+      // is counted (countClaim), the cache of the engines that count a
+      // claim's gas (WasmCache::claims), on which a run has the gas it was
+      // given and no other.
+      WasmCache codeCache() const;
       void execCalledAction(uint64_t callerFlags, const Action& act, ActionTrace& atrace);
       void execCalledAction(uint64_t      callerFlags,
                             const Action& act,
@@ -355,4 +429,10 @@ namespace psibase
    // held to a floor of 1, so this refuses only a row put into a state by
    // hand: a second guard. The Rust node's check_room_for_claimed_code.
    void checkRoomForClaimedCode(const WasmConfigRow& limits);
+
+   // The refusal of a run of verify code that used more than it was given:
+   // the engine stopped it, or a draw of the node was more than it had
+   // left (Cause::gas, claim_gas::Refusal::runOver). The Rust node's
+   // `run_over`.
+   [[noreturn]] void failClaimRunOver();
 }  // namespace psibase

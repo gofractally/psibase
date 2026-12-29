@@ -14,6 +14,7 @@
 #include <psibase/UsageMeter.hpp>
 #include <psibase/WebSocket.hpp>
 #include <psibase/chainLimits.hpp>
+#include <psibase/claimDraws.hpp>
 #include <psibase/claims.hpp>
 #include <psibase/deploymentTree.hpp>
 #include <psibase/finally.hpp>
@@ -1472,20 +1473,29 @@ namespace psibase
    //   fails the event; one it may call is paid in gas before anything of
    //   the call is looked at, and its bytes inside it (chargeBytes).
    //
+   // And before all of these, A CALL TO THE NODE BY VERIFY CODE THAT IS
+   // COUNTED (claimGas) is paid before the call is looked at: also one
+   // the node then refuses, and one whose arguments lie outside the
+   // caller's memory. Not an abort, which ends the run. Its bytes are
+   // paid inside it (chargeCopied), once they are found inside the memory
+   // (doc/consensus/claims-build.md, 4.1, "The node's calls").
+   //
    // Nothing for any other execution: one test.
-#define HOST_ENTERS(name)                                                            \
-   do                                                                                \
-   {                                                                                 \
-      if (inAlloc || transactionContext.aborting || dbMode.indexThread) [[unlikely]] \
-      {                                                                              \
-         static constexpr index_gas::Rule rule = index_gas::rule(#name);             \
-         hostEnter(#name, rule);                                                     \
-      }                                                                              \
+#define HOST_ENTERS(name)                                                                        \
+   do                                                                                            \
+   {                                                                                             \
+      if (inAlloc || transactionContext.aborting || dbMode.indexThread || claimGas) [[unlikely]] \
+      {                                                                                          \
+         static constexpr index_gas::Rule rule = index_gas::rule(#name);                         \
+         hostEnter(#name, rule);                                                                 \
+      }                                                                                          \
    } while (false)
 
    void NativeFunctions::hostEnter(std::string_view name, index_gas::Rule rule)
    {
       const bool isAbort = name == "abortMessage";
+      if (claimGas && !isAbort)
+         claimCharge(claim_draws::call);
       if (inAlloc && !isAbort)
          fail(Cause::refused, std::string(name) + " was called while psibase_alloc runs");
       if (!isAbort && name != "emitEvent")
@@ -1510,6 +1520,26 @@ namespace psibase
       // any.)
       if (takeGas && !takeGas(*this, gas))
          fail(Cause::gas, "the event is out of gas");
+   }
+
+   void NativeFunctions::claimCharge(std::uint64_t gas)
+   {
+      // A run that has less has none from here on
+      if (takeGas && !takeGas(*this, gas))
+         failClaimRunOver();
+   }
+
+   void NativeFunctions::chargeCopied(std::uint64_t bytes)
+   {
+      if (claimGas) [[unlikely]]
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(bytes, claim_draws::byteCopied, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         claimCharge(gas);
+         return;
+      }
+      chargeBytes(bytes);
    }
 
    void NativeFunctions::chargeBytes(std::uint64_t bytes)
@@ -1557,7 +1587,7 @@ namespace psibase
       if (destSize > 0)
       {
          const auto count = std::min(bytes.size(), static_cast<std::size_t>(destSize));
-         chargeBytes(count);
+         chargeCopied(count);
          // The whole destination is the instance's, whatever is written
          auto room = bytesAt(dest, static_cast<std::uint32_t>(destSize));
          // (as memmove: what is delivered may be bytes of the same memory)
@@ -1572,7 +1602,7 @@ namespace psibase
       const auto count = std::min(bytes.size(), cap);
       if (count == 0)
          return static_cast<std::int64_t>(full) << 32;
-      chargeBytes(count);
+      chargeCopied(count);
       check(hasAlloc, Cause::alloc, "the service has no psibase_alloc");
       check(callerAlloc != nullptr && setRemainingStack != nullptr, Cause::node,
             "the engine gives a host function no way to the caller's psibase_alloc");
@@ -1753,7 +1783,7 @@ namespace psibase
    {
       HOST_ENTERS(writeConsole);
       const auto str = bytesAt(strPtr, len);
-      chargeBytes(str.size());
+      chargeCopied(str.size());
       // Console output goes to the trace and nowhere else
       if (!transactionContext.tracing)
          return;
@@ -1842,6 +1872,15 @@ namespace psibase
          if (__builtin_mul_overflow(std::uint64_t{data.size()}, index_gas::sha256Byte, &gas))
             gas = std::numeric_limits<std::uint64_t>::max();
          chargeGas(gas);
+      }
+      // A counted run of verify code: a hashed byte in place of a copied
+      // one, and nothing for the 32 bytes written
+      else if (claimGas) [[unlikely]]
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(std::uint64_t{data.size()}, claim_draws::byteHashed, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         claimCharge(gas);
       }
       // No check of the run's mode: the answer depends on the caller's
       // memory alone. The two ranges may overlap: the digest is complete
@@ -2020,6 +2059,21 @@ namespace psibase
          // is then told, with what the service passed to abortMessage.
          auto run = [&](ActionTrace& trace)
          {
+            // THE GAS GOES WITH THE CALL (doc/consensus/claims-build.md,
+            // 4.4, "The order of calls"): a run that is counted has one
+            // count, across every code it enters. What the caller has left
+            // is what the callee is given, from the first operator it
+            // runs, and what the callee leaves is the caller's again,
+            // however the call ended (a callee that used it all leaves the
+            // caller none).
+            const bool counted = tc.fuel.has_value();
+            if (counted && self.gasLeft)
+               tc.fuel = self.gasLeft(self);
+            auto handBack = psibase::finally{[&]
+                                             {
+                                                if (counted && tc.fuel && self.setGas)
+                                                   self.setGas(self, *tc.fuel);
+                                             }};
             try
             {
                tc.serviceAbort = false;
@@ -2095,7 +2149,7 @@ namespace psibase
    {
       HOST_ENTERS(call);
       const auto args = bytesAt(argsPtr, argsLen);
-      chargeBytes(args.size());
+      chargeCopied(args.size());
       // The arguments are read out of the caller's memory before anything
       // runs: the callee may be this instance, and its destination may lie
       // over them.
@@ -2121,7 +2175,7 @@ namespace psibase
    {
       HOST_ENTERS(setRetval);
       const auto data = bytesAt(dataPtr, len);
-      chargeBytes(data.size());
+      chargeCopied(data.size());
       currentActContext->actionTrace.rawRetval.assign(data.begin(), data.end());
       clearResult(*this);
    }
@@ -2207,7 +2261,9 @@ namespace psibase
    {
       HOST_ENTERS(exportHandles);
       const std::span<const char> data = bytesAt(dataPtr, len);
-      using Handles                    = std::vector<KvHandle>;
+      // (an index service is refused this call before it is looked at)
+      chargeCopied(data.size());
+      using Handles = std::vector<KvHandle>;
       check(psio::validate_strict<Handles>(psio::pssz{}, data).ok(), Cause::argument,
             "Expected list of handles");
       auto handles = psio::pssz_view<Handles>{data};
