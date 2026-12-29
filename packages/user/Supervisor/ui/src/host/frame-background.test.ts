@@ -5,13 +5,13 @@
 // host's word that an app sent a transaction in the background (the dock's top page, and no other window).
 // (The host here is a stand-in that records; the host itself: host-background.test.ts. IndexedDB is ./idb-fake.ts.)
 import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, isClientPluginRequest } from "@psibase/common-lib/messaging";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isDockBackgroundRequest } from "./background-dock";
 import { idbBackground } from "./background-store";
 import type { Channel, SubmitRequest } from "./host";
 import { fakeIndexedDb } from "./idb-fake";
-import { actionsOf, packTransaction } from "./transaction";
+import { NO_ARGUMENTS, accountNumber, actionsOf, packTransaction, packTransfer } from "./transaction";
 
 type Seen = { deps: { submit(request: SubmitRequest): Promise<unknown>; user: string }; attached: Channel[]; answered: [Channel, number, string][] };
 const hosts = vi.hoisted(() => ({ made: [] as unknown[] }));
@@ -138,6 +138,7 @@ const background = (channel: Channel, more: Partial<SubmitRequest> = {}): Submit
     app: "ex",
     origin: "ex",
     under: "ex",
+    fuel: 0,
     background: { words: WORDS },
     channel,
     ...more,
@@ -288,7 +289,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     it("a page's own transaction through that channel is as it was: no mark, no switch read", async () => {
         const page = await opened(DOCK, dock.window, "notes:1:main", { view: "notes" });
         const before = submits.length;
-        await hostOf(page).deps.submit({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
+        await hostOf(page).deps.submit({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
         expect(submits).toHaveLength(before + 1);
         expect("background" in submits.at(-1)!.transaction).toBe(false);
     });
@@ -296,7 +297,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     // (Not about the background: this file's frame is the one that reaches `sign`, so what `sign` hands the host is held here.)
     it("WHAT THE KEY STORE'S SIDE READ of the actions' answers is handed to the host that asked, with the block; said by nobody, it is not there", async () => {
         const page = await opened(DOCK, dock.window, "notes:2:main", { view: "notes" });
-        const own = (): SubmitRequest => ({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
+        const own = (): SubmitRequest => ({ actions: [{ service: "notes", method: "save", data: new Uint8Array([1]) }], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
         expect(await hostOf(page).deps.submit(own())).toEqual({ id: "", block: 5, floor: 5 });
         keyStoreSays.answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
         try {
@@ -311,7 +312,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
     it("THE DOOR'S ANSWER GOES WITH THE TRANSACTION to where it is handed on: the checked actions, as the person's", async () => {
         const page = await opened(DOCK, dock.window, "notes:3:main", { view: "notes" });
         const save = { service: "notes", method: "save", data: new Uint8Array([1]) };
-        await hostOf(page).deps.submit({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
+        await hostOf(page).deps.submit({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
         expect(submits.at(-1)!.checked).toMatchObject({ branch: "own", actions: actionsOf(packTransaction([{ sender: "alice", ...save }])) });
     });
 
@@ -328,7 +329,7 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
             // (Opened while the role is in use: its plugin is told the role from its start.)
             const page = await opened(DOCK, dock.window, "notes:4:main", { view: "notes" });
             const save = { service: "notes", method: "save", data: new Uint8Array([1]) };
-            const own = (): SubmitRequest => ({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, channel: page });
+            const own = (): SubmitRequest => ({ actions: [save], confirm: false, app: "notes", origin: "notes", under: undefined, fuel: 0, channel: page });
             const unasked = (): SubmitRequest => ({ ...own(), actions: [save, { service: "tokens", method: "credit", data: new Uint8Array([2]) }], confirm: true });
             const before = submits.length;
             // In a role indeed: the page's own send is handed on as told the role.
@@ -340,6 +341,108 @@ describe("THE FRAME'S OWN CHECK of a transaction sent in the background, where t
             say(DOCK, dock.window, { channel: "dock:2", action: "roles-use", id: 803, as: "alice" });
             await roles(803);
         }
+    });
+});
+
+// (Not about the background: the frame's own check of a page's transaction that comes with a FUEL PREFIX. Kept in this
+// file for its frame: the same stand-ins, an app's page at its own address, and each case a frame of its own.)
+describe("WHO BILLS, AT THE FRAME THAT SIGNS: read from the chain by the frame itself, with the user's token, by the door its other chain reads use", () => {
+    const number = (name: string) => accountNumber(name)!;
+    // (The node of a case is that case's: what this document fetches with is put back after each.)
+    const fetchBefore = globalThis.fetch;
+    afterEach(() => void vi.stubGlobal("fetch", fetchBefore));
+    /** A refill of alice's fuel as the plugins of `bills` and of the wallet build it. */
+    const refill = (bills: string) => [
+        {
+            service: "tokens",
+            method: "transfer",
+            data: packTransfer({
+                token: 1,
+                from: { trustee: number("alice"), beneficiary: number("alice"), kind: 0, tag: 0n },
+                to: { trustee: number(bills), beneficiary: number("alice"), kind: 31, tag: 0n },
+                amount: 700n,
+                memo: "Refilling resource buffer",
+                data: new Uint8Array(0),
+                flags: 0,
+                terms: 0,
+            }),
+        },
+        { service: bills, method: "refresh_res", data: NO_ARGUMENTS },
+    ];
+    /**
+     * THE NODE: who bills (`bills`: the body `transact` answers, or "refused": that request is refused), the billing
+     * token as the app named `meter` says it, and alice's first fuel with it (1000 units). `whoBills`: each time the
+     * first question was asked, as [address, the Authorization header].
+     */
+    const node = (world: { bills: unknown }) => {
+        const whoBills: [string, unknown][] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: unknown, init?: { body?: unknown; headers?: Record<string, string> }) => {
+                const body = String(init?.body);
+                const first = body === "query { billingService }";
+                if (first) whoBills.push([String(url), init?.headers?.Authorization]);
+                return {
+                    ok: !(first && world.bills === "refused"),
+                    text: async () =>
+                        first
+                            ? JSON.stringify(world.bills)
+                            : body.includes("history(")
+                              ? JSON.stringify({ data: { history: { edges: [{ node: { transfer: { tokenId: 1, to: { trustee: "meter", beneficiary: "alice", kind: 31, tag: "0" }, amount: "1000" } } }] } } })
+                              : JSON.stringify({ data: { getBillingConfig: { enabled: true, token: 1 } } }),
+                };
+            }),
+        );
+        return whoBills;
+    };
+    /** A page of `app` at its own address (a frame of its own), and its send of one own action behind a refill built for `bills`. */
+    const pageOf = async (app: string, bills = "meter") => {
+        const page = await opened(`https://${app}.${NETWORK}`, aWindow().window, "c");
+        const own = { service: app, method: "buy", data: new Uint8Array([1]) };
+        const send = () => hostOf(page).deps.submit({ actions: [...refill(bills), own], confirm: false, app, origin: app, under: undefined, fuel: 2, channel: page });
+        return { send };
+    };
+    const ANOTHERS = (app: string) => `host: an action of another service is not signed for a page of ${app} unasked`;
+
+    // THE FAULT: the frame takes who bills from the host that handed the transaction on (or from a name written down), and asks the chain nothing.
+    it("THE CHAIN NAMES AN APP: the frame asks `transact` itself, with the user's token, and a refill built for that app passes its check, which says two actions led", async () => {
+        const asked = node({ bills: { data: { billingService: "meter" } } });
+        const { send } = await pageOf("shop");
+        const before = submits.length;
+        await send();
+        expect([submits.length - before, (submits.at(-1)!.checked as { fuel?: number }).fuel, asked]).toEqual([1, 2, [[`https://transact.${NETWORK}/graphql`, "Bearer t"]]]);
+        // KEPT for the frame's life: the next send is checked without asking again.
+        await send();
+        expect([submits.length - before, asked.length]).toEqual([2, 1]);
+    });
+    // THE FAULT: a refill is whatever the sender marked as one: the frame holds the shape to no app, or to the app the prefix itself names.
+    it("a refill built for another app than the chain names to this frame is refused, whatever the host took it for", async () => {
+        node({ bills: { data: { billingService: "meter" } } });
+        const { send } = await pageOf("depot", "ledger");
+        const before = submits.length;
+        await expect(send()).rejects.toThrow("fuel: fuel action 2 is not meter.refresh_res");
+        expect(submits.length).toBe(before);
+    });
+    // THE FAULT: "the node refused" is kept as "nobody bills" (the refill never returns in this frame), or is taken for the usual app.
+    it("THE READ FAILS, THEN ANSWERS: refused (401 to a visitor, say) the prefix is another service's action and nothing is handed on; the next send asks again and is handed on", async () => {
+        const world = { bills: "refused" as unknown };
+        const asked = node(world);
+        const { send } = await pageOf("store");
+        const before = submits.length;
+        await expect(send()).rejects.toThrow(ANOTHERS("store"));
+        expect([submits.length - before, asked.length]).toEqual([0, 1]);
+        world.bills = { data: { billingService: "meter" } };
+        await send();
+        expect([submits.length - before, asked.length]).toEqual([1, 2]);
+    });
+    // THE FAULT: "nobody bills" is asked for again at every transaction, or a prefix is passed where nobody bills.
+    it("THE CHAIN SAYS NOBODY BILLS: the prefix is another service's action, and that answer is kept", async () => {
+        const asked = node({ bills: { data: { billingService: null } } });
+        const { send } = await pageOf("market");
+        const before = submits.length;
+        await expect(send()).rejects.toThrow(ANOTHERS("market"));
+        await expect(send()).rejects.toThrow(ANOTHERS("market"));
+        expect([submits.length - before, asked.length]).toEqual([0, 1]);
     });
 });
 

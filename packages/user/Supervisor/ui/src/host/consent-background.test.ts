@@ -5,13 +5,27 @@
 import { describe, expect, it } from "vitest";
 
 import { WORDS_MAX } from "./background";
-import { type Claims, type ConsentStores, type Evidence, checkHostTransaction, checkSubmit } from "./consent";
-import { KEY_PLAIN, accountNumber, actionsOf, packPublishAppKey, packTransaction } from "./transaction";
+import { type AutoFill, type Claims, type ConsentStores, type Evidence, checkHostTransaction, checkSubmit } from "./consent";
+import { KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, actionsOf, packPublishAppKey, packTransaction, packTransfer } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
 const packed = (actions: Act[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
+
+const refill = (change: Partial<Transfer> = {}): Transfer => ({
+    token: 1,
+    from: { trustee: n("alice"), beneficiary: n("alice"), kind: 0, tag: 0n },
+    to: { trustee: n("vserver"), beneficiary: n("alice"), kind: 31, tag: 0n },
+    amount: 801n,
+    memo: "Refilling resource buffer",
+    data: new Uint8Array(0),
+    flags: 0,
+    terms: 0,
+    ...change,
+});
+const fuel = (change: Partial<Transfer> = {}): Act[] => [act("tokens", "transfer", packTransfer(refill(change))), act("vserver", "refresh_res", NO_ARGUMENTS)];
+const AUTO: AutoFill = { token: 1, capacity: 1000n, thresholdPercent: 20 };
 
 const WORDS = "cancel order 7 at its time";
 /** Who has the switch on, as `<user> <app>`. The default: alice, for ex. */
@@ -20,13 +34,16 @@ const world = (options: { on?: string[] | "no reader"; entered?: Record<string, 
     const on = options.on ?? ["alice ex"];
     const stores: ConsentStores = {
         enteredAs: async (app) => (options.entered ? options.entered[app] : "alice"),
+        // (Who bills on the chain of these tests, as this place's own reader answers it: the app the refill above is built for.)
+        billing: async () => (asked.push("who bills"), "vserver"),
+        autoFill: async () => ({ ok: true, setting: AUTO }),
         ownKeys: async () => ({ firstContact: "03".repeat(65), plain: "02".repeat(33), extended: "02".repeat(65) }),
         ...(on === "no reader" ? {} : { background: async (user: string, app: string) => (asked.push(`${user} ${app}`), on.includes(`${user} ${app}`)) }),
     };
     return { stores, asked };
 };
 /** A background transaction of ex's plugin as the host hands it on: through a page of ex that the dock carries. */
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "ex", shell: "home", opener: "ex", under: "ex", confirm: false, background: { words: WORDS }, ...change });
+const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "ex", shell: "home", opener: "ex", under: "ex", fuel: 0, confirm: false, background: { words: WORDS }, ...change });
 const NOT_TOLD = "no page of ex is open in Home, where the person is told of each transaction sent in the background";
 const check = async (actions: Act[], change: Partial<Claims> = {}, options: Parameters<typeof world>[0] = {}) => {
     const result = await checkHostTransaction(packed(actions), claims(change), world(options).stores);
@@ -115,6 +132,26 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
         expect(await check([act("ex", "cancel"), publish])).toMatch(/^a publication rides a transaction the person is making, never one sent in the background$/);
     });
 
+    it("REFUSED: A FUEL PREFIX, in its pinned shape or not: nothing buys fuel in the background. Said before the auto-fill setting or the switch is read", async () => {
+        const NEEDS_FUEL = /^it needs fuel: a refill is not bought in the background$/;
+        const refilled = [...fuel(), act("ex", "cancel")];
+        // The pinned shape, which the same transaction is signed with when a page asked for it (no mark, under nothing).
+        expect(await check(refilled, { fuel: 2, under: undefined, background: undefined })).toBe("own");
+        const { stores, asked } = world();
+        let settingRead = 0;
+        const counted: ConsentStores = { ...stores, autoFill: async (user, app) => (++settingRead, stores.autoFill!(user, app)) };
+        const pinned = await checkHostTransaction(packed(refilled), claims({ fuel: 2 }), counted);
+        expect(!pinned.ok && pinned.why).toMatch(NEEDS_FUEL);
+        // Nothing was read for it: not who bills, not the person's auto-fill setting, not the switch.
+        expect({ settingRead, read: asked }).toEqual({ settingRead: 0, read: [] });
+        // Not in the pinned shape: the same words (a background transaction's fuel is not judged, it is refused).
+        expect(await check([...fuel({ memo: "pay bob" }), act("ex", "cancel")], { fuel: 2 })).toMatch(NEEDS_FUEL);
+        // One leading action marked as fuel: the same.
+        expect(await check(refilled, { fuel: 1 })).toMatch(NEEDS_FUEL);
+        // Unmarked, the two are another service's actions.
+        expect(await check(refilled)).toMatch(/another service is not sent in the background/);
+    });
+
     it("ONLY FROM A PAGE THE DOCK CARRIES, under the dock's session: the person is told there. From the app's page at its own address, never, though the app is entered there and its switch is on", async () => {
         expect(await check(cancel, { shell: "home" }, { entered: { home: "alice" } })).toBe("background");
         expect(await check(cancel, { shell: "home" }, { entered: { ex: "alice" } })).toMatch(/^not-signed-in: home is not entered as alice/);
@@ -127,7 +164,7 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
 });
 
 describe("the mark as each place that hands a transaction on carries it (`checkSubmit`)", () => {
-    const tx = { actions: cancel, confirm: false, under: "ex", opener: "ex" };
+    const tx = { actions: cancel, confirm: false, under: "ex", fuel: 0, opener: "ex" };
     it("with the mark: BACKGROUND; without it the same transaction is refused as before", async () => {
         const { stores } = world();
         expect((await checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", stores, "home")).branch).toBe("background");

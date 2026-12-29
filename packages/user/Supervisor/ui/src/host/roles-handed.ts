@@ -4,7 +4,12 @@
 // the actions, and the person approves them on the dock's sheet. So what the dock is handed IS what the person is
 // asked about, and it is held to the door's answer:
 //
-//   the actions   the door's checked ones, byte for byte, all of them and no other (`passedBy`);
+//   the actions   the door's checked ones, byte for byte, all of them and no other (`passedBy`), BUT FOR A REFILL
+//                 THE DOOR PASSED IN FRONT (`Checked.fuel`: the leading actions the door itself held to the pinned
+//                 shape of a refill, for the billing app it read from the chain). Those are not handed on: they
+//                 fill the PERSON's fuel for a send that now goes out as the role's, and the dock's own send as the
+//                 person pays for itself. The count is the DOOR'S and no other: a count the send carries leaves
+//                 nothing out;
 //   who added     each action with the app whose plugin built it: the app of its service (./consent.ts `ownerOf`: a
 //                 service that names a front is its front's). The door passes an action only as the page's app's, as
 //                 an app's whose plugin said the person allowed it (the broker's `joined`), or as the app's under
@@ -36,8 +41,16 @@ export type Handed = { actions: (Action & { by: string })[]; joined: Joined[] };
  * What of `t`, sent from a page of `page`, is handed to the dock; or why nothing is (`no`).
  * `passed`: the door's answer, asked about ALL the actions, as COPIES made here: the copies
  * that were asked about are the ones handed on, so nothing changes between the question and the hand-over.
+ * `lead`: how many leading actions THE DOOR passed as a refill (`Checked.fuel`); they are asked about with the rest
+ * and left out of what is handed. Not the send's own count, which is read nowhere here.
  */
-export const handedInRole = (t: SentInRole, page: string, passed: (actions: readonly Action[]) => boolean, owner: (service: string) => string = ownerOf): { no: string } | Handed => {
+export const handedInRole = (
+    t: SentInRole,
+    page: string,
+    passed: (actions: readonly Action[]) => boolean,
+    owner: (service: string) => string = ownerOf,
+    lead = 0,
+): { no: string } | Handed => {
     const no = whyNotHanded(t);
     if (no) return { no };
     const all = t.actions.map((a) => ({ service: a.service, method: a.method, data: a.data.slice() }));
@@ -48,7 +61,9 @@ export const handedInRole = (t: SentInRole, page: string, passed: (actions: read
     }
     if (t.under !== undefined) joined.push({ service: t.under, how: "standing" });
     if (!passed(all)) return { no: NOT_THE_CHECKED };
-    const actions = all.map((a) => ({ ...a, by: owner(a.service) }));
+    // (A refill leads a send that has actions of its own: a count that leaves none is no door's answer.)
+    if (!Number.isInteger(lead) || lead < 0 || lead >= all.length) return { no: NOT_THE_CHECKED };
+    const actions = all.slice(lead).map((a) => ({ ...a, by: owner(a.service) }));
     const added = new Set(joined.map((j) => j.service));
     if (added.size !== joined.length || added.has(page)) return { no: NOT_THE_CHECKED };
     if (actions.some((a) => a.by !== page && !added.has(a.by))) return { no: NOT_THE_CHECKED };
@@ -74,10 +89,11 @@ export const passedBy =
 /**
  * WHAT THE DOCK IS ASKED WITH for a send from a page of `page`, made by a plugin that was told `told`.
  * Told no role: the dock is asked with nothing (it says whether a role is in use; where one is, the send is not
- * taken). Told a role: what `handedInRole` hands, held to the door's answer `checked`; or nothing, and why (`no`).
+ * taken). Told a role: what `handedInRole` hands, held to the door's answer `checked` (a refill it passed in front
+ * left out, by ITS count); or nothing, and why (`no`).
  */
 export const forDock = (t: SentInRole, page: string, user: string, told: string | null | undefined, checked: Checked | undefined): Handed & { no: string | undefined } => {
     if (!told) return { no: whyNotHanded(t), actions: [], joined: [] };
-    const handed = handedInRole(t, page, passedBy(checked, user));
+    const handed = handedInRole(t, page, passedBy(checked, user), ownerOf, checked?.fuel ?? 0);
     return "no" in handed ? { no: handed.no, actions: [], joined: [] } : { no: undefined, ...handed };
 };

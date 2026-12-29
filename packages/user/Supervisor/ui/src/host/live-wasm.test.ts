@@ -37,7 +37,7 @@ const turns = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const QUERY = new Uint8Array([0, 0xff, 0x80, 0xc3, 0x28]);
 const answerOf = (text: string) => new Uint8Array([...QUERY, ...new TextEncoder().encode(text)]);
 
-/** A host for nobody (no socket) whose app `board` has the plugin at `plugin`. `more`: what a test's host has besides. */
+/** A host for nobody (no fuel, no socket) whose app `board` has the plugin at `plugin`. `more`: what a test's host has besides. */
 const made = (plugin: string, more: Partial<HostDeps> = {}) => {
     const host = new ClientHost({
         user: "",
@@ -259,7 +259,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
     const OFF = `host: no page asked for this transaction: "Background transactions" is not switched on for board as alice on this device`;
     type Timer = { run: () => void; ms: number; cleared: boolean; real?: ReturnType<typeof setTimeout> };
 
-    /** A host for alice (no node) whose app `board` has the plugin, with a page of it open in the dock. */
+    /** A host for alice (no fuel app, no node) whose app `board` has the plugin, with a page of it open in the dock. */
     const signedIn = async () => {
         const clock = { now: T0 };
         const timers: Timer[] = [];
@@ -367,6 +367,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
                 app: "board",
                 origin: "board",
                 under: "board",
+                fuel: 0,
                 background: { words: WORDS },
                 channel: h.channel,
             },
@@ -479,7 +480,7 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
 // broker's own packing of that answer into `Applied` (rust/psibase_broker/src/wasm.rs, `host_reply`), and the
 // plugin's reading of it. STOOD IN FOR: whoever signs and pushes (`submit`), which says what EVERY action of the
 // pushed transaction answered, in bytes, as supervisor.ts hands it to the host (`Submitted.answers`).
-// NOT SHOWN HERE: an action another app's plugin joined.
+// NOT SHOWN HERE: fuel in front of the plugin's actions (the fuel app's plugin and the wallet's), and an action another app's plugin joined.
 describe.skipIf(!built)("what a plugin's own actions answered, through the real supervisor.wasm and a real plugin", () => {
     /** What the first action of a pushed transaction answers here: a number that is another in each of its bytes, so that bytes turned or cut are not it. */
     const NUMBER = 0x01020304;
@@ -494,7 +495,7 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
     const EXTENDED = "03" + hexOf(new TextEncoder().encode("extended this".padEnd(64, ".")));
 
     /**
-     * A host for alice (no node) whose app `board` has the plugin, with the board's own page open.
+     * A host for alice (no fuel app, no node) whose app `board` has the plugin, with the board's own page open.
      * `answers`: what whoever signs and pushes says each action of the pushed transaction answered; undefined: it
      * does not say. `vault`: this browser's vault says the account's keys, so THE HOST'S OWN ACTION (the account's
      * row, `key-roots.publishAccount`) rides the transaction after the plugin's, as in host-answers.test.ts.

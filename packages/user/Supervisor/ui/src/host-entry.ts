@@ -164,8 +164,9 @@ const host = createClientPluginHost(
                 const { submitInRole } = await import("./host/roles-submit");
                 callAnswer = (await import("./host/roles-submit")).callAnswer;
                 // WHAT THE DOCK IS HANDED IS HELD TO THE DOOR'S ANSWER (host/roles-handed.ts): the checked actions and no
-                // other, each with the app whose plugin added it. (What may not be handed over is not: the dock is asked
-                // with nothing, and refuses it in words.)
+                // other, each with the app whose plugin added it; a refill the door passed in front is left out by the
+                // door's own count. (What may not be handed over is not: the dock is asked with nothing, and refuses it
+                // in words.)
                 const hand = (await import("./host/roles-handed")).forDock(transaction, app, user, told, checked);
                 const answer = await submitInRole(
                     {
