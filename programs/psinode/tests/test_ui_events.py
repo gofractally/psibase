@@ -2207,13 +2207,16 @@ class TestUiEvents(unittest.TestCase):
             sub, block, status, body = await result(ws)
             self.assertEqual((sub, status, body), (7, 401, b'invalid_token'))
             self.assertTrue(0 < low <= block <= await head(), block)
-        async def who(ws, sub):
-            # Whom a query WITHOUT a token on this socket is read as
+        async def answered(ws, sub):
+            # A query WITHOUT a token on this socket, of the emitter and
+            # for the chain's head: the next frame is its answer, 200,
+            # under its number. From the next block on the socket is sent
+            # the emitter's events under that number, those that whoever
+            # the query was read as may be sent
             await ws.send(request(
-                query=Query(sub, emitter, target='/common/whoami', method='GET')))
-            got, _, status, body = await result(ws)
+                query=Query(sub, emitter, target='/common/tapos/head', method='GET')))
+            got, _, status, _ = await result(ws)
             self.assertEqual((got, status), (sub, 200))
-            return json.loads(body)['account']
 
         alice_token = transact.login('alice')
         given_up = transact.login('bob')
@@ -2239,8 +2242,12 @@ class TestUiEvents(unittest.TestCase):
                 text = 'still told %d' % n
                 await push('priv', {'bit': 0, 'audience': ['alice'], 'text': text})
                 self.assertEqual(await events(ws), (0, [text]))
-            # A query WITHOUT a token is read as alice, as before
-            self.assertEqual(await who(ws, 8), 'alice')
+            # A query WITHOUT a token is read as alice, as before: what
+            # the emitter emits for alice alone comes under the query's
+            # number
+            await answered(ws, 8)
+            await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'alice alone'})
+            self.assertEqual(await events(ws), (8, ['alice alone']))
 
         # AS THE FIRST MESSAGE OF A CONNECTION, which is nobody's yet
         for n, token in enumerate(not_taken):
@@ -2248,10 +2255,17 @@ class TestUiEvents(unittest.TestCase):
                 await refused(ws, token)
                 # No subscription was made for the query: a public event of
                 # the emitter brings this socket nothing, and the next
-                # thing on it is the answer to its next query, which is
-                # read as nobody
+                # thing on it is the answer to its next query
                 await push('pub', {'bit': 0, 'text': 'public %d' % n})
-                self.assertIsNone(await who(ws, 8))
+                await answered(ws, 8)
+                # which is read as nobody: what the emitter emits for bob
+                # alone and for alice alone brings the socket nothing, and
+                # what it emits for everybody after them comes, under the
+                # query's number, so the silence is not a dead socket's
+                await push('priv', {'bit': 0, 'audience': ['bob'], 'text': 'bob alone %d' % n})
+                await push('priv', {'bit': 0, 'audience': ['alice'], 'text': 'alice alone %d' % n})
+                await push('pub', {'bit': 0, 'text': 'for all %d' % n})
+                self.assertEqual(await events(ws), (8, ['for all %d' % n]))
 
     @testutil.psinode_test
     async def test_a_guests_token_the_node_does_not_take_closes_its_socket_like_an_accounts(
