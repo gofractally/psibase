@@ -1,5 +1,8 @@
 ;; return_call_indirect: to a small function, to one with a larger frame, to
 ;; one of another type, to an empty slot and past the end of the table.
+;; `via` has two parameters and names a type of one, so its tail call is a
+;; call followed by a return: the function in the slot is entered with what
+;; `via` was entered with less the cost of `via`, as by `via_call`.
 ;; Costs: $inc 28, $big 280, $add 32, via 32, via_call 32.
 (module
   (type $unary (func (param i32) (result i32)))

@@ -218,8 +218,8 @@ fn get_code(tc: &TransactionContext, named: Named, called: bool) -> Result<(Code
 
 /// THE STACK SETTING OF A SET OF LIMITS, against the engine. The engine's
 /// limit of the native stack is of one entry into a service, and the
-/// budget has to be what runs out first: 10 native bytes for a byte of
-/// budget within 160 MiB, under every code version
+/// budget has to be what runs out first: 8 native bytes for a byte of
+/// budget within 128 MiB, under every code version
 /// (doc/consensus/tail-calls.md, section 5). That says `max_stack_bytes`
 /// is at most 16 MiB, which the ceiling of that limit says already
 /// wherever a row of limits comes into a state a node holds: a block's
