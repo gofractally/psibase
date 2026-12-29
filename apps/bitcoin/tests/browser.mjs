@@ -696,10 +696,13 @@ await step(a, 'SHE ALLOWS THE APP TO START HER PAYMENTS OUT. "Allow", under "You
     await f.getByTestId("move-out-amount").fill("0.003");
     await f.getByTestId("move-out-ask").click();
     await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
+    // (Back to the Bridge screen, where the line is: a tab, which sends nothing.)
+    await f.getByTestId("tab-bridge").click();
     // NOTHING IS PRESSED FROM HERE. FAULT CAUGHT: the plugin does not start the batch (the line would wait for her,
     // with "Start it now"); it is started as a transaction Home must ask about (a sheet would be up, and the line
-    // would wait); Home is not told what was sent in her name.
-    const line = await shows("the withdrawal, in a batch the app started itself", async () => (await inProgress())[0] ?? "", (have) => /^Withdraw 0\.003 batch \d+, signed 0 of 3$/.test(have), 90000);
+    // would wait); Home is not told what was sent in her name. (The providers' daemons sign as soon as the batch is
+    // made, so the line may already say that one or two of them have.)
+    const line = await shows("the withdrawal, in a batch the app started itself", async () => (await inProgress())[0] ?? "", (have) => /^Withdraw 0\.003 batch \d+, signed [0-3] of 3/.test(have), 90000);
     const told = await shows("Home's notice of it", homeTold, (have) => have !== null && typeof have === "object", 30000);
     check(told.what === "Bitcoin submitted a transaction in the background", `Home's notice says "${told.what}"`);
     check(told.said === "Start the Bitcoin payment that pays your withdrawal", `the app's words in Home's notice are "${told.said}"`);

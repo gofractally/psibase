@@ -54,11 +54,23 @@ impl Config {
 /// is left alone before it is offered again: 1 after its first refusal,
 /// then 2, 4, and so on to 64. A refusal is one request's: the others are
 /// signed and published all the same.
+///
+/// And the owners that were not told of a signature that is published: a
+/// telling sent in a transaction of its own that the chain refused. The
+/// request is not shown to this provider again, so the telling is kept
+/// here and sent again, as seldom as a refused signature is offered again,
+/// and given up at its eighth refusal (some seven minutes of looks every
+/// three seconds): whoever waits for the payment then collects the
+/// signatures with a press. Kept in memory only: a daemon that is started
+/// again tells nobody of what it published before.
 #[derive(Default)]
 struct Refused {
     /// By request: how often it was refused, and for how many more looks
     /// it is left alone.
     requests: BTreeMap<u64, (u32, u32)>,
+    /// By request: the telling its owner did not take, how often it was
+    /// refused, and for how many more looks it is left alone.
+    untold: BTreeMap<u64, (Action, u32, u32)>,
 }
 impl Refused {
     /// Whether `id` is left alone this look.
@@ -75,6 +87,30 @@ impl Refused {
         let times = self.requests.get(&id).map_or(0, |(times, _)| *times) + 1;
         self.requests
             .insert(id, (times, 1u32 << (times - 1).min(6)));
+    }
+    /// The owner did not take `telling` of request `id`, sent alone:
+    /// whether it is kept to be sent again (not at its eighth refusal).
+    fn not_told(&mut self, id: u64, telling: &Action) -> bool {
+        let times = self.untold.get(&id).map_or(0, |(_, times, _)| *times) + 1;
+        if times >= 8 {
+            self.untold.remove(&id);
+            return false;
+        }
+        self.untold
+            .insert(id, (telling.clone(), times, 1u32 << (times - 1)));
+        true
+    }
+    /// The tellings to send again this look.
+    fn to_tell(&mut self) -> Vec<(u64, Action)> {
+        let mut due = vec![];
+        for (id, (telling, _, left)) in self.untold.iter_mut() {
+            if *left > 0 {
+                *left -= 1;
+            } else {
+                due.push((*id, telling.clone()));
+            }
+        }
+        due
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -309,6 +345,23 @@ fn pass(
             return Err("Published public key differs from local custody key".into());
         }
     }
+    // OWNERS NOT TOLD YET of a signature that is published are told
+    // again (`Refused`), each in a transaction of its own.
+    for (id, telling) in refused.to_tell() {
+        let owner = &telling.0;
+        match publish(std::slice::from_ref(&telling)) {
+            Ok(()) => {
+                refused.untold.remove(&id);
+                println!("Told {owner} of request {id}");
+            }
+            Err(e) if refused.not_told(id, &telling) => {
+                eprintln!("{owner} was not told of request {id}: {e}");
+            }
+            Err(e) => {
+                eprintln!("{owner} was not told of request {id}, and is told no more: {e}");
+            }
+        }
+    }
     let mut first_refusal = None;
     let requests = s["requests"].as_array().ok_or("Missing signing requests")?;
     // (A refused request that waits no longer is forgotten.)
@@ -374,9 +427,33 @@ fn pass(
         // refuses with the owner told is sent again as the publication
         // alone. (Which of the two it refused is not asked: where it was
         // the publication, this one is refused too.)
-        if let (Err(e), Some((owner, ..))) = (&sent, &telling) {
+        //
+        // AND THE OWNER IS THEN TOLD ALL THE SAME, in a transaction of its
+        // own, whatever became of the publication: a request whose
+        // signature is published is not shown to this provider again, so
+        // nothing later would tell. (Taken alone: the owner finds it
+        // published. Refused because somebody published this signature
+        // first, which anybody who has seen it may: the owner finds that
+        // one. The two refusals cannot be told apart here, so the owner
+        // is told after both.) A TELLING THE CHAIN REFUSES ALONE IS KEPT
+        // and sent again at later looks (`Refused`).
+        if let (Err(e), Some(telling)) = (&sent, &telling) {
+            let owner = &telling.0;
             eprintln!("Request {id} was not taken with {owner} told ({e}): published alone");
             sent = publish(std::slice::from_ref(&publication));
+            match publish(std::slice::from_ref(telling)) {
+                Ok(()) => {
+                    refused.untold.remove(&id);
+                }
+                Err(e) => {
+                    refused.not_told(id, telling);
+                    eprintln!("{owner} was not told of request {id}: {e}");
+                }
+            }
+        } else if telling.is_some() && sent.is_ok() {
+            // (Taken with the owner told: a telling kept from an earlier
+            // look, where the publication was refused, is not sent again.)
+            refused.untold.remove(&id);
         }
         // A refusal is this request's alone: the others are still signed.
         if let Err(e) = sent {
@@ -792,37 +869,228 @@ mod tests {
         ended.unwrap();
         assert_eq!(names(&sent), [[("signhash", "publishKey")]]);
     }
-    /// A TELLING NEVER HOLDS A SIGNATURE BACK. A transaction the chain
-    /// refuses with the owner told is sent again at once as the
-    /// publication alone, the same signature; taken so, nothing is kept
-    /// against the request. Where the chain refuses that too it is ONE
-    /// refusal of the request's: it is left alone for one look, as any
-    /// refused signature.
+    /// A TELLING NEVER HOLDS A SIGNATURE BACK, AND IS NOT LOST WITH IT. A
+    /// transaction the chain refuses with the owner told is sent again at
+    /// once as the publication alone, the same signature, and then the
+    /// owner is told in a transaction of its own: a published request is
+    /// not shown to the provider again, so nothing later would tell.
+    /// Taken so, nothing is kept against the request, whatever the owner
+    /// did with its telling (a telling it refused is kept, to be sent
+    /// again: the test after this one). Where the chain refuses the
+    /// publication alone too it is ONE refusal of the request's: it is
+    /// left alone for one look, as any refused signature; the owner is
+    /// told all the same (somebody else may have published that signature
+    /// first).
     ///
     /// The faults this catches: an owner whose action aborts (or costs
     /// more than a transaction may) keeping its signatures from being
     /// published at all; the publication sent a second time where the
-    /// first was taken; a refusal counted twice.
+    /// first was taken; a refusal counted twice; an owner never told of a
+    /// signature that was published alone (with two signers up, its
+    /// payment would wait for somebody to collect the signatures by
+    /// hand); a telling's refusal counted against the request.
     #[test]
-    fn a_transaction_refused_with_the_owner_told_is_sent_again_as_the_publication_alone() {
+    fn a_transaction_refused_with_the_owner_told_is_sent_again_apart_the_publication_first() {
         let body = snapshot_of(MINE, MINE);
         let both = [("signhash", "publishSig"), ("btc", "sigPublished")];
         let alone = [("signhash", "publishSig")];
-        // The chain takes no transaction that tells.
+        let telling = [("btc", "sigPublished")];
+        let apart = [both.to_vec(), alone.to_vec(), telling.to_vec()];
+        // (What is kept of a telling: how often it was refused, and for
+        // how many looks it is left alone.)
+        let kept = |refused: &Refused| -> Vec<(u64, u32, u32)> {
+            refused
+                .untold
+                .iter()
+                .map(|(id, (_, times, left))| (*id, *times, *left))
+                .collect()
+        };
+        // The chain takes no transaction of two actions.
         let (ended, sent, refused) = told(&["btc"], &body, &|actions| actions.len() == 1);
         ended.unwrap();
-        assert_eq!(names(&sent), [both.to_vec(), alone.to_vec()]);
+        assert_eq!(names(&sent), apart);
         assert_eq!(sent[0][0], sent[1][0]);
+        assert_eq!(sent[0][1], sent[2][0]);
         assert!(refused.requests.is_empty());
-        // The chain takes neither.
+        assert!(refused.untold.is_empty());
+        // The chain takes nothing that tells: the signature is published,
+        // and nothing is kept against the request. The telling is kept,
+        // to be sent again after one look.
+        let (ended, sent, refused) = told(&["btc"], &body, &|actions| {
+            actions.iter().all(|(_, method, _)| *method == "publishSig")
+        });
+        ended.unwrap();
+        assert_eq!(names(&sent), apart);
+        assert!(refused.requests.is_empty());
+        assert_eq!(kept(&refused), [(9, 1, 1)]);
+        assert_eq!(refused.untold[&9].0, sent[2][0]);
+        // The chain takes no publication (somebody published the signature
+        // first) and takes the telling: one refusal of the request's.
+        let (ended, sent, refused) = told(&["btc"], &body, &|actions| {
+            actions
+                .iter()
+                .all(|(_, method, _)| *method == "sigPublished")
+        });
+        assert_eq!(ended.unwrap_err().to_string(), "request 9: refused");
+        assert_eq!(names(&sent), apart);
+        assert_eq!(refused.requests.get(&9), Some(&(1, 1)));
+        assert!(refused.untold.is_empty());
+        // The chain takes none of the three.
         let (ended, sent, refused) = told(&["btc"], &body, &|_| false);
         assert_eq!(ended.unwrap_err().to_string(), "request 9: refused");
-        assert_eq!(names(&sent), [both.to_vec(), alone.to_vec()]);
+        assert_eq!(names(&sent), apart);
         assert_eq!(refused.requests.get(&9), Some(&(1, 1)));
+        assert_eq!(kept(&refused), [(9, 1, 1)]);
         // (Taken with the owner told: sent once.)
         let (ended, sent, _) = told(&["btc"], &body, &|_| true);
         ended.unwrap();
         assert_eq!(names(&sent), [both.to_vec()]);
+        // (A provider that names no owner tells nobody, refused or not.)
+        let (ended, sent, _) = told(&[], &body, &|_| false);
+        assert_eq!(ended.unwrap_err().to_string(), "request 9: refused");
+        assert_eq!(names(&sent), [alone.to_vec()]);
+    }
+    /// AN OWNER THAT DID NOT TAKE ITS TELLING IS TOLD AGAIN. The signature
+    /// is published and the request is shown to the provider no more, so
+    /// the telling the chain refused alone is kept and sent again, in a
+    /// transaction of its own: after 1 look, then 2, 4 and so on to 64,
+    /// and no more after its eighth refusal. Taken, it is sent no more.
+    /// And where the PUBLICATION was refused too, the request is offered
+    /// again: taken then with the owner told, the kept telling is dropped.
+    ///
+    /// The faults this catches: a telling refused once and never sent
+    /// again (with two signers up, the payment waits for somebody to
+    /// collect the signatures by hand); a telling sent at every look, or
+    /// for ever, to an owner that refuses it (a refused transaction every
+    /// three seconds, at the provider's cost); a telling sent again after
+    /// the owner took it, alone or with the publication.
+    #[test]
+    fn an_owner_not_told_is_told_again_less_and_less_often_and_no_more_after_eight_refusals() {
+        let (mut c, secret, mut journal, _) = provider();
+        c.tell = vec!["btc".into()];
+        let body = snapshot_of(MINE, MINE);
+        // (Its signature published, the request is shown no more.)
+        let mut shown_no_more: Value = serde_json::from_str(&body).unwrap();
+        shown_no_more["requests"] = json!([]);
+        let shown_no_more = shown_no_more.to_string();
+        // One look: the transactions it sent, at a chain that takes a
+        // transaction or not as `takes` says.
+        let look = |body: &str,
+                    takes: &dyn Fn(&[Action]) -> bool,
+                    journal: &mut Journal,
+                    refused: &mut Refused| {
+            let mut sent = vec![];
+            let _ = pass(&c, body, &secret, journal, refused, &mut |actions| {
+                sent.push(actions.to_vec());
+                match takes(actions) {
+                    true => Ok(()),
+                    false => Err("refused".into()),
+                }
+            });
+            sent
+        };
+        let publications =
+            |actions: &[Action]| actions.iter().all(|(_, method, _)| *method == "publishSig");
+        let telling: Action = ("btc".into(), "sigPublished", json!({"request": 9}));
+        let told_alone = [vec![telling.clone()]];
+
+        // PUBLISHED ALONE, AND THE OWNER TAKES NO TELLING: its first
+        // refusal. Seven more follow, after 1, 2, 4 ... 64 looks.
+        let mut refused = Refused::default();
+        let sent = look(&body, &publications, &mut journal, &mut refused);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2], told_alone[0]);
+        let mut left_alone = vec![];
+        for _ in 0..7 {
+            let mut looks = 0;
+            loop {
+                let sent = look(&shown_no_more, &publications, &mut journal, &mut refused);
+                if !sent.is_empty() {
+                    assert_eq!(sent, told_alone);
+                    break;
+                }
+                looks += 1;
+                assert!(looks <= 64, "the telling is not sent again");
+            }
+            left_alone.push(looks);
+        }
+        assert_eq!(left_alone, [1, 2, 4, 8, 16, 32, 64]);
+        // THE EIGHTH REFUSAL WAS ITS LAST: the owner is told no more, even
+        // where it would take the telling now.
+        assert!(refused.untold.is_empty());
+        for _ in 0..130 {
+            assert!(look(&shown_no_more, &|_| true, &mut journal, &mut refused).is_empty());
+        }
+
+        // TAKEN AT THE NEXT TELLING, it is sent no more.
+        let mut refused = Refused::default();
+        assert_eq!(
+            look(&body, &publications, &mut journal, &mut refused).len(),
+            3
+        );
+        assert!(look(&shown_no_more, &|_| true, &mut journal, &mut refused).is_empty());
+        assert_eq!(
+            look(&shown_no_more, &|_| true, &mut journal, &mut refused),
+            told_alone
+        );
+        assert!(refused.untold.is_empty());
+        for _ in 0..4 {
+            assert!(look(&shown_no_more, &|_| true, &mut journal, &mut refused).is_empty());
+        }
+
+        // THE PUBLICATION WAS REFUSED TOO: the request is offered again.
+        // Taken with the owner told, the telling kept from before is
+        // dropped. (Two looks on, both are due: the chain refuses the
+        // telling alone once more, and takes the two together.)
+        let mut refused = Refused::default();
+        assert_eq!(look(&body, &|_| false, &mut journal, &mut refused).len(), 3);
+        assert!(look(&body, &|_| false, &mut journal, &mut refused).is_empty());
+        let sent = look(
+            &body,
+            &|actions| actions.len() == 2,
+            &mut journal,
+            &mut refused,
+        );
+        assert_eq!(
+            names(&sent),
+            [
+                vec![("btc", "sigPublished")],
+                vec![("signhash", "publishSig"), ("btc", "sigPublished")]
+            ]
+        );
+        assert!(refused.untold.is_empty());
+        assert!(refused.requests.is_empty());
+
+        // AND TAKEN ALONE AFTER THE PUBLICATION, at a look where the kept
+        // telling is not due, it is dropped the same. (Refused three times
+        // by then, it waits four looks; the request, refused twice, is
+        // offered again after two.)
+        let mut refused = Refused::default();
+        assert_eq!(look(&body, &|_| false, &mut journal, &mut refused).len(), 3);
+        assert!(look(&body, &|_| false, &mut journal, &mut refused).is_empty());
+        assert_eq!(look(&body, &|_| false, &mut journal, &mut refused).len(), 4);
+        for _ in 0..2 {
+            assert!(look(&body, &|_| false, &mut journal, &mut refused).is_empty());
+        }
+        let sent = look(
+            &body,
+            &|actions| actions.len() == 1,
+            &mut journal,
+            &mut refused,
+        );
+        assert_eq!(
+            names(&sent),
+            [
+                vec![("signhash", "publishSig"), ("btc", "sigPublished")],
+                vec![("signhash", "publishSig")],
+                vec![("btc", "sigPublished")]
+            ]
+        );
+        assert!(refused.untold.is_empty());
+        assert!(refused.requests.is_empty());
+        for _ in 0..8 {
+            assert!(look(&shown_no_more, &|_| true, &mut journal, &mut refused).is_empty());
+        }
     }
     /// `watch` looks every three seconds unless the provider says
     /// otherwise, and never without a pause.

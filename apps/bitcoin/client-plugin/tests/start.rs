@@ -63,6 +63,11 @@ fn node_of(paused: bool, hers: Vec<String>) -> impl Fn(&str) -> Result<String, S
 
 /// The bridge's word on alice's withdrawal: where it is now.
 fn hers_is(state: u8, batch: u32) -> Vec<u8> {
+    hers_from(state, batch, DUE)
+}
+
+/// The same, where it waits from `due`.
+fn hers_from(state: u8, batch: u32, due: u64) -> Vec<u8> {
     event(BridgeUi::Request {
         owner: account("alice"),
         id: HERS,
@@ -73,7 +78,7 @@ fn hers_is(state: u8, batch: u32) -> Vec<u8> {
         status: state,
         batch,
         txid: text(""),
-        due: if state == status::QUEUED { DUE } else { 0 },
+        due: if state == status::QUEUED { due } else { 0 },
     })
 }
 
@@ -175,6 +180,10 @@ fn one_wake_is_asked_for_the_bridges_time_and_the_press_is_offered_when_it_comes
     );
     let (wake, at) = wake();
     assert_eq!(at, DUE + MARGIN, "the bridge's time, a little late");
+    assert!(
+        at > DUE,
+        "not at the bridge's own time: a device whose clock is ahead would start too early"
+    );
     assert_eq!(switch(false), 1, "the person's switch is asked for, once");
     assert_eq!(
         page.start(),
@@ -308,6 +317,62 @@ fn with_the_switch_on_the_plugin_starts_the_batch_when_the_time_comes_once() {
     nothing_more("a second wake for the same time");
 }
 
+/// A NEW TIME IS A NEW START. Her start at her withdrawal's time made a
+/// batch that did not take it (a batch takes the oldest requests), and
+/// the bridge names hers a new time. The plugin asks for a wake at that
+/// one, offers no press meanwhile, and when it comes starts a batch once
+/// more: once for that time too.
+///
+/// The faults this catches: a start made once for a withdrawal and not
+/// once for each time the bridge names (hers would wait for a press as
+/// soon as one batch did not take it); the new time not woken for, or the
+/// press left on offer from the time before while the plugin's own start
+/// is still to come.
+#[test]
+fn a_new_time_the_bridge_names_is_woken_for_and_started_at_once_more() {
+    let page = opened(DUE - 100, false);
+    page.said();
+    let (first, at) = wake();
+    assert_eq!(switch(true), 1);
+    block(page.subscription, 40, vec![]);
+    page.said();
+    woke(first, at);
+    assert_eq!(switch(true), 1);
+    let sent = sent_under();
+    assert_eq!(sent.len(), 1, "her time: one start");
+    applied(sent[0].0);
+    assert_eq!(page.start(), Some((true, true, String::new())));
+    nothing_more("after the first start");
+
+    // The bridge says hers still waits, from a new time.
+    let anew = DUE + 40;
+    block(
+        page.subscription,
+        41,
+        vec![hers_from(status::QUEUED, 0, anew)],
+    );
+    let (second, at) = wake();
+    assert_eq!(at, anew + MARGIN, "the new time is woken for");
+    assert_eq!(switch(true), 1);
+    assert_eq!(
+        page.start(),
+        Some((false, true, String::new())),
+        "no press before the new time's wake"
+    );
+    nothing_more("before the new time");
+
+    woke(second, at);
+    assert!(sent_under().is_empty(), "the switch is asked for first");
+    assert_eq!(switch(true), 1);
+    let sent = sent_under();
+    assert_eq!(sent.len(), 1, "the new time: one more start");
+    assert_eq!(sent[0].1, WORDS);
+    assert_eq!(sent[0].2, ["makebatch"]);
+    applied(sent[0].0);
+    assert_eq!(page.start(), Some((true, true, String::new())));
+    nothing_more("after the second start");
+}
+
 /// The faults this catches: a start the person allowed only now not made
 /// for a time that has already come (they said yes and nothing happens);
 /// the person asked in other words than the plugin's purpose; a "no"
@@ -437,7 +502,8 @@ fn a_start_that_found_nothing_waiting_says_nothing() {
 /// The faults this catches: a start sent at a bridge that is stopped (the
 /// bridge refuses it, and the person is told of a refused transaction);
 /// the press offered there; a start sent for a withdrawal that somebody
-/// else's batch took meanwhile.
+/// else's batch took meanwhile, before the wake came or while the switch
+/// was asked for after it.
 #[test]
 fn nothing_is_started_at_a_stopped_bridge_or_for_what_no_longer_waits() {
     // Stopped: the time comes, and nothing is offered or asked.
@@ -459,11 +525,27 @@ fn nothing_is_started_at_a_stopped_bridge_or_for_what_no_longer_waits() {
     woke(wake_request, at);
     assert_eq!(page.start(), None);
     nothing_more("for a withdrawal in a batch");
+
+    // Put into a batch while the switch is asked for, the wake having
+    // come: nothing is sent.
+    let page = opened(DUE - 100, false);
+    let (wake_request, at) = wake();
+    switch(true);
+    block(page.subscription, 40, vec![]);
+    page.said();
+    woke(wake_request, at);
+    let asked = take("background");
+    assert_eq!(asked.len(), 1, "the switch is asked for before a start");
+    block(page.subscription, 41, vec![hers_is(status::IN_BATCH, 3)]);
+    reply(asked[0].request, OK, psio::to_pssz(&true));
+    page.said();
+    nothing_more("for a withdrawal put into a batch while the switch was asked for");
 }
 
 /// The faults this catches: in a client that cannot wake a plugin the
 /// press never offered (the line says a time and nothing follows), or the
-/// wake asked for again with every answer.
+/// wake asked for again with every answer, or with every new time the
+/// bridge names.
 #[test]
 fn a_client_that_cannot_wake_a_plugin_has_the_press_offered_while_one_waits() {
     let page = opened(DUE - 100, false);
@@ -475,6 +557,16 @@ fn a_client_that_cannot_wake_a_plugin_has_the_press_offered_while_one_waits() {
     block(page.subscription, 40, vec![]);
     open(9, page.mine.request("{}"));
     nothing_more("in such a client");
+    // The bridge names a new time: such a client is not asked again, and
+    // the press stays on offer.
+    page.said();
+    block(
+        page.subscription,
+        41,
+        vec![hers_from(status::QUEUED, 0, DUE + 40)],
+    );
+    assert_eq!(page.start(), Some((true, false, String::new())));
+    nothing_more("at a new time, in such a client");
 }
 
 /// The faults this catches: a wake that ended because the app's last page
@@ -562,7 +654,9 @@ fn only_the_apps_own_view_has_the_person_asked() {
 /// for alice is then answered. The faults this catches: bob's page saying
 /// alice's switch or alice's refusal; a start asked about, or sent, in
 /// bob's session for alice's withdrawal; the person asked in bob's session
-/// answered as alice's question.
+/// answered as alice's question; what is kept for bob dropped when
+/// something of alice's ends late (his wake would be asked for a second
+/// time).
 #[test]
 fn another_account_signs_in_at_each_wait_and_nothing_of_the_start_goes_on() {
     /// Bob signs in: his rows are read, his own wake and switch are asked
@@ -581,9 +675,18 @@ fn another_account_signs_in_at_each_wait_and_nothing_of_the_start_goes_on() {
         assert_eq!(said["user"], json!("bob"), "{said}");
         his
     }
-    /// What bob's page says of the start: nothing of alice's.
+    /// What bob's page says of the start: nothing of alice's. And what
+    /// is kept for him stands: another query of his, opened now, is
+    /// answered the same with nothing asked for again (the caller looks).
     fn his(page: &Page, what: &str) {
-        if let Some(said) = page.said() {
+        let mut answers: Vec<Value> = page.said().into_iter().collect();
+        let again = open(9, page.mine.request("{}"));
+        // (His rows are read as a query opens, where the bridge's events
+        // are not followed.)
+        serve_with(&node_of(false, vec![waiting(HERS, DUE)]));
+        let item = items(again).pop().expect("his own, answered");
+        answers.push(page.mine.read(&item.answer)["data"].clone());
+        for said in answers {
             assert_eq!(said["user"], json!("bob"), "{what}: {said}");
             assert_eq!(said["mine"]["background"], json!(false), "{what}: {said}");
             assert_eq!(said["mine"]["startSaid"], json!(""), "{what}: {said}");

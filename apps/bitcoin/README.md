@@ -209,7 +209,20 @@ where the relay's headers and a person's part in it were. Since then:
   which need not hold the one whose owner started it: so a batch made
   without a request whose time has passed NAMES IT A NEW TIME (that
   moment, and a second later for each further one, up to 32 a batch),
-  and its owner's app starts again then. The plugin asks its client
+  and its owner's app starts again then. The same where a start makes
+  no batch and sets the oldest request aside (the bridge's free coins
+  cannot pay it: "waiting until the bridge can pay it"): those behind
+  it are named new times. A REQUEST SET ASIDE IS TOLD NO TIME, and
+  nothing is started for it, UNTIL A COIN THAT CAN PAY IT IS THE
+  BRIDGE'S AGAIN: when a deposit is proven, or a payment is and its
+  change is free, the bridge puts back in the queue each request set
+  aside that the free coins can pay and names it that moment (a second
+  apart; `deposit` and `complete` do this, for up to 32 of them; a
+  deposit does not while 16 batches are open, when every start is
+  refused: the proof that frees a place does). And
+  when a payment is proven while 16 batches were open (the most:
+  every start was refused meanwhile), whoever waits past their time is
+  named a new one. The plugin asks its client
   for ONE wake at that time, three seconds late (`host::wake_at`; the
   page sets no timer and reads no clock for it, and nothing is read
   when it comes). From then the line says "waiting for you to start it
@@ -220,7 +233,9 @@ where the relay's headers and a person's part in it were. Since then:
   device), THE PLUGIN starts the batch at that time of its own accord
   (`submit_under`, told to the person as "Start the Bitcoin payment
   that pays your withdrawal"), while the app is open in Home, once for
-  each such time. Home tells the person of each one. The press is
+  each such time (for as long as the app stays open: opened again, or
+  signed in again, it starts once more for a time that has passed and
+  still stands). Home tells the person of each one. The press is
   offered only when the plugin's own start is over, so the two are
   never sent side by side; what Home or the bridge refused is said on
   the line ("it was not started for you: ...") until a start is applied
@@ -411,24 +426,38 @@ only ask again and again. Now:
   every input yet. It asks for up to 4 more signatures of the batch that
   are not asked for yet (`ASK_WHEN_TOLD`: how a payment of more than 5
   coins gets the rest asked for, a few at each telling), and when the
-  signer has one for every input it checks them and keeps them exactly
-  as `gather` does. A relay that is only STALE (no Bitcoin header for
-  six hours) holds nothing back there: the payment was fixed while the
-  relay was live, and nobody would come back for the signatures.
+  signer has one for every input it checks them and keeps them as
+  `gather` does: the same signatures verified against the same
+  transaction, final, one signer once. TWO THINGS `gather` REFUSES FOR
+  ARE NOT ASKED THERE. A relay that is only STALE (no Bitcoin header
+  for six hours) holds nothing back: the payment was fixed while the
+  relay was live, and nobody would come back for the signatures. And
+  the bridge's books are not gone through (`audit`, which every other
+  action runs and aborts on): the payment was fixed and its signatures
+  asked for under that check, what is kept moves no coin and no token
+  (the signatures are public at the signing app whatever the bridge
+  keeps), and `complete`, which settles the books, runs it.
   (`service/src/tests/signers.rs`.)
 - **`gather(batch, rev, signer)` is the rescue by hand.** A signature
   can be published with the bridge not told: a provider set up without
-  `tell`, or a telling the chain refused. Then anybody's `gather`, or
-  `sigPublished` of that signer's last request, has the bridge take that
+  `tell`, or a telling the chain refused both with the publication and
+  alone after it. Then anybody's `gather`, or `sigPublished` of any
+  request of that signer's for the batch, has the bridge take that
   signer's signatures. Nothing in the tree sends either by itself.
 - **What a provider pays for:** its transaction carries the bridge's part
-  (one read of the request; up to 4 further requests asked for; for a
-  signer's last input the check of its signatures and, with two, the
-  assembly). It pays that for the owners its operator listed and for
-  nobody else. NOT MEASURED: what a second signer's last telling costs
-  for a payment of 64 coins against the chain's limit for one
-  transaction; where the chain refuses it, the daemon publishes alone
-  and the payment waits for a `gather`.
+  each time it tells: the request found among those the bridge asked
+  for, the payment's plan read and checked, up to 4 further requests
+  asked for, and one request read at the signing app (the signer's last
+  input's: while that is not published nothing more is read). At a
+  signer's last signature: every one of its signatures read there (one
+  for each coin the payment spends), their check and, with two signers,
+  the assembly. It pays that for the owners its operator listed and for
+  nobody else. NOT MEASURED: what a signer's last telling costs for a
+  payment of 64 coins against the chain's limit for one transaction.
+  Where the chain refuses it, the daemon publishes alone and tells
+  alone, which is refused the same, and the payment waits for a
+  `gather`; that does the same work in one transaction and has not
+  been measured at 64 coins either.
 
 ## Accounting
 
@@ -649,6 +678,46 @@ boot.
   `makeBatch`). Where the bridge or its relay was stopped at that time,
   nothing is started by itself when it runs again (every open app would
   send at once): the press is offered.
+- **A start the chain refuses is not sent again for that time.** The
+  refusal is said on the line and the press is offered. So with the
+  switch on a withdrawal still waits for a press where the bridge or
+  its relay was stopped, or the relay stale, when its time came; where
+  the account had no fuel; and, where a batch takes more than one
+  request, on a device whose clock is more than three seconds ahead of
+  the chain's ("Withdrawal batch is not due": the plugin's wake is by
+  the device's clock, three seconds late). THE APP ACTS ON AN ACCOUNT'S
+  EARLIEST NAMED TIME ONLY: while the request of a refused start waits
+  with its time unchanged, the later time of the same account's other
+  withdrawal starts nothing either.
+- **A request set aside has nothing to press.** It rejoins when somebody
+  proves a deposit or a payment whose coin can pay it, or when anyone's
+  `makeBatch` finds that the free coins can; its owner's app sends
+  neither for it. (An owner proving a confirmed payment herself is not
+  built.)
+- **Where one place is freed among 16 open batches, up to 32 who wait
+  are named a time and one batch is made.** Where a batch takes one
+  request, the starts of the others are refused ("Open batch limit")
+  and the press is offered; they are named again when the next payment
+  is proven.
+- **Two requests can be named the same second**: one put back by a
+  deposit in the second in which a start named another. Both apps send
+  in that block; one start makes the batch of the oldest, and the
+  other's makes the next one or is refused.
+- **Where the bridge's coins cannot pay all who wait, a start can pay
+  nothing.** An app starts the batch at its withdrawal's time without
+  knowing the bridge's coins: where they cannot pay it, the start sets
+  it aside and makes no batch, and the account paid for a transaction
+  that paid nothing. It is put back with a new time when a coin that
+  can pay it is free, and if another request takes that coin first the
+  same happens once more: at most one such transaction for each
+  deposit or payment proven meanwhile.
+- **Of the requests set aside, the 32 oldest are looked at** when a coin
+  is free again (and when a batch is made, as before): whoever proves
+  the deposit or the payment pays for the look, so it is bounded. One
+  behind 32 that the coins cannot pay is looked at when one of those
+  has rejoined, been paid or been cancelled and a coin is free again.
+  The same number are named new times at once: who waits behind 32
+  others past their time is named theirs when the queue moves again.
 - **A full queue is given no earlier time where a batch takes more than
   one request.** `makeBatch` takes a full queue at once, but whether it
   is full changes with what others ask for and cancel, with nobody

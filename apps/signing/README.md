@@ -105,10 +105,23 @@ signature)`, then `<owner>.sigPublished(request)`. So an owner need not be
 asked again and again whether its signatures are there. What a provider and
 an owner must know:
 
-- **A telling never holds a signature back.** Where the chain refuses the
-  two together (the owner's action aborts, or the owner has no such
-  action), the daemon sends the publication alone, in the same look. Only
-  a refusal of that one counts against the request.
+- **A telling never holds a signature back, and is not lost with it.**
+  Where the chain refuses the two together (the owner's action aborts,
+  or the owner has no such action, or the signature was published
+  already), the daemon sends the publication alone, in the same look,
+  and then the telling alone: a request whose signature is published is
+  not shown to the daemon again, so nothing later would tell. Only a
+  refusal of the publication alone counts against the request. An
+  owner whose action keeps being refused costs its provider two refused
+  transactions for each signature, and the daemon says so in its log:
+  such an owner is taken off `tell`.
+- **A telling refused alone is sent again, a few times.** The daemon
+  keeps it and sends it at later looks: after 1 look, then 2, 4 … 64, and
+  no more after its eighth refusal (some seven minutes at a look every
+  three seconds). It is kept in the daemon's memory only: a daemon started
+  again, and a single pass (`once`), tell nobody a second time. An owner
+  that was not told is told by whoever sends its `sigPublished` (anybody
+  may), or acts when it is next called.
 - **The provider pays for what the owner does there.** That is why it tells
   only the owners its operator listed: anybody can be a key's owner
   (`newKey` takes any sender), and an owner nobody listed has nothing of
@@ -119,7 +132,9 @@ an owner must know:
   acts on what it finds.
 - **An owner that is not told loses time and nothing else.** The signature
   is published; what the owner does with it waits for whoever calls the
-  owner next.
+  owner next. (Anybody who has seen a signature can publish it:
+  `publishSig` asks only that it verifies. So `sigPublished` must do its
+  work whoever published, and whoever sends it.)
 
 Why the service itself does not call the owner: an action called from
 `publishSig` could abort it, and psibase has no call that cannot abort its
@@ -133,6 +148,9 @@ its other requests, offers that one again after 1, 2, 4 … up to 64 of its
 looks, forgets it once the request waits no longer, and ends a single pass
 (`once`) with the first failure as its error. It cannot tell a refusal by
 the chain from a transaction that did not reach it, and treats both so.
+(So a pass also ends with an error where somebody else published one of
+its signatures first: the chain refuses the second publication. The
+request is not shown again, and the next pass does not.)
 
 ## Security boundary
 

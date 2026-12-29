@@ -553,8 +553,11 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 due,
                 ..
             } if own(owner) => {
+                // (Whether the request was among the account's rows before.)
+                let known = std::cell::Cell::new(false);
                 let changed = mine(k, &|mine| {
                     let at = mine.withdrawals.iter().position(|w| w.id == id);
+                    known.set(at.is_some());
                     if matches!(state, status::PAID | status::CANCELLED) {
                         // Settled: no longer on its way.
                         return at.map(|at| mine.withdrawals.remove(at)).is_some();
@@ -601,8 +604,13 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                         }
                     }
                 });
-                // (Asked, cancelled or paid: what is held moved.)
-                let moves = state != status::IN_BATCH && unsaid;
+                // (Asked, cancelled or paid: what is held moved. Not where
+                // a request the account's rows had already still waits, is
+                // set aside or is put back: the bridge named it a time or a
+                // state, and nothing moved. The rows are not read again
+                // for that.)
+                let moved = !known.get() || matches!(state, status::PAID | status::CANCELLED);
+                let moves = moved && state != status::IN_BATCH && unsaid;
                 if moves {
                     k.mine += 1;
                 }

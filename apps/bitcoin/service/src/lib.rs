@@ -262,19 +262,24 @@ fn first_due(created: u64, p: &btc::Policy) -> u64 {
         created + p.batch_seconds as u64
     }
 }
-/// A BATCH WAS MADE, AND REQUESTS STILL WAIT WHOSE TIME HAS PASSED: each
-/// is named a new time and its owner said so, this block's time for the
+/// REQUESTS WAIT WHOSE TIME HAS PASSED, AND THE QUEUE HAS MOVED: each is
+/// named a new time and its owner said so, this block's time for the
 /// oldest and a second later for each after it, at most 32 of them (a
-/// batch's most; those behind are named theirs when a later batch is
-/// made).
+/// batch's most; those behind are named theirs when the queue moves
+/// again). How many were named.
+///
+/// The queue has moved where a batch was made; where a start made none
+/// and set the oldest aside (`makeBatch`); and where one batch fewer is
+/// open of the 16 that may be ([`free_again`]).
 ///
 /// Why: whoever starts a batch at their own request's time starts the
 /// batch of the OLDEST requests, which may not take their own (a batch
 /// takes so many, and the bridge's coins pay so much). Their app starts a
 /// batch once for each time the bridge names; a new time is what has the
 /// next one started. A second apart, so that the apps of all who wait do
-/// not send in the same block.
-fn name_turns() {
+/// not send in the same block; and so that where the oldest cannot be
+/// paid, the start that sets it aside is followed by the next one's.
+fn name_turns() -> u64 {
     let at = now();
     let waiting: Vec<_> = RequestTable::read()
         .get_index_by_status()
@@ -282,10 +287,80 @@ fn name_turns() {
         .take(32)
         .filter(|r| r.due <= at)
         .collect();
+    let named = waiting.len() as u64;
     for (turn, mut r) in waiting.into_iter().enumerate() {
         r.due = at + turn as u64;
         RequestTable::read_write().put(&r).unwrap();
         say_request(&r);
+    }
+    named
+}
+/// How many batches are open (made, and their payment not proven), counted
+/// to 16: the most there may be.
+fn open_batches() -> usize {
+    BatchTable::read()
+        .get_index_by_status()
+        .range((0, 0)..=(0, u32::MAX))
+        .take(16)
+        .count()
+}
+/// The bridge's coins that no payment has taken, at most 256 of them: what
+/// a batch is made from.
+fn free_coins() -> Vec<btc::Input> {
+    UtxoTable::read()
+        .get_index_by_status()
+        .range((0, 0, String::new())..=(0, u32::MAX, "z".into()))
+        .take(256)
+        .map(|u| u.input())
+        .collect()
+}
+/// A COIN IS THE BRIDGE'S TO PAY WITH THAT WAS NOT: a deposit was proven,
+/// or a payment was and its change is free. Whoever was set aside for the
+/// reserve may be paid now, and nobody would tell them: so the bridge
+/// does. Requests set aside (status 5) that the free coins can pay rejoin
+/// the queue, in their old place, as `makeBatch` has them rejoin (THE 32
+/// SET ASIDE LONGEST ARE LOOKED AT, as there: whoever proves a deposit or
+/// a payment pays for the look, so it is bounded; one behind them is
+/// looked at when one of them has rejoined, been cancelled or been paid),
+/// AND EACH IS NAMED A TIME and its owner said so: this block's for the
+/// oldest and a second later for each after it (never before a time of its
+/// own that has not come). Their apps start the batch from there.
+///
+/// `opened`: one batch fewer is open, where no more could be (16). Every
+/// start was refused meanwhile, so whoever waits in the queue past their
+/// time is named a new one too ([`name_turns`]): they first, and who
+/// rejoins in the seconds after theirs.
+///
+/// Without this a request set aside waited until somebody else asked for
+/// a withdrawal and started its batch.
+fn free_again(c: &Config, opened: bool) {
+    let at = now();
+    let mut turn = if opened { name_turns() } else { 0 };
+    let aside: Vec<_> = RequestTable::read()
+        .get_index_by_status()
+        .range((5, 0)..=(5, u64::MAX))
+        .take(32)
+        .collect();
+    // (NOBODY IS SET ASIDE, as nearly always: the policy and the coins are
+    // not read. No test tells this line from its absence: without it the
+    // same requests rejoin, and every deposit and every proven payment
+    // reads the policy and up to 256 coins to free nobody.)
+    if aside.is_empty() {
+        return;
+    }
+    let p = policy(c);
+    let coins = free_coins();
+    for mut r in aside {
+        // (An error is a defect in a stored row, which no test can make.
+        // Such a request is left where it is: nobody's deposit or proof
+        // is refused for it.)
+        if btc::fundable_alone(&p, c.next_batch, &coins, &r.payment()).unwrap_or(false) {
+            r.status = 0;
+            r.due = r.due.max(at + turn);
+            turn += 1;
+            RequestTable::read_write().put(&r).unwrap();
+            say_request(&r);
+        }
     }
 }
 /// Says how many signatures the bridge has for a batch's transaction
@@ -500,7 +575,11 @@ fn ask_signers(
 fn published(batch: u32, rev: u32, signer: u8, plan: &btc::Plan) -> Option<Vec<String>> {
     let custody = CustodyKeyTable::read().get_index_pk().get(&signer)?;
     let mut signatures = vec![];
-    for (n, input) in plan.inputs.iter().enumerate() {
+    // (FROM THE LAST INPUT BACK. A signer's program publishes in the order
+    // the bridge asked, input by input: so each time the bridge is told,
+    // but a signer's last, this ends at the first look, and the signing
+    // app is asked for one request and not for all published so far.)
+    for (n, input) in plan.inputs.iter().enumerate().rev() {
         let link = SigningLinkTable::read()
             .get_index_pk()
             .get(&(batch, rev, signer, n as u32))?;
@@ -514,6 +593,7 @@ fn published(batch: u32, rev: u32, signer: u8, plan: &btc::Plan) -> Option<Vec<S
         bytes.push(1);
         signatures.push(btc::hex::encode(bytes));
     }
+    signatures.reverse();
     Some(signatures)
 }
 /// A signer's checked signatures are the bridge's from here on: stored,
@@ -573,10 +653,15 @@ fn told(request: u64) {
         return;
     };
     // As `gather`: nothing is taken while the bridge or its relay is
-    // stopped (neither runs again). A relay that is only STALE holds
-    // nothing back: the payment was fixed while it was live, nothing of
-    // Bitcoin is read to keep a signature, and nobody would come back for
-    // it.
+    // stopped (neither runs again). TWO THINGS `gather` REFUSES FOR ARE
+    // NOT ASKED HERE. A relay that is only STALE holds nothing back: the
+    // payment was fixed while it was live, nothing of Bitcoin is read to
+    // keep a signature, and nobody would come back for it. And the
+    // bridge's books are not gone through (`audit`, which aborts): the
+    // payment was fixed and its signatures asked for under that check
+    // (`makeBatch`), what is kept here moves no coin and no token (the
+    // signatures are public at the signing app whatever the bridge
+    // keeps), and `complete`, which settles the books, makes it.
     if ConfigTable::read()
         .get_index_pk()
         .get(&())
@@ -1184,6 +1269,14 @@ pub mod service {
             .unwrap();
         // A new receipt removes up to two expired ones.
         prune_deposits(credited_at, PRUNE_PER_RECORD);
+        // (The deposit is a coin the bridge can pay with. NOT WHILE AS
+        // MANY BATCHES ARE OPEN AS MAY BE: every start is refused then, so
+        // a time named now would pass with nothing started. The proof
+        // that frees a place looks at who was set aside, with this coin
+        // among the free ones.)
+        if open_batches() < 16 {
+            free_again(&c, false);
+        }
         btcrelay::Wrapper::call().protect(block);
         save(&c);
     }
@@ -1331,21 +1424,8 @@ pub mod service {
     fn makeBatch() -> u32 {
         let mut c = live();
         let p = policy(&c);
-        assert!(
-            BatchTable::read()
-                .get_index_by_status()
-                .range((0, 0)..=(0, u32::MAX))
-                .take(16)
-                .count()
-                < 16,
-            "Open batch limit"
-        );
-        let candidates: Vec<_> = UtxoTable::read()
-            .get_index_by_status()
-            .range((0, 0, String::new())..=(0, u32::MAX, "z".into()))
-            .take(256)
-            .map(|u| u.input())
-            .collect();
+        assert!(open_batches() < 16, "Open batch limit");
+        let candidates = free_coins();
         let id = c.next_batch;
         // Requests waiting for the reserve (status 5) rejoin the queue, in their old place, once
         // the available outputs can pay them. A bounded number is looked at per call.
@@ -1377,6 +1457,7 @@ pub mod service {
         // made from the others. Both are persisted even when no batch results.
         let payments: Vec<_> = requests.iter().map(|r| r.payment()).collect();
         let choice = must(btc::choose_batch(&p, id, &candidates, &payments));
+        let mut aside = false;
         for r in &mut requests {
             if choice.unfunded.contains(&r.id) {
                 r.status = 5;
@@ -1385,6 +1466,7 @@ pub mod service {
             } else {
                 continue;
             }
+            aside = true;
             RequestTable::read_write().put(r).unwrap();
             say_request(r);
         }
@@ -1403,6 +1485,23 @@ pub mod service {
                 plan
             }
             _ => {
+                // NO BATCH, AND THE QUEUE MOVED ALL THE SAME: what was set
+                // aside is out of the way of those behind it, whose time
+                // may have passed with their own start spent on this.
+                // They are named a new one.
+                //
+                // (ONLY WHERE SOMETHING WAS SET ASIDE, which no test can
+                // tell from naming always: a call that sets nothing aside
+                // and makes no batch found a full queue whose oldest
+                // request has not waited the policy's time, so nobody's
+                // time has passed and nobody would be named. That holds
+                // while no action changes that time after set-up, and
+                // none does. Were one added, naming always would have a
+                // start follow each naming, and a naming each start, for
+                // as long as the oldest had not waited.)
+                if aside {
+                    name_turns();
+                }
                 save(&c);
                 return 0;
             }
@@ -1587,6 +1686,8 @@ pub mod service {
             abort_message("Batch already completed")
         };
         assert_eq!(b.status, 0, "Batch already completed");
+        // (As many batches are open as may be: `makeBatch` refuses.)
+        let full = open_batches() >= 16;
         let r = revision(b.id, reference.revision);
         let plan: btc::Plan = serde_json::from_str(&r.plan).unwrap();
         assert_eq!(txid, plan.txid, "Wrong withdrawal transaction");
@@ -1672,6 +1773,9 @@ pub mod service {
         // A newly settled batch removes rows of up to two expired ones, at most
         // `PRUNE_BATCH_ROWS` rows.
         prune_batches(at, PRUNE_PER_RECORD, PRUNE_BATCH_ROWS);
+        // (The change is a coin the bridge can pay with, and one batch
+        // fewer is open.)
+        free_again(&c, full);
         btcrelay::Wrapper::call().protect(block);
         save(&c);
     }

@@ -1948,11 +1948,9 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
         ]
     );
     // and the one that waited, open all along, is in neither answer, though
-    // it is older than two that are.
-    assert_eq!(
-        request(&chain, waiting).unwrap().status,
-        status::WAITING_FOR_RESERVE
-    );
+    // it is older than two that are. (The payment's proof put it back in
+    // the queue: the batch's change can pay it.)
+    assert_eq!(request(&chain, waiting).unwrap().status, status::QUEUED);
     audit_holds(&chain);
     Ok(())
 }
@@ -2195,8 +2193,10 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
         );
     }
     let queued = withdraw(&chain, &world, alice, 20_000)?;
-    // (Another account, with a request of its own.)
-    let bobs = paid(&chain, &mut world, bob, &[1_000_000])?;
+    // (Another account, with a request of its own. Its deposit is too
+    // small to pay, with the five small outputs, the one that waits: a
+    // deposit that could would put that one back in the queue.)
+    let bobs = paid(&chain, &mut world, bob, &[40_000])?;
     bobs.deposit(&chain, &world, 0)?;
     let of_bob = withdraw(&chain, &world, bob, 15_000)?;
     assert_eq!(
@@ -2245,7 +2245,9 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
     // it finished, and the cancelled one has.)
     audit_holds(&chain);
 
-    // PAID: the request leaves what is in progress.
+    // PAID: the request leaves what is in progress. (And the one that
+    // waited for the reserve is put back in the queue by the proof: the
+    // batch's change can pay it. It stays listed, in its place.)
     let payment = signed(&chain, &world, made, &[0, 1])?;
     let proof = confirmed(&chain, &mut world, &payment)?;
     proof.complete(&chain, &world)?;
@@ -2253,7 +2255,7 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
         mine_withdrawals(&chain, alice),
         [
             (queued, status::QUEUED),
-            (waiting, status::WAITING_FOR_RESERVE),
+            (waiting, status::QUEUED),
             (fee_too_low, status::FEE_TOO_LOW)
         ]
     );
@@ -2263,16 +2265,13 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
     Wrapper::push_from(&chain, alice)
         .cancel(fee_too_low)
         .get()?;
-    assert_eq!(
-        mine_withdrawals(&chain, alice),
-        [(waiting, status::WAITING_FOR_RESERVE)]
-    );
+    assert_eq!(mine_withdrawals(&chain, alice), [(waiting, status::QUEUED)]);
     // (The finished ones, apart from the open one: the one that finished
     // last first, which is not the order of their numbers.)
     assert_eq!(
         by_owner_open(&chain, alice),
         (
-            vec![(waiting, status::WAITING_FOR_RESERVE)],
+            vec![(waiting, status::QUEUED)],
             vec![
                 (fee_too_low, status::CANCELLED),
                 (queued, status::CANCELLED),
@@ -2281,9 +2280,8 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
             ]
         )
     );
-    // The one that waited is offered again once the bridge can pay it (the
-    // batch's change is there now): it rejoins the queue and, the oldest
-    // there, is put into the next batch. Open all along, and listed.
+    // The one that waited, back in the queue since the payment was proven,
+    // is put into the next batch. Open all along, and listed.
     batch(&chain, &world)?;
     assert_eq!(
         mine_withdrawals(&chain, alice),
