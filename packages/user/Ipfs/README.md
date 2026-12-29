@@ -132,8 +132,8 @@ user in this app's own page (`/approve.html`: who asks, for how much, an amount 
 change) and answer `needs-user`; a refusal is kept and not asked again. With a grant a
 write is one transaction (`putChunks` if the bytes are new, then `setAppPath`, or
 `setAppPathIf` for `app_write_if`), sent under the grant: no question (the client's host
-signs exactly that shape for the page's own app: Supervisor `host/consent.ts`). `app_write_into(tx, path, bytes)` and `app_remove_from(tx, path)` are
-the same two, AS PART OF A TRANSACTION THE CALLING PLUGIN OPENED (`tx`: its handle): the
+signs exactly that shape for the page's own app: Supervisor `host/consent.ts`). `app_write_into(path, bytes)` and `app_remove_from(path)` are
+the same two, AS PART OF THE TRANSACTION THE CALLING PLUGIN HAS OPEN (no handle is passed: the client knows it by who asked): the
 actions are added to it with this plugin's word that the user allowed them (the grant, read
 from the chain just before), nothing is submitted here, and the write answers the file's
 content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothing is added

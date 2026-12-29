@@ -292,7 +292,7 @@ The flow of `.agents/skills/psibase-app/references/asking-another-app.md`, "Aski
 movement of the user's tokens. The plugin does not know which host it runs under: what
 differs between a terminal and a browser is in the views and the hosts.
 
-`request_payment(tx, token, amount, from, to, memo, standing, back) -> bool`, for another
+`request_payment(token, amount, from, to, memo, standing, back) -> bool`, for another
 app's PLUGIN acting for that app's own page. The asker is the broker's stamps (`sender` =
 the plugin's app, `asker` = the app whose view started it; the two are the same app, or the
 call is refused `not-the-caller`), never an argument. `from` is the user's (all empty: their
@@ -302,7 +302,7 @@ the asker's own origin (begins with one `/`, at most 512 characters; empty in a 
 so it cannot name another origin whatever the network's domain is. In this order:
 
 1. This very request, decided since: approved → the approval is used up (a conditional
-   erase) and the wallet adds ITS `transfer` to `tx`, answers `true`; declined → `false`,
+   erase) and the wallet adds ITS `transfer` to the caller's transaction, answers `true`; declined → `false`,
    heard once. "This very request" = same sender, asker, user, token, units, from, to, memo
    and standing asked; `back` is not part of it.
 2. A standing permission for (sender, token, `to`) covers it (asker = sender, from the

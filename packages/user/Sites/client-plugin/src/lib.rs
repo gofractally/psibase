@@ -1,6 +1,7 @@
 //! The sites service's client plugin: `sites`'s `/client/client-plugin.wasm`.
 //!
-//! It adds `storeSys` and `remove` to a transaction it is handed. What an
+//! It adds `storeSys` and `remove` to the transaction of the plugin that
+//! asks (`host::join_callers_transaction`). What an
 //! app may touch of the user's site is narrow: each app has a directory of
 //! its own there, `/.<app>/`, and nothing else is its to write or remove.
 
@@ -43,7 +44,7 @@ impl ApiHandler for Sites {
         Ok(())
     }
 
-    async fn store(&self, tx: u64, path: String, mime: String, content: Vec<u8>) -> Result<()> {
+    async fn store(&self, path: String, mime: String, content: Vec<u8>) -> Result<()> {
         let path = own_path(&path)?;
         if content.len() > api::MAX_CONTENT {
             return Err(Error::new(format!(
@@ -55,15 +56,17 @@ impl ApiHandler for Sites {
             return Err(Error::new("not a content type"));
         }
         let action = Service::pack().storeSys(path.into(), mime, None, content);
-        host::join_transaction(tx)
+        host::join_callers_transaction()
+            .await?
             .add(action.method.to_string(), action.rawData.to_vec())
             .await
     }
 
-    async fn remove(&self, tx: u64, path: String) -> Result<()> {
+    async fn remove(&self, path: String) -> Result<()> {
         let path = own_path(&path)?;
         let action = Service::pack().remove(path.into());
-        host::join_transaction(tx)
+        host::join_callers_transaction()
+            .await?
             .add(action.method.to_string(), action.rawData.to_vec())
             .await
     }

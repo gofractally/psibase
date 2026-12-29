@@ -633,8 +633,8 @@ an `index/` crate and `index-2.wasm` in `todo.app/`.
 - **For the app's own views:** `items(page)`, `add(text)`, `done(id)`,
   `remove(id)`. Each command sends one transaction and answers with a plain
   sentence: `Added "Buy milk" to your to-do list`.
-- **For another app:** `add_to(tx, text)` adds the action to a transaction
-  the other app opened, and returns what it means in words: `Add "Collect
+- **For another app:** `add_to(text)` adds the action to the transaction
+  the other app has open, and returns what it means in words: `Add "Collect
   the parcel" to your to-do list`. See
   [Asking another app](#asking-another-app).
 - **For a command line:** `cmd_list`, `cmd_add`, `cmd_done`, `cmd_remove`.
@@ -692,9 +692,11 @@ passed over. The format is described in the psibase checkout,
 
 Another app may want to put something on your list ("remind me to collect
 this parcel"). It never builds this app's action itself. Its plugin opens a
-transaction and asks this app's plugin: `add_to(tx, text)`. This plugin adds
-its own action and says in words what it added. The other app sends the
-transaction, and the person is asked before it is signed.
+transaction and asks this app's plugin: `add_to(text)`. No handle is passed:
+the client knows which transaction this plugin was asked into by who asked
+(`host::join_callers_transaction()`), and neither plugin sees what the other put
+in it. This plugin adds its own action and says in words what it added. The
+other app sends the transaction, and the person is asked before it is signed.
 
 Only `add` is offered. `done` and `remove` need an item's number, and the
 numbers are part of the private list.

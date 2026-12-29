@@ -3810,14 +3810,16 @@ interface! {
         /// The calling app asks the wallet to move `amount` of `token` from
         /// `from` (the user's: an address whose beneficiary is the user;
         /// all empty: the user's own balance) to `to`, with `memo`, AS PART
-        /// OF THE TRANSACTION `tx` the caller opened; and, with `standing`,
+        /// OF THE TRANSACTION THE CALLER HAS OPEN (it opens one, then asks;
+        /// no handle is passed, and with none open the call fails); and,
+        /// with `standing`,
         /// whether it may do the like in future without asking (the scope
         /// is the caller, this token and this destination; the limits it
         /// names are a proposal, the user sets them).
         ///
         /// Who asks is the broker's word (the plugin that sent this and the
         /// app whose view started it), never an argument. The wallet adds
-        /// ITS OWN action to `tx` (`transfer(token, from, to, amount,
+        /// ITS OWN action to it (`transfer(token, from, to, amount,
         /// memo, no data, 0, 0)`) and answers true when a standing
         /// permission covers it or the user approved exactly this request;
         /// false when the user declined it (for this request only: do not
@@ -3838,7 +3840,7 @@ interface! {
         /// where there is no address. The view that started the request
         /// knows which; a plugin passes it on. Another app's plugin,
         /// signed in.
-        fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
+        fn request_payment(token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
         /// `amount` (decimal text; zero is an amount here) of `token` in
         /// the token's smallest unit. Anyone may call.
         fn to_units(token: u32, amount: String) -> u64;
@@ -3846,7 +3848,7 @@ interface! {
         /// token's places. Anyone may call.
         fn to_decimal(token: u32, units: u64) -> String;
         /// THE WALLET IS ASKED to add the user's `tokens.accept(token)` to
-        /// the transaction `tx` the caller opened: what lets an arrived
+        /// the transaction the caller has open: what lets an arrived
         /// token into the balance of an account that never held it. It
         /// makes the user a holder of that token, so THE USER DECIDES,
         /// once per token (the acceptance itself is what is kept, on
@@ -3854,16 +3856,17 @@ interface! {
         ///
         /// `accepting::HELD`: the user holds the token already; nothing is
         /// added. `ADDED`: the user approved exactly this request, and the
-        /// wallet added its own action to `tx` (the caller submits it).
+        /// wallet added its own action to it (the caller submits it).
         /// `DECLINED`: the user declined, for this request only. A token the
         /// user REJECTED is refused in words: it is the user's to undo in
         /// the wallet, not an app's to ask about again. Otherwise the
         /// request is recorded and the answer is the failure `needs-user`
         /// with its id, as `request_payment`'s. `back`: as there. Another
         /// app's plugin, signed in.
-        fn accept_into(tx: u64, token: u32, back: String) -> String;
+        fn accept_into(token: u32, back: String) -> String;
         /// For the network's resource app (`vserver`) only: adds, to the
-        /// transaction `tx`, a deposit of the user's into their FUEL (what
+        /// transaction it was asked into (its own, or the client's for a
+        /// purchase of fuel), a deposit of the user's into their FUEL (what
         /// the resource service holds for them, under its own kind): at most
         /// `at_most_units` (the smallest unit, as digits), and no more
         /// than the user has, so that a
@@ -3876,7 +3879,7 @@ interface! {
         /// kind}, units, memo, no data, 0, 0)`. Any other caller is
         /// refused with `fuel is refilled by the network's resource app
         /// only`.
-        fn refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String;
+        fn refuel(token: u32, at_most_units: String, memo: String) -> String;
         /// For the network's resource app (`vserver`) only: THE FIRST FUEL
         /// the signed-in account was given, in `token`'s smallest unit,
         /// as digits: the oldest movement into what the resource service

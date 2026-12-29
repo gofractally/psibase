@@ -437,10 +437,11 @@ interface! {
         /// entered and its host is not on the user's list.
         fn carried(from_chain: Vec<u8>, to_chain: Vec<u8>, seq: u64) -> Carried;
         /// PROVES message `seq` from `from_chain` INTO THE CALLER'S
-        /// TRANSACTION `tx` (the handle of a transaction the caller
-        /// opened: `host::open_transaction`). The claims and proofs are
+        /// TRANSACTION (the one the calling plugin has open:
+        /// `host::open_transaction`, then this call; no handle is passed,
+        /// and with none open the call fails). The claims and proofs are
         /// fetched from the provider of `from_chain`; the evidence is
-        /// attached to `tx` by this plugin, in relay's name; and the
+        /// attached to it by this plugin, in relay's name; and the
         /// claims and the message are answered, for the caller to add
         /// its own service's `receive` with them and the body, and
         /// submit. The message
@@ -455,7 +456,7 @@ interface! {
         /// action that accepts, so a first receive from a chain is the
         /// caller's one transaction. The chain refuses an accept on any
         /// channel but the service's declared one.
-        fn prove_into(tx: u64, from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Proven;
+        fn prove_into(from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Proven;
         /// THIS CHAIN'S OWN CLAIM OF DESCENT WITH ITS PROOF, as bytes a
         /// page may pass to a page of another chain (the pssz of
         /// `relay_core::ClaimProof`, its claim a `RelayClaim::Descent`):
@@ -490,7 +491,7 @@ interface! {
         /// `not-ready`: the proof starts from another consensus than
         /// this chain holds for the channel (ask for it again with the
         /// channel's count of changes).
-        fn prove_from(tx: u64, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
+        fn prove_from(proof: Vec<u8>, channel: Option<Vec<u8>>) -> Proven;
         /// THE NETWORKS THIS CHAIN KNOWS: every registered channel, a
         /// page at a time, in the order of the channels' ids: at most
         /// `first` (and at most 100) after the channel `after` (32 bytes;
@@ -581,7 +582,7 @@ interface! {
         /// page. This chain's word; nobody outside is asked.
         fn connected(channel: Vec<u8>) -> Connected;
         /// REGISTERS ANOTHER CHAIN HERE FROM BYTES handed over, IN THE
-        /// CALLER'S TRANSACTION `tx`: `claim` is what that chain's
+        /// CALLER'S TRANSACTION (as `prove_into`): `claim` is what that chain's
         /// `own_claim` gave, at most 32 KiB. This plugin attaches the
         /// claim's evidence and ADDS RELAY'S OWN `register` to the
         /// transaction; the caller adds nothing of relay's and submits.
@@ -590,7 +591,7 @@ interface! {
         /// moves nothing of the user's, anyone may make it, and the
         /// chain checks the proof. A channel held already: nothing is
         /// added.
-        fn register_from(tx: u64, claim: Vec<u8>) -> Registered;
+        fn register_from(claim: Vec<u8>) -> Registered;
         /// ON THE CHAIN THAT IS NAMED: what this chain calls itself WITH
         /// ITS WHOLE PROOF, as bytes a page may pass to a page of another
         /// chain (the pssz of `relay_core::NameProof`). `changes_known`:
@@ -603,7 +604,7 @@ interface! {
         /// is not final): `branding.publishName` emits it again.
         fn export_name(changes_known: Option<u32>) -> Vec<u8>;
         /// NAMES A CHANNEL FROM BYTES handed over, IN THE CALLER'S
-        /// TRANSACTION `tx`: `name` is what that chain's `export_name`
+        /// TRANSACTION (as `prove_into`): `name` is what that chain's `export_name`
         /// gave, at most 32 KiB; `channel` (32 bytes) is the channel to name,
         /// which may be one the same transaction registers
         /// ([`Registered::channel`]). This plugin attaches the evidence
@@ -612,7 +613,7 @@ interface! {
         /// name event or a later one: nothing is added. `not-ready`: the
         /// proof starts from another consensus than this chain holds for
         /// the channel.
-        fn set_name_from(tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Named;
+        fn set_name_from(name: Vec<u8>, channel: Vec<u8>) -> Named;
         /// VOIDS message `seq` from `from_chain`, which expired
         /// unaccepted on the chain the caller is on: relay's own action,
         /// in relay's own transaction, with its proof. Anyone may ask,

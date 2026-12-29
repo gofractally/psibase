@@ -29,6 +29,9 @@ pub struct Host {
     pub store: Store,
     /// `tx_add_allowed` as it came: (handle, actions, how).
     pub allowed: Vec<(u64, Vec<Action>, u8)>,
+    /// What the broker answers `tx_callers`: the transaction the plugin
+    /// that asks has open (none: it opened none).
+    pub asker_opened: Option<u64>,
     /// `submit` as it came.
     pub submitted: Vec<Vec<Action>>,
     /// `present` as it came: (route, request).
@@ -119,6 +122,7 @@ impl Host {
                         let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
                         (OK, psio::to_pssz(&self.store.apply(&a.writes)))
                     }
+                    "tx_callers" => (OK, psio::to_pssz(&self.asker_opened)),
                     "tx_add_allowed" => {
                         let a: args::tx_add_allowed = psio::from_pssz(&envelope.body).unwrap();
                         self.allowed.push((a.handle, a.actions, a.how));
@@ -221,25 +225,27 @@ impl Host {
         self.call_on("accounts", VIEW, method, body)
     }
 
-    /// The plugin of `app`, on `app`'s own page, has `module` (as
-    /// [`upload`] forms it) set for `account` in its transaction 7.
+    /// The plugin of `app`, on `app`'s own page, with its transaction 7
+    /// open, has `module` (as [`upload`] forms it) set for `account`.
     pub fn app_sets(&mut self, app: &str, account: &str, module: &[u8]) -> Result<Vec<u8>, String> {
-        self.call_on(app, app, "set_code", set_code(account, module, Some(7)))
+        self.asker_opened = Some(7);
+        self.call_on(app, app, "set_code", set_code(account, module))
     }
 
-    /// The plugin of `app`, on `app`'s own page, has the pages of `account`
-    /// published from the folder of `hash` in its transaction 7.
+    /// The plugin of `app`, on `app`'s own page, with its transaction 7
+    /// open, has the pages of `account` published from the folder of `hash`.
     pub fn app_publishes(
         &mut self,
         app: &str,
         account: &str,
         hash: &[u8],
     ) -> Result<Vec<u8>, String> {
+        self.asker_opened = Some(7);
         self.call_on(
             app,
             app,
             "set_entry",
-            set_entry(account, accounts_client_plugin::SITE_KIND, hash, Some(7)),
+            set_entry(account, accounts_client_plugin::SITE_KIND, hash),
         )
     }
 
@@ -441,19 +447,14 @@ pub fn hash_hex(bytes: &[u8]) -> String {
 }
 
 /// `set_code`'s arguments for `module`, formed as [`upload`] forms it.
-pub fn set_code(account: &str, module: &[u8], tx: Option<u64>) -> Vec<u8> {
+pub fn set_code(account: &str, module: &[u8]) -> Vec<u8> {
     let (size, code) = upload(module);
-    set_code_as_given(account, size, &code, tx)
+    set_code_as_given(account, size, &code)
 }
 
 /// `set_code`'s arguments: `code` and the size stated for it, whatever they are.
-pub fn set_code_as_given(
-    account: &str,
-    inflated_size: u32,
-    code: &[u8],
-    tx: Option<u64>,
-) -> Vec<u8> {
-    psio::to_pssz(&(account.to_string(), inflated_size, code.to_vec(), tx))
+pub fn set_code_as_given(account: &str, inflated_size: u32, code: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&(account.to_string(), inflated_size, code.to_vec()))
 }
 
 /// The hash of a folder of pages (the 32 bytes inside its id), another,
@@ -463,8 +464,8 @@ pub const OTHER_FOLDER: [u8; 32] = [0x22; 32];
 pub const NO_PAGES: [u8; 32] = [0; 32];
 
 /// `set_entry`'s arguments, whatever they are.
-pub fn set_entry(account: &str, kind: u8, hash: &[u8], tx: Option<u64>) -> Vec<u8> {
-    psio::to_pssz(&(account.to_string(), kind, hash.to_vec(), tx))
+pub fn set_entry(account: &str, kind: u8, hash: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&(account.to_string(), kind, hash.to_vec()))
 }
 
 /// The one action that sets `account`'s pages to the folder of `hash`:

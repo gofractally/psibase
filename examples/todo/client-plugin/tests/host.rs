@@ -25,6 +25,9 @@ struct Host {
     queries: Vec<String>,
     /// The actions the plugin had submitted as transactions of its own.
     submitted: Vec<String>,
+    /// The transaction the app that asks has open, as the host knows it by
+    /// who asked; None: it opened none.
+    asker_opened: Option<u64>,
     /// The actions it added to a transaction another app opened: (handle, method).
     joined: Vec<(u64, String)>,
     /// The events it sent to its views.
@@ -40,6 +43,7 @@ impl Host {
             items: Vec::new(),
             queries: Vec::new(),
             submitted: Vec::new(),
+            asker_opened: None,
             joined: Vec::new(),
             events: Vec::new(),
             next: 10,
@@ -97,6 +101,7 @@ impl Host {
                             answers: None,
                         })
                     }
+                    "tx_callers" => psio::to_pssz(&self.asker_opened),
                     "tx_add" => {
                         let asked: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
                         self.joined.extend(
@@ -277,10 +282,22 @@ fn nobody_signed_in_sees_an_empty_list_and_cannot_add() {
 fn another_app_adds_an_item_only_into_its_own_transaction_and_is_told_what_it_added() {
     let mut host = Host::start("alice");
 
-    // The other app's plugin hands over the transaction it opened (7).
+    // The other app's plugin asks with no transaction open: nothing to add to.
+    let refused = host
+        .other_app(
+            "add_to",
+            psio::to_pssz(&("Collect the parcel".to_string(),)),
+        )
+        .unwrap_err();
+    assert!(refused.contains("has no transaction open"), "{refused}");
+    assert!(host.joined.is_empty());
+
+    // It opened one (7) and asks. It passes no handle: the host knows which
+    // transaction this plugin was asked into by who asked.
+    host.asker_opened = Some(7);
     let says = said(host.other_app(
         "add_to",
-        psio::to_pssz(&(7u64, "Collect the parcel".to_string())),
+        psio::to_pssz(&("Collect the parcel".to_string(),)),
     ));
     assert_eq!(says, "Add \"Collect the parcel\" to your to-do list");
     assert_eq!(host.joined, [(7, "add".to_string())]);
@@ -290,7 +307,7 @@ fn another_app_adds_an_item_only_into_its_own_transaction_and_is_told_what_it_ad
 
     // A view cannot use the door that is for other apps.
     let refused = host
-        .view("add_to", psio::to_pssz(&(7u64, "x".to_string())))
+        .view("add_to", psio::to_pssz(&("x".to_string(),)))
         .unwrap_err();
     assert!(refused.contains("called by that app's plugin"), "{refused}");
 }

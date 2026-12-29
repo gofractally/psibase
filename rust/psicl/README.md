@@ -633,11 +633,13 @@ and neither is a transaction you asked for.
 ## One transaction across plugins
 
 `host::open_transaction()` gives a plugin a transaction it adds its own
-service's actions to; it may pass the handle, as an argument, to another
-app's plugin, which `host::join_transaction(handle)`s and adds actions of
-ITS own service. The broker writes each action's service (a plugin cannot
-name one), lets another plugin add only while it serves a request the
-opener made, lets only the opener submit, and ends the transaction with
+service's actions to; it asks another app's plugin, which takes
+`host::callers_transaction()` and adds actions of ITS own service. Which
+transaction that is, the broker decides by the chain of requests (the
+nearest one open above the request the plugin is serving): no handle
+passes between plugins. The broker writes each action's service (a plugin
+cannot name one), lets another plugin add only while it serves a request
+the opener made, lets only the opener submit, and ends the transaction with
 the request the opener was serving.
 
 ## Prototype shortcuts

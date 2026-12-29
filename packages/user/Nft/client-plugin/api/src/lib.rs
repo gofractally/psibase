@@ -33,11 +33,11 @@ interface! {
         /// caller is refused.
         fn offers(page: Page) -> Connection<Offer>;
 
-        // ---- into a transaction handed over by another plugin ----
+        // ---- into the transaction of the plugin that asks ----
         /// Accepts an NFT offered to the user.
-        fn accept(tx: u64, id: u32, memo: String);
+        fn accept(id: u32, memo: String);
         /// Offers an NFT the user holds to `to`. Only an NFT's own app
         /// asks this unasked: from any other caller the user is asked.
-        fn offer(tx: u64, id: u32, to: String, memo: String);
+        fn offer(id: u32, to: String, memo: String);
     }
 }

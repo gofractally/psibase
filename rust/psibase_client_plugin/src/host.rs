@@ -312,7 +312,7 @@ crate::interface! {
         /// handle; `tx_add` adds actions of the calling plugin's own
         /// service; `tx_submit` (the opener only) has it signed and pushed;
         /// `tx_drop` (the opener only) forgets it. Use [`open_transaction`]
-        /// and [`join_transaction`].
+        /// and [`callers_transaction`].
         fn tx_open() -> u64;
         fn tx_add(handle: u64, actions: Vec<Action>);
         /// `tx_add` by a plugin that JOINED the transaction, with its word
@@ -322,8 +322,14 @@ crate::interface! {
         fn tx_add_allowed(handle: u64, actions: Vec<Action>, how: u8);
         fn tx_submit(handle: u64) -> Applied;
         fn tx_drop(handle: u64);
+        /// The handle of the transaction the caller was asked into: the
+        /// one open for the request it is serving, found by the chain of
+        /// requests above it. None: nobody above opened one. Use
+        /// [`callers_transaction`]. A host without it answers "no such
+        /// method".
+        fn tx_callers() -> Option<u64>;
         /// Attaches evidence to a transaction the caller opened or was
-        /// handed, and no action. Use [`SharedTransaction::evidence`]. A
+        /// asked into, and no action. Use [`SharedTransaction::evidence`]. A
         /// host without it answers "no such method".
         fn tx_prove(handle: u64, evidence: Vec<Evidence>);
         /// `submit`, for a transaction the user approved BEFOREHAND with
@@ -1583,12 +1589,13 @@ impl Transaction {
 /// make it a token's icon" is one transaction or none.
 ///
 /// The plugin that opens it (while serving a request) adds actions of its
-/// own service and may pass [`SharedTransaction::handle`] as an argument to
-/// another app's plugin. That plugin [`join_transaction`]s and adds actions
-/// of ITS own service; the broker accepts them only while it is serving a
-/// request the opener made. Only the opener submits. The transaction ends
-/// with the request its opener was serving: when that is answered, times
-/// out or is dropped, the handle is nothing.
+/// own service and asks another app's plugin, which takes
+/// [`callers_transaction`] and adds actions of ITS own service. The broker
+/// decides which transaction that is by the chain of requests: the plugin
+/// that is asked joins the one its asker has open, and no number passes
+/// between plugins. No plugin reads what another added. Only the opener
+/// submits. The transaction ends with the request its opener was serving:
+/// when that is answered, times out or is dropped, it is nothing.
 #[derive(Debug)]
 pub struct SharedTransaction {
     handle: u64,
@@ -1641,16 +1648,30 @@ pub async fn open_transaction() -> Result<SharedTransaction> {
     })
 }
 
-/// A transaction another plugin opened and handed over by its handle.
-pub fn join_transaction(handle: u64) -> SharedTransaction {
-    SharedTransaction { handle }
+/// The transaction this plugin was asked into: the one open for the request
+/// it is serving, opened by the plugin that asked it or by one further up
+/// the chain of requests (the nearest, where several are open). None:
+/// nobody above opened one.
+///
+/// The broker finds it by who asked whom. A method that adds to its
+/// caller's transaction therefore takes no handle as an argument, and a
+/// plugin joins only a transaction it was asked under.
+pub async fn callers_transaction() -> Result<Option<SharedTransaction>> {
+    Ok(proxy()
+        .tx_callers()
+        .await?
+        .map(|handle| SharedTransaction { handle }))
+}
+
+/// [`callers_transaction`] for a method that only adds to its caller's: a
+/// failure, in words, where the plugin that asked opened none.
+pub async fn join_callers_transaction() -> Result<SharedTransaction> {
+    callers_transaction().await?.ok_or_else(|| {
+        crate::Error::new("the app that asked has no transaction open: it opens one, then asks")
+    })
 }
 
 impl SharedTransaction {
-    /// What to pass to another app's plugin.
-    pub fn handle(&self) -> u64 {
-        self.handle
-    }
     /// Adds an action of this plugin's own service.
     pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
         proxy()

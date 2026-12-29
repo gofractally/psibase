@@ -7962,13 +7962,13 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2908`;
 
 ##### `request_payment` (plugin method)
 
-`request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String,
+`request_payment(token: u32, amount: String, from: Address, to: Address, memo: String,
 standing: Option<Limits>, back: String) -> bool`
 
 An app asks the wallet to add a payment of the user's tokens to a transaction the app is building.
 
 The plugin works in this order. (1) If this very request was decided since it was asked: approved,
-the approval is used up and the wallet adds its action to `tx` and answers true; declined, it
+the approval is used up and the wallet adds its action to the caller's transaction and answers true; declined, it
 answers false, once. "This very request" means the same sender, asker, user, token, amount,
 addresses, memo and proposed permission; `back` is not part of it. (2) If a standing permission
 for this app, token and destination covers it (the asker is the sender, the source is the user's
@@ -7978,7 +7978,8 @@ asked to bring the wallet's own view forward, and the call fails with the kind `
 the request's id; the app asks again, the same, when the user is back. Nothing is submitted here:
 the caller submits its transaction.
 
-- Arguments: `tx` the handle of the transaction the caller opened; `token` the number of the token
+- The transaction: the one the caller's plugin has open when it asks (no handle is passed; with none open the call fails).
+- Arguments: `token` the number of the token
   the payment is in; `amount` how
   much; `from` the source, an address whose beneficiary is the user (all members empty: the user's
   own balance); `to` the destination, any address; `memo` at most 80 bytes; `standing` proposed
@@ -7986,7 +7987,7 @@ the caller submits its transaction.
   deciding: a path on the asking app's own origin that begins with one `/`, at most 512
   characters, or empty.
 - Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:182`).
-- On chain: the wallet adds `transfer(token, from, to, amount, memo, data empty, 0, 0)` to `tx`.
+- On chain: the wallet adds `transfer(token, from, to, amount, memo, data empty, 0, 0)` to the caller's transaction.
 - Emits: `decisions_changed` when a request is recorded, used up or found run out;
   `permission_changed` when a payment is counted under a permission.
 - Refused when: not another app's plugin; not signed in; the token rule; the amount rule; an
@@ -8012,22 +8013,23 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2940`;
 
 ##### `accept_into` (plugin method)
 
-`accept_into(tx: u64, token: u32, back: String) -> String`
+`accept_into(token: u32, back: String) -> String`
 
 An app asks the wallet to add the user's acceptance of a token to a transaction the app is
 building.
 
 Accepting makes the user a holder of the token, so the user decides, once per token. The answer is
 `held` (the user has accepted the token already; nothing is added and nobody is asked), `added`
-(the user approved this request and the wallet added its action to `tx`), or `declined` (for this
+(the user approved this request and the wallet added its action to the caller's transaction), or `declined` (for this
 request only). Until the user has decided, the call fails with the kind `needs-user`, as
 `request_payment`. The request waits 900 seconds.
 
-- Arguments: `tx` the handle of the caller's transaction; `token` the number of the token the user
+- The transaction: as `request_payment`'s.
+- Arguments: `token` the number of the token the user
   is asked to accept; `back` as
   `request_payment`.
 - Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:185`).
-- On chain: the wallet adds `accept(token)` to `tx`.
+- On chain: the wallet adds `accept(token)` to the caller's transaction.
 - Emits: `decisions_changed` when the request is recorded or used up.
 - Refused when: not another app's plugin; not signed in; the token rule; `back` (as
   `request_payment`); the user has rejected the token: `you have rejected <token>: nothing asks
@@ -8064,7 +8066,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2793`;
 
 ##### `refuel` (plugin method)
 
-`refuel(tx: u64, token: u32, at_most_units: String, memo: String) -> String`
+`refuel(token: u32, at_most_units: String, memo: String) -> String`
 
 The network's resource app adds a deposit into the user's fuel to a transaction.
 
@@ -8073,11 +8075,12 @@ The deposit is at most `at_most_units` and no more than the user has, so a refil
 afford in full never fails the transaction it travels with. The answer is how much was added, in
 the smallest unit, as digits; "0" means nothing was added. Nobody is asked.
 
-- Arguments: `tx` the handle of the caller's transaction; `token` the token fuel is bought with;
+- The transaction: the one the resource app's plugin was asked into (its own, or the client's for a purchase of fuel).
+- Arguments: `token` the token fuel is bought with;
   `at_most_units` the most to add, in the smallest unit, as digits; `memo` may be empty.
 - Caller: the plugin of the app `vserver` only; signed in. Class `OtherApp` (`callers.rs:188`).
 - On chain: the wallet adds `transfer(token, {user, user, 0}, {vserver, user, fuel kind}, units,
-  memo, data empty, 0, 0)` to `tx`. The fuel kind is the resource service's own (`virtual_server::KIND_FUEL`, a `Kind`).
+  memo, data empty, 0, 0)` to that transaction. The fuel kind is the resource service's own (`virtual_server::KIND_FUEL`, a `Kind`).
 - Emits: nothing.
 - Refused when: not another app's plugin; another app: `fuel is refilled by the network's resource
   app only`; not signed in; `at_most_units` is not digits: `an amount in the smallest unit is
@@ -10802,7 +10805,7 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:510`
 
 #### `accepting` (client plugin constants)
 
-What `accept_into(tx, token, back)` answers.
+What `accept_into(token, back)` answers.
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -11877,7 +11880,7 @@ dependency). The table lists every outside call the code makes. Paths without a 
 | host: `transaction`, `submit` | one transaction, sent and awaited | `plugin.rs:283` |
 | host: `submit_under` | `pay`: sent with nobody asked | `plugin.rs:4731` |
 | host: `open_transaction` | a transaction other plugins add to | `plugin.rs:397` |
-| host: `join_transaction`, `add_allowed` | add an action to a caller's transaction | `plugin.rs:5122` |
+| host: `join_callers_transaction`, `add_allowed` | add an action to a caller's transaction | `plugin.rs:5122` |
 | host: `present` | bring the wallet's view forward | `plugin.rs:682` |
 | host: `dismiss`, `dismiss_to` | decided; where the user goes back | `plugin.rs:840` |
 | host: `user` | who is signed in | `plugin.rs:246` |

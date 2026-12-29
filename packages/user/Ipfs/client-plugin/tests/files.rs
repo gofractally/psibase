@@ -79,8 +79,10 @@ struct Host {
     /// What the Accounts app's plugin does when it is asked to add an
     /// account's entry: none, it adds the action; or it fails with these words.
     accounts_fails: Option<String>,
-    /// What it was asked.
+    /// What it was asked, and how many transactions the plugin had open
+    /// each time.
     entry_asks: Vec<accounts_client_api::api::args::set_entry>,
+    open_when_asked: Vec<usize>,
     /// The person is being asked (the host put the Accounts app's question
     /// over the page): a request to Accounts is held, not answered ...
     accounts_holds: bool,
@@ -163,6 +165,7 @@ impl Host {
             dropped: 0,
             accounts_fails: None,
             entry_asks: Vec::new(),
+            open_when_asked: Vec::new(),
             accounts_holds: false,
             held: None,
         };
@@ -581,7 +584,8 @@ impl Host {
                         .push((envelope.method.clone(), envelope.body.clone()));
                 }
                 // The Accounts app's plugin, through the broker: asked to
-                // add an account's code entry to a transaction it is handed.
+                // add an account's code entry to the transaction of the
+                // plugin that asks.
                 if envelope.to == "accounts"
                     && envelope.in_reply_to.is_none()
                     && envelope.request != 0
@@ -589,6 +593,7 @@ impl Host {
                     assert_eq!(envelope.method, "set_entry");
                     self.entry_asks
                         .push(psio::from_pssz(&envelope.body).unwrap());
+                    self.open_when_asked.push(self.open.len());
                     if self.accounts_holds {
                         assert!(
                             self.held.replace(envelope.request).is_none(),
@@ -807,15 +812,17 @@ impl Host {
     }
 
     /// The Accounts app's plugin answers `request`, the newest it was asked:
-    /// it adds the entry's action to the transaction it was handed, which
-    /// must be open still, or fails in its words (`accounts_fails`).
+    /// it adds the entry's action to the transaction the plugin has open
+    /// (the one the broker would name), or fails in its words
+    /// (`accounts_fails`).
     fn accounts_replies(&mut self, request: u64) {
         let asked = self.entry_asks.last().expect("Accounts was asked");
         match &self.accounts_fails {
             None => {
                 self.open
-                    .get_mut(&asked.tx.expect("a transaction is handed over"))
-                    .expect("the transaction is open")
+                    .values_mut()
+                    .next_back()
+                    .expect("the plugin that asks has a transaction open")
                     .push(psibase_client_plugin::host::Action {
                         method: "setcode.setEntry".to_string(),
                         data: asked.hash.clone(),
@@ -2781,7 +2788,11 @@ fn publishing_the_site_is_one_transaction_the_accounts_entry_then_the_stores_fol
             &Cid::parse(&kept).unwrap().digest[..]
         )
     );
-    assert!(asked.tx.is_some());
+    assert_eq!(
+        host.open_when_asked,
+        [1],
+        "asked with its one transaction open"
+    );
 
     // The page is told, and the folder says what the address shows now.
     assert!(host

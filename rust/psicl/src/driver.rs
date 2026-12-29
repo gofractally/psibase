@@ -11044,6 +11044,17 @@ pub(crate) mod tests {
 
         // Shop's plugin, handed the transaction, attaches shop's own: taken.
         let handle = open(&mut driver, 10);
+        // Handed no number, it is told the same one: the mall asked it.
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            19,
+            "tx_callers",
+            &(),
+        );
+        assert_eq!(answer_of::<Option<u64>>(&shop, 19), Some(handle));
         asks_host(
             &mut driver,
             &shop,

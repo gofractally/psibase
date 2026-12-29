@@ -310,7 +310,7 @@ impl ApiHandler for Todo {
         send(removing(id)).await
     }
 
-    async fn add_to(&self, tx: u64, text: String) -> Result<String> {
+    async fn add_to(&self, text: String) -> Result<String> {
         // The one method for OTHER apps, so the check is the other way
         // round: the caller must be a plugin, not a view and not the host.
         let sender = host::sender();
@@ -321,14 +321,17 @@ impl ApiHandler for Todo {
         }
         signed_in()?;
         let change = adding(&text)?;
-        // The action goes into the OTHER app's transaction. This plugin
-        // does not say that the person allowed it, so the host asks them
-        // before signing (a browser refuses until an approval screen
-        // exists: see README.md, "Asking another app").
+        // The action goes into the OTHER app's transaction: the one it has
+        // open while it asks. The client finds it by who asked, so no
+        // handle is passed and this plugin sees nothing else that is in it.
+        // This plugin does not say that the person allowed the action, so
+        // the host asks them before signing (a browser refuses until an
+        // approval screen exists: see README.md, "Asking another app").
         //
         // Only `add` is offered to other apps. `done` and `remove` need an
         // item's number, and the numbers are part of the private list.
-        host::join_transaction(tx)
+        host::join_callers_transaction()
+            .await?
             .add(
                 change.action.method.to_string(),
                 change.action.rawData.to_vec(),

@@ -140,7 +140,7 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
 
 ## Fuel and assembly
 
-- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up(tx)`), tokens'
+- Fuel: `packages/system/VirtualServer/client-plugin` (`fuel()`, `top_up()`), tokens'
   `refuel`, the broker's question to the fuel app before a transaction is signed
   (`Broker::set_fuel_app`), and the failure kind `out-of-fuel`. On a chain with billing an
   account whose fuel is below its threshold has it refilled in the same transaction, whatever
