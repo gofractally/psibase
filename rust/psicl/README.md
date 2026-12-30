@@ -174,7 +174,7 @@ says so, and when it is turned.
 ```sh
 # Every native test of the client side, in two workspaces:
 cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
-# One of psicl's tests asks the vault's module as the build makes it, and says "NOT RUN" without it:
+# Two of psicl's tests ask the vault's module as the build makes it (one of them over the vault process's socket), and say "NOT RUN" without it:
 #   PSICL_VAULT_WASM=<target>/wasm32-unknown-unknown/<profile>/psibase_vault.wasm   (cargo build -p psibase_vault --target wasm32-unknown-unknown)
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.

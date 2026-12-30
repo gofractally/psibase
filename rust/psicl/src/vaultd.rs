@@ -308,6 +308,20 @@ impl Wasm {
 /// (`VaultClient::ask`). `stop` is the one thing still said to it.
 pub(crate) const VERSION: u32 = 3;
 
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+fn unanswered(error: std::io::Error) -> anyhow::Error {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    if matches!(error.kind(), WouldBlock | TimedOut) {
+        anyhow!(
+            "host: the vault process did not answer within {} seconds. It still runs, and its keys are as they were; whether the request was done is not known",
+            ANSWER_WAIT.as_secs()
+        )
+    } else {
+        anyhow!("host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs")
+    }
+}
+
 /// What psicl says of a vault process of another version.
 fn other_version(theirs: Option<u32>) -> String {
     let theirs = theirs.map_or("an older one".to_string(), |version| version.to_string());
@@ -1623,11 +1637,10 @@ impl VaultClient {
             });
         }
         let mut stream = self.connect()?;
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        stream.set_read_timeout(Some(ANSWER_WAIT))?;
         // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
-        let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
-        write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
-        let frame = read_frame(&mut stream).map_err(gone)?;
+        write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(unanswered)?;
+        let frame = read_frame(&mut stream).map_err(unanswered)?;
         psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
 
@@ -3689,6 +3702,153 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
+    /// THE VAULT PROCESS ITSELF, ASKED OVER ITS SOCKET: `serve` runs in a thread of this test, and a client
+    /// connects to the home's socket as psicl does. Every other test here asks the process's code in the
+    /// test's own thread. Run where `PSICL_VAULT_WASM` names the module; without it the test says so and
+    /// shows nothing.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): a frame read held to one megabyte;
+    /// the version left off the process's answer.
+    #[test]
+    fn the_vault_process_answers_a_sealed_run_over_its_socket_and_ends_when_told() {
+        use crate::sealed_run::tests::{asked, named, texts};
+        use crate::sealed_run::{kit::Shape, reason, Asked};
+        use psibase_vault::sealed_run::{MAX_MODULE, MAX_OUTPUT, RECORD_OVERHEAD};
+        if std::env::var_os("PSICL_VAULT_WASM").is_none() {
+            eprintln!("NOT RUN: PSICL_VAULT_WASM names no vault.wasm");
+            return;
+        }
+        // (A short path: a socket's name is at most about a hundred bytes.)
+        let dir = std::path::PathBuf::from(format!("/tmp/psicl-vr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = crate::config::Home(dir.clone());
+        let process = {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(super::serve(home))
+            })
+        };
+        // The process writes its pid once its socket is bound.
+        let vault = super::VaultClient::new(&home);
+        let since = std::time::Instant::now();
+        while vault.pid() != Some(std::process::id()) {
+            if process.is_finished() {
+                panic!(
+                    "the vault process ended as it started: {:?}",
+                    process.join().unwrap()
+                );
+            }
+            assert!(
+                since.elapsed().as_secs() < 120,
+                "the vault process did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        vault.set_password("", PASSWORD).unwrap();
+        let status = vault.status().unwrap();
+        assert!(status.password_set && !status.locked);
+
+        // Each account's vault secret, from the record a sign-in through the browser hands a terminal.
+        for (account, seed) in [("alice", 7u8), ("bob", 8)] {
+            let text = serde_json::to_vec(&crate::handoff::Record {
+                v: crate::handoff::VERSION,
+                chain: "07".repeat(32),
+                account: account.into(),
+                key_type: "secp256k1".into(),
+                private_key: String::new(),
+                expires: 0,
+                secret: format!("{seed:02x}").repeat(32),
+            })
+            .unwrap();
+            let record = crate::handoff::read(&text).unwrap();
+            let roots = record.roots_for_the_vault().unwrap();
+            let unlocked =
+                vault.take_in(account, &signing_key(seed), "a passphrase", roots.as_str());
+            assert!(unlocked.unwrap());
+        }
+
+        let (module, _) = named(&Shape::default());
+        let by_hash = |method: &str, records: &[Vec<u8>], args: &[u8]| Asked {
+            module: Vec::new(),
+            ..asked(&module, method, records, args)
+        };
+        // The process does not hold the module: it says so, takes the bytes, runs them, and seals.
+        let needed = vault.sealed_run("alice", &by_hash("wrap", &[], b"sealed over the socket"));
+        assert_eq!(needed.unwrap().reason, reason::MODULE_NEEDED);
+        let sealed = vault
+            .sealed_run(
+                "alice",
+                &asked(&module, "wrap", &[], b"sealed over the socket"),
+            )
+            .unwrap();
+        assert_eq!(
+            (sealed.reason.as_str(), sealed.sealed.len()),
+            ("", 1),
+            "{}",
+            sealed.message
+        );
+        // Another connection: the process kept the module, and opens what it sealed.
+        let reveal = by_hash("reveal", &sealed.sealed, b"");
+        let opened = vault.sealed_run("alice", &reveal).unwrap();
+        assert_eq!(opened.reason, "", "{}", opened.message);
+        assert_eq!(texts(&opened.result), ["sealed over the socket"]);
+        // Another account's secret opens nothing of it, and an account whose secret is not held runs nothing.
+        let bobs = vault.sealed_run("bob", &reveal).unwrap();
+        assert_eq!(
+            (bobs.reason.as_str(), bobs.index),
+            (reason::NOT_SEALED_HERE, 0)
+        );
+        let carols = vault.sealed_run("carol", &reveal).unwrap_err();
+        assert!(
+            format!("{carols:#}").contains(psibase_vault::roots::fault::NOT_HELD),
+            "{carols:#}"
+        );
+
+        // THE MOST BYTES ONE CALL SENDS: a module of the most bytes one is (the rest of it a custom section)
+        // with the most bytes one call wraps, in one frame, and a record of those bytes in the answer's.
+        let (roomy, _) = named(&Shape {
+            memory: Some(vec![0x01, 0x80, 0x01, 0x80, 0x02]),
+            ..Shape::default()
+        });
+        let rest = MAX_MODULE - roomy.len() - 5;
+        let length = [
+            rest as u8 | 0x80,
+            (rest >> 7) as u8 | 0x80,
+            (rest >> 14) as u8 | 0x80,
+            (rest >> 21) as u8,
+        ];
+        let mut largest = [&roomy[..], &[0x00u8][..], &length[..], &b"\x03pad"[..]].concat();
+        largest.resize(MAX_MODULE, 0);
+        let most = vec![0x5a; MAX_OUTPUT - 12];
+        let call = asked(&largest, "wrap", &[], &most);
+        let frame = psio::to_pssz(&call).len();
+        assert!(frame > 12 << 20 && frame < super::MAX_FRAME, "{frame}");
+        let large = vault.sealed_run("alice", &call).unwrap();
+        assert_eq!(
+            (large.reason.as_str(), large.sealed.len()),
+            ("", 1),
+            "{}",
+            large.message
+        );
+        assert_eq!(large.sealed[0].len(), 4 + most.len() + RECORD_OVERHEAD);
+
+        // Told to stop, the process ends, and leaves the keys' files and the lock's in its home: no socket,
+        // no pid, nothing of a module or a record.
+        assert_eq!(vault.stop(), super::Stopped::Ended);
+        process.join().unwrap().unwrap();
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir, &dir, &mut left);
+        assert_eq!(
+            left.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["keys/alice.key", "keys/bob.key", "vault.lock"]
+        );
+        tidy(&dir);
+        assert!(!dir.exists());
+    }
+
     /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): a frame held to the megabyte it
     /// was before a module went in one (the largest sealed run does not fit); no bound at all.
     #[test]
@@ -4446,6 +4606,41 @@ pub(crate) mod tests {
             let _ = super::read_frame(stream);
         });
         assert_eq!(played.told_to_stop(), super::Stopped::NoAnswer);
+    }
+
+    /// A PROCESS THAT DOES NOT ANSWER IS NOT SAID TO HAVE ENDED. One that
+    /// takes a request and stays silent still runs: psicl says so after
+    /// its wait, and that the keys are as they were. One that closes the
+    /// connection with no answer may run on or be gone: psicl says which
+    /// command tells.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out):
+    /// both said in the words of a closed connection; both said as "the
+    /// vault process ended: its keys are locked again".
+    #[test]
+    fn a_vault_process_that_does_not_answer_in_time_is_said_to_run_on_and_one_that_closes_is_not_said_to_have_ended(
+    ) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let silent = Played::with("slow", move |stream| {
+            let _ = super::read_frame(stream);
+            let _ = held.recv();
+        });
+        let since = std::time::Instant::now();
+        let slow = super::VaultClient::new(&silent.0).status().unwrap_err();
+        assert_eq!(
+            format!("{slow:#}"),
+            "host: the vault process did not answer within 30 seconds. It still runs, and its keys are as they were; whether the request was done is not known"
+        );
+        assert!(since.elapsed() >= super::ANSWER_WAIT);
+        drop(release);
+
+        let closes = Played::with("closed", |stream| {
+            let _ = super::read_frame(stream);
+        });
+        let closed = super::VaultClient::new(&closes.0).status().unwrap_err();
+        assert_eq!(
+            format!("{closed:#}"),
+            "host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs"
+        );
     }
 
     /// What comes back is nothing this psicl reads as an answer: not known
