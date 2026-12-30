@@ -751,7 +751,7 @@ pub mod service {
         check(!in_transaction(), "Cannot reenter execTrx");
         let sender = get_sender();
         check(
-            sender.value == 0 || sender == account!("r-transact"),
+            sender.value == 0 || sender == account!("transact+1"),
             WRONG_SENDER,
         );
         crate::state::recurse();
