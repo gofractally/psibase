@@ -1249,25 +1249,38 @@ admitted connection alongside `x-peers` or the standalone `--peer` dialer.
 All connections share one peer ID allocator, handshake and dispatch path.
 The adapter handles listening, dialing, admission,
 duplicates and reconnects. Only pass native peer messages, in order, one
-complete binary message per read. Enforce `psinode_net::MAX_MESSAGE_SIZE`
-before buffering a frame and bound the write queue.
+complete binary message per read.
 
-From the subsystem's worker, move only thread-safe handles into the call:
+Implement `Subsystem::start` for synchronous setup or `start_async` returning
+`run::StartupFuture` for operations such as binding a listener. The node
+awaits startup hooks in order. Spawn workers for ongoing work: waiting for
+`NodeHandle::call` or an active network inside a startup hook would deadlock.
 
-```rust
-let queued = handle.call(move |node| node.add_peer(Rc::new(Connection::new(io)))).await;
-```
+Give workers `let peers = handle.peers()` rather than the full node handle.
+`peers.state()` returns a watch receiver. The network starts `Paused`, becomes
+`Active` when ready and unlocked, returns to `Paused` on lock and enters
+`Stopping` before the final sends. Cancel pending dials on pause. Stop accepting
+connections on `Stopping` or channel closure, but let active writers drain.
+The node rechecks admission on its own thread.
 
-`Connection` implements `psinode_native::socket::ConnectionBase`. Keep the
-`Rc` and read handler on the node thread. Always invoke the read callback
-asynchronously, after `async_read` returns, even for a buffered message.
-For example, `async_read` can use
-`tokio::task::spawn_local` to await one message from a bounded channel and
-invoke the callback with that message or `None` on EOF. This wakes the loop.
-Keep I/O and heavy work off the node thread. Complete each requested write
-once, including on failure. Closing must stop I/O and release pending reads.
-`Some(true)` means queued, not handshaken. `Some(false)` means the node
-closed the connection; `None` means the node stopped answering calls.
+For message transports, implement `psinode::transport::ConnectionBase` and
+use `peers.add_connection(move || Connection::new(io)).await`. Only the
+factory crosses threads; it builds the connection on the node thread.
+`Handoff::Queued` precedes the handshake. `Paused` and `Stopping` reject the
+handoff and may drop the factory without invoking it. Invoke read callbacks
+asynchronously on the node thread, even for buffered messages. Complete each
+requested write once, including on failure. Bound the write queue and enforce
+`psinode::transport::MAX_MESSAGE_SIZE` before buffering a frame.
+
+For ordered byte streams, a worker can instead await
+`peers.serve_stream(endpoint, reader, writer)` for the life of the connection.
+Both ends must use a four-byte big-endian length followed by that many bytes
+of one native message, including its type byte. The helper reads on request,
+rejects empty, oversized and service frames, and closes on write queue overflow.
+It flushes before reporting a successful write. On shutdown or restart it
+drains queued writes within the shutdown limit. The adapter owns the underlying
+transport and applies the returned close code. Existing WebSockets retain their
+own message boundaries.
 
 **One thread more.** The socket set is one thread's (`Rc`, `Cell`), peer
 connections are sockets of it, and its thread must execute neither blocks

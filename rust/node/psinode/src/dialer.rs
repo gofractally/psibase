@@ -1,5 +1,6 @@
-use crate::run::{NodeHandle, Running, OUTBOX_CAPACITY};
+use crate::run::{Running, OUTBOX_CAPACITY};
 use crate::settings::Settings;
+use crate::transport::{Handoff, PeerHandle, PeerState};
 use psinode_native::socket::{CloseCode, ConnectionBase, ReadHandler, WriteHandler};
 use psinode_net::peer_manager::{LinkSender, FIRST_SOCKET};
 use psinode_net::reconnect::{Retry, UrlRow};
@@ -93,11 +94,7 @@ impl Running for Dialer {
     }
 }
 
-pub(crate) fn start(
-    settings: &Settings,
-    node: NodeHandle,
-    enabled: watch::Receiver<bool>,
-) -> Result<Box<dyn Running>, String> {
+pub(crate) fn start(settings: &Settings, peers: PeerHandle) -> Result<Box<dyn Running>, String> {
     let connector = Arc::new(Connector::new(ConnectorConfig {
         hosts: vec!["psinode-rs".to_string()],
         link: LinkConfig {
@@ -122,20 +119,24 @@ pub(crate) fn start(
         if !urls.insert(url.clone()) {
             continue;
         }
-        let mut enabled = enabled.clone();
+        let mut state = peers.state();
         let connector = connector.clone();
         let next_socket = next_socket.clone();
-        let node = node.clone();
+        let peers = peers.clone();
         tasks.spawn(async move {
             let mut row = UrlRow::new(&retry, Instant::now());
             loop {
-                if enabled.wait_for(|active| *active).await.is_err() {
+                let next = state
+                    .wait_for(|s| *s != PeerState::Paused)
+                    .await
+                    .map(|s| *s);
+                if !matches!(next, Ok(PeerState::Active)) {
                     return;
                 }
                 let socket = next_socket.fetch_add(1, Ordering::Relaxed);
                 let result = tokio::select! {
                     biased;
-                    changed = enabled.changed() => match changed {
+                    changed = state.changed() => match changed {
                         Ok(()) => continue,
                         Err(_) => return,
                     },
@@ -144,16 +145,14 @@ pub(crate) fn start(
                 match result {
                     Ok(connection) => {
                         let (sender, frames, driver) = connection.into_link();
-                        let queued = node
-                            .call(move |node| {
-                                node.add_peer(Rc::new(DialedPeer {
-                                    sender,
-                                    frames: Rc::new(Mutex::new(frames)),
-                                    closed: watch::channel(false).0,
-                                }))
+                        let queued = peers
+                            .add_connection(move || DialedPeer {
+                                sender,
+                                frames: Rc::new(Mutex::new(frames)),
+                                closed: watch::channel(false).0,
                             })
                             .await;
-                        if queued.is_none() {
+                        if queued == Handoff::Stopping {
                             return;
                         }
                         let reason = driver.await;
@@ -165,7 +164,7 @@ pub(crate) fn start(
                 }
                 if let Retry::At(when) = row.on_disconnect(&retry, Instant::now()) {
                     tokio::select! {
-                        changed = enabled.changed() => if changed.is_err() { return; },
+                        changed = state.changed() => if changed.is_err() { return; },
                         _ = tokio::time::sleep_until(when) => row.on_timer(&retry),
                     }
                 }

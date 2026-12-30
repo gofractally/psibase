@@ -34,6 +34,7 @@ use crate::node::{Action, Node};
 use crate::peer_manager::{Events, PeerManager};
 use crate::settings::{Settings, NOT_IMPLEMENTED};
 use crate::status::{dump_state, Status};
+use crate::transport::{PeerHandle, PeerState};
 use psinode_native::db::SharedDatabase;
 use psinode_native::fork_db::{ForkDb, ForkError};
 use psinode_native::socket::CloseCode;
@@ -96,9 +97,15 @@ pub type NodeTask = Box<dyn FnOnce(&mut Node) + Send>;
 #[derive(Clone)]
 pub struct NodeHandle {
     tasks: mpsc::Sender<NodeTask>,
+    pub(crate) peer_state: tokio::sync::watch::Receiver<PeerState>,
 }
 
 impl NodeHandle {
+    /// A transport can register connections and observe the network lifecycle.
+    pub fn peers(&self) -> PeerHandle {
+        PeerHandle(self.clone())
+    }
+
     /// Runs `f` on the node thread between two events (so never while a
     /// block executes) and returns what it returns. `None`: the node has
     /// stopped. The closure must be short: the node handles nothing else
@@ -132,13 +139,23 @@ impl NodeHandle {
     }
 }
 
-/// A part of the node that runs beside the loop: see the module text.
+pub type StartupFuture = Pin<Box<dyn Future<Output = Result<Box<dyn Running>, String>>>>;
+
+/// Implement `start` for synchronous setup or `start_async` for asynchronous
+/// setup. The node processes queued calls only after all startup hooks finish.
 pub trait Subsystem {
     fn name(&self) -> &'static str;
     /// Called on the node thread, inside the runtime (so `tokio::spawn`
     /// works), after the database is open and before the first event. An
     /// `Err` stops the node before it starts.
-    fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String>;
+    fn start(self: Box<Self>, _node: NodeHandle) -> Result<Box<dyn Running>, String> {
+        Err("subsystem has no startup hook".into())
+    }
+
+    /// Await setup on the node thread. Spawn workers for ongoing work.
+    fn start_async(self: Box<Self>, node: NodeHandle) -> StartupFuture {
+        Box::pin(std::future::ready(self.start(node)))
+    }
 }
 
 /// A started [`Subsystem`].
@@ -729,7 +746,11 @@ async fn event_loop(
 ) -> Result<Exit, String> {
     // The subsystems, and the queue through which they reach the node.
     let (tasks_tx, mut tasks_rx) = mpsc::channel::<NodeTask>(NODE_CALLS);
-    let handle = NodeHandle { tasks: tasks_tx };
+    let (network, peer_state) = tokio::sync::watch::channel(PeerState::Paused);
+    let handle = NodeHandle {
+        tasks: tasks_tx,
+        peer_state,
+    };
     // The worker that compresses blocks tells the loop when a block's
     // parts are done: the peers that wait for them are sent the block
     // (one call for all that is done by the time it runs).
@@ -753,11 +774,11 @@ async fn event_loop(
         }));
     }
     let mut running: Vec<(&'static str, Box<dyn Running>)> = Vec::new();
-    let (dialing, enabled) = tokio::sync::watch::channel(!made_without_key);
+
     if http.is_none() && !settings.peers.is_empty() {
         running.push((
             "peer dialer",
-            crate::dialer::start(settings, handle.clone(), enabled)?,
+            crate::dialer::start(settings, handle.peers())?,
         ));
     }
     for subsystem in subsystems {
@@ -765,7 +786,8 @@ async fn event_loop(
         running.push((
             name,
             subsystem
-                .start(handle.clone())
+                .start_async(handle.clone())
+                .await
                 .map_err(|e| format!("{name}: {e}"))?,
         ));
     }
@@ -825,9 +847,14 @@ async fn event_loop(
     // of it (the listener was hung only now): the loop is told here, so
     // its first wait ends at once and the turn's end acts on it.
     let mut no_key = made_without_key;
-    if vault_gate.closed() != no_key {
+    let initially_closed = vault_gate.closed();
+    if initially_closed != no_key {
         vault_changed.notify_one();
     }
+    if !initially_closed {
+        network.send_replace(PeerState::Active);
+    }
+    let mut network_closed = initially_closed;
     let mut wanted_producer = settings.producer;
     // The node's own timers (`Node::poll_timers`).
     let mut timers = tokio::time::interval(Duration::from_millis(200));
@@ -982,9 +1009,16 @@ async fn event_loop(
         // with its key the node is the producer it is configured to be,
         // without it it is nobody.
         let closed = vault_gate.closed();
+        if closed != network_closed {
+            network_closed = closed;
+            network.send_replace(if closed {
+                PeerState::Paused
+            } else {
+                PeerState::Active
+            });
+        }
         if closed != no_key {
             no_key = closed;
-            dialing.send_replace(!closed);
             let (name, what) = match closed {
                 true => (
                     psibase::AccountNumber::default(),
@@ -1082,8 +1116,8 @@ async fn event_loop(
             break Exit::StopAtBlock;
         }
     };
-    dialing.send_replace(false);
-    drop(dialing);
+    network.send_replace(PeerState::Stopping);
+    drop(network);
     node.peer_events = None;
     if settings.status_interval != 0 {
         println!("{}", Status::of(node).line());

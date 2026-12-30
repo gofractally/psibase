@@ -1,14 +1,15 @@
 use futures_util::{SinkExt, StreamExt};
 use psinode::options::{self, Environment, Outcome};
-use psinode::run::{run, NodeHandle, Running, Subsystem};
+use psinode::run::{run, NodeHandle, Running, StartupFuture, Subsystem};
 use psinode::settings::Settings;
 use psinode::startup::prepare;
-use psinode_native::socket::{CloseCode, ConnectionBase, ReadHandler, WriteHandler};
+use psinode::transport::{
+    CloseCode, ConnectionBase, Handoff, PeerState, ReadHandler, WriteHandler,
+};
 use psinode_net::{decode_native, Message};
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
-use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -67,80 +68,102 @@ impl Subsystem for Adapter {
         "memory-peer"
     }
 
-    fn start(mut self: Box<Self>, handle: NodeHandle) -> Result<Box<dyn Running>, String> {
-        let events = self.events.clone();
-        let observed = events.clone();
-        let listener = tokio::net::UnixListener::from_std(self.listener.take().unwrap()).unwrap();
-        self.worker = Some(tokio::spawn(async move {
-            let (ready, read_again) = oneshot::channel();
-            let queued = handle
-                .call(move |node| {
-                    node.add_peer(Rc::new(Peer {
+    fn start_async(mut self: Box<Self>, handle: NodeHandle) -> StartupFuture {
+        Box::pin(async move {
+            let peers = handle.peers();
+            let mut state = peers.state();
+            assert_eq!(*state.borrow(), PeerState::Paused);
+            assert_eq!(
+                peers
+                    .add_connection(|| -> Peer { panic!("factory invoked while paused") })
+                    .await,
+                Handoff::Paused
+            );
+            tokio::task::yield_now().await;
+            let events = self.events.clone();
+            let observed = events.clone();
+            let listener =
+                tokio::net::UnixListener::from_std(self.listener.take().unwrap()).unwrap();
+            self.worker = Some(tokio::spawn(async move {
+                let (ready, read_again) = oneshot::channel();
+                state.wait_for(|s| *s == PeerState::Active).await.unwrap();
+                let queued = peers
+                    .add_connection(move || Peer {
                         events,
                         init: RefCell::default(),
                         ready: RefCell::new(Some(ready)),
                         pending: RefCell::default(),
-                    }))
-                })
-                .await;
-            let socket = if queued == Some(true) {
-                let exchange = async {
-                    read_again.await.ok()?;
-                    let (socket, _) = listener.accept().await.ok()?;
-                    let mut ws = tokio_tungstenite::accept_async(socket).await.ok()?;
-                    while let Some(frame) = ws.next().await {
-                        let frame = frame.ok()?;
-                        let WsMessage::Binary(data) = &frame else {
-                            continue;
-                        };
-                        if matches!(decode_native(data), Ok(Some(Message::Init(_)))) {
-                            ws.send(frame).await.ok()?;
+                    })
+                    .await;
+                let socket = if queued == Handoff::Queued {
+                    let exchange = async {
+                        read_again.await.ok()?;
+                        let (socket, _) = listener.accept().await.ok()?;
+                        let mut ws = tokio_tungstenite::accept_async(socket).await.ok()?;
+                        while let Some(frame) = ws.next().await {
+                            let frame = frame.ok()?;
+                            let WsMessage::Binary(data) = &frame else {
+                                continue;
+                            };
+                            if matches!(decode_native(data), Ok(Some(Message::Init(_)))) {
+                                ws.send(frame).await.ok()?;
+                                break;
+                            }
+                        }
+                        loop {
+                            let (count, ids) = handle
+                                .call(|node| {
+                                    (
+                                        node.stats.messages_received,
+                                        node.peers.iter().map(|p| p.id).collect::<Vec<_>>(),
+                                    )
+                                })
+                                .await?;
+                            if count >= 2 {
+                                observed.send(Event::Connected(ids)).ok()?;
+                                return Some(ws);
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(5), exchange)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                if queued != Handoff::Stopping {
+                    assert!(std::process::Command::new("kill")
+                        .args(["-TERM", &std::process::id().to_string()])
+                        .status()
+                        .unwrap()
+                        .success());
+                }
+                if let Some(mut ws) = socket {
+                    while let Some(Ok(frame)) = ws.next().await {
+                        if let WsMessage::Close(Some(close)) = frame {
+                            observed
+                                .send(Event::WebSocketClosed(close.code.into()))
+                                .unwrap();
+                            let _ = ws.flush().await;
                             break;
                         }
                     }
-                    loop {
-                        let (count, ids) = handle
-                            .call(|node| {
-                                (
-                                    node.stats.messages_received,
-                                    node.peers.iter().map(|p| p.id).collect::<Vec<_>>(),
-                                )
-                            })
-                            .await?;
-                        if count >= 2 {
-                            observed.send(Event::Connected(ids)).ok()?;
-                            return Some(ws);
-                        }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                };
-                tokio::time::timeout(Duration::from_secs(5), exchange)
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            if queued.is_some() {
-                assert!(std::process::Command::new("kill")
-                    .args(["-TERM", &std::process::id().to_string()])
-                    .status()
-                    .unwrap()
-                    .success());
-            }
-            if let Some(mut ws) = socket {
-                while let Some(Ok(frame)) = ws.next().await {
-                    if let WsMessage::Close(Some(close)) = frame {
-                        observed
-                            .send(Event::WebSocketClosed(close.code.into()))
-                            .unwrap();
-                        let _ = ws.flush().await;
-                        break;
-                    }
                 }
-            }
-        }));
-        Ok(self)
+                assert_eq!(
+                    *state.wait_for(|s| *s == PeerState::Stopping).await.unwrap(),
+                    PeerState::Stopping
+                );
+                assert_eq!(
+                    peers
+                        .add_connection(|| -> Peer { panic!("factory invoked after stop") })
+                        .await,
+                    Handoff::Stopping
+                );
+            }));
+            Ok(self as Box<dyn Running>)
+        })
     }
 }
 

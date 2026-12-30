@@ -62,6 +62,7 @@ pub mod shortest_path_routing;
 pub mod snapshot;
 pub mod status;
 pub mod storage_full;
+pub mod transport;
 pub mod truncate_block_log;
 pub mod verify_store;
 
