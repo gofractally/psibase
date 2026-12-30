@@ -306,7 +306,7 @@ fn push_transaction(
         // the one it would have run in, as a node's producer tells it
         // (`ForkDb::push_transaction_deferring`): what waits to hear of
         // the transaction hears of it (gofractally/psibase#3275).
-        {
+        let checked = {
             let _transaction = TransactionScope::new(id);
             let (proof_traces, result) = proof_bc.verify_proofs(
                 signed.transaction.bytes(),
@@ -322,22 +322,22 @@ fn push_transaction(
                 trace.action_traces.extend(proof_trace.action_traces);
             }
             match result {
-                Ok(checked) => bc.proofs_checked(checked),
+                Ok(checked) => checked,
                 Err(e) => {
                     psinode_native::error::fail_trace(&mut trace, &e);
                     log_transaction("Transaction signature verification failed", &id, &trace);
                     return Err(e);
                 }
             }
-        }
+        };
         let _transaction = TransactionScope::new(id);
         let (exec_trace, result) = if signed.subjectiveData.is_some() {
             bc.is_producing.set(false);
-            let result = bc.replay_transaction(signed);
+            let result = bc.replay_transaction(signed, Some(checked));
             bc.is_producing.set(true);
             result
         } else {
-            bc.push_transaction(signed, true, true)
+            bc.push_transaction_checked(signed, checked, true, true)
         };
         trace.cause = exec_trace.cause;
         trace.action_traces.extend(exec_trace.action_traces);

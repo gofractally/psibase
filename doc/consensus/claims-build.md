@@ -4997,9 +4997,14 @@ the path that loads a claim's code, which asks the same three (the node's for th
 setting and the room, admission's for the pages); B2d's is the engine's for a run that
 has too little stack left (`psizam::engine::STACK_OVERFLOW`).
 It also answers, for each claim, what its run counted, how many codes it called and how
-many pages its instances held (`ProofsChecked`). The caller hands that to the block that
-runs the transaction (`proofs_checked`), where it is the transaction's for as long as it
-runs: a put of the transaction that changes the pair is held to it (4.2, G6).
+many pages its instances held (`ProofsChecked`). The caller hands that to the run of the
+transaction WITH THE TRANSACTION, as an argument of the call that runs it (`push_shared`,
+`exec`, `replay_transaction`; for a block, one for each of its transactions in the block's
+order, `exec_all_in_block`), where it is the transaction's for as long as it runs: a put
+of the transaction that changes the pair is held to it (4.2, G6). It is kept nowhere
+between the check and the run. A transaction's id is the hash of its body, and the same
+body can come with other proofs: what a check left, kept under the id, would be taken by
+whichever transaction of that id ran next.
 
 In B3 a run is given one unit more than it is held to, on the engines that count a
 claim's gas (4.4), and the node draws from the same gas what the run's calls cost, the

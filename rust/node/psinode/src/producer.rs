@@ -937,15 +937,15 @@ impl Node {
                 &[],
                 psinode_native::block_context::StatedGas::Held,
             );
-            match checked {
-                Ok(checked) => bc.proofs_checked(checked),
+            let checked = match checked {
+                Ok(checked) => checked,
                 Err(e) => {
                     self.chain.abort_block();
                     // (the refusal is the last trace of the check)
                     return checks.pop().ok_or_else(|| e.to_string());
                 }
-            }
-            let (t, result) = bc.push_transaction(trx, true, true);
+            };
+            let (t, result) = bc.push_transaction_checked(trx, checked, true, true);
             trace = t;
             if let Err(e) = result {
                 self.chain.abort_block();

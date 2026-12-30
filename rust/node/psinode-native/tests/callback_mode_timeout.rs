@@ -281,7 +281,7 @@ impl Node {
         let bc = self.context(false);
         bc.make_state_delta(block.header.previousDelta)?;
         bc.start_block(block.clone())?;
-        let executed = bc.exec_all_in_block();
+        let executed = bc.exec_all_in_block(None);
         self.traces = bc.transaction_traces.borrow().clone();
         executed?;
         let (revision, id) =

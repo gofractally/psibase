@@ -404,8 +404,8 @@ impl Chain {
     /// the check or by its run.
     fn take(&mut self, trx: SignedTransaction) -> Result<(), String> {
         let bc = self.block();
-        bc.proofs_checked(self.check_proofs(&trx)?);
-        let (_trace, result) = bc.push_transaction(trx, true, true);
+        let checked = self.check_proofs(&trx)?;
+        let (_trace, result) = bc.push_transaction_checked(trx, checked, true, true);
         result.map_err(|e| e.what())?;
         self.finish(bc);
         Ok(())
@@ -434,13 +434,13 @@ impl Chain {
         for trx in transactions {
             let claims = psio::from_pssz::<Transaction>(trx.transaction.bytes())
                 .map_or(0, |t| t.claims.len());
-            bc.proofs_checked(ProofsChecked {
+            let said = ProofsChecked {
                 id: psibase::sha256(trx.transaction.bytes()),
                 gas: 0,
                 budget: 0xffff,
                 runs: vec![psibase::claim_gas::Run::default(); claims.max(1)],
-            });
-            let (_trace, result) = bc.push_transaction(trx, true, true);
+            };
+            let (_trace, result) = bc.push_transaction_checked(trx, said, true, true);
             result.map_err(|e| e.what())?;
         }
         self.finish(bc);
@@ -479,15 +479,18 @@ impl Chain {
         .unwrap();
         bc.make_state_delta(block.header.previousDelta)?;
         bc.start_block(block.clone())?;
-        if checks {
+        let checked = if checks {
             psinode_native::fork_db::validate_transaction_signatures(
                 &self.system_context,
                 &bc,
                 block,
                 &self.revision,
-            )?;
-        }
-        bc.exec_all_in_block()?;
+            )?
+            .1
+        } else {
+            None
+        };
+        bc.exec_all_in_block(checked)?;
         self.finish(bc);
         Ok(())
     }
@@ -6501,7 +6504,7 @@ fn a_block_with_a_call_in_the_run_mode_verify_replays_the_same() {
             bc.make_state_delta(block.header.previousDelta)
                 .map_err(|e| e.what())?;
             bc.start_block(block.clone()).map_err(|e| e.what())?;
-            bc.exec_all_in_block().map_err(|e| e.what())?;
+            bc.exec_all_in_block(None).map_err(|e| e.what())?;
             let (revision, id) = bc
                 .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
                 .map_err(|e| e.what())?;
@@ -10495,7 +10498,7 @@ impl Changing {
 
 /// G6 IN THE NODE (4.2): A TRANSACTION THAT CHANGES THE CLAIM GAS PAIR IS
 /// HELD TO THE PAIR IT WRITES, by what the check of its own proofs left
-/// when a producer took it (`BlockContext::proofs_checked`). The
+/// when a producer took it (handed to its run with it). The
 /// transaction of each case here is taken by a chain under the default
 /// pair (a limit of 2^32, a setup of 1,000,000, a page of 250,000): its
 /// proofs are accepted under that pair every time, and its action puts
@@ -12249,13 +12252,13 @@ impl Node {
         for trx in unchecked {
             let claims = psio::from_pssz::<Transaction>(trx.transaction.bytes())
                 .map_or(0, |t| t.claims.len());
-            bc.proofs_checked(ProofsChecked {
+            let said = ProofsChecked {
                 id: psibase::sha256(trx.transaction.bytes()),
                 gas: 0,
                 budget: 0xffff,
                 runs: vec![psibase::claim_gas::Run::default(); claims.max(1)],
-            });
-            let (trace, result) = bc.push_transaction(trx, true, true);
+            };
+            let (trace, result) = bc.push_transaction_checked(trx, said, true, true);
             result.unwrap_or_else(|e| panic!("a transaction run unchecked: {e}\n{trace}"));
         }
         drop(bc);
@@ -12846,6 +12849,109 @@ fn the_pre_check_is_asked_only_of_a_transaction_the_checks_before_any_run_let_by
         Ok(Err(NAMES_NO_BLOCK.to_string()))
     );
     assert_eq!(producer.last_refusal().as_deref(), Some(NAMES_NO_BLOCK));
+}
+
+/// WHAT THE CHECK OF A TRANSACTION'S PROOFS LEFT IS HANDED TO THE RUN OF
+/// THAT TRANSACTION AND TO NO OTHER (4.2, G6). A transaction's id is the
+/// hash of its body. Its proofs are not in it, so the same body with
+/// another proof is another transaction of the same id.
+///
+/// A producer is given one body twice for one block
+/// (`ForkDb::push_transaction`), each time with a proof of its own for
+/// the body's one claim: first carrying subjective data, which only a
+/// producer sets, so that its proofs are checked and it is then not run;
+/// then as a transaction is sent. The body puts a claim gas pair under
+/// which a run that counted 1,272 is within the budget and one that
+/// counted 1,273 is over it (the figures of
+/// `a_change_of_the_claim_gas_pair_is_held_to_the_proofs_of_its_transaction`).
+/// The second is held to the run of the proof IT came with: with the
+/// proof whose run is over, it is refused and the row is not written,
+/// whatever the first came with; with the proof whose run is within, it
+/// is in the block and the row is written.
+///
+/// (A block kept what a check left in a list under the transaction's
+/// id, and a run took the first entry of its id. What the first of the
+/// two left stayed in the list, the second was judged by it, and this
+/// test failed both ways.)
+#[test]
+fn a_transaction_pushed_again_is_held_to_the_proof_it_is_pushed_with() {
+    use psibase::claim_gas::{self, changed, Pair, DEFAULT_PAIR, DEFAULT_RECORD};
+    const WITHIN: u64 = 1_272;
+    const OVER: u64 = 1_273;
+    let burner_row = psibase::CodeByHashRow::of_module(&burner(), 0, 0);
+    let burner_id = hash_of(&burner_row);
+    let one = claim_gas::budget(DEFAULT_PAIR, &[300_000]).unwrap();
+    let to = Pair {
+        limit: 4 * 1_048_512,
+        setup: 0,
+    };
+    // How many of the two the block holds, and whether the chain then
+    // holds the row the body puts. ONE NODE AT A TIME: its store is closed
+    // before the next is opened.
+    let case = |name: &str, first: u64, then: u64| -> (usize, bool) {
+        let mut producer = Node::new(&format!("pushed-again-{name}"));
+        producer.produce(Vec::new(), Vec::new());
+        let stores = claims_trx(
+            0,
+            0,
+            &[],
+            Some(native_put(
+                &psio::to_key(&burner_row.key()),
+                &psio::to_pssz(&burner_row),
+            )),
+        );
+        let stored = producer.produce(vec![stores], Vec::new());
+        assert_eq!(stored.block.transactions.len(), 1 + 1, "{name}");
+        let next = producer.db.get_head_state().block_num() + 1;
+        let row = claim_gas_row(&changed(&DEFAULT_RECORD, next, to));
+        let changes = |counted: u64| {
+            claims_trx(
+                producer.head_slot(),
+                one,
+                &[burns(burner_id, counted)],
+                Some(native_puts(&[(&claim_gas_key(), &row, 0)])),
+            )
+        };
+        let mut checked_and_not_run = changes(first);
+        checked_and_not_run.subjectiveData = Some(Vec::new());
+        let sent = changes(then);
+        assert_eq!(
+            psibase::sha256(checked_and_not_run.transaction.bytes()),
+            psibase::sha256(sent.transaction.bytes()),
+            "{name}: one body, one id"
+        );
+        let made = producer.produce(vec![checked_and_not_run, sent], Vec::new());
+        let head =
+            BlockContext::new_read_only(&producer.system_context, producer.db.get_head_revision())
+                .unwrap();
+        head.start(None, AccountNumber::default(), 0, 0).unwrap();
+        let holds = head
+            .db
+            .kv_get_raw(psibase::DbId::Native, &claim_gas_key())
+            .unwrap();
+        assert!(
+            holds.is_none() || holds.as_ref() == Some(&row),
+            "{name}: no other row"
+        );
+        (made.block.transactions.len() - 1, holds.is_some())
+    };
+    assert_eq!(
+        [
+            // (the door itself: the one that carries subjective data is
+            // never in the block, and the one sent is judged by its run)
+            ("within-within", case("within-within", WITHIN, WITHIN)),
+            ("over-over", case("over-over", OVER, OVER)),
+            // THE TWO THAT DIFFER
+            ("within-over", case("within-over", WITHIN, OVER)),
+            ("over-within", case("over-within", OVER, WITHIN)),
+        ],
+        [
+            ("within-within", (1, true)),
+            ("over-over", (0, false)),
+            ("within-over", (0, false)),
+            ("over-within", (1, true)),
+        ]
+    );
 }
 
 /// A CLAIM NAMES CODE FROM THE BLOCK AFTER THE ONE THAT STORED IT
@@ -14318,7 +14424,7 @@ mod callback_mode {
             bc.make_state_delta(block.header.previousDelta)
                 .map_err(|e| e.what())?;
             bc.start_block(block.clone()).map_err(|e| e.what())?;
-            let executed = bc.exec_all_in_block();
+            let executed = bc.exec_all_in_block(None);
             self.traces = bc.transaction_traces.borrow().clone();
             executed.map_err(|e| e.what())?;
             let (revision, id) = bc
@@ -14345,7 +14451,7 @@ mod callback_mode {
             let bc = self.context(false);
             bc.make_state_delta(block.header.previousDelta).unwrap();
             bc.start_block(block).unwrap();
-            let executed = bc.exec_all_in_block();
+            let executed = bc.exec_all_in_block(None);
             self.traces = bc.transaction_traces.borrow().clone();
             let cause = self.traces.last().and_then(|trace| trace.cause);
             executed.map_err(|e| (e.what(), cause))

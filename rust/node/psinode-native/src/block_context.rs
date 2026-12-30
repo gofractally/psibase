@@ -413,10 +413,6 @@ pub struct BlockContext {
     /// The hash of the chain's limits for proofs in this context's state
     /// (`claim_run_context`). Initialized on first use
     proof_limits_id: Cell<Option<Checksum256>>,
-    /// The transactions whose proofs were checked for this block and which
-    /// it has not run yet, by their ids in the order they were given
-    /// ([`BlockContext::proofs_checked`]).
-    checked_proofs: RefCell<std::collections::VecDeque<(Checksum256, Rc<ProofsChecked>)>>,
 
     /// Set by a block producer around a transaction it took from its queue
     /// (`ForkDb::push_transaction`): such a transaction is put off to a
@@ -664,7 +660,6 @@ impl BlockContext {
             removed_code: RefCell::new(BTreeSet::new()),
             services_change_due: Cell::new(false),
             proof_limits_id: Cell::new(None),
-            checked_proofs: RefCell::default(),
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
@@ -2715,35 +2710,29 @@ impl BlockContext {
         Ok(token)
     }
 
-    /// THE PROOFS OF A TRANSACTION THIS CONTEXT IS TO RUN WERE CHECKED AND
-    /// ACCEPTED ([`verify_proofs`](Self::verify_proofs), on a context at
-    /// the state of the start of this block): what the check left is the
-    /// transaction's when it runs, for the put that changes the claim gas
-    /// pair (4.2, G6). Said before the transaction is pushed or the
-    /// block's transactions are executed; a transaction of which nothing
-    /// was said runs as one whose proofs were not checked, and changes no
-    /// pair.
-    pub fn proofs_checked(&self, checked: ProofsChecked) {
-        self.checked_proofs
-            .borrow_mut()
-            .push_back((checked.id, Rc::new(checked)));
-    }
-
-    /// What is known of the proofs of the transaction `id`, which this
-    /// context runs next and which states `budget` and has `claims`
-    /// claims.
+    /// What is known of the proofs of the transaction this context runs
+    /// next, which states `budget` and has `claims` claims.
+    ///
+    /// `checked` is WHAT THE CHECK OF ITS PROOFS LEFT
+    /// ([`verify_proofs`](Self::verify_proofs), on a context at the state
+    /// of the start of this block), where the caller of the run made that
+    /// check: the transaction's when it runs, for the put that changes
+    /// the claim gas pair (4.2, G6). A transaction that comes with none
+    /// runs as one whose proofs were not checked, and changes no pair.
+    ///
+    /// IT COMES WITH THE CALL THAT RUNS THE TRANSACTION AND IS KEPT
+    /// NOWHERE. A transaction's id is the hash of its body, and the same
+    /// body can come with other proofs: what a check left, kept under the
+    /// id, would be taken by whichever transaction of that id ran next.
     fn proofs_of(
         &self,
-        id: &Checksum256,
+        checked: Option<ProofsChecked>,
         budget: u16,
         claims: usize,
     ) -> crate::transaction_context::ProofsOf {
         use crate::transaction_context::ProofsOf;
-        let mut checked = self.checked_proofs.borrow_mut();
-        // (in the order they were given, which is the order they run in)
-        if let Some(at) = checked.iter().position(|(given, _)| given == id) {
-            let (_, checked) = checked.remove(at).expect("found above");
-            return ProofsOf::Checked(checked);
+        if let Some(checked) = checked {
+            return ProofsOf::Checked(Rc::new(checked));
         }
         if self.received.get() && !self.system_context.verifies_transaction_proofs() {
             // A node that takes the producers' word for the proofs of the
@@ -2761,17 +2750,32 @@ impl BlockContext {
         enable_undo: bool,
         commit: bool,
     ) -> (TransactionTrace, Result<()>) {
-        let (trace, result, _) = self.push_shared(Rc::new(trx), enable_undo, commit);
+        let (trace, result, _) = self.push_shared(Rc::new(trx), None, enable_undo, commit);
+        (trace, result)
+    }
+
+    /// [`Self::push_transaction`] with what the check of the
+    /// transaction's proofs left (`proofs_of`).
+    pub fn push_transaction_checked(
+        &self,
+        trx: SignedTransaction,
+        checked: ProofsChecked,
+        enable_undo: bool,
+        commit: bool,
+    ) -> (TransactionTrace, Result<()>) {
+        let (trace, result, _) = self.push_shared(Rc::new(trx), Some(checked), enable_undo, commit);
         (trace, result)
     }
 
     /// [`Self::push_transaction`] for a transaction the caller shares with
-    /// the verification of its proofs. Nothing of it is copied: it is
-    /// executed where it is and, applied, taken apart into the block's
+    /// the verification of its proofs, with what that check left where it
+    /// was made (`proofs_of`). Nothing of the transaction is copied: it
+    /// is executed where it is and, applied, taken apart into the block's
     /// sections. If it did not join the block it comes back.
     pub fn push_shared(
         &self,
         trx: Rc<SignedTransaction>,
+        checked: Option<ProofsChecked>,
         enable_undo: bool,
         commit: bool,
     ) -> (TransactionTrace, Result<()>, Option<Rc<SignedTransaction>>) {
@@ -2788,7 +2792,7 @@ impl BlockContext {
                 Some(trx),
             );
         }
-        let (id, trace, result) = self.exec_with_id(&trx, enable_undo, commit);
+        let (id, trace, result) = self.exec_with_id(&trx, checked, enable_undo, commit);
         match result {
             Ok(subjective_data) => {
                 // The execution has let go of it; a caller that kept a
@@ -2867,7 +2871,14 @@ impl BlockContext {
         self.start_bytes.get() + Self::block_bytes(trx) <= u64::from(self.max_block_size.get())
     }
 
-    pub fn replay_transaction(&self, trx: SignedTransaction) -> (TransactionTrace, Result<()>) {
+    /// A transaction that comes with its subjective data is run as it
+    /// was recorded. `checked`: what the check of its proofs left, where
+    /// the caller made it (`proofs_of`).
+    pub fn replay_transaction(
+        &self,
+        trx: SignedTransaction,
+        checked: Option<ProofsChecked>,
+    ) -> (TransactionTrace, Result<()>) {
         debug_assert!(!self.is_producing.get());
         if trx.subjectiveData.is_none() {
             return (
@@ -2880,7 +2891,7 @@ impl BlockContext {
             );
         }
         let shared = Rc::new(trx);
-        let (id, trace, result) = self.exec_with_id(&shared, false, true);
+        let (id, trace, result) = self.exec_with_id(&shared, checked, false, true);
         if result.is_ok() {
             self.append(
                 Rc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone()),
@@ -2895,14 +2906,27 @@ impl BlockContext {
     /// and applied it goes back into the sections and, by its id, into
     /// the tree: the bytes of the body are read once, by SHA-256, and
     /// copied nowhere.
+    ///
+    /// `checked` is what the check of the proofs of each of the block's
+    /// transactions left, in the block's order, where the caller made
+    /// those checks (`fork_db::validate_transaction_signatures`): each is
+    /// handed to the run of the transaction at its place (`proofs_of`).
     // TODO (C++): call callStartBlock() here? caller's responsibility?
     // TODO (C++): caller needs to verify proofs
-    pub fn exec_all_in_block(&self) -> Result<()> {
+    pub fn exec_all_in_block(&self, checked: Option<Vec<ProofsChecked>>) -> Result<()> {
         let transactions: Vec<SignedTransaction> =
             self.current.borrow_mut().take_transactions().collect();
+        if let Some(checked) = &checked {
+            check(
+                checked.len() == transactions.len(),
+                "the checks of a block's proofs are not one for each of its transactions",
+            )?;
+        }
+        let mut checked = checked.map(Vec::into_iter);
         for trx in transactions {
             let shared = Rc::new(trx);
-            let (id, trace, result) = self.exec_with_id(&shared, false, true);
+            let of_this = checked.as_mut().and_then(|checks| checks.next());
+            let (id, trace, result) = self.exec_with_id(&shared, of_this, false, true);
             self.transaction_traces.borrow_mut().push(trace);
             result?;
             self.append(
@@ -2916,13 +2940,16 @@ impl BlockContext {
     /// Executes one transaction of the block. On success the result is the
     /// subjective data it recorded (a producer) and, with `commit`, its
     /// changes are part of the block. The trace comes back either way.
+    /// `checked`: what the check of its proofs left, where the caller
+    /// made it (`proofs_of`).
     pub fn exec(
         &self,
         trx: &Rc<SignedTransaction>,
+        checked: Option<ProofsChecked>,
         enable_undo: bool,
         commit: bool,
     ) -> (TransactionTrace, Result<Vec<Vec<u8>>>) {
-        let (_, trace, result) = self.exec_with_id(trx, enable_undo, commit);
+        let (_, trace, result) = self.exec_with_id(trx, checked, enable_undo, commit);
         (trace, result)
     }
 
@@ -2932,6 +2959,7 @@ impl BlockContext {
     fn exec_with_id(
         &self,
         trx: &Rc<SignedTransaction>,
+        mut checked: Option<ProofsChecked>,
         enable_undo: bool,
         commit: bool,
     ) -> (Checksum256, TransactionTrace, Result<Vec<Vec<u8>>>) {
@@ -2984,7 +3012,7 @@ impl BlockContext {
 
             let result = {
                 let t = TransactionContext::new(&self.rc(), trx.clone(), DbMode::transaction());
-                *t.proofs.borrow_mut() = self.proofs_of(&id, budget, claims);
+                *t.proofs.borrow_mut() = self.proofs_of(checked.take(), budget, claims);
                 let outcome = (|| -> Result<Vec<Vec<u8>>> {
                     t.exec_transaction()?;
                     // It ran to the end although it was deferred:
