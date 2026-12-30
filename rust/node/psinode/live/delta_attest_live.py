@@ -233,8 +233,15 @@ class Live(delta_join_live.Live):
         packed = (36).to_bytes(4, 'little') + code_hash + (36).to_bytes(4, 'little') + raw
         digest = hashlib.sha256(b'psibase:candidate-key:v1'
                                 + psibase.AccountNumber.parse('alice').value.to_bytes(8, 'little') + packed).hexdigest()
+        # The claim in the answer is compared as bytes: the node writes the
+        # hash and the key in its own hex, which is in capitals, and the
+        # claim asked with has the hash in small letters
+        answered = first['claim'] if status == 200 else {}
+        same_claim = (set(answered) == {'verifier', 'rawData'}
+                      and bytes.fromhex(answered['verifier']) == code_hash
+                      and bytes.fromhex(answered['rawData']) == raw)
         self.check(status == 200 and first['digest'].lower() == digest and len(first['proof']) == 128
-                   and first['account'] == 'alice' and first['claim'] == claim,
+                   and first['account'] == 'alice' and same_claim,
                    'keys: a proves that it holds its key, for alice: the digest is of the tag, the account and the claim: %s %s'
                    % (status, str(first)[:200]))
         again = ask(a, 'alice', claim)[1]
