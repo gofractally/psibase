@@ -40,8 +40,9 @@ GENERATOR = None
 # The form of each service that a build packs when nothing else is said, the
 # services whose other form is refused, and those whose C++ form is not built:
 # its source is kept in the tree and no target compiles it.
-RUST = ('AuthSig', 'Producers', 'SetCode', 'VerifyBls', 'VerifyK1', 'VerifyR1')
-CPP = ('Accounts', 'AuthAny', 'AuthDelegate', 'AuthNone', 'CpuLimit', 'Db', 'Transact')
+RUST = ('Accounts', 'AuthDelegate', 'AuthSig', 'Producers', 'SetCode', 'Transact', 'VerifyBls',
+        'VerifyK1', 'VerifyR1')
+CPP = ('AuthAny', 'AuthNone', 'CpuLimit', 'Db')
 REFUSED = ('SetCode', 'VerifyR1')
 NOT_BUILT = ('AuthSig', 'Producers')
 # The services whose C++ module the tests of the node program written in C++ read.

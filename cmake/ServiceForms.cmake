@@ -130,11 +130,11 @@ endfunction()
 # Producers are not built: their sources read the first member of a claim
 # as an account, and a claim names its code by the code's hash.
 
-psibase_service_form(Accounts DEFAULT cpp CRATE accounts-service PACKAGE AccountsService)
+psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE AccountsService)
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
-psibase_service_form(AuthDelegate DEFAULT cpp CRATE auth-delg-service
+psibase_service_form(AuthDelegate DEFAULT rust CRATE auth-delg-service
     PACKAGE AuthDelegateService)
 
 psibase_service_form(AuthNone DEFAULT cpp CRATE auth-none-service PACKAGE AuthNone)
@@ -158,7 +158,7 @@ psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Prod
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
     REFUSED "the C++ form has no action holdCode, releaseCode, setEntry or authEntry")
 
-psibase_service_form(Transact DEFAULT cpp CRATE transact-service PACKAGE TransactService)
+psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService)
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 

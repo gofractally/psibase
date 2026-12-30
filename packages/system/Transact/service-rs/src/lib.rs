@@ -11,6 +11,8 @@
 #![allow(non_snake_case, static_mut_refs)]
 
 mod auth;
+#[cfg(target_family = "wasm")]
+mod heap;
 mod state;
 
 #[psibase::service_tables]
@@ -751,7 +753,7 @@ pub mod service {
         check(!in_transaction(), "Cannot reenter execTrx");
         let sender = get_sender();
         check(
-            sender.value == 0 || sender == account!("r-transact"),
+            sender.value == 0 || sender == account!("transact+1"),
             WRONG_SENDER,
         );
         crate::state::recurse();
@@ -953,14 +955,15 @@ pub mod service {
 #[cfg(target_family = "wasm")]
 #[no_mangle]
 pub unsafe extern "C" fn processTransaction(args: *mut u8, args_len: u32) {
+    use psibase::ProcessTransactionArgsPsszAccessors as _;
     let packed = Vec::from_raw_parts(args, args_len as usize, args_len as usize);
-    let Ok(args) = psio::from_pssz::<psibase::ProcessTransactionArgs>(&packed) else {
+    let Ok(args) = psio::PsszView::<psibase::ProcessTransactionArgs>::new(&packed) else {
         psibase::abort_message("invalid arguments of processTransaction")
     };
     // The result of this call is the result of the transaction.
     // NO GATEWAY: a block's transaction is asked about as it always was,
     // on every node the same.
-    let results = state::process_transaction(args.transaction.bytes(), false, None);
+    let results = state::process_transaction(args.transaction().bytes(), false, None);
     // Only here, where a block's transactions are applied: execTrx is a
     // trial run, which is in no block and may not emit.
     service::announce_applied();
