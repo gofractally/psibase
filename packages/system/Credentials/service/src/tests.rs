@@ -205,7 +205,7 @@ mod tests {
     }
 
     use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
-    use psibase::services::{setcode, transact};
+    use psibase::services::{db, setcode, transact};
     use psibase::{
         Action, ActionTrace, Checksum256, Claim, CodeRow, InnerTraceEnum, MethodNumber, StatusRow,
         TransactionTrace, VERIFY_BR1, VERIFY_R1,
@@ -345,12 +345,12 @@ mod tests {
         returned.into_iter().next().unwrap_or_default()
     }
 
-    fn actions_in(trace: &TransactionTrace) -> Vec<(AccountNumber, AccountNumber, String)> {
-        fn walk(action: &ActionTrace, out: &mut Vec<(AccountNumber, AccountNumber, String)>) {
+    fn actions_in(trace: &TransactionTrace) -> Vec<(AccountNumber, AccountNumber, MethodNumber)> {
+        fn walk(action: &ActionTrace, out: &mut Vec<(AccountNumber, AccountNumber, MethodNumber)>) {
             out.push((
                 action.action.sender,
                 action.action.service,
-                action.action.method.to_string(),
+                action.action.method,
             ));
             for inner in &action.inner_traces {
                 if let InnerTraceEnum::ActionTrace(below) = &inner.inner {
@@ -560,13 +560,17 @@ mod tests {
                 |signed| signature(&signing, signed),
             )
         };
-        let sent_by_this_service = |trace: &TransactionTrace| -> Vec<(AccountNumber, String)> {
-            actions_in(trace)
-                .into_iter()
-                .filter(|(sender, _, _)| *sender == crate::SERVICE)
-                .map(|(_, service, method)| (service, method))
-                .collect()
-        };
+        let sent_by_this_service =
+            |trace: &TransactionTrace| -> Vec<(AccountNumber, MethodNumber)> {
+                actions_in(trace)
+                    .into_iter()
+                    .filter(|(sender, service, method)| {
+                        *sender == crate::SERVICE
+                            && (*service, *method) != (db::SERVICE, MethodNumber::from("open"))
+                    })
+                    .map(|(_, service, method)| (service, method))
+                    .collect()
+            };
 
         let signed = used();
         assert_eq!(
@@ -578,7 +582,7 @@ mod tests {
             actions_in(&signed).contains(&(
                 transact::SERVICE,
                 crate::SERVICE,
-                "checkAuthSys".to_string()
+                MethodNumber::from("checkAuthSys")
             )),
             "the trace holds the check of the credential: {:?}",
             actions_in(&signed)
@@ -591,7 +595,8 @@ mod tests {
                 sent_by_this_service(&consumed.trace)
             ),
             (vec![], vec![]),
-            "what this service sent (while a credential was used, while it was consumed)"
+            "what this service sent besides opening its own tables (while a credential was \
+             used, while it was consumed)"
         );
 
         let again = used().error_text();
