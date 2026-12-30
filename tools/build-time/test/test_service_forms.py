@@ -43,7 +43,7 @@ GENERATOR = None
 RUST = ('Accounts', 'AuthDelegate', 'AuthSig', 'Producers', 'SetCode', 'Transact', 'VerifyBls',
         'VerifyK1', 'VerifyR1')
 CPP = ('AuthAny', 'AuthNone', 'CpuLimit', 'Db')
-REFUSED = ('SetCode', 'VerifyR1')
+REFUSED = ('Accounts', 'AuthDelegate', 'SetCode', 'Transact', 'VerifyR1')
 NOT_BUILT = ('AuthSig', 'Producers')
 # The services whose C++ module the tests of the node program written in C++ read.
 CPP_NODE_TESTS = ('VerifyK1', 'VerifyR1')

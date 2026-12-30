@@ -126,16 +126,23 @@ endfunction()
 # THE LIST. A Rust form can be chosen where its crate is whole (the
 # actions and the rows of the C++ form) and packing it is naming its
 # module. A C++ form can be chosen where it has every action of the Rust
-# form and the node takes its module. The C++ forms of AuthSig and
-# Producers are not built: their sources read the first member of a claim
-# as an account, and a claim names its code by the code's hash.
+# form, decides as the Rust form decides, and the node takes its module.
+# The C++ forms of AuthSig and Producers are not built: their sources read
+# the first member of a claim as an account, and a claim names its code by
+# the code's hash.
 
-psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE AccountsService)
+psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE AccountsService
+    REFUSED "the C++ form has no action decider, which Transact and the auth services call to"
+            "learn who decides for an account, and its freeze swaps the auth service of the"
+            "account for auth-none where the Rust form sets a bit of the row of the account")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
 psibase_service_form(AuthDelegate DEFAULT rust CRATE auth-delg-service
-    PACKAGE AuthDelegateService)
+    PACKAGE AuthDelegateService
+    REFUSED "the C++ form asks the auth service of the owner of an account where the Rust form"
+            "asks the accounts service who decides for the owner (decider), so an owner that"
+            "is held would still act as the accounts it owns")
 
 psibase_service_form(AuthNone DEFAULT cpp CRATE auth-none-service PACKAGE AuthNone)
 
@@ -158,7 +165,11 @@ psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Prod
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
     REFUSED "the C++ form has no action holdCode, releaseCode, setEntry or authEntry")
 
-psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService)
+psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService
+    REFUSED "the C++ form asks the auth service of a sender where the Rust form asks the"
+            "accounts service who decides for the sender (decider), so an account that is held"
+            "would still send, and its runAs takes the base account of a held sub-account"
+            "without asking")
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 
