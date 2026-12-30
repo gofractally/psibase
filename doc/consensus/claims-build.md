@@ -1124,7 +1124,7 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
   prime added, as the key of the point below the prime in other bytes, which
   `compressed_key` tells apart. It now holds both coordinates of an uncompressed point
   to the prime itself, before the library that checks the signature reads them
-  (`VerifyBr1.cpp:162-167`); `verify-r1` refused such a point in both of its builds. The
+  (`VerifyBr1.cpp:165-170`); `verify-r1` refused such a point in both of its builds. The
   cases are `vectors/p256-checkers.json`; the test case that reads them, in
   `packages/psibase_tests/test/test_verifier_differential.cpp`, puts each to both builds
   of `verify-r1` and to `verify-br1`.) Three places, and one
@@ -8965,7 +8965,7 @@ program does at that place while the module is one built before the edit.
 | `packages/local/XSignup/src/XSignup.cpp:2981-2989` (`x-signup`) | `checkerId` and `checkerAccepts` for a signed write | `checkerHash` | the write ends with the node's refusal of the question |
 | `packages/system/AuthSig/src/RAuthSig.cpp:51`, `:62`, `:153-159` (`auth-sig+1`, the query side of the Rust `auth-sig`) | its own declaration of the stored rows, `psibase::CodeId checker` in `AuthKey` and in `PriorOwnerKey`; `checkerOf`, which makes 8 bytes of a stored account | both members are `Checksum256`; `checkerOf` leaves. `schema.bin` and `record-pql.json` turn with it (H.10) | it reads rows that hold 32 bytes as rows that hold 8: no stored key is answered rightly |
 | `packages/system/Producers/src/RProducers.cpp:19`, `:38-58` (`producers+1`, the query side of the Rust `producers`) | reads the candidates' rows and the records of the status row, each producer with its claims | none in the source: built again | reads each claim by the frame that left |
-| `packages/system/VerifyBr1/src/VerifyBr1.cpp:181-184` (`verify-br1`, the one checker the set builds from C++) | unpacks `VerifyArgs` and reads `claim.rawData` | none in the source: built again, and stored under its new hash | it is handed arguments whose claim has a fixed part of 36 bytes, reads them by 12, and accepts no proof |
+| `packages/system/VerifyBr1/src/VerifyBr1.cpp:184-187` (`verify-br1`, the one checker the set builds from C++) | unpacks `VerifyArgs` and reads `claim.rawData` | none in the source: built again, and stored under its new hash | it is handed arguments whose claim has a fixed part of 36 bytes, reads them by 12, and accepts no proof |
 | `packages/system/Db/src/Db.cpp:271`; `packages/user/Explorer/src/Explorer.cpp:49`, `:209`, `:404`, `:413`; `packages/system/Transact/include/services/system/InclusionProof.hpp:99-101`, `:228-237` (`db`, `explorer`, and the proof that a transaction is in a block, in `transact+1`) | read a block's header, which carries a consensus record where the set changes, and make its id or hold it to its exact packing | none in the source: built again | a header that carries a record is read by the frame that left: its id comes out wrong, or the header is refused as not exact. A header without a record is read as before |
 
 What the table does not hold: the node program written in C++, its tools and every test

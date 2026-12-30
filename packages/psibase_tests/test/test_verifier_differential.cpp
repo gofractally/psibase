@@ -541,12 +541,10 @@ TEST_CASE("P-256 verifiers agree: Wycheproof ECDSA P-256 SHA-256 P1363 vectors")
 // under an account of its own) and to verify-br1.
 //
 // THE NAMED DIFFERENCE: over a digest of 0 modulo the group order, verify-br1
-// refuses a valid signature and takes r of zero under any key, where
-// verify-r1 answers as the rule does. No hash gives such a digest: it is 32
-// zero bytes or the bytes of the order, and no input is known whose SHA-256
-// is either. A checker is handed one only by a caller that chooses the 32
-// bytes itself, so verify-br1 is safe only where the digest is a hash, as a
-// transaction's is.
+// refuses a valid signature, where verify-r1 answers as the rule does. No
+// hash gives such a digest: it is 32 zero bytes or the bytes of the order,
+// and no input is known whose SHA-256 is either. A checker is handed one only
+// by a caller that chooses the 32 bytes itself.
 TEST_CASE("P-256 verifiers: coordinates not below the prime and digests of 0 modulo the order")
 {
    Differential d;
@@ -579,9 +577,6 @@ TEST_CASE("P-256 verifiers: coordinates not below the prime and digests of 0 mod
    const std::set<std::string> br1AnswersOtherwise = {
        "the known key's signature of a digest of 32 zero bytes",
        "the same signature over the bytes of n, which are 0 modulo n",
-       "r of zero and s of 1 over a digest of 32 zero bytes",
-       "r of zero and s of 1 over the bytes of n",
-       "r of zero and s of 1 over a digest of 32 zero bytes, under the key with a small X",
    };
 
    std::size_t count = 0, named = 0;
