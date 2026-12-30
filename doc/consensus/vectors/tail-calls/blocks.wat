@@ -1,4 +1,7 @@
-;; Tail calls inside blocks, and what is counted around them.
+;; Tail calls inside blocks, and what is counted around them. `in_block` and
+;; `in_loop` take a parameter and `$one` takes none: their tail calls are a
+;; call followed by a return, and a run needs their cost and `$one`'s. `after`
+;; and `two` call a function of their own type, and need their cost alone.
 ;; Costs: one 20; inc 28;
 ;; in_block 32: 16 + 4 + (the tail call's result, 4, left where a return
 ;;   leaves it and still counted, + the block's own result pushed at its end,
