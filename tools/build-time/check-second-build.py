@@ -103,6 +103,8 @@ ASKED_EACH_TIME = (
      '(packages/system/MultiAuth/ui/roles-ui.cmake)', CARGO),
     ('AuthDelegateClientPlugin', "auth-delg's client plugin, a cargo build of packages/user "
      '(CMakeLists.txt)', CARGO),
+    ('TransactionMakerWasm', "the transaction maker the browser's host loads, a cargo build of "
+     'packages/user (CMakeLists.txt)', CARGO),
     ('reserved-names', 'the tool reserved-names, a cargo build of rust/ (CMakeLists.txt)', CARGO),
     ('rust', 'psibase, psicl and the vault module, cargo builds of rust/ (CMakeLists.txt)',
      CARGO),
