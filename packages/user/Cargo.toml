@@ -120,7 +120,6 @@ members = [
     "AppStore/client-plugin/api",
     "Nft",
     "Nft/service",
-    "Nft/plugin",
     "Nft/query-service",
     "Bridge",
     "Bridge/core",
