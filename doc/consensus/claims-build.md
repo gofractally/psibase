@@ -1274,7 +1274,11 @@ could be made for on purpose ("Before it joins"). The rule, as the service has i
     member): transact puts no question to an auth service where the requester of a
     `runAs` is the account itself, or the base account of a shared account that is a
     SUB-ACCOUNT and is not held (`packages/system/Transact/service-rs/src/lib.rs`,
-    `runAs`), and a service with the PRIVILEGE calls as any sender.
+    `runAs`), and a service with the PRIVILEGE calls as any sender. Nor is any put for
+    the entry of an account's OWNER (`transact::asOwner`; `state.rs`, `check_auth`): an
+    account that has an owner (`accounts::ownerOf`) is acted for by a transaction that
+    carries the owner's claim, whatever its record says, and `transact` asks the
+    accounts service for that (`ownerAuth`).
 
     WHAT WAS THERE BEFORE, RUN (gofractally/psibase#3339; test 23 as first written,
     against the module of the rule by seat; logs 100 and 101, "The runs behind", below).

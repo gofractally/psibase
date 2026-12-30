@@ -10,7 +10,32 @@ Every chain has an account named `guest` that nobody can authorize. It exists so
 
 `guest` is an ordinary account: it is in the account table like any other, and no service, and nothing in the node, looks at the name. What makes it nobody's account is its auth service alone, `auth-none`, which refuses every authorization. It has no keys, so there is no key that somebody could turn out to hold, and nothing to recover.
 
-So a transaction from `guest` is refused for lack of authorization, whatever it is signed with. That includes `accounts::setAuthServ`: the account cannot be moved to another auth service, because moving it would have to be authorized by the account. As a recipient it is like any other account: what is sent to it is held by an account that nobody controls. A token credit, for example, stays a pending credit that the sender can still take back, because the account can never accept it.
+So a transaction from `guest` is refused for lack of authorization, whatever it is signed with. That includes `accounts::setAuthServ`: the account cannot be moved to another auth service, because moving it would have to be authorized by the account. It includes `accounts::claimOwner` as well: `guest` has no [owner](#an-accounts-owner) and can take none, so nothing is done as it through an owner's entry either. As a recipient it is like any other account: what is sent to it is held by an account that nobody controls. A token credit, for example, stays a pending credit that the sender can still take back, because the account can never accept it.
+
+## An account's owner
+
+An account has an auth service, which decides day by day whether an action is sent as the account: with the account's key, with the approvals of its members, or however that service decides. An account may also have an OWNER, which this service keeps. The owner is a key. It is not asked day by day. It can act as the account without the account's auth service being asked, and so it can replace an auth service that refuses, or whose keys are lost.
+
+The Rust build of this service has it. The C++ build does not yet (`doc/consensus/cpp-follows.md`).
+
+**What is kept.** For an account that has an owner: the owner and a count, `ownerSequence`. The owner is a key as a transaction's claim carries it: the hash of the code that checks keys of its type, all 32 bytes, and the bytes of the key. `ownerSequence` is 1 with the account's first owner and one more at every change of owner. An account that never had an owner has no owner and the count 0. `accounts::ownerOf(account)` answers both, to anybody.
+
+**How an account gets an owner.**
+
+| Action | Who sends it | What it does |
+| --- | --- | --- |
+| `newOwned(name, authService, mode, owner)` | whoever may send `newAccount` for that name | makes the account, as `newAccount` does, with `owner` as its owner |
+| `claimOwner(owner)` | the account, under its auth service | an account with no owner takes `owner`, at once |
+
+In both, the transaction must carry the claim of the owner's key and so be signed with it: a key becomes an owner only in a transaction it signs. `newOwned` leaves an account that exists as it is, its owner too; with `matchExisting` it is refused unless the account's owner is this key. `claimOwner` is refused for an account that has an owner.
+
+**How the owner acts.** Through `transact::asOwner(action)`, an action of the account whose `action` is sent as the same account. `transact` does not ask the account's auth service about it. It asks this service (`ownerAuth`), which refuses unless the account has an owner and the transaction carries the owner's claim, the same 32 bytes and the same key. It is refused wherever a service calls it: it is only an action of a transaction itself. The owner of an account replaces its auth service with `asOwner(accounts::setAuthServ(..))`; that leaves the owner as it is.
+
+A service learns from `transact::callFrame` whether the action running in it is the action of an owner's entry, and for which account.
+
+**While an account is held** (`freeze`) nothing is done as it, through the owner's entry either. Who its owner is can still be read.
+
+**What is told.** Each change of an account's owner is stored as the history event `ownerChanged(account, ownerSequence, owner, cause)` and sent to the account's own connections as the UI event `OwnerChanged`, with the same members. `cause` is 0 where the account was made with the owner and 1 where it took the owner.
 
 ### How it is created
 
