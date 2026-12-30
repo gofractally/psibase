@@ -906,7 +906,7 @@ body is the PSSZ of `psibase::HttpRows`:
 
 ## What it costs
 
-`live/boot.sh` boots one Rust node (psinode-rs) with TestDefault and this
+`live/boot.sh` boots one Rust node (psinoder) with TestDefault and this
 package; `live/live.py` does what an uploader and a reader do, over the
 node's own doors, and `live/live.py … billing` switches billing on and
 compares the store's estimates with what the billing service settled.
@@ -949,7 +949,7 @@ each as the network's two numbers say):
   `refund` it answers is 0.
 - **A file stored compressed** is billed as what is stored: its
   compressed chunks.
-- **Measured** (`live/live.py … billing`, psinode-rs, the default row
+- **Measured** (`live/live.py … billing`, psinoder, the default row
   numbers, under the refund of tokens that gofractally/psibase#2445
   replaced; before an entry had its `encoding` byte: an
   entry is one byte more now): a file of 5000 bytes at a new name, estimate

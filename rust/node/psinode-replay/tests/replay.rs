@@ -1,4 +1,4 @@
-//! The milestone test (plan M0, T13): chains produced by the C++ `psinode`
+//! The milestone test (plan M0, T13): chains produced by the C++ `psinodec`
 //! are executed here and everything the C++ left is compared.
 //!
 //! These need a full capture, which is too large to store (the genesis
@@ -7,11 +7,11 @@
 //!
 //! ```text
 //! # the two scenarios of capture_chain.py (blocks, signed checksums, state)
-//! PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full
+//! PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full
 //! # a `single` capture made with this branch's capture_chain.py: also
 //! # traces.jsonl (every pushed transaction and the C++ node's answer) and,
 //! # optionally, a.db<N>.statedump for every database
-//! PSINODE_REPLAY_CAPTURE=/tmp/psinode-rs-exec-cap2/out/single
+//! PSINODE_REPLAY_CAPTURE=/tmp/psinoder-exec-cap2/out/single
 //! ```
 //!
 //! `NOTES.md` of `psinode-native` has the commands that make them.
@@ -24,10 +24,8 @@ use std::path::{Path, PathBuf};
 struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let path = std::env::temp_dir().join(format!(
-            "psinode-rs-exec-test-{name}-{}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("psinoder-exec-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         Scratch(path)
     }

@@ -52,7 +52,7 @@ set(psidk_DIR ${CMAKE_SOURCE_DIR})
 
 # The tester the main project chose (PSIBASE_TESTER, the top CMakeLists.txt):
 # every schema step and every test here runs ${PSIBASE_TESTER_EXECUTABLE}, and
-# a test adds ${PSIBASE_TESTER_ENVIRONMENT} to its environment (psitest-rs
+# a test adds ${PSIBASE_TESTER_ENVIRONMENT} to its environment (psitestr
 # runs from the cargo target directory and is told where the build's packages
 # are).
 if(NOT PSIBASE_TESTER_EXECUTABLE)

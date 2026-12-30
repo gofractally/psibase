@@ -119,13 +119,13 @@ nix build .#psibase
 
 This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
 
-The release builds `.#cargo-psibase` and `.#psitest-rs` separately so Nix can reuse them across application changes. CMake builds both from source unless given prebuilt executables via `PSIBASE_CARGO_PSIBASE` and `PSIBASE_TESTER_EXECUTABLE`.
+The release builds `.#cargo-psibase` and `.#psitestr` separately so Nix can reuse them across application changes. CMake builds both from source unless given prebuilt executables via `PSIBASE_CARGO_PSIBASE` and `PSIBASE_TESTER_EXECUTABLE`.
 
 To build only the Rust node with passkey vault support, without rebuilding the SDK or applications:
 
 ```bash
-nix build --max-jobs 1 --cores 4 --out-link result-node .#psinode-rs
-test -x result-node/bin/psinode-rs
+nix build --max-jobs 1 --cores 4 --out-link result-node .#psinoder
+test -x result-node/bin/psinoder
 ```
 
 This output contains only the executable. Set `PSINODE_RS_PREFIX` to the absolute path of a matching Psibase installation (the directory containing `share/psibase`). The Rust node sets `PSIBASE_DATADIR` from that prefix. In normal mode, plan for an admin passkey sign-in to unlock the vault before the node serves applications or produces blocks. See [the vault documentation](../rust/node/psinode/VAULT.md).

@@ -39,7 +39,7 @@ pub const TEST_MODULE_STACK_BYTES: u64 = 64 << 20;
 /// Services the module runs are entered from its host functions, so they run
 /// on this stack too, below the module's frames, and their engine counts on
 /// a stack of `SERVICE_NATIVE_STACK_BYTES` to itself, what the engine of
-/// every code version is given: 256 MiB, as the C++ `psitest` has here.
+/// every code version is given: 256 MiB, as the C++ `psitestc` has here.
 pub const NATIVE_STACK_BYTES: u64 =
     TEST_MODULE_STACK_BYTES + psizam::engine::SERVICE_NATIVE_STACK_BYTES + (64 << 20);
 
@@ -89,6 +89,8 @@ pub fn artifact_key(wasm: &[u8], debugger: bool) -> [u8; 32] {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
+    // The tag of a stored key, not the program's name (psitestr): a new
+    // tag would have every stored test module compiled again.
     field(b"psitest-rs-wasmtime-test-module-v1");
     field(&Sha256::digest(wasm));
     field(&psizam::engine::EngineOptions::FEATURE_BITS.to_le_bytes());

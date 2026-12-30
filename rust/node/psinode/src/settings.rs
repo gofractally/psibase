@@ -2,10 +2,10 @@
 //! (`programs/psinode/main.cpp:1588-1760`, `:2740-2760`) between reading
 //! the options (`psinode-options`) and running.
 //!
-//! Every option of the C++ `psinode` is read as the C++ reads it. Those
-//! whose subsystem `psinode-rs` does not have yet are listed by
+//! Every option of the C++ `psinodec` is read as the C++ reads it. Those
+//! whose subsystem `psinoder` does not have yet are listed by
 //! [`Settings::not_implemented`] and reported in the log when the node
-//! starts ("not implemented in psinode-rs yet: <option>"); none is ignored
+//! starts ("not implemented in psinoder yet: <option>"); none is ignored
 //! silently. The table of which is which is in `NOTES.md`, "The options".
 
 use psinode_options::listen::ListenSpec;
@@ -15,9 +15,9 @@ use psinode_storage::{DatabaseConfig, Durability};
 use std::path::PathBuf;
 
 /// The phrase the log uses for an option that is read and not acted on.
-pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
+pub const NOT_IMPLEMENTED: &str = "not implemented in psinoder yet";
 
-/// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
+/// The options of the C++ `psinodec` that `psinoder` acts on. Everything
 /// else that is given is reported.
 pub const IMPLEMENTED: [&str; 24] = [
     // The node's light records (`psinode_native::fork_db`,
@@ -56,7 +56,7 @@ pub const IMPLEMENTED: [&str; 24] = [
     "insecure-test-mode",
 ];
 
-/// The options of `psinode-rs` only (`options::rust_only_options`).
+/// The options of `psinoder` only (`options::rust_only_options`).
 const RUST_ONLY: [&str; 14] = [
     "artifacts",
     "block-compression",

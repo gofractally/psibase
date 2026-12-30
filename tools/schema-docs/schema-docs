@@ -871,7 +871,7 @@ def extract_queries(build, readers, out, boot, limit):
     whose host answered `GET /pql-schema` with a schema, and <out>/status.json with what each was answered.
     Returns the words of what went wrong, or ""."""
     cargo_psibase = os.path.join(build.dir, "rust", "release", "cargo-psibase")
-    psitest = os.path.join(build.dir, "rust", "rust-node-target", "release", "psitest-rs")
+    psitest = os.path.join(build.dir, "rust", "rust-node-target", "release", "psitestr")
     index = os.path.join(readers.psio_js or "", "index.js")
     for needed, what in ((cargo_psibase, "cargo-psibase"), (psitest, "the tester"), (index, "the built JavaScript PSIO library (--psio-js)")):
         if not os.path.exists(needed):

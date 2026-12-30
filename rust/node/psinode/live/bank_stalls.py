@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watches a psinode-rs that makes blocks for stalls: an interval between
+"""Watches a psinoder that makes blocks for stalls: an interval between
 two "Produced block" lines of its log that is longer than --gap seconds.
 
   bank_stalls.py <node directory> <pid> <seconds> <output directory>

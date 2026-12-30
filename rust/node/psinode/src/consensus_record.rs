@@ -1240,7 +1240,7 @@ pub fn set_wait_bounds(min_seconds: u64, max_seconds: u64) {
 }
 
 /// What the node says at its start when the configured maximum is below
-/// the default minimum (C++ `psinode`, the same words): a wait that short,
+/// the default minimum (C++ `psinodec`, the same words): a wait that short,
 /// or none (0), lets a producer that lost its record sign before what it
 /// signed earlier is decided, at every start, which is what the override
 /// is kept out of the config file to prevent.

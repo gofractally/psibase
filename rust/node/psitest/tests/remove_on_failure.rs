@@ -65,7 +65,7 @@ fn module(paths: &[&Path], open_last: bool, end: End) -> String {
 }
 
 fn psitest(module: &Path) -> (i32, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(module)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -73,7 +73,7 @@ fn psitest(module: &Path) -> (i32, String) {
         .env_remove("PSITEST_TIMEOUT")
         .env_remove("PSITEST_DEBUG_MODULE")
         .spawn()
-        .expect("psitest-rs starts");
+        .expect("psitestr starts");
     let mut stderr = String::new();
     child
         .stderr

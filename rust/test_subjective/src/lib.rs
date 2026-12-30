@@ -66,7 +66,7 @@ fn test1(chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// The tester's vault through the SDK (`Chain::unlock_vault`,
 /// `set_vault_secret`, `lock_vault`): a chain test of a service that keeps
 /// its keys in the node's vault calls these, so they are called here as
-/// such a test calls them (psitest-rs: the C++ tester has no vault).
+/// such a test calls them (psitestr: the C++ tester has no vault).
 #[psibase::test_case(packages("TestSubjective"))]
 fn a_test_asks_for_its_chains_vault(chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.unlock_vault();

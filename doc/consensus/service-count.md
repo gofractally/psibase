@@ -428,7 +428,7 @@ context, and who is refused) and `called_services_are_as_the_vectors_say`
   that fails.
 
 `packages/psibase_tests/test/test_service_count.cpp` (one wasm, run under
-the C++ `psitest` in `t-psibase-tests` and under `psitest-rs` in
+the C++ `psitestc` in `t-psibase-tests` and under `psitestr` in
 `rust-node-service-count`) runs the cases and, with the numbers and texts
 of the file: the setter and the next transaction of its block; a trial run
 against a run in a block; the range of `numExecutionMemories`; the other

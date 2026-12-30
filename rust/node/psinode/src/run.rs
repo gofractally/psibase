@@ -592,11 +592,11 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
 /// is checked natively. The claim each prover is asked by names code that
 /// is no chain's: a prover answers for its key under any code.
 pub fn check_keys(options: &Options) -> Result<usize, String> {
-    let data = b"psinode-rs key check";
+    let data = b"psinoder key check";
     let keys = options.held_keys();
     for key in &keys {
         let claim = psibase::Claim {
-            verifier: psibase::sha256(b"psinode-rs key check: no chain, any code"),
+            verifier: psibase::sha256(b"psinoder key check: no chain, any code"),
             rawData: key.rawData.clone(),
         };
         let proof = options
@@ -778,7 +778,7 @@ async fn event_loop(
 ) -> Result<Exit, String> {
     let config = PeerManagerConfig {
         connector: ConnectorConfig {
-            hosts: vec!["psinode-rs".to_string()],
+            hosts: vec!["psinoder".to_string()],
             link: LinkConfig {
                 outbox_capacity: OUTBOX_CAPACITY,
                 ..LinkConfig::default()
@@ -1801,7 +1801,7 @@ fn run_node(
     // the scheduler (measured: 81 s for 2.3 MB while the node was syncing).
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(LINK_THREADS)
-        .thread_name("psinode-rs-link")
+        .thread_name("psinoder-link")
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;

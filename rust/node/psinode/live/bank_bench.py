@@ -39,7 +39,7 @@ Phase 1 (one producer) from a clean checkout, on macOS or Linux:
     python3 $L/bank_analyze.py $W <first block of the long run> <its last>     # ("blocks" of the load's result)
     $L/bank.sh $W sync --ways set,deltas,replay-noproofs,replay --from-block <first> --to-block <last>
     $L/bank.sh $W stop
-    $L/bank.sh $W offline --ways deltas,set          # psinode-rs-delta-bench on the stopped node
+    $L/bank.sh $W offline --ways deltas,set          # psinoder-delta-bench on the stopped node
 
 Accounts. On a dev chain the producer's treasury (about 1e11 units of the
 billing token) runs out near 800,000 to 900,000 accounts: creating an
@@ -278,7 +278,7 @@ class Chain:
         return env
 
     def spawn_node(self, directory, argv, env, limit=180):
-        """Starts a psinode-rs detached from this script; waits until it
+        """Starts a psinoder detached from this script; waits until it
         answers on its socket. Returns its pid."""
         log = open(os.path.join(directory, 'log'), 'a')
         child = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=log, env=env, start_new_session=True,
@@ -298,7 +298,7 @@ class Chain:
     def node_argv(self, directory, extra):
         # A socket and no TCP port: nothing is served over plain HTTP on a
         # port (rust/node/psinode/VAULT.md, section 8a)
-        return [os.path.join(self.bin, 'psinode-rs'), directory, '--insecure-test-mode', '-l', node_socket(directory),
+        return [os.path.join(self.bin, 'psinoder'), directory, '--insecure-test-mode', '-l', node_socket(directory),
                 '--host', 'psibase.localhost', '--p2p',
                 '--usage-metering', 'off', '--ui-events', 'off',
                 '--artifacts', os.path.join(self.args.cache, 'rs-artifacts')] + extra
@@ -417,7 +417,7 @@ class Chain:
             out['congestion_pricing'] = self.state['congestion_pricing']
             self.state['booted'] = True
             self.save()
-        # The other producers (phase 2): each a psinode-rs with a key of
+        # The other producers (phase 2): each a psinoder with a key of
         # its own, a peer of every one started before it
         others = self.state.get('others')
         if new and a.producers > 1:
@@ -1183,7 +1183,7 @@ class Chain:
         a = self.args
         if not self.running():
             raise SystemExit('the producer does not run')
-        sync_tool = os.path.join(self.bin, 'psinode-rs-delta-sync')
+        sync_tool = os.path.join(self.bin, 'psinoder-delta-sync')
         _, whole = self.scan(2, self.head() - 1, 0)
         chain = {'blocks': whole['blocks'], 'transactions': whole['transactions'], 'bank_transfers': whole['transfers'],
                  'block_bytes': whole['block_bytes'], 'proof_bytes': whole['proof_bytes'], 'through': whole['to']}
@@ -1216,7 +1216,7 @@ class Chain:
                     out['output'] = r.stdout.strip().splitlines()
                     out['notes'] = [line for line in r.stderr.strip().splitlines() if not line.startswith('at block')][-6:]
                     if r.returncode != 0:
-                        raise Exception('psinode-rs-delta-sync: %s' % r.stderr[-600:])
+                        raise Exception('psinoder-delta-sync: %s' % r.stderr[-600:])
                     fetched = 0
                     for line in out['output']:
                         m = re.match(r'Delta set at block (\d+) \S+ (\d+) deltas, (\d+) bytes', line)
@@ -1314,12 +1314,12 @@ class Chain:
             self.stop_pid(source_pid)
 
     def offline(self):
-        """psinode-rs-delta-bench on the stopped producer's directory: no
+        """psinoder-delta-bench on the stopped producer's directory: no
         network, one process."""
         a = self.args
         if self.running():
             raise SystemExit('stop the producer first (the tool reads its database)')
-        tool = os.path.join(self.bin, 'psinode-rs-delta-bench')
+        tool = os.path.join(self.bin, 'psinoder-delta-bench')
         modes = {'replay': ['--mode', 'replay'], 'replay-noproofs': ['--mode', 'replay', '--without-proofs'],
                  'replay-run': ['--mode', 'replay-run'], 'replay-run-noproofs': ['--mode', 'replay-run', '--without-proofs'],
                  'deltas': ['--mode', 'deltas', '--batch', '64'], 'set': ['--mode', 'set', '--batch', '64']}
@@ -1344,7 +1344,7 @@ class Chain:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='share/psibase/packages and rust/release/psibase')
-    parser.add_argument('--bin', required=True, help='the directory of psinode-rs and its tools')
+    parser.add_argument('--bin', required=True, help='the directory of psinoder and its tools')
     parser.add_argument('--bank', required=True, help='psibase-bank')
     parser.add_argument('--work', required=True)
     parser.add_argument('--cache', default='/tmp/psibase-tps-cache')
@@ -1412,7 +1412,7 @@ def main():
     p.add_argument('--source', type=int, default=1, help='join: the deltas are taken from this producer (0: the one that booted)')
     p.add_argument('--keep', action='store_true')
     p.add_argument('--from-dir', default='', help='set, deltas: from a node started on this directory instead of the producer')
-    p = sub.add_parser('offline', help='psinode-rs-delta-bench on the stopped producer\'s directory')
+    p = sub.add_parser('offline', help='psinoder-delta-bench on the stopped producer\'s directory')
     p.add_argument('--ways', default='set,deltas,replay-noproofs,replay')
     p.add_argument('--ranges', default='')
     p.add_argument('--limit', type=int, default=14400)

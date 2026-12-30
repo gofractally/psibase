@@ -1,4 +1,4 @@
-//! Dumps databases of a psinode database directory, under the C++ `psitest`.
+//! Dumps databases of a psinode database directory, under the C++ `psitestc`.
 //!
 //! Output: the snapshot file header (`magic`, `version`), then for every row
 //! `db u32, key size u32, key, value size u32, value`, little-endian: the

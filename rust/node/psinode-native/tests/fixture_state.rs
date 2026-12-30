@@ -8,7 +8,7 @@
 //! loaded too and their state checksum is required:
 //!
 //! ```text
-//! PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full cargo test -p psinode-native --test fixture_state -- --nocapture
+//! PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full cargo test -p psinode-native --test fixture_state -- --nocapture
 //! ```
 
 mod common;

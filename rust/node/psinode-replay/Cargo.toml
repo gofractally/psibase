@@ -6,7 +6,7 @@ repository = "https://github.com/gofractally/psibase"
 homepage = "https://psibase.io"
 edition = "2021"
 publish = false
-description = "Offline replay of a chain produced by the C++ psinode: executes its blocks in Rust and compares state, block ids and traces (plan milestone M0)"
+description = "Offline replay of a chain produced by the C++ psinodec: executes its blocks in Rust and compares state, block ids and traces (plan milestone M0)"
 license = "MIT"
 
 [dependencies]

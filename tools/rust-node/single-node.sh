@@ -7,7 +7,7 @@
 #
 # <cpp-build-dir> is a CMake build directory of this checkout: the services
 # are still built by the C++ toolchain, so the packages, the default config
-# and the `psibase` command come from there. The node itself is psinode-rs,
+# and the `psibase` command come from there. The node itself is psinoder,
 # built here by cargo (release) unless PSINODE_RS names a binary.
 #
 # Environment: whatever tools/page-load/boot-chain.sh of this checkout takes
@@ -35,11 +35,11 @@ done
 
 RS=${PSINODE_RS:-}
 if [ -z "$RS" ]; then
-    echo "building psinode-rs (release)"
+    echo "building psinoder (release)"
     cargo build --release --locked --manifest-path "$ROOT/rust/node/Cargo.toml" -p psinode >&2
-    RS=$ROOT/rust/node/target/release/psinode-rs
+    RS=$ROOT/rust/node/target/release/psinoder
 fi
-[ -x "$RS" ] || { echo "no psinode-rs at $RS" >&2; exit 1; }
+[ -x "$RS" ] || { echo "no psinoder at $RS" >&2; exit 1; }
 
 # boot-chain.sh starts the node PSINODE_BIN names, with the build
 # directory's packages and `psibase` command.

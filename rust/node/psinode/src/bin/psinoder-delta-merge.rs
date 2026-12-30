@@ -1,9 +1,9 @@
-//! `psinode-rs-delta-merge`: the delta sets of a chain, from a directory
+//! `psinoder-delta-merge`: the delta sets of a chain, from a directory
 //! of its block deltas alone (doc/consensus/state-deltas.md, sections 10
 //! to 12). For comparing two nodes on the same files: the lines it
 //! prints are a function of the files and the three parameters.
 //!
-//!   psinode-rs-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R]
+//!   psinoder-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R]
 //!       [--out DIR] [--report]
 //!
 //! `DIR` holds one file for each block's delta, from block 2 on with no
@@ -26,7 +26,7 @@
 //!
 //! Defaults: 16, 2 and 100,000,000 (the rate is provisional).
 //!
-//!   psinode-rs-delta-merge --check DELTAS
+//!   psinoder-delta-merge --check DELTAS
 //!
 //! `DELTAS` is a node's directory of deltas (`state/state-deltas` in
 //! its database). Every file the sets it keeps name is read and held
@@ -97,10 +97,10 @@ fn main() {
         }
     }
     let Some(directory) = directory else {
-        fail("usage: psinode-rs-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R] [--out DIR] [--report]")
+        fail("usage: psinoder-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R] [--out DIR] [--report]")
     };
     let out = out.unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("psinode-rs-delta-merge-{}", std::process::id()))
+        std::env::temp_dir().join(format!("psinoder-delta-merge-{}", std::process::id()))
     });
     params.check().unwrap_or_else(|e| fail(e));
 

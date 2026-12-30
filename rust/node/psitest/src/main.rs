@@ -1,4 +1,4 @@
-//! `psitest-rs`: the psibase chain-scenario test host
+//! `psitestr`: the psibase chain-scenario test host
 //! (`programs/psitest/main.cpp`) on the Rust node's execution code.
 //!
 //! It runs a test module (wasm, WASI preview 1) on its own engine
@@ -6,7 +6,7 @@
 //! finish blocks, push transactions, run actions, make HTTP requests
 //! against a chain's services and read any database (`host.rs`). The
 //! services of a chain run on the node's service engine, through the node's
-//! contexts, exactly as in `psinode-rs`.
+//! contexts, exactly as in `psinoder`.
 //!
 //! Command line, environment, exit status and messages are the C++ tool's;
 //! `NOTES.md` lists what differs.
@@ -432,7 +432,7 @@ fn real_main() -> i32 {
     if show_version {
         // The engines are part of what a test result means: say which.
         err(&format!(
-            "psitest-rs {}\ntest module engine: {} ({})\nservice engine: wasmtime\n",
+            "psitestr {}\ntest module engine: {} ({})\nservice engine: wasmtime\n",
             env!("CARGO_PKG_VERSION"),
             engine::ENGINE_NAME,
             psizam::engine::build_identity()

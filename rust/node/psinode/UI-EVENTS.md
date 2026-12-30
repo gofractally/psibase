@@ -442,7 +442,7 @@ load, TLS, a browser.
 How to run it again (with the build tree `$B`, the Rust node's tools `$T`):
 
     python3 rust/node/psinode/live/sync_live.py --build $B --phase ui-events \
-      --psinode-rs $T/psinode-rs --tools $T --state-dump $B/rust-node-fixtures/state-dump-target/wasm32-wasip1/release/state-dump.wasm \
+      --psinoder $T/psinoder --tools $T --state-dump $B/rust-node-fixtures/state-dump-target/wasm32-wasip1/release/state-dump.wasm \
       --aot-cache $B/rust-node-fixtures/aot-cache --events-count 150
 
 `ctest -R rust-node-live-ui-events` runs the same phase with 60

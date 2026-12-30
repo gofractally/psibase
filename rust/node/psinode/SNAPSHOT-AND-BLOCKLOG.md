@@ -6,9 +6,9 @@ gofractally/psibase#2389). File and line numbers are the C++'s.
 
 | | C++ | Rust |
 |---|---|---|
-| Make a snapshot file | `psibase create-snapshot` (`programs/snapshot/create-snapshot.cpp`, a wasm program run by `psitest`) | `psinode-rs-create-snapshot` (`src/create_snapshot.rs`) |
-| Load one | `psibase load-snapshot` (`programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp`) | `psinode-rs-load-snapshot` (`src/load_snapshot.rs`, was there before) |
-| Truncate the block log | no command: only by starting from a snapshot | the same, and `psinode-rs-truncate-block-log` (`src/truncate_block_log.rs`) |
+| Make a snapshot file | `psibase create-snapshot` (`programs/snapshot/create-snapshot.cpp`, a wasm program run by `psitest`) | `psinoder-create-snapshot` (`src/create_snapshot.rs`) |
+| Load one | `psibase load-snapshot` (`programs/snapshot/load-snapshot.cpp`, `LightValidator.hpp`) | `psinoder-load-snapshot` (`src/load_snapshot.rs`, was there before) |
+| Truncate the block log | no command: only by starting from a snapshot | the same, and `psinoder-truncate-block-log` (`src/truncate_block_log.rs`) |
 | A full store | the node stops (`main.cpp` `storage_full_stop`) | the same (`src/storage_full.rs`) |
 
 ## 1. The snapshot file
@@ -120,7 +120,7 @@ the third line above. Nothing in the header tells a reader what made a
 file; it finds out at the first row of database 1, or at the end of the
 rows without the ones it needs, and refuses in the words above.
 
-`psinode-rs-create-snapshot` reads the rows at the state of the
+`psinoder-create-snapshot` reads the rows at the state of the
 snapshot's block, checks each as a loader would, and makes NO FILE of a
 node that does not hold the bytes of a chunk its state names, or holds
 other bytes there. Every one is read and checked BEFORE THE HEADER IS
@@ -136,7 +136,7 @@ this node's bytes for chunk <content id> are not that chunk's: <what is wrong>
 ```
 
 Its line on success says how many such rows the file has and their
-bytes; `psinode-rs-load-snapshot` writes one line of its own, before the
+bytes; `psinoder-load-snapshot` writes one line of its own, before the
 three lines of the C++ program, with the rows, the bytes and the time the
 checks took. A row costs its value and 54 bytes.
 
@@ -203,7 +203,7 @@ refuses the file), or as a confirm of a block of a change that is
 pending. A row whose data is not verified is dropped (see "The consensus
 data of a header" below); it does not refuse the file.
 
-`psinode-rs-create-snapshot` writes only such rows (it always did: one
+`psinoder-create-snapshot` writes only such rows (it always did: one
 per change, of a header it copied), and now fails rather than write a
 row of its node that is not exactly the data of that block.
 
@@ -608,7 +608,7 @@ as the head.
 
 ### What the Rust tool does
 
-`psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE` reads what
+`psinoder-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE` reads what
 the C++ program reads in its order and **writes the same bytes but for the
 rows of database 1**, which only it writes. What is compared today:
 
@@ -692,9 +692,9 @@ there is simply not found, so queries for old blocks return nothing.
 The Rust node had all of this already (`fork_db.rs` `log_start`,
 `blocknet.rs:265`, `snapshot.rs`).
 
-### What the Rust node adds: `psinode-rs-truncate-block-log`
+### What the Rust node adds: `psinoder-truncate-block-log`
 
-`psinode-rs-truncate-block-log [--start BLOCK] [--dry-run] DATABASE`, on a
+`psinoder-truncate-block-log [--start BLOCK] [--dry-run] DATABASE`, on a
 stopped node. A new command, not a port: it leaves a store in the state a
 snapshot start leaves it in, which both nodes read.
 

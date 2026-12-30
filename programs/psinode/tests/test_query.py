@@ -144,7 +144,7 @@ class TestQuery(unittest.TestCase):
         # 0 = producer multicast
         # 1 = log
         # and the current request's: the lowest free number. The C++ node
-        # has one set of numbers (2). psinode-rs gives each thread that
+        # has one set of numbers (2). psinoder gives each thread that
         # holds connections a block of 2^20 numbers of its own, so there it
         # is the lowest free number of the block of the thread this
         # connection is on: (thread << 20) + 2 on the node's own thread,

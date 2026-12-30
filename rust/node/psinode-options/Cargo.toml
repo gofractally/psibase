@@ -27,7 +27,7 @@ serde_json.workspace = true
 name = "psinode_options"
 path = "src/lib.rs"
 
-# The node binary (psinode-rs) is rust/node/psinode, in the node workspace. This
+# The node binary (psinoder) is rust/node/psinode, in the node workspace. This
 # one is for capture/config_check.py and is not installed.
 [[bin]]
 name = "psinode-config-tool"

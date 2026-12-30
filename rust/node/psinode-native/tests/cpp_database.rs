@@ -1,9 +1,9 @@
-//! Acceptance 2: the database directory of a C++ `psinode`, read (and
+//! Acceptance 2: the database directory of a C++ `psinodec`, read (and
 //! written) by the Rust database layer, and a Rust-written directory read by
 //! the C++.
 //!
 //! ```text
-//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 \
+//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinoder-storage-cap1 \
 //! PSINODE_CPP_BUILD=<the C++ build directory> \
 //!   cargo test -p psinode-native --test cpp_database -- --nocapture
 //! ```
@@ -12,7 +12,7 @@
 //! directories (`capture_chain.py --keep`): `work/single/{a,1}` are the
 //! directories of two cleanly stopped C++ nodes, `out/single/{a,b}.snapshot`
 //! their `create-snapshot --blocks` files and
-//! `out/single/{a,1}.db<N>.statedump` every database as the C++ `psitest`
+//! `out/single/{a,1}.db<N>.statedump` every database as the C++ `psitestc`
 //! read it. `PSINODE_CPP_BUILD` names a C++ build tree whose `psitest` then
 //! reads what the Rust wrote (it is only run, under a time limit, on
 //! directories of this test's own). NOTES.md of `psinode-storage` has the
@@ -21,7 +21,7 @@
 //!
 //! `PSINODE_NO_CPP_PROGRAMS=1` says that the build holds no program written
 //! in C++ (CMake: `PSIBASE_BUILD_CPP_NODE` is OFF). The two tests that run
-//! the C++ `psitest` are then not run, and each writes one line that says
+//! the C++ `psitestc` are then not run, and each writes one line that says
 //! so; the test that reads the capture's dumps runs as before.
 
 mod common;
@@ -75,7 +75,7 @@ fn rows_by_db(path: &Path) -> BTreeMap<u32, Map> {
     result
 }
 
-/// Every database of a node as the C++ `psitest` read it at the head.
+/// Every database of a node as the C++ `psitestc` read it at the head.
 fn cpp_dump(capture: &Path, node: &str) -> BTreeMap<u32, Map> {
     let mut result = BTreeMap::new();
     for db in DUMPED {
@@ -124,7 +124,7 @@ fn check_node(capture: &Path, node: &str, snapshot: &str, mode: OpenMode) {
     let mut reads = 0;
     let mut rows = 0;
 
-    // The head, against what the C++ psitest read from the same directory.
+    // The head, against what the C++ psitestc read from the same directory.
     let dump = cpp_dump(capture, node);
     let head_id = status_of(&dump[&(DbId::Native as u32)])
         .head
@@ -254,7 +254,7 @@ struct Cpp {
 
 fn cpp() -> Option<Cpp> {
     if psinode_difftest::corpus::no_cpp_programs(
-        "the C++ psitest reading a directory the Rust wrote",
+        "the C++ psitestc reading a directory the Rust wrote",
     ) {
         return None;
     }
@@ -275,7 +275,7 @@ fn cpp() -> Option<Cpp> {
         state_dump.display()
     );
     Some(Cpp {
-        psitest: Path::new(&build).join("psitest"),
+        psitest: Path::new(&build).join("psitestc"),
         state_dump,
     })
 }
@@ -297,7 +297,7 @@ impl Cpp {
             .unwrap();
         assert!(
             status.success(),
-            "the C++ psitest could not read {} (database {db:?})",
+            "the C++ psitestc could not read {} (database {db:?})",
             node.display()
         );
         rows_by_db(&out).remove(&(db as u32)).unwrap_or_default()
@@ -373,7 +373,7 @@ fn cpp_reads_a_database_the_rust_wrote() {
         Some(&b"wrote this"[..])
     );
     eprintln!(
-        "the C++ psitest read {total} rows of 5 databases from a Rust-written directory: equal"
+        "the C++ psitestc read {total} rows of 5 databases from a Rust-written directory: equal"
     );
 }
 
@@ -449,6 +449,6 @@ fn cpp_reads_a_block_the_rust_added_to_a_cpp_database() {
         total += read.len();
     }
     eprintln!(
-        "the C++ psitest read {total} rows of 8 databases from a C++ directory the Rust added a block to ({changed} rows changed): equal"
+        "the C++ psitestc read {total} rows of 8 databases from a C++ directory the Rust added a block to ({changed} rows changed): equal"
     );
 }

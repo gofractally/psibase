@@ -130,7 +130,7 @@ struct Args {
     #[clap(long, default_value = "application/json")]
     content_type: String,
     /// get: one more request header, as `Name: value` (the query budget
-    /// of psinode-rs, plan T32)
+    /// of psinoder, plan T32)
     #[clap(long)]
     header: Vec<String>,
 }

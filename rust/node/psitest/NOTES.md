@@ -1,9 +1,9 @@
-# psitest-rs: the chain-scenario test host on the Rust node (notes)
+# psitestr: the chain-scenario test host on the Rust node (notes)
 
 Task T30 of `doc/rust-node-port-plan.md`: a port of `programs/psitest/main.cpp`
 (2,466 lines) that runs the existing test modules (C++ Catch2 suites and Rust
 `#[psibase::test_case]` suites, compiled to wasm) against the Rust node's
-execution code. The binary is `psitest-rs`; it takes the place of `psitest`
+execution code. The binary is `psitestr`; it takes the place of `psitest`
 wherever one is expected (CTest's `./psitest -v X-test.wasm -s`,
 `cargo-psibase test --psitest=PATH`, `psibase create-snapshot`).
 
@@ -21,10 +21,10 @@ arguments. All 180 cases have the same verdict and the same report (every
 assertion with its expansion, every section and message) up to timings,
 addresses and what the tests themselves vary; all 25 exit statuses are equal.
 Two Rust service test crates built and run with `cargo-psibase test
---psitest=psitest-rs`, offline, pass as under the C++ tester with the same
-output. `psibase create-snapshot` with `psitest-rs` gives byte-identical
+--psitest=psitestr`, offline, pass as under the C++ tester with the same
+output. `psibase create-snapshot` with `psitestr` gives byte-identical
 files to the C++ tool chain's, with and without `--blocks`, and the C++
-`load-snapshot` program run by `psitest-rs` writes a directory the Rust node
+`load-snapshot` program run by `psitestr` writes a directory the Rust node
 starts from. No defect was found in the Rust node's execution or native
 functions. Two subsystems the C++ tool gives every test chain did not exist
 in the Rust node (the history indexer and the file store of node-local
@@ -78,12 +78,12 @@ building a block". Like `kvPut`, what they write is in the chain's head after
 
 ## The engine of the test module
 
-The C++ `psitest` runs the test module on **wasmtime**, not on psizam's own
+The C++ `psitestc` runs the test module on **wasmtime**, not on psizam's own
 JIT: `main.cpp:71-205` (namespace `test_module`), through psizam's wasmtime
 wrapper (the shim, `psizam/wasmtime/shim/src/lib.rs`), the same build the
 node runs services on. `psitest --version` of the reference build says so
 ("test module engine: wasmtime (wasmtime 51.0.0 source
-git+https://github.com/gofractally/wasmtime?rev=64fad474...)"). `psitest-rs`
+git+https://github.com/gofractally/wasmtime?rev=64fad474...)"). `psitestr`
 uses the same wasmtime (the pinned fork, one copy in the node workspace) with
 the same configuration:
 
@@ -183,7 +183,7 @@ shared by all chains of a process, as in the C++.
 Each of these was a judgment call; none changes a test's verdict in the
 acceptance run.
 
-1. **`--version`** prints `psitest-rs 0.29.0` and the Rust build identity
+1. **`--version`** prints `psitestr 0.29.0` and the Rust build identity
    ("psinode-rs vm 0.29.0 artifact 4; wasmtime 51.0.0 source ..."). The line
    CTest matches ("test module engine: wasmtime (") is there.
 2. **`-s` / `--subst`** is described by the help and refused by the parser
@@ -258,8 +258,8 @@ history or for files. No test was special-cased.
 
 | Finding | Tests | What was done |
 |---|---|---|
-| The node has no history indexer (plan T27: "not ported"); `eventsRegion` / `eventsWait` always failed. In the C++ every test chain has one (`EventIndexer`, `main.cpp:447-464`) | `Events-test.wasm`: all 7 cases; `psibase-tests.wasm`: "test event in failed transaction", "a history event whose name its service's schema does not have is not kept", "history of a service that has no schema yet is kept and indexed when it has one", "graphql" | `psinode-native/src/event_indexer.rs`: `EventIndexer` and its port without the thread and the ring: `x-index::run(blockNum)` runs in `BlockContext::write_revision` where the C++ chain thread waits for the indexer, in a `Database` of its own on the block's base revision with an engine session of its own, and the block adopts the tree it built (`defer_fold` / `adopt_root`, which `db.rs` already had). `BlockContext::begin_indexing`, `exec_indexer_action`, `indexer_finished`; `SystemContext::event_indexer`, `indexer_port`. Set by `psitest-rs` only: a node's behaviour is unchanged |
-| The node has no file store (plan T29); `fileAppend` ... `fileRead` always failed with "This node has no file store" | `XIpfs-test.wasm`: 3 of 4 cases | `psinode-native/src/file_store.rs` (`FileStore.{hpp,cpp}`), the five host functions, `SystemContext::files`. Set by `psitest-rs` only. A reply that is part of a file (`sendFileFlag`) is read whole by the tester's socket, as in C++ |
+| The node has no history indexer (plan T27: "not ported"); `eventsRegion` / `eventsWait` always failed. In the C++ every test chain has one (`EventIndexer`, `main.cpp:447-464`) | `Events-test.wasm`: all 7 cases; `psibase-tests.wasm`: "test event in failed transaction", "a history event whose name its service's schema does not have is not kept", "history of a service that has no schema yet is kept and indexed when it has one", "graphql" | `psinode-native/src/event_indexer.rs`: `EventIndexer` and its port without the thread and the ring: `x-index::run(blockNum)` runs in `BlockContext::write_revision` where the C++ chain thread waits for the indexer, in a `Database` of its own on the block's base revision with an engine session of its own, and the block adopts the tree it built (`defer_fold` / `adopt_root`, which `db.rs` already had). `BlockContext::begin_indexing`, `exec_indexer_action`, `indexer_finished`; `SystemContext::event_indexer`, `indexer_port`. Set by `psitestr` only: a node's behaviour is unchanged |
+| The node has no file store (plan T29); `fileAppend` ... `fileRead` always failed with "This node has no file store" | `XIpfs-test.wasm`: 3 of 4 cases | `psinode-native/src/file_store.rs` (`FileStore.{hpp,cpp}`), the five host functions, `SystemContext::files`. Set by `psitestr` only. A reply that is part of a file (`sendFileFlag`) is read whole by the tester's socket, as in C++ |
 
 Other changes, all additive hooks the tester needs, none on a consensus path:
 
@@ -290,12 +290,12 @@ cd rust/node && cargo build --offline --release -j 6 -p psitest
 cd ../psitest
 perl -e 'alarm 10800; exec @ARGV' python3 compare.py \
     --build <home>/psibase-cpp-reference \
-    --rs ../target/release/psitest-rs \
-    --out /tmp/psitest-rs-cmp --time-limit 1200
+    --rs ../target/release/psitestr \
+    --out /tmp/psitestr-cmp --time-limit 1200
 ```
 
 `compare.py` runs each module three times: twice under the C++ tester and
-once under `psitest-rs`, as CTest runs it (`psitest -v X.wasm -s`) plus
+once under `psitestr`, as CTest runs it (`psitest -v X.wasm -s`) plus
 `-r xml --rng-seed 1` (Catch2's XML report: every assertion with its
 expansion, every section and message, per test case). Each tester runs in a
 scratch directory that mirrors the build with symbolic links (the build is
@@ -351,8 +351,8 @@ measured, which is in the block, and differs between any two runs of the
 C++ tester too). "C++ only" are the log records only the C++ tester wrote,
 by kind: `indexer` is difference 6 above, `callback` difference 7 (the two
 warnings, and one line of console output that belongs to one of them).
-Record kinds only `psitest-rs` wrote: none. With those two kinds set aside,
-the 27,751 records `psitest-rs` wrote are the C++ tester's by kind and by
+Record kinds only `psitestr` wrote: none. With those two kinds set aside,
+the 27,751 records `psitestr` wrote are the C++ tester's by kind and by
 count (a record's kind: its text with hashes, times and durations replaced).
 
 The first run of this table, before the indexer and the file store existed,
@@ -373,27 +373,27 @@ is installed) with the reference build's `cargo-psibase`:
 
 ```sh
 cd rust && CARGO_NET_OFFLINE=true <home>/psibase-cpp-reference/rust/release/cargo-psibase test \
-    --manifest-path test_contract/Cargo.toml --target-dir /tmp/psitest-rs-cargo-target \
-    --psitest /tmp/psitest-rs-run/psitest-rs    # a copy next to a link to the build's share/
+    --manifest-path test_contract/Cargo.toml --target-dir /tmp/psitestr-cargo-target \
+    --psitest /tmp/psitestr-run/psitestr    # a copy next to a link to the build's share/
 ```
 
-| Crate | C++ `psitest` | `psitest-rs` | Output |
+| Crate | C++ `psitestc` | `psitestr` | Output |
 |---|---|---|---|
 | `rust/test_contract` | 4 passed | 4 passed | 1,057 lines (the printed transaction traces included) equal up to the test's duration and where cargo's own warning falls |
 | `rust/test_subjective` | 1 passed | 1 passed | equal up to the duration |
 
 ### 4. Snapshots
 
-Node directory written by the Rust node: `psinode-rs-load-snapshot` of
-`/tmp/psinode-rs-fixtures-full/single/a.snapshot` (a snapshot the C++ tool
+Node directory written by the Rust node: `psinoder-load-snapshot` of
+`/tmp/psinoder-fixtures-full/single/a.snapshot` (a snapshot the C++ tool
 chain made of a C++ producer's directory, 204 blocks).
 
 | Check | Result |
 |---|---|
-| `psitest psibase-create-snapshot.wasm DIR FILE`, C++ against `psitest-rs`, each on its own copy of the directory | byte-identical, 38,323,791 bytes, sha256 `c8419be5...ea41c` |
+| `psitest psibase-create-snapshot.wasm DIR FILE`, C++ against `psitestr`, each on its own copy of the directory | byte-identical, 38,323,791 bytes, sha256 `c8419be5...ea41c` |
 | the same with `--blocks` | byte-identical, 75,997,351 bytes; and identical to `a.snapshot` itself, the file the C++ tool chain made of the C++ node |
-| `psibase create-snapshot DIR FILE` with a copy of the reference `psibase` next to `psitest-rs` named `psitest` | byte-identical to the reference `psibase create-snapshot` |
-| `psibase-load-snapshot.wasm` run by `psitest-rs` on the `--blocks` file, into an empty directory | "Snapshot successfully loaded", chain and head ids as under the C++ tester; `create-snapshot` of that directory by the C++ tester gives the same bytes again; `psinode-rs` started on it reads head block 204 ("Read head block 000000CC75BB...", "Last irreversible block: 204", "Active producers: CFT:[a]") |
+| `psibase create-snapshot DIR FILE` with a copy of the reference `psibase` next to `psitestr` named `psitest` | byte-identical to the reference `psibase create-snapshot` |
+| `psibase-load-snapshot.wasm` run by `psitestr` on the `--blocks` file, into an empty directory | "Snapshot successfully loaded", chain and head ids as under the C++ tester; `create-snapshot` of that directory by the C++ tester gives the same bytes again; `psinoder` started on it reads head block 204 ("Read head block 000000CC75BB...", "Last irreversible block: 204", "Active producers: CFT:[a]") |
 | a directory in which the Rust node executed 207 blocks (`psinode-replay --keep`), which holds no snapshot row | both testers: "No verified snapshot available", exit 1 |
 
 ### 5. `cargo test`, clippy
@@ -441,6 +441,6 @@ crates. `psinode`, `psinode-http` and `psinode-replay` build unchanged.
 * **A reply sent as part of a file** (`sendFileFlag`) beyond what
   `XIpfs-test.wasm` does.
 * **Schema generation** (`pack_service.cmake` runs a `*-schema-gen` wasm
-  under `psitest`): not run with `psitest-rs`.
+  under `psitest`): not run with `psitestr`.
 * That the reference build is the commit the plan names (as in the other
   notes).

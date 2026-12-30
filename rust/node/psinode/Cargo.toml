@@ -15,10 +15,11 @@ license = "MIT"
 name = "psinode"
 path = "src/lib.rs"
 
-# Built as psinode-rs until one implementation is chosen, so both can be
-# installed side by side (plan 5.1).
+# The node program written in Rust is psinoder; the one written in C++
+# (programs/psinode) is psinodec. Both can be installed side by side, and
+# bin/psinode is a link to the build's default (the top CMakeLists.txt).
 [[bin]]
-name = "psinode-rs"
+name = "psinoder"
 path = "src/main.rs"
 
 [features]

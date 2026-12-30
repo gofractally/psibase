@@ -472,7 +472,7 @@ struct test_chain
    psibase::loggers::common_logger              logger;
    // The chain's vault (testerVault): a chain is a node of its own, and so
    // is its vault. Not made until a test asks; a clone starts with none
-   // (psitest-rs, chain.rs). It is in memory: it does not outlive the
+   // (psitestr, chain.rs). It is in memory: it does not outlive the
    // chain object, as the Rust tester's file beside the database does.
    // Its keys are its own: the master is random for each vault.
    std::shared_ptr<psibase::SharedTestVault> vault =
@@ -1902,7 +1902,7 @@ struct callbacks
          psibase::abortMessage("Cannot find state for block " + psibase::loggers::to_string(*id));
    }
 
-   // The chain's vault (testerApi.hpp; psitest-rs, TestChain::set_vault)
+   // The chain's vault (testerApi.hpp; psitestr, TestChain::set_vault)
    void testerVault(uint32_t chain, uint32_t mode)
    {
       auto& vault = *assert_chain(chain).vault;

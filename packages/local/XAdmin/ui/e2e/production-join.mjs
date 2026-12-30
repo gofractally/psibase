@@ -121,7 +121,7 @@ const main = async () => {
 
         await step("node B, started as a person starts one with a name and a certificate of its own, is unlocked by its own admin's passkey and has no chain", async () => {
             const tls = makeCertificate(dirB, hostB, ca);
-            const node = process.env.PSINODE_BIN || path.join(path.resolve(build), "rust/rust-node-target/release/psinode-rs");
+            const node = process.env.PSINODE_BIN || path.join(path.resolve(build), "rust/rust-node-target/release/psinoder");
             const commandLine = [node, dirB, "--host", hostB, "--listen", `https://127.0.0.1:${B.port}`, "--listen", B.socket, "--tls-cert", tls.cert, "--tls-key", tls.key, "--tls-trustfile", caCert];
             const env = { ...process.env, PSIBASE_ADMIN_ENROLL_PASSWORD: password, PSINODE_RS_PREFIX: path.resolve(build) };
             delete env.PSINODE_DEV_VAULT_SECRET;

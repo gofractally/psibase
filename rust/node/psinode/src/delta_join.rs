@@ -26,7 +26,7 @@
 //! (`delta-set-attestation.md`, section 10). The rest of this text is of
 //! `--trusted-head`.
 //!
-//! UNATTESTED. What is checked is what `psinode-rs-delta-sync` checks
+//! UNATTESTED. What is checked is what `psinoder-delta-sync` checks
 //! ([`crate::delta_sync::Join`]): every block delta is the one the next
 //! header names, the headers link to each other and to the trusted block,
 //! and every chunk and file of the set is the one the set id names. The

@@ -759,7 +759,7 @@ its own caller in words.
 - **After every start the node is locked** until an administrator signs in
   (or, on a developer's own node, the development secret is in its
   environment).
-- **RULED, NOT YET IN THE NODE (psinode-rs first, the C++ node after):
+- **RULED, NOT YET IN THE NODE (psinoder first, the C++ node after):
   every node needs a key and does nothing until it has it.** A node with no
   vault, or a locked one, will answer ONLY x-admin's host. From that commit
   on `x-files.<domain>` is UNREACHABLE on a locked node: none of the doors of
@@ -779,7 +779,7 @@ its own caller in words.
   and a public key to one read from a real node's vault.
 - In psitest (`service/src/tests.rs`), whose test chain has NO vault until
   the test asks (`Chain::unlock_vault`, `lock_vault`, `set_vault_secret`;
-  psitest-rs only; a test chain is an administrator, who installs and
+  psitestr only; a test chain is an administrator, who installs and
   configures the service, only once its vault is open): one test walks the
   service with its keys and without them at the doors (the vault locked
   under it, unlocked, locked, unlocked again with the same key; a key on
@@ -798,7 +798,7 @@ its own caller in words.
   service to naming no key-making function anywhere and asking the vault
   only inside `service::vault`.
 - ALL ELEVEN CHAIN TESTS RUN IN ONE PROCESS and pass (2026-12-13, on
-  bytemaster/head aa02b80d71 merged, psitest-rs built from it: each forked
+  bytemaster/head aa02b80d71 merged, psitestr built from it: each forked
   test chain has a vault of its own, and the tester's `unlock_vault` /
   `lock_vault` / `set_vault_secret` are real in a wasm test). Before that
   fix a later test's new chain could be answered by an earlier chain's open
@@ -811,7 +811,7 @@ its own caller in words.
   merge. What this branch still has in `rust/psibase/src/tester.rs` is
   `Chain::install_local` alone (a node-local package installed on the
   simulated node, as `psibase install --local` does on a real one).
-- ON A REAL NODE (psinode-rs of bytemaster/head b61362a3b4, a new chain,
+- ON A REAL NODE (psinoder of bytemaster/head b61362a3b4, a new chain,
   2026-12-13): the host's key was the one the node's vault made (`GET
   /config`: epoch 0, published after `setKey`), and the live walks and the
   walk from a browser passed with it. The node restarted WITHOUT its
@@ -826,7 +826,7 @@ its own caller in words.
   the two boot changes of that head asked for no change, since x-files was
   never in the boot set): both Rust live walks, the browser walk of the
   plugin's calls, and the walk of the page's own buttons (below).
-- SHOWN ON A REAL psinode-rs, on a chain made anew from this tree (Hosts
+- SHOWN ON A REAL psinoder, on a chain made anew from this tree (Hosts
   with a claim as its event, x-files with sessions bound to the key
   roots): (1) THE OPERATOR'S DOORS ARE REFUSED OVER TCP. `/config`,
   `/grace` and `/relay-usage` (and the same under `/v1`), GET and POST,
@@ -1249,7 +1249,7 @@ walk from Node). It spoke the protocol of before the live set, which no
 host answers. There is no TypeScript signer of root orders and no second
 client: the client of a host is the Rust library, and
 `client/tests/live.rs` against running nodes is the live proof. That walk
-covers today, on the head C++ node and on head's Rust node (psinode-rs
+covers today, on the head C++ node and on head's Rust node (psinoder
 of bytemaster/head be3028db54, 2026-12-13): one host's session, blocks, roots,
 logs, the live set with its repair, the window (two seconds, at a test
 host) and a ranged read of a block. THE SEVEN CASES BELOW WERE LAST SHOWN
@@ -1294,7 +1294,7 @@ with the client: no page used it.)
 CASES 2, 4 AND 5, AS SHOWN (`client/tests/live.rs`,
 `read_levels_and_what_is_left_at_a_real_node`, with `XFILES_LEVELS`;
 three new accounts, over the node's socket; first on the head C++ node,
-and with the charges below on head's Rust node, psinode-rs of
+and with the charges below on head's Rust node, psinoder of
 bytemaster/head be3028db54: the charges of a signed-in reader of the
 public block were never walked on the C++ node). The
 host's prices are set for the walk to one unit a byte moved and nothing
@@ -1338,7 +1338,7 @@ the walk), and a second app of the account.
 
 FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; every line below
 first on the head C++ node and then again, all of them, on head's Rust
-node: psinode-rs of bytemaster/head be3028db54 at
+node: psinoder of bytemaster/head be3028db54 at
 `https://psihosts.localhost:8840`; two new accounts made by the invite page, each with the Files page
 open in Home and the Files plugin of this branch; the walk is
 `files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
@@ -1556,7 +1556,7 @@ that, who the host hands it to; Download, Replace… (at the same name,
 sealed or not as the file there is), Share… (the four levels; public is
 asked once more), Delete (asked first); "Upload files" seals unless the
 person unticks the box.
-WALKED LIVE BY ITS OWN BUTTONS (2026-12-13, psinode-rs, headless; every
+WALKED LIVE BY ITS OWN BUTTONS (2026-12-13, psinoder, headless; every
 claim checked against the host: the node owner's count of its disk, and a
 read with no session over the node's socket): the side list names the one
 host the account chose; with the host's view open and not yet allowed, no
@@ -3929,7 +3929,7 @@ begun is not cut short and never carries other bytes; a release does not
 wait for readers. WHAT THIS DOES NOT SAY: whether the node holds the
 bytes in memory or an open file (either gives this), and nothing about a
 file larger than a block (there is none: a block is at most 1 MiB).
-THE SAME ON THE RUST NODE (psinode-rs of bytemaster/head be3028db54,
+THE SAME ON THE RUST NODE (psinoder of bytemaster/head be3028db54,
 2026-12-13, the same test): the reader had the reply's head when the block
 of 1,040,000 bytes was released and its file removed (the count of files
 on the disk went 7 to 6); all 1,040,000 body bytes then arrived, byte for

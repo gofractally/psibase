@@ -2,8 +2,8 @@
 """Runs test modules under two testers and compares them per Catch2 test case.
 
 The differential acceptance test of plan T30: every `*-test.wasm` and
-`psibase-tests.wasm` of a C++ build directory is run under the C++ `psitest`
-of that build and under `psitest-rs`, with the same arguments, and the two
+`psibase-tests.wasm` of a C++ build directory is run under the C++ `psitestc`
+of that build and under `psitestr`, with the same arguments, and the two
 runs are compared:
 
 * per test case: pass / fail must be equal, and the case's report equal up to
@@ -33,8 +33,8 @@ there next to a link to the build's `share` (a tester finds the packages a
 test chain boots from under its own executable's directory).
 
     compare.py --build "$PSINODE_CPP_BUILD" \
-        --rs rust/node/target/release/psitest-rs \
-        --out /tmp/psitest-rs-cmp [--time-limit 1200] [module.wasm ...]
+        --rs rust/node/target/release/psitestr \
+        --out /tmp/psitestr-cmp [--time-limit 1200] [module.wasm ...]
 
 Exit status: 0 if every case of every module is equal, 1 otherwise.
 """
@@ -113,7 +113,7 @@ RUN_DEPENDENT_LINES = {
 
 # Cases the Rust tester passes and the C++ tester is known not to, each with
 # why. For exactly these cases the verdicts are to be as the list says: pass
-# under psitest-rs, and not pass (failed, or stopped at a REQUIRE) under the
+# under psitestr, and not pass (failed, or stopped at a REQUIRE) under the
 # C++ tester in both of its runs. Their reports are not compared. A case of
 # the list that the C++ tester passes is reported as different, so that the
 # line is taken out when what it waits on is there; a case the Rust tester
@@ -553,8 +553,8 @@ def compare_module(module, args, opts, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", required=True, help="the C++ build directory (read only)")
-    parser.add_argument("--cpp", help="the C++ psitest (default: BUILD/psitest)")
-    parser.add_argument("--rs", required=True, help="psitest-rs")
+    parser.add_argument("--cpp", help="the C++ psitestc (default: BUILD/psitestc)")
+    parser.add_argument("--rs", required=True, help="psitestr")
     parser.add_argument("--out", required=True, help="a scratch directory for outputs")
     parser.add_argument("--time-limit", type=float, default=1200, help="seconds per run (default 1200)")
     parser.add_argument("--tester-arg", action="append", default=None,
@@ -567,7 +567,7 @@ def main():
 
     opts.build = os.path.abspath(os.path.expanduser(opts.build))
     opts.out = os.path.abspath(os.path.expanduser(opts.out))
-    opts.cpp = os.path.abspath(os.path.expanduser(opts.cpp)) if opts.cpp else os.path.join(opts.build, "psitest")
+    opts.cpp = os.path.abspath(os.path.expanduser(opts.cpp)) if opts.cpp else os.path.join(opts.build, "psitestc")
     opts.tester_args = opts.tester_arg if opts.tester_arg is not None else ["-v"]
     os.makedirs(opts.out, exist_ok=True)
     opts.cpp_cwd = mirror(opts.build, os.path.join(opts.out, "cwd-cpp"))
@@ -575,7 +575,7 @@ def main():
     # The Rust tester next to a link to the build's share/.
     home = os.path.join(opts.out, "rs-home")
     os.makedirs(home, exist_ok=True)
-    opts.rs_bin = os.path.join(home, "psitest-rs")
+    opts.rs_bin = os.path.join(home, "psitestr")
     shutil.copy2(os.path.expanduser(opts.rs), opts.rs_bin)
     share = os.path.join(home, "share")
     if not os.path.lexists(share):

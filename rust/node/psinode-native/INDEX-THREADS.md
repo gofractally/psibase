@@ -759,7 +759,7 @@ The tests hold `threads` and `inline` to the same block ids, the same
 record and the same rows in every `events` database, on the producer and on
 a node that follows (PB-E15).
 
-## The tester (`psitest-rs`) (BUILT)
+## The tester (`psitestr`) (BUILT)
 
 Service tests run on the tester (`rust/node/psitest`). A test chain now
 indexes.
@@ -910,12 +910,12 @@ again at the start of each block.
   timings; release build; the services of the 6 December C++ build). All
   41 checks of the script held.
   - A producer with a root service and index events; `setSnapTime(1)`.
-    A node that followed is stopped and `psinode-rs-create-snapshot`
+    A node that followed is stopped and `psinoder-create-snapshot`
     makes a file of its directory (block 79, 1 signature; 2, 42 and 122
     rows of databases 17, 18, 19 in it).
   - The file with one bit of a row of `events1` changed is refused by
-    `psinode-rs-load-snapshot`: "Snapshot checksum failed".
-  - `psinode-rs-load-snapshot` loads the file into an empty directory
+    `psinoder-load-snapshot`: "Snapshot checksum failed".
+  - `psinoder-load-snapshot` loads the file into an empty directory
     ("Verified signature") and a node starts there.
   - An empty node whose only peer is that node is sent the snapshot over
     p2p (1 header, 44 parts, 4,938 rows: `service`, `native` and the
@@ -938,7 +938,7 @@ again at the start of each block.
     last head: the same 16 bytes on each (50 events and 46 blocks ended
     for the root service, 50 for `idxb`, 50 for `idxa`), and they are
     the rows a dump of the three databases holds.
-  - **Tools** (step 10). `psinode-rs-verify-store` reads the store of
+  - **Tools** (step 10). `psinoder-verify-store` reads the store of
     each of the five stopped nodes ("The store is whole"). `psinode-replay`
     executes the 78 blocks of a snapshot file made with `--blocks` from an
     empty store, index requests included: the signed checksum is equal,
@@ -1114,12 +1114,12 @@ What that means here:
 | A thread that cannot start (no storage session) | The block fails on that node | For index requests: the node's index would differ from every other node's. For the history index: logged once, the block goes on, as before |
 | A node that joins by snapshot | Yes | The snapshot carries `events1` to `events3` and the signed checksum covers them ([Snapshots](#snapshots-and-the-signed-state-checksum-built)). Tested live, and in one process through the loader a peer's parts go through |
 | A node that joins by state deltas | Built | [With header v2](#with-header-v2) |
-| `psitest` | Yes | A test chain indexes with the node's code ([The tester](#the-tester-psitest-rs-built)) |
+| `psitest` | Yes | A test chain indexes with the node's code ([The tester](#the-tester-psitestr-built)) |
 | `--dump-state` | Yes | With `--dump-dbs` it writes the rows of 17, 18 and 19; the live script compares nodes with it. Without `--dump-dbs` it writes `service` and `native` only (0 and 2), as before: say 17,18,19 to have them |
-| `psinode-rs-verify-store` | Yes (fixed 2026-12-09) | It read `service`, `writeOnly`, `native`, the block log, the proofs and `prevAuthServices` of every stored state, and not 17 to 19. Now it reads them too. Run live on five stopped nodes with index rows |
+| `psinoder-verify-store` | Yes (fixed 2026-12-09) | It read `service`, `writeOnly`, `native`, the block log, the proofs and `prevAuthServices` of every stored state, and not 17 to 19. Now it reads them too. Run live on five stopped nodes with index rows |
 | `psinode-replay` | Yes (fixed 2026-12-09) | It had no index threads: it would not have run the events, so on a chain with index requests its checksum lacked `eventsRoots` and its rows of 17 to 19 were none. Now it runs them on its thread, as a node with `PSINODE_INDEX_THREADS=inline`; a state dump's databases 17 to 19 are compared (16 is not: node-local); the report of a checksum that differs shows the three roots. Run live: see [Live nodes](#live-nodes) |
-| `psinode-rs-create-snapshot`, `psinode-rs-load-snapshot` | Yes | Since the checksum covers the three ([Snapshots](#snapshots-and-the-signed-state-checksum-built)) |
-| `psinode-rs-truncate-block-log` | Nothing to do | It rewrites the block log and proof rows of stored states only. Read, not run on a store with index rows |
+| `psinoder-create-snapshot`, `psinoder-load-snapshot` | Yes | Since the checksum covers the three ([Snapshots](#snapshots-and-the-signed-state-checksum-built)) |
+| `psinoder-truncate-block-log` | Nothing to do | It rewrites the block log and proof rows of stored states only. Read, not run on a store with index rows |
 | The difftest tools (`psinode-difftest`: capture, `SnapshotFile`) | Nothing to do | A capture is frames; a snapshot file is read row by row with the database's number, whatever it is; the footer's checksum is the struct with `eventsRoots` |
 | Table 24 of `native` (`IndexConfigRow`) | Nothing to do | It is a row of `native`: every tool that walks `native` carries it as bytes (snapshot, dump, checksum, replay's row comparison). No tool reads its fields |
 
@@ -2137,7 +2137,7 @@ merkle service's hashes in wasm are 540, 807 and 4,384 ns):
   and not mine to make. When every node of a chain has the host
   function, `psibase::sha256` can become `host_sha256` in one line.
 
-**The tester.** Nothing to add: `psitest-rs` runs services with the
+**The tester.** Nothing to add: `psitestr` runs services with the
 node's host functions. Test `a_test_chain_has_the_sha256_host_function`
 (`../psitest/tests/index.rs`).
 
@@ -2503,8 +2503,8 @@ the tests, not a leak in the node.
     (`db.hpp`, `SnapshotHeader.hpp`: `serviceRoot`, `nativeRoot`,
     `eventsRoots`, `headDelta`) and brings `rust-twins.json` written
     again.
-31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
-    [The tester](#the-tester-psitest-rs-built)). It works at the join, on
+31. **The tester (`psitestr`) indexes** (built 2026-12-09; see
+    [The tester](#the-tester-psitestr-built)). It works at the join, on
     one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test
     cannot see index work happen during a block, only after
     `finishBlock`.

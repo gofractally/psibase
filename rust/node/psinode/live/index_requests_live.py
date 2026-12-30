@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Index requests on a live psinode-rs: a producer and a node that follows
+"""Index requests on a live psinoder: a producer and a node that follows
 it (psinode-native/INDEX-THREADS.md; gofractally/psibase#2405).
 
     [PSINODE_INDEX_LIVE_LIB=<idxlib.wasm>] PSINODE_INDEX_LIVE_WASM=<dir> cargo test -p psinode-native --test index_threads \\
         write_live_services -- --ignored
     python3 rust/node/psinode/live/index_requests_live.py --build <C++ build> \\
-        --psinode-rs <psinode-rs> --wasm <dir> --work /tmp/psibase-index-<name>
+        --psinoder <psinoder> --wasm <dir> --work /tmp/psibase-index-<name>
 
 No package of the chain makes an index request yet, so the services are the
 test's own, written by the ignored test above and deployed with `psibase
@@ -59,15 +59,15 @@ What it does and checks:
      idxtree last reported (its count of events and its count of blocks
      ended), and the node counted an end-of-block call;
   8. snapshots: the producer signs state checkpoints (`setSnapTime`); a
-     third node that followed is stopped and `psinode-rs-create-snapshot`
-     makes a file of its directory; `psinode-rs-load-snapshot` loads the
+     third node that followed is stopped and `psinoder-create-snapshot`
+     makes a file of its directory; `psinoder-load-snapshot` loads the
      file into an empty directory and a node (`joined`) starts there; an
      empty node (`sent`) whose only peer is `joined` is sent the snapshot
      over p2p. More transactions follow. Both nodes then have the
      producer's head (so they computed the same header roots, which
      depend on idxtree's rows in the snapshot) and the same rows in the
      three `events` databases. The file with one byte of an `events` row
-     changed is refused by `psinode-rs-load-snapshot`, and so is a file
+     changed is refused by `psinoder-load-snapshot`, and so is a file
      that names another state delta of its head.
  12. the only producer started from a snapshot: every node is stopped,
      the file is loaded into an empty directory, the producer starts
@@ -76,12 +76,12 @@ What it does and checks:
      the node loaded from the file, the node that was sent the snapshot),
      at the last head, GET http://idxquery.<host>/ gives the four counts,
      and they are the rows a dump of the `events` databases has;
- 10. tools: `psinode-rs-verify-store` reads every stopped node's store,
+ 10. tools: `psinoder-verify-store` reads every stopped node's store,
      the `events` databases too; and, if `psinode-replay` is beside the
      node, it executes the chain's blocks from a snapshot file made with
      `--blocks` and compares the signed checksum and every row of
      `service`, `native` and the three `events` databases.
- 11. state deltas: `psinode-rs-delta-sync` fills an empty directory from
+ 11. state deltas: `psinoder-delta-sync` fills an empty directory from
      the producer's deltas, running no service, and the three `events`
      databases have rows there before any block is run; a node
      (`bydeltas`) starts on it as the producer's peer. More transactions
@@ -132,7 +132,7 @@ def read_dump(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (share/psibase/packages, rust/release/psibase)')
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--wasm', required=True, help='the directory write_live_services wrote')
     parser.add_argument('--work', required=True, help='scratch directory (must not exist or be empty)')
     parser.add_argument('--cache')
@@ -278,7 +278,7 @@ def main():
             and int.from_bytes(bytes.fromhex(report['query_on_the_producer'][:8]), 'little') == args.count)
 
         # ---- 8: snapshots ---------------------------------------------------
-        tools = os.path.dirname(bench.psinode_rs)
+        tools = os.path.dirname(bench.psinoder)
         tool_env = dict(os.environ, PSINODE_RS_PREFIX=bench.build)
 
         def tool(name, argv, seconds=300):
@@ -294,11 +294,11 @@ def main():
         time.sleep(6)
         donor.stop()
         snapshot = os.path.join(bench.work, 'chain.snapshot')
-        code, text = tool('psinode-rs-create-snapshot', [donor.dir, snapshot])
+        code, text = tool('psinoder-create-snapshot', [donor.dir, snapshot])
         report['create_snapshot'] = {'exit': code, 'said': text[-300:]}
         # (the same with the block log, for psinode-replay)
         with_blocks = os.path.join(bench.work, 'blocks.snapshot')
-        code_b, text_b = tool('psinode-rs-create-snapshot', ['--blocks', donor.dir, with_blocks])
+        code_b, text_b = tool('psinoder-create-snapshot', ['--blocks', donor.dir, with_blocks])
         report['create_snapshot_with_blocks'] = {'exit': code_b, 'said': text_b[-300:]}
         ok['a snapshot file was made'] = code == 0 and os.path.exists(snapshot)
         with open(snapshot, 'rb') as f:
@@ -322,7 +322,7 @@ def main():
         with open(tampered, 'wb') as f:
             f.write(changed)
         artifacts = ['--artifacts', os.path.join(bench.cache, 'rs-artifacts')]
-        code, text = tool('psinode-rs-load-snapshot', artifacts + [os.path.join(bench.work, 'tampered'), tampered])
+        code, text = tool('psinoder-load-snapshot', artifacts + [os.path.join(bench.work, 'tampered'), tampered])
         report['tampered'] = {'exit': code, 'said': text[-200:]}
         ok['a file with a changed events row is refused'] = code != 0 and 'Snapshot checksum failed' in text
 
@@ -340,14 +340,14 @@ def main():
         other_delta = os.path.join(bench.work, 'other-delta.snapshot')
         with open(other_delta, 'wb') as f:
             f.write(changed)
-        code, text = tool('psinode-rs-load-snapshot', artifacts + [os.path.join(bench.work, 'other-delta'), other_delta])
+        code, text = tool('psinoder-load-snapshot', artifacts + [os.path.join(bench.work, 'other-delta'), other_delta])
         report['other_delta'] = {'exit': code, 'said': text[-200:]}
         ok['a file that names another state delta of its head is refused'] = (
             code != 0 and 'Snapshot checksum failed' not in text)
 
         # The file loaded into an empty directory; a node starts there.
         joined_dir = os.path.join(bench.work, 'joined')
-        code, text = tool('psinode-rs-load-snapshot', artifacts + [joined_dir, snapshot])
+        code, text = tool('psinoder-load-snapshot', artifacts + [joined_dir, snapshot])
         report['load_snapshot'] = {'exit': code, 'said': text[-300:]}
         ok['the file was loaded'] = code == 0
         make = os.makedirs
@@ -373,7 +373,7 @@ def main():
             ok['%s logged no error' % node.name] = not errors
 
         # ---- 11: a node built from state deltas ------------------------------
-        # `psinode-rs-delta-sync` fills an empty directory from the
+        # `psinoder-delta-sync` fills an empty directory from the
         # producer's delta stream, running no service; a node then starts
         # there as the producer's peer and runs the blocks from there on
         # its own index threads. The `events` databases are in the deltas
@@ -381,12 +381,12 @@ def main():
         deltas_dir = os.path.join(bench.work, 'bydeltas')
         make(deltas_dir)
         started = time.time()
-        code, text = tool('psinode-rs-delta-sync', [deltas_dir, producer.socketpath], 900)
+        code, text = tool('psinoder-delta-sync', [deltas_dir, producer.socketpath], 900)
         report['delta_sync'] = {'exit': code, 'seconds': round(time.time() - started, 1), 'said': text[-400:]}
         ok['the deltas were applied to an empty directory'] = code == 0 and 'Head: block ' in text
         # (what the deltas alone gave, before any block is run there)
         path = os.path.join(bench.work, 'bydeltas-before.dump')
-        r = subprocess.run(tps_bench.limited([bench.psinode_rs, deltas_dir, '--dump-state', path, '--dump-dbs',
+        r = subprocess.run(tps_bench.limited([bench.psinoder, deltas_dir, '--dump-state', path, '--dump-dbs',
                                               ','.join(map(str, EVENTS_DBS))], 120),
                            capture_output=True, text=True, env=tool_env)
         deltas_alone = read_dump(path) if r.returncode == 0 else {}
@@ -431,7 +431,7 @@ def main():
         dumps, native = {}, int(given('native.db'))
         for node in (producer, follower, joined, sent, bydeltas):
             path = os.path.join(bench.work, node.name + '.dump')
-            argv = [bench.psinode_rs, node.dir, '--dump-state', path, '--dump-dbs',
+            argv = [bench.psinoder, node.dir, '--dump-state', path, '--dump-dbs',
                     ','.join(map(str, EVENTS_DBS + [native]))]
             env = dict(os.environ, PSINODE_RS_PREFIX=bench.build)
             r = subprocess.run(tps_bench.limited(argv, 120), capture_output=True, text=True, env=env)
@@ -481,7 +481,7 @@ def main():
         # ---- 10: tools ------------------------------------------------------
         report['verify_store'] = {}
         for node in (producer, follower, donor, joined, sent, bydeltas):
-            code, text = tool('psinode-rs-verify-store', [node.dir], 600)
+            code, text = tool('psinoder-verify-store', [node.dir], 600)
             report['verify_store'][node.name] = text.strip()[-160:]
             ok['verify-store reads the store of the %s' % node.name] = code == 0 and 'The store is whole' in text
         if os.path.exists(os.path.join(tools, 'psinode-replay')):
@@ -517,7 +517,7 @@ def main():
         # chain goes on.
         producer.stop()
         reborn_dir = os.path.join(bench.work, 'reborn')
-        code, text = tool('psinode-rs-load-snapshot', artifacts + [reborn_dir, snapshot])
+        code, text = tool('psinoder-load-snapshot', artifacts + [reborn_dir, snapshot])
         report['reborn_load'] = {'exit': code, 'said': text[-300:]}
         make, extra = os.makedirs, os.environ.get('PSINODE_RS_EXTRA')
         try:
@@ -546,7 +546,7 @@ def main():
         report['reborn_errors'] = errors[-3:]
         ok['reborn logged no error'] = not errors
         reborn.stop()
-        code, text = tool('psinode-rs-verify-store', [reborn.dir], 600)
+        code, text = tool('psinoder-verify-store', [reborn.dir], 600)
         ok['verify-store reads the store of the reborn'] = code == 0 and 'The store is whole' in text
     finally:
         bench.cleanup()

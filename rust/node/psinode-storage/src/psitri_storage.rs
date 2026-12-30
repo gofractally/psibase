@@ -133,7 +133,7 @@ pub struct DatabaseConfig {
     /// says before the call returns, so that a node-local row is on the
     /// disk before what is written after it. For an offline tool whose
     /// writes must become durable in the order they are made
-    /// (`psinode-rs-truncate-block-log`); a publication made without a
+    /// (`psinoder-truncate-block-log`); a publication made without a
     /// flush is not made durable by a later flushed one.
     pub sync_local: bool,
 }

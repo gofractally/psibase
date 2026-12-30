@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Live proof of attesting delta sets
-(doc/consensus/delta-set-attestation.md, section 3): real psinode-rs
+(doc/consensus/delta-set-attestation.md, section 3): real psinoder
 nodes whose merge threads make a delta set at every checkpoint, whose
 producers commit to it and whose leaders reveal it.
 
@@ -50,7 +50,7 @@ Phases (each boots a chain of its own):
          producer by itself, all seven come back in one term and none is
          ahead of the network
 
-  delta_attest_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7,rotate,stopall]
+  delta_attest_live.py --build <cmake build dir> --psinoder <binary> --work <empty dir> [--phases one,seven,keys,prune,prune7,rotate,stopall]
 
 Nothing listens on TCP. The interpreter needs the modules of
 programs/psinode/tests/requirements.txt.
@@ -688,9 +688,9 @@ class Live(delta_join_live.Live):
 
     def held_to_their_names(self, node, what, attested=None, unnamed=None):
         """Every file the sets `node` keeps name is read and is what its
-        name says (psinode-rs-delta-merge --check); the attested set is
+        name says (psinoder-delta-merge --check); the attested set is
         among them with the attested id."""
-        tool = os.path.join(os.path.dirname(self.args.psinode_rs), 'psinode-rs-delta-merge')
+        tool = os.path.join(os.path.dirname(self.args.psinoder), 'psinoder-delta-merge')
         for _ in range(4):
             # (asked first: the set that is attested now is kept from now on)
             now = attested or (attested_of(node) if node.running() else None)
@@ -1102,7 +1102,7 @@ class Live(delta_join_live.Live):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--phases', default='one,seven,keys,rotate,stopall')
@@ -1118,7 +1118,7 @@ def main():
                         help='phases prune and prune7: how many blocks of attested sets the curve covers')
     args = parser.parse_args()
     args.build = os.path.abspath(args.build)
-    args.psinode_rs = os.path.abspath(args.psinode_rs)
+    args.psinoder = os.path.abspath(args.psinoder)
     args.work = os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
     if os.listdir(args.work):

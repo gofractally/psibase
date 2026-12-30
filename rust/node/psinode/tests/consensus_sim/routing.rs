@@ -161,7 +161,7 @@ fn enveloped(destination: &str, message: &Message) -> Message {
 /// or with no key at all. It is taken by nobody: not by the producer an
 /// envelope names, and the neighbour does not carry the envelope on; nor
 /// by a node it is handed to bare. (Off a peer's socket a bare frame of
-/// this type never reaches the node, here as in `psinode-rs`: types from
+/// this type never reaches the node, here as in `psinoder`: types from
 /// 64 on are the link's own, `psinode_net::decode_frame`. The bare forms
 /// are therefore handed to the node's `recv` directly.)
 #[test]

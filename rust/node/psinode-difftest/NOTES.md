@@ -28,7 +28,7 @@ evidence, not proof.
 | `rust/node/psinode-net/` | every peer message, framing, dispatch, signed-message handling, log strings (T05) |
 | `rust/node/psinode-difftest/src/` | `snapshot_file` (reader / writer), `capture` (recording format), `sig` (verifies C++ signatures), `ws`, `corpus` |
 | `rust/node/psinode-difftest/src/bin/` | `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump` |
-| `rust/node/psinode-difftest/state-dump/` | a wasm program for the C++ `psitest` that dumps a stopped node's native databases |
+| `rust/node/psinode-difftest/state-dump/` | a wasm program for the C++ `psitestc` that dumps a stopped node's native databases |
 | `rust/node/psinode-difftest/capture/capture_chain.py` | the capture: boots chains with the C++ binaries, runs the workloads, records |
 | `rust/node/psinode-difftest/tests/{chain,p2p}.rs` | the differential tests |
 | `rust/node/psinode-difftest/fixtures/` | the stored (reduced) fixtures |
@@ -55,20 +55,20 @@ cargo build -p psinode-difftest
 cargo build --manifest-path psinode-difftest/state-dump/Cargo.toml \
       --target wasm32-wasip1 --release
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-      --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
+      --build <home>/psibase-cpp-reference --out /tmp/psinoder-fixtures-full \
       --scenario cluster --time-limit 820
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-      --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
+      --build <home>/psibase-cpp-reference --out /tmp/psinoder-fixtures-full \
       --scenario single --time-limit 820 --follow-seconds 170
 
 # 3. The tests, against the full capture as well:
-PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
+PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full \
   perl -e 'alarm 900; exec @ARGV' cargo test -p psinode-difftest -- --nocapture
 
 # 4. Regenerate the stored fixtures from a full capture:
 rm -rf psinode-difftest/fixtures/single psinode-difftest/fixtures/cluster
 python3 psinode-difftest/capture/capture_chain.py --build <home>/psibase-cpp-reference \
-      --out /tmp/psinode-rs-fixtures-full --reduce psinode-difftest/fixtures --reduce-only
+      --out /tmp/psinoder-fixtures-full --reduce psinode-difftest/fixtures --reduce-only
 
 # 5. The psibase crate's own tests (its schema tests read the packages of a build):
 PSIBASE_DATADIR=<home>/psibase-cpp-reference/share/psibase \
@@ -94,11 +94,11 @@ psitest state-dump.wasm <database dir> <out> [db numbers]
 ## What the capture does
 
 `capture_chain.py` uses the C++ test harness as a library (plan 6.2). Every
-node gets a new database directory under a new `/tmp/psinode-rs-fixtures-*`
+node gets a new database directory under a new `/tmp/psinoder-fixtures-*`
 work directory and listens **only on a unix socket inside it**: no TCP port is
 opened at all, which is stricter than "loopback on a free high port" and
 cannot collide with other sessions' nodes. Compiled services are cached in
-`/tmp/psinode-rs-fixtures-cache/native-aot` (the harness would otherwise use
+`/tmp/psinoder-fixtures-cache/native-aot` (the harness would otherwise use
 `~/.cache/psibase/native-aot`). Every child process (nodes, relays, taps) is
 killed by PID in a `finally`; signals (`SIGALRM` from the outer time limit,
 `SIGTERM`, `SIGINT`) take the same path; at the end the script lists any
@@ -184,7 +184,7 @@ target sent and a note of each change.
 ## What the fixtures contain
 
 `fixtures/` is a **reduction** of one full capture. Since 2026-12-09 the
-capture is of the **Rust node** (`capture_chain.py --psinode-rs`, on the
+capture is of the **Rust node** (`capture_chain.py --psinoder`, on the
 branch whose block header has `trxHash` and `previousDelta`,
 `doc/consensus/header-v2.md`): the fixtures pin what the Rust node writes
 and sends, they are not a comparison with another node. The C++ node cannot
@@ -201,7 +201,7 @@ are named `*.reduced.*`; the tests skip only the state-root check on them
 A capture made from the Rust programs today differs from the table below in one node, `g`,
 which gets its state from a peer. A transfer between peers carries no row of `writeOnly`
 yet, so `g` has the small rows of the file store's replicated chunks and not their bytes,
-and `psinode-rs-create-snapshot` makes no file of it (gofractally/psibase#3522). Such a
+and `psinoder-create-snapshot` makes no file of it (gofractally/psibase#3522). Such a
 capture holds no `cluster/g.light.snapshot`. It holds what the program said,
 `cluster/g.create-snapshot.refused.txt`, and its dump of `g` (`cluster/node-1.statedump`)
 has `g`'s rows of `service`, its block log and its block proofs beside `native`,
@@ -376,7 +376,7 @@ types (subjective, T27); `usage.hpp` beyond the row types.
    module and because T15 needs the same handshake in Rust anyway.
 2. **Stored fixtures** exist, reduced (above); directory
    `rust/node/psinode-difftest/fixtures/` (the plan names none).
-3. **`state-dump` is a wasm program run by the C++ `psitest`**, not a native
+3. **`state-dump` is a wasm program run by the C++ `psitestc`**, not a native
    tool: the on-disk store can only be opened through the C++ storage code
    until T03 exists. It is its own cargo workspace so that building it for
    wasm does not touch `rust/Cargo.toml` or `rust/Cargo.lock`.

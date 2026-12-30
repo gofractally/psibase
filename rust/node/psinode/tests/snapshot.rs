@@ -19,7 +19,7 @@
 //! WHOSE CAPTURE. `capture_chain.py` of `../psinode-difftest` makes it from
 //! running nodes. The build's own test entries make it from the Rust node
 //! of the same build (`rust-node-capture-corpus` in `rust/CMakeLists.txt`,
-//! with `--psinode-rs`): its files, and both ends of its transfer, are
+//! with `--psinoder`): its files, and both ends of its transfer, are
 //! then a Rust node's, and every header in them has a `deploymentRoot`.
 //! A capture of a node that makes no root has headers no node takes
 //! (gofractally/psibase#3374): these tests cannot load it. That is every

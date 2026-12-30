@@ -18,9 +18,9 @@
 # once, because nothing ran them.
 #
 # <tools-dir>    what a chain is booted from: rust/release/psibase,
-#                share/psibase/packages and the Rust node, as `psinode-rs`
+#                share/psibase/packages and the Rust node, as `psinoder`
 #                there or where a build directory has it
-#                (rust/rust-node-target/release/psinode-rs). PSINODE_BIN
+#                (rust/rust-node-target/release/psinoder). PSINODE_BIN
 #                names another. It is started as a TEST NODE
 #                (--insecure-test-mode, its vault unlocked with no passkey:
 #                tools/page-load/boot-chain.sh does it), which only the
@@ -120,11 +120,11 @@ case "$WORK" in *_*|*[[:space:]]*) echo "$WORK has a \`_\` or a blank in it: a d
 PSIBASE="$TOOLS/rust/release/psibase"
 [ -x "$PSIBASE" ] && [ -d "$TOOLS/share/psibase/packages" ] || { echo "no rust/release/psibase or no share/psibase/packages in $TOOLS" >&2; exit 2; }
 if [ -z "${PSINODE_BIN:-}" ]; then
-    for node in "$TOOLS/psinode-rs" "$TOOLS/rust/rust-node-target/release/psinode-rs"; do
+    for node in "$TOOLS/psinoder" "$TOOLS/rust/rust-node-target/release/psinoder"; do
         if [ -x "$node" ]; then PSINODE_BIN=$node; break; fi
     done
 fi
-[ -n "${PSINODE_BIN:-}" ] && [ -x "$PSINODE_BIN" ] || { echo "no node in $TOOLS (psinode-rs or rust/rust-node-target/release/psinode-rs) and PSINODE_BIN names none" >&2; exit 2; }
+[ -n "${PSINODE_BIN:-}" ] && [ -x "$PSINODE_BIN" ] || { echo "no node in $TOOLS (psinoder or rust/rust-node-target/release/psinoder) and PSINODE_BIN names none" >&2; exit 2; }
 export PSINODE_BIN
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$TOOLS}
 HOST=${PSIBASE_HOST:-psibase.localhost}

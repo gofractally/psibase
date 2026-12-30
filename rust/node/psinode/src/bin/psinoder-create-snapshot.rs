@@ -1,4 +1,4 @@
-//! `psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE`: the native
+//! `psinoder-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE`: the native
 //! equivalent of `psibase create-snapshot` (a wasm program that the C++
 //! `psitest` runs). See `psinode::create_snapshot`.
 //!
@@ -13,7 +13,7 @@
 use psinode::create_snapshot::{create_snapshot_file, Options, SIGN_REFUSED};
 use std::path::PathBuf;
 
-const USAGE_BRIEF: &str = "Usage: psinode-rs-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE";
+const USAGE_BRIEF: &str = "Usage: psinoder-create-snapshot [-b] [-z] DATABASE SNAPSHOT-FILE";
 
 const USAGE_FULL: &str = "
 Writes a snapshot of the chain to a file. The snapshot will hold the the most

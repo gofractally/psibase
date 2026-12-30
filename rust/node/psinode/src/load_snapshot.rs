@@ -5,7 +5,7 @@
 //! In the C++ these are a wasm program that `psitest` runs (`psibase
 //! load-snapshot DATABASE SNAPSHOT-FILE`). `psitest` is not ported, so this
 //! is native code against the node's database layer, offered as the binary
-//! `psinode-rs-load-snapshot` (`src/bin/`). It does what the C++ program
+//! `psinoder-load-snapshot` (`src/bin/`). It does what the C++ program
 //! does, in its order, and refuses a file with the C++ program's words:
 //! every message a refusal can end with is a line the C++ writes to stderr
 //! or the text of the `check` that aborts it.

@@ -376,15 +376,15 @@ perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-native -p psino
 perl -e 'alarm 1500; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-native -p psinode-replay -- -D warnings
 
 # with the captures (70 s)
-PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
-PSINODE_REPLAY_CAPTURE=/tmp/psinode-rs-exec-cap2/out/single \
+PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full \
+PSINODE_REPLAY_CAPTURE=/tmp/psinoder-exec-cap2/out/single \
   perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-replay --test replay -- --nocapture --test-threads 1
 
 # the tool
 cargo build --offline -p psinode-replay
-F=/tmp/psinode-rs-fixtures-full/single
+F=/tmp/psinoder-fixtures-full/single
 perl -e 'alarm 900; exec @ARGV' target/debug/psinode-replay $F/a.snapshot $F/tap-a.p2pcap $F/a.statedump
-F=/tmp/psinode-rs-exec-cap2/out/single
+F=/tmp/psinoder-exec-cap2/out/single
 perl -e 'alarm 900; exec @ARGV' target/debug/psinode-replay --expect-traces $F/traces.jsonl \
     $F/a.snapshot $F/tap-a.p2pcap $F/a.db0.statedump $F/a.db1.statedump $F/a.db2.statedump \
     $F/a.db3.statedump $F/a.db4.statedump $F/a.db5.statedump
@@ -397,7 +397,7 @@ database, which need the kept node directory):
 # from the repository root; p2p-tap, ws-relay and state-dump.wasm built as
 # ../psinode-difftest/NOTES.md says (I used the copies another worktree of
 # this commit had built: --tools, --state-dump)
-C=/tmp/psinode-rs-exec-cap2
+C=/tmp/psinoder-exec-cap2
 perl -e 'alarm 880; exec @ARGV' python3 rust/node/psinode-difftest/capture/capture_chain.py \
     --build <home>/psibase-cpp-reference --out $C/out --work $C/work --keep \
     --scenario single --time-limit 820 --follow-seconds 15 --transfers 6
@@ -412,9 +412,9 @@ for d in 0 1 2 3 4 5; do perl -e 'alarm 100; exec @ARGV' <home>/psibase-cpp-refe
 
 | Capture | Blocks | Transactions | Signed checksums equal | Rows equal at the dumped states |
 |---|---|---|---|---|
-| `/tmp/psinode-rs-fixtures-full/single` (the capture of T00) | 207 of 207 | 514 | 192 of 192 | 1,969: `service` 951, `native` 612 (two states: the snapshot's block 204 and the dump's block 208), `blockLog` 203, `blockProof` 203 |
-| `/tmp/psinode-rs-storage-cap1/out/single` | 59 of 59 | 160 | 39 of 39 | 2,494: `service` 1,960 and `native` 306 (two states each: blocks 56 and 60), `blockLog` 114, `blockProof` 114, `prevAuthServices` 0 |
-| `/tmp/psinode-rs-exec-cap2/out/single` (with failing transactions and the conformance service) | 57 of 57 | 177 | 42 of 42 | 2,527: `service` 1,991 and `native` 316 (two states each: blocks 54 and 58), `blockLog` 110, `blockProof` 110, `prevAuthServices` 0 |
+| `/tmp/psinoder-fixtures-full/single` (the capture of T00) | 207 of 207 | 514 | 192 of 192 | 1,969: `service` 951, `native` 612 (two states: the snapshot's block 204 and the dump's block 208), `blockLog` 203, `blockProof` 203 |
+| `/tmp/psinoder-storage-cap1/out/single` | 59 of 59 | 160 | 39 of 39 | 2,494: `service` 1,960 and `native` 306 (two states each: blocks 56 and 60), `blockLog` 114, `blockProof` 114, `prevAuthServices` 0 |
+| `/tmp/psinoder-exec-cap2/out/single` (with failing transactions and the conformance service) | 57 of 57 | 177 | 42 of 42 | 2,527: `service` 1,991 and `native` 316 (two states each: blocks 54 and 58), `blockLog` 110, `blockProof` 110, `prevAuthServices` 0 |
 
 The signed checksums come from the `StateChecksumMessage`s of the peer
 recording, so a state root is compared after nearly every block (all but
@@ -942,14 +942,14 @@ cargo test --offline -p psinode -p psinode-native -p psinode-http -p psitest    
 cargo clippy --offline -p psinode-native -p psinode-http -p psinode --all-targets --no-deps -- -D warnings   # clean
 (cd .. && cargo clippy --offline -p psinode-storage --all-targets --no-deps -- -D warnings)                  # clean
 cargo build --release --offline -j 6 -p psinode -p psinode-replay -p psinode-http -p psitest
-L="python3 rust/node/psinode/live/sync_live.py --build $B --state-dump $SD --psinode-rs $R/psinode-rs --tools $R --time-limit 1450"
+L="python3 rust/node/psinode/live/sync_live.py --build $B --state-dump $SD --psinoder $R/psinoder --tools $R --time-limit 1450"
 $L --phase single     # 37 checks, 0 failed
 $L --phase http       # 4 checks, 0 failed; 720 of 726 requests answered alike, 6 differ in a PSSZ error text (as before)
 $L --phase produce    # 39 checks, 0 failed
 ```
 
 `rust/node/psitest/compare.py` (the command of `rust/node/psitest/NOTES.md`, release
-`psitest-rs` of this build): 25 modules, 180 cases, 180 equal, 0 different.
+`psitestr` of this build): 25 modules, 180 cases, 180 equal, 0 different.
 
 **Replay speed is not worse.** One chain produced by the C++ node under the
 transfer load of `tps_bench.py` (16 accounts, 16 connections, 30 s; 81

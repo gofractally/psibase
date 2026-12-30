@@ -283,7 +283,7 @@ fn installation() -> Option<Installation> {
         return None;
     };
     let keep = tempfile::Builder::new()
-        .prefix("psinode-rs-lp")
+        .prefix("psinoder-lp")
         .tempdir_in("/tmp")
         .unwrap();
     let dir = std::fs::canonicalize(keep.path()).unwrap();
@@ -298,8 +298,8 @@ fn installation() -> Option<Installation> {
             std::fs::copy(entry.path(), build.join(entry.file_name())).unwrap();
         }
     }
-    let binary = prefix.join("bin/psinode-rs");
-    std::fs::copy(env!("CARGO_BIN_EXE_psinode-rs"), &binary).unwrap();
+    let binary = prefix.join("bin/psinoder");
+    std::fs::copy(env!("CARGO_BIN_EXE_psinoder"), &binary).unwrap();
     Some(Installation {
         _keep: keep,
         dir,

@@ -26,8 +26,8 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 * Findings and numbers: `rust/node/psinode-http/NOTES.md`, "Threads, sockets and
   what a service can observe", "The traffic on sockets", "What that means
   for phase 4", "Baseline (T32, phase 0)".
-* Raw results: `/tmp/psinode-rs-threads-p0/*.json` (request/response and
-  idle sockets, both nodes, two runs each), `/tmp/psinode-rs-threads-p0f/`
+* Raw results: `/tmp/psinoder-threads-p0/*.json` (request/response and
+  idle sockets, both nodes, two runs each), `/tmp/psinoder-threads-p0f/`
   (per-block fan-out, C++).
 
 ## Phase 1: where things are
@@ -67,7 +67,7 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
   get,getload,budget,stats,idle`; every result carries the node's thread
   counters and, with `live/count_locks.c` loaded, mutex acquisitions and
   allocations per request by thread); `../psinode/live/tps_bench.py` and
-  `sync_live.py` pass `PSINODE_RS_EXTRA` to every `psinode-rs`;
+  `sync_live.py` pass `PSINODE_RS_EXTRA` to every `psinoder`;
   `psibase-sockload --header`.
 * Results and judgment calls: `NOTES.md`, "Phase 2 as built" and "Phase 2:
   measured"; differences from the C++ for the owner:
@@ -98,7 +98,7 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
 * 01:15 `psibase-sockload` and `sock_bench.py` first runs (both nodes).
 * 01:20 to 01:41 baseline, both nodes alternating, load average 60 to 180.
 * 01:20 to 01:40 phase 1 code and tests written beside it (not in the
-  measured binary: the baseline ran `/tmp/psinode-rs-threads-bin/psinode-rs-baseline`,
+  measured binary: the baseline ran `/tmp/psinoder-threads-bin/psinoder-baseline`,
   built from `6269d0f27`).
 * 01:41 coordinator: the workload is per-block fan-out with audience events
   and some queries; phase 0 extended (UI events of the reference build read
@@ -132,10 +132,10 @@ Branch `rust-node-threads`, worktree `~/psibase-rust-threads`, from
   pushed); no process of the session left. Raw results (JSON and logs,
   with the node directories of each run, 26 GB in all; removing them was
   not permitted to this session):
-  `/tmp/psinode-rs-threads2-m1` and `-m1q` (scaling, two series), `-m2`
+  `/tmp/psinoder-threads2-m1` and `-m1q` (scaling, two series), `-m2`
   (under transfers), `-m3` and `-m3b` (transfers), `-m4` and `-m4q`
   (budget), `-m5` (locks; the counter's table is
-  `/tmp/psinode-rs-threads2-scratch/m5.locks.keep`), `-m6` and `-m6b`
+  `/tmp/psinoder-threads2-scratch/m5.locks.keep`), `-m6` and `-m6b`
   (idle sockets), `-live` (the phases), `-cmp` (`compare.py`),
   `-scratch` (the scripts that ran them: `sb.sh`, `m1.sh`, `m2.sh`,
   `m3.sh`, `final.sh`, `live.sh`).

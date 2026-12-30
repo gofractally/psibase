@@ -10,13 +10,13 @@ are decided. Every merge waits a quarter of a second with its file
 written and not yet named (PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS), so
 that a node can be killed in the middle of a merge.
 
-  a  a psinode-rs that produces a chain booted from the build's packages,
+  a  a psinoder that produces a chain booted from the build's packages,
      while accounts are created on it all the time
-  b  a psinode-rs that takes a's blocks as a peer from the first block
+  b  a psinoder that takes a's blocks as a peer from the first block
      and runs every one (it "replayed"); it merges by the same rule
-  c  a database that psinode-rs-delta-sync fills from a's delta set (the
+  c  a database that psinoder-delta-sync fills from a's delta set (the
      base, the merged deltas after it) and then the block deltas after
-     the checkpoint; then a psinode-rs on it, as a's peer
+     the checkpoint; then a psinoder on it, as a's peer
   d  the same as c, after a was killed in the middle of a merge and
      started again
 
@@ -28,7 +28,7 @@ a's set at later checkpoints; a killed (SIGKILL) while a merge's file is
 half written starts again, and its sets at every checkpoint, before and
 after, are still b's, which was never stopped.
 
-  state_delta_merge_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir>
+  state_delta_merge_live.py --build <cmake build dir> --psinoder <binary> --work <empty dir>
 """
 import argparse
 import hashlib
@@ -80,7 +80,7 @@ def partial_files(node):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--packages', nargs='*', default=['Minimal', 'Explorer', 'AuthSig'])
@@ -95,7 +95,7 @@ def main():
     if os.listdir(args.work):
         sys.exit('--work must be empty')
     psibase = os.path.join(args.build, 'rust', 'release', 'psibase')
-    sync = os.path.join(os.path.dirname(args.psinode_rs), 'psinode-rs-delta-sync')
+    sync = os.path.join(os.path.dirname(args.psinoder), 'psinoder-delta-sync')
     env = {'PSINODE_RS_STATE_DELTA_MERGE': '%d,%d,%d' % (FAN_OUT, LOWEST_LEVEL, args.rate),
            'PSINODE_RS_TEST_STATE_DELTA_MERGE_LATE_MS': str(args.late_ms),
            # (every set is kept: the sets of every checkpoint are compared)
@@ -179,7 +179,7 @@ def main():
         started = time.time()
         r = subprocess.run([sync, c.dir, a.socket], capture_output=True, text=True, timeout=900)
         out = (r.stdout + r.stderr).strip()
-        check(r.returncode == 0, 'psinode-rs-delta-sync from a\'s set in %.1f s: %s' % (time.time() - started, out.replace('\n', ' | ')))
+        check(r.returncode == 0, 'psinoder-delta-sync from a\'s set in %.1f s: %s' % (time.time() - started, out.replace('\n', ' | ')))
         joined = re.search(r'Delta set at block (\d+) ([0-9a-f]+): (\d+) deltas, (\d+) bytes', out)
         check(joined is not None and int(joined.group(1)) >= 100, 'c took a delta set: %s' % (joined.group(0) if joined else 'none'))
         if joined:

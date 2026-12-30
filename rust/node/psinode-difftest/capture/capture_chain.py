@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Captures test material from the C++ psinode (plan section 6, task T00).
+"""Captures test material from the C++ psinodec (plan section 6, task T00).
 
 It boots local development chains with existing C++ binaries, runs
 transactions against them, and records
@@ -139,10 +139,10 @@ class Capture:
         self.args = args
         self.build = os.path.abspath(args.build)
         # The node the material is captured from: the Rust node when
-        # --psinode-rs names it (the fixtures are then what that node
+        # --psinoder names it (the fixtures are then what that node
         # wrote: regression vectors, not a comparison with another node).
-        self.rust = bool(getattr(args, 'psinode_rs', None))
-        self.psinode = os.path.abspath(args.psinode_rs) if self.rust else os.path.join(self.build, 'psinode')
+        self.rust = bool(getattr(args, 'psinoder', None))
+        self.psinode = os.path.abspath(args.psinoder) if self.rust else os.path.join(self.build, 'psinodec')
         if self.rust:
             # (where the Rust node finds the packages and services of the build)
             os.environ['PSINODE_RS_PREFIX'] = self.build
@@ -316,7 +316,7 @@ class Capture:
     def snapshot(self, node, path, blocks=True):
         args = (['--blocks'] if blocks else []) + [node.dir, path]
         if self.rust:
-            # (beside the node: psinode-rs-create-snapshot)
+            # (beside the node: psinoder-create-snapshot)
             r = subprocess.run([self.psinode + '-create-snapshot'] + args, timeout=300)
         else:
             r = node.run_psibase(['create-snapshot'] + args, check=False)
@@ -817,7 +817,7 @@ class Capture:
         e = self.node(cluster, 'e', producer=role('e'), start=False)
         def load():
             if self.rust:
-                # (beside the node: psinode-rs-load-snapshot)
+                # (beside the node: psinoder-load-snapshot)
                 subprocess.run([self.psinode + '-load-snapshot', e.dir, snap], check=True, timeout=300)
             else:
                 e.run_psibase(['load-snapshot', e.dir, snap])
@@ -907,9 +907,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--out', required=True, help='directory for the capture')
-    parser.add_argument('--psinode-rs', help='capture from this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--psinoder', help='capture from this Rust node instead of the C++ psinodec of --build')
     parser.add_argument('--scenario', default='single,cluster')
-    parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinode-rs-fixtures-*)')
+    parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinoder-fixtures-*)')
     parser.add_argument('--keep', action='store_true', help='keep the work directory')
     parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'node', 'target', 'debug'),
                         help='where p2p-tap, ws-relay, snapshot-file and p2p-dump are')
@@ -921,14 +921,14 @@ def main():
     parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Docs'],
                         help='packages the single scenario tries to install on the running chain, in order, until one is new')
     parser.add_argument('--time-limit', type=int, default=840, help='seconds before everything is stopped')
-    parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',
+    parser.add_argument('--aot-cache', default='/tmp/psinoder-fixtures-cache/native-aot',
                         help='compiled-service cache shared by the nodes of every run')
     parser.add_argument('--state-dump',
                         default=os.path.join(HERE, '..', 'state-dump', 'target', 'wasm32-wasip1', 'release', 'state-dump.wasm'),
                         help='the state-dump wasm tool, run under --tester')
     parser.add_argument('--tester',
                         help="the tester that runs --state-dump on a C++ node's directory: the build's own "
-                             '(CMake: PSIBASE_TESTER_EXECUTABLE). Not used with --psinode-rs')
+                             '(CMake: PSIBASE_TESTER_EXECUTABLE). Not used with --psinoder')
     parser.add_argument('--no-conformance', action='store_true',
                         help='leave out the failing transactions and the native-function conformance service')
     parser.add_argument('--loop-service', action='store_true',
@@ -942,7 +942,7 @@ def main():
     args = parser.parse_args()
 
     if args.work is None:
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-fixtures-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinoder-fixtures-', dir='/tmp')
     # (the real path, unless a unix socket's path would not fit under it
     # and the path as given is a shorter link: psinode/live/socket_paths.py)
     args.work = socket_paths.work_path(args.work)

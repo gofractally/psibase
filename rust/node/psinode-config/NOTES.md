@@ -223,16 +223,16 @@ cargo clippy --no-deps -p psinode-config --all-targets
 
 # A new capture (about a minute) and its sample:
 perl -e 'alarm 590; exec @ARGV' python3 psinode-config/capture/log_capture.py \
-    --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-prover-logs \
+    --build <home>/psibase-cpp-reference --out /tmp/psinoder-prover-logs \
     --reduce psinode-config/fixtures/log
 
 # The tests over the full capture as well:
-PSINODE_LOG_CAPTURE=/tmp/psinode-rs-prover-logs \
+PSINODE_LOG_CAPTURE=/tmp/psinoder-prover-logs \
   perl -e 'alarm 900; exec @ARGV' cargo test -p psinode-config --test cpp_log_lines -- --nocapture
 ```
 
 The capture needs Python 3 with `requests` and the build tree. It makes a
-new `/tmp/psinode-rs-prover-*` directory, its nodes listen only on unix
+new `/tmp/psinoder-prover-*` directory, its nodes listen only on unix
 sockets inside it, every child is killed by PID, and it fails if a process
 naming the directory is left.
 

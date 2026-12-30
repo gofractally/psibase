@@ -1,4 +1,4 @@
-//! Checking the store of a stopped node (`psinode-rs-verify-store`): the
+//! Checking the store of a stopped node (`psinoder-verify-store`): the
 //! engine's full verification, then every row of every chain database of
 //! every stored state is read once. Used after a node stopped because its
 //! store was full, and after the block log was truncated (gap 12).

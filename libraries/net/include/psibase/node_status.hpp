@@ -116,7 +116,7 @@ namespace psibase::net
    // rust/node/psinode/src/status.rs) that this node has, with the Rust
    // names, in the Rust order and written as the Rust writes them (ids
    // in upper-case hex). `implementation` says which node answers:
-   // "psinode" here, "psinode-rs" there.
+   // "psinodec" here, "psinoder" there.
    //
    // Not here, because this node does not count them: blocksReceived,
    // blocksExecuted, messagesReceived, messagesSent,
@@ -166,7 +166,7 @@ namespace psibase::net
       std::size_t ready = 0;
       for (const auto& peer : consensus._peers)
          ready += std::holds_alternative<ConnectionStateReady>(peer->state);
-      return "{\"implementation\":\"psinode\",\"head\":" +
+      return "{\"implementation\":\"psinodec\",\"head\":" +
              block(head->blockNum(), head->blockId()) +
              ",\"irreversible\":" + block(irreversible, chain.get_block_id(irreversible)) +
              ",\"term\":" + std::to_string(consensus.current_term) +

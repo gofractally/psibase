@@ -794,7 +794,7 @@ mod tests {
     ) -> std::result::Result<(ClientReply, Vec<u8>), String> {
         use std::io::{Read, Write};
         let dir = tempfile::Builder::new()
-            .prefix("psinode-rs-http-c")
+            .prefix("psinoder-http-c")
             .tempdir_in("/tmp")
             .unwrap();
         let path = dir.path().join("s");

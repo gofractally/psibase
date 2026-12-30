@@ -3,7 +3,7 @@
 #
 #   boot-chain.sh <build-dir> [port] [chain-dir]
 #
-# Starts the node (psinode-rs of <build-dir>, or the one PSINODE_BIN names)
+# Starts the node (psinoder of <build-dir>, or the one PSINODE_BIN names)
 # as a TEST NODE (--insecure-test-mode) on https://$PSIBASE_HOST:<port> (default host
 # psibase.localhost; port
 # 8553) in <chain-dir> (default: a new directory under TMPDIR, or /tmp), boots DevDefault,
@@ -77,7 +77,7 @@ fi
 # (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
 REAL=$( (cd "$DIR" 2>/dev/null && pwd -P) || echo "$DIR")
 RUNNING=$(ps -axo pid=,command= | awk -v dir="$DIR" -v real="$REAL" -v host="$HOST" '
-    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinode-rs") next
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinoder") next
       for (i = 3; i <= NF; i++) {
           d = $i; sub(/\/+$/, "", d)
           if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }
@@ -106,12 +106,12 @@ if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
 fi
 cd "$BUILD"
 BUILD=$(pwd -P)
-# PSINODE_BIN: the node to start (default the build directory's psinode-rs,
+# PSINODE_BIN: the node to start (default the build directory's psinoder,
 # the Rust node: the node that has a vault). A binary that is not in an
 # installation finds the node-local services (share/psibase) through
 # PSINODE_RS_PREFIX, which is set to the build directory unless the caller
 # set it. Node and packages must be of one commit.
-NODE=${PSINODE_BIN:-./rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-./rust/rust-node-target/release/psinoder}
 [ -x "$NODE" ] && [ -x ./rust/release/psibase ] || { echo "no node at $NODE / no psibase in $BUILD" >&2; exit 1; }
 export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD}
 # A node does nothing until its vault is unlocked (an admin's passkey at

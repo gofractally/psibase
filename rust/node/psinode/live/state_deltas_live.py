@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """State deltas on real nodes (doc/consensus/state-deltas.md).
 
-  a  a psinode-rs that produces a chain booted from the build's packages,
+  a  a psinoder that produces a chain booted from the build's packages,
      with accounts created on it afterwards
-  b  a psinode-rs that takes a's blocks as a peer: it runs every block,
+  b  a psinoder that takes a's blocks as a peer: it runs every block,
      makes every block's delta, and accepts each header only if it names
      the delta it made
-  c  a database that psinode-rs-delta-sync fills from a's deltas, running
-     no service; then a psinode-rs on it, as a's peer, runs the blocks from
+  c  a database that psinoder-delta-sync fills from a's deltas, running
+     no service; then a psinoder on it, as a's peer, runs the blocks from
      there
 
 Checked: a serves every block's delta and the header after it; b, and c
@@ -15,7 +15,7 @@ once it runs blocks, have a's state checksum at a's head, also after a
 further transaction. Printed: the bytes of the deltas, and what the sync
 took.
 
-  state_deltas_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir>
+  state_deltas_live.py --build <cmake build dir> --psinoder <binary> --work <empty dir>
 
 The build directory gives `rust/release/psibase` and
 `share/psibase/packages`. Nothing listens on TCP: every node is reached
@@ -71,14 +71,14 @@ class Node:
         self.env = {}
 
     def start(self):
-        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
+        argv = [self.args.psinoder, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
                 '--reconnect-seconds', '1', '--artifacts', os.path.join(self.args.work, 'artifacts')]
         if self.producer:
             argv += ['-p', self.name]
         for peer in self.peers:
             argv += ['--peer', peer]
         env = dict(os.environ, PSINODE_RS_PREFIX=self.args.build, **self.env)
-        log = open(os.path.join(self.dir, 'psinode-rs.log'), 'a')
+        log = open(os.path.join(self.dir, 'psinoder.log'), 'a')
         self.child = subprocess.Popen(argv, stdout=log, stderr=log, env=env)
         deadline = time.time() + 120
         while time.time() < deadline:
@@ -155,7 +155,7 @@ def wait(what, f, limit=300):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--accounts', type=int, default=12)
@@ -166,7 +166,7 @@ def main():
     if os.listdir(args.work):
         sys.exit('--work must be empty')
     psibase = os.path.join(args.build, 'rust', 'release', 'psibase')
-    sync = os.path.join(os.path.dirname(args.psinode_rs), 'psinode-rs-delta-sync')
+    sync = os.path.join(os.path.dirname(args.psinoder), 'psinoder-delta-sync')
     nodes = []
     failures = []
 
@@ -274,12 +274,12 @@ def main():
                 kills.append(line.split(':')[0])
             else:
                 kills.append('(ended before the kill)')
-        check(any(k.startswith('at block') for k in kills), 'psinode-rs-delta-sync killed part way: %s' % ', '.join(kills))
+        check(any(k.startswith('at block') for k in kills), 'psinoder-delta-sync killed part way: %s' % ', '.join(kills))
         started = time.time()
         r = subprocess.run([sync, c.dir, a.socket], capture_output=True, text=True, timeout=900)
         resumed = [line for line in r.stderr.splitlines() if line.startswith('at block')]
         print('      run again: %s' % (resumed[0] if resumed else 'nothing to apply'))
-        check(r.returncode == 0, 'psinode-rs-delta-sync in %.1f s: %s' % (time.time() - started, (r.stdout + r.stderr).strip().replace('\n', ' | ')))
+        check(r.returncode == 0, 'psinoder-delta-sync in %.1f s: %s' % (time.time() - started, (r.stdout + r.stderr).strip().replace('\n', ' | ')))
         synced_to = None
         for line in r.stdout.splitlines():
             if line.startswith('Head: block '):

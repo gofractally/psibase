@@ -301,7 +301,7 @@ mod tests {
     impl TempDirectory {
         fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "psinode-rs-prover-secrets-{}-{}",
+                "psinoder-prover-secrets-{}-{}",
                 name,
                 std::process::id()
             ));

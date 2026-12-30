@@ -4,7 +4,7 @@
   keepalive_sweep.py --psinode EXE --label NAME --out DIR [--reps N]
                      [--phases idle,busy] [--lo MS --hi MS --step MS]
 
-Boots one node (EXE: psinode-rs or the C++ psinode) on a unix socket the
+Boots one node (EXE: psinoder or the C++ psinodec) on a unix socket the
 way the node tests do (programs/psinode/tests/psinode.py; http-timeout = 4)
 and talks to it over raw sockets.
 
@@ -27,7 +27,7 @@ busy  Connections with gaps of 0 to 1 s, queries and pushes mixed, a
 Prints a table (gap -> served / seen-closed / lost) per kind of request,
 every lost request, and writes NAME.json and the node's log NAME.node.log
 to DIR. Environment as for the node tests: PYTHONPATH with PSIO's Python
-package, PATH with the build's `psibase`, PSINODE_RS_PREFIX for psinode-rs
+package, PATH with the build's `psibase`, PSINODE_RS_PREFIX for psinoder
 (rust/node/psinode/ci/rust_node_ci.py, step_node_test, sets the same).
 A live test: it starts a node.
 

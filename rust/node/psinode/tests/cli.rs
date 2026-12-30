@@ -1,4 +1,4 @@
-//! The binary `psinode-rs` against what the C++ `psinode` (0.29.0) did
+//! The binary `psinoder` against what the C++ `psinode` (0.29.0) did
 //! with the same command lines and config files, from the record of
 //! `psinode-options/capture/config_check.py` (`psinode-options/fixtures`).
 //! `psinode-options`' own tests hold the library to that record; these
@@ -23,7 +23,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-integ-cli-{}-{}",
+            "psinoder-integ-cli-{}-{}",
             name,
             std::process::id()
         ));
@@ -42,8 +42,8 @@ impl Scratch {
         if let Some(template) = template {
             std::fs::write(prefix.join("share/psibase/config.in"), template).unwrap();
         }
-        let binary = prefix.join("bin/psinode-rs");
-        std::fs::copy(env!("CARGO_BIN_EXE_psinode-rs"), &binary).unwrap();
+        let binary = prefix.join("bin/psinoder");
+        std::fs::copy(env!("CARGO_BIN_EXE_psinoder"), &binary).unwrap();
         binary
     }
 }
@@ -84,7 +84,7 @@ fn finish(mut command: Command, limit: Duration) -> (Option<i32>, String, String
 fn help_and_version_are_the_cpp_nodes() {
     let cpp = std::fs::read_to_string(fixtures().join("psinode-help.txt")).unwrap();
     for flag in ["--help", "-h"] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_psinoder"));
         command.arg(flag).env_remove("PSINODE_RS_HELP");
         let (code, stdout, stderr) = finish(command, Duration::from_secs(20));
         // The same bytes, on standard error, with exit status 1
@@ -92,8 +92,8 @@ fn help_and_version_are_the_cpp_nodes() {
         assert_eq!(stdout, "");
         assert_eq!(code, Some(1));
     }
-    // The options of psinode-rs only are shown on request, after the C++ text
-    let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
+    // The options of psinoder only are shown on request, after the C++ text
+    let mut command = Command::new(env!("CARGO_BIN_EXE_psinoder"));
     command.arg("--help").env("PSINODE_RS_HELP", "1");
     let (code, _, stderr) = finish(command, Duration::from_secs(20));
     assert_eq!(code, Some(1));
@@ -128,7 +128,7 @@ fn help_and_version_are_the_cpp_nodes() {
         14 + 8
     );
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_psinode-rs"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_psinoder"));
     command.arg("-V");
     let (code, stdout, stderr) = finish(command, Duration::from_secs(20));
     // The number is held to the C++ sources by psinode-options/tests/version.rs.
@@ -246,7 +246,7 @@ fn the_corpus_through_the_binary() {
         }
     }
     println!(
-        "psinode-rs: {accepted} taken as by the C++ node ({hosts} host configurations equal), {refused} refused as by it \
+        "psinoder: {accepted} taken as by the C++ node ({hosts} host configurations equal), {refused} refused as by it \
          ({same_message} with the same message, {other_message} with a text of a library the port does not use)"
     );
     assert_eq!(accepted + refused, 301);
@@ -362,12 +362,12 @@ fn a_node_started_on_the_stock_config() {
         "service-threads",
         "host = psibase.localhost (no HTTP server: no virtual hosts)",
     ] {
-        assert!(has(&format!("[warning]: not implemented in psinode-rs yet: {option}")), "{option}\n{text}");
+        assert!(has(&format!("[warning]: not implemented in psinoder yet: {option}")), "{option}\n{text}");
     }
     assert_eq!(
         lines
             .iter()
-            .filter(|l| l.contains("not implemented in psinode-rs yet"))
+            .filter(|l| l.contains("not implemented in psinoder yet"))
             .count(),
         5,
         "{text}"

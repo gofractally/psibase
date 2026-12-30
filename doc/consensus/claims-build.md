@@ -9879,7 +9879,7 @@ reading named were read; the others are listed from the search. BY KEEPER:
   `prover-check.json` is its record of a run on the node program written in C++, which
   runs no keyed chain after Hc. That record can then be made by nothing. NO TEST IS
   LEFT READING A FILE NOTHING CAN MAKE:
-    - THE MAKER IS THERE, AND NO NEW PROGRAM IS WRITTEN. The script takes `--psinode-rs`
+    - THE MAKER IS THERE, AND NO NEW PROGRAM IS WRITTEN. The script takes `--psinoder`
       and then makes the same checks on the Rust node program; `keys.json` and the
       recording were last taken so (the crate's `NOTES.md`; read). At Hc it is run so
       again and all three files are that run's: `keys.json`, the recording, and

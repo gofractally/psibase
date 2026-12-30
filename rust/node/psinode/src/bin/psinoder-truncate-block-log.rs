@@ -1,4 +1,4 @@
-//! `psinode-rs-truncate-block-log [--start BLOCK] [--dry-run] DATABASE`:
+//! `psinoder-truncate-block-log [--start BLOCK] [--dry-run] DATABASE`:
 //! removes the old blocks from the block log of a stopped node. See
 //! `psinode::truncate_block_log`; the C++ tools have no such command.
 //!
@@ -13,7 +13,7 @@
 use psinode::truncate_block_log::{truncate_block_log_dir, Options};
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: psinode-rs-truncate-block-log [--start BLOCK] [--dry-run] DATABASE
+const USAGE: &str = "Usage: psinoder-truncate-block-log [--start BLOCK] [--dry-run] DATABASE
 
 Removes the blocks below BLOCK from the block log of a stopped node. The
 blocks that prove the changes of producers stay as headers. BLOCK may be at

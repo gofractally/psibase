@@ -8,7 +8,7 @@ their blocks to each other, and carry a message each way.
 | | Chain A | Chain B |
 |---|---|---|
 | Address | `https://rlya.lvh.me:8827` (`HOST_A`, `PORT_A`) | `https://rlyb.lvh.me:8829` (`HOST_B`, `PORT_B`) |
-| Node | one `psinode-rs`, producer `prod` | the same |
+| Node | one `psinoder`, producer `prod` | the same |
 | Signing | A secp256k1 block key made at start: the node holds it (`--key`), the chain is booted with it (`--block-key`) | the same, another key |
 | Consensus | BFT with the one producer (set after boot: a chain begins crash-tolerant, and is proven to another only under BFT) | the same |
 | Packages | DevDefault, Merkle, Relay, RelayTest | the same |
