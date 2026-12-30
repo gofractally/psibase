@@ -87,7 +87,7 @@ export interface Scope {
     account: string;
 }
 
-const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...fields: Uint8Array[]) =>
+export const K = (key: Uint8Array, what: string, scope: Scope, kind: number, ...fields: Uint8Array[]) =>
     hmac(
         sha256,
         need(key, 32, what),

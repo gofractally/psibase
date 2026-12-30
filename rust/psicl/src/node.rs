@@ -256,7 +256,7 @@ pub enum PushAnswer {
     /// bytes and the words (refusal.rs). Status 500 (nothing was kept for
     /// it), or the `refusal` of a reply whose trial failed (status 200):
     /// one object, one reader. Nothing is applied.
-    Refused(crate::refusal::PushRefusal),
+    Refused(crate::refusal::Refusal),
     /// The node did NOT look at it, and says so in these words: it was
     /// pushed for a block (`after`) the node's head did not reach in the
     /// node's time, or is too far from, or the node holds nothing for
@@ -670,7 +670,7 @@ pub fn refusal(reply: &str) -> Refusal {
 /// accepted once, so the fraction of the second it is made in (in
 /// nanoseconds, which fit the 32 bits) is the `nonce` of its one action:
 /// two logins of one account made in one second are not the same bytes.
-/// Its budget is stated when it is signed ([`crate::vaultd::to_sign`]).
+/// Its budget is stated when it is signed ([`psibase::to_sign`]).
 pub fn login_transaction(
     user: AccountNumber,
     host: &str,
@@ -1601,7 +1601,7 @@ impl Node {
             // JSON of another form, says nothing that can be relied on: it
             // is an error, with what was wrong.
             if status.as_u16() == 500 {
-                return match crate::refusal::PushRefusal::read(&text) {
+                return match crate::refusal::Refusal::read(&text) {
                     Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
                     Err(why) => bail!("the node refused the transaction (500), and its answer could not be read: {why}"),
                 };
@@ -1621,7 +1621,7 @@ impl Node {
         };
         // A FAILED TRIAL carries the same object as a 500's body.
         if let Some(refusal) = reply.refusal.take() {
-            return match crate::refusal::PushRefusal::of(refusal) {
+            return match crate::refusal::Refusal::of(refusal) {
                 Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
                 Err(why) => bail!(
                     "the node refused the transaction, and its answer could not be read: {why}"

@@ -55,6 +55,7 @@ import type { BackgroundStore } from "./background-store";
 import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
+import { SealedModules, sealedRunAsked } from "./sealed-run";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications } from "./publications";
 import type { SubscribedStore } from "./subscribed";
@@ -427,6 +428,7 @@ export type HostDeps = {
      * `channel`: through the frame that has that page and no other (the one that will sign what the page sends).
      */
     appKeys?(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
+    sealedModule?(app: string, module: string): Promise<Uint8Array | undefined>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -606,6 +608,7 @@ export class ClientHost {
     private pendingKeys?: Publications<Channel>;
     /** How often the vault is asked for an ask's sake (./key-ask.ts). */
     private readonly askBounds = new AskBounds(() => this.deps.now());
+    private sealedModules?: SealedModules;
     private publications(): Publications<Channel> {
         const { deps, ownDoor } = this;
         return (this.pendingKeys ??= new Publications<Channel>({
@@ -1509,6 +1512,7 @@ export class ClientHost {
     private siteChanged(block: number, body: Uint8Array) {
         const app = pluginMayHaveChanged(body);
         if (app === undefined || !this.plugins.has(app)) return;
+        this.sealedModules?.forget(app);
         if (block > (this.changed.get(app) ?? 0)) this.changed.set(app, block);
     }
 
@@ -2125,6 +2129,20 @@ export class ClientHost {
                 const request = appKeyRequest(call.method, call.app, args);
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
                 return void settle(door(request).then((said) => appKeyAnswer(request, said)));
+            }
+            case "sealed_run":
+            case "sealed_run_shared": {
+                if (call.notification) return;
+                if (this.refusedForRead(call)) return;
+                const door = this.keysFor(call);
+                if (!door) return;
+                const fetchModule = this.deps.sealedModule;
+                if (!fetchModule) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const asked = sealedRunAsked(args, call.method === "sealed_run_shared");
+                if (typeof asked === "string") return this.fail(id, failure("host", `${call.method}: ${asked}`));
+                this.sealedModules ??= new SealedModules(fetchModule);
+                return void settle(this.sealedModules.run(call.app, asked, door));
             }
             // THE ASKING PLUGIN'S APP'S OWN SUB-SEED KEYS (./vault-keys.ts): a wallet's extended public keys and its
             // signatures. The app is the broker's word and the account is this host's user, as above. ONE RULE MORE

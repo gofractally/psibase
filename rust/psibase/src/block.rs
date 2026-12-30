@@ -301,6 +301,30 @@ impl Tapos {
     /// (`SystemService::sequencedLifetimeBlocks`).
     pub const SEQUENCED_LIFETIME_BLOCKS: u32 = 120;
 
+    /// THE SEQUENCE A SIGNER SIGNS for an account: the head block's time
+    /// in seconds, or one above the last it signed for the account
+    /// (`last_signed`; 0: none), whichever is higher. Never 0: the chain
+    /// accepts no sequence that is not above 0. The one rule of every
+    /// signer: a process's memory ([`SequenceMemory`]) and a memory that
+    /// is kept ([`sequence_after_kept`](Self::sequence_after_kept)).
+    pub fn sequence_after(head_seconds: i64, last_signed: u32) -> u32 {
+        let from_head = head_seconds.clamp(1, u32::MAX as i64) as u32;
+        from_head.max(last_signed.saturating_add(1))
+    }
+
+    /// [`sequence_after`](Self::sequence_after) for a memory that is KEPT
+    /// between runs (a browser's storage; `None`: nothing kept). One the
+    /// chain could not hold is not believed: no block accepts a sequence
+    /// more than [`MAX_SEQUENCE_AHEAD`](Self::MAX_SEQUENCE_AHEAD) above
+    /// its time, and time does not go back, so an account's last sequence
+    /// is never further above the head than that. A memory above it is of
+    /// another chain that was served from the same address (a test chain
+    /// started again), and is dropped.
+    pub fn sequence_after_kept(head_seconds: i64, kept: Option<u32>) -> u32 {
+        let held = |last: &u32| (*last as i64) <= head_seconds + Self::MAX_SEQUENCE_AHEAD as i64;
+        Self::sequence_after(head_seconds, kept.filter(held).unwrap_or(0))
+    }
+
     /// The expiration a hash-mode transaction is signed with, given the
     /// time of the head block the signer has just read.
     pub fn hash_expiration(head_time: TimePointSec) -> TimePointSec {
@@ -397,9 +421,8 @@ impl SequenceMemory {
 
     /// The next sequence to sign for `account`, and remembers it.
     pub fn next(&mut self, account: AccountNumber, head_time: TimePointSec) -> u32 {
-        let from_head = head_time.ticks().clamp(1, u32::MAX as i64) as u32;
         let last = self.last.entry(account).or_insert(0);
-        *last = from_head.max(last.saturating_add(1));
+        *last = Tapos::sequence_after(head_time.ticks(), *last);
         *last
     }
 }
@@ -415,6 +438,39 @@ pub fn next_sequence(account: AccountNumber, head_time: TimePointSec) -> u32 {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .next(account, head_time)
+}
+
+/// Whether the node's words say that a sequenced transaction's sequence is
+/// not above its account's last: Accounts' refusal of a trial (the `text`
+/// of the refusal, which Transact passes up as its own), and RTransact's
+/// two answers for one that was waiting
+/// (packages/system/Transact/PUSH-LEVELS.md). The one reader of those
+/// words for every signer in Rust.
+// (Accounts refuses inside Transact's own run of the transaction, so the
+// words reach the pusher as the top-level failure's text only while a
+// callee's text is passed up: the open decision of host-api.md 15.6.)
+pub fn is_sequence_refusal(words: &str) -> bool {
+    words.contains("is not above the last of ")
+        || words.contains("or another of its account with the same sequence, was applied")
+        || words.contains("A later transaction of this account was applied")
+}
+
+/// The account's last sequence, as a refusal for a used sequence names it
+/// (Accounts: `transaction sequence S is not above the last of <account>,
+/// L: ...`): `Some(L)`. `Some(0)` for the refusals of a sequence that do
+/// not name it; `None` where the words are no such refusal
+/// ([`is_sequence_refusal`]).
+pub fn refused_sequence_last(words: &str) -> Option<u32> {
+    if !is_sequence_refusal(words) {
+        return None;
+    }
+    let named = words
+        .split("is not above the last of ")
+        .nth(1)
+        .and_then(|rest| rest.split(", ").nth(1))
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|last| last.trim().parse::<u32>().ok());
+    Some(named.unwrap_or(0))
 }
 
 #[derive(
@@ -1642,6 +1698,62 @@ mod replay_protection_tests {
             SequenceMemory::new().next(alice, TimePointSec::from_ticks(0)),
             1
         );
+    }
+
+    #[test]
+    fn a_kept_memory_gives_the_heads_time_or_one_above_the_last_signed() {
+        let next = Tapos::sequence_after_kept;
+        assert_eq!(next(1_800_000_000, None), 1_800_000_000);
+        assert_eq!(next(1_800_000_000, Some(0)), 1_800_000_000);
+        assert_eq!(next(1_800_000_000, Some(1_799_999_990)), 1_800_000_000);
+        // A burst within one second of the head runs ahead of it.
+        assert_eq!(next(1_800_000_000, Some(1_800_000_000)), 1_800_000_001);
+        assert_eq!(next(1_800_000_000, Some(1_800_000_007)), 1_800_000_008);
+        // Up to what the chain could hold.
+        assert_eq!(next(1_800_000_000, Some(1_800_003_600)), 1_800_003_601);
+        // Never 0: the chain accepts no sequence that is not above 0.
+        assert_eq!(next(0, None), 1);
+        assert_eq!(next(-5, None), 1);
+    }
+
+    /// THE FAULT: a memory of another chain at this address, whose clock
+    /// was ahead, believed: every sequence signed from it is more than the
+    /// chain allows above the block's time, and each is refused.
+    #[test]
+    fn a_kept_memory_the_chain_could_not_hold_is_dropped() {
+        let next = Tapos::sequence_after_kept;
+        assert_eq!(next(1_800_000_000, Some(1_800_003_601)), 1_800_000_000);
+        assert_eq!(next(1_800_000_000, Some(u32::MAX)), 1_800_000_000);
+        // A process's memory is not kept, and is not dropped: a head that
+        // went back never lowers it (`a_sequence_is_the_head_time_or_one_above_the_last`).
+        assert_eq!(
+            Tapos::sequence_after(1_800_000_000, 1_800_003_601),
+            1_800_003_602
+        );
+    }
+
+    #[test]
+    fn the_nodes_three_refusals_for_a_used_sequence_are_known() {
+        const NAMED: &str = "transaction sequence 1800000000 is not above the last of alice, 1800000009: this or a later transaction of the account was applied";
+        const SAME: &str =
+            "This transaction, or another of its account with the same sequence, was applied.";
+        const LATER: &str = "A later transaction of this account was applied; sign it again.";
+        assert!([NAMED, SAME, LATER].into_iter().all(is_sequence_refusal));
+        // The account's last, where the words name it; 0 where they do not.
+        assert_eq!(
+            [NAMED, SAME, LATER].map(refused_sequence_last),
+            [Some(1_800_000_009), Some(0), Some(0)]
+        );
+        // Not these: nothing is signed again for them.
+        for other in [
+            "transaction has expired",
+            "transaction's reference block is more than 120 blocks old",
+            "Insufficient token balance",
+            "transaction sequence is more than 3600 above the block's time in seconds",
+        ] {
+            assert!(!is_sequence_refusal(other), "{other}");
+            assert_eq!(refused_sequence_last(other), None, "{other}");
+        }
     }
 
     #[test]

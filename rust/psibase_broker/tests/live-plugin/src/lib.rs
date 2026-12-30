@@ -15,6 +15,17 @@ thread_local! {
     static SENT_MORE: Signal = Signal::new();
 }
 
+fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    [
+        format!("declined {}", said.declined),
+        format!("result {}", hex(&said.result)),
+    ]
+    .into_iter()
+    .chain(said.sealed.iter().map(|one| format!("sealed {}", hex(one))))
+    .collect()
+}
+
 interface! {
     pub trait Api = "board" {
         /// The query's bytes and then the text, again whenever it is written.
@@ -58,6 +69,18 @@ interface! {
         /// that action answered (`answer::<u32>`), `none` where no answers
         /// were handed, or `error: ` and the library's words.
         fn answered(actions: u32, places: u32) -> Vec<String>;
+        // ---- a sealed module of the board's own, as a plugin has it run
+        // (`host::sealed_run`) ----
+        /// Has `method` of the board's sealed module `amounts` run on
+        /// `count` records (the n-th is the bytes n, 0, 255) and the
+        /// arguments `args`, and says what the host answered: `declined`
+        /// and the module's code, `result` and its bytes in hex, then
+        /// `sealed` and its bytes in hex for each record the module had
+        /// sealed.
+        fn sealed(method: String, count: u32, args: Vec<u8>) -> Vec<String>;
+        /// The same of the sealed module `prove` that the package `tools`
+        /// publishes, named by `hash` (`host::sealed_run_shared`).
+        fn sealed_shared(hash: String, method: String, count: u32, args: Vec<u8>) -> Vec<String>;
     }
 }
 
@@ -199,6 +222,24 @@ impl ApiHandler for Board {
                 Err(error) => format!("error: {error}"),
             })
             .collect())
+    }
+    async fn sealed(&self, method: String, count: u32, args: Vec<u8>) -> Result<Vec<String>> {
+        let records = (0..count).map(|n| vec![n as u8, 0, 255]).collect();
+        Ok(sealed_said(
+            host::sealed_run("amounts", &method, records, args).await?,
+        ))
+    }
+    async fn sealed_shared(
+        &self,
+        hash: String,
+        method: String,
+        count: u32,
+        args: Vec<u8>,
+    ) -> Result<Vec<String>> {
+        let records = (0..count).map(|n| vec![n as u8, 0, 255]).collect();
+        Ok(sealed_said(
+            host::sealed_run_shared("tools", "prove", &hash, &method, records, args).await?,
+        ))
     }
 }
 

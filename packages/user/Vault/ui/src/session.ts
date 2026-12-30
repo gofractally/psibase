@@ -9,6 +9,7 @@ import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, ope
 import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import { backupFileWords } from "./opened-with-words";
+import { sealedRunKey } from "./sealed/records";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -519,6 +520,22 @@ const withExtension = <T>(account: string, app: string, v: Uint8Array, run: (e: 
             e.fill(0);
         }
     });
+
+/** Safety: the sealed-run key of `account` in `app` for one module's hash is made from P, handed to `run` and wiped when it is over. Undefined: P is not here yet. */
+export const withSealedRunKey = async <T>(account: string, app: string, v: Uint8Array, moduleHash: Uint8Array, run: (key: Uint8Array) => Promise<T>): Promise<T | undefined> => {
+    const chain = await chainId();
+    const p = await portableGiven(account, v, chain);
+    if (!p) return undefined;
+    let key: Uint8Array | undefined;
+    try {
+        key = sealedRunKey(p, { chainId: chain, account }, app, moduleHash);
+        p.fill(0);
+        return await run(key);
+    } finally {
+        p.fill(0);
+        key?.fill(0);
+    }
+};
 
 /** What the platform publishes for the ACCOUNT, once: its first-contact extended public key (65 bytes). Undefined: P is not here yet. */
 export const accountKeysOf = (account: string, v: Uint8Array): Promise<{ firstContact: Uint8Array } | undefined> =>

@@ -15,7 +15,6 @@ mod open_tx_table;
 use open_tx_table::OpenTx;
 #[path = "../../shared/packed_claim.rs"]
 mod packed_claim;
-mod refusal;
 mod replay;
 #[path = "../../shared/signing_head.rs"]
 mod signing_head;
@@ -31,6 +30,7 @@ use exports::transact::admin::admin::{self as AdminTypes, Guest as Admin};
 
 use crate::trust::*;
 
+use psibase::refusal::{self, Refusal};
 use psibase::SignedTransaction;
 use serde_json::from_str;
 use sha2::{Digest, Sha256};
@@ -65,11 +65,17 @@ impl Admin for TransactAdmin {
     }
 }
 
+/// The `code` of the host's error when a push was answered with status
+/// 500: its `message` is then the answer's body, as the node sent it
+/// (Supervisor plugin/plugin-host.ts, `REFUSED_PUSH`).
+const REFUSED_PUSH: u32 = 500;
+
 /// Why `finish-tx` failed: something on the way (a host call, a hook, this
-/// plugin's own check), or the node's refusal of the transaction.
+/// plugin's own check), or the node's refusal of the transaction, as the
+/// library's one reader gives it (`psibase::refusal`).
 enum Failure {
     Other(HostTypes::Error),
-    Refused(refusal::Refusal),
+    Refused(Refusal),
 }
 
 impl From<HostTypes::Error> for Failure {
@@ -100,7 +106,7 @@ impl From<Failure> for AdminTypes::TxError {
             Failure::Refused(refused) => {
                 let (service, plugin) = psibase::component_name!().split_once(':').unwrap();
                 AdminTypes::TxError {
-                    code: refusal::REFUSED_PUSH,
+                    code: REFUSED_PUSH,
                     producer: HostTypes::PluginId {
                         service: service.to_string(),
                         plugin: plugin.to_string(),
@@ -206,8 +212,8 @@ fn finish() -> Result<(), Failure> {
         // transact service): `outcome` is "ok" when the level asked for,
         // `block`, was reached; anything else says why it was not.
         // What is done with a refusal, however it came.
-        let refused = |refused: refusal::Refusal| match &sequence {
-            Some((account, _)) if replay::is_sequence_refusal(&refused.text) => {
+        let refused = |refused: Refusal| match &sequence {
+            Some((account, _)) if psibase::is_sequence_refusal(&refused.text) => {
                 sequence_used(account, sent_before).into()
             }
             _ => Failure::Refused(refused),
@@ -222,9 +228,9 @@ fn finish() -> Result<(), Failure> {
             // the host hands over as an error with the code `REFUSED_PUSH`
             // and the node's answer as its message: who refused, which
             // action, the bytes, the words; or, of a refusal inside the
-            // push request itself, the words alone (refusal.rs).
-            Err(e) if e.code == refusal::REFUSED_PUSH => {
-                return Err(refused(refusal::Refusal::read(&e.message).map_err(unread)?));
+            // push request itself, the words alone (`psibase::refusal`).
+            Err(e) if e.code == REFUSED_PUSH => {
+                return Err(refused(Refusal::read(&e.message).map_err(unread)?));
             }
             // (The request itself failed: nothing is known of the transaction.)
             Err(e) => return Err(e.into()),
@@ -240,7 +246,7 @@ fn finish() -> Result<(), Failure> {
                 // A FAILED TRIAL is status 200 and a reply holding the
                 // same object as `refusal`: read by the same reader.
                 if let Some(answer) = reply.refusal.take() {
-                    return Err(refused(refusal::Refusal::of(answer).map_err(unread)?));
+                    return Err(refused(Refusal::of_value(answer).map_err(unread)?));
                 }
                 reply.failure()
             }
@@ -258,7 +264,7 @@ fn finish() -> Result<(), Failure> {
                 Store::flush_transactional_data();
                 Ok(())
             }
-            (Some(err), Some((account, _))) if replay::is_sequence_refusal(&err) => {
+            (Some(err), Some((account, _))) if psibase::is_sequence_refusal(&err) => {
                 Err(sequence_used(account, sent_before).into())
             }
             (Some(err), _) => Err(TransactionError(err).into()),

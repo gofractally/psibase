@@ -14,7 +14,8 @@ only owns the site.
 
 Every page has `default-src 'none'; script-src 'self'; style-src 'self'
 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none';
-object-src 'none'`. They differ in two directives only (`postinstall.json`):
+object-src 'none'`. They differ in two directives only (`site-settings/`),
+except the two frames of a sealed run (below the table):
 
 | Page | What it is | `frame-ancestors` | `form-action` |
 |---|---|---|---|
@@ -24,6 +25,15 @@ object-src 'none'`. They differ in two directives only (`postinstall.json`):
 | `/cli-login.html` | Signs a terminal client in: hands the account's signing key, sealed, to a listener on this computer | `'none'` | `http://127.0.0.1:*` |
 | `/grant.html` | On the way into an app, in a browser that keeps the vault's storage apart under each site: names the app and the account and gives the app's pages their keys, sealed to the vault's frame there | `'none'` | `'none'` |
 | `/enter.html` | The frame of the node's entering page on an app's host: says whether a key is needed there, and takes the grant; it shows nothing | `*.<root>` | `'none'` |
+| `/runner.html` | Where sealed modules run ([Sealed runs](#sealed-runs-data-only-one-module-can-read)): a walled frame inside `/frame.html`; it shows nothing | `<root>` and `*.<root>` | `'none'` |
+
+`/frame.html` also has `frame-src 'self'`, so that it can hold the runner's
+frame and nothing else. `/runner.html` has a policy of its own: `default-src
+'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; sandbox
+allow-scripts`. It is the one page of the vault that may compile wasm, and
+`sandbox` takes the vault's origin from it: it has no storage, no cookie and
+no reach into any other page. It has no `connect-src`, so it reaches no host
+at all.
 
 `connect-src 'self'` holds everywhere: the vault's pages reach no other host.
 `/cli-login.html` is the only page that may post a form, and only to this
@@ -604,6 +614,264 @@ devices; another app; another label; another passkey; a locked vault; who
 may ask; never a private key in an answer or a grant; the partitioned
 frame). End to end, outside Chat: `packages/user/KeyNotes` (two apps, two
 accounts, a second device; `e2e/key-roots.mjs`).
+
+## Sealed runs: data only one module can read
+
+*(The owner, 2026-12-29.)* An app keeps data that only its own code may
+read: a masked amount, a private note. The vault seals such data for ONE
+wasm module of ONE app and opens it for that module of that app alone. The
+app's plugin never holds the key or the opened bytes. It hands the vault
+sealed records and gets back what the module chose to say: a balance, a sum,
+a yes or no.
+
+The vault approves nothing here and keeps no list of modules. Whether a
+person lets a package run is for Supervisor and Home to ask. The vault's one
+promise is that **what an app's module sealed is opened only for the same
+bytes, run for the same app**: nobody outside the vault can swap the code
+that reads it, and no other app reads it by serving the same code.
+
+### The call
+
+`ks/sealed-run`, asked by Supervisor's `host` and nobody else
+(`ui/src/keystore.ts`, `ui/src/sealed/op.ts`):
+
+| Member | What it is |
+|---|---|
+| `account` | whose vault |
+| `app` | the app whose plugin asks: Supervisor's word, from the broker's stamp |
+| `hash` | SHA-256 of the module's bytes, hex |
+| `module` | the module's bytes (a `Uint8Array`); optional, sent when the vault answers `module-needed` |
+| `libraries` | the bytes of libraries the module calls (at most four `Uint8Array`s); optional, sent when the vault answers `library-needed` |
+| `method` | 1 to 64 of `a-z`, `0-9` and `_`, the first a letter |
+| `records` | the sealed records, hex; at most 4096 |
+| `args` | the public arguments, hex |
+
+The answer is `{ result, sealed }`: the module's public result, and the
+records it had sealed, hex. Nothing else comes out.
+
+What the vault does, in order:
+
+1. Checks the request. With `module`, it hashes the bytes itself and
+   refuses unless that is `hash`. A hash somebody states is taken for no
+   bytes but those.
+2. Opens the account's vault as `ks/app-decap` does: `locked`, `not-here`
+   with `partition: true` and `no-secret` mean what they mean there.
+3. Has the runner compile the module, or use the compiled one it holds for
+   `hash`. Each of `libraries` is hashed here and compiled the same way,
+   kept under the hash of its own bytes. A library the module names that
+   the runner does not hold refuses the call (`library-needed`).
+4. Makes the key and opens every record. One that does not open refuses the
+   whole call.
+5. Hands the opened records and `args` to the module, in the runner.
+6. Seals each record the module gives back, under the same key, and answers.
+
+A refusal that is about the request is `invalid-input` with `detail.reason`:
+
+| `reason` | What happened |
+|---|---|
+| `module-needed` | the runner holds no module for `hash`: ask again with `module` |
+| `library-needed` | the runner lacks a library the module calls: `detail.package`, `detail.module` and `detail.hash` name it as the module's import does. Ask again with its bytes in `libraries` |
+| `not-this-module` | `module` is not the bytes `hash` names |
+| `module-refused` | the bytes are not a sealed module (the interface, below) |
+| `module-failed` | the module trapped, answered outside its memory, or did not answer in 10 seconds |
+| `module-declined` | the module refused; `detail.code` is its own code |
+| `not-sealed-here` | record `detail.index` was not sealed by this module for this app and account on this network, or was changed |
+
+### The key and a sealed record
+
+```text
+key    = K(P, 15, app, SHA-256(module's bytes))
+         derive.ts's K: HMAC-SHA-256 under P of
+         u32le(1) || u8(15) || chainId[32] || account u64le || app u64le || hash[32]
+record = u8(1) || nonce[12] || AES-256-GCM(key, nonce, plain)
+         additional data: "psibase/vault/sealed-run/v1"
+```
+
+P is the vault secret from the passkey, so a record sealed on one device
+opens on every device that has the passkey. The network, the account, the
+app and the module's hash are in the key: the key of another network,
+account, app or module opens nothing. A record is 29 bytes longer than what
+it holds. The nonce is random: one account can seal about four billion
+records for one module of one app before two nonces are likely to meet.
+
+**A changed module is another module.** One byte of difference is another
+hash and another key. An app that ships a new build keeps the old file on
+its site, under its own name, for as long as records it sealed are to be
+opened.
+
+**Only an app reads its own saved data** *(the owner, 2026-12-29)*. The
+app's name is in the key: another app that puts the same bytes on its own
+site runs the same code, and opens nothing this app sealed. Which app asks
+is never a plugin's word: the broker stamps it and Supervisor passes it on.
+What a module's result says is still the module's own code to decide, for
+the plugin of its app.
+
+### The runner
+
+Sealed modules run in ONE walled frame, `/runner.html`, which the vault's
+frame makes at the first sealed run and keeps (`ui/src/frame.ts`,
+`ui/src/sealed/`):
+
+```text
+Supervisor's page
+└─ /frame.html            the vault's frame: passes messages, holds no key
+   ├─ worker              the vault's core: holds the key, opens and seals
+   └─ /runner.html        sandboxed: no origin, no storage, no network
+      └─ worker           compiles the module and runs it
+```
+
+- The two workers talk over a channel that only they hold. The vault's
+  frame passes one end to the runner's page and reads nothing that crosses.
+- The runner's page takes that one port from the vault's frame directly
+  above it and from nothing else, once.
+- Each call runs in a fresh instance, whose memory is wiped when the call
+  is over. So does each library the call uses. Nothing is kept from one
+  call to the next, so one account's records are never in memory with
+  another's.
+- The runner keeps the compiled modules it used last, at most 16, under the
+  hashes the vault's worker computed. A library is one of them: one
+  compiled copy serves every module, of every app, that names its hash.
+- One request is with the runner at a time. A module that does not answer
+  in 10 seconds is stopped by destroying the runner; the next call makes a
+  new one. The page is not blocked meanwhile: the module runs in a worker.
+- The runner is destroyed when an app is logged out, when a person signs
+  out, and when a sealed run finds the account's vault locked.
+
+### The sealed module's interface (version 1)
+
+This is all a module needs to do to be run. An example in Rust is
+`examples/sealed-sum`.
+
+```text
+imports: sealed.random(ptr: u32, len: u32)     fills len bytes at ptr
+         "lib:<package>/<module>@<hash>".run    a library's `run` (below); no other import is allowed
+exports: memory                                the module's one memory; it states its most pages, at most 256 (16 MiB)
+         alloc(len: u32) -> u32                a place for len bytes; 0: no room; there is no free
+         version() -> u32                      1
+         run(method_ptr: u32, method_len: u32, input_ptr: u32, input_len: u32) -> u64
+result:  (ptr << 32) | len of the output
+         a refusal: ptr = 0, and len = the module's own code (not 0)
+input:   u32le(count) || count x (u32le(len) || opened record) || arguments
+output:  u32le(count) || count x (u32le(len) || record to seal) || public result
+```
+
+- No start function, and no import but randomness and libraries: a module
+  with either is refused before any of it runs.
+- The method's name and the input are written into memory the module gave
+  from `alloc`. The output is read from the module's memory.
+- A module is at most 8 MiB. The input (the count, each opened record after
+  its length, the arguments) is at most 4 MiB, and so is the output.
+- The module decides what its result says. The opened records are the
+  module's to read; what leaves is only what it puts in the output.
+
+### A library a module calls
+
+*(The owner, 2026-12-29.)* Code that many apps need, such as a prover, is
+published once as a module, and each app's own module calls it. The app's
+module stays small: its own rules about what may come out. A library is an
+ordinary sealed module of the interface above that imports nothing but
+`sealed.random`. One level: a library calls no library.
+
+```wat
+(import "lib:range-proof/prove@9f2c…64 hex in all…" "run"
+        (func $prove (param i32 i32 i32 i32) (result i64)))
+```
+
+```rust
+// The line with the hash can be written by a build script that hashes the file.
+#[link(wasm_import_module = "lib:range-proof/prove@9f2c…64 hex in all…")]
+extern "C" {
+    #[link_name = "run"]
+    fn prove(method: *const u8, method_len: usize, input: *const u8, input_len: usize) -> u64;
+}
+```
+
+- **The import names the library by the whole hash of its bytes.**
+  `<package>` is the app whose site has the file,
+  `/client/sealed/<module>.wasm`; `<hash>` is its SHA-256, 64 of `0-9` and
+  `a-f`. The package and the name say where the bytes are fetched; the
+  hash says which bytes run. A module names at most four libraries.
+- **The key does not change**: the account, the app, and the hash of the
+  module that was run. That module's bytes hold its libraries' hashes, so
+  its own hash fixes them too: a library cannot be swapped without changing
+  the module, and a changed module opens nothing.
+- **A library gets no key and no records.** It is handed the bytes the
+  module passes and answers bytes. The runner frames nothing for it: what
+  the two say to each other is theirs to define.
+- **The call** has `run`'s own shape. The module passes a method's name and
+  an input, both in its own memory. The runner copies them into the
+  library, runs the library's `run`, and copies the answer into memory it
+  asks of the module's `alloc`. The module gets `(ptr << 32) | len` of that
+  copy. A library's refusal comes back as it is: `ptr` 0 and the library's
+  code. An answer of no bytes is `ptr` 1 and `len` 0, and nothing is
+  written.
+- **A library that fails, fails the run** (`module-failed`): a trap, an
+  answer outside its memory or over 4 MiB, no room, a refusal without a
+  code. So does a module that hands a library what is not within its own
+  memory, more than 4 MiB, or a method that is none.
+- A library has one instance for a run, made when the run first calls it.
+  The 10 seconds are the whole run's.
+
+### From a plugin
+
+A plugin calls `psibase_client_plugin::host::sealed_run(module, method,
+records, args)`. The module is a file of the plugin's own app's site,
+`/client/sealed/<module>.wasm`. Supervisor fetches the file, names the app
+and the hash of the bytes it fetched to the vault, and sends the bytes when
+the vault asks (`Supervisor/ui/src/host/sealed-run.ts`). The broker lets
+only a plugin ask, for what its own app's view asked it or it does by itself
+(`rust/psibase_broker`, `sealed_run_call`). The answer is `{ declined,
+result, sealed }`: a module's own refusal is an answer (`declined` is its
+code), not a failure.
+
+**A module that another package publishes** *(the owner, 2026-12-29)*: code
+that many apps share, kept once. A plugin calls
+`host::sealed_run_shared(package, module, hash, method, records, args)`.
+Supervisor fetches `/client/sealed/<module>.wasm` from `package`'s site and
+hands it on only if its SHA-256 is `hash` (64 of `0-9` and `a-f`, as
+`sha256sum` prints it). Another package's code has no other name: its
+publisher could otherwise change what runs over the app's new secrets. The
+vault's call is the same one, and `app` is still the app whose plugin asks.
+So the key is the asker's: the publisher's own app, or any other app that
+runs the same bytes, opens nothing of it. The runner keeps one compiled copy
+of those bytes for every app that names them. What comes out is whatever
+the module's methods say: an app that needs rules of its own has a module of
+its own, which calls the shared code as a library (above).
+
+Where the vault answers `library-needed`, Supervisor fetches the library
+from the package the vault names, hands the vault its bytes only if they
+have the hash named, and asks again: one round a library.
+
+### What is tested, and what is not built
+
+- `ui/src/sealed/*.test.ts` and `ui/src/sealed-run-ops.test.ts`: the key,
+  a record, the module checks, the runner, a module's call of a library,
+  and the call against the real store. Another module, app, account or
+  network, and a changed record, each open nothing.
+- `e2e/sealed-run.mjs`: the built pages in Chromium and WebKit, run by hand.
+  It is a harness, not a chain: a local server stands in for the node. It
+  serves `ui/dist` with the headers the node sends a site's file and the
+  policies word for word from `site-settings/`, under `vault.<root>`,
+  `supervisor.<root>` and `home.<root>`; a page at `supervisor.<root>`,
+  framed by one at `home.<root>` as Supervisor is by the dock, stands in for
+  Supervisor and talks to the real frame. No passkey and no account exist:
+  `e2e/sealed-run-seed.ts` makes an unlocked vault in the frame's own
+  storage with the vault's own functions. Every step prints "ok" or "FAIL".
+
+  ```sh
+  (cd packages/user/Vault/ui && yarn build)
+  cargo build --release --target wasm32-unknown-unknown --manifest-path examples/sealed-sum/Cargo.toml
+  PLAYWRIGHT_FROM=<a directory with playwright-core in its node_modules> \
+      yarn node packages/user/Vault/e2e/sealed-run.mjs chromium webkit
+  ```
+- **Not run on a chain**: no real plugin has called `sealed_run` through a
+  node yet.
+- **Not built for a terminal.** `psicl`'s vault does no sealed run: its host
+  answers "no such method". A terminal's vault would need the key and the
+  record's form a second time, in Rust. That is two implementations of one
+  rule, and whether to have them is the owner's to decide.
+- A browser that keeps the vault's storage apart under each site answers a
+  sealed run as it answers `ks/app-decap`: only under the dock's pages.
 
 ## What the vault depends on outside its own origin
 

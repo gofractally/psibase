@@ -21,6 +21,7 @@ import type { PasskeyOps } from "./passkey/ops-entry";
 import { leftDockAs } from "./enter/dock";
 import { epochs, raiseEpoch } from "./enter/epoch";
 import { here } from "./place";
+import { RUNNER_PAGE, RUNNER_PORT, type RunnerAsked } from "./sealed/wire";
 
 const PASSKEY_OPS = "/passkey-ops.js";
 
@@ -35,8 +36,29 @@ const core = new Worker(new URL("./worker.ts", import.meta.url), { type: "module
 // Where this frame is, as far as storage goes (place.ts): the worker cannot look.
 core.postMessage({ place: here(), epochs: epochs() });
 
-core.onmessage = (event: MessageEvent<{ id: string }>) =>
+let runner: HTMLIFrameElement | undefined;
+
+/**
+ * Safety: sealed modules run in a walled frame that has no origin, storage or network of the vault's, and this page
+ * hands it the worker's port without reading what crosses it.
+ */
+const sealedRunner = (asked: RunnerAsked) => {
+    runner?.remove();
+    runner = undefined;
+    if (asked.runner !== "make") return;
+    const made = document.createElement("iframe");
+    made.setAttribute("sandbox", "allow-scripts");
+    made.hidden = true;
+    made.addEventListener("load", () => made.contentWindow?.postMessage({ type: RUNNER_PORT }, "*", [asked.port]), { once: true });
+    made.src = RUNNER_PAGE;
+    document.body.append(made);
+    runner = made;
+};
+
+core.onmessage = (event: MessageEvent<{ id: string } | RunnerAsked>) => {
+    if ("runner" in event.data) return sealedRunner(event.data);
     window.parent.postMessage({ type: "vault-reply", ...event.data }, supervisor);
+};
 
 window.addEventListener("message", (event: MessageEvent) => {
     // Only Supervisor, and only as this frame's own parent.

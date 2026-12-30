@@ -829,15 +829,6 @@ pub struct LastApplied {
 pub(crate) const SIGNED_ELSEWHERE: &str =
     "another transaction of this account was signed elsewhere a moment ago: try again";
 
-/// Whether the node's words say that a sequenced transaction's sequence is
-/// not above its account's last: Accounts' refusal of a trial, and
-/// RTransact's two answers for one that was waiting (PUSH-LEVELS.md).
-fn is_sequence_refusal(words: &str) -> bool {
-    words.contains("is not above the last of ")
-        || words.contains("or another of its account with the same sequence, was applied")
-        || words.contains("A later transaction of this account was applied")
-}
-
 /// The account's last sequence, where a push was refused in the words of
 /// Accounts (`transaction sequence S is not above the last of <account>,
 /// L: ...`): `Some(L)`. `Some(0)` for the other refusals of a sequence,
@@ -857,16 +848,7 @@ fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> 
         }
         Ok(_) => return None,
     };
-    if !is_sequence_refusal(&words) {
-        return None;
-    }
-    let named = words
-        .split("is not above the last of ")
-        .nth(1)
-        .and_then(|rest| rest.split(", ").nth(1))
-        .and_then(|rest| rest.split(':').next())
-        .and_then(|last| last.trim().parse::<u32>().ok());
-    Some(named.unwrap_or(0))
+    psibase::refused_sequence_last(&words)
 }
 
 /// WHOSE ANSWERS THE SUBMITTING PLUGIN IS HANDED when its transaction is
@@ -5161,7 +5143,7 @@ impl Driver {
     /// Signs the waiting transaction for the block `head` names and sends
     /// it: its header names that block and states its budget, and the key
     /// signs the hash of that block's whole id and the transaction's id
-    /// ([`crate::vaultd::to_sign`]).
+    /// ([`psibase::to_sign`]).
     ///
     /// IT IS SEQUENCED (gofractally/psibase#2512): it is signed after a
     /// person's confirmation, by a key that may ask for its passphrase,
@@ -10757,10 +10739,8 @@ pub(crate) mod tests {
         // no service name before it, kind `chain`; nothing applied.
         let refused = |action: &str, cause: &str, bytes: &str, text: &str| {
             PushAnswer::Refused(
-                crate::refusal::PushRefusal::read(&crate::refusal::answer(
-                    cause, action, bytes, text,
-                ))
-                .unwrap(),
+                crate::refusal::Refusal::read(&crate::refusal::answer(cause, action, bytes, text))
+                    .unwrap(),
             )
         };
         let credit = r#","actionIndex":1,"service":"tokens","method":"credit""#;
