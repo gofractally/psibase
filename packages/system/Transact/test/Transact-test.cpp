@@ -6685,6 +6685,22 @@ TEST_CASE("Transact hash: expires after the block's time and at most 10 seconds 
    CHECK(c.push(ahead).succeeded());
 }
 
+TEST_CASE("Transact hash: an expiration 2^58 seconds from a good one is refused")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  far = [&](std::uint32_t tag, std::int64_t turns)
+   {
+      auto trx = t.makeTransaction({nopOf(c.alice, tag)}, 5);
+      trx.tapos.expiration += Seconds{turns * (std::int64_t{1} << 58)};
+      return t.signTransaction(std::move(trx));
+   };
+   CHECK(c.push(far(1, -1)).failed("transaction has expired"));
+   CHECK(c.push(far(2, 1))
+             .failed("transaction was submitted too early: it may expire at most 10 seconds"));
+   CHECK(c.push(far(1, 0)).succeeded());
+}
+
 TEST_CASE("Transact hash: a transaction is applied once, and after its window it has expired")
 {
    ReplayChain c;

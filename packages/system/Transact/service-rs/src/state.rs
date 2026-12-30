@@ -707,6 +707,7 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
 
     let stat = status();
     let now = micros(stat.current.time);
+    let now_seconds = now / 1_000_000;
     let expiration = tapos.expiration.since_epoch().ticks();
 
     check(
@@ -716,10 +717,7 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
     let sequenced = tapos.flags & Tapos::SEQUENCED_FLAG != 0;
     // Not sequenced: `expiration` is a time, and it has not passed.
     if !sequenced {
-        check(
-            now < seconds_as_micros(expiration),
-            "transaction has expired",
-        );
+        check(now_seconds < expiration, "transaction has expired");
     }
     let mut transact_status = status_table.get_index_pk().get(&());
 
@@ -729,8 +727,7 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
         summary_table.get_index_pk().get(&())
     };
 
-    let too_early =
-        seconds_as_micros(expiration) > now.wrapping_add(seconds_as_micros(HASH_WINDOW_SECONDS));
+    let too_early = expiration > now_seconds + HASH_WINDOW_SECONDS;
     if start_block {
         // The node's own transaction: flags 0, a time one second ahead, no
         // reference block.
