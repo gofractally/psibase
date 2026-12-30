@@ -6701,6 +6701,66 @@ TEST_CASE("Transact hash: an expiration 2^58 seconds from a good one is refused"
    CHECK(c.push(far(1, 0)).succeeded());
 }
 
+namespace
+{
+   struct TransactionAndMore
+   {
+      Tapos                        tapos;
+      std::vector<Action>          actions;
+      std::vector<Claim>           claims;
+      std::optional<std::uint32_t> more;
+      PSIO_REFLECT(TransactionAndMore, tapos, actions, claims, more)
+   };
+}  // namespace
+
+TEST_CASE("Transact: a transaction with a member this build does not know is refused")
+{
+   ReplayChain c;
+   auto&       t        = c.t;
+   const auto  packedAs = [&](std::optional<std::uint32_t> more)
+   {
+      auto trx = t.makeTransaction({nopOf(c.alice, 1)}, 5);
+      return SignedTransaction{psio::shared_pssz<Transaction>::unchecked(
+          psio::to_pssz(TransactionAndMore{trx.tapos, trx.actions, trx.claims, more}))};
+   };
+   CHECK(c.push(packedAs(7)).failed("transaction has invalid format"));
+   CHECK(c.push(packedAs(std::nullopt)).succeeded());
+}
+
+TEST_CASE("push_transaction: the largest transactions a chain accepts, signed by a key")
+{
+   DefaultTestChain      t;
+   auto                  alice = t.addAccount("alice");
+   constexpr std::size_t MiB   = 1024 * 1024;
+   REQUIRE(t.from(Transact::service).to<Transact>().setMaxBlockSize(8 * MiB).succeeded());
+   t.setAuth<AuthSig::AuthSig>(alice, aliceKeys.first);
+   t.finishBlock();
+   const auto signedOf = [&](std::size_t size)
+   {
+      return t.signTransaction(
+          t.makeTransaction({Action{.sender  = alice,
+                                    .service = Nop::service,
+                                    .method  = MethodNumber{"nop"},
+                                    .rawData = std::vector<char>(size, 'x')}}),
+          {aliceKeys});
+   };
+
+   SECTION("8 MiB in a block")
+   {
+      CHECK(TraceResult{t.pushTransaction(signedOf(8 * MiB - 4096))}.succeeded());
+      t.finishBlock();
+   }
+   SECTION("the largest that can be pushed, waiting for `block`")
+   {
+      auto reply = pushAt(t, "block", PsszBody{signedOf(5 * MiB - 2048)});
+      CHECK(!reply.poll());
+      t.finishBlock();
+      auto answer = reply.get<PushReply>();
+      CHECK(answer.level == "block");
+      CHECK(answer.outcome == "ok");
+   }
+}
+
 TEST_CASE("Transact hash: a transaction is applied once, and after its window it has expired")
 {
    ReplayChain c;
