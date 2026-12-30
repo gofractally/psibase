@@ -58,18 +58,12 @@ pub mod term;
 
 pub use call::{Call, Notify, Remote, Signal, Stream, Streaming, Watcher};
 pub use envelope::Envelope;
-pub use names::AccountNumber;
+pub use names::{AccountNumber, MethodNumber};
 
-/// An account's name as its number and back, as `psibase_names` computes
-/// them: its two modules, by path. (The crate itself cannot be linked: it
-/// takes the workspace's shared dependencies, which the broker's wasm build
-/// refuses. `psibase_vault` does the same.)
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/account_number.rs"]
-mod account_number;
-#[allow(dead_code)]
-#[path = "../../psibase_names/src/name_encoder.rs"]
-mod name_encoder;
+/// A number from its name, made when the plugin is compiled:
+/// `account!("setcode")`, `method!("setCode")`. Text that is no name does
+/// not compile.
+pub use psibase_names::{account, method};
 
 /// The version of the contract between a module (a client plugin, a view)
 /// and the client that runs it: the envelope, the host's services, a

@@ -2198,7 +2198,6 @@ checksum = "824a4a32ab0318fedcd1c101a8d644d157741c9de1cf716a94368e6447a67946"
 name = "psibase-user-workspace-hack"
 version = "0.1.0"
 dependencies = [
- "async-graphql",
  "bitflags 2.13.2",
  "brotli-decompressor",
  "chrono",
@@ -2223,6 +2222,7 @@ dependencies = [
  "p256",
  "p384",
  "percent-encoding",
+ "psibase_names",
  "psio",
  "rand_core 0.6.4",
  "sec1",
@@ -2264,7 +2264,8 @@ dependencies = [
 name = "psibase_names"
 version = "0.29.0"
 dependencies = [
- "psibase-rust-workspace-hack",
+ "async-graphql",
+ "psio",
 ]
 
 [[package]]
