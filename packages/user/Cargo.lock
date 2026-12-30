@@ -3071,23 +3071,8 @@ name = "profiles-pkg"
 version = "0.29.0"
 dependencies = [
  "profiles",
- "profiles-plugin",
  "psibase-user-workspace-hack",
  "r-profiles",
-]
-
-[[package]]
-name = "profiles-plugin"
-version = "0.29.0"
-dependencies = [
- "profiles",
- "profiles-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]

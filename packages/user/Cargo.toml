@@ -15,7 +15,6 @@ members = [
     "Profiles",
     "Profiles/core",
     "Profiles/service",
-    "Profiles/plugin",
     "Profiles/query-service",
     "Merkle",
     "Merkle/core",
