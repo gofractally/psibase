@@ -164,17 +164,23 @@ under another app's page without the user.
 _Nothing is added after the check._ The check answers the exact list of actions it allowed,
 and whoever signs compares what it is about to send with that list, action for action and
 byte for byte (expiration, tapos and claims are the signer's and are outside the
-comparison). In the browser, while the [legacy bridge](browser.md#signing-and-the-legacy-bridge) packs the transaction: the transaction
+comparison). In the browser, where [the host makes the transaction itself](browser.md#signing-and-the-legacy-bridge),
+it packs the checked list, and reads the bytes back with its own reader BEFORE the vault is
+asked: a transaction whose actions are not that list, or 32 bytes that are not its hash for
+the head that was read, are handed to no key. Where the [legacy bridge](browser.md#signing-and-the-legacy-bridge)
+packs the transaction (an account that signs another way): the transaction
 that is pushed is unpacked and compared with the checked list before it leaves; one that
 differs is not sent, and exactly one push must have been seen to pass that comparison: a
 legacy plugin that sent nothing, or sent by a path the comparison does not see, has not sent
-the checked transaction and the request fails. _The claims and the proofs are inside the
+the checked transaction and the request fails. On both paths the record that leaves is held
+to the same comparison. _The claims and the proofs are inside the
 comparison_ (`whyNotSigned`): what leaves has the vault's key claim and proof and then
 EXACTLY the checked evidence, claim for claim and proof for proof, in order; a transaction
 checked with no evidence leaves with none. The vault's claim is ONE claim of a key
 verifier, and it must be the key the vault signed with, its proof THE SIGNATURE IT
 MADE: every signature of the legacy path goes through the frame's `sign`, which keeps
-both for the comparison, and exactly one must have been made. Or it is NONE, for an
+both for the comparison, and exactly one must have been made (the host that makes the
+transaction itself asked the vault for it). Or it is NONE, for an
 account whose auth service asks for no key, and then the transaction has no evidence
 either. The bytes must be one signed transaction in its one form, with no subjective data.
 Outside the comparison are the tapos, which key the user's account has on the chain (the
@@ -184,7 +190,9 @@ it receives).
 
 **An account that signs another way cannot use the host.** The browser host signs for an
 account whose auth plugin answers one key claim (`auth-sig`, `auth-recover`) or none
-(`auth-any`). An account whose auth plugin answers a claim of a verify service that is not
+(`auth-any`). For an account of `auth-sig` and of `auth-any` the host makes the transaction
+itself, from the account's record on the chain; for any other the account's auth plugin
+answers, through the legacy bridge. An account whose auth plugin answers a claim of a verify service that is not
 a key verifier, or more than one claim, is refused for EVERY client plugin's transaction,
 and only where the transaction leaves, after its signature was made and dropped; the
 refusal says so ("this account signs with ...; the host signs for an account that signs

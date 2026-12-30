@@ -169,9 +169,27 @@ export const whyTooLate = (packedSigned: Uint8Array, head: SigningHead, sinceMs:
  */
 export const whyNotForHead = (packedSigned: Uint8Array, made: readonly KeyStoreSignature[], head: SigningHead, sinceMs: number): string | undefined => {
     let transaction: Uint8Array;
-    let read: transactionBytes.Transaction;
     try {
         transaction = transactionOfSigned(packedSigned);
+    } catch (e) {
+        return `${NOT_FOR_HEAD}: ${wordsOf(e)}`;
+    }
+    return whyNotSignedFor(
+        transaction,
+        made.map((one) => one.digest),
+        head,
+        sinceMs,
+    );
+};
+
+/**
+ * The same, of the packed TRANSACTION and the 32 bytes a key is, or was, handed for it (`digests`; one that is not
+ * known is not the hash). The host that makes a transaction itself asks this BEFORE the vault is asked: nothing is
+ * handed to a key that is not the hash, for the head that was read, of the transaction it stands for.
+ */
+export const whyNotSignedFor = (transaction: Uint8Array, digests: readonly (Uint8Array | undefined)[], head: SigningHead, sinceMs: number): string | undefined => {
+    let read: transactionBytes.Transaction;
+    try {
         read = transactionBytes.readTransaction(transaction);
     } catch (e) {
         return `${NOT_FOR_HEAD}: ${wordsOf(e)}`;
@@ -179,6 +197,6 @@ export const whyNotForHead = (packedSigned: Uint8Array, made: readonly KeyStoreS
     if (read.tapos.refBlockIndex !== head.refBlockIndex) return `${NOT_FOR_HEAD}: ${transactionBytes.NOT_THE_HEADS_BLOCK}`;
     if (read.claims.length > 0 && read.tapos.claimBudget === 0) return `${NOT_FOR_HEAD}: it carries claims and states no budget for their proofs`;
     const signs = sha256(transactionBytes.signedPreimage(head.refBlockId, sha256(transaction)));
-    if (made.some((one) => one.digest === undefined || !same(one.digest, signs))) return `${NOT_FOR_HEAD}: what the key store signed is not this transaction for the block its header names`;
+    if (digests.some((digest) => digest === undefined || !same(digest, signs))) return `${NOT_FOR_HEAD}: what the key store signed is not this transaction for the block its header names`;
     return tooLate(read.tapos, head, sinceMs) ? TOO_LATE : undefined;
 };

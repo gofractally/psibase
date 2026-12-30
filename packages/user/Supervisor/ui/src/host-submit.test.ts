@@ -183,6 +183,11 @@ const supervisorWith = (
     const calls: Call[] = [];
     const supervisor = new Supervisor();
     supervisor.readHead = () => ({ status: 200, body: PACKED_HEAD });
+    // THE ACCOUNT OF THESE TESTS SIGNS IN A WAY THE HOST DOES NOT MAKE A TRANSACTION FOR ITSELF (an auth service that
+    // is neither auth-sig nor auth-any): its transaction is its auth service's plugin's to sign, through the legacy
+    // `transact` plugin and the door, which is what this file holds. The transaction the host makes itself:
+    // host-submit-made.test.ts.
+    supervisor.readSigner = async () => ({ is: "other", service: "auth-other" });
     const ownReader = supervisor.readKeyHashes;
     supervisor.readKeyHashes = async (user, ask) => (keyHashes.real ? ownReader(user, ask) : keyHashes.read(user));
     let adds = 0;

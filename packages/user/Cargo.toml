@@ -98,6 +98,7 @@ members = [
     "Nft/client-plugin/api",
     "Sites/client-plugin",
     "Sites/client-plugin/api",
+    "Supervisor/transaction-maker",
     "Profiles/client-plugin",
     "Profiles/client-plugin/api",
     "Profiles/cli-view",

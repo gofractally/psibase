@@ -780,6 +780,25 @@ execute_process(COMMAND rustc -vV OUTPUT_VARIABLE RUSTC_VERSION_VERBOSE ERROR_QU
 string(REGEX MATCH "host: ([^\n]+)" _rust_host "${RUSTC_VERSION_VERBOSE}")
 set(RUST_HOST_TRIPLE "${CMAKE_MATCH_1}")
 
+# The maker of transactions the browser's supervisor loads (packages/user/Supervisor/transaction-maker).
+# Natively: against the library's vectors and the library called directly. Then the supervisor's own tests of
+# it and of the transaction it makes with it, given the module this build ships by name, so that here they run
+# or fail and are never skipped.
+if(RUST_HOST_TRIPLE)
+    add_test(
+        NAME transaction-maker-tests
+        COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/auth-delg-client-tests --target ${RUST_HOST_TRIPLE} -p transaction-maker
+    )
+endif()
+add_test(
+    NAME Supervisor-transaction-maker-test
+    COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0
+            TRANSACTION_MAKER_WASM=${CMAKE_BINARY_DIR}/components/transaction-maker.wasm
+            yarn vitest run src/host/maker.test.ts src/host-submit-made.test.ts src/host/how-signed.test.ts src/host/sequence-kept.test.ts
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/Supervisor/ui
+)
+set_tests_properties(Supervisor-transaction-maker-test PROPERTIES TIMEOUT 600)
+
 # The file store's tests that need no chain, run natively: its format
 # against the IPFS tools' vectors (ipfs-core), its client plugin with a
 # played host, and its terminal view with a played client and plugin. Its chain tests are rs-test-Ipfs (packages/CMakeLists.txt).

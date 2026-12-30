@@ -114,24 +114,47 @@ or [plugin runtime](../plugins.md). Even if the app uses only client plugins, th
 host-only frame loads the legacy Supervisor on the first transaction if it hasn't
 already done so (`src/legacy-start.ts`).
 
-1. The broker coordinates the actions and enforces permissions. It does not sign.
-2. `Supervisor.hostSubmit` uses the legacy `transact` plugin to pack the transaction
-   and compute its digest.
-3. The Supervisor sends the digest to the vault on `vault.<network>` (`ks/sign`).
-   The vault signs it and returns the signature, never the private key.
-4. The frame checks the packed actions against the approved list before the
-   `transact` plugin submits the signed transaction to the node.
+**The host makes the transaction itself** (`host/host-makes.ts`) for an account that
+signs with one key its record holds (`auth-sig`) or with none (`auth-any`). How the
+account signs is read from the chain, with nothing a plugin said (`host/how-signed.ts`).
 
-**Planned, not built:** [Replace the signing bridge](work.md#engineering-tasks).
-The host packs the transaction from the list of actions it checked and hashes
-it, in place of the legacy `transact` plugin: what was checked and what is
-hashed are then the same bytes, and step 4 is made before the signature, not
-after it. The vault is asked as today (`ks/sign`) and does not change. The host
-would submit the signed transaction to the node without the legacy `transact`
-**plugin**.
-The on-chain `transact` **service** stays in place. Removing this bridge would
-not by itself remove the Supervisor's other uses, such as running legacy plugins
-and handling [session fallbacks](#sessions-and-query-tokens).
+1. The broker coordinates the actions and enforces permissions. It does not sign.
+2. `Supervisor.hostSubmit` applies the [signing checks](signing.md), which answer the
+   exact list of actions that may be signed.
+3. The host reads the chain's head, once, and has the `psibase` library's maker make
+   the transaction of that list for it: the header with the account's next sequence,
+   the budget its claims state, the id, and the 32 bytes a key signs. The maker is
+   `transaction-maker.wasm` (`packages/user/Supervisor/transaction-maker`), the same
+   library code `psicl` links, served by Supervisor's own site. Where the library makes
+   no transaction (the chain's limit for proofs does not cover the claims), nothing is
+   signed.
+4. Before the vault is asked, the host reads those bytes back with its own reader:
+   their actions are the checked list, and the 32 bytes are the hash of this
+   transaction for the head's block. Anything else is handed to no key.
+5. The Supervisor sends the 32 bytes to the vault on `vault.<network>` (`ks/sign`).
+   The vault signs them and returns the signature, never the private key.
+6. The maker packs the record that is pushed. The host holds it to what was checked,
+   claim for claim and proof for proof, and pushes it, under the token the legacy
+   plugin's push went out under (the user's for the app, or the guest's); the maker
+   reads the node's answer (the library's reader of a refusal).
+
+No function of the legacy `transact` plugin is called for such a transaction, and no
+plugin stands between the check and the signature. What the frame still asks the
+legacy runtime for it: who the app is entered as, and the query token
+([session fallbacks](#sessions-and-query-tokens)). The account's last sequence by
+this path is kept in the supervisor's origin (`host/sequence-kept.ts`), as the
+`transact` plugin keeps its own: what was signed is what is kept, and what the chain
+says after a refusal only raises it. The two memories are apart: where both sign for
+one account within a second the node refuses the second for its sequence, and it is
+signed again, once, above the chain's.
+
+**Still through the legacy bridge:** an account that signs any other way, whose claim
+its auth service's plugin answers, and every call of a page that has only a legacy
+plugin. For those `hostSubmit` has the legacy `transact` plugin pack the transaction
+and compute its digest, the vault signs the digest, and the frame checks the packed
+actions against the approved list before the plugin's push leaves.
+[Removing that](work.md#engineering-tasks) is later work.
+The on-chain `transact` **service** stays in place.
 
 `packages/user/Vault/ui/src/keystore.ts` keeps active and imported keys in IndexedDB
 under non-exportable wrapping keys. `sign()` in `Supervisor/ui/src/supervisor.ts`
