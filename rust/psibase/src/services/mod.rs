@@ -41,10 +41,10 @@ pub mod virtual_server;
 #[cfg(not(psibase_sdk))]
 pub mod x_admin;
 pub mod x_db;
-#[cfg(not(psibase_sdk))]
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub mod x_http;
 #[cfg(not(psibase_sdk))]
 pub mod x_keys;
-#[cfg(not(psibase_sdk))]
+#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]
 pub mod x_packages;
 pub mod x_sites;

@@ -185,13 +185,14 @@ add_test(
 # Exit 3 is "not a git checkout": shown as skipped, never as passed.
 set_tests_properties(code-is-named-by-its-hash code-is-named-by-its-hash-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
 
-# The SDK is a part of the library rust/psibase, named by one compile switch
-# (`--cfg psibase_sdk`, the head of rust/psibase/src/lib.rs): what a service
-# or a plugin links. rust/psibase/sdk/guest.txt is the statement of what is
-# in it, one line a module, and this holds the marks in the two top files to
-# that list: a module joins or leaves the SDK only where its line says so,
-# and the switch is named nowhere below those two files. It also prints the
-# digest of the SDK's sources, the name a network that pins this tree can
+# The SDK is a part of the library rust/psibase, named by compile switches
+# (the head of rust/psibase/src/lib.rs): `--cfg psibase_sdk` leaves in what
+# a service or a plugin links, and `--cfg psibase_sdk_tester` with it adds
+# the chain a service's tests run on. rust/psibase/sdk/guest.txt is the
+# statement of both, one line a module, and this holds the marks in the two
+# top files to that list: a module joins or leaves only where its line says
+# so, and the switches are named nowhere below those two files. It also
+# prints each part's digest, the name a network that pins this tree can
 # compare in place of the commit. Reads the sources, so it needs no build;
 # the proof by the compiler is the same script with --compile, which is not
 # run from here. -unit is the rules' own cases on trees it makes.

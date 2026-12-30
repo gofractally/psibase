@@ -26,11 +26,11 @@ pass-abort-on = []
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# The one switch that names the SDK inside this library (the head of
-# src/lib.rs): said here so that the compiler knows the word, and takes any
-# other spelling of it for a mistake.
+# The two switches that name the SDK inside this library (the head of
+# src/lib.rs): said here so that the compiler knows the words, and takes any
+# other spelling of them for a mistake.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(psibase_sdk)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(psibase_sdk)', 'cfg(psibase_sdk_tester)'] }
 
 [dependencies]
 anyhow.workspace = true

@@ -1,11 +1,13 @@
-# The SDK: what a service or a plugin links.
+# The SDK: what a service or a plugin links, and what its tests link.
 #
-# It is the part of this library that `--cfg psibase_sdk` leaves in
-# (the head of src/lib.rs), with the crates named at the end. This file is
-# the statement of that part, one line a module, and
-# tools/check-guest-sdk.py holds it to the marks in src/lib.rs and
-# src/services/mod.rs: a module that joins or leaves the SDK without its
-# line here fails the check, and so does a line with no module.
+# A service links the part of this library that `--cfg psibase_sdk` leaves
+# in, with the crates named at the end. A test of a service runs it on a
+# chain inside the test's own wasm and links that part with the test chain:
+# `--cfg psibase_sdk --cfg psibase_sdk_tester`. This file is the statement
+# of both, one line a module, and tools/check-guest-sdk.py holds it to the
+# marks in src/lib.rs and src/services/mod.rs: a module that joins or
+# leaves without its line here fails the check, and so does a line with no
+# module.
 #
 # The first word says why the module is in:
 #
@@ -15,12 +17,14 @@
 #          take it from here. It leaves when it has a home of its own.
 #   held   does not belong, and is in only because the files named after
 #          `<-` still name it. It leaves when those ties are cut.
+#   test   in the test part only (marked
+#          `#[cfg(any(not(psibase_sdk), psibase_sdk_tester))]`): the chain a
+#          test runs on and what that chain needs.
 #
-# What is out (marked `#[cfg(not(psibase_sdk))]`): the test chain (tester,
-# tester_raw), boot, transaction_builder, block_store, snapshot,
+# What is out of both (marked `#[cfg(not(psibase_sdk))]`): snapshot,
 # deployments, refusal, secret_text, wif; and of the services nft,
-# registry, x_admin, x_http, x_keys, x_packages. cli, local_socket and rpc
-# were never in a wasm build.
+# registry, x_admin, x_keys. cli, local_socket and rpc were never in a
+# wasm build.
 
 # --- the host, and what every service is built on
 sdk   native
@@ -76,6 +80,7 @@ sdk   services::auth_any
 sdk   services::auth_delegate
 sdk   services::auth_none
 sdk   services::auth_sig
+sdk   services::billing
 sdk   services::brotli_svc
 sdk   services::common_api
 sdk   services::cpu_limit
@@ -91,6 +96,7 @@ sdk   services::r_events
 sdk   services::r_ipfs
 sdk   services::setcode
 sdk   services::staged_tx
+sdk   services::token_types
 sdk   services::transact
 sdk   services::verify_bls
 sdk   services::verify_br1
@@ -118,22 +124,30 @@ held  trace                   <- package.rs
 held  package_handle          <- package.rs services/packages.rs services/tokens.rs services/token_types/content_id.rs
 held  memo                    <- services/tokens.rs
 held  services::tokens        <- schema.rs
-held  services::token_types   <- schema.rs services/tokens.rs
-held  services::billing       <- trace.rs services/transact.rs
 held  services::packages      <- package.rs
 held  services::sites         <- package.rs
 held  services::x_sites       <- package.rs
 
+# --- the test part: the chain a test of a service runs on
+test  tester
+test  tester_raw
+test  boot
+test  transaction_builder
+test  block_store
+test  services::x_http
+test  services::x_packages
+
 # --- the crates of this tree a service links with the library, whole
-#     (every Cargo.toml and .rs file under the folder, `tests` folders apart)
+#     (every Cargo.toml and build.rs, and every file under a `src` folder)
 crate rust/psibase_service
 crate rust/psibase_macros
 crate rust/psibase_names
 crate rust/psibase_code
 crate rust/psibase_checker_list
 
-# --- named by the library and not part of the digest: said elsewhere
-#     psio: the commit cmake/PsibaseDependencies.cmake names for external/psio
+# --- named by the library, with no file of its own in the digest
+#     psio: the digest names the commit cmake/PsibaseDependencies.cmake
+#       gives external/psio
 #     psibase-rust-workspace-hack: build bookkeeping (cargo hakari); no code
 #       of its own, and what it asks of outside crates the lock file says
 outside psio
