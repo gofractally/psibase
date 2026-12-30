@@ -38,6 +38,8 @@ mod pql;
 mod reflect;
 mod refusal;
 mod screen;
+mod sealed_modules;
+mod sealed_run;
 mod signin;
 mod told;
 mod tui;

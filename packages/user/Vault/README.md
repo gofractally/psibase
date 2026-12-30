@@ -537,7 +537,8 @@ checked that the passkey is the account's). The owner's ruling: a terminal
 is trusted like a browser. Its vault process derives the two roots and the
 app-keys master from it, seals and opens the apps' data with it
 (`rust/psibase_vault/src/sealing.rs`, this vault's `session.ts` byte for
-byte), keeps it in memory only and never gives it out
+byte), makes the key of an app's sealed module from it ("Sealed runs", "In
+a terminal"), keeps it in memory only and never gives it out
 (`KeyRoots/APP-KEYS-DESIGN.md`, section 3). The page says so before the
 passkey is asked for.
 
@@ -571,9 +572,10 @@ through the browser").
   which hands the secret over anew.
 - **In use**: only `vault.wasm` (`rust/psibase_vault/src/roots.rs`, no
   imports) has them. It answers a box's secret or a signature under ONE
-  app's key, and seals or opens ONE app's data; the app is the broker's
-  stamp (`psibase_broker::Broker::app_keys`, `app_seals`), never a
-  module's word. There is no method that gives the secret, a root, an
+  app's key, and seals or opens ONE app's data, or the records of ONE
+  sealed module of one app; the app is the broker's
+  stamp (`psibase_broker::Broker::app_keys`, `app_seals`,
+  `sealed_run_call`), never a module's word. There is no method that gives the secret, a root, an
   app's secret or an app's private key out: a view or a plugin asks the
   cli supervisor (psicl), which asks the vault, and gets bytes.
 
@@ -583,7 +585,8 @@ vault process's memory, while it lives and until the account is signed out
 there: P, the account's vault secret, and what it makes: the master and the
 two root private keys with their chain codes, which are the account's key
 in EVERY app on this network, present and future, for as long as these
-roots are the account's; every app's sealed data and settings; and the
+roots are the account's; every app's sealed data and settings, and the
+records of every app's sealed modules; and the
 wallets could be derived from it (the terminal has no operation that
 does). Not the owner key, and not the passkey itself.
 
@@ -842,12 +845,77 @@ Where the vault answers `library-needed`, Supervisor fetches the library
 from the package the vault names, hands the vault its bytes only if they
 have the hash named, and asks again: one round a library.
 
+### In a terminal
+
+`psicl` answers the same two calls, by the rules above as they are written:
+the key, a record, the module's interface, a library, every bound, and each
+refusal's reason and words.
+
+```text
+a plugin ─ sealed_run ─> the broker ─> psicl ─────────────> the vault process (`psicl vault serve`)
+                         stamps the    fetches the file,     checks the bytes are the hash's,
+                         app           names app and hash    runs the module (wasmtime)
+                                                             └─ vault.wasm: makes the key, opens, seals
+```
+
+- **Who does what.** `psicl` is the supervisor here
+  (`rust/psicl/src/sealed_modules.rs`: what `Supervisor/ui/src/host/sealed-run.ts`
+  does, with its words for a plugin). The vault process runs the module
+  (`rust/psicl/src/sealed_run.rs`) and asks `vault.wasm` to open and to seal
+  the records (`rust/psibase_vault/src/sealed_run.rs`, its methods
+  `sealed-open` and `sealed-seal`). The key is made, used and wiped inside
+  `vault.wasm`, and no method answers it. The vault process holds the opened
+  records while the module runs, as the browser's worker does, and
+  overwrites them after.
+- **The same secret.** The key comes from P, which a terminal has only from
+  a sign-in through the browser ("Key roots in a terminal"). With it a
+  record sealed in the browser opens in the terminal, and the other way. A
+  terminal signed in with a key file has no P: a sealed run there fails
+  `vault-locked`, in words that say to sign in through the browser. P is in
+  the vault process's memory only: when that process ends, sealed runs fail
+  the same way until the next sign-in through the browser.
+- **The runner is the vault process.** A call runs in a wasmtime instance
+  of its own, and so does each library it uses. The 16 compiled modules
+  used last are kept, in memory only. A run that does not answer in 10
+  seconds is stopped where it is: the process goes on, and keeps its
+  compiled modules.
+
+What is not the same as in the browser:
+
+| | Browser | Terminal |
+|---|---|---|
+| The module's file | fetched once and kept by Supervisor until the app is forgotten | fetched at every call |
+| A file that is not wasm | handed to the vault, which refuses it (`module-refused`) | refused by `psicl` as a file that could not be fetched |
+| A locked vault | `vault-locked` | `host`, with the words of a locked terminal vault (`psicl vault unlock`) |
+| A library's package | any app's name | not a name that begins with `x-` (`psibase_broker::valid_app`) |
+| The tables of one run | the engine's own bound | 10,000,000 entries, the module's and its libraries' together |
+| Compiling a module | at most 10 seconds, apart from the run's 10 | no bound in the vault process; `psicl` waits 30 seconds for the whole call |
+| While a module runs | the page and the vault's frame go on answering | the vault process answers nothing else |
+
+Which bytes are valid wasm is each engine's to say (V8 or JavaScriptCore
+there, wasmtime here). A module built for the interface above, as
+`examples/sealed-sum` is, uses nothing they differ in.
+
 ### What is tested, and what is not built
 
 - `ui/src/sealed/*.test.ts` and `ui/src/sealed-run-ops.test.ts`: the key,
   a record, the module checks, the runner, a module's call of a library,
   and the call against the real store. Another module, app, account or
   network, and a changed record, each open nothing.
+- `rust/psibase_vault/tests/sealed_run.rs`: the terminal's key and record,
+  against the key written out as `sealed/records.ts` makes it; the packing;
+  what is read from a module's bytes. `rust/psicl/src/sealed_run.rs`
+  (`tests`): the interface, one run, libraries, the 16 kept, the 10 seconds,
+  the tables, and one sealed run with the vault's code, each bound at its
+  edge. `rust/psicl/src/sealed_modules.rs` (`tests`): from the broker's stamp
+  to the vault's code, the module's file from a `--dev` site; a shared
+  module; a library; every refusal's words. `rust/psicl/src/driver.rs` and
+  `vaultd.rs`: a plugin's call through the runtime's binding; a locked
+  vault; the idle time; a frame of the most bytes; and the records of a run
+  opened and sealed by the built `vault.wasm`, where `PSICL_VAULT_WASM`
+  names it. All in ctest `rs-test-terminal`. The module's test kit
+  (`rust/psibase_vault/tests/sealed_kit`) makes the same bytes as
+  `ui/src/sealed/wasm.testkit.ts`.
 - `e2e/sealed-run.mjs`: the built pages in Chromium and WebKit, run by hand.
   It is a harness, not a chain: a local server stands in for the node. It
   serves `ui/dist` with the headers the node sends a site's file and the
@@ -864,12 +932,42 @@ have the hash named, and asks again: one round a library.
   PLAYWRIGHT_FROM=<a directory with playwright-core in its node_modules> \
       yarn node packages/user/Vault/e2e/sealed-run.mjs chromium webkit
   ```
+
+  **The two vaults on each other's records.** With `SEALED_RUN_TERMINAL`
+  naming the program of `psicl`'s own tests, the walk also hands what this
+  vault sealed to a terminal's vault, and opens what the terminal's sealed:
+  by the app's own module, by a shared module's run, and by the example
+  module. Another account, another app and a module one byte apart are
+  refused on both sides.
+
+  ```sh
+  (cd rust && cargo test --no-run -p psicl --bin psicl)     # prints the program's path
+  SEALED_RUN_TERMINAL=<that path> PLAYWRIGHT_FROM=<as above> \
+      yarn node packages/user/Vault/e2e/sealed-run.mjs chromium
+  ```
+
+  The browser's half is the walk above. The terminal's half is `psicl`'s
+  code from the broker's stamp to the vault's code
+  (`sealed_modules::tests`, the test the walk names), with P taken in from
+  the record a sign-in through the browser hands a terminal: made by
+  `cli-login`'s own functions (`e2e/sealed-run-terminal.ts`) and read by the
+  sign-in's own reader. Not in it: a passkey, the sign-in page and its
+  sealing to the terminal's one-time key, a chain, a signing key, and the
+  vault process's socket.
 - **Not run on a chain**: no real plugin has called `sealed_run` through a
   node yet.
-- **Not built for a terminal.** `psicl`'s vault does no sealed run: its host
-  answers "no such method". A terminal's vault would need the key and the
-  record's form a second time, in Rust. That is two implementations of one
-  rule, and whether to have them is the owner's to decide.
+- **Two implementations of one rule.** The key, the record's form, the
+  module checks and the bounds are held twice: in TypeScript here
+  (`ui/src/sealed/`) and in Rust for the terminal (`rust/psibase_vault`,
+  `rust/psicl`). The Rust carries a note where a function is the other's
+  mirror, the tests on each side pin the same bytes, and the walk above
+  runs the two on each other's records. `rust/psibase_vault/src/sealed_run.rs`
+  has no imports and builds for wasm: this vault could take the key, the
+  record, the packing and the module's first check from it. That is not
+  done.
+- **Not run through the vault process's socket**: the terminal's tests ask
+  the vault process's code in their own process. A real `psicl vault serve`
+  answers a sealed run first on a chain, with a real plugin.
 - A browser that keeps the vault's storage apart under each site answers a
   sealed run as it answers `ks/app-decap`: only under the dock's pages.
 

@@ -411,8 +411,8 @@ crate::interface! {
         /// [`app_open`].
         fn app_open(name: String, sealed: Vec<u8>) -> Vec<u8>;
         // ---- a sealed module of THIS app, run by the user's vault (see
-        // [`sealed_run`]); a host without the vault's runner answers "no
-        // such method" ----
+        // [`sealed_run`]); a host without a vault answers "no such
+        // method" ----
         /// `method` of the asking plugin's app's sealed module `module`,
         /// run on the opened `records` and `args`. Use [`sealed_run`].
         fn sealed_run(module: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
@@ -964,8 +964,10 @@ pub fn sealed_run_shared_fault(
 /// does, `not-signed-in`, and `host` where the app's site has no such
 /// module, the file is not a sealed module, the module stopped, or a
 /// record was not sealed by this module for this app and account (the
-/// text says which record). A host without the vault's runner (a
-/// terminal) answers "no such method".
+/// text says which record). A terminal's host (`psicl`) answers it too,
+/// from the same vault secret, where the account was signed in through
+/// the browser; signed in with a key file its vault holds no secret of
+/// the account, and the call fails `vault-locked`.
 pub fn sealed_run(
     module: &str,
     method: &str,

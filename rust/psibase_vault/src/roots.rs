@@ -14,20 +14,22 @@
 //! account's signing key, sealed to the terminal's one-time key (the
 //! owner, 2026-12-13: a terminal is trusted as a browser is). Here the
 //! roots and the master are MADE FROM P, by the same functions the
-//! browser's vault uses, and P is kept for the one other thing it is
-//! for: an app's sealed data ([`crate::sealing`]).
+//! browser's vault uses, and P is kept for the other things it is for:
+//! an app's sealed data ([`crate::sealing`]) and the records of an app's
+//! sealed module ([`crate::sealed_run`]).
 //!
 //! They are taken in ([`Roots::handed`]) and used ([`Roots::used`],
-//! [`Roots::public_key`], [`Roots::sealed`]), and that is all: they are
+//! [`Roots::public_key`], [`Roots::sealed`], [`Roots::sealed_run`]), and
+//! that is all: they are
 //! held IN MEMORY ONLY. There is no file of them and no form of them to
 //! store: nothing in this module writes or reads P or key roots, under a
 //! passphrase or otherwise. When the vault process ends they are gone,
 //! and the terminal is given P again by the next sign-in through the
 //! browser. What is also NOT here: any way to give P, a root, the
 //! master, an app's extension, an app's secret or sealing key, an app's
-//! or a child's private key, or the first-contact secret out. What is
-//! answered is a box's secret, a signature, a public key, or bytes
-//! sealed or opened.
+//! or a child's private key, a module's run key, or the first-contact
+//! secret out. What is answered is a box's secret, a signature, a public
+//! key, or bytes sealed or opened.
 
 use crate::unhex;
 use psibase_app_keys as keys;
@@ -180,6 +182,27 @@ impl Roots {
                 entropy,
             )
         }
+    }
+
+    /// Safety: the key of ONE module of `asked.app` is made here, used and
+    /// wiped ([`crate::sealed_run`]). What is answered is the records:
+    /// opened, for the vault's host to hand that module, or sealed.
+    pub fn sealed_run(
+        &self,
+        open: bool,
+        name: &str,
+        asked: &crate::sealed_run::Records,
+        entropy: &[u8],
+    ) -> Result<crate::sealed_run::Opened, String> {
+        crate::sealed_run::records(
+            &self.secret,
+            &self.chain,
+            name,
+            self.account,
+            open,
+            asked,
+            entropy,
+        )
     }
 
     /// The two PUBLIC roots, as the chain holds them: 65 + 65 bytes.

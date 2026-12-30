@@ -148,6 +148,8 @@ another network; psicl itself calls, there, only that network's own
 | `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008, 1012 and reconnecting; the node's close for the rule between two apps' hosts, after which the socket rests; the chain's head for tapos |
 | `node.rs` | HTTP (sign-in, queries, push, an app's files) and the WebSocket, over TLS or a unix socket |
 | `vaultd.rs` | the vault as its own security domain: `psicl vault serve`, a process that runs `vault.wasm` (`../psibase_vault`: no imports at all) and keeps the key files; and psicl's side of the unix socket to it |
+| `sealed_modules.rs` | a plugin's `sealed_run` and `sealed_run_shared`: the module's file from its app's site, or from another package's by the hash of its bytes; the vault process asked; and the browser host's words for what it said |
+| `sealed_run.rs` | in the vault process: a sealed module run under wasmtime on the records `vault.wasm` opened, and what it answers sealed |
 | `screen.rs` | what is on the terminal: psicl's frame around the view's region, questions, the reserved colour |
 | `tui.rs` | the terminal itself (crossterm), and the headless mode |
 | `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
@@ -172,6 +174,8 @@ says so, and when it is turned.
 ```sh
 # Every native test of the client side, in two workspaces:
 cd rust && cargo test -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault    # the screen, the vault's process, the runtime, the broker, the vault
+# One of psicl's tests asks the vault's module as the build makes it, and says "NOT RUN" without it:
+#   PSICL_VAULT_WASM=<target>/wasm32-unknown-unknown/<profile>/psibase_vault.wasm   (cargo build -p psibase_vault --target wasm32-unknown-unknown)
 # Under packages/ a native test NEEDS the host as its target: packages/.cargo/config.toml
 # builds for wasm by default, and without --target the tests are built as wasm and do not run.
 cd packages/user && cargo test -p tokens-client-plugin -p tokens-cli-view --target "$(rustc -vV | sed -n 's/host: //p')"   # the plugin and the view against a scripted host
@@ -187,6 +191,11 @@ modules of `www` (the home screen they wait for is its view), an account
 `genesis` that funds the accounts they make, and, for the count of
 `landing_many_apps.py`, the view of `contacts`. The head of each says which;
 none was turned by reading. What follows describes them as they are on head.
+
+A terminal's vault and a browser's on each other's sealed records
+(`sealed_run`): `packages/user/Vault/e2e/sealed-run.mjs` with
+`SEALED_RUN_TERMINAL`, run by hand. `packages/user/Vault/README.md`, "What
+is tested", says what it runs and what it leaves out.
 
 `wallet_test.py` boots a chain from `$PSICL_NODE` (psinode, the `psibase`
 tool, the packages), makes and funds two accounts, and checks the runtime
@@ -337,6 +346,22 @@ module asked (no argument names an app); psicl asks its vault process; and
 what goes back is a box's secret, a signature, a public key, or the sealed
 or opened bytes. psicl's own shell (Settings) is the terminal's dock: it
 may have data sealed as `home`, and as no other app.
+
+**Sealed runs** (`src/sealed_modules.rs`, `src/sealed_run.rs`;
+`packages/user/Vault/README.md`, "Sealed runs"). A plugin's `sealed_run`
+names a wasm module of its own app's site, and `sealed_run_shared` one of
+another package's by the SHA-256 of its bytes. psicl fetches the file, names
+the app (the broker's stamp) and the hash of the bytes it fetched to the
+vault process, and sends the bytes when the vault process asks. The vault
+process holds the bytes to the hash, has `vault.wasm` open the records under
+the key of that account, that app and that hash, runs the module on them
+under wasmtime, and has `vault.wasm` seal what the module answers. The
+plugin gets sealed records and the module's result, never the key or the
+opened bytes. The key is made of the account's vault secret, so it needs a
+sign-in through the browser, and a record is the browser's byte for byte:
+what either vault sealed the other opens. A locked vault runs nothing. A
+run takes at most 10 seconds, and the vault process answers nothing else
+meanwhile.
 
 While it is unlocked a key is unlocked once and signs for every psicl of
 the user after that. A key's passphrase is typed into psicl's own question

@@ -6,6 +6,7 @@
 #include <psibase/serviceEntry.hpp>
 #include <psibase/verifier.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <span>
 
@@ -19,7 +20,10 @@ extern "C"
 // This is the second verifier for the curve. The default is verify-r1; an
 // account that prefers this implementation chooses it in auth-sig
 // (psibase/verifier.hpp lists the verifiers allowed for a key). Both accept
-// and reject exactly the same claims and proofs.
+// and reject the same claims and proofs for every hash that is not 0 modulo
+// the group order n. For a hash that is (32 zero bytes or the bytes of n: no
+// input is known to hash to either), this one rejects a valid signature,
+// which verify-r1 accepts (doc/consensus/vectors/p256-checkers.json).
 //
 // A claim is a DER SubjectPublicKeyInfo and a proof is the 64-byte signature
 // r || s over the transaction hash. Only what verification needs is linked:
@@ -147,6 +151,9 @@ namespace
       // BearSSL accepts any s in [1, n-1].
       check(verifier::isLowS(std::span<const unsigned char, 64>{signature, 64}, KeyType::secp256r1),
             "signature invalid");
+      // BearSSL does not refuse r = 0, and accepts it over a hash that is 0 modulo n.
+      check(std::any_of(signature, signature + 32, [](unsigned char b) { return b != 0; }),
+            "signature invalid");
       unsigned char expanded[65];
       if (point.size() == 33)
       {
@@ -155,6 +162,12 @@ namespace
          point = expanded;
       }
       check(point[0] == 0x04, "invalid public key");
+      // BearSSL reads a coordinate that is not below p as the one that is.
+      uint32_t p[10], coordinate[10];
+      br_i31_decode(p, r1Prime, sizeof(r1Prime));
+      check(br_i31_decode_mod(coordinate, point.data() + 1, 32, p) &&
+                br_i31_decode_mod(coordinate, point.data() + 33, 32, p),
+            "invalid public key");
       br_ec_public_key key{BR_EC_secp256r1, const_cast<unsigned char*>(point.data()), point.size()};
       check(br_ecdsa_i31_vrfy_raw(br_ec_p256_m64_get(), hash, 32, &key, signature, 64) == 1, "signature invalid");
    }

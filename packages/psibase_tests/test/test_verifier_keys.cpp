@@ -612,11 +612,7 @@ TEST_CASE("verifierFor: the verifiers for a key")
    }
 }
 
-// KNOWN TO FAIL, gofractally/psibase#3410: the build of a verifier from its C++ source (`copy`)
-// holds a float type, which the code a claim names may not hold. The node refuses the claim
-// that names it in its own words, where the case expects auth-sig's "Authorization for".
-// Take this mark out in the commit that lands it: the case then passes and the mark makes it fail.
-TEST_CASE("auth-sig: a claim must name the verifier stored with the account's key", "[!shouldfail]")
+TEST_CASE("auth-sig: a claim must name the verifier stored with the account's key")
 {
    using SystemService::AuthSig::AuthSig;
    Fixture f;

@@ -17,6 +17,7 @@ if(DEFINED IS_WASM)
     # The vectors of stored code (doc/consensus/claims.md, section 5)
     configure_file(${ROOT_SOURCE_DIR}/doc/consensus/vectors/stored-code.json ${ROOT_BINARY_DIR}/stored-code.json COPYONLY)
     configure_file(data/wycheproof_ecdsa_secp256r1_sha256_p1363_test.json ${ROOT_BINARY_DIR}/wycheproof_ecdsa_secp256r1_sha256_p1363_test.json COPYONLY)
+    configure_file(${ROOT_SOURCE_DIR}/doc/consensus/vectors/p256-checkers.json ${ROOT_BINARY_DIR}/p256-checkers.json COPYONLY)
     configure_file(${ROOT_SOURCE_DIR}/doc/src/specifications/data-formats/schema-schema.json ${ROOT_BINARY_DIR}/schema-schema.json COPYONLY)
 endif()
 
