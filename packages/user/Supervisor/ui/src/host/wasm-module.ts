@@ -88,27 +88,17 @@ export const compilePlugin = async (
     return module;
 };
 
-/** One start of a compiled module. `log` is told what it writes. */
-export const startPlugin = async (
-    name: string,
-    module: WebAssembly.Module,
-    log: (line: string) => void,
-    nowMs: () => number = Date.now,
-): Promise<PluginModule> => {
-    // Set once the module is instantiated; its imports run only after.
-    const made: { memory?: WebAssembly.Memory } = {};
-    let outbox: Uint8Array[] = [];
+/**
+ * THE INERT STAND-INS for the imports of Rust's standard library in a module built for wasm32-wasip1: no file, no
+ * socket, no argument and no environment variable is behind them. `made.memory`: the module's memory, set once it
+ * is instantiated (its imports run only after). `log` is told what the module writes to its standard output and
+ * error, which is what a panic writes.
+ */
+export const inertWasi = (made: { memory?: WebAssembly.Memory }, log: (line: string) => void, nowMs: () => number = Date.now): WebAssembly.Imports => {
     const view = () => new Uint8Array(made.memory!.buffer);
     const data = () => new DataView(made.memory!.buffer);
-    const copy = (ptr: number, len: number) => view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
-    const text = (ptr: number, len: number) => new TextDecoder().decode(copy(ptr, len));
-
-    const imports: WebAssembly.Imports = {
-        psi: {
-            send: (ptr: number, len: number) => void outbox.push(copy(ptr, len)),
-            log: (ptr: number, len: number) => log(text(ptr, len)),
-            now_ms: () => BigInt(Math.floor(nowMs())),
-        },
+    const text = (ptr: number, len: number) => new TextDecoder().decode(view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0)));
+    return {
         [WASI]: {
             // Only what a panic writes: standard output and error, to the log.
             fd_write: (fd: number, iovs: number, count: number, written: number) => {
@@ -149,6 +139,30 @@ export const startPlugin = async (
                 return 0;
             },
         },
+    };
+};
+
+/** One start of a compiled module. `log` is told what it writes. */
+export const startPlugin = async (
+    name: string,
+    module: WebAssembly.Module,
+    log: (line: string) => void,
+    nowMs: () => number = Date.now,
+): Promise<PluginModule> => {
+    // Set once the module is instantiated; its imports run only after.
+    const made: { memory?: WebAssembly.Memory } = {};
+    let outbox: Uint8Array[] = [];
+    const view = () => new Uint8Array(made.memory!.buffer);
+    const copy = (ptr: number, len: number) => view().slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
+    const text = (ptr: number, len: number) => new TextDecoder().decode(copy(ptr, len));
+
+    const imports: WebAssembly.Imports = {
+        psi: {
+            send: (ptr: number, len: number) => void outbox.push(copy(ptr, len)),
+            log: (ptr: number, len: number) => log(text(ptr, len)),
+            now_ms: () => BigInt(Math.floor(nowMs())),
+        },
+        ...inertWasi(made, log, nowMs),
     };
     const instance = await WebAssembly.instantiate(module, imports);
     const exports = instance.exports as {

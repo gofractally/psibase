@@ -1,0 +1,21 @@
+[package]
+name = "transaction-maker"
+description = "The psibase library's maker of transactions for a host that is not Rust: `transaction-maker.wasm`, which the browser's supervisor loads"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib: its tests, natively. cdylib: `transaction-maker.wasm`
+# (cargo build --release -p transaction-maker --target wasm32-wasip1: the
+# target of every module that links the psibase library).
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psibase.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+psio.workspace = true

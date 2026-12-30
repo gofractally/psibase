@@ -67,7 +67,8 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    most 1 MiB together; a claim 1 to 64 bytes (`host::MAX_EVIDENCE`, `MAX_PROOF`,
    `MAX_PROOFS_TOTAL`, `MAX_CLAIM`). **A host's signer may take less, and a plugin author
    should size a proof for the smallest:** in the browser, the [legacy bridge](browser.md#signing-and-the-legacy-bridge)
-   packs the transaction through `transact`, whose `add-evidence` takes a
+   packs the transaction through `transact` (the host that makes the transaction itself
+   keeps the same bound, so that what is served does not depend on who makes it), whose `add-evidence` takes a
    proof of at most **262,144 bytes** (256 KiB) and the claims AND proofs of one
    transaction together at most **1,048,576 bytes** (`open_tx_table.rs`, `add_evidence`;
    `host/consent.ts`, `SIGNER_MAX_PROOF`, `SIGNER_MAX_EVIDENCE_BYTES`). So four proofs of

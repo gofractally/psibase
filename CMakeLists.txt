@@ -1029,6 +1029,23 @@ ExternalProject_Add(AuthDelegateClientPlugin
 # (One cargo at a time in packages/user's target directory.)
 add_dependencies(AuthDelegateClientPlugin RolesUiClientPlugins)
 
+# `transaction-maker.wasm` (packages/user/Supervisor/transaction-maker): the psibase library's maker of
+# transactions, for the browser's supervisor, which makes a client plugin's transaction with it. A plain
+# module of packages/user's workspace, built for wasm32-wasip1 as every module that links the psibase library
+# is. It goes in the Supervisor package, beside the UI.
+set(TRANSACTION_MAKER_WASM ${COMPONENT_BIN_DIR}/transaction-maker.wasm)
+ExternalProject_Add(TransactionMakerWasm
+    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
+    CONFIGURE_COMMAND   ""
+    BUILD_COMMAND       cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p transaction-maker
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/transaction_maker.wasm ${TRANSACTION_MAKER_WASM}
+    BUILD_BYPRODUCTS    ${TRANSACTION_MAKER_WASM}
+    BUILD_ALWAYS        1
+    INSTALL_COMMAND     ""
+)
+# (One cargo at a time in packages/user's target directory.)
+add_dependencies(TransactionMakerWasm AuthDelegateClientPlugin)
+
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
 
@@ -2195,11 +2212,12 @@ psibase_package(
     SERVICE supervisor
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
         SITE ${SUPERVISOR_WASM} /supervisor.wasm
+        SITE ${TRANSACTION_MAKER_WASM} /transaction-maker.wasm
         # The site is kept in Files (packages/user/Ipfs/SITES.md). The policy of the site (`_csp`) and of each
         # page that has its own (`_csp-paths`) are files of the folder, word for word what `sites` was told.
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/site-settings/_csp /_csp
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/site-settings/_csp-paths /_csp-paths
-    DEPENDS ${Supervisor_js_DEP} SupervisorWasm ${SUPERVISOR_WASM}
+    DEPENDS ${Supervisor_js_DEP} SupervisorWasm ${SUPERVISOR_WASM} TransactionMakerWasm ${TRANSACTION_MAKER_WASM}
 )
 
 psibase_package(
