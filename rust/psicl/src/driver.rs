@@ -4110,6 +4110,18 @@ impl Driver {
                     psio::to_pssz(&psibase_client_plugin::host::published::NO_VAULT),
                 );
             }
+            // Safety: the broker decided that the call is a sealed run (`sealed_run_call`): a plugin's, for
+            // its own app, with somebody signed in. For whose app and whose account it runs is the broker's
+            // word; no argument names either ([`crate::sealed_modules`]).
+            psibase_broker::broker::SEALED_RUN | psibase_broker::broker::SEALED_RUN_SHARED => {
+                let (apps, vault, tx) = (self.apps.clone(), self.vault.clone(), self.tx.clone());
+                let user = self.broker.user().to_string();
+                std::thread::spawn(move || {
+                    let result = crate::sealed_modules::run(&apps, &vault, &user, &call)
+                        .map_err(|why| anyhow!("{why}"));
+                    let _ = tx.send(Msg::Done { id, result });
+                });
+            }
             // AN APP'S OWN DATA OF THE USER, SEALED OR OPENED (`app_seal`, `app_open`): the same way. Bytes go
             // back to the module; nothing key-like ever enters a view's or a plugin's wasm.
             method if crate::appkeys::OF_THE_VAULT.contains(&method) => {
@@ -13442,6 +13454,218 @@ pub(crate) mod tests {
         assert_eq!(
             (told, sentence.starts_with(NO_CONNECTION)),
             (format!("host: {sentence}"), true)
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A plugin's sealed run ([`crate::sealed_modules`])
+
+    mod asks_for_a_sealed_run {
+        use psibase_client_plugin::host::SealedAnswer;
+        use psibase_client_plugin::{interface, Incoming, LocalFuture, Result};
+
+        interface! {
+            pub trait Api = "notes" {
+                /// `method` of notes' own sealed module `amounts`, run.
+                fn own(method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
+                /// `method` of the sealed module `prove` of tools whose bytes have `hash`, run.
+                fn shared(hash: String, method: String, records: Vec<Vec<u8>>, args: Vec<u8>) -> SealedAnswer;
+            }
+        }
+
+        struct Notes;
+
+        impl ApiHandler for Notes {
+            async fn own(
+                &self,
+                method: String,
+                records: Vec<Vec<u8>>,
+                args: Vec<u8>,
+            ) -> Result<SealedAnswer> {
+                psibase_client_plugin::host::sealed_run("amounts", &method, records, args).await
+            }
+            async fn shared(
+                &self,
+                hash: String,
+                method: String,
+                records: Vec<Vec<u8>>,
+                args: Vec<u8>,
+            ) -> Result<SealedAnswer> {
+                psibase_client_plugin::host::sealed_run_shared(
+                    "tools", "prove", &hash, &method, records, args,
+                )
+                .await
+            }
+        }
+
+        pub fn dispatcher(message: Incoming) -> LocalFuture<Result<Vec<u8>>> {
+            Box::pin(async move { api_dispatch(&Notes, &message.method, &message.body).await })
+        }
+    }
+
+    /// Notes' plugin, started in a runtime as new, is asked for `method`
+    /// (`body`: its arguments) and asks its host AS THE RUNTIME'S BINDING
+    /// ASKS: to whom, by which name and with which body is the binding's.
+    /// The driver runs until the plugin is answered, and the answer is
+    /// the binding's to read: what the plugin then answered its own
+    /// asker, or the failure whole, its kind and its words.
+    async fn a_sealed_run_asked(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        method: &str,
+        body: Vec<u8>,
+    ) -> std::result::Result<psibase_client_plugin::host::SealedAnswer, String> {
+        use asks_for_a_sealed_run::dispatcher;
+        use psibase_client_plugin::rt::testing as played;
+        played::reset();
+        played::login(dispatcher, "alice", "notes", "c0ffee");
+        played::sent();
+        played::request(dispatcher, "notes/view", 1, method, body);
+        let mut sent = played::sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let call = sent.remove(0);
+        // (The broker's plugin here is a stand-in that says what it is told to: it sends the binding's call
+        // under its own instance and number, serving nobody's request.)
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            request: number,
+            to: call.to.clone(),
+            method: call.method.clone(),
+            body: call.body.clone(),
+            on_behalf_of: None,
+            ..Envelope::default()
+        });
+        driver.broker.notify("notes", "poke", vec![]);
+        driver.settle();
+        let end = Instant::now() + Duration::from_secs(60);
+        while plugin.replies(number).is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let (how, said) = plugin.replies(number).pop().expect("no answer");
+        played::reply(dispatcher, call.request, &how, said);
+        let mut sent = played::sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let answer = sent.remove(0);
+        if answer.method == OK {
+            psio::from_pssz(&answer.body)
+                .map_err(|_| "the plugin answered no sealed answer".to_string())
+        } else {
+            Err(psio::from_pssz::<String>(&answer.body).unwrap_or_default())
+        }
+    }
+
+    /// A PLUGIN'S SEALED RUN ON A TERMINAL, WHOLE: the runtime's binding
+    /// asks (`sealed_run`, `sealed_run_shared`), the broker stamps whose
+    /// plugin it is, the driver fetches the module from its app's site
+    /// and asks the vault process, which runs it, and the binding reads
+    /// the answer: sealed records and the module's result, or the failure
+    /// with its kind and the words the browser's host has for it.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out):
+    /// the driver without an answer to the two calls (the plugin is told
+    /// there is no such method); the run made for another account than
+    /// the one signed in.
+    #[tokio::test]
+    async fn a_plugins_sealed_run_is_answered_through_the_runtimes_binding_by_the_vault_process() {
+        use crate::sealed_run::tests::{handed, hex, marked, named, texts};
+        let dir = std::env::temp_dir().join(format!("psicl-driver-sealed-{}", std::process::id()));
+        let (mut driver, plugin, home) = a_driver_at(dir, false, "alice", "notes");
+        driver.vault = VaultClient::of_a_test(&Home(home.0.clone()));
+        let key = crate::vaultd::tests::signing_key(7);
+        driver
+            .vault
+            .take_in(
+                "alice",
+                &key,
+                "a passphrase",
+                &handed("alice", 0x2a, &[7; 32]),
+            )
+            .unwrap();
+        let (amounts, _) = named(&marked(0));
+        let (prove, hash) = named(&marked(5));
+        for (site, module, bytes) in [("notes", "amounts", &amounts), ("tools", "prove", &prove)] {
+            let at = home.0.join("sites").join(site);
+            std::fs::create_dir_all(at.join("client/sealed")).unwrap();
+            std::fs::write(at.join(format!("client/sealed/{module}.wasm")), bytes).unwrap();
+            driver.apps.dev.insert(site.to_string(), at);
+        }
+        let own = |method: &str, records: &[Vec<u8>], args: &[u8]| {
+            psio::to_pssz(&(method.to_string(), records.to_vec(), args.to_vec()))
+        };
+        let shared = |hash: String, method: &str, records: &[Vec<u8>], args: &[u8]| {
+            psio::to_pssz(&(hash, method.to_string(), records.to_vec(), args.to_vec()))
+        };
+
+        let wrapped = a_sealed_run_asked(
+            &mut driver,
+            &plugin,
+            1,
+            "own",
+            own("wrap", &[], b"amount 250"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (wrapped.declined, wrapped.result.len(), wrapped.sealed.len()),
+            (0, 0, 1)
+        );
+        let revealed = a_sealed_run_asked(
+            &mut driver,
+            &plugin,
+            2,
+            "own",
+            own("reveal", &wrapped.sealed, b""),
+        )
+        .await
+        .unwrap();
+        assert_eq!(texts(&revealed.result), ["amount 250"]);
+
+        // Another package's module, named by the hash of its bytes: run for notes.
+        let by_tools = a_sealed_run_asked(
+            &mut driver,
+            &plugin,
+            3,
+            "shared",
+            shared(hex(&hash), "wrap", &[], b"by the shared module"),
+        )
+        .await
+        .unwrap();
+        let revealed = a_sealed_run_asked(
+            &mut driver,
+            &plugin,
+            4,
+            "shared",
+            shared(hex(&hash), "reveal", &by_tools.sealed, b""),
+        )
+        .await
+        .unwrap();
+        assert_eq!(texts(&revealed.result), ["by the shared module"]);
+
+        // What one module sealed the other does not open; and a file that is not the bytes of the hash named
+        // is not run. Each is the plugin's failure, of the kind `host`, in the browser's host's words.
+        let another_modules = a_sealed_run_asked(
+            &mut driver,
+            &plugin,
+            5,
+            "own",
+            own("reveal", &by_tools.sealed, b""),
+        )
+        .await;
+        assert_eq!(
+            another_modules,
+            Err("host: sealed_run: record 0 was not sealed by amounts for this app and account, or was changed".to_string())
+        );
+        let not_these_bytes = a_sealed_run_asked(
+            &mut driver,
+            &plugin,
+            6,
+            "shared",
+            shared("00".repeat(32), "wrap", &[], b"x"),
+        )
+        .await;
+        assert_eq!(
+            not_these_bytes,
+            Err(format!("host: sealed_run: tools's sealed module prove is not the build that is named: its site has {}, and {} is named", hex(&hash), "00".repeat(32)))
         );
     }
 }

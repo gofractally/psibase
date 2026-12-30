@@ -64,10 +64,13 @@ also call up to four libraries, each a sealed module that its import names by pa
 name and hash; the host fetches one when the vault says its runner lacks it, by the same
 rule. A library gets no key and no records, and the key stays the calling module's.
 
-Built in the browser's host and the browser's vault only. The interface a sealed module is
-built to, the key and the checks are in `packages/user/Vault/README.md`, "Sealed runs";
-`examples/sealed-sum` is a module in Rust. `psicl` answers "no such method": its vault runs
-no module.
+Built in both hosts. The interface a sealed module is built to, the key and the checks are
+in `packages/user/Vault/README.md`, "Sealed runs"; `examples/sealed-sum` is a module in
+Rust. In a terminal `psicl` fetches the module's file and its vault process runs it, under
+the same rules and bounds, with the key made of the same vault secret
+(`packages/user/Vault/README.md`, "In a terminal"). A record sealed in a browser opens in a
+terminal that was signed in through the browser, and the other way. A terminal signed in
+with a key file holds no vault secret, and its sealed runs fail `vault-locked`.
 
 ## What an account is called
 

@@ -116,6 +116,16 @@ pub mod method {
     /// `app-seal` (or the browser's vault) made. Gives (`bytes`) what was
     /// sealed, where it was sealed for that app, account and name.
     pub const APP_OPEN: &str = "app-open";
+    /// `bytes`: a packed [`crate::sealed_run::Records`], sealed by ONE
+    /// module of an app. Gives (`bytes`, a packed
+    /// [`crate::sealed_run::Opened`]) each as it was before it was
+    /// sealed, or which one that module did not seal for that app and
+    /// account. FOR THE VAULT'S HOST TO HAND THAT MODULE, and nobody else.
+    pub const SEALED_OPEN: &str = "sealed-open";
+    /// `bytes`: a packed [`crate::sealed_run::Records`], as a module
+    /// answered them; `entropy`: 12 bytes for each. Gives (`bytes`, a
+    /// packed `Vec<Vec<u8>>`) each sealed under that module's key.
+    pub const SEALED_SEAL: &str = "sealed-seal";
     /// Forgets the account's key roots (its signing key stays).
     pub const ROOTS_FORGET: &str = "roots-forget";
 }
@@ -364,6 +374,7 @@ fn decrypt(name: &str, passphrase: &str, file: &[u8]) -> Result<String, String> 
 
 pub mod derivation;
 pub mod roots;
+pub mod sealed_run;
 pub mod sealing;
 
 /// An account's name as its number, as `psibase_names` computes it: its
@@ -581,6 +592,26 @@ impl Vault {
                         &asked,
                         &r.entropy,
                     )?,
+                    ..Reply::default()
+                })
+            }
+            method::SEALED_OPEN | method::SEALED_SEAL => {
+                let held = self.roots.get(&r.name).ok_or_else(|| {
+                    format!(
+                        "{}: sign in to {} through the browser (`psicl login`)",
+                        roots::fault::NOT_HELD,
+                        r.name
+                    )
+                })?;
+                let asked: sealed_run::Records = psio::from_pssz(&r.bytes)
+                    .map_err(|e| format!("{}: {e}", sealed_run::fault::BAD))?;
+                let open = r.method == method::SEALED_OPEN;
+                let done = held.sealed_run(open, &r.name, &asked, &r.entropy)?;
+                Ok(Reply {
+                    bytes: match open {
+                        true => psio::to_pssz(&done),
+                        false => psio::to_pssz(&done.records),
+                    },
                     ..Reply::default()
                 })
             }

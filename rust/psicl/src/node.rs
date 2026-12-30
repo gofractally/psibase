@@ -563,6 +563,19 @@ impl FileRefused {
     pub fn of_the_sign_in(&self) -> bool {
         self.not_taken
     }
+
+    pub fn not_there(&self) -> bool {
+        !self.not_taken && self.status == reqwest::StatusCode::NOT_FOUND
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_a_test(status: u16, not_taken: bool) -> FileRefused {
+        FileRefused {
+            file: "notes/client/sealed/amounts.wasm".to_string(),
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            not_taken,
+        }
+    }
 }
 
 impl std::fmt::Display for FileRefused {

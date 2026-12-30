@@ -17,6 +17,7 @@
 //!   K(key, kind, fields…) = HMAC-SHA-256(key, u32le(1) || u8(kind) || chain[32] || account u64le || fields…)
 //!   P_S          = K(P, 4, app u64le)             the app's secret under the vault secret   (derive.ts `serviceSecret`)
 //!   settings key = K(P_S, 6, app u64le)           32 bytes, AES-256-GCM                     (derive.ts `settingsKey`)
+//!   run key      = K(P, 15, app u64le, module[32]) one module's records: `crate::sealed_run` (sealed/records.ts `sealedRunKey`)
 //!   bound data   = "psibase/vault/app-data/v1\n" || chain (64 hex) || ":" || account || "\n" || app || "\n" || name
 //!   sealed       = {"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex of ciphertext || tag>"}      (pjson text)
 //! ```
@@ -44,6 +45,8 @@ pub const DOMAIN: &str = "psibase/vault/app-data/v1";
 const SUITE: u32 = 1;
 const KIND_SERVICE: u8 = 4;
 const KIND_SETTINGS: u8 = 6;
+/// sealed/records.ts `SEALED_RUN_KIND`.
+const KIND_SEALED_RUN: u8 = 15;
 
 /// How a refusal starts, for the host to say the right thing.
 pub mod fault {
@@ -88,13 +91,15 @@ pub fn number_of(name: &str) -> u64 {
     crate::account_number::account_number_from_str(name)
 }
 
-fn k(key: &[u8; 32], kind: u8, chain: &[u8; 32], account: u64, app: u64) -> [u8; 32] {
+fn k(key: &[u8; 32], kind: u8, chain: &[u8; 32], account: u64, fields: &[&[u8]]) -> [u8; 32] {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any length is a key");
     mac.update(&SUITE.to_le_bytes());
     mac.update(&[kind]);
     mac.update(chain);
     mac.update(&account.to_le_bytes());
-    mac.update(&app.to_le_bytes());
+    for field in fields {
+        mac.update(field);
+    }
     mac.finalize().into_bytes().into()
 }
 
@@ -133,9 +138,39 @@ impl VaultSecret {
         app: u64,
         with: impl FnOnce(&[u8; 32]) -> T,
     ) -> T {
-        let mut secret = k(&self.0, KIND_SERVICE, chain, account, app);
-        let mut key = k(&secret, KIND_SETTINGS, chain, account, app);
+        let mut secret = k(&self.0, KIND_SERVICE, chain, account, &[&app.to_le_bytes()]);
+        let mut key = k(
+            &secret,
+            KIND_SETTINGS,
+            chain,
+            account,
+            &[&app.to_le_bytes()],
+        );
         secret.fill(0);
+        let said = with(&key);
+        key.fill(0);
+        said
+    }
+
+    /// Safety: the key of ONE module of an app for the account, by the
+    /// SHA-256 of the module's bytes, is made, used by `with`, and wiped.
+    /// (That it is gone from this memory afterwards is nothing a test
+    /// shows: a test reads no memory that was let go.)
+    pub(crate) fn with_run_key<T>(
+        &self,
+        chain: &[u8; 32],
+        account: u64,
+        app: u64,
+        module: &[u8; 32],
+        with: impl FnOnce(&[u8; 32]) -> T,
+    ) -> T {
+        let mut key = k(
+            &self.0,
+            KIND_SEALED_RUN,
+            chain,
+            account,
+            &[&app.to_le_bytes(), module],
+        );
         let said = with(&key);
         key.fill(0);
         said
