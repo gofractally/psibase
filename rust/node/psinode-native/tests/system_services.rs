@@ -6183,9 +6183,10 @@ fn a_transaction_signed_for_the_head_transact_answers_is_taken_after_the_pair_ch
         let signed = Rc::new(psibase::sign_transaction(transaction, head, &keys).unwrap());
         let bc = chain.block();
         bc.call_start_block().unwrap();
-        let proofs = proofs_checked(&bc, &signed);
-        if proofs.is_ok() {
-            let (_, result, _) = bc.push_shared(signed, true, true);
+        let checked = proofs_checked(&bc, &signed);
+        let proofs = checked.as_ref().map(|_| ()).map_err(String::clone);
+        if let Ok(checked) = checked {
+            let (_, result, _) = bc.push_shared(signed, Some(checked), true, true);
             result.map_err(|e| e.what()).unwrap();
         }
         chain.finish(bc);
@@ -6380,8 +6381,7 @@ fn run_billed_action(
     let checked = checked
         .map_err(|e| e.what())
         .expect("the node takes the proofs");
-    bc.proofs_checked(checked.clone());
-    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let (trace, result, _) = bc.push_shared(trx, Some(checked.clone()), true, true);
     result
         .map_err(|e| e.what())
         .expect("the transaction is applied");
@@ -11061,9 +11061,12 @@ fn budget_for(claims: usize) -> u16 {
 
 /// All the proofs of a transaction, under its budget, as a node checks
 /// them before it runs the transaction (`BlockContext::verify_proofs`):
-/// what the node said of them. Accepted, what the check left is the
-/// transaction's when `bc` runs it.
-fn proofs_checked(bc: &BlockContext, trx: &SignedTransaction) -> Result<(), String> {
+/// what the node said of them. Accepted, what the check left: handed to
+/// `bc` with the transaction, it is the transaction's when `bc` runs it.
+fn proofs_checked(
+    bc: &BlockContext,
+    trx: &SignedTransaction,
+) -> Result<psinode_native::block_context::ProofsChecked, String> {
     let (_, checked) = bc.verify_proofs(
         trx.transaction.bytes(),
         &trx.proofs,
@@ -11072,9 +11075,7 @@ fn proofs_checked(bc: &BlockContext, trx: &SignedTransaction) -> Result<(), Stri
         &[],
         StatedGas::Held,
     );
-    checked
-        .map(|checked| bc.proofs_checked(checked))
-        .map_err(|e| e.what())
+    checked.map_err(|e| e.what())
 }
 
 /// One transaction of one action in a block of its own at `now + 1`, its
@@ -11121,8 +11122,9 @@ fn run_emitting(
         claimBudget: budget_for(keys.len()),
     };
     let trx = Rc::new(signed_naming(named, &head.blockId, tapos, vec![act], keys));
-    let proofs = proofs_checked(&bc, &trx);
-    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let checked = proofs_checked(&bc, &trx);
+    let proofs = checked.as_ref().map(|_| ()).map_err(String::clone);
+    let (trace, result, _) = bc.push_shared(trx, checked.ok(), true, true);
     let answer = result.map_err(|e| e.what()).map(|_| {
         let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
         let results: Vec<Vec<u8>> = if answer.is_empty() {
@@ -11707,8 +11709,9 @@ fn run_claiming(
         proofs: vec![Signs::P256(key).proof(&signed).into()],
         subjectiveData: None,
     });
-    let proofs = proofs_checked(&bc, &trx);
-    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let checked = proofs_checked(&bc, &trx);
+    let proofs = checked.as_ref().map(|_| ()).map_err(String::clone);
+    let (trace, result, _) = bc.push_shared(trx, checked.ok(), true, true);
     let answer = result.map_err(|e| e.what()).map(|_| {
         let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
         let results: Vec<Vec<u8>> = if answer.is_empty() {
@@ -19662,8 +19665,9 @@ fn run_all_claims_traced(
         proofs,
         subjectiveData: None,
     });
-    let proofs = proofs_checked(&bc, &trx);
-    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let checked = proofs_checked(&bc, &trx);
+    let proofs = checked.as_ref().map(|_| ()).map_err(String::clone);
+    let (trace, result, _) = bc.push_shared(trx, checked.ok(), true, true);
     let answers = result.map_err(|e| e.what()).map(|_| {
         let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
         if answer.is_empty() {

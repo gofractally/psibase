@@ -866,6 +866,12 @@ pub fn validate_delta_commit_signature(
 /// too, by `check_before_runs`; what loading a claim's code says (V4, the
 /// pages it is made with) and what a run of it says are not.
 ///
+/// WITH THE TRACES IT ANSWERS WHAT THE CHECK OF EACH TRANSACTION'S PROOFS
+/// LEFT, in the block's order, for `BlockContext::exec_all_in_block` to
+/// hand to each transaction's run (4.2, G6): `None` where this node made
+/// no check of proofs (it takes the producers' word, or the block came
+/// without its proofs section).
+///
 /// THIS DOOR ASKS NOTHING OF A TRANSACTION ITSELF. Every check of 4.3,
 /// the count of its proofs against its claims (B0a) among them, is asked
 /// by the one function that has their order and their words
@@ -880,10 +886,14 @@ pub fn validate_transaction_signatures(
     bc: &BlockContext,
     block: &Block,
     revision: &ConstRevisionPtr,
-) -> Result<Vec<TransactionTrace>> {
+) -> Result<(
+    Vec<TransactionTrace>,
+    Option<Vec<crate::block_context::ProofsChecked>>,
+)> {
     let verify_bc = BlockContext::new_read_only(system_context, revision.clone())?;
     verify_bc.start(Some(block.header.time), AccountNumber::default(), 0, 0)?;
     let mut traces = Vec::new();
+    let mut checks = Vec::new();
     block
         .check_sections()
         .map_err(|e| Error::msg(e.to_string()))?;
@@ -907,7 +917,7 @@ pub fn validate_transaction_signatures(
         for transaction in &block.transactions {
             verify_bc.check_before_runs(transaction.bytes(), None)?;
         }
-        return Ok(traces);
+        return Ok((traces, None));
     };
     for (transaction, proofs) in block.transactions.iter().zip(proofs) {
         // Rust only: a node that takes the producers' word for the proofs
@@ -950,10 +960,16 @@ pub fn validate_transaction_signatures(
         )?;
         traces.extend(ran);
         // What the check left is the transaction's when the block's
-        // transactions are executed (G6).
-        bc.proofs_checked(checked?);
+        // transactions are executed (G6): answered at the transaction's
+        // place in the block, and handed to its run by that place.
+        checks.push(checked?);
     }
-    Ok(traces)
+    // (A node that takes the producers' word made no check and answers
+    // none: each transaction it runs comes with none.)
+    let checks = system_context
+        .verifies_transaction_proofs()
+        .then_some(checks);
+    Ok((traces, checks))
 }
 
 /// How long a run of blocks is executed before the block in hand is
@@ -1314,10 +1330,10 @@ fn execute_checked_block_state(
         if body_checked {
             ctx.body_was_checked(block.block.header.trxHash);
         }
-        let proof_traces =
+        let (proof_traces, checked) =
             validate_transaction_signatures(system_context, &ctx, &block.block, prev_revision)?;
         phase(2, &mut since);
-        let executed = ctx.exec_all_in_block();
+        let executed = ctx.exec_all_in_block(checked);
         traces = std::mem::take(&mut *ctx.transaction_traces.borrow_mut());
         executed?;
         phase(3, &mut since);
@@ -5755,14 +5771,15 @@ impl ForkDb {
             || bc.call_preverify(&trx.transaction, &trx.proofs),
             StatedGas::Held,
         )?;
-        match checked {
-            Ok(checked) => bc.proofs_checked(checked),
+        let checked = match checked {
+            Ok(checked) => checked,
             // The trace has the error and the rejection was notified
             // ("Don't give a false positive").
             Err(_) => return Ok(None),
-        }
-        // A failure is in the trace, and the rejection was notified.
-        match bc.push_shared(trx, true, true) {
+        };
+        // What the check left goes with the transaction into its run. A
+        // failure is in the trace, and the rejection was notified.
+        match bc.push_shared(trx, Some(checked), true, true) {
             // Nothing was applied and the transaction is as it was taken.
             (_trace, Err(Error::Deferred(why)), Some(trx)) => {
                 let id = psibase::sha256(trx.transaction.bytes());

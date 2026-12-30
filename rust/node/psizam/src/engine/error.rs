@@ -338,6 +338,11 @@ mod tests {
             .max_memory_size(1 << 16);
         let mut config = Config::new();
         config.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+        // A process takes its traps one way, and the engine refuses a second
+        // (it panics where an engine is made): this crate's engines take
+        // them as Unix signals on macOS too (`engine_config`), and its
+        // tests run in one process.
+        config.macos_use_mach_ports(false);
         let engine = Engine::new(&config).unwrap();
         let module = Module::new(&engine, module).unwrap();
         let mut store = Store::new(&engine, ());
