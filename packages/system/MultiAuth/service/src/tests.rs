@@ -465,6 +465,42 @@ fn direct_needs_the_keys_of_n_distinct_approvers(
     Ok(())
 }
 
+// A HELD MEMBER'S KEY IS NO APPROVAL. While the accounts service holds a
+// member that is an account (`accounts::freeze`), the service asks who
+// decides for the member, which is the accounts service, and that says
+// no: the member's key counts for nothing, the other members carry what
+// they carry without it, and once the member is released its key counts
+// again. FAULT: the member's auth service is asked whatever the hold (a
+// held account still acts for the accounts it is a member of).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_held_members_key_is_no_approval(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [a, b, c, _] = four_keyed(&chain);
+    role(&chain, BOARD, &[ALICE, BOB, CAROL], 2);
+    let no = no_authority(BOARD);
+    let accounts_service = || accounts::Wrapper::pack_from(accounts::SERVICE);
+
+    ok(push(
+        &chain,
+        vec![accounts_service().freeze(vec![ALICE], None)],
+        &[],
+    ));
+    refused(push(&chain, vec![mint(BOARD, 511)], &[&a, &b]), &no);
+    assert_eq!(issuer_of(&chain, 511), None);
+    // the two others, and with the held member's key beside theirs
+    ok(push(&chain, vec![mint(BOARD, 511)], &[&b, &c]));
+    ok(push(&chain, vec![mint(BOARD, 512)], &[&a, &b, &c]));
+    assert_eq!(issuer_of(&chain, 512), Some(BOARD));
+
+    ok(push(
+        &chain,
+        vec![accounts_service().unfreeze(vec![ALICE], None)],
+        &[],
+    ));
+    ok(push(&chain, vec![mint(BOARD, 513)], &[&a, &b]));
+    assert_eq!(issuer_of(&chain, 513), Some(BOARD));
+    Ok(())
+}
+
 // A KEY TWO MEMBERS SHARE IS ONE MEMBER ON THE DIRECT PATH AND TWO SEATS ON
 // A PROPOSAL. FAULT, directly: approvers are counted as accounts (or as
 // members) without regard to the claim that satisfied them, so one key

@@ -16,7 +16,19 @@ pub struct Account {
     pub txSequence: u32,
     /// Primary name encoded as 24 padded base-38 digits.
     pub fullName: u128,
+    /// Bit 0 ([`HELD`]): the account is held by administration. The
+    /// other bits are reserved and 0.
+    pub state: u8,
 }
+
+/// The bit of [`Account::state`] that says the account is held by
+/// administration (`freeze` sets it, `unfreeze` clears it). While it is
+/// set nothing can be done as the account: `decider` answers `accounts`
+/// for it, which says no to every question of authority. Reading stays
+/// open: a held account still signs in, and its auth service, its
+/// `authSequence` and the rows other services keep for it are as they
+/// were.
+pub const HELD: u8 = 1;
 
 impl Account {
     pub fn display_name(&self) -> String {
@@ -66,7 +78,7 @@ pub enum NewAccountMode {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::*;
-    use crate::AccountNumber;
+    use crate::{services::transact::ServiceMethod, AccountNumber, Claim};
 
     #[action]
     fn init() {
@@ -93,8 +105,9 @@ mod service {
         unimplemented!()
     }
 
-    /// Records `sequence` as the account's last and returns its auth
-    /// service (gofractally/psibase#2512). Only `transact` may call it.
+    /// Records `sequence` as the account's last and returns who decides
+    /// for it, as `decider` does (gofractally/psibase#2512). Only
+    /// `transact` may call it.
     #[action]
     fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
         unimplemented!()
@@ -110,8 +123,25 @@ mod service {
         unimplemented!()
     }
 
+    /// The account's auth service: the service it chose to manage it,
+    /// held or not. Whoever asks in order to have a question of
+    /// authority answered asks `decider` instead.
+    ///
+    /// Aborts if the account does not exist.
     #[action]
     fn getAuthOf(account: AccountNumber) -> AccountNumber {
+        unimplemented!()
+    }
+
+    /// Who decides what may be done as the account: its auth service,
+    /// or `accounts` itself while the account is held (`HELD`). Every
+    /// service that asks another account's auth service for a decision
+    /// (`checkAuthSys`, `isAuthSys`, `isRejectSys`, `getDlgsSys`) asks
+    /// the service this names.
+    ///
+    /// Aborts if the account does not exist.
+    #[action]
+    fn decider(account: AccountNumber) -> AccountNumber {
         unimplemented!()
     }
 
@@ -132,13 +162,60 @@ mod service {
         unimplemented!()
     }
 
+    /// Holds each account: sets `HELD` in its row and emits `froze`
+    /// for each account that was not held. Nothing else of the row
+    /// changes: the auth service and `authSequence` stay, so sign-ins
+    /// made before go on reading. The sender must be `accounts`.
+    ///
+    /// Aborts if an account does not exist.
     #[action]
     fn freeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         unimplemented!()
     }
 
+    /// Releases each account that is held: clears `HELD` and emits
+    /// `unfroze`. The sender must be `accounts`.
     #[action]
     fn unfreeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
+        unimplemented!()
+    }
+
+    /// The auth interface, as `accounts` answers it for an account that
+    /// is held (see `decider`): no. Asked by `transact`,
+    /// which refuses the action on a no, it aborts with the reason in
+    /// words; any other asker is answered `false`.
+    #[action]
+    fn checkAuthSys(
+        flags: u32,
+        sender: AccountNumber,
+        action: ServiceMethod,
+        claims: Vec<Claim>,
+    ) -> bool {
+        unimplemented!()
+    }
+
+    /// Aborts: `accounts` is no account's auth service.
+    #[action]
+    fn canAuthUserSys(user: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Nobody stands behind a held account.
+    #[action]
+    fn getDlgsSys(sender: AccountNumber) -> Vec<AccountNumber> {
+        unimplemented!()
+    }
+
+    /// No set of authorizers is enough for a held account.
+    #[action]
+    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
+        unimplemented!()
+    }
+
+    /// No set of rejecters decides for a held account either: what was
+    /// staged as it waits for the release.
+    #[action]
+    fn isRejectSys(sender: AccountNumber, rejecters: Vec<AccountNumber>) -> bool {
         unimplemented!()
     }
 

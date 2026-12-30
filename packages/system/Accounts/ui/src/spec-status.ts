@@ -89,7 +89,7 @@ const LIVE = "packages/system/Accounts/ui/src/hooks-live.ts";
 const PAGE = "packages/system/Accounts/ui/src/page.ts";
 /** A page talks only to its own app's plugin: so each read of another app is a call the accounts plugin makes. */
 const ONLY_OWN = at("doc/src/specifications/app-architecture/client-plugins.md", ["A view talks only to its own app's client plugin."]);
-const ONE_SLOT = at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName)"], "the account row: ONE auth service, no owner, no manager");
+const ONE_SLOT = at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)"], "the account row: ONE auth service, no owner, no manager");
 const SLOTS = "an owner slot and a manager slot on the account";
 const SLOTS_NEEDS =
     "accounts service: two slots on the account row in place of the one `authService`, each naming an account or an auth service (owner: the last word, and the only one that sets either slot; manager: everything else), `setOwner` and `setManager` authorized by the owner, and both in `getAccount`. Transact asks the manager's auth for an account's actions and the owner's for these two. This changes a declared row and action of a system service: ask before a chain is meant to live.";
@@ -186,7 +186,7 @@ export const SPEC: SpecRow[] = [
         where: "inviter of an account, readable by others",
         needs: "An invite service, with a query of the inviter by account. No invite service is in this tree, and the account row keeps no inviter.",
         hooks: ["watchProfile"],
-        evidence: [said("no invite service is in this tree"), at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName)"], "the account row keeps no inviter")],
+        evidence: [said("no invite service is in this tree"), at(ACCOUNTS_HPP, ["struct Account", "PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)"], "the account row keeps no inviter")],
     },
     {
         id: "profile.kind",

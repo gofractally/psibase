@@ -1358,7 +1358,7 @@ pub mod service {
                 if !accounts::Wrapper::call().exists(member) {
                     return false;
                 }
-                let auth = accounts::Wrapper::call().getAuthOf(member);
+                let auth = accounts::Wrapper::call().decider(member);
                 AuthWrapper::call_to(auth).checkAuthSys(
                     flags,
                     member,

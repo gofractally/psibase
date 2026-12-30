@@ -298,8 +298,7 @@ refused also ends the sign-ins made before.
 
 | The account's auth service  | What ends the account's sign-ins                                |
 | --------------------------- | --------------------------------------------------------------- |
-| any                         | `accounts::setAuthServ`, also to the same service; a freeze or  |
-|                             | an unfreeze of the account by the accounts service              |
+| any                         | `accounts::setAuthServ`, also to the same service               |
 | `auth-sig`                  | a replaced key (`setActive`; a change of the owner key, when it |
 |                             | is requested; the keys a recovery partner installs); `freeze`;  |
 |                             | a pause, by `pause` or by the request of any change             |
@@ -334,6 +333,10 @@ other account's:
 - The producers' joint account (`producers+3`) is entered by enough of the producers, each
   with its own account's keys. A change of the producers, or of a producer's keys, does not
   move the account's number.
+- A hold of the account by the accounts service (`accounts::freeze`). A hold stops acting,
+  not reading: nothing can be done as the account until `accounts::unfreeze`, and neither the
+  hold nor its release moves the account's number or changes its auth service, so its
+  sign-ins go on and it takes new ones under the same keys.
 - What an open socket of `x-events` subscribed to under ANOTHER TOKEN OF THE SAME ACCOUNT
   than the one it is held to. A socket is held to one token, its last, and is closed when that
   one ends (above). Where the socket has since been given another token of the account (the

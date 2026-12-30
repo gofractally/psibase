@@ -1,6 +1,6 @@
 //! The `auth-delg` service: an account's authority is its owner's. The
 //! Rust form of `../../src/AuthDelegate.cpp`: the same table, rows, order
-//! of checks and texts.
+//! of checks and texts, except what that file marks `TODO(cpp-catch-up)`.
 
 #[psibase::service_tables]
 pub mod tables {
@@ -92,7 +92,7 @@ pub mod service {
         let _entered = enter();
         let owner = checked_owner(sender);
         unsafe { RUNNING = false }
-        let auth = accounts::Wrapper::call().getAuthOf(owner);
+        let auth = accounts::Wrapper::call().decider(owner);
         // The owner's service decides, with what a node's gateway added to
         // the question as it came: `flags` whole and the sign-in.
         AuthWrapper::call_to(auth).checkAuthSys(flags, owner, action, claims, signedIn)
@@ -130,7 +130,7 @@ pub mod service {
             return false;
         }
         unsafe { RUNNING = false }
-        let auth = accounts::Wrapper::call().getAuthOf(owner);
+        let auth = accounts::Wrapper::call().decider(owner);
         AuthWrapper::call_to(auth).isAuthSys(owner, vec![owner], method)
     }
 
@@ -290,7 +290,7 @@ pub mod service {
             if accounts::Wrapper::call().getAuthOf(account) != get_service() {
                 abort_message(&format!("{} is no longer an owned account", account));
             }
-            let owner_auth = accounts::Wrapper::call().getAuthOf(owner);
+            let owner_auth = accounts::Wrapper::call().decider(owner);
             // A shared account sends what its members approved in a transaction
             // that carries no key of theirs: the question below has no answer there.
             if owner_auth == SHARED_ACCOUNTS {
