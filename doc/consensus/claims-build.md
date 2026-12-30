@@ -9572,9 +9572,9 @@ changed or does not compile. So Hc holds, of each:
   of A BUILD FOLDER THAT WAS NOT CLEANED holds from this change on for those four as
   well: such a folder keeps the C++ modules and schemas at its top that its last default
   build left, until `wasm-tests` builds the modules again. Nothing reads the schemas.
-  TWO MORE SINCE: `Accounts` and `AuthDelegate` are packed in their Rust form, and their C++
-  form is built as that of those four is, by `wasm-tests` alone and with no schema. Either
-  form of the two can be chosen (`-DPSIBASE_FORM_Accounts=cpp`).
+  THREE MORE SINCE: `Accounts`, `AuthDelegate` and `Transact` are packed in their Rust form,
+  and their C++ form is built as that of those four is, by `wasm-tests` alone and with no
+  schema. Either form of the three can be chosen (`-DPSIBASE_FORM_Transact=cpp`).
 - `programs/snapshot`, A THIRD LOADER, WHICH CHECKS BY ITSELF (`psibase-create-snapshot`
   and `psibase-load-snapshot`: programs the tester runs, linked to its library; read).
   They check producers' signatures themselves. They build an auth state of their own in

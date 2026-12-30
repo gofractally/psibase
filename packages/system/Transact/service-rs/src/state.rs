@@ -13,6 +13,7 @@ use psibase::services::transact::auth_interface::{
 use psibase::services::transact::Gateway;
 use psibase::services::{accounts, cpu_limit, events};
 use psibase::*;
+use psio::PsszView;
 use std::collections::BTreeMap;
 
 const TRANSACT: AccountNumber = account!("transact");
@@ -598,10 +599,10 @@ pub fn set_work(sender: AccountNumber, work: bool) {
 }
 
 // The transaction being run, as it was given
-static mut TRX_DATA: Option<Vec<u8>> = None;
+static mut TRX_DATA: Option<&'static [u8]> = None;
 
 pub fn transaction_bytes() -> Option<&'static [u8]> {
-    unsafe { TRX_DATA.as_deref() }
+    unsafe { TRX_DATA }
 }
 
 pub fn in_transaction() -> bool {
@@ -662,11 +663,30 @@ pub fn take_applied() -> (Vec<AccountNumber>, Checksum256) {
 
 // ---------------------------------------------------------------------
 
-fn is_start_block(trx: &Transaction) -> bool {
-    trx.actions.len() == 1
-        && trx.actions[0].sender.value == 0
-        && trx.actions[0].service == TRANSACT
-        && trx.actions[0].method == MethodNumber::from("startBlock")
+fn sender_of(act: PsszView<'_, Action>) -> AccountNumber {
+    AccountNumber::new(act.sender().value().get())
+}
+
+fn without_data(act: PsszView<'_, Action>) -> Action {
+    Action {
+        sender: sender_of(act),
+        service: AccountNumber::new(act.service().value().get()),
+        method: MethodNumber::new(act.method().value().get()),
+        rawData: Vec::new(),
+    }
+}
+
+fn is_only_action(trx: PsszView<'_, Transaction>, sender: AccountNumber, method: &str) -> bool {
+    let actions = trx.actions();
+    if actions.len() != 1 {
+        return false;
+    }
+    let act = without_data(actions.get(0));
+    act.sender == sender && act.service == TRANSACT && act.method == MethodNumber::from(method)
+}
+
+fn is_start_block(trx: PsszView<'_, Transaction>) -> bool {
+    is_only_action(trx, AccountNumber::new(0), "startBlock")
 }
 
 /// THE ONE TRANSACTION THAT NAMES THE BILLING SERVICE
@@ -679,11 +699,8 @@ fn is_start_block(trx: &Transaction) -> bool {
 /// recorded as applied, and the service it names is started. Whoever sends
 /// it must pass as `transact`; the same action from another sender, or
 /// beside another action, is an ordinary transaction.
-fn is_set_billing_service(trx: &Transaction) -> bool {
-    trx.actions.len() == 1
-        && trx.actions[0].sender == TRANSACT
-        && trx.actions[0].service == TRANSACT
-        && trx.actions[0].method == MethodNumber::from("setBillingService")
+fn is_set_billing_service(trx: PsszView<'_, Transaction>) -> bool {
+    is_only_action(trx, TRANSACT, "setBillingService")
 }
 
 fn id_text(id: &Checksum256) -> String {
@@ -946,15 +963,15 @@ fn save_event_merkle_root(indexer: AccountNumber) {
 ///
 /// A transaction with no claim states nothing: 0, and no row is read for
 /// it. (A node refuses one that states a budget: `claims.md`, section 7.)
-fn stated_proof_gas(trx: &Transaction) -> u64 {
-    if trx.claims.is_empty() {
+fn stated_proof_gas(tapos: &Tapos, claims: &[Claim]) -> u64 {
+    if claims.is_empty() {
         return 0;
     }
     // (`check_tapos` has refused a transaction that names no block)
     let named = status()
         .head
         .as_ref()
-        .and_then(|head| psibase::named_block(head.header.blockNum, trx.tapos.refBlockIndex));
+        .and_then(|head| psibase::named_block(head.header.blockNum, tapos.refBlockIndex));
     let Some(named) = named else {
         abort_message(NO_BLOCK)
     };
@@ -964,7 +981,7 @@ fn stated_proof_gas(trx: &Transaction) -> u64 {
         .record();
     claim_gas::gas(
         claim_gas::in_force(&record, Some(named)).limit,
-        trx.tapos.claimBudget,
+        tapos.claimBudget,
     )
 }
 
@@ -982,11 +999,14 @@ pub fn process_transaction(
     let mut results: Vec<Vec<u8>> = Vec::new();
     // Canonical, and no members this build does not know: they would be
     // part of the transaction's id and ignored by its execution.
-    let Ok(trx) = exact_pssz::<Transaction>(bytes) else {
+    let Ok(trx) = PsszView::<Transaction>::new_strict(bytes) else {
         abort_message("transaction has invalid format")
     };
     unsafe {
-        TRX_DATA = Some(bytes.to_vec());
+        // SAFETY: the caller holds `bytes` until this function returns, and
+        // this function takes the reference away before it does. An abort
+        // ends the instance.
+        TRX_DATA = Some(std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()));
         // A reading kept from an earlier transaction is not this one's
         BILLING_SERVICE = None;
         STARTED_WITH = None;
@@ -997,15 +1017,16 @@ pub fn process_transaction(
     let opened = open_storage_window();
     let id = sha256(bytes);
 
-    check(!trx.actions.is_empty(), "transaction has no actions");
-    let trx_sender = trx.actions[0].sender;
-    let tapos = &trx.tapos;
-    let claims = &trx.claims;
+    let actions = trx.actions();
+    check(!actions.is_empty(), "transaction has no actions");
+    let trx_sender = sender_of(actions.get(0));
+    let tapos = &psio::from_pssz_trusted::<Tapos>(trx.tapos().bytes());
+    let claims = &psio::from_pssz_trusted::<Vec<Claim>>(trx.claims().bytes());
 
-    let start_block = is_start_block(&trx);
+    let start_block = is_start_block(trx);
     // (from here to the end of the transaction `billing()` answers none
     // for these two)
-    unsafe { UNBILLED = start_block || is_set_billing_service(&trx) }
+    unsafe { UNBILLED = start_block || is_set_billing_service(trx) }
     let enforce_auth = check_tapos(&id, tapos, speculative, start_block);
 
     // NO TRANSACTION IS APPLIED TWICE, and that is settled HERE, check and
@@ -1043,7 +1064,7 @@ pub fn process_transaction(
                 payer: trx_sender,
                 actor: trx_sender,
                 netBytes: bytes.len() as u32,
-                claimGas: stated_proof_gas(&trx),
+                claimGas: stated_proof_gas(tapos, claims),
                 blockNum: current.blockNum,
                 blockTime: current.time,
             };
@@ -1062,11 +1083,12 @@ pub fn process_transaction(
         }
     }
 
-    for (index, act) in trx.actions.iter().enumerate() {
+    for (index, act) in actions.iter().enumerate() {
+        let named = without_data(act);
         if enforce_auth {
             let first = index == 0;
             check_auth(
-                act,
+                &named,
                 claims,
                 first,
                 false,
@@ -1075,7 +1097,13 @@ pub fn process_transaction(
             );
         }
 
-        let result = call_action(act);
+        let result = call_or_abort(
+            named.sender,
+            named.service,
+            named.method,
+            act.rawData().bytes(),
+            0,
+        );
         if !result.is_empty() {
             results.resize(index + 1, Vec::new());
             results[index] = result;
@@ -1086,7 +1114,7 @@ pub fn process_transaction(
         unsafe { STORED_BY_ACTION.push(stored) };
     }
     if !results.is_empty() {
-        results.resize(trx.actions.len(), Vec::new());
+        results.resize(actions.len(), Vec::new());
     }
 
     // The last action has returned: the window is closed. The callbacks
@@ -1097,9 +1125,10 @@ pub fn process_transaction(
     unsafe {
         APPLIED_ID = id;
         APPLIED_SENDERS.clear();
-        for act in &trx.actions {
-            if act.sender.value != 0 {
-                APPLIED_SENDERS.push(act.sender);
+        for act in actions.iter() {
+            let sender = sender_of(act);
+            if sender.value != 0 {
+                APPLIED_SENDERS.push(sender);
             }
         }
     }

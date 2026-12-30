@@ -158,12 +158,7 @@ psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Prod
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
     REFUSED "the C++ form has no action holdCode, releaseCode, setEntry or authEntry")
 
-# TODO, the Rust form of Transact: it traps on a transaction of 8 MiB, the most
-# a block may hold, and refuses one of 16 MiB; the C++ form reads a transaction
-# where it lies and runs both. It also refuses a transaction larger than its
-# memory in other words. The cases "Test transaction size" and "push_transaction:
-# the largest transactions a chain accepts" of Transact-test.cpp fail on it.
-psibase_service_form(Transact DEFAULT cpp CRATE transact-service PACKAGE TransactService)
+psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService)
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 
