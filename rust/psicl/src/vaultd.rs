@@ -308,6 +308,20 @@ impl Wasm {
 /// (`VaultClient::ask`). `stop` is the one thing still said to it.
 pub(crate) const VERSION: u32 = 3;
 
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+fn unanswered(error: std::io::Error) -> anyhow::Error {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    if matches!(error.kind(), WouldBlock | TimedOut) {
+        anyhow!(
+            "host: the vault process did not answer within {} seconds. It still runs, and its keys are as they were; whether the request was done is not known",
+            ANSWER_WAIT.as_secs()
+        )
+    } else {
+        anyhow!("host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs")
+    }
+}
+
 /// What psicl says of a vault process of another version.
 fn other_version(theirs: Option<u32>) -> String {
     let theirs = theirs.map_or("an older one".to_string(), |version| version.to_string());
@@ -1623,11 +1637,10 @@ impl VaultClient {
             });
         }
         let mut stream = self.connect()?;
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        stream.set_read_timeout(Some(ANSWER_WAIT))?;
         // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
-        let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
-        write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
-        let frame = read_frame(&mut stream).map_err(gone)?;
+        write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(unanswered)?;
+        let frame = read_frame(&mut stream).map_err(unanswered)?;
         psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
 
@@ -4593,6 +4606,41 @@ pub(crate) mod tests {
             let _ = super::read_frame(stream);
         });
         assert_eq!(played.told_to_stop(), super::Stopped::NoAnswer);
+    }
+
+    /// A PROCESS THAT DOES NOT ANSWER IS NOT SAID TO HAVE ENDED. One that
+    /// takes a request and stays silent still runs: psicl says so after
+    /// its wait, and that the keys are as they were. One that closes the
+    /// connection with no answer may run on or be gone: psicl says which
+    /// command tells.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out):
+    /// both said in the words of a closed connection; both said as "the
+    /// vault process ended: its keys are locked again".
+    #[test]
+    fn a_vault_process_that_does_not_answer_in_time_is_said_to_run_on_and_one_that_closes_is_not_said_to_have_ended(
+    ) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let silent = Played::with("slow", move |stream| {
+            let _ = super::read_frame(stream);
+            let _ = held.recv();
+        });
+        let since = std::time::Instant::now();
+        let slow = super::VaultClient::new(&silent.0).status().unwrap_err();
+        assert_eq!(
+            format!("{slow:#}"),
+            "host: the vault process did not answer within 30 seconds. It still runs, and its keys are as they were; whether the request was done is not known"
+        );
+        assert!(since.elapsed() >= super::ANSWER_WAIT);
+        drop(release);
+
+        let closes = Played::with("closed", |stream| {
+            let _ = super::read_frame(stream);
+        });
+        let closed = super::VaultClient::new(&closes.0).status().unwrap_err();
+        assert_eq!(
+            format!("{closed:#}"),
+            "host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs"
+        );
     }
 
     /// What comes back is nothing this psicl reads as an answer: not known
