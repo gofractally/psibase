@@ -187,14 +187,22 @@ export const spendable = (wallet: Wallet) =>
 
 // FUEL is not the token service's: it is the escrow the network's billing
 // service holds for an account under a kind of its own
-// (`psibase::services::virtual_server`: SERVICE, KIND_FUEL). The wallet
-// tells that one escrow apart by both, to word it.
-export const BILLING_SERVICE = "vserver";
+// (`psibase::services::virtual_server`: KIND_FUEL). The wallet tells that
+// one escrow apart by both, to word it. WHICH ACCOUNT BILLS is the
+// chain's to say (`transact`'s own setting, which the token service's
+// query side answers as `billingService`): no account is named here, and
+// each function below is given it (`bills`). Nothing, or an empty name:
+// nobody bills, and no escrow is fuel.
 export const FUEL_KIND = 31;
 
-/** Whether an escrow is the fuel the billing service holds for an account. */
-export const isFuel = (held: { custodian: string; kind: number }) =>
-    held.custodian === BILLING_SERVICE && held.kind === FUEL_KIND;
+/**
+ * Whether an escrow is the fuel the billing service (`bills`) holds for an
+ * account.
+ */
+export const isFuel = (
+    held: { custodian: string; kind: number },
+    bills: string | null | undefined,
+) => !!bills && held.custodian === bills && held.kind === FUEL_KIND;
 
 /**
  * FUEL IS IN TWO PLACES (gofractally/psibase#2408). The billing service
@@ -210,17 +218,22 @@ export const isFuel = (held: { custodian: string; kind: number }) =>
  * each said (`credit`, `waiting`). The escrow's amount is the live
  * wallet's, which is kept current; the credit is the billing service's
  * word, read when the wallet's page asked. With nothing from the billing
- * service the wallet is given as it is.
+ * service the wallet is given as it is; and so it is where no account is
+ * named as the one that bills (`bills`: the account that said `fuel`).
  */
-export const withFuelCredit = (wallet: Wallet, fuel: Fuel | undefined): Wallet => {
-    if (!fuel) return wallet;
+export const withFuelCredit = (
+    wallet: Wallet,
+    fuel: Fuel | undefined,
+    bills: string | null | undefined,
+): Wallet => {
+    if (!fuel || !bills) return wallet;
     const precision = fuel.credit.split(".")[1]?.length ?? 0;
     const isIt = (h: { custodian: string; kind: number; tag: Tag; tokenId: number }) =>
-        isFuel(h) && h.tag === NO_TAG && h.tokenId === fuel.token;
+        isFuel(h, bills) && h.tag === NO_TAG && h.tokenId === fuel.token;
     const escrow = wallet.heldForMe.find(isIt);
     const waiting = escrow?.amount ?? fuel.waiting;
     const entry = {
-        custodian: BILLING_SERVICE,
+        custodian: bills,
         account: wallet.user,
         tokenId: fuel.token,
         kind: FUEL_KIND,

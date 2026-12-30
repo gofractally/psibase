@@ -1652,7 +1652,7 @@ impl Node {
     fn apply_typed(&mut self, block: &Block) -> Result<Checksum256, psinode_native::error::Error> {
         let bc = self.context(false, Some(block));
         bc.start_block(block.clone())?;
-        bc.exec_all_in_block()?;
+        bc.exec_all_in_block(None)?;
         let (revision, id) =
             bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
         self.revision = revision;
@@ -1675,7 +1675,7 @@ impl Node {
         let bc = self.context(false, Some(block));
         bc.start_block(block.clone()).map_err(|e| e.to_string())?;
         change(&bc);
-        bc.exec_all_in_block().map_err(|e| e.to_string())?;
+        bc.exec_all_in_block(None).map_err(|e| e.to_string())?;
         let (revision, id) = bc
             .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
             .map_err(|e| e.to_string())?;
@@ -2569,7 +2569,7 @@ fn a_block_given_up_leaves_nothing_and_forks_have_their_own_events() {
         let (_, result) = bc.push_transaction(transaction(1000 + n), true, true);
         result.unwrap();
     }
-    let (_, result) = bc.exec(&Rc::new(transaction(2000)), true, false);
+    let (_, result) = bc.exec(&Rc::new(transaction(2000)), None, true, false);
     result.unwrap();
     assert_eq!(bc.index_event_count.get(), 24);
     drop(bc);

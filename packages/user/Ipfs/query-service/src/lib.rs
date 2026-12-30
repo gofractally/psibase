@@ -579,22 +579,23 @@ pub mod read {
         Some((bytes + core::cost::entry(name.len()), complete))
     }
 
-    /// Whether the network bills storage: the resource service is
-    /// installed and its billing is on.
-    fn billed() -> bool {
-        use psibase::services::virtual_server as vserver;
+    /// The service that bills storage on this network, where one does:
+    /// the account `transact` names as billing (its own setting, asked of
+    /// it and not read from its table), where that account says its
+    /// billing is on. None: `transact` names nobody, or the account it
+    /// names has its billing off.
+    ///
+    /// NO ACCOUNT IS NAMED HERE. The two questions asked of the named
+    /// account (`is_billing_enabled` here, `get_disk_cost` in [`quote`])
+    /// are the resource service's own, and no part of the interface
+    /// `transact` calls a billing service by: an account named as billing
+    /// that does not answer them fails the query that asks a price.
+    fn billing() -> Option<psibase::AccountNumber> {
+        use psibase::services::{transact, virtual_server as resources};
         use psibase::ServiceWrapper;
-        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], KvMode::Read);
-        let key = (
-            psibase::CODE_TABLE,
-            psibase::NATIVE_TABLE_PRIMARY_INDEX,
-            vserver::SERVICE,
-        );
-        let installed = psibase::kv_get::<psibase::CodeRow, _>(&native, &key)
-            .ok()
-            .flatten()
-            .is_some_and(|row| row.codeHash != psibase::Checksum256::default());
-        installed && vserver::Wrapper::call().is_billing_enabled()
+        let named = transact::Wrapper::call().getBillingService();
+        (named.value != 0 && resources::Wrapper::call_to(named).is_billing_enabled())
+            .then_some(named)
     }
 
     /// What a stored row is billed as: the node's rule
@@ -607,8 +608,8 @@ pub mod read {
 
     /// The price now of taking `bytes` billed bytes of disk from the
     /// market (the curve's price and the network's surge fee), in the
-    /// smallest unit of the network's billing token, as the resource
-    /// service quotes it; and what freeing them pays in tokens, which is
+    /// smallest unit of the network's billing token, as the service that
+    /// bills quotes it; and what freeing them pays in tokens, which is
     /// NOTHING (gofractally/psibase#2445): freed bytes return to the
     /// payer's reserved disk, to be used again before any is bought.
     /// The price is an ESTIMATE of what a transaction will be charged: an
@@ -616,12 +617,15 @@ pub mod read {
     /// takes disk fast pays a surge of its own, and what others store in
     /// between moves the price. None: the network does not bill.
     pub fn quote(bytes: u64) -> Option<(u64, u64)> {
-        use psibase::services::virtual_server as vserver;
+        use psibase::services::virtual_server as resources;
         use psibase::ServiceWrapper;
-        if !billed() {
-            return None;
-        }
-        Some((vserver::Wrapper::call().get_disk_cost(bytes).value, 0))
+        let bills = billing()?;
+        Some((
+            resources::Wrapper::call_to(bills)
+                .get_disk_cost(bytes)
+                .value,
+            0,
+        ))
     }
 }
 

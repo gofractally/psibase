@@ -201,9 +201,23 @@ namespace SystemService
       static UserService::TokensAddress fuelAddress(psibase::AccountNumber account,
                                                      std::string_view       subAccount = {})
       {
+         return fuelAddress(service, account, subAccount);
+      }
+
+      /// The same two places WITH WHICHEVER ACCOUNT BILLS: `billing` is the
+      /// trustee, where the overload above has the account this service is
+      /// deployed on by default. For a caller that names no billing account
+      /// of its own: it asks `transact` which service bills
+      /// (`Transact::getBillingService`) and pays an account's fuel into
+      /// what THAT account holds for it. The kinds and the tag are this
+      /// interface's, whatever account answers it.
+      static UserService::TokensAddress fuelAddress(psibase::AccountNumber billing,
+                                                     psibase::AccountNumber account,
+                                                     std::string_view       subAccount)
+      {
          if (subAccount.empty())
-            return UserService::TokensAddress::held(service, account, kindFuel);
-         return UserService::TokensAddress::tagged(service, account, kindReserve,
+            return UserService::TokensAddress::held(billing, account, kindFuel);
+         return UserService::TokensAddress::tagged(billing, account, kindReserve,
                                                    reserveTag(subAccount));
       }
 

@@ -574,13 +574,13 @@ impl Node {
         for trx in unchecked {
             let claims = psio::from_pssz::<Transaction>(trx.transaction.bytes())
                 .map_or(0, |t| t.claims.len());
-            bc.proofs_checked(ProofsChecked {
+            let said = ProofsChecked {
                 id: psibase::sha256(trx.transaction.bytes()),
                 gas: 0,
                 budget: 0xffff,
                 runs: vec![psibase::claim_gas::Run::default(); claims.max(1)],
-            });
-            let (trace, result) = bc.push_transaction(trx, true, true);
+            };
+            let (trace, result) = bc.push_transaction_checked(trx, said, true, true);
             result.unwrap_or_else(|e| panic!("a transaction run unchecked: {e}\n{trace}"));
         }
         drop(bc);

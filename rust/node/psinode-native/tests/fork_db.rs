@@ -530,8 +530,8 @@ fn a_node_that_trusts_the_producers_takes_blocks_without_proofs_and_asks_what_ne
     names_no_block_whatever_its_proofs();
     // And a block whose transaction has no claim is taken, with the
     // section and without.
-    assert_eq!(validate(&block_of(signed(0, 0))).unwrap().len(), 0);
-    assert_eq!(validate(&without(signed(0, 0))).unwrap().len(), 0);
+    assert_eq!(validate(&block_of(signed(0, 0))).unwrap().0.len(), 0);
+    assert_eq!(validate(&without(signed(0, 0))).unwrap().0.len(), 0);
     // Sections of different lengths are no block, for either node.
     let mut short = block_of(signed(0, 0));
     short.subjectiveData.clear();

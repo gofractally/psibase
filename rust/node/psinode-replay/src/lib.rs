@@ -734,8 +734,7 @@ fn speculate(
         .map_err(|e| e.to_string())?;
     bc.call_start_block()
         .map_err(|e| format!("startBlock: {e}"))?;
-    bc.proofs_checked(checked);
-    let (trace, _) = bc.exec(&shared, true, false);
+    let (trace, _) = bc.exec(&shared, Some(checked), true, false);
     Ok(trace)
 }
 

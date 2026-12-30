@@ -3,7 +3,7 @@
 # (`nft`) and the store (AppStore: `appstore`). A list, not a design. Lines are of the tree
 # this file entered with; a commit that cuts a tie changes its line here.
 #   cut      a package or plugin tie, or a service's tie by name, cut in this branch
-#   service  needs a change in a service's own code (Transact's and CpuLimit's are made)
+#   service  needs a change in a service's own code (all made: no such line is left)
 #   browser  the browser side's files
 #   stays    psinet's content living in this tree until it has a home; not of the smallest set
 #   c++      a C++ source: a service's goes with its change (gofractally/psibase#3467); else listed
@@ -16,6 +16,10 @@ cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig i
          Minimal's closure through Host and Producers: the closure reached billing by it too
 cut      Supervisor named Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
+cut      packages/system/Credentials/Cargo.toml named VirtualServer. The service asks
+         `transact` which account bills and calls that one (BY NAME, ON THE INVITE ROAD,
+         below); the package names Tokens and Nft still. A chain has credentials, and so
+         invites, with no billing service on it
 stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
 stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
          it through Minimal): tests of Tokens and of Relay on this set use `vserver`
@@ -52,10 +56,37 @@ cut      packages/system/CpuLimit (both forms) took `setCpuLimit` from `vserver`
          from the account that row of Transact names (gofractally/psibase#3471). The action
          is gone: a transaction's limits are Transact's, and the service reads no row of
          Transact's and includes no header of it (gofractally/psibase#3478)
-service  packages/user/Ipfs/query-service/src/lib.rs:594-634, `billed` and `quote`: whether
-         `vserver` has code, and its price when it has. Without it: no price, no fault
+cut      packages/user/Ipfs/query-service/src/lib.rs:593-629, `billing` and `quote`, asked
+         whether `vserver` has code, and its price when it had. They ask Transact which
+         service bills (`getBillingService`) and ask that account: no account is named
+         (gofractally/psibase#3553). Transact names nobody: no price, no fault. What they
+         ask the named account (`is_billing_enabled`, `get_disk_cost`) is `vserver`'s own
+         interface, not src/services/billing.rs: a billing service without the two
+         fails the query that asks a price
 no tie   StagedTx (nft), the transact plugin (tokens), Events (vserver): text of tests only
 no tie   no install or boot script of a package of the closure calls one of the four
+
+BY NAME, ON THE INVITE ROAD (not of the closure: Credentials, the invite service, x-signup)
+cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its name
+         (`is_billing_enabled` and `bill_to_sub` for a credential's transaction,
+         `del_res_sub` when a credential is consumed). It calls the account `transact`
+         names (`getBillingService`), and none where `transact` names nobody
+         (gofractally/psibase#3553, #3559)
+cut      c++: the invite service (not of this tree: psinet carries it, with this cut,
+         which is commit 9487e79d54) called `vserver` by its name in its two C++ services
+         and its query service: whether billing is on, the billing token, the prices an
+         invite is reckoned from, `set_inviter`, and the fuel addresses with `vserver` as
+         trustee. They ask the account `transact` names; where it names nobody an invite
+         is made and used with no fuel, no reserve and no token, and gives nothing. Its
+         Invite.cpp holds THE ONE LIST of what the invite road asks of a billing service:
+         ten actions beyond the interface `transact` sends, and the two fuel addresses.
+         An open contract: no interface file states it
+cut      c++: packages/local/XSignup/src/XSignup.cpp took "the account `vserver` holds
+         code" for "this network bills", and asked that account by name (the billing
+         token, whether billing is on, a standard buffer's cost, the inviting account's
+         fuel). It asks the account `transact` names; where it names nobody the node
+         invites all the same, with no fuel, no gift and no token, and asks nothing of
+         the inviting account's funds
 
 THE SDK (rust/psibase)
 stays    src/services/tokens.rs, token_types/, nft.rs, appstore.rs: the wrappers
@@ -75,11 +106,12 @@ no tie   the node's Rust tests boot from the stored modules (tools/check-stored-
          --list, 18 rows): none is of the four
 stays    rust/node/psinode-difftest/fixtures/single/meta.json:23-26: a recording, as it was
 stays    the node's own services (packages/local): x-admin's Create page boots one of the
-         three larger sets and pays its opening in `tokens`; x-signup asks `vserver` if there
+         three larger sets and pays its opening in `tokens`; x-signup asks whichever
+         account `transact` names as the service that bills (above)
 
 NAMES. `vserver` (7 characters), `tokens` (6), `terms` (5), `nft` (3) are under the 8 that
 the accounts service gives to whoever asks: on every chain only `accounts` itself makes them.
-Code of the base still asks `vserver` by name (the Files query service)
+No code of the base asks `vserver` by name any more (the Files query service did, the last),
 and pages ask `tokens`: both are lines of rust/reserved-names/generic-names.txt since the
 cut, so the sets with the reserved names hold them and their look-alikes once no package
 makes them. Only tests name `nft` or `terms`. `appstore` (8): anybody may take it on a chain

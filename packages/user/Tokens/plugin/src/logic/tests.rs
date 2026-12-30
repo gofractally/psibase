@@ -16,6 +16,16 @@ fn n(name: &str) -> u64 {
     account_value(name).unwrap()
 }
 
+/// THE ACCOUNT THE NETWORK OF THIS FILE'S WORLD NAMES AS BILLING: the
+/// base's own billing service. `logic` names no account: every function
+/// that tells fuel apart is given the account, or takes it from the
+/// answer it reads. The tests of that take ANOTHER account too
+/// ([`OTHER_BILLS`]), and none: an account written into `logic` again
+/// fails them.
+const BILLS: &str = "vserver";
+/// Another network's billing service.
+const OTHER_BILLS: &str = "fuel";
+
 /// A ledger with alice's token (1000 minted), an exchange offering
 /// deposits and the billing service offering fuel, under its own kind.
 fn world() -> (MemLedger, u32) {
@@ -47,7 +57,7 @@ fn world() -> (MemLedger, u32) {
     )
     .unwrap();
     // A trustee has accepted the token it holds for others.
-    for trustee in ["exchange", BILLING_SERVICE] {
+    for trustee in ["exchange", BILLS] {
         l.push(n(trustee), &Action::Accept { token: t }).unwrap();
     }
     l.push(
@@ -60,7 +70,7 @@ fn world() -> (MemLedger, u32) {
     )
     .unwrap();
     l.push(
-        n(BILLING_SERVICE),
+        n(BILLS),
         &Action::SetOffer {
             token: t,
             kind: FUEL_KIND,
@@ -943,6 +953,15 @@ fn history_names_each_movement_by_where_it_went() {
     // Whose act: here always a party of the address the funds left (its
     // trustee), unless said otherwise.
     let by = |from: (&'static str, &'static str, u8)| from.0;
+    // WHO BILLS IS GIVEN: on this network the base's billing service
+    // (`BILLS`). On another network, and where nobody bills: the end of
+    // the fuel's part below.
+    let on = |bills: &'static str| {
+        move |from: (&str, &str, u8), to: (&str, &str, u8), by: &str| {
+            crate::logic::describe(from, to, by, bills)
+        }
+    };
+    let describe = on(BILLS);
     let unissued = ("alice", "alice", kind::UNISSUED);
     let retired = ("alice", "alice", kind::RETIRED);
     assert_eq!(describe(unissued, own("alice"), by(unissued)), "minted");
@@ -1033,6 +1052,32 @@ fn history_names_each_movement_by_where_it_went() {
         ),
         "released"
     );
+    // WHICH ACCOUNT'S ESCROW IS THE FUEL IS THE NETWORK'S TO SAY. On a
+    // network that names `fuel` as billing, the same movements with ITS
+    // escrow are the fuel's; and the base's billing service's escrow of
+    // the same kind is there an escrow as any other. (The fault this
+    // catches: an account written into the wallet, which would say the
+    // first four of these as plain movements and the last three as fuel.)
+    let there = on(OTHER_BILLS);
+    let its = (OTHER_BILLS, "alice", FUEL_KIND);
+    assert_eq!(there(own("alice"), its, by(own("alice"))), "fueled");
+    assert_eq!(there(its, own(OTHER_BILLS), by(its)), "fuel-used");
+    assert_eq!(
+        there(own(OTHER_BILLS), its, by(own(OTHER_BILLS))),
+        "fuel-returned"
+    );
+    assert_eq!(there(its, own("alice"), by(its)), "released");
+    assert_eq!(there(own("alice"), fuel, by(own("alice"))), "held");
+    assert_eq!(there(fuel, own("vserver"), by(fuel)), "released");
+    assert_eq!(there(own("vserver"), fuel, by(own("vserver"))), "held");
+    // And where nobody bills (no account is named), nothing is fuel:
+    // either account's escrow of that kind is an escrow.
+    let nowhere = on("");
+    for escrow in [fuel, its] {
+        assert_eq!(nowhere(own("alice"), escrow, by(own("alice"))), "held");
+        assert_eq!(nowhere(escrow, own(escrow.0), by(escrow)), "released");
+        assert_eq!(nowhere(own(escrow.0), escrow, by(own(escrow.0))), "held");
+    }
     assert_eq!(effect_on("alice", own("vserver"), fuel), "neither");
     // Using fuel moves nobody's balance but the service's.
     assert_eq!(effect_on("alice", fuel, own("vserver")), "neither");
@@ -1242,11 +1287,14 @@ fn history_names_each_movement_by_where_it_went() {
         !asked.contains("without") && !asked.contains("address") && !asked.contains("vserver"),
         "{asked}"
     );
-    // The billing service's own declaration says both.
-    assert_eq!(
-        BILLING_SERVICE,
-        psibase::services::virtual_server::SERVICE.to_string()
+    // WHO BILLS IS ASKED BESIDE THE PAGE, of the same block: the account
+    // a page's movements of fuel are told apart by is the one its own
+    // answer names.
+    assert!(
+        asked.ends_with("billingService headBlock }") && !asked.contains("fuel"),
+        "{asked}"
     );
+    // The kind is the billing service's own declaration's.
     assert_eq!(
         FUEL_KIND,
         psibase::services::virtual_server::KIND_FUEL.value()
@@ -1895,7 +1943,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
     send(
         &mut l,
         "alice",
-        Addr::escrow(n(BILLING_SERVICE), n("alice"), FUEL_KIND),
+        Addr::escrow(n(BILLS), n("alice"), FUEL_KIND),
         t,
         30,
         "",
@@ -1947,7 +1995,7 @@ fn one_tokens_addresses_are_a_page_of_each_list_with_their_terms_in_plain_words(
             && waits.terms.all_or_nothing
     );
     // Fuel: only its trustee takes it, and anybody may add to it.
-    let fuel = row(BILLING_SERVICE, "alice", FUEL_KIND);
+    let fuel = row(BILLS, "alice", FUEL_KIND);
     assert_eq!(
         fuel.terms,
         TermsData {
@@ -2614,7 +2662,22 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
 /// A page of history as the service answers it: these transfers, newest
 /// first, each (number, from, to, amount, memo) with an address as
 /// (trustee, beneficiary, kind, tag).
+///
+/// The network it is a page of names the base's billing service as
+/// billing ([`BILLS`]): the answer says so beside the page, as the
+/// service does. [`page_json_on`]: a page of another network.
 fn page_json(
+    transfers: &[(u64, (&str, &str, u8, u64), (&str, &str, u8, u64), u64, &str)],
+    more: bool,
+) -> String {
+    page_json_on(Some(Some(BILLS)), transfers, more)
+}
+
+/// The same, of a network whose answer says `bills` of who bills: an
+/// account (`Some(Some(..))`), nobody (`Some(None)`: the field is null),
+/// or nothing (`None`: an answer without the field).
+fn page_json_on(
+    bills: Option<Option<&str>>,
     transfers: &[(u64, (&str, &str, u8, u64), (&str, &str, u8, u64), u64, &str)],
     more: bool,
 ) -> String {
@@ -2629,11 +2692,14 @@ fn page_json(
         })
         .collect();
     let end = transfers.last().map(|t| t.0.to_string());
-    serde_json::json!({ "data": {
+    let mut answer = serde_json::json!({ "data": {
         "history": { "edges": edges, "pageInfo": { "hasPreviousPage": more, "endCursor": end } },
         "headBlock": 9,
-    }})
-    .to_string()
+    }});
+    if let Some(bills) = bills {
+        answer["data"]["billingService"] = serde_json::json!(bills);
+    }
+    answer.to_string()
 }
 
 /// A VIEW KEEPS OF A PAGE WHAT IT SHOWS: the service takes no filter, so
@@ -2716,6 +2782,226 @@ fn a_view_keeps_of_a_page_what_it_shows() {
     // entry the service READ.
     for shown in [&quiet, &details, &none] {
         assert_eq!(shown.next, "14");
+    }
+}
+
+/// WHOSE MOVEMENTS ARE THE FUEL'S, A PAGE'S OWN ANSWER SAYS: the account
+/// it names as billing, beside the page. On a network that names `fuel`,
+/// what `fuel` did by itself with bob's fuel is left out of his activity
+/// and its movements are called the fuel's; what the base's billing
+/// service did there with an escrow of the same kind is a movement as
+/// any other, and stays. Where the answer names nobody, or does not say,
+/// nothing is fuel and nothing is left out. The fault this catches: an
+/// account written into the wallet again (which would leave out the
+/// wrong two entries here, and call the wrong ones fuel), and "does not
+/// say" taken for an account.
+#[test]
+fn a_pages_fuel_is_what_the_account_its_own_answer_names_holds() {
+    let its = (OTHER_BILLS, "bob", FUEL_KIND, 0);
+    let bases = ("vserver", "bob", FUEL_KIND, 0);
+    let (bob, fuel, vserver) = (
+        ("bob", "bob", 0, 0),
+        (OTHER_BILLS, OTHER_BILLS, 0, 0),
+        ("vserver", "vserver", 0, 0),
+    );
+    let transfers = [
+        (19, its, fuel, 1, "a price taken"),
+        (18, fuel, its, 1, "part given back"),
+        (17, bob, its, 50, "bob buys fuel"),
+        (16, bases, vserver, 1, "the base's service takes"),
+        (15, vserver, bases, 1, "the base's service gives"),
+        (14, bob, bases, 50, "bob pays the base's service"),
+    ];
+    let precisions = BTreeMap::from([(1, 0)]);
+    let read = |bills: Option<Option<&str>>| {
+        let page = page_json_on(bills, &transfers, false);
+        let said = |page: ActivityPageData| -> Vec<(String, String)> {
+            page.items
+                .into_iter()
+                .map(|line| (line.memo, line.kind))
+                .collect()
+        };
+        (
+            history_from_json(&page).unwrap().bills().to_string(),
+            said(
+                history_from_json(&page)
+                    .unwrap()
+                    .page("bob", &precisions)
+                    .unwrap(),
+            ),
+            said(
+                history_from_json(&page)
+                    .unwrap()
+                    .without_fuel_use("bob")
+                    .page("bob", &precisions)
+                    .unwrap(),
+            ),
+        )
+    };
+    let line = |memo: &str, kind: &str| (memo.to_string(), kind.to_string());
+
+    // The network names `fuel`.
+    let (bills, all, quiet) = read(Some(Some(OTHER_BILLS)));
+    assert_eq!(bills, OTHER_BILLS);
+    assert_eq!(
+        all,
+        [
+            line("a price taken", "fuel-used"),
+            line("part given back", "fuel-returned"),
+            line("bob buys fuel", "fueled"),
+            line("the base's service takes", "released"),
+            line("the base's service gives", "held"),
+            line("bob pays the base's service", "held"),
+        ]
+    );
+    assert_eq!(
+        quiet.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(),
+        [
+            "bob buys fuel",
+            "the base's service takes",
+            "the base's service gives",
+            "bob pays the base's service"
+        ]
+    );
+
+    // The same entries on a network that names the base's own service:
+    // the other three are the fuel's.
+    let (bills, all, quiet) = read(Some(Some("vserver")));
+    assert_eq!(bills, "vserver");
+    assert_eq!(
+        all.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(),
+        [
+            "released",
+            "held",
+            "held",
+            "fuel-used",
+            "fuel-returned",
+            "fueled"
+        ]
+    );
+    assert_eq!(
+        quiet.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(),
+        [
+            "a price taken",
+            "part given back",
+            "bob buys fuel",
+            "bob pays the base's service"
+        ]
+    );
+
+    // Nobody bills (the field is null), and an answer that does not say
+    // (no field): no account, nothing is fuel, nothing is left out.
+    for bills in [Some(None), None] {
+        let (account, all, quiet) = read(bills);
+        assert_eq!(account, "", "{bills:?}");
+        assert_eq!(
+            all.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(),
+            ["released", "held", "held", "released", "held", "held"],
+            "{bills:?}"
+        );
+        assert_eq!(quiet, all, "{bills:?}");
+    }
+}
+
+/// WHO BILLS, AS AN ANSWER SAYS IT, IS ONE OF THREE THINGS, AND THE THIRD
+/// IS NEVER TAKEN FOR THE SECOND: an account; nobody (the field is
+/// null); and NOT SAID (the answer has no such field), which is no word
+/// that nobody bills. A refusal is an error. The question names no
+/// account, and every query that brings rows to be worded asks it beside
+/// them.
+#[test]
+fn who_bills_is_an_account_or_nobody_or_not_said() {
+    assert_eq!(who_bills_query(), "query { billingService }");
+    assert_eq!(
+        who_bills_from_json(r#"{"data":{"billingService":"fuel"}}"#).unwrap(),
+        WhoBills::Service("fuel".to_string())
+    );
+    assert_eq!(
+        who_bills_from_json(r#"{"data":{"billingService":"vserver"}}"#).unwrap(),
+        WhoBills::Service("vserver".to_string())
+    );
+    assert_eq!(
+        who_bills_from_json(r#"{"data":{"billingService":null}}"#).unwrap(),
+        WhoBills::Nobody
+    );
+    assert_eq!(
+        who_bills_from_json(r#"{"data":{}}"#).unwrap(),
+        WhoBills::NotSaid
+    );
+    assert_ne!(WhoBills::NotSaid, WhoBills::Nobody);
+    assert_eq!(WhoBills::default(), WhoBills::NotSaid);
+    assert!(who_bills_from_json(r#"{"errors":[{"message":"no field billingService"}]}"#).is_err());
+    assert!(who_bills_from_json("<html>502</html>").is_err());
+    // For wording: the account, and no account for either of the others.
+    assert_eq!(WhoBills::Service("fuel".to_string()).account(), "fuel");
+    assert_eq!(
+        (WhoBills::Nobody.account(), WhoBills::NotSaid.account()),
+        ("", "")
+    );
+    // An account is the account by its number: an answer writes one as
+    // the text of its number, a row may hold its spelling; and no account
+    // at all is nobody's.
+    assert!(is_fuel("fuel", FUEL_KIND, "fuel"));
+    assert!(!is_fuel("vserver", FUEL_KIND, "fuel"));
+    assert!(!is_fuel("fuel", FUEL_KIND + 1, "fuel"));
+    assert!(!is_fuel("fuel", FUEL_KIND, "") && !is_fuel("", FUEL_KIND, ""));
+
+    // THE WALLET'S OWN ANSWER SAYS IT WITH THE VIEW, of the same block.
+    let wallet = |bills: &str| {
+        format!(
+            r#"{{"data":{{"mine":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"heldByMe":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]{bills}}}}}"#
+        )
+    };
+    for (field, said) in [
+        (
+            r#","billingService":"fuel""#,
+            WhoBills::Service("fuel".to_string()),
+        ),
+        (r#","billingService":null"#, WhoBills::Nobody),
+        ("", WhoBills::NotSaid),
+    ] {
+        let (view, bills) = wallet_from_snapshot(&wallet(field), n("alice"), 40, &[]).unwrap();
+        assert_eq!((view.block, bills), (40, said), "{field}");
+        // (The view alone, for a reader that words nothing.)
+        assert_eq!(
+            view_from_snapshot(&wallet(field), n("alice"), 40, &[]).unwrap(),
+            view
+        );
+    }
+    // And a page of one token's rows, with its block.
+    let page = |bills: &str| {
+        format!(
+            r#"{{"data":{{"mine":{{"edges":[],"pageInfo":{{"hasNextPage":false}}}}{bills},"headBlock":77}}}}"#
+        )
+    };
+    let (_, block, bills) =
+        addresses_from_json(&page(r#","billingService":"fuel""#), n("alice")).unwrap();
+    assert_eq!((block, bills), (77, WhoBills::Service("fuel".to_string())));
+    assert_eq!(
+        addresses_from_json(&page(r#","billingService":null"#), n("alice"))
+            .unwrap()
+            .2,
+        WhoBills::Nobody
+    );
+    assert_eq!(
+        addresses_from_json(&page(""), n("alice")).unwrap().2,
+        WhoBills::NotSaid
+    );
+
+    // EVERY QUERY THAT BRINGS ROWS TO BE WORDED ASKS IT, AND NAMES NO
+    // ACCOUNT: the wallet's own (signed in or not), a token's rows, a
+    // page of history, a token's whole history.
+    for query in [
+        snapshot_query(Some("alice"), &[1]).unwrap(),
+        snapshot_query(None, &[1]).unwrap(),
+        addresses_query("alice", 7, 20, Some(""), Some("")).unwrap(),
+        history_query("alice", 0, 10, "").unwrap(),
+        token_history_query("alice", 7, 10, "").unwrap(),
+    ] {
+        assert!(
+            query.contains(" billingService ") && !query.contains("vserver"),
+            "{query}"
+        );
     }
 }
 
