@@ -1237,12 +1237,35 @@ jobs the other): the table at the head of `psinode/src/http.rs`.
 * *`push_boot`*: the chain's own operation. The request is checked and
   answered on the HTTP thread, which waits for the loop to boot the chain
   (`chainCalls`).
-* *Peer connections*: the peer manager is the loop's; a connection is a
-  WebSocket on the HTTP thread, and the loop holds a `RemoteConnection`
+* *Peer connections*: the peer manager is the loop's. For a service's
+  WebSocket on the HTTP thread, the loop holds a `RemoteConnection`
   whose reads, writes and close are jobs for that thread. A peer's message
   therefore passes through the HTTP thread's queue before the loop sees it
   (it passed through the loop's HTTP jobs before). This is why that thread
   runs no posted run's action: the run workers do, as before.
+
+**Handing a peer to the node.** A `run::Subsystem` can supply an already
+admitted connection alongside `x-peers`, or without HTTP when no standalone
+`--peer` URLs are configured. The standalone dialer owns its own peer IDs
+and cannot share the link. The adapter handles listening, dialing, admission,
+duplicates and reconnects. Only pass native peer messages, in order, one
+complete binary message per read. Enforce `psinode_net::MAX_MESSAGE_SIZE`
+before buffering a frame and bound the write queue.
+
+From the subsystem's worker, move only thread-safe handles into the call:
+
+```rust
+let queued = handle.call(move |node| node.add_peer(Rc::new(Connection::new(io)))).await;
+```
+
+`Connection` implements `psinode_native::socket::ConnectionBase`. Keep the
+`Rc` and read handler on the node thread. For example, `async_read` can use
+`tokio::task::spawn_local` to await one message from a bounded channel and
+invoke the callback with that message or `None` on EOF. This wakes the loop.
+Keep I/O and heavy work off the node thread. Complete each requested write
+once, including on failure. Closing must stop I/O and release pending reads.
+`Some(true)` means queued, not handshaken. `Some(false)` means the node
+closed the connection; `None` means the node stopped answering calls.
 
 **One thread more.** The socket set is one thread's (`Rc`, `Cell`), peer
 connections are sockets of it, and its thread must execute neither blocks

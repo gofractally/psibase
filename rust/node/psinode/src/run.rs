@@ -12,9 +12,9 @@
 //! runs on other threads (tasks of the runtime's workers, or threads of
 //! its own) and reaches the node only through queues.
 //!
-//! * The **peer link**. With node-local services (the usual node) the
-//!   peers are `x-peers`': a peer connection is a WebSocket of the HTTP
-//!   server that the service hands over, and [`crate::peer_manager`] reads
+//! * The **peer link**. Subsystems can hand connections to [`Node::add_peer`].
+//!   With node-local services, `x-peers` also hands over WebSockets from
+//!   the HTTP server. [`crate::peer_manager`] reads
 //!   and writes it for the node (C++ `peer_manager.hpp`). Without them (a
 //!   binary with no `share/psibase/packages`) the node dials its `--peer`s
 //!   itself with `psinode-net`'s connector, whose connections run on the
@@ -636,7 +636,7 @@ pub fn run_dump(settings: &Settings, path: &Path, dbs: &[u32]) -> Result<(), Str
 }
 
 /// Does what the node queued: frames to the link, peers to close.
-/// `service_peers`: the peers are the services' (`crate::peer_manager`);
+/// `service_peers`: connections handed to the node (`crate::peer_manager`);
 /// otherwise they are the native link's.
 fn drain_actions(
     node: &mut Node,
@@ -805,7 +805,8 @@ async fn event_loop(
     // (`socketOpen`) and takes the ones that dial in (`/p2p`), and hands
     // each connection to `service_peers`. Without services the node dials
     // them itself, as before.
-    if http.is_none() {
+    let standalone = http.is_none() && !settings.peers.is_empty();
+    if standalone {
         for url in &settings.peers {
             peers.add_url(url).map_err(|e| format!("peer {url}: {e}"))?;
         }
@@ -868,8 +869,10 @@ async fn event_loop(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| e.to_string())?;
     let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<(PeerId, bool)>();
-    let mut service_peers = http.as_ref().map(|http| {
-        crate::peer_manager::PeerManager::new(http.p2p_events.clone(), sent_tx.clone())
+    let peer_events = crate::peer_manager::Events::new();
+    let mut service_peers = (!standalone).then(|| {
+        node.peer_events = Some(peer_events.clone());
+        crate::peer_manager::PeerManager::new(peer_events.clone(), sent_tx.clone())
     });
     let mut ticker = tokio::time::interval(Duration::from_secs(settings.status_interval.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -986,7 +989,8 @@ async fn event_loop(
                 }
                 Ok(None)
             }
-            event = net.next_event() => match event {
+            _ = peer_events.wait(), if !standalone => Ok(None),
+            event = net.next_event(), if standalone => match event {
                 None => Ok(Some(Exit::LinkGone)),
                 Some(NetEvent::Connect { peer, info }) => {
                     log::info!(target: "p2p", "[peer {peer}] Connected: {info:?}");
@@ -1091,7 +1095,11 @@ async fn event_loop(
         // their ends), until there is nothing more: a message's handling
         // asks for the connection's next one.
         let mut step = step;
-        if service_peers.is_some() {
+        if closed {
+            if let Some(manager) = &mut service_peers {
+                manager.disconnect_all(node, false);
+            }
+        } else if service_peers.is_some() {
             loop {
                 // (A block that had no room is offered again by the peer's
                 // next message: without this the turn would not end.)
@@ -1175,6 +1183,7 @@ async fn event_loop(
             break Exit::StopAtBlock;
         }
     };
+    node.peer_events = None;
     if settings.status_interval != 0 {
         println!("{}", Status::of(node).line());
     }
@@ -1805,14 +1814,10 @@ fn run_node(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let exit = runtime.block_on(event_loop(
-        &mut node,
-        settings,
-        subsystems,
-        http,
-        storage_full,
-        no_key,
-    ))?;
+    let exit = tokio::task::LocalSet::new().block_on(
+        &runtime,
+        event_loop(&mut node, settings, subsystems, http, storage_full, no_key),
+    )?;
     // The runtime goes first (the link's tasks, the subsystems'), then the
     // node, which closes the store.
     drop(runtime);

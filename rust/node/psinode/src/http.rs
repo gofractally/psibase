@@ -304,9 +304,6 @@ pub struct Http {
     threads: psinode_http::threads::ThreadsConfig,
     /// Every thread's counters, once the server has started.
     thread_status: Arc<Mutex<Option<Arc<psinode_http::threads::ThreadsStatus>>>>,
-    /// What the peer connections of the services tell the peer manager
-    /// (`crate::peer_manager`).
-    pub p2p_events: crate::peer_manager::Events,
     /// The peer connections by the number the HTTP thread gave them.
     remote: HashMap<u64, Rc<RemoteConnection>>,
     start: Option<std::sync::mpsc::Sender<()>>,
@@ -930,7 +927,6 @@ impl Http {
             status,
             threads,
             thread_status,
-            p2p_events: crate::peer_manager::Events::new(),
             remote: HashMap::new(),
             start: Some(start),
             started,
@@ -1007,8 +1003,9 @@ impl Http {
                     events: self.events_tx.clone(),
                     read: RefCell::new(None),
                 });
-                self.remote.insert(pid, connection.clone());
-                self.p2p_events.add(connection);
+                if chain.add_peer(connection.clone()) {
+                    self.remote.insert(pid, connection);
+                }
             }
             HubEvent::P2pRead { pid, message } => {
                 let ended = message.is_none();

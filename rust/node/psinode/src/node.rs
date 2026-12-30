@@ -70,6 +70,7 @@ pub struct Node {
     /// C++ `chain()`.
     pub chain: ForkDb,
     pub actions: VecDeque<Action>,
+    pub(crate) peer_events: Option<crate::peer_manager::Events>,
     /// The peers the link has told us about and that we have not closed.
     pub(crate) connected: Vec<PeerId>,
     /// Catch-up (`blocknet::recv_block`): since when blocks of the past
@@ -228,6 +229,7 @@ impl Node {
         Node {
             chain,
             actions: VecDeque::new(),
+            peer_events: None,
             connected: Vec::new(),
             catch_up_waiting: None,
             catch_up_pace: (0, std::time::Duration::ZERO),
@@ -312,6 +314,25 @@ impl Node {
     }
 
     // ---- what the link tells the node ----
+
+    /// Queues an established, admitted native peer. Construct the connection
+    /// on the node thread inside [`crate::run::NodeHandle::call`]. Read
+    /// completions may use `tokio::task::spawn_local`.
+    /// Returns false and closes the connection if the vault is locked,
+    /// the standalone dialer owns the link, or the loop is stopped.
+    pub fn add_peer(&self, connection: Rc<dyn psinode_native::socket::ConnectionBase>) -> bool {
+        use psinode_native::socket::CloseCode;
+        if let Some(events) = &self.peer_events {
+            if !self.chain.system_context().vault_gate.closed() {
+                events.add(connection);
+                return true;
+            }
+            connection.close(CloseCode::Normal);
+        } else {
+            connection.close(CloseCode::Shutdown);
+        }
+        false
+    }
 
     /// C++ `peer_manager::add_connection` → `network().connect(id)`. The
     /// `InitMessage` has been queued by the link already
