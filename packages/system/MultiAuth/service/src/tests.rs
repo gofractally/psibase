@@ -6,6 +6,7 @@
 mod billing;
 mod demo;
 mod invites;
+mod owner;
 mod queries;
 mod site;
 mod story;

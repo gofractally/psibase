@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use crate::AccountNumber;
+use crate::{AccountNumber, Claim};
 
 pub const MIN_ALLOWED_ACCOUNT_LENGTH: u8 = 8;
 // TODO: tables
@@ -29,6 +29,59 @@ pub struct Account {
 /// `authSequence` and the rows other services keep for it are as they
 /// were.
 pub const HELD: u8 = 1;
+
+/// Who owns an account. One kind so far: a key. A later kind is one more
+/// variant after the last, which leaves the packed form of a key as it
+/// is. An account with no owner has none of these: `ownerOf` answers
+/// `owner` absent.
+///
+/// The owner of an account acts as it without its auth service being
+/// asked, through `transact::asOwner`. In JSON a key owner is
+/// `{"Key":{"verifier":"<64 hex digits>","rawData":"<hex>"}}`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+    async_graphql::Union,
+)]
+pub enum Owner {
+    /// A key, as a transaction's claim carries it: the hash of the code
+    /// that checks the key, all 32 bytes, and the key's bytes.
+    Key(Claim),
+}
+
+/// What `ownerOf` answers: the account's owner, if it has one, and its
+/// `ownerSequence`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Ownership {
+    pub owner: Option<Owner>,
+    /// 0 for an account that never had an owner, 1 with its first owner,
+    /// and one more at every change of owner.
+    pub ownerSequence: u64,
+}
+
+/// `cause` of `ownerChanged`: the account was made with this owner
+/// (`newOwned`).
+pub const OWNER_CREATED: u8 = 0;
+/// `cause` of `ownerChanged`: the account had no owner and took this one
+/// (`claimOwner`).
+pub const OWNER_CLAIMED: u8 = 1;
 
 impl Account {
     pub fn display_name(&self) -> String {
@@ -100,6 +153,60 @@ mod service {
         unimplemented!()
     }
 
+    /// Makes the account `name` as `newAccount` does, under the same
+    /// rule for who may make it, with the key `owner` as its owner
+    /// (`ownerSequence` 1, `ownerChanged` with `OWNER_CREATED`). `owner`
+    /// must be among the claims of the transaction, so the key has
+    /// signed it.
+    ///
+    /// Answers whether the account was made. An account that exists is
+    /// left as it is, its owner too: `mode` decides as for `newAccount`,
+    /// and `MatchExisting` also asks that its owner is this key.
+    #[action]
+    fn newOwned(
+        name: AccountNumber,
+        authService: AccountNumber,
+        mode: NewAccountMode,
+        owner: Claim,
+    ) -> bool {
+        unimplemented!()
+    }
+
+    /// The sender, an account with no owner, takes the key `owner` as
+    /// its owner, at once (`ownerSequence` 1, `ownerChanged` with
+    /// `OWNER_CLAIMED`). It is an action of the account like any other:
+    /// the account's auth service decides whether it is sent. `owner`
+    /// must be among the claims of the transaction, so the key has
+    /// signed it.
+    ///
+    /// Aborts if the sender has an owner.
+    #[action]
+    fn claimOwner(owner: Claim) {
+        unimplemented!()
+    }
+
+    /// The owner of `account` and its `ownerSequence`. An account that
+    /// has no owner, or does not exist, has none and the sequence 0.
+    #[action]
+    fn ownerOf(account: AccountNumber) -> Ownership {
+        unimplemented!()
+    }
+
+    /// Whether a transaction that carries `claims` acts as the owner of
+    /// `account`: it returns if the account is not held, has a key as
+    /// its owner, and that key is among `claims` with the same 32 bytes
+    /// of its checker's code hash and the same bytes of the key. It
+    /// aborts otherwise, with the reason in words. `transact` asks it
+    /// for `asOwner`, where it asks no auth service.
+    #[action]
+    fn ownerAuth(account: AccountNumber, claims: Vec<Claim>) {
+        unimplemented!()
+    }
+
+    /// Sets the sender's auth service. The account's auth service
+    /// decides whether it is sent, as for any action of the account;
+    /// the account's owner sends it through `transact::asOwner`, and so
+    /// replaces an auth service that would refuse.
     #[action]
     fn setAuthServ(authService: AccountNumber) {
         unimplemented!()
@@ -224,6 +331,14 @@ mod service {
 
     #[event(history)]
     fn unfroze(account: AccountNumber, memo: Option<String>) {}
+
+    /// The owner of `account` changed: `owner` is its owner from here
+    /// on and `ownerSequence` the number of this change. `cause`:
+    /// `OWNER_CREATED` or `OWNER_CLAIMED`. The service says the same to
+    /// the account alone in a UI event of the same members
+    /// (`OwnerChanged`, bit 4).
+    #[event(history)]
+    fn ownerChanged(account: AccountNumber, ownerSequence: u64, owner: Option<Owner>, cause: u8) {}
 }
 
 #[test]

@@ -6,6 +6,11 @@
 // sender, the requester `runAs` takes unasked, and the walk of delegates.
 // And `runAs` takes the base of a numbered sub-account unasked whatever
 // the hold, where the Rust form asks while the sub-account is held.
+// It lacks the owner's entry too: the action `asOwner`, for which the
+// check of an action's sender asks `accounts::ownerAuth` with the
+// transaction's claims and no auth service, and the action `callFrame`
+// with what it answers from (set around each action of a transaction,
+// set by `asOwner` around its action, cleared by `runAs` around its own).
 #include <algorithm>
 #include <optional>
 #include <psibase/UiEvent.hpp>

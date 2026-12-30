@@ -245,9 +245,9 @@
  },
  {
   "service": "accounts",
-  "what": "the emit site (C++): the one UI event of the service leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
+  "what": "the emit site (C++): the one UI event of the C++ build leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
   "path": "packages/system/Accounts/src/Accounts.cpp",
-  "line": 212,
+  "line": 217,
   "symbol": "void authSeqMoved(AccountNumber account)",
   "before": 2,
   "calls": "\\bauthSeqMoved\\("
@@ -264,16 +264,25 @@
   "service": "accounts",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 363,
+  "line": 512,
   "symbol": "fn auth_seq_moved(account: AccountNumber)",
   "before": 2,
   "calls": "\\bauth_seq_moved\\("
  },
  {
   "service": "accounts",
-  "what": "the event's declaration and its bit in the Rust implementation",
+  "what": "the events' declaration and their bits in the Rust implementation: `AuthSeqMoved` (bit 3) and `OwnerChanged` (bit 4), which the C++ build does not have",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 63,
+  "line": 90,
   "symbol": "pub enum AccountsUi {"
+ },
+ {
+  "service": "accounts",
+  "what": "the emit site of `OwnerChanged` (Rust only): the one write of an account's owner, by `newOwned` and by `claimOwner`; to the account alone, with the history event `ownerChanged` beside it",
+  "path": "packages/system/Accounts/service-rs/src/lib.rs",
+  "line": 420,
+  "symbol": "fn first_owner(account: AccountNumber, owner: Owner, cause: u8)",
+  "before": 0,
+  "calls": "\\bfirst_owner\\("
  }
 ]

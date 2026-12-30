@@ -1,7 +1,7 @@
 //! The `accounts` service: the accounts of the chain, their auth services,
-//! their transaction sequences, and who decides for each. The C++ form is
-//! `../../src/Accounts.cpp`; what it lacks of this one is listed at its top
-//! (`TODO(cpp-catch-up)`).
+//! their transaction sequences, their owners, and who decides for each. The
+//! C++ form is `../../src/Accounts.cpp`; what it lacks of this one is listed
+//! at its top (`TODO(cpp-catch-up)`).
 
 #[psibase::service_tables]
 #[allow(non_snake_case)]
@@ -52,10 +52,37 @@ pub mod tables {
             self.accountNum
         }
     }
+
+    // Table 2, where the C++ form (`Accounts.hpp`) still has its
+    // FrozenTable: that table goes when the C++ form follows the hold, and
+    // this one takes the number there. Table 3 is the name index
+    // (`open_name_index`).
+    #[table(name = "OwnerTable", index = 2)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OwnerRecord {
+        pub account: AccountNumber,
+        pub ownerSequence: u64,
+        pub owner: psibase::services::accounts::Owner,
+    }
+    impl OwnerRecord {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.account
+        }
+    }
 }
 
 /// The UI events (`Accounts.hpp`, `AuthSeqMoved`).
 pub mod ui {
+    use psibase::services::accounts::Owner;
     use psibase::AccountNumber;
 
     #[psibase::ui_events]
@@ -69,6 +96,18 @@ pub mod ui {
         /// left to the events of gofractally/psibase#2593.
         #[bit(3)]
         AuthSeqMoved { account: AccountNumber },
+        /// `account`'s owner CHANGED: `owner` is its owner from here on
+        /// and `ownerSequence` the number of this change. `cause`:
+        /// `OWNER_CREATED` or `OWNER_CLAIMED`. Emitted once by the write
+        /// of the owner, to the account alone; the history event
+        /// `ownerChanged` records the same members.
+        #[bit(4)]
+        OwnerChanged {
+            account: AccountNumber,
+            ownerSequence: u64,
+            owner: Option<Owner>,
+            cause: u8,
+        },
     }
 }
 
@@ -80,7 +119,9 @@ pub mod ui {
 )]
 pub mod service {
     use crate::tables::*;
-    use psibase::services::accounts::{NewAccountMode, HELD};
+    use psibase::services::accounts::{
+        NewAccountMode, Owner, Ownership, HELD, OWNER_CLAIMED, OWNER_CREATED,
+    };
     use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
     use psibase::*;
@@ -98,6 +139,13 @@ pub mod service {
 
     fn does_not_exist(account: AccountNumber) -> ! {
         abort_message(&format!("account {} does not exist", account))
+    }
+
+    fn is_held(account: AccountNumber) -> ! {
+        abort_message(&format!(
+            "{} is held: nothing can be done as it until the hold is released",
+            account
+        ))
     }
 
     fn decider_of(row: &Account) -> AccountNumber {
@@ -242,17 +290,39 @@ pub mod service {
         preapproved().push(name);
     }
 
-    #[action]
-    fn newAccount(name: AccountNumber, authService: AccountNumber, mode: NewAccountMode) -> bool {
-        let base = if name.is_hashed() && name.is_subaccount() {
+    fn base_spelling(name: AccountNumber) -> String {
+        if name.is_hashed() && name.is_subaccount() {
             let Some(parent) = AccountTable::read().get_index_pk().get(&name.base()) else {
                 abort_message("unknown primary account")
             };
             unpack_account_name(parent.fullName)
         } else {
             name.base().to_string()
-        };
-        create_account(name, authService, mode, base)
+        }
+    }
+
+    #[action]
+    fn newAccount(name: AccountNumber, authService: AccountNumber, mode: NewAccountMode) -> bool {
+        create_account(name, authService, mode, base_spelling(name))
+    }
+
+    #[action]
+    fn newOwned(
+        name: AccountNumber,
+        authService: AccountNumber,
+        mode: NewAccountMode,
+        owner: Claim,
+    ) -> bool {
+        let owner = Owner::Key(owner);
+        if create_account(name, authService, mode, base_spelling(name)) {
+            first_owner(name, owner, OWNER_CREATED);
+            return true;
+        }
+        let same_owner = || owner_record(name).is_some_and(|record| record.owner == owner);
+        if mode == NewAccountMode::MatchExisting && !same_owner() {
+            abort_message("account already exists");
+        }
+        false
     }
 
     #[action]
@@ -341,6 +411,85 @@ pub mod service {
         status.totalAccounts += 1;
         status_table.put(&status).unwrap();
         true
+    }
+
+    fn owner_record(account: AccountNumber) -> Option<OwnerRecord> {
+        OwnerTable::read().get_index_pk().get(&account)
+    }
+
+    fn first_owner(account: AccountNumber, owner: Owner, cause: u8) {
+        let Owner::Key(key) = &owner;
+        let claims = psibase::services::transact::Wrapper::call()
+            .getTransaction()
+            .claims;
+        check(
+            claims.contains(key),
+            "the owner's key is not among the claims of the transaction: a key becomes an owner in a transaction it signs",
+        );
+        let record = OwnerRecord {
+            account,
+            ownerSequence: 1,
+            owner,
+        };
+        OwnerTable::read_write().put(&record).unwrap();
+        let owner = Some(record.owner);
+        Wrapper::emit()
+            .history()
+            .ownerChanged(account, record.ownerSequence, owner.clone(), cause);
+        crate::ui::AccountsUi::OwnerChanged {
+            account,
+            ownerSequence: record.ownerSequence,
+            owner,
+            cause,
+        }
+        .emit(&[account]);
+    }
+
+    #[action]
+    fn claimOwner(owner: Claim) {
+        let account = get_sender();
+        if owner_record(account).is_some() {
+            abort_message(&format!(
+                "{} has an owner: only an account with no owner takes one",
+                account
+            ));
+        }
+        first_owner(account, Owner::Key(owner), OWNER_CLAIMED);
+    }
+
+    #[action]
+    fn ownerOf(account: AccountNumber) -> Ownership {
+        match owner_record(account) {
+            Some(record) => Ownership {
+                owner: Some(record.owner),
+                ownerSequence: record.ownerSequence,
+            },
+            None => Ownership {
+                owner: None,
+                ownerSequence: 0,
+            },
+        }
+    }
+
+    #[action]
+    fn ownerAuth(account: AccountNumber, claims: Vec<Claim>) {
+        let row = AccountTable::read().get_index_pk().get(&account);
+        if row.is_some_and(|row| row.state & HELD != 0) {
+            is_held(account)
+        }
+        let Some(record) = owner_record(account) else {
+            abort_message(&format!(
+                "{} has no owner: nothing is done as its owner",
+                account
+            ))
+        };
+        let Owner::Key(key) = &record.owner;
+        if !claims.contains(key) {
+            abort_message(&format!(
+                "the transaction does not carry the claim of the owner's key of {}",
+                account
+            ));
+        }
     }
 
     fn assign_auth(name: AccountNumber, auth_service: AccountNumber) {
@@ -483,10 +632,7 @@ pub mod service {
         claims: Vec<Claim>,
     ) -> bool {
         if get_sender() == TRANSACT {
-            abort_message(&format!(
-                "{} is held: nothing can be done as it until the hold is released",
-                sender
-            ));
+            is_held(sender)
         }
         false
     }
@@ -516,4 +662,7 @@ pub mod service {
 
     #[event(history)]
     fn unfroze(account: AccountNumber, memo: Option<String>) {}
+
+    #[event(history)]
+    fn ownerChanged(account: AccountNumber, ownerSequence: u64, owner: Option<Owner>, cause: u8) {}
 }

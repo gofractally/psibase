@@ -8,7 +8,12 @@
 // - the auth interface (`checkAuthSys`, `canAuthUserSys`, `getDlgsSys`,
 //   `isAuthSys`, `isRejectSys`), by which `accounts` says no for a held
 //   account;
-// - the refusal of `accounts` as an account's auth service.
+// - the refusal of `accounts` as an account's auth service;
+// - an account's owner: table 2 (`OwnerTable`: account, `ownerSequence`,
+//   the owner, which is a key as a claim; the number the FrozenTable has
+//   here, which goes with the hold above), the actions `newOwned`,
+//   `claimOwner`, `ownerOf` and `ownerAuth`, the history event
+//   `ownerChanged` and the UI event `OwnerChanged` (bit 4).
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 
