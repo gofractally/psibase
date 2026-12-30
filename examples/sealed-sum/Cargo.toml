@@ -1,0 +1,25 @@
+# An example sealed module for the vault's sealed run
+# (packages/user/Vault/README.md, "Sealed runs").
+#
+# A workspace of its own: it is built for wasm32-unknown-unknown, imports
+# nothing but `sealed.random`, and depends on no other crate. Build it with
+# `cargo build --release --target wasm32-unknown-unknown`; the module is
+# target/wasm32-unknown-unknown/release/sealed_sum.wasm.
+[package]
+name = "sealed-sum"
+description = "Example sealed module: amounts the vault seals, and their sum"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

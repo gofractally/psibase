@@ -49,7 +49,9 @@ import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDige
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { readOwnLogin } from "./passkey/own-login";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
-import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf } from "./session";
+import { moduleIsTheOneNamed, sealedRun, sealedRunAsked } from "./sealed/op";
+import { dropRunner, prepareModule } from "./sealed/runner-client";
+import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf, withSealedRunKey } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -705,6 +707,8 @@ export type KeyStoreOp =
     | { op: "ks/app-xpub"; account: string; app: string; label: string }
     | { op: "ks/child-public"; xpub: string; child: string }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
+    /** Safety: the key that opens and seals is the account's in `app` for `hash` alone, so no other app and no other bytes read what a module sealed (README, "Sealed runs"). */
+    | { op: "ks/sealed-run"; account: string; app: string; hash: string; module?: Uint8Array; method: string; records: string[]; args: string }
     /** A key the caller holds, to be kept from now on. */
     /**
      * The app was logged out under whose pages this frame is: the grants kept there that carry the vault secret are
@@ -885,6 +889,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/left": {
             // The app's own "Log out" under its pages: what is kept there that carries the vault secret goes (enter/kept.ts).
             const app = appOf(request.app);
+            dropRunner();
             const dropped = direct ? 0 : await dropSecretGrants(app);
             // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
             // passkey. Its signing key kept here goes, and every grant kept here for it, and its vault here is locked
@@ -971,6 +976,24 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
                 return decap ? { secrets: out.map(bytesToHex) } : { signatures: out.map(bytesToHex) };
             } catch (e) {
                 return asVault(e);
+            } finally {
+                v.fill(0);
+            }
+        }
+        case "ks/sealed-run": {
+            const account = String(request.account);
+            const app = appOf(request.app);
+            const asked = sealedRunAsked(request);
+            await moduleIsTheOneNamed(asked);
+            const v = await vaultForRoots(account, direct, epochs).catch((e: unknown) => {
+                if (e instanceof VaultError && e.code === "locked") dropRunner();
+                throw e;
+            });
+            try {
+                await prepareModule(bytesToHex(asked.hash), asked.module);
+                const out = await withSealedRunKey(account, app, v, asked.hash, (key) => sealedRun(key, asked));
+                if (!out) throw noPortable(account);
+                return out;
             } finally {
                 v.fill(0);
             }

@@ -84,7 +84,7 @@ export default defineConfig((config) => ({
             name: "vault-frame-is-one-script",
             enforce: "post",
             transformIndexHtml: (html, ctx) =>
-                ctx.filename.endsWith("frame.html") || ctx.filename.endsWith("enter.html") ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "") : html,
+                ctx.filename.endsWith("frame.html") || ctx.filename.endsWith("enter.html") || ctx.filename.endsWith("runner.html") ? html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "") : html,
         },
     ],
     build: {
@@ -109,6 +109,7 @@ export default defineConfig((config) => ({
                 enter: path.resolve(appDirectory, "enter.html"),
                 // Where an app's pages are given their keys (enter/page.ts).
                 grant: path.resolve(appDirectory, "grant.html"),
+                runner: path.resolve(appDirectory, "runner.html"),
             },
         },
     },
