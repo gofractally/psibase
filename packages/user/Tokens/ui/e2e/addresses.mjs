@@ -60,7 +60,8 @@
 //
 //   SHOTS     where screenshots go (default /tmp/tokens-shots)
 //   CHROME    the browser to run (default: Chrome for Testing 1255)
-//   PSIBASE_HOST, PSIBASE, CHAIN_DIR: as chain-cli.mjs reads them
+//   PSIBASE_HOST, PSIBASE, CHAIN_DIR, NETWORK_TOKEN_ID: as chain-cli.mjs
+//             reads them (no token named: the fuel steps are skipped)
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -351,6 +352,10 @@ if (results.some((r) => !r.ok)) {
 // The network's token, where it has one: fuel is bought in it, and every
 // account that signs up has a fuel line.
 const PSI = cli?.networkToken() || 0;
+// WHO BILLS, AS THE CHAIN SAYS IT (chain-cli.mjs `billingService`): the account that holds each account's fuel. The
+// fuel row is found by it and its words carry its name; no account is named in this script. `null`: the chain
+// says that nobody bills (or no token is named, and then nobody is asked): there is no fuel row to walk.
+const BILLS = PSI ? cli.billingService() : null;
 let fuelAtStart = 0;
 if (PSI) {
     // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
@@ -364,16 +369,18 @@ if (PSI) {
         for (const p of [a, b]) out.push(`${p.label}: ${await giftIsOwn(p.page, { root, psi: PSI, always: true })}`);
         return out.join("; ");
     });
-    await step("0c", "A's fuel is a row of its own under HELD FOR YOU on the network's token (its trustee is vserver), apart from the balance to spend", a, async (page) => {
+}
+if (PSI && BILLS) {
+    await step("0c", `A's fuel is a row of its own under HELD FOR YOU on the network's token (its trustee is ${BILLS}, the account the chain names as billing), apart from the balance to spend`, a, async (page) => {
         // This script sends a dozen transactions from each of the two: they
-        // are given fuel from the treasury first (5,000.0000 each), so that
-        // what follows tests the pages and not what fuel costs.
+        // are given fuel out of `prod`'s balance first (5,000.0000 each), so
+        // that what follows tests the pages and not what fuel costs.
         cli.fuel(A);
         cli.fuel(B);
         await openAddresses(page, PSI);
-        // Fuel is ONE row under HELD FOR YOU: its trustee is vserver, its
-        // name is Fuel, and it says who moves it.
-        const line = heldFor(main(page), "vserver", { what: "fuel" });
+        // Fuel is ONE row under HELD FOR YOU: its trustee is the account
+        // that bills, its name is Fuel, and it says who moves it.
+        const line = heldFor(main(page), BILLS, { what: "fuel" });
         await line.locator('[data-testid="row-name"]').getByText("Fuel", { exact: true }).waitFor({ timeout: T });
         if ((await line.count()) !== 1) throw new Error("fuel is listed more than once");
         // (Read once the treasury's gift shows: the line is kept current.)
@@ -386,14 +393,16 @@ if (PSI) {
         }
         // It is not the account's to take back: it says who moves it, says
         // what is credit and what waits in the escrow, and has no withdraw.
-        await line.locator('[data-testid="row-note"]').getByText("only @vserver moves it").waitFor({ timeout: T });
-        await line.locator('[data-testid="row-detail"]').getByText(/credit with @vserver/).waitFor({ timeout: T });
+        await line.locator('[data-testid="row-note"]').getByText(`only @${BILLS} moves it`).waitFor({ timeout: T });
+        await line.locator('[data-testid="row-detail"]').getByText(new RegExp(`credit with @${BILLS}`)).waitFor({ timeout: T });
         if (await line.getByRole("button", { name: /Withdraw|Take back/ }).count()) throw new Error("the fuel line offers a withdrawal");
         await rowButton(line, "Add fuel").waitFor({ timeout: T });
         return `fuel ${amount(fuelAtStart)}; ${await snap(a, "fuel-line")}`;
     });
+} else if (PSI) {
+    console.log("SKIP 0c, 4.1, 4.2 the fuel line: the chain says that nobody bills");
 } else {
-    console.log("SKIP 0c, 4.1, 4.2 the fuel line: the chain has no token of its own, or no psibase client was found (set PSIBASE and CHAIN_DIR)");
+    console.log("SKIP 0c, 4.1, 4.2 the fuel line: no token is named as the network's (NETWORK_TOKEN_ID), or no psibase client was found (set PSIBASE and CHAIN_DIR)");
 }
 
 await step("0d", "A creates a token with 4 decimal places, is its issuer at once, and mints 1000", a, async (page) => {
@@ -538,11 +547,11 @@ for (const [id, p, who] of [["3.3", b, "B"], ["3.4", a, "A"]]) {
 
 // ---- 4: fuel -------------------------------------------------------------
 
-if (PSI) {
+if (PSI && BILLS) {
     let fuelBefore = 0;
     await step("4.1", "the fuel row shows what waits in the escrow and says the credit that pays for A's transactions is not in the figure", a, async (page) => {
         await openAddresses(page, PSI);
-        const shown = heldFor(main(page), "vserver", { what: "fuel" }).locator('[data-testid="address-amount"]');
+        const shown = heldFor(main(page), BILLS, { what: "fuel" }).locator('[data-testid="address-amount"]');
         await shown.waitFor({ timeout: T });
         fuelBefore = units(await shown.innerText());
         // THE PAGE SHOWS WHAT THE TOKEN SERVICE HOLDS (the escrow): the
@@ -552,12 +561,13 @@ if (PSI) {
         // not go down with each transaction; the row says where the
         // credit is.
         if (fuelBefore > fuelAtStart) throw new Error(`fuel was ${amount(fuelAtStart)} and is ${amount(fuelBefore)} after A's transactions`);
-        await heldFor(main(page), "vserver", { what: "fuel" }).locator('[data-testid="row-detail"]').getByText(/credit with @vserver.*is not in this figure/).waitFor({ timeout: T });
+        // (An account's name has no character that means anything in a pattern.)
+        await heldFor(main(page), BILLS, { what: "fuel" }).locator('[data-testid="row-detail"]').getByText(new RegExp(`credit with @${BILLS}.*is not in this figure`)).waitFor({ timeout: T });
         return `the fuel row shows the escrow, ${amount(fuelBefore)}, and says the credit is not in it`;
     });
     await step("4.2", "Add fuel: 5 of the network's token leave A's balance and the fuel line goes up, without a reload", a, async (page) => {
         const balanceBefore = units(await ownBalance(page).innerText());
-        const line = heldFor(main(page), "vserver", { what: "fuel" });
+        const line = heldFor(main(page), BILLS, { what: "fuel" });
         await act(page, line, "Add fuel", { amount: "5", submit: "Add fuel", says: ["It is spent on this account's transactions"] });
         await toast(page, "Fuel added");
         const shown = line.locator('[data-testid="address-amount"]');

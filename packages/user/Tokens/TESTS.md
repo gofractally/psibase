@@ -593,7 +593,10 @@ PSICL=<psicl binary> PSICL_NODE=<dir with psinode, rust/release/psibase, share/p
 
 Browser (verified from the headers of `ui/e2e/wallet.mjs` and `ui/e2e/addresses.mjs`;
 they need a running node, and the port has no default in `addresses.mjs`; `PSIBASE`,
-`CHAIN_DIR` and `PSIBASE_HOST` as `chain-cli.mjs` reads them):
+`CHAIN_DIR` and `PSIBASE_HOST` as `chain-cli.mjs` reads them; `NETWORK_TOKEN_ID` names
+the network's token by its number, and without it the helper funds nothing; which
+account bills the helper asks the chain, `query { billingService }` at `transact`'s
+host, and sends no fuel where the chain names none):
 
 ```sh
 PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node packages/user/Tokens/ui/e2e/wallet.mjs <port> [nameA] [nameB]

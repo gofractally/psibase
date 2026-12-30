@@ -322,6 +322,21 @@ struct State {
     started: bool,
     /// The view the events are folded into. `None` until the first answer.
     view: Option<View>,
+    /// WHO BILLS ON THE NETWORK, as the answer the view was read from
+    /// said it (the same query, the same block: `logic::snapshot_query`).
+    /// What the rows of the tables are WORDED with ([`bills`]): which
+    /// escrow is the account's fuel. NO EVENT SAYS THAT THE SETTING
+    /// CHANGED (only the account `transact` changes it): this is as of
+    /// the last answer, and is read again when the subscription is opened
+    /// again or the plugin is loaded anew. UNTIL THEN, AFTER A CHANGE OF
+    /// THE SETTING, the rows of the tables are worded by the account that
+    /// billed before. Nothing reads it on a timer.
+    ///
+    /// (Who may CALL is not decided from this: the refill and the first
+    /// fuel ask the chain at each call, `plugin::billing_app_only`. And a
+    /// page that reads the node itself words its rows by its own answer:
+    /// a token's groups, a page of history.)
+    bills: logic::WhoBills,
     /// What the senders of the view's waiting transfers said: in no row,
     /// read from the history when the view is read, and from each
     /// transfer's own event after that.
@@ -411,6 +426,14 @@ fn emit() -> events::api::Proxy<Notify> {
 fn tell() -> events::api::Proxy<Notify> {
     crate::live::announce(false);
     events::api::Proxy(Notify::views())
+}
+
+/// The account of the service that bills, for the words of the tables'
+/// rows (`State::bills`, `logic::WhoBills::account`): what the answer
+/// the tables were filled from said; empty where nobody bills, and where
+/// no answer has said.
+pub fn bills() -> String {
+    STATE.with(|s| s.borrow().bills.account().to_string())
 }
 
 /// Whether the wallet's subscription has been answered a first time: what
@@ -919,8 +942,9 @@ async fn follow(answered: &mut bool) -> Result<String> {
                 // An answer that cannot be read (the service says the
                 // query is not one of its: its shape changed) is no answer:
                 // the stream is let go of, and the failure is the reason.
-                let view = logic::view_from_snapshot(answer, me, update.block, &watch)
-                    .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
+                let (view, bills) =
+                    logic::wallet_from_snapshot(answer, me, update.block, &watch)
+                        .map_err(|e| pcp::Error::of(pcp::kind::REFUSED, e.to_string()))?;
                 *answered = true;
                 // What the senders of the transfers that already wait
                 // said is in no row: ONE query of the history for all of
@@ -936,6 +960,8 @@ async fn follow(answered: &mut bool) -> Result<String> {
                         ..View::default()
                     };
                     s.view = Some(view);
+                    // (Read with the view: who bills as of the same block.)
+                    s.bills = bills;
                     s.memos = memos;
                     // (The list of the tokens the user issues is stale as
                     // of THIS answer: a read of it still owed for an

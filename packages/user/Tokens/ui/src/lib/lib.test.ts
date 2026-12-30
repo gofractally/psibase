@@ -43,6 +43,7 @@ import {
     TOKEN_NAME_PATTERN,
     notIssuersToken,
     followsToken,
+    isFuel,
     listedBalances,
     noteTokens,
     noteWalletTokens,
@@ -1306,7 +1307,10 @@ describe("a deposit with a custodian, or a withdrawal from one", () => {
 
 // Fuel is the account's credit with the billing service and what waits in
 // its fuel escrow (gofractally/psibase#2408). The live wallet knows the
-// escrow; the billing service says the credit.
+// escrow; the billing service says the credit. WHICH ACCOUNT THAT IS is
+// given (the chain names it): here `fuel`, as on a chain whose billing
+// service is not the base's own; and `vserver` once, where the chain
+// names that.
 describe("the fuel the billing service holds", () => {
     const base: Wallet = {
         user: "alice",
@@ -1319,8 +1323,9 @@ describe("the fuel the billing service holds", () => {
         morePending: false,
         moreHeld: false,
     };
-    const escrow = (amount: string, tokenId = 1) => ({
-        custodian: "vserver",
+    const BILLS = "fuel";
+    const escrow = (amount: string, tokenId = 1, custodian = BILLS) => ({
+        custodian,
         account: "alice",
         tokenId,
         amount,
@@ -1340,7 +1345,7 @@ describe("the fuel the billing service holds", () => {
 
     it("is the credit and what waits, each said", () => {
         const wallet = { ...base, heldForMe: [escrow("2.5000")] };
-        const [fuel] = withFuelCredit(wallet, said("10.0001", "2.5000")).heldForMe;
+        const [fuel] = withFuelCredit(wallet, said("10.0001", "2.5000"), BILLS).heldForMe;
         expect(fuel).toMatchObject({
             amount: "12.5001",
             credit: "10.0001",
@@ -1352,17 +1357,17 @@ describe("the fuel the billing service holds", () => {
     it("takes what waits from the live wallet, which is current", () => {
         // The billing service said 2.5 waited; since then 4 more arrived.
         const wallet = { ...base, heldForMe: [escrow("6.5000")] };
-        const [fuel] = withFuelCredit(wallet, said("10.0000", "2.5000")).heldForMe;
+        const [fuel] = withFuelCredit(wallet, said("10.0000", "2.5000"), BILLS).heldForMe;
         expect(fuel).toMatchObject({ amount: "16.5000", waiting: "6.5000" });
     });
 
     it("is there when the escrow is empty or was never opened", () => {
         const emptied = { ...base, heldForMe: [escrow("0.0000")] };
-        expect(withFuelCredit(emptied, said("10.0000", "0.0000")).heldForMe).toMatchObject([
+        expect(withFuelCredit(emptied, said("10.0000", "0.0000"), BILLS).heldForMe).toMatchObject([
             { amount: "10.0000", credit: "10.0000", waiting: "0.0000" },
         ]);
-        expect(withFuelCredit(base, said("3.0000", "0.0000")).heldForMe).toMatchObject([
-            { custodian: "vserver", account: "alice", tokenId: 1, amount: "3.0000", withdrawable: false },
+        expect(withFuelCredit(base, said("3.0000", "0.0000"), BILLS).heldForMe).toMatchObject([
+            { custodian: "fuel", account: "alice", tokenId: 1, amount: "3.0000", withdrawable: false },
         ]);
     });
 
@@ -1370,12 +1375,39 @@ describe("the fuel the billing service holds", () => {
         const other = { ...escrow("9.0000", 2) };
         const exchange = { ...escrow("1.0000"), custodian: "exchange", kind: 16 };
         const wallet = { ...base, heldForMe: [other, exchange, escrow("2.0000")] };
-        const merged = withFuelCredit(wallet, said("1.0000", "2.0000")).heldForMe;
+        const merged = withFuelCredit(wallet, said("1.0000", "2.0000"), BILLS).heldForMe;
         expect(merged[0]).toEqual(other);
         expect(merged[1]).toEqual(exchange);
         expect(merged[2].amount).toBe("3.0000");
-        expect(withFuelCredit(wallet, undefined)).toBe(wallet);
-        expect(withFuelCredit(wallet, null)).toBe(wallet);
+        expect(withFuelCredit(wallet, undefined, BILLS)).toBe(wallet);
+        expect(withFuelCredit(wallet, null, BILLS)).toBe(wallet);
+    });
+
+    // The fault this catches: an account written into the page. The fuel
+    // is what THE ACCOUNT THE CHAIN NAMES holds; the same escrow under
+    // another account (the base's own billing service, where the chain
+    // names `fuel`) is an escrow as any other, and the other way round.
+    it("is the escrow of the account that bills, whichever that is, and of no other", () => {
+        const theirs = escrow("2.0000", 1, "vserver");
+        const wallet = { ...base, heldForMe: [theirs, escrow("5.0000")] };
+        const named = withFuelCredit(wallet, said("1.0000", "5.0000"), BILLS).heldForMe;
+        expect(named[0]).toEqual(theirs);
+        expect(named[1]).toMatchObject({ custodian: "fuel", amount: "6.0000" });
+        const base_s = withFuelCredit(wallet, said("1.0000", "2.0000"), "vserver").heldForMe;
+        expect(base_s[0]).toMatchObject({ custodian: "vserver", amount: "3.0000" });
+        expect(base_s[1]).toEqual(wallet.heldForMe[1]);
+        expect(isFuel(theirs, BILLS)).toBe(false);
+        expect(isFuel(theirs, "vserver")).toBe(true);
+        // (The kind alone is not fuel either.)
+        expect(isFuel({ custodian: "fuel", kind: 16 }, BILLS)).toBe(false);
+    });
+
+    it("is nothing where nobody bills: the wallet is given as it is", () => {
+        const wallet = { ...base, heldForMe: [escrow("2.0000")] };
+        for (const nobody of [undefined, null, ""]) {
+            expect(withFuelCredit(wallet, said("1.0000", "2.0000"), nobody)).toBe(wallet);
+            expect(isFuel(wallet.heldForMe[0], nobody)).toBe(false);
+        }
     });
 });
 

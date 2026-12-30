@@ -891,7 +891,11 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
             r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"0"}}"#
         )
     };
-    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    // THE ACCOUNT THIS PAGE'S OWN ANSWER NAMES AS BILLING (`billingService`,
+    // beside the page): not the base's `vserver`, which the wallet does
+    // not name. What `vserver` holds under the same kind on this network
+    // is an escrow as any other (the first entry).
+    let fuel = "fuel";
     let entry = |seq: u64, from: String, to: String, by: &str| {
         format!(
             r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{from},"to":{to},"amount":"25000","flags":0,"memo":"","by":"{by}","waited":null}}}}}}"#
@@ -899,6 +903,14 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
     };
     let kind = tokens_client_plugin::logic::FUEL_KIND;
     let edges = [
+        // alice paid into what the base's billing service holds for her:
+        // it bills nobody here, so this is no fuel.
+        entry(
+            9_000_000_000_000_000_004,
+            place("alice", "alice", 0),
+            place("vserver", "alice", kind),
+            "alice",
+        ),
         // The billing service took the fuel into the credit it charges.
         entry(
             9_000_000_000_000_000_003,
@@ -925,7 +937,7 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
         asked[0].0,
         OK,
         token_answer(&format!(
-            r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"9000000000000000001"}}}},"headBlock":40"#,
+            r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"9000000000000000001"}}}},"billingService":"{fuel}","headBlock":40"#,
             edges.join(",")
         )),
     );
@@ -946,6 +958,7 @@ fn a_movement_of_the_users_fuel_is_a_row_of_history_as_any_other() {
             .map(|(c, k)| (c.as_str(), k.as_str()))
             .collect::<Vec<_>>(),
         [
+            ("9000000000000000004", "held"),
             ("9000000000000000003", "fuel-used"),
             ("9000000000000000002", "fueled"),
             ("9000000000000000001", "transferred")

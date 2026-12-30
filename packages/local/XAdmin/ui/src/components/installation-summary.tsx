@@ -43,7 +43,8 @@ const Chip = ({ label, value, hint }: ChipProps) => (
 );
 
 interface Props {
-    template: BootTemplate;
+    /** The template that was chosen; none where the node's list names no set of the page's and the packages are chosen under "Advanced". */
+    template?: BootTemplate;
     bpName: string;
     rows: RowSelectionState;
     setRows: React.Dispatch<React.SetStateAction<RowSelectionState>>;
@@ -80,15 +81,17 @@ export const InstallationSummary = ({
                 </div>
                 <div className="flex sm:flex-row-reverse">
                     <div className="grid w-full grid-cols-2 gap-3 sm:flex sm:w-auto sm:flex-col">
-                        <Chip
-                            label="Template"
-                            value={templateLabel[template]}
-                        />
+                        {template && (
+                            <Chip
+                                label="Template"
+                                value={templateLabel[template]}
+                            />
+                        )}
                         <Chip label="Block Producer Name" value={bpName} />
                         <Chip
                             label="Account Type"
                             value={isDev ? "Insecure" : "Secure"}
-                            hint={accountTypeHint[template]}
+                            hint={template && accountTypeHint[template]}
                         />
                         <Chip
                             label="Block signing key"

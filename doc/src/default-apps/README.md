@@ -27,6 +27,7 @@ Psibase also comes with various apps meant to demonstrate additional functionali
 - [x-admin](x-admin.md)
 - [docs](docs.md)
 - [explorer]()
+- [invite](invite.md)
 - [nft]()
 - [sites](sites.md)
 - [tokens]()

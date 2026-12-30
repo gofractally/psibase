@@ -29,8 +29,6 @@ use tokens_core::ledger::Addr;
 use tokens_core::view::{TokenInfo, View};
 use tokens_core::{flag, kind, proxy, token_flag, State};
 
-use logic::RESOURCE_APP;
-
 struct TokensPlugin;
 
 impl TrustConfig for TokensPlugin {
@@ -64,6 +62,33 @@ fn current_account() -> Result<u64, Error> {
         Some(name) => logic::account(&name)?.value,
         None => 0,
     })
+}
+
+/// THE APP THAT DEPOSITS, AND READS A BALANCE, WITHOUT THE USER BEING
+/// ASKED EACH TIME: the app of the service the network names as billing,
+/// which sells the fuel a transaction runs on (it refills fuel as it runs
+/// low, and buys fuel for another account when the user says so in its
+/// own pages). WHICH ACCOUNT THAT IS, THE NETWORK SAYS: it is `transact`'s
+/// own setting, asked of the token service's query side when the call is
+/// made (`logic::who_bills_query`). No account is named here.
+///
+/// None where the network names no billing service: every app is then
+/// asked about as any other. A read the network does not answer FAILS THE
+/// CALL: it is never taken for "nobody bills".
+fn billing_apps() -> Result<Vec<String>, Error> {
+    let json = server::post_graphql_get_json(&logic::who_bills_query())?;
+    match logic::who_bills_from_json(&json)? {
+        logic::WhoBills::Service(account) => Ok(vec![account]),
+        logic::WhoBills::Nobody => Ok(Vec::new()),
+        logic::WhoBills::NotSaid => {
+            Err(logic::query_error("the network did not answer which service bills").into())
+        }
+    }
+}
+
+/// Those apps as a call's whitelist takes them.
+fn names(apps: &[String]) -> Vec<&str> {
+    apps.iter().map(String::as_str).collect()
 }
 
 fn fetch_tokens(ids: &[u32]) -> Result<Vec<(u32, TokenInfo)>, Error> {
@@ -669,11 +694,10 @@ impl Transfer for TokensPlugin {
         Ok(())
     }
 
-    // The network's own apps deposit without the user being asked each
-    // time, as they could with the service this one replaces: the
-    // resource service's plugin refills the user's fuel as it runs low.
-    // (An app is added here when it is moved over to this service.)
-    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
+    // The app of the service the network names as billing deposits
+    // without the user being asked each time (`billing_apps`): its plugin
+    // refills the user's fuel as it runs low.
+    #[psibase_plugin::authorized(High, whitelist = names(&billing_apps()?))]
     fn deposit(
         token_id: u32,
         custodian: String,
@@ -685,7 +709,7 @@ impl Transfer for TokensPlugin {
         deposit_into(token_id, &custodian, me, kind, amount, memo_text)
     }
 
-    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
+    #[psibase_plugin::authorized(High, whitelist = names(&billing_apps()?))]
     fn deposit_for(
         token_id: u32,
         custodian: String,
@@ -1286,7 +1310,7 @@ impl Helpers for TokensPlugin {
     // The resource service's plugin reads the user's balance of the token
     // fuel is bought in before every transaction, to refill their fuel
     // from it: it is not a question to put to the user each time.
-    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
+    #[psibase_plugin::authorized(High, whitelist = names(&billing_apps()?))]
     fn get_user_balances() -> Result<Vec<types::UserBalance>, Error> {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::snapshot_query(Some(&user), &[])?)?;
@@ -1306,7 +1330,7 @@ impl Helpers for TokensPlugin {
 
     // One token's, by its key: what the resource service's plugin needs
     // before a transaction, however many tokens the user holds.
-    #[psibase_plugin::authorized(High, whitelist = [RESOURCE_APP])]
+    #[psibase_plugin::authorized(High, whitelist = names(&billing_apps()?))]
     fn get_user_balance(token_id: u32) -> Result<Option<types::UserBalance>, Error> {
         let user = current_user()?;
         let json = server::post_graphql_get_json(&logic::balance_query(&user, token_id)?)?;

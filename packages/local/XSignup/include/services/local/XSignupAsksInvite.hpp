@@ -31,9 +31,10 @@
 // gift; where a network has no favor service, no favor is recorded of an
 // invite and that part of a gift is none.
 //
-// Nothing here is checked against an invite service in this tree: there is
-// none. It is held to the service where the service lives
-// (tools/basesdk/untested-in-the-base.txt).
+// It is held to the invite service's own headers, where a tree has them, by
+// a test: the last case of packages/local/XSignup/test/XSignup-test.cpp
+// compares the constants, reads each record as the other side packed it,
+// and makes the three calls through both statements.
 
 #include <cstdint>
 #include <optional>
@@ -94,7 +95,9 @@ namespace LocalService
          std::uint32_t id;
          /// Who made the invite and paid for it
          psibase::AccountNumber inviter;
-         /// The token `fuel` and `gift` are in: the one resources are billed in
+         /// The token `fuel` and `gift` are in: the one resources were
+         /// billed in when the invite was made. 0 where nobody billed then:
+         /// there was no token, and both amounts are 0.
          std::uint32_t token;
          /// What the new account is given as fuel, in the token's smallest unit
          UserService::Quantity fuel;
@@ -150,7 +153,7 @@ namespace LocalService
          /// What an invite made now takes from the inviter's deposit beyond
          /// what it gives: the fuel of the invite's credential, which pays
          /// for the transaction that creates the account. Nothing where
-         /// billing is off.
+         /// billing is off, and where nobody bills.
          UserService::Quantity getGiftCost();
 
          /// The terms of a gift invite and what became of it; nothing for

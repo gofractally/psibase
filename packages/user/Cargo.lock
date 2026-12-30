@@ -2130,6 +2130,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "invite-cli-view"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "invite-client-api",
+ "p256",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+ "sha2",
+]
+
+[[package]]
+name = "invite-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "invite-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "invite-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens-client-api",
+]
+
+[[package]]
 name = "io-uring"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3279,6 +3313,7 @@ dependencies = [
  "p256",
  "p384",
  "percent-encoding",
+ "pkcs8",
  "psio",
  "rand_core 0.6.4",
  "sec1",

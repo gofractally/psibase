@@ -196,11 +196,13 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("to_units", Anyone),
     ("to_decimal", Anyone),
     ("accept_into", OtherApp),
-    // The network's resource app (each says which app in its own check).
-    // A refill moves the person's funds: for the resource app's own page.
+    // The app of the service the network names as billing (each asks the
+    // chain which account that is, in its own check: no account is named
+    // in the wallet). A refill moves the person's funds: for that app's
+    // own page.
     ("refuel", OtherApp),
     // ---- an app's own data: the addresses the sender is a party of ----
-    // The first movement into the fuel the resource app holds for the
+    // The first movement into the fuel the billing service holds for the
     // account: the sender's own address, read with the sender as trustee.
     ("first_fuel", OwnData),
     // What the asking app holds for the account in one token: the node

@@ -38,6 +38,7 @@ k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa
 memchr = { version = "2" }
 p256 = { version = "0.13" }
 percent-encoding = { version = "2" }
+pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
@@ -73,6 +74,7 @@ k256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa
 memchr = { version = "2" }
 p256 = { version = "0.13" }
 percent-encoding = { version = "2" }
+pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
 psio = { path = "../../../external/psio/rust/psio", features = ["async-graphql", "chrono", "pjson"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 sec1 = { version = "0.7", features = ["pem", "std", "subtle"] }
