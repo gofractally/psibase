@@ -42,7 +42,7 @@ fn read(scratch: &Scratch, args: &[&str]) -> (Box<options::Options>, Startup) {
     (options, startup)
 }
 
-/// Every option of the C++ `psinode` given at once: each is acted on or
+/// Every option of the C++ `psinodec` given at once: each is acted on or
 /// named, none is dropped. (A new option of the C++ that is added to the
 /// table and not to `settings::IMPLEMENTED` is named too: that is the
 /// default.)

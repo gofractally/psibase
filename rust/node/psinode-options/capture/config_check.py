@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential check of `psinoder` (rust/node/psinode, with rust/node/psinode-options) against the C++ `psinode`.
+"""Differential check of `psinoder` (rust/node/psinode, with rust/node/psinode-options) against the C++ `psinodec`.
 
 For every entry of a corpus of command lines and config files, both programs
 are run in the same new directory with the same arguments:
@@ -198,7 +198,7 @@ class Check:
     def __init__(self, args):
         self.args = args
         self.build = os.path.abspath(args.build)
-        self.psinode = os.path.join(self.build, 'psinode')
+        self.psinode = os.path.join(self.build, 'psinodec')
         self.tools = os.path.abspath(args.tools)
         self.work = args.work
         self.results = []

@@ -1,5 +1,5 @@
 //! `psinoder-load-snapshot DATABASE SNAPSHOT-FILE`: the native equivalent
-//! of `psibase load-snapshot` (a wasm program that the C++ `psitest` runs;
+//! of `psibase load-snapshot` (a wasm program that the C++ `psitestc` runs;
 //! `psitest` is not ported). See `psinode::load_snapshot`.
 //!
 //! Exit status 0 and the C++ program's three lines on success, after a

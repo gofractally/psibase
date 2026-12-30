@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Captures test material from the C++ psinode (plan section 6, task T00).
+"""Captures test material from the C++ psinodec (plan section 6, task T00).
 
 It boots local development chains with existing C++ binaries, runs
 transactions against them, and records
@@ -142,7 +142,7 @@ class Capture:
         # --psinoder names it (the fixtures are then what that node
         # wrote: regression vectors, not a comparison with another node).
         self.rust = bool(getattr(args, 'psinoder', None))
-        self.psinode = os.path.abspath(args.psinoder) if self.rust else os.path.join(self.build, 'psinode')
+        self.psinode = os.path.abspath(args.psinoder) if self.rust else os.path.join(self.build, 'psinodec')
         if self.rust:
             # (where the Rust node finds the packages and services of the build)
             os.environ['PSINODE_RS_PREFIX'] = self.build
@@ -907,7 +907,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--out', required=True, help='directory for the capture')
-    parser.add_argument('--psinoder', help='capture from this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--psinoder', help='capture from this Rust node instead of the C++ psinodec of --build')
     parser.add_argument('--scenario', default='single,cluster')
     parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinoder-fixtures-*)')
     parser.add_argument('--keep', action='store_true', help='keep the work directory')

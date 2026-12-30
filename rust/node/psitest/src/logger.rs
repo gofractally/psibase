@@ -1,5 +1,5 @@
 //! The tool's log: one console logger on standard error, configured as the
-//! C++ `psitest` configures Boost.Log (`ConsoleLog` in `main.cpp`), over
+//! C++ `psitestc` configures Boost.Log (`ConsoleLog` in `main.cpp`), over
 //! the port of the node's loggers (`psinode-config`).
 //!
 //! `-v` shows records of severity info and above, `-v -v` debug,

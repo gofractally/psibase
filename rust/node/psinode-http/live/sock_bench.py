@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """WebSockets held, WebSocket messages and read requests per second of one
-psibase node (the C++ `psinode` or the Rust `psinoder`) while it produces
+psibase node (the C++ `psinodec` or the Rust `psinoder`) while it produces
 blocks: the baseline of plan T32 and the measurement its later phases repeat.
 
     python3 rust/node/psinode-http/live/sock_bench.py --work /tmp/psinoder-threads-<name> \\

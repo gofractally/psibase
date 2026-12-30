@@ -1,4 +1,4 @@
-//! The WASI preview 1 subset the C++ `psitest` gives a test module
+//! The WASI preview 1 subset the C++ `psitestc` gives a test module
 //! (`programs/psitest/main.cpp:994-1473`), over the same C library calls:
 //! `fopen` / `fread` / `fwrite` / `fseek` on a table of `FILE*`, `stat`,
 //! `clock_gettime`, `system`.

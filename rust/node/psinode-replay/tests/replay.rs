@@ -1,4 +1,4 @@
-//! The milestone test (plan M0, T13): chains produced by the C++ `psinode`
+//! The milestone test (plan M0, T13): chains produced by the C++ `psinodec`
 //! are executed here and everything the C++ left is compared.
 //!
 //! These need a full capture, which is too large to store (the genesis

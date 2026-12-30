@@ -1,4 +1,4 @@
-# Token transfers per second: `psinoder` and the C++ `psinode`
+# Token transfers per second: `psinoder` and the C++ `psinodec`
 
 Measured 2026-12-02 on one machine (Apple M5 Max, 18 cores, 128 GB, macOS
 26.3.1), Rust node at `34c7969e9`, C++ node the frozen reference build
@@ -18,7 +18,7 @@ As the single producer of a fresh dev chain, pushed signed `tokens::credit`
 transfers over 16 keep-alive connections, counted from the blocks, 60 s per
 run, four runs each, alternating:
 
-| | C++ `psinode` | Rust `psinoder` |
+| | C++ `psinodec` | Rust `psinoder` |
 |---|---|---|
 | transfers included in blocks per second, median (range) | **433** (260 to 521) | **341** (299 to 386) |
 | node CPU per included transfer, user + system | 5.5 ms (4.7 to 5.6) | 2.9 ms (2.6 to 3.2) |

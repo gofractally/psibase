@@ -155,7 +155,7 @@ def check_build(build, psinode=True):
     none. No step takes a tester from the build directory: the one that
     runs state-dump.wasm is named by --tester."""
     if psinode:
-        need(os.path.join(build, 'psinode'), 'the C++ psinode (is --build the CMake build directory?)')
+        need(os.path.join(build, 'psinodec'), 'the C++ psinodec (is --build the CMake build directory?)')
     need(os.path.join(build, 'rust', 'release', 'psibase'), 'the psibase command line tool')
     need(os.path.join(build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
 
@@ -294,7 +294,7 @@ def step_kept(args):
         remove_scratch(work)
     # Every database of both nodes as the build's tester reads it
     # (--tester: state-dump.wasm run under it). One file each and absolute
-    # paths: what the C++ psitest needs, kept so that either tester can
+    # paths: what the C++ psitestc needs, kept so that either tester can
     # be the build's.
     env = dict(os.environ, PSIBASE_NATIVE_AOT_CACHE=os.path.join(args.fixtures, 'aot-cache'))
     for node in ('a', '1'):
@@ -349,7 +349,7 @@ def step_admin_config(args):
     """The live phase `admin-config`: live/admin_config_live.py, one Rust node
     and no C++ node (configuration changes, restart and shutdown through
     x-admin)."""
-    # It starts no C++ program: the build need not hold the C++ psinode.
+    # It starts no C++ program: the build need not hold the C++ psinodec.
     check_build(args.build, psinode=False)
     need(args.psinoder, 'psinoder')
     # Its nodes listen on https with the development CA's certificate

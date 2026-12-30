@@ -3,12 +3,12 @@ project(psidk)
 
 get_filename_component(root ${CMAKE_CURRENT_LIST_DIR}/../../.. REALPATH)
 
-# The tester the SDK was built with (PSIBASE_TESTER): psitestr or psitest,
+# The tester the SDK was built with (PSIBASE_TESTER): psitestr or psitestc,
 # whichever is installed. -DPSIBASE_TESTER_EXECUTABLE=... names another.
 if(NOT PSIBASE_TESTER_EXECUTABLE)
     get_filename_component(PSIBASE_TESTER_EXECUTABLE ${root}/../../bin/psitestr REALPATH)
     if(NOT EXISTS ${PSIBASE_TESTER_EXECUTABLE})
-        get_filename_component(PSIBASE_TESTER_EXECUTABLE ${root}/../../bin/psitest REALPATH)
+        get_filename_component(PSIBASE_TESTER_EXECUTABLE ${root}/../../bin/psitestc REALPATH)
     endif()
 endif()
 

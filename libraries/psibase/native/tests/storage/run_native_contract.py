@@ -67,7 +67,7 @@ try:
     for i in range(a.watchdog_repetitions):
         run('watchdog-' + str(i), [native_test('WatchdogTests')])
     run('database', [native_test('PsitriDatabaseTests')])
-    node = build / 'psinode'
+    node = build / 'psinodec'
     help = run('config-help', [node, '--help'], expected=1)
     if '--database-cache-policy' not in help.stderr or '--database-cache-size' in help.stderr:
         raise RuntimeError('node advertises incorrect storage configuration')
@@ -81,7 +81,7 @@ try:
             if diagnostic not in result.stderr or list(Path(directory).iterdir()):
                 raise RuntimeError(name + ' diagnostic or no-write guarantee failed')
     report['binary_sha256'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in
-                              [('psinode', node), ('psitest', build / 'psitest'),
+                              [('psinode', node), ('psitest', build / 'psitestc'),
                                ('WatchdogTests', native_test('WatchdogTests')),
                                ('PsitriDatabaseTests', native_test('PsitriDatabaseTests'))]}
     report['passed'] = True

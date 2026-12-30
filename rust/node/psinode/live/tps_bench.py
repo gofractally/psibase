@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Token transfers per second of one psibase node: the C++ `psinode` or the
+"""Token transfers per second of one psibase node: the C++ `psinodec` or the
 Rust `psinoder`, as the single producer of a fresh dev chain.
 
     python3 rust/node/psinode/live/tps_bench.py --build <C++ build> \\
@@ -129,7 +129,7 @@ class Node:
         self.url = 'http://psibase.localhost/'
         with open(os.path.join(self.dir, 'config'), 'x') as f:
             f.write(CONFIG % (bench.args.service_threads, LOG_FILTER, LOG_FORMAT))
-        exe = bench.psinoder if kind == 'rust' else os.path.join(bench.build, 'psinode')
+        exe = bench.psinoder if kind == 'rust' else os.path.join(bench.build, 'psinodec')
         argv = [exe, self.dir, '-l', self.socketpath]
         if kind == 'rust':
             argv.append('--insecure-test-mode')

@@ -4,7 +4,7 @@
   keepalive_sweep.py --psinode EXE --label NAME --out DIR [--reps N]
                      [--phases idle,busy] [--lo MS --hi MS --step MS]
 
-Boots one node (EXE: psinoder or the C++ psinode) on a unix socket the
+Boots one node (EXE: psinoder or the C++ psinodec) on a unix socket the
 way the node tests do (programs/psinode/tests/psinode.py; http-timeout = 4)
 and talks to it over raw sockets.
 

@@ -2,7 +2,7 @@
 //! (`programs/psinode/main.cpp:1588-1760`, `:2740-2760`) between reading
 //! the options (`psinode-options`) and running.
 //!
-//! Every option of the C++ `psinode` is read as the C++ reads it. Those
+//! Every option of the C++ `psinodec` is read as the C++ reads it. Those
 //! whose subsystem `psinoder` does not have yet are listed by
 //! [`Settings::not_implemented`] and reported in the log when the node
 //! starts ("not implemented in psinoder yet: <option>"); none is ignored
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 /// The phrase the log uses for an option that is read and not acted on.
 pub const NOT_IMPLEMENTED: &str = "not implemented in psinoder yet";
 
-/// The options of the C++ `psinode` that `psinoder` acts on. Everything
+/// The options of the C++ `psinodec` that `psinoder` acts on. Everything
 /// else that is given is reported.
 pub const IMPLEMENTED: [&str; 24] = [
     // The node's light records (`psinode_native::fork_db`,

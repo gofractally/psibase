@@ -6,7 +6,7 @@ use std::path::PathBuf;
 const HELP: &str = "\
 psinode-replay [options] FILE...
 
-Executes the blocks of a chain produced by the C++ psinode, from an empty
+Executes the blocks of a chain produced by the C++ psinodec, from an empty
 store, and compares block ids, signed state checksums, state rows and traces
 with what the C++ node left.
 
@@ -14,7 +14,7 @@ FILE: *.snapshot (made with `psibase create-snapshot --blocks`): blocks, the
       state at the checkpoint, the signed checksum;
       *.p2pcap (a recording of p2p-tap or ws-relay): blocks and the signed
       state checksum of nearly every block;
-      *.statedump (state-dump under the C++ psitest): databases of a stopped
+      *.statedump (state-dump under the C++ psitestc): databases of a stopped
       node at its head. All dumps given must be of one node.
       Each may be gzip (.gz).
 

@@ -102,7 +102,7 @@ stopped C++ nodes (a producer and a node that synced from it; head block 60,
 1. *Rust reads C++* (`psinode-storage/tests/cpp_store.rs`,
    `psinode-native/tests/cpp_database.rs`). A copy of each `state` directory
    opened read-only and read-write. The head revision's six databases and the
-   two persistent node-local ones equal, row for row, what the C++ `psitest`
+   two persistent node-local ones equal, row for row, what the C++ `psitestc`
    read from the same directory (2,716 and 2,709 rows per node); through the
    database layer every read operation agrees with those rows (130,250 and
    130,000 reads per node and mode); the revision stored for the snapshot
@@ -112,13 +112,13 @@ stopped C++ nodes (a producer and a node that synced from it; head block 60,
    producer signed.
 2. *C++ reads Rust* (`cpp_database.rs`, needs `PSINODE_CPP_BUILD`). (a) A
    directory created by the Rust layer and loaded with the snapshot's rows:
-   the C++ `psitest` reads back the same 1,246 rows of five databases, and the
+   the C++ `psitestc` reads back the same 1,246 rows of five databases, and the
    node-local row the Rust wrote. (b) A C++ node's directory to which the Rust
    added a block (1,967 rows put, rewritten or removed across four chain
    databases, two node-local rows, a new revision, the head moved): the C++
    `psitest` reads all eight databases at the new head equal to the expected
    2,301 rows.
-3. A read-only open by Rust, and the reads of the C++ `psitest`, leave every
+3. A read-only open by Rust, and the reads of the C++ `psitestc`, leave every
    file of the directory unchanged (checked by hash in both cases).
 
 How the material was made (the capture keeps the node directories; about four
@@ -151,8 +151,8 @@ done; done
   (`sal/src/allocator_session.rs:90`). `DatabaseConfig::allow_sync_without_checksums`
   (Rust only, default false) opens such a store without commit checksums. No
   store written by a C++ node with flushing on was tried, in either direction.
-- A C++ `psinode` *running* on a directory the Rust wrote was not tried; only
-  the C++ `psitest` reading it.
+- A C++ `psinodec` *running* on a directory the Rust wrote was not tried; only
+  the C++ `psitestc` reading it.
 
 ## What psitri's Rust port lacks (do not work around in psitri; for its workers)
 
@@ -314,7 +314,7 @@ Commands, from `rust/node`:
 perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-storage -p psinode-native -- --nocapture
 perl -e 'alarm 900; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-storage -p psinode-native
 
-# with the full capture, the kept C++ node directories and the C++ psitest
+# with the full capture, the kept C++ node directories and the C++ psitestc
 PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full \
 PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinoder-storage-cap1 \
 PSINODE_CPP_BUILD=<home>/psibase-cpp-reference \

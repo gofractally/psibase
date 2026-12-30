@@ -87,7 +87,7 @@ pub struct OptionDescription {
     pub semantic: Semantic,
     /// Not Boost's: an option that is found only by its whole long name,
     /// never by a prefix, and that does not make a prefix ambiguous. The
-    /// options `psinoder` has and the C++ `psinode` does not are these,
+    /// options `psinoder` has and the C++ `psinodec` does not are these,
     /// so that every command line the C++ takes is read the same with them
     /// in the table (`options::rust_only_options`).
     pub exact_only: bool,

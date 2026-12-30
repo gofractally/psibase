@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Captures log records of a C++ `psinode` in every log format, with what the
+"""Captures log records of a C++ `psinodec` in every log format, with what the
 record was, for the tests of rust/node/psinode-config.
 
 A node is given one file logger for each format under test. The format of
@@ -180,7 +180,7 @@ class Capture:
         # The node whose log is captured: the Rust node when --psinoder
         # names it (the fixtures are then what that node wrote: regression
         # vectors, not a comparison with another node).
-        self.psinode = os.path.abspath(args.psinoder) if args.psinoder else os.path.join(self.build, 'psinode')
+        self.psinode = os.path.abspath(args.psinoder) if args.psinoder else os.path.join(self.build, 'psinodec')
         if args.psinoder:
             # (where the Rust node finds the packages and services of the build)
             os.environ['PSINODE_RS_PREFIX'] = self.build
@@ -391,7 +391,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
     parser.add_argument('--out', required=True, help='directory for the full capture')
-    parser.add_argument('--psinoder', help='capture from this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--psinoder', help='capture from this Rust node instead of the C++ psinodec of --build')
     parser.add_argument('--work')
     parser.add_argument('--keep', action='store_true')
     parser.add_argument('--seconds', type=int, default=12, help='how long the workload goes on after it is set up')

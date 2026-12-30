@@ -1,7 +1,7 @@
 # Configuration changes, restart and shutdown through x-admin
 
 What the admin pages (`packages/local/XAdmin`, gofractally/psibase#2395) ask
-of a node, how the C++ `psinode` answers, and what `psinoder` does
+of a node, how the C++ `psinodec` answers, and what `psinoder` does
 (`src/admin_config.rs`; gofractally/psibase#2389, gap 2). Where the two
 differ on purpose it says **Rust:**.
 

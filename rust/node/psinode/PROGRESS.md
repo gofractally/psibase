@@ -7,7 +7,7 @@ commands: `NOTES.md`. Logs of the live runs: `/tmp/psinoder-sync-build/keep/`.
 |---|---|---|---|
 | 1 catch-up (single producer) | passed | run 1: 190 blocks in 74 s; run 2: 267 blocks in 45 s; head id equal | before the interruption |
 | 2 live follow, 130 s | passed | 130 samples, lag at most 0 blocks, in two runs | before |
-| 1/2 state at the end | passed in run 1 (446 ids, 1,519 rows byte-identical, also read by the C++ psitest); run 2 was cut off before its end | | before |
+| 1/2 state at the end | passed in run 1 (446 ids, 1,519 rows byte-identical, also read by the C++ psitestc); run 2 was cut off before its end | | before |
 | 3 cluster (CFT, BFT, view change, CFT, election) | passed, 16 checks | 99 ids, 56 commits in the same order, worst +0.16 s, 1,000 rows | before |
 | 4 SIGTERM mid-sync, mid-follow | passed (run 1 and run 2) | resumed at stored head, nothing re-executed | before |
 | 4 SIGTERM took 6 s when the peers were gone or the event queue was full | cause found and fixed in `run.rs` (the link's tasks report their end through the event queue, which nobody read during shutdown; now drained, and bounded by 2 s); measured 0.02 s with both peers gone | | after |
@@ -180,7 +180,7 @@ and end up in `NOTES.md`.
   Catch-up 188 blocks in 24.0 s; follow 130 samples, lag 0; SIGTERM
   mid-sync (block 65 of 187) and mid-follow (block 289), resumed from the
   stored head; 380 ids equal for rs1 and rs2; 1,485 rows (1,005 + 480)
-  byte-identical, also read by the C++ psitest; `psibase create-snapshot`
+  byte-identical, also read by the C++ psitestc; `psibase create-snapshot`
   of both Rust directories byte-identical to the producer's (39,433,682
   bytes); 4 stops, longest 0.13 s.
 * bad (final binary): PASSED, 34 checks, 0 failed: for the five kinds of
@@ -216,7 +216,7 @@ and end up in `NOTES.md`.
   restart never behind the head last reported (equal 19 times, 4 blocks
   ahead once); both nodes on the producer's last block 363, 362 ids equal,
   none missing over 11 starts each, 1,419 rows (983 + 436) byte-identical,
-  also read by the C++ psitest; 694 and 520 state checksums verified, no
+  also read by the C++ psitestc; 694 and 520 state checksums verified, no
   consensus failure.
 * next: cluster rerun (script fix), capture replays, node-workspace
   offline tests, config_check.py against the live C++ node, notes.
@@ -334,13 +334,13 @@ HTTP merge, runs:
   (`/tmp/psinoder-integ-build/live2-*.log`, `all2.log`).
 * single with HTTP listening and local services installed: PASSED, 32 of
   32. State still byte-identical: 395 ids, 1,500 rows (1,005 + 495) for
-  rs1 and rs2, also read by the C++ psitest; `create-snapshot` identical
+  rs1 and rs2, also read by the C++ psitestc; `create-snapshot` identical
   (39,454,555 bytes). Catch-up 189 blocks in 28.9 s; lag 0; 4 stops, the
   longest 0.26 s.
 * bad with HTTP: PASSED, 34 of 34; 5 stops, the longest 0.14 s.
 * cluster with HTTP: PASSED, 17 of 17: 89 ids, the same 56 commits, 1,041 rows byte-identical; 2 stops, the longest 0.20 s.
 * through with HTTP: PASSED, 7 of 7: 220 blocks, 1,267 rows byte-identical; slowest of 407 writes 0.13 s; SIGTERM 0.13 s.
-* kill with HTTP (seed 20261204): PASSED, 22 of 22: 20 SIGKILLs (one during the installation of the local services, before the node answered), 20 recoveries, never behind; 278 ids, 1,345 rows byte-identical for both modes, also read by the C++ psitest.
+* kill with HTTP (seed 20261204): PASSED, 22 of 22: 20 SIGKILLs (one during the installation of the local services, before the node answered), 20 recoveries, never behind; 278 ids, 1,345 rows byte-identical for both modes, also read by the C++ psitestc.
 * `http_diff.py`, stopped state, unified binary, no peer on either side
   while comparing (the Rust node syncs from the C++ follower, then is
   started again without the peer):
@@ -575,7 +575,7 @@ signs), `block_context.rs` (`call_next_transaction`,
 | A1 | ForkDb production side, block context additions | written, compiles |
 | A2 | `producer.rs`, `cft.rs` in full, loop integration, endpoints | written, compiles; not yet run |
 | A3 | first boot of a chain by the Rust node (`psibase boot`) | done: `psibase boot` of the frozen reference against the Rust node's `push_boot` (Minimal, Explorer, AuthSig: 24 s in a debug build); blocks on the second; `push_transaction` applied |
-| A4 | `live/sync_live.py --phase produce` (written) | run 1 (`/tmp/psinoder-prod-build/live-produce1.log`): 30 checks, 6 failed. Passed: 167 steps of the `single` activity on the Rust producer, 0 failed; C++ follower from genesis and a C++ node syncing 66 blocks from genesis later, both ended on the Rust producer's last block (117) with 116 ids equal, rejected nothing, nothing above info in their logs; states byte-identical (1,226 rows) for the Rust producer, both C++ nodes, and the Rust database read by the C++ psitest; 2 SIGKILLs mid-production, stored head not behind the last produced block, production resumed; SIGTERM 0.13 s; `psinode-replay` of the chain equal; `psibase` create account / install package against it. Failed: (1) state checksum messages mostly not sent: the signature was published after `gc` had dropped the block from the best-chain index, so `peer_has_block` was false and the message waited for ever (fixed: `do_gc` publishes first); (2) create-snapshot differed for that reason (the followers had no signatures); (3) the push comparison compared the root action's data, which is the transaction itself with each chain's tapos (script fixed) |
+| A4 | `live/sync_live.py --phase produce` (written) | run 1 (`/tmp/psinoder-prod-build/live-produce1.log`): 30 checks, 6 failed. Passed: 167 steps of the `single` activity on the Rust producer, 0 failed; C++ follower from genesis and a C++ node syncing 66 blocks from genesis later, both ended on the Rust producer's last block (117) with 116 ids equal, rejected nothing, nothing above info in their logs; states byte-identical (1,226 rows) for the Rust producer, both C++ nodes, and the Rust database read by the C++ psitestc; 2 SIGKILLs mid-production, stored head not behind the last produced block, production resumed; SIGTERM 0.13 s; `psinode-replay` of the chain equal; `psibase` create account / install package against it. Failed: (1) state checksum messages mostly not sent: the signature was published after `gc` had dropped the block from the best-chain index, so `peer_has_block` was false and the message waited for ever (fixed: `do_gc` publishes first); (2) create-snapshot differed for that reason (the followers had no signatures); (3) the push comparison compared the root action's data, which is the transaction itself with each chain's tapos (script fixed) |
 | A5 | produce run 2 with the gc fix (`live-produce2.log`) | 30 checks, 3 failed, all three in the script: state checksums 83 of 83 verified by the C++ follower from genesis; `create-snapshot` byte-identical for the Rust producer and both C++ nodes (39,524,397 bytes); states identical (1,226 rows); psinode-replay equal. Script: (a) a C++ node that syncs later has no signature for checkpoints made before it connected (broadcast once; C++ producers the same): criterion now "every checkpoint of a block produced while connected"; (b) the push comparison still compared the root action (old script was loaded) |
 | A6 | produce runs 3 to 6 (script work: the push comparison, the packing check, the CLI) | run 4: 36 of 36; run 5: 38 checks, 2 failed, both understood (below); **run 6 (final script and binary, `--follow-seconds 60 --seed 20261206`, `live-produce6.log`): 38 checks, 0 failed.** Run 5's two: (a) the C++ follower verified 111 of 112 checkpoints: the producer was killed (SIGKILL) 0.2 s after it had signed and stored the signature of block 67's checkpoint and before the message left; after the restart the signature is in the row, and only a newly made signature is broadcast (`ForkDb.hpp:1818-1839`): the C++ has the same window. The script now tells this case from a defect by the producer's log (verified before the kill, never "Sending message: state checksum") and notes it. (b) two answers differed in `transact::kvNotify`'s size of the status row: 1,511 bytes on the Rust chain, 1,130 on the C++ chain. The row holds the pending consensus from the block N that changes the producers until N is irreversible, and during block N+1 also N's header with its `newConsensus` (as `head`); on the Rust chain two pushes ran in block N+1, on the C++ chain all ran in N. Objective state (the C++ followers hold it byte for byte), timing of the pushes. Masked with the other four chain-specific values; the sizes are in the report |
 | A7 | `--phase produce-dev` (the dev packages, `--block-key`, both kinds of producer) | **13 checks, 0 failed** (`live-dev4.log`): 70 packages on both; the Rust producer's dev chain byte-identical on its C++ follower (4,511 rows, 61,844,758 bytes); every psibase command the same exit status and last line on both (the dev chain refuses what needs root's authorization, on both). `psibase boot` took 58 s against the Rust node (debug build, one thread) and 15 s against the C++ node |

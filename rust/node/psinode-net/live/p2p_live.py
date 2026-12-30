@@ -488,7 +488,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinoder-p2p-*)')
-    parser.add_argument('--psinoder', help='the reference nodes a and b are this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--psinoder', help='the reference nodes a and b are this Rust node instead of the C++ psinodec of --build')
     parser.add_argument('--keep', action='store_true', help='keep the scratch directory')
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'), help='where ws-relay is')
     parser.add_argument('--test-binary', help='the built tests/live.rs binary (default: found with cargo)')

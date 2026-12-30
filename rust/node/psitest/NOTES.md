@@ -78,7 +78,7 @@ building a block". Like `kvPut`, what they write is in the chain's head after
 
 ## The engine of the test module
 
-The C++ `psitest` runs the test module on **wasmtime**, not on psizam's own
+The C++ `psitestc` runs the test module on **wasmtime**, not on psizam's own
 JIT: `main.cpp:71-205` (namespace `test_module`), through psizam's wasmtime
 wrapper (the shim, `psizam/wasmtime/shim/src/lib.rs`), the same build the
 node runs services on. `psitest --version` of the reference build says so
@@ -377,7 +377,7 @@ cd rust && CARGO_NET_OFFLINE=true <home>/psibase-cpp-reference/rust/release/carg
     --psitest /tmp/psitestr-run/psitestr    # a copy next to a link to the build's share/
 ```
 
-| Crate | C++ `psitest` | `psitestr` | Output |
+| Crate | C++ `psitestc` | `psitestr` | Output |
 |---|---|---|---|
 | `rust/test_contract` | 4 passed | 4 passed | 1,057 lines (the printed transaction traces included) equal up to the test's duration and where cargo's own warning falls |
 | `rust/test_subjective` | 1 passed | 1 passed | equal up to the duration |

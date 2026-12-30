@@ -742,7 +742,7 @@ class Live(cc.Capture):
 
     def tester_statedump(self, directory, path, dbs=('0', '2')):
         """The databases of a stopped node's directory, read by state-dump.wasm
-        under the build's tester (--tester): the C++ psitest in a build that
+        under the build's tester (--tester): the C++ psitestc in a build that
         chose it, psitestr in every other. Under psitestr a Rust node's
         directory is read by the node's own storage code a second time, not
         by C++ code."""
@@ -7990,7 +7990,7 @@ def main():
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
     parser.add_argument('--cpp-psinode',
-                        help='the C++ psinode that runs the nodes this script calls C++. Without it those nodes run psinoder too, '
+                        help='the C++ psinodec that runs the nodes this script calls C++. Without it those nodes run psinoder too, '
                              'and the output names them "%s"' % CPP_ROLE.replace('%', '%%'))
     parser.add_argument('--cpp-kill', action='store_true',
                         help='produce-bft: also SIGKILL a C++ producer mid-round and compare its consensus record with what the others saw it sign (needs a C++ node that keeps the record)')

@@ -492,7 +492,7 @@ fn command_only_options() -> Vec<OptionDescription> {
     ]
 }
 
-/// `--skip-consensus-record-wait` (C++ `psinode`, `add_cmdonly`): the
+/// `--skip-consensus-record-wait` (C++ `psinodec`, `add_cmdonly`): the
 /// producer this node is started as signs at once if it has no consensus
 /// record on its chain, instead of waiting 5 to 10 minutes. Command line
 /// only: it is the
@@ -526,7 +526,7 @@ fn consensus_record_options() -> Vec<OptionDescription> {
     vec![o, t]
 }
 
-/// `consensus-record-wait-min`, `consensus-record-wait-max` (C++ `psinode`,
+/// `consensus-record-wait-min`, `consensus-record-wait-max` (C++ `psinodec`,
 /// in its common options): the bounds of the wait of a producer without a
 /// consensus record, in seconds. Options like the others, of the command
 /// line and of the config file, read when the node starts; not part of the
@@ -553,7 +553,7 @@ fn consensus_record_wait_options() -> Vec<OptionDescription> {
     ]
 }
 
-/// `health-span`, `health-recorder` (C++ `psinode`, in its common options;
+/// `health-span`, `health-recorder` (C++ `psinodec`, in its common options;
 /// gofractally/psibase#2400): the length of the health record
 /// (`health.ring`, `doc/node-files/health-ring.md`) in seconds, and whether
 /// the node keeps the record. Options of the command line and of the config
@@ -643,7 +643,7 @@ fn parse_dbs(s: &str) -> Option<Vec<u32>> {
     s.split(',').map(|n| n.parse::<u32>().ok()).collect()
 }
 
-/// The options `psinoder` has and the C++ `psinode` does not. They are
+/// The options `psinoder` has and the C++ `psinodec` does not. They are
 /// on the command line only, are not in `--help` (so that the help stays
 /// the C++ text), and are found only by their whole name
 /// ([`OptionDescription::exact_only`]): the C++ would keep each of them as

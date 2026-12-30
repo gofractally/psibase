@@ -1,5 +1,5 @@
 //! `psinoder <database> [options]`: the command line and the config file
-//! of the C++ `psinode` (`psinode-options`), then the node (`psinode::run`).
+//! of the C++ `psinodec` (`psinode-options`), then the node (`psinode::run`).
 //!
 //! As in the C++: `--help` and `--version` print to standard error and
 //! exit with status 1; so does an error in the options. After the loggers

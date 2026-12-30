@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The HTTP differential of plan T19: the same requests to a C++ psinode and
+"""The HTTP differential of plan T19: the same requests to a C++ psinodec and
 to the Rust node at the same block, compared.
 
 It is a follower hook of rust/node/psinode-difftest/capture/capture_chain.py
@@ -1052,7 +1052,7 @@ def record_unbooted(build, out_path):
     import psinode
     os.environ.setdefault('PSIBASE_NATIVE_AOT_CACHE', '/tmp/psinoder-fixtures-cache/native-aot')
     work = tempfile.mkdtemp(prefix='psinoder-http-rec-', dir='/tmp')
-    node = psinode.Node(executable=os.path.join(build, 'psinode'), dir=os.path.join(work, 'n'), hostname='n',
+    node = psinode.Node(executable=os.path.join(build, 'psinodec'), dir=os.path.join(work, 'n'), hostname='n',
                         start=False, extra_args=['--http-timeout', '4'])
     recorded = []
     try:
@@ -1141,7 +1141,7 @@ def main():
     capture.build = os.path.abspath(args.build)
     capture.work = work
     capture.head = lambda node: node.get_block_header()
-    b = psinode.Node(executable=os.path.join(capture.build, 'psinode'), dir=os.path.join(work, 'single', follower),
+    b = psinode.Node(executable=os.path.join(capture.build, 'psinodec'), dir=os.path.join(work, 'single', follower),
                      hostname=follower, start=False)
     b.psibase = os.path.join(capture.build, 'rust', 'release', 'psibase')
     status = 0

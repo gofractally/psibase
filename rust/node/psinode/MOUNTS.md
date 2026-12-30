@@ -159,5 +159,5 @@ One per process (`psinode_native::mount::install`), set by the program that
 runs the node before it runs a service: `psinoder` (`main.rs`) and
 `psibrowser` (`node.rs`), through `psinode::mounts::install`. The C++ node
 has it in `SharedState`/`SystemContext` (`mountpoints`). `psitestr` installs
-none, like the C++ `psitest`: there `readFile` returns `-1`.
+none, like the C++ `psitestc`: there `readFile` returns `-1`.
 

@@ -139,6 +139,8 @@ The built product lives in `CMAKE_INSTALL_PREFIX` (`$CMAKE_BINARY_DIR/psidk` in 
 
 `make install` builds the node program once more before it installs it (the target `rust-node-for-install`, which `make` alone leaves out). The `psinoder` in the build directory is the test build: it holds three switches that the tests of the node arm through its environment (`PSINODE_RS_CRASH_AFTER`, `PSINODE_RS_RUN_FAULT`, `PSINODE_RS_STORE_FAULT`). The installed `psinoder` and the tools beside it are built without them.
 
+A program is named by the language it is written in: `psinoder` and `psitestr` are the node and the tester written in Rust, `psinodec` and `psitestc` the ones written in C++ (built only with `-DPSIBASE_BUILD_CPP_NODE=ON`). `psinode` and `psitest` are links to the default, in the build directory and in the installed `bin`: the Rust programs, unless the build is configured with `-DPSIBASE_DEFAULT_NODE=cpp` or `-DPSIBASE_TESTER=cpp`.
+
 Rust is formatted with `tools/check-rustfmt.sh --write` before a commit; the landing call checks it (`rs-test-fmt`).
 
 #### Build flags

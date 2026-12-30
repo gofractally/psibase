@@ -33,7 +33,7 @@ Conventions used below:
 - "Objective" means part of what every node must compute identically.
   "Subjective" means node-local.
 
-The goal being planned for: a Rust `psinode` that runs beside C++ `psinode`
+The goal being planned for: a Rust `psinode` that runs beside C++ `psinodec`
 nodes on one network. It syncs the chain from them, validates every block to the
 same state, serves the same HTTP interface and eventually produces blocks.
 Decisions already made (storage is psitri's Large Engine, the VM is wasmtime
@@ -930,7 +930,7 @@ Other databases:
 **Outside a revision** (the node's own store, `usePsitri.cpp:16-33`,
 `psitriStorage.cpp:46-59`, `:930-970`, `:485-523`). This is not consensus, but a
 Rust node must use the same layout if a database directory is ever to be opened
-by the other implementation, or by the C++ `psitest` for `create-snapshot`:
+by the other implementation, or by the C++ `psitestc` for `create-snapshot`:
 
 - Engine root 0 ("top"): key `00` → root list of the head revision; key
   `01 ‖ blockId` → root list of that block's revision.
@@ -1710,7 +1710,7 @@ identifiers, not a count: there is no T06.
   sequence of `upsert / remove / delta put / delta erase / save / restore /
   apply / seek` to the adapter and to a `BTreeMap` model and compares every
   read. On-disk compatibility with the C++ store is tested separately and may
-  fail without blocking (R3): open a store written by C++ `psinode` and compare
+  fail without blocking (R3): open a store written by C++ `psinodec` and compare
   `get_greater_equal` iteration of every root with fixture F1.
 
 **T04. wasmtime engine.** *(no inputs)*
@@ -2042,7 +2042,7 @@ After M1.
 - Acceptance: cross-verification both ways: signatures made by the Rust prover
   over random preimages are accepted by the `verify-k1`, `verify-r1` and
   `verify-br1` wasm services (run under T10), and by OpenSSL; signatures made
-  by C++ `psinode` (captured block signatures in F1) verify with the Rust
+  by C++ `psinodec` (captured block signatures in F1) verify with the Rust
   public-key code. `test_wif.py`, `test_block_signing.py` and the SoftHSM cases
   of `test_crash.py` against the Rust node. A secrets file written by one
   implementation is readable by the other.
@@ -2460,7 +2460,7 @@ retained snapshots that outlive the writer. If the Rust engine lacks subtree
 values, revisions need a different representation (for example one engine root
 per revision is not available; a key-prefix scheme would lose O(1) fork
 copies). Whether the Rust engine's file format equals the C++ one is unknown
-and matters for two things only: running the C++ `psitest` tools on a Rust
+and matters for two things only: running the C++ `psitestc` tools on a Rust
 node directory, and switching a node's binary in place. T17's `state-dump`
 removes the first dependency.
 

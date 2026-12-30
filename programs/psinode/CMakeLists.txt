@@ -12,7 +12,10 @@ if(PSIBASE_BUILD_CPP_NODE)
         find_package(OpenSSL REQUIRED SSL)
     endif()
 
+    # The target is psinode; the program it makes is psinodec (the names of
+    # the programs: the top CMakeLists.txt).
     add_executable(psinode main.cpp init.cpp)
+    set_target_properties(psinode PROPERTIES OUTPUT_NAME psinodec)
 
     target_link_libraries(psinode
         services_system
@@ -256,4 +259,7 @@ include(GNUInstallDirs)
 install(FILES config.in DESTINATION ${CMAKE_INSTALL_DATADIR}/psibase COMPONENT ServerData)
 if(PSIBASE_BUILD_CPP_NODE)
     install(TARGETS psinode RUNTIME COMPONENT ServerBin)
+    if(PSIBASE_DEFAULT_NODE STREQUAL "cpp")
+        psibase_install_program_link(psinode psinodec ServerBin)
+    endif()
 endif()

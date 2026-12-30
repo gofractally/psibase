@@ -28,7 +28,7 @@ evidence, not proof.
 | `rust/node/psinode-net/` | every peer message, framing, dispatch, signed-message handling, log strings (T05) |
 | `rust/node/psinode-difftest/src/` | `snapshot_file` (reader / writer), `capture` (recording format), `sig` (verifies C++ signatures), `ws`, `corpus` |
 | `rust/node/psinode-difftest/src/bin/` | `p2p-tap`, `ws-relay`, `snapshot-file`, `p2p-dump` |
-| `rust/node/psinode-difftest/state-dump/` | a wasm program for the C++ `psitest` that dumps a stopped node's native databases |
+| `rust/node/psinode-difftest/state-dump/` | a wasm program for the C++ `psitestc` that dumps a stopped node's native databases |
 | `rust/node/psinode-difftest/capture/capture_chain.py` | the capture: boots chains with the C++ binaries, runs the workloads, records |
 | `rust/node/psinode-difftest/tests/{chain,p2p}.rs` | the differential tests |
 | `rust/node/psinode-difftest/fixtures/` | the stored (reduced) fixtures |
@@ -376,7 +376,7 @@ types (subjective, T27); `usage.hpp` beyond the row types.
    module and because T15 needs the same handshake in Rust anyway.
 2. **Stored fixtures** exist, reduced (above); directory
    `rust/node/psinode-difftest/fixtures/` (the plan names none).
-3. **`state-dump` is a wasm program run by the C++ `psitest`**, not a native
+3. **`state-dump` is a wasm program run by the C++ `psitestc`**, not a native
    tool: the on-disk store can only be opened through the C++ storage code
    until T03 exists. It is its own cargo workspace so that building it for
    wasm does not touch `rust/Cargo.toml` or `rust/Cargo.lock`.

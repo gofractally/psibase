@@ -172,7 +172,7 @@ For a page (and so for any browser) the same figures would go out packed
 information is unavailable for this database engine" today.
 
 **With the packages of `bytemaster/head` as built 2026-12-04 17:33**
-(`~/psibase-ea-build/head`; a C++ `psinode` of that build as the producer,
+(`~/psibase-ea-build/head`; a C++ `psinodec` of that build as the producer,
 `dev/dummy-signup.sh` for a sponsor), by script in the window on a new data
 directory: head's sign-up (the sign-in page's "Create an account", the
 sign-up service's own page with the development sign-in and the username,

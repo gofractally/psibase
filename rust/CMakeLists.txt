@@ -1057,7 +1057,7 @@ add_test(
     NAME rust-node-build-difftest-tools
     COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode-difftest --bins
 )
-# The C++ psitest, which the snapshot tests run from PSINODE_CPP_BUILD (the
+# The C++ psitestc, which the snapshot tests run from PSINODE_CPP_BUILD (the
 # captures run the build's tester, whichever it is: rust_node_ci_inputs).
 # With PSIBASE_TESTER=rust it is not part of `all`
 # (programs/psitest/CMakeLists.txt), so a build directory can hold one that is
@@ -1093,7 +1093,7 @@ set_tests_properties(rust-node-build-state-dump PROPERTIES
 
 # ---- fixtures: what nodes of this build did --------------------------------
 #
-# The captures are of the Rust node (--psinoder): the C++ psinode is no
+# The captures are of the Rust node (--psinoder): the C++ psinodec is no
 # test node (it does not know --insecure-test-mode, which every node of the
 # tests is started with), so a capture from it cannot start. What the crate
 # tests then hold is that a replay, a second node and the tools agree with
@@ -1350,7 +1350,7 @@ if(PSIBASE_BUILD_CPP_NODE)
         TIMEOUT 7200
     )
 
-    # psitestr against the C++ psitest: every *-test.wasm of the build under
+    # psitestr against the C++ psitestc: every *-test.wasm of the build under
     # both, case by case (rust/node/psitest/NOTES.md). The reports stay in
     # ${CMAKE_BINARY_DIR}/rust-node-psitest-compare.
     add_test(

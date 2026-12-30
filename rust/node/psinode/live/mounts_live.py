@@ -4,7 +4,7 @@
   mounts_live.py --build B --node P [--kind rust|cpp] --work W --out O
                  [--artifacts DIR]
 
-Starts the node P (psinoder, or the C++ psinode with --kind cpp) on new
+Starts the node P (psinoder, or the C++ psinodec with --kind cpp) on new
 database directories under W, with the node-local services of the build
 directory B, and reads files through the service x-admin over HTTP on the
 node's UNIX socket: x-admin answers GET /packages/<name> with what the
@@ -304,7 +304,7 @@ class Run:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the CMake build directory (share/psibase/packages)')
-    parser.add_argument('--node', required=True, help='psinoder, or the C++ psinode with --kind cpp')
+    parser.add_argument('--node', required=True, help='psinoder, or the C++ psinodec with --kind cpp')
     parser.add_argument('--kind', choices=['rust', 'cpp'], default='rust')
     parser.add_argument('--work', required=True, help='a new or empty scratch directory with a short path')
     parser.add_argument('--out', required=True, help='where the report and the nodes\' logs go')

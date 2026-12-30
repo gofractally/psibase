@@ -98,7 +98,7 @@ struct Cpp {
 
 fn cpp() -> Option<Cpp> {
     if psinode_difftest::corpus::no_cpp_programs(
-        "the same work by the C++ psitest and its snapshot tools, compared",
+        "the same work by the C++ psitestc and its snapshot tools, compared",
     ) {
         return None;
     }
@@ -107,7 +107,7 @@ fn cpp() -> Option<Cpp> {
         return None;
     };
     let cpp = Cpp {
-        psitest: build.join("psitest"),
+        psitest: build.join("psitestc"),
         create: build.join("share/psibase/wasm/psibase-create-snapshot.wasm"),
         load: build.join("share/psibase/wasm/psibase-load-snapshot.wasm"),
     };

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential checks of rust/node/psinode-prover against the C++ binaries.
 
-Boots chains with the C++ `psinode` of a build tree (read only), and for
+Boots chains with the C++ `psinodec` of a build tree (read only), and for
 every step asks the Rust code (the `prover-tool` binary of this crate) and
 the C++ side the same question:
 
@@ -84,7 +84,7 @@ class Check:
         # The node that signs: the Rust node when --psinoder names it
         # (the fixtures are then what that node signed: regression
         # vectors, not a comparison with another node).
-        self.psinode = os.path.abspath(args.psinoder) if args.psinoder else os.path.join(self.build, 'psinode')
+        self.psinode = os.path.abspath(args.psinoder) if args.psinoder else os.path.join(self.build, 'psinodec')
         if args.psinoder:
             # (where the Rust node finds the packages and services of the build)
             os.environ['PSINODE_RS_PREFIX'] = self.build
@@ -899,7 +899,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--out', required=True, help='directory for the results')
-    parser.add_argument('--psinoder', help='run the check with this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--psinoder', help='run the check with this Rust node instead of the C++ psinodec of --build')
     parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinoder-prover-*)')
     parser.add_argument('--keep', action='store_true', help='keep the work directory')
     parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'node', 'target', 'debug'),

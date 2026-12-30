@@ -1,5 +1,5 @@
 // The shared peer and consensus vectors, doc/consensus/vectors/peer-messages.json:
-// frames a C++ psinode sent, one of each message type, what was signed in
+// frames a C++ psinodec sent, one of each message type, what was signed in
 // them, a block signature, a state signature and an irreversibility proof;
 // and the shared consensus record file, consensus-record.bin beside it,
 // which the Rust node wrote and ConsensusRecordStore reads here.

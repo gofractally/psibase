@@ -112,7 +112,7 @@ pub(crate) fn on_native_stack<R>(size: usize, f: impl FnOnce() -> R) -> R {
 /// `on_native_stack` for a caller outside this crate that enters wasm
 /// through an engine of its own: `psitest` runs its test module this way, so
 /// that the services the module's host functions call are nested calls and
-/// stay on the stack the module was entered on, as in the C++ `psitest`
+/// stay on the stack the module was entered on, as in the C++ `psitestc`
 /// (`test_module::nativeStackBytes`). Nothing in a node calls this.
 pub fn run_on_native_stack<R>(size: usize, f: impl FnOnce() -> R) -> R {
     on_native_stack(size, f)

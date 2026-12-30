@@ -70,25 +70,62 @@ endif()
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 
+# The names of the node and of the tester. A program is named by the
+# language it is written in: psinoder and psitestr are written in Rust
+# (rust/node), psinodec and psitestc in C++ (programs/psinode,
+# programs/psitest). The bare names psinode and psitest are links to the
+# build's defaults: psitest to the tester PSIBASE_TESTER chooses, psinode to
+# the node PSIBASE_DEFAULT_NODE chooses. Each link is in the build directory
+# and, when the program it names is installed, in the installation's bin.
+# A test names the program it tests, never a link.
+
+# <build>/<link> -> <program>, made when the build is configured (the
+# program need not be built yet): relative when the program is in the build
+# directory.
+function(psibase_build_program_link link program)
+    cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${program}" NORMALIZE in_build)
+    if(in_build)
+        file(RELATIVE_PATH program ${CMAKE_BINARY_DIR} "${program}")
+    endif()
+    file(CREATE_LINK "${program}" ${CMAKE_BINARY_DIR}/${link} SYMBOLIC)
+endfunction()
+
+# bin/<link> -> <program> in the installation: a relative link, made when
+# <component> is installed and only if <program> is in bin by then. Call it
+# after the rule that installs <program>, in the same directory.
+function(psibase_install_program_link link program component)
+    set(bin bin)
+    if(CMAKE_INSTALL_BINDIR)
+        set(bin ${CMAKE_INSTALL_BINDIR})
+    endif()
+    install(CODE "
+        set(psibase_bin \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${bin}\")
+        if(EXISTS \"\${psibase_bin}/${program}\")
+            file(CREATE_LINK ${program} \"\${psibase_bin}/${link}\" SYMBOLIC)
+            message(STATUS \"Installing: \${psibase_bin}/${link} -> ${program}\")
+        endif()
+    " COMPONENT ${component})
+endfunction()
+
 # The tester: the program that runs test modules (t-*, rs-test-*) and the
 # schema generators of the package build.
 #
 #   -DPSIBASE_TESTER=rust   psitestr, of the Rust node workspace (rust/node)
-#   -DPSIBASE_TESTER=cpp    psitest (programs/psitest)
+#   -DPSIBASE_TESTER=cpp    psitestc (programs/psitest)
 #
 # Everything that runs the tester runs ${PSIBASE_TESTER_EXECUTABLE} and
 # depends on the target psibase-tester; a test adds
-# ${PSIBASE_TESTER_ENVIRONMENT} to its environment. Nothing names psitest or
-# psitestr directly, and nothing is copied: psitestr runs from the cargo
-# target directory, where no packages are beside it, so its tests are told
-# where the build's packages are (PSIBASE_DATADIR).
+# ${PSIBASE_TESTER_ENVIRONMENT} to its environment. Nothing names psitestc,
+# psitestr or the link directly, and nothing is copied: psitestr runs from
+# the cargo target directory, where no packages are beside it, so its tests
+# are told where the build's packages are (PSIBASE_DATADIR).
 #
-# With rust, psitest (C++) is not part of `all`, is not installed, and its
-# own tests are not registered.
-set(PSIBASE_TESTER rust CACHE STRING "The tester the build and its tests run: rust (psitestr) or cpp (psitest)")
+# With rust, psitestc is not part of `all`, is not installed, and its own
+# tests are not registered.
+set(PSIBASE_TESTER rust CACHE STRING "The tester the build and its tests run, and what the name psitest links to: rust (psitestr) or cpp (psitestc)")
 set_property(CACHE PSIBASE_TESTER PROPERTY STRINGS rust cpp)
 if(NOT PSIBASE_TESTER MATCHES "^(rust|cpp)$")
-    message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitestr) or cpp (psitest)")
+    message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitestr) or cpp (psitestc)")
 endif()
 
 # The programs written in C++ that run natively: the node (programs/psinode,
@@ -99,7 +136,7 @@ endif()
 # libraries/psibase), with their tests.
 #
 # OFF, the default: none of them is configured, built, tested, installed or
-# packaged. The node program is the Rust one (rust/node) and the tester is
+# packaged. The node program is psinoder (rust/node) and the tester is
 # psitestr. Services written in C++, the C++ service library and its wasm
 # tests are built by the wasm compilers either way. The option is passed to
 # the wasm project as PSIBASE_TESTER is.
@@ -108,6 +145,21 @@ option(PSIBASE_BUILD_CPP_NODE
     OFF)
 if(PSIBASE_TESTER STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     message(FATAL_ERROR "PSIBASE_TESTER=cpp asks for the tester written in C++, which is built only with -DPSIBASE_BUILD_CPP_NODE=ON.")
+endif()
+
+# The node the name psinode links to. It chooses the link and nothing else:
+# psinoder is built and installed either way, and psinodec with
+# PSIBASE_BUILD_CPP_NODE.
+#
+#   -DPSIBASE_DEFAULT_NODE=rust   psinode -> psinoder
+#   -DPSIBASE_DEFAULT_NODE=cpp    psinode -> psinodec
+set(PSIBASE_DEFAULT_NODE rust CACHE STRING "The node program the name psinode links to: rust (psinoder) or cpp (psinodec)")
+set_property(CACHE PSIBASE_DEFAULT_NODE PROPERTY STRINGS rust cpp)
+if(NOT PSIBASE_DEFAULT_NODE MATCHES "^(rust|cpp)$")
+    message(FATAL_ERROR "PSIBASE_DEFAULT_NODE is '${PSIBASE_DEFAULT_NODE}': it is rust (psinoder) or cpp (psinodec)")
+endif()
+if(PSIBASE_DEFAULT_NODE STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
+    message(FATAL_ERROR "PSIBASE_DEFAULT_NODE=cpp asks for the node written in C++, which is built only with -DPSIBASE_BUILD_CPP_NODE=ON.")
 endif()
 
 # One form per service (gofractally/psibase#3523): the services that are
@@ -147,13 +199,17 @@ if(PSIBASE_TESTER STREQUAL "rust")
             VERBATIM
         )
     endif()
-    install(PROGRAMS ${PSIBASE_TESTER_EXECUTABLE} TYPE BIN COMPONENT Tester)
+    install(PROGRAMS ${PSIBASE_TESTER_EXECUTABLE} TYPE BIN COMPONENT Tester RENAME psitestr)
+    psibase_install_program_link(psitest psitestr Tester)
 else()
-    set(PSIBASE_TESTER_EXECUTABLE ${CMAKE_CURRENT_BINARY_DIR}/psitest)
+    # (The target is psitest; its program is psitestc, and its install rule
+    # and link are in programs/psitest/CMakeLists.txt.)
+    set(PSIBASE_TESTER_EXECUTABLE ${CMAKE_CURRENT_BINARY_DIR}/psitestc)
     set(PSIBASE_TESTER_ENVIRONMENT)
     add_custom_target(psibase-tester)
     add_dependencies(psibase-tester psitest)
 endif()
+psibase_build_program_link(psitest ${PSIBASE_TESTER_EXECUTABLE})
 message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
 
 # The node program as it is installed (component ServerBin).
@@ -186,8 +242,13 @@ message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})
 # which the same command builds), psitestr (component Tester, above) and
 # the tools of psinode-difftest.
 #
-# With PSIBASE_BUILD_CPP_NODE the node program written in C++ is installed
-# beside them, as before (programs/psinode/CMakeLists.txt).
+# With PSIBASE_BUILD_CPP_NODE the node program written in C++, psinodec, is
+# installed beside them (programs/psinode/CMakeLists.txt).
+#
+# bin/psinode is a link to psinoder, or to psinodec with
+# -DPSIBASE_DEFAULT_NODE=cpp (then made in programs/psinode/CMakeLists.txt,
+# after psinodec is installed). The link in the build directory is to the
+# test build of psinoder, or to psinodec.
 set(PSIBASE_RUST_NODE_INSTALL_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-install-target)
 set(PSIBASE_RUST_NODE_INSTALL_PROGRAMS)
 foreach(program IN ITEMS
@@ -223,6 +284,13 @@ install(CODE "
     endforeach()
 " COMPONENT ServerBin)
 install(PROGRAMS ${PSIBASE_RUST_NODE_INSTALL_PROGRAMS} TYPE BIN COMPONENT ServerBin)
+if(PSIBASE_DEFAULT_NODE STREQUAL "rust")
+    psibase_install_program_link(psinode psinoder ServerBin)
+    psibase_build_program_link(psinode ${PSIBASE_RUST_NODE_TARGET}/release/psinoder)
+else()
+    psibase_build_program_link(psinode ${CMAKE_CURRENT_BINARY_DIR}/psinodec)
+endif()
+message(STATUS "psibase default node: ${PSIBASE_DEFAULT_NODE}")
 
 # The Rust tests also need the selected packager's path.
 set(PSIBASE_CARGO_PSIBASE "" CACHE FILEPATH "Prebuilt cargo-psibase (otherwise built from source)")
@@ -821,8 +889,9 @@ function(add_manpage name)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/doc/${name}.1 TYPE MAN COMPONENT Client)
 endfunction()
 
-# (psinode and the two snapshot tools are built only with
-# PSIBASE_BUILD_CPP_NODE, and their pages with them.)
+# (psinodec and the two snapshot tools are built only with
+# PSIBASE_BUILD_CPP_NODE, and their pages with them. The page psinode is of
+# the node's command line, which psinodec and psinoder share.)
 if(PSIBASE_BUILD_CPP_NODE)
     add_manpage(psinode)
 endif()
@@ -3174,7 +3243,7 @@ include(CPackComponent)
 cpack_add_component_group(Server DESCRIPTION "The psinode server")
 # (ServerBin: the Rust node program and its tools, built for the install by
 # the target rust-node-for-install above; with PSIBASE_BUILD_CPP_NODE the
-# node program written in C++ beside them.)
+# node program written in C++ beside them; and the link psinode.)
 cpack_add_component(ServerBin GROUP Server HIDDEN)
 cpack_add_component(ServerData GROUP Server HIDDEN)
 cpack_add_component(Client DESCRIPTION "The psibase client")

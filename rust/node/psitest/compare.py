@@ -2,7 +2,7 @@
 """Runs test modules under two testers and compares them per Catch2 test case.
 
 The differential acceptance test of plan T30: every `*-test.wasm` and
-`psibase-tests.wasm` of a C++ build directory is run under the C++ `psitest`
+`psibase-tests.wasm` of a C++ build directory is run under the C++ `psitestc`
 of that build and under `psitestr`, with the same arguments, and the two
 runs are compared:
 
@@ -553,7 +553,7 @@ def compare_module(module, args, opts, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", required=True, help="the C++ build directory (read only)")
-    parser.add_argument("--cpp", help="the C++ psitest (default: BUILD/psitest)")
+    parser.add_argument("--cpp", help="the C++ psitestc (default: BUILD/psitestc)")
     parser.add_argument("--rs", required=True, help="psitestr")
     parser.add_argument("--out", required=True, help="a scratch directory for outputs")
     parser.add_argument("--time-limit", type=float, default=1200, help="seconds per run (default 1200)")
@@ -567,7 +567,7 @@ def main():
 
     opts.build = os.path.abspath(os.path.expanduser(opts.build))
     opts.out = os.path.abspath(os.path.expanduser(opts.out))
-    opts.cpp = os.path.abspath(os.path.expanduser(opts.cpp)) if opts.cpp else os.path.join(opts.build, "psitest")
+    opts.cpp = os.path.abspath(os.path.expanduser(opts.cpp)) if opts.cpp else os.path.join(opts.build, "psitestc")
     opts.tester_args = opts.tester_arg if opts.tester_arg is not None else ["-v"]
     os.makedirs(opts.out, exist_ok=True)
     opts.cpp_cwd = mirror(opts.build, os.path.join(opts.out, "cwd-cpp"))
