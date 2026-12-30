@@ -618,6 +618,8 @@ fn artifact_key_with(key: &CodeKey, options: &EngineOptions, claim_costs: &[u8; 
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
+    // The tag of a stored key, not the program's name (psinoder): a new
+    // tag would have every stored artifact compiled again.
     field(b"psinode-rs-wasmtime-artifact-v1");
     field(&key.code_hash);
     for option in &key.options {

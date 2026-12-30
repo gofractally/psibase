@@ -89,6 +89,8 @@ pub fn artifact_key(wasm: &[u8], debugger: bool) -> [u8; 32] {
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
+    // The tag of a stored key, not the program's name (psitestr): a new
+    // tag would have every stored test module compiled again.
     field(b"psitest-rs-wasmtime-test-module-v1");
     field(&Sha256::digest(wasm));
     field(&psizam::engine::EngineOptions::FEATURE_BITS.to_le_bytes());

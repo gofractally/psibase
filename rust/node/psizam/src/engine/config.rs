@@ -627,7 +627,9 @@ const ARTIFACT_REVISION: u32 = 6;
 /// artifact is stored. It starts with a tag the C++ node's identity
 /// (`pzwt_identity`: "wasmtime 51.0.0 source ...; psizam shim ...") can never
 /// start with: the two implementations must never load each other's
-/// artifacts, even from a shared store.
+/// artifacts, even from a shared store. That tag, `psinode-rs vm`, is part
+/// of every stored key and not the program's name (psinoder): a new tag
+/// would have every stored artifact compiled again.
 pub fn build_identity() -> String {
     format!(
         "psinode-rs vm {} artifact {}; wasmtime 51.0.0 source git+https://github.com/gofractally/wasmtime?rev={rev}#{rev}; {}-{}",
