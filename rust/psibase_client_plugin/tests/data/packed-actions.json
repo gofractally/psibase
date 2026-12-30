@@ -1,0 +1,37 @@
+{
+ "about": "The packed forms a transaction's actions travel in between a client plugin and its host (psibase_client_plugin::host::Action, Evidence, Applied). Every number is decimal digits in a string; every byte string is lower-case hex; a member that ends in Text is for a person reading this file and decides nothing. actions: one Action each (service null: the plugin's own service). lists: a list of Actions, named by their names above, as the calls submit and tx_add carry it. evidence: one Evidence each. applied: one Applied each (id null: the host was not told the id; blockNumber null: no block; blockId empty: only the number is known; answers null: none given). stamping: what the broker makes of an action that a plugin of app adds: stamped is the service it writes on the action, null where it refuses the whole request. WRITTEN BY rust/psibase_client_plugin/tests/packed_actions.rs (UPDATE_VECTORS=1), which holds this file to its own cases; read by the broker's tests, the terminal's driver and the browser's host.",
+ "actions": [
+  {"name": "own", "method": "8637904085296611328", "methodText": "transfer", "service": null, "serviceText": null, "data": "000700", "packed": "0c000000000000000000e0770c000000000700"},
+  {"name": "own-no-arguments", "method": "1150053978281607168", "methodText": "init", "service": null, "serviceText": null, "data": "", "packed": "0c0000000000000000d0f50f0c000000"},
+  {"name": "own-hashed-method", "method": "12260055885296307062", "methodText": "#kujdx34aymc3w", "service": null, "serviceText": null, "data": "01", "packed": "0c000000760b8601df7724aa0c00000001"},
+  {"name": "own-arguments-with-zeros", "method": "7913820702824726528", "methodText": "setcode", "service": null, "serviceText": null, "data": "00000000ff000000000100", "packed": "0c00000000000000008ad36d0c00000000000000ff000000000100"},
+  {"name": "fronted", "method": "7913820702824726528", "methodText": "setcode", "service": "2618875653268701184", "serviceText": "setcode", "data": "020002", "packed": "1000000000000000008ad36d100000001300000002000200000000881d5824"},
+  {"name": "fronted-numbered-service", "method": "1546481158361972736", "methodText": "notify", "service": "1168318515686408447", "serviceText": "relay+255", "data": "09", "packed": "10000000000000806b347615100000001100000009ff00000080b33610"},
+  {"name": "fronted-hashed-service", "method": "12260055885296307062", "methodText": "#kujdx34aymc3w", "service": "17047781856039680768", "serviceText": "#ozfpdizuzqoya", "data": "", "packed": "10000000760b8601df7724aa1000000010000000003b986946e395ec"}
+ ],
+ "lists": [
+  {"name": "none", "actions": [], "packed": ""},
+  {"name": "one", "actions": ["own"], "packed": "040000000c000000000000000000e0770c000000000700"},
+  {"name": "three", "actions": ["own", "fronted", "own-hashed-method"], "packed": "0c0000001f0000003e0000000c000000000000000000e0770c0000000007001000000000000000008ad36d100000001300000002000200000000881d58240c000000760b8601df7724aa0c00000001"}
+ ],
+ "evidence": [
+  {"name": "numbered-verify-service", "verifyService": "1168318515686408447", "verifyServiceText": "relay+255", "claim": "1111111111111111111111111111111111111111111111111111111111111111", "proof": "0001000200", "packed": "10000000ff00000080b33610100000003000000011111111111111111111111111111111111111111111111111111111111111110001000200"},
+  {"name": "hashed-verify-service-empty-proof", "verifyService": "17047781856039680768", "verifyServiceText": "#ozfpdizuzqoya", "claim": "07", "proof": "", "packed": "10000000003b986946e395ec100000001100000007"}
+ ],
+ "applied": [
+  {"name": "id-block-answers", "id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "blockNumber": "78", "blockId": "abababababababababababababababababababababababababababababababab", "answers": ["", "07000000", ""], "packed": "0c0000000c0000002c00000078000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd080000004e0000000800000061626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162010c0000000c0000001000000007000000"},
+  {"name": "no-id-block-number-only", "id": null, "blockNumber": "5", "blockId": "", "answers": null, "packed": "080000000800000008000000080000000500000008000000"},
+  {"name": "id-alone", "id": "0101010101010101010101010101010101010101010101010101010101010101", "blockNumber": null, "blockId": null, "answers": null, "packed": "04000000040000000101010101010101010101010101010101010101010101010101010101010101"},
+  {"name": "the-plugin-added-no-action", "id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "blockNumber": "78", "blockId": "abababababababababababababababababababababababababababababababab", "answers": [], "packed": "0c0000000c0000002c00000078000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd080000004e000000080000006162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616201"},
+  {"name": "nothing-known", "id": null, "blockNumber": null, "blockId": null, "answers": null, "packed": "00000000"}
+ ],
+ "stamping": [
+  {"name": "own-is-the-plugins-app", "app": "2280627857514299392", "appText": "tokens", "method": "8637904085296611328", "methodText": "transfer", "service": null, "serviceText": null, "data": "01", "packed": "0c000000000000000000e0770c00000001", "stamped": "2280627857514299392"},
+  {"name": "the-front-adds-for-the-service-it-fronts", "app": "801468791048372224", "appText": "accounts", "method": "7913820702824726528", "methodText": "setcode", "service": "2618875653268701184", "serviceText": "setcode", "data": "01", "packed": "1000000000000000008ad36d10000000110000000100000000881d5824", "stamped": "2618875653268701184"},
+  {"name": "refused-not-the-front", "app": "2280627857514299392", "appText": "tokens", "method": "7913820702824726528", "methodText": "setcode", "service": "2618875653268701184", "serviceText": "setcode", "data": "01", "packed": "1000000000000000008ad36d10000000110000000100000000881d5824", "stamped": null},
+  {"name": "refused-own-service-named", "app": "2280627857514299392", "appText": "tokens", "method": "8637904085296611328", "methodText": "transfer", "service": "2280627857514299392", "serviceText": "tokens", "data": "01", "packed": "10000000000000000000e07710000000110000000100000000f46aa61f", "stamped": null},
+  {"name": "refused-service-zero", "app": "801468791048372224", "appText": "accounts", "method": "7913820702824726528", "methodText": "setcode", "service": "0", "serviceText": "", "data": "01", "packed": "1000000000000000008ad36d1000000011000000010000000000000000", "stamped": null},
+  {"name": "refused-method-zero", "app": "2280627857514299392", "appText": "tokens", "method": "0", "methodText": "", "service": null, "serviceText": null, "data": "01", "packed": "0c00000000000000000000000c00000001", "stamped": null},
+  {"name": "refused-method-zero-for-a-fronted-service", "app": "801468791048372224", "appText": "accounts", "method": "0", "methodText": "", "service": "2618875653268701184", "serviceText": "setcode", "data": "01", "packed": "10000000000000000000000010000000110000000100000000881d5824", "stamped": null}
+ ]
+}
