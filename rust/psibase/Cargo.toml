@@ -26,6 +26,12 @@ pass-abort-on = []
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# The one switch that names the SDK inside this library (the head of
+# src/lib.rs): said here so that the compiler knows the word, and takes any
+# other spelling of it for a mistake.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(psibase_sdk)'] }
+
 [dependencies]
 anyhow.workspace = true
 async-graphql.workspace = true

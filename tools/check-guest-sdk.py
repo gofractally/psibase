@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""The SDK inside the library is what its list says, and has one name.
+
+A service or a plugin links a part of `rust/psibase`: what the compile switch
+`--cfg psibase_sdk` leaves in (the head of rust/psibase/src/lib.rs). The
+parts the switch leaves out are marked `#[cfg(not(psibase_sdk))]` in
+src/lib.rs and src/services/mod.rs, and rust/psibase/sdk/guest.txt is the
+statement of what is in, one line a module. This check holds the two
+together, so that the SDK changes only where someone said so:
+
+  - a module that the marks leave in and the list does not name, or the
+    other way round, fails (a new module of the library joins the SDK only
+    with its line in the list, or stays out with the mark);
+  - the switch is named in those two files and in no other file of the
+    library: the SDK is cut by whole modules, never inside one;
+  - a `pub use` of a module that is out carries the mark too;
+  - every file a `held` line names after `<-` is a file of the SDK;
+  - every crate of this tree that the library's `[dependencies]` name is on
+    a `crate` or an `outside` line of the list.
+
+It then says what the SDK is by ONE DIGEST of its sources: the files the
+compiler reads for the library with the switch on (found by following the
+`mod` lines from src/lib.rs), the library's Cargo.toml, and every Cargo.toml
+and .rs file of the list's `crate` folders (their `tests` folders apart). The digest is the SHA-256 of the
+lines "<sha256 of the file>  <path from the top>\\n", in the order of the
+paths. Two trees with the same digest build the same SDK from the same
+outside crates and the same psio; a network that pins this tree can compare
+the digest and not the commit. `--files` prints the paths.
+
+`--compile SCRATCH_DIR` is the proof by the compiler: it runs
+
+    cargo check -p psibase -p psibase_service --lib --target wasm32-wasip1
+
+in rust/ with the switch on and the target folder SCRATCH_DIR/target, fails
+on an error or a warning, and holds the files the compiler says it read for
+the library to the files this check found. Without it nothing is built.
+
+usage: check-guest-sdk.py SOURCE_DIR                        no build
+       check-guest-sdk.py SOURCE_DIR --files                the SDK's files, one a line
+       check-guest-sdk.py SOURCE_DIR --digest               the digest alone
+       check-guest-sdk.py SOURCE_DIR --compile SCRATCH_DIR  and the proof by the compiler
+       check-guest-sdk.py --self-test                       on trees made here
+
+Exit 0: as listed. 1: not (each difference is printed with what mends it).
+2: usage.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SWITCH = 'psibase_sdk'
+OUT_MARK = '#[cfg(not(%s))]' % SWITCH
+NATIVE_MARK = '#[cfg(not(target_family = "wasm"))]'
+TEST_MARK = '#[cfg(test)]'
+LIB = 'rust/psibase'
+LIST = LIB + '/sdk/guest.txt'
+TOPS = (LIB + '/src/lib.rs', LIB + '/src/services/mod.rs')
+
+MOD_LINE = re.compile(r'^\s*(?:pub(?:\([a-z:_ ]+\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;')
+USE_LINE = re.compile(r'^pub use ([a-z_][a-z0-9_]*)::')
+PATH_ATTR = re.compile(r'^#\[path\s*=\s*"([^"]+)"\]$')
+
+
+class Wrong(Exception):
+    """The tree cannot be read as this check reads it."""
+
+
+def read(top, rel):
+    with open(os.path.join(top, rel), encoding='utf-8') as f:
+        return f.read()
+
+
+def items(text):
+    """Each `mod NAME;` and top-level `pub use NAME::` of a file, with the
+    attribute lines that sit directly above it: (kind, name, attributes)."""
+    found, attrs = [], []
+    for line in text.split('\n'):
+        bare = line.strip()
+        if bare.startswith('#['):
+            attrs.append(bare)
+            continue
+        if bare.startswith('//') and attrs:
+            continue  # a comment between an attribute and its item
+        m = MOD_LINE.match(line)
+        if m:
+            found.append(('mod', m.group(1), attrs))
+        else:
+            u = USE_LINE.match(line)
+            if u:
+                found.append(('use', u.group(1), attrs))
+        attrs = []
+    return found
+
+
+def state(attrs, where):
+    """'in', 'out' (the switch), 'native' or 'test' for an item's attributes."""
+    said = [a for a in attrs if a.startswith('#[cfg')]
+    if not said:
+        return 'in'
+    if len(said) > 1:
+        raise Wrong('%s: more than one #[cfg] on one item; this check reads one' % where)
+    if said[0] == OUT_MARK:
+        return 'out'
+    if said[0] == NATIVE_MARK:
+        return 'native'
+    if said[0] == TEST_MARK:
+        return 'test'
+    raise Wrong('%s: %s is a switch this check does not know (it knows %s, %s and %s)'
+                % (where, said[0], OUT_MARK, NATIVE_MARK, TEST_MARK))
+
+
+def file_of(top, declared_in, is_mod_rs, name, attrs):
+    """The file of `mod name;` declared in the file `declared_in`."""
+    folder = os.path.dirname(declared_in)
+    for a in attrs:
+        p = PATH_ATTR.match(a)
+        if p:
+            return os.path.normpath(os.path.join(folder, p.group(1))), True
+    if not is_mod_rs:
+        folder = os.path.join(folder, os.path.basename(declared_in)[:-3])
+    flat = os.path.join(folder, name + '.rs')
+    deep = os.path.join(folder, name, 'mod.rs')
+    if os.path.isfile(os.path.join(top, flat)):
+        return flat, False
+    if os.path.isfile(os.path.join(top, deep)):
+        return deep, True
+    raise Wrong('%s: `mod %s;` has no file (%s, %s)' % (declared_in, name, flat, deep))
+
+
+def walk(top, rel, is_mod_rs, prefix, modules, files, marked_only_here):
+    """Follows the `mod` lines of one file. `modules` gets name -> state for
+    the modules declared in the two top files; `files` every file that is in."""
+    files.add(rel)
+    text = read(top, rel)
+    is_top = rel in TOPS
+    if SWITCH in text and not is_top:
+        marked_only_here.append(rel)
+    out_names = set()
+    for kind, name, attrs in items(text):
+        where = '%s: `%s %s`' % (rel, 'mod' if kind == 'mod' else 'pub use', name)
+        st = state(attrs, where)
+        if st == 'out' and not is_top:
+            raise Wrong('%s: marked out below the two top files' % where)
+        if kind == 'use':
+            if is_top and name in out_names and st != 'out':
+                raise Wrong('%s: the module is out of the SDK and this line is not marked %s'
+                            % (where, OUT_MARK))
+            continue
+        full = prefix + name
+        if is_top:
+            modules[full] = st
+        if st == 'out':
+            out_names.add(name)
+        if st != 'in':
+            continue
+        sub, sub_is_mod_rs = file_of(top, rel, is_mod_rs, name, attrs)
+        walk(top, sub, sub_is_mod_rs, full + '::' if is_top else prefix, modules, files,
+             marked_only_here)
+
+
+def the_list(top):
+    """guest.txt: ({module: (kind, [held-by files])}, [crate folders], [outside names])."""
+    modules, crates, outside = {}, [], []
+    for n, line in enumerate(read(top, LIST).split('\n'), 1):
+        line = line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        words = line.split()
+        where = '%s:%d' % (LIST, n)
+        if words[0] == 'crate' and len(words) == 2:
+            crates.append(words[1])
+        elif words[0] == 'outside' and len(words) == 2:
+            outside.append(words[1])
+        elif words[0] in ('sdk', 'kept') and len(words) == 2:
+            modules[words[1]] = (words[0], [], where)
+        elif words[0] == 'held' and len(words) >= 4 and words[2] == '<-':
+            modules[words[1]] = ('held', words[3:], where)
+        else:
+            raise Wrong('%s: not a line of the list: %s' % (where, line))
+    return modules, crates, outside
+
+
+def path_crates(top):
+    """The crates of this tree that the library's [dependencies] name:
+    {name: folder from the top}."""
+    named, table = [], None
+    for line in read(top, LIB + '/Cargo.toml').split('\n'):
+        if line.startswith('['):
+            table = line.strip()
+            continue
+        m = re.match(r'^([A-Za-z0-9_-]+)(?:\.workspace\s*=\s*true|\s*=\s*\{[^}]*workspace\s*=\s*true)', line)
+        if table == '[dependencies]' and m:
+            named.append(m.group(1))
+    paths, table = {}, None
+    for line in read(top, 'rust/Cargo.toml').split('\n'):
+        if line.startswith('['):
+            table = line.strip()
+            continue
+        if table == '[workspace.dependencies]':
+            m = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*\bpath\s*=\s*"([^"]+)"', line)
+            if m:
+                paths[m.group(1)] = m.group(2)
+        elif table and table.startswith('[workspace.dependencies.'):
+            m = re.match(r'^path\s*=\s*"([^"]+)"', line)
+            if m:
+                paths[table[len('[workspace.dependencies.'):-1]] = m.group(1)
+    return {n: os.path.normpath(os.path.join('rust', paths[n])) for n in named if n in paths}
+
+
+def crate_files(top, folder):
+    found = []
+    for at, dirs, names in os.walk(os.path.join(top, folder)):
+        dirs[:] = sorted(d for d in dirs if d not in ('target', 'tests'))
+        for name in sorted(names):
+            if name == 'Cargo.toml' or name.endswith('.rs'):
+                found.append(os.path.relpath(os.path.join(at, name), top).replace(os.sep, '/'))
+    return found
+
+
+def digest_of(top, paths):
+    lines = []
+    for rel in sorted(paths):
+        with open(os.path.join(top, rel), 'rb') as f:
+            lines.append('%s  %s\n' % (hashlib.sha256(f.read()).hexdigest(), rel))
+    return hashlib.sha256(''.join(lines).encode('utf-8')).hexdigest()
+
+
+def look(top):
+    """(what is wrong, the library's files in the SDK, every file of the digest)."""
+    wrong, modules, lib_files, elsewhere = [], {}, set(), []
+    try:
+        walk(top, TOPS[0], True, '', modules, lib_files, elsewhere)
+        listed, crates, outside = the_list(top)
+    except Wrong as e:
+        return [str(e)], set(), set()
+    for rel in elsewhere:
+        wrong.append('%s names the switch `%s`: only %s and %s may (the SDK is cut by whole modules)'
+                     % (rel, SWITCH, TOPS[0], TOPS[1]))
+    marked_in = {m for m, st in modules.items() if st == 'in'}
+    for m in sorted(marked_in - set(listed)):
+        wrong.append('`%s` is in the SDK by the marks and has no line in %s: give it one '
+                     '(sdk, kept, or held with its reason), or mark it %s' % (m, LIST, OUT_MARK))
+    for m in sorted(set(listed) - marked_in):
+        why = {'out': 'is marked out of the SDK', 'native': 'is never in a wasm build',
+               'test': 'is a test module'}.get(modules.get(m), 'is not a module of the library')
+        wrong.append('%s: `%s` %s: take the line out' % (listed[m][2], m, why))
+    for m, (kind, by, where) in sorted(listed.items()):
+        for f in by:
+            if LIB + '/src/' + f not in lib_files:
+                wrong.append('%s: `%s` is held by %s, which is not a file of the SDK' % (where, m, f))
+    for folder in crates:
+        if not os.path.isfile(os.path.join(top, folder, 'Cargo.toml')):
+            wrong.append('%s: crate %s has no Cargo.toml' % (LIST, folder))
+    try:
+        for name, folder in sorted(path_crates(top).items()):
+            if folder.replace(os.sep, '/') not in crates and name not in outside:
+                wrong.append('%s/Cargo.toml names `%s` (%s), a crate of this tree with no `crate` '
+                             'or `outside` line in %s' % (LIB, name, folder, LIST))
+    except OSError as e:
+        wrong.append(str(e))
+    every = {f.replace(os.sep, '/') for f in lib_files} | {LIB + '/Cargo.toml'}
+    for folder in crates:
+        if os.path.isdir(os.path.join(top, folder)):
+            every.update(crate_files(top, folder))
+    return wrong, {f.replace(os.sep, '/') for f in lib_files}, every
+
+
+def compiler_files(top, scratch):
+    """Compiles the SDK part alone; (what is wrong, the library's files rustc read)."""
+    env = dict(os.environ)
+    env['RUSTFLAGS'] = (env.get('RUSTFLAGS', '') + ' --cfg ' + SWITCH).strip()
+    env['CARGO_TARGET_DIR'] = os.path.join(os.path.abspath(scratch), 'target')
+    env['CARGO_TERM_COLOR'] = 'never'
+    os.makedirs(scratch, exist_ok=True)
+    log = os.path.join(scratch, 'guest-sdk.log')
+    with open(log, 'wb') as said:
+        run = subprocess.run(
+            ['cargo', 'check', '-p', 'psibase', '-p', 'psibase_service', '--lib',
+             '--target', 'wasm32-wasip1', '--message-format=json'],
+            cwd=os.path.join(top, 'rust'), env=env, stdout=subprocess.PIPE, stderr=said)
+    bad, built = [], None
+    for line in run.stdout.decode('utf-8', 'replace').split('\n'):
+        if not line.startswith('{'):
+            continue
+        note = json.loads(line)
+        if note.get('reason') == 'compiler-message':
+            message = note.get('message', {})
+            if message.get('level') in ('warning', 'error'):
+                bad.append((message.get('rendered') or message.get('message') or '').strip())
+        elif note.get('reason') == 'compiler-artifact' and note.get('target', {}).get('name') == 'psibase':
+            for name in note.get('filenames', []):
+                if name.endswith('.rmeta'):
+                    built = name
+    if run.returncode != 0 or bad:
+        return (['the SDK part does not compile alone with `--cfg %s` (cargo exit %d; what cargo '
+                 'said is in %s):' % (SWITCH, run.returncode, log)]
+                + ['    ' + l for text in bad[:10] for l in text.split('\n')[:6]]), set()
+    if built is None:
+        return ['cargo named no built library `psibase` (%s)' % log], set()
+    # rustc's own list of the files it read sits beside what it built:
+    # libpsibase-<hash>.rmeta and psibase-<hash>.d.
+    folder, name = os.path.split(built)
+    note = os.path.join(folder, name[len('lib'):-len('.rmeta')] + '.d')
+    if not os.path.isfile(note):
+        return ['the compiler left no list of the files it read (%s)' % note], set()
+    real_top = os.path.realpath(top)
+    read_by_rustc = set()
+    with open(note, encoding='utf-8') as f:
+        for line in f:
+            target, colon, rest = line.partition(': ')
+            if not colon or not target.endswith(('.d', '.rmeta')):
+                continue
+            for path in re.split(r'(?<!\\) ', rest.strip()):
+                # rustc is started in rust/ and names the files from there.
+                path = os.path.realpath(os.path.join(top, 'rust', path.replace('\\ ', ' ')))
+                if path.startswith(real_top + os.sep):
+                    read_by_rustc.add(os.path.relpath(path, real_top).replace(os.sep, '/'))
+            break
+    return [], read_by_rustc
+
+
+def check(top, scratch=None, out=print):
+    wrong, lib_files, every = look(top)
+    if not wrong and scratch is not None:
+        wrong, read_by_rustc = compiler_files(top, scratch)
+        if not wrong:
+            for f in sorted(read_by_rustc - lib_files):
+                wrong.append('the compiler read %s for the SDK and this check did not find it' % f)
+            for f in sorted(lib_files - read_by_rustc):
+                wrong.append('this check counts %s in the SDK and the compiler did not read it' % f)
+            if not wrong:
+                out('the SDK part compiles alone, from the %d files of the library counted here'
+                    % len(lib_files))
+    for line in wrong:
+        out(line)
+    if wrong:
+        out('%d to mend: the SDK is not what %s says'
+            % (sum(1 for line in wrong if not line.startswith('    ')), LIST))
+        return 1
+    out('the SDK is as listed: %d files (%d of the library), digest %s'
+        % (len(every), len(lib_files), digest_of(top, every)))
+    return 0
+
+
+def self_test():
+    def tree(at, files):
+        for rel, text in files.items():
+            path = os.path.join(at, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+
+    base = {
+        'rust/Cargo.toml': '[workspace.dependencies]\nhelper = { path = "./helper", version = "1" }\n'
+                           'psio = { path = "../external/psio" }\n',
+        LIB + '/Cargo.toml': '[package]\nname = "psibase"\n\n[dependencies]\nhelper.workspace = true\n'
+                             'psio = { workspace = true, features = ["x"] }\nserde = "1"\n',
+        'rust/helper/Cargo.toml': '[package]\nname = "helper"\n',
+        'rust/helper/src/lib.rs': '',
+        LIB + '/src/lib.rs': 'mod a;\n%s\nmod b;\n%s\npub mod cli;\npub mod services;\n'
+                             '#[path = "../../far/lib.rs"]\npub mod far;\n\npub use a::*;\n%s\npub use b::*;\n'
+                             % (OUT_MARK, NATIVE_MARK, OUT_MARK),
+        LIB + '/src/a.rs': '#[cfg(test)]\nmod tests;\n',
+        LIB + '/src/b.rs': '',
+        LIB + '/src/cli.rs': '',
+        LIB + '/src/services/mod.rs': 'pub mod one;\n%s\n#[allow(non_snake_case)]\npub mod two;\npub mod deep;\n'
+                                      % OUT_MARK,
+        LIB + '/src/services/one.rs': '',
+        LIB + '/src/services/two.rs': '',
+        LIB + '/src/services/deep/mod.rs': 'pub mod leaf;\n',
+        LIB + '/src/services/deep/leaf.rs': '',
+        'rust/far/lib.rs': 'pub mod inner;\n',
+        'rust/far/inner.rs': '',
+        LIST: '# list\nsdk a\nsdk services\nsdk services::one\nkept far\n'
+              'held services::deep <- a.rs services/one.rs\ncrate rust/helper\noutside psio\n',
+    }
+    cases = [
+        ('as listed', {}, 0, 'the SDK is as listed: 11 files (8 of the library)'),
+        ('a module joins unseen', {LIB + '/src/lib.rs': base[LIB + '/src/lib.rs'] + 'mod c;\n',
+                                   LIB + '/src/c.rs': ''}, 1, '`c` is in the SDK by the marks'),
+        ('a listed module is marked out', {LIST: base[LIST] + 'sdk b\n'}, 1, '`b` is marked out'),
+        ('a listed module is native only', {LIST: base[LIST] + 'sdk cli\n'}, 1, 'never in a wasm build'),
+        ('a listed module is not there', {LIST: base[LIST] + 'sdk nowhere\n'}, 1, 'not a module'),
+        ('a service leaves unseen', {LIST: base[LIST].replace('sdk services::one\n', '')}, 1,
+         '`services::one` is in the SDK'),
+        ('the switch inside a module', {LIB + '/src/a.rs': '#[cfg(not(psibase_sdk))]\nfn f() {}\n'}, 1,
+         'names the switch'),
+        ('a use of an out module, unmarked',
+         {LIB + '/src/lib.rs': base[LIB + '/src/lib.rs'].replace(OUT_MARK + '\npub use b', 'pub use b')},
+         1, 'this line is not marked'),
+        ('a switch it does not know', {LIB + '/src/lib.rs': '#[cfg(feature = "x")]\nmod a;\n'}, 1,
+         'a switch this check does not know'),
+        ('held by a file that is out', {LIST: base[LIST].replace('<- a.rs', '<- b.rs')}, 1,
+         'not a file of the SDK'),
+        ('a crate of the tree, unlisted', {LIST: base[LIST].replace('crate rust/helper\n', '')}, 1,
+         'names `helper`'),
+        ('a line that is no line', {LIST: base[LIST] + 'sdk a b c\n'}, 1, 'not a line of the list'),
+    ]
+    failed = 0
+    for name, change, want, text in cases:
+        with tempfile.TemporaryDirectory() as at:
+            files = dict(base)
+            files.update(change)
+            tree(at, files)
+            said = []
+            got = check(at, out=said.append)
+            ok = got == want and any(text in line for line in said)
+            if not ok:
+                failed += 1
+            print('%s  %s' % ('ok  ' if ok else 'FAIL', name))
+            if not ok:
+                print('      wanted exit %d and "%s"; got exit %d and %r' % (want, text, got, said))
+    # The digest names contents and paths, and nothing else.
+    with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+        tree(one, base)
+        tree(two, base)
+        _, _, e1 = look(one)
+        same = digest_of(one, e1) == digest_of(two, look(two)[2])
+        tree(two, {LIB + '/src/b.rs': '// out of the SDK\n', LIST: base[LIST] + '# a comment\n'})
+        still = digest_of(one, e1) == digest_of(two, look(two)[2])
+        tree(two, {LIB + '/src/services/deep/leaf.rs': '// in the SDK\n'})
+        moved = digest_of(one, e1) != digest_of(two, look(two)[2])
+        for ok, name in ((same, 'the same tree, the same digest'),
+                         (still, 'a file out of the SDK and the list\'s comments do not move the digest'),
+                         (moved, 'a file of the SDK moves the digest')):
+            if not ok:
+                failed += 1
+            print('%s  %s' % ('ok  ' if ok else 'FAIL', name))
+    print('%d failed' % failed if failed else 'all cases pass')
+    return 1 if failed else 0
+
+
+def main(argv):
+    if argv[1:] == ['--self-test']:
+        return self_test()
+    if len(argv) == 2:
+        return check(argv[1])
+    if len(argv) == 3 and argv[2] in ('--files', '--digest'):
+        wrong, _, every = look(argv[1])
+        if wrong:
+            return check(argv[1])
+        print(digest_of(argv[1], every) if argv[2] == '--digest' else '\n'.join(sorted(every)))
+        return 0
+    if len(argv) == 4 and argv[2] == '--compile':
+        return check(argv[1], scratch=argv[3])
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
