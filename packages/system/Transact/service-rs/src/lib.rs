@@ -11,6 +11,8 @@
 #![allow(non_snake_case, static_mut_refs)]
 
 mod auth;
+#[cfg(target_family = "wasm")]
+mod heap;
 mod state;
 
 #[psibase::service_tables]
