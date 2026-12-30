@@ -264,10 +264,11 @@ impl PeerManager {
                     // C++: `if (!c->closed) network().recv(id, buf)`, then
                     // the next read.
                     if let Some(connection) = self.connections.get(&id).cloned() {
-                        self.recv(node, id, data)?;
+                        let received = self.recv(node, id, data);
                         if node.connected.contains(&id) {
                             self.async_recv(id, &connection);
                         }
+                        received?;
                     }
                 }
                 Event::Read(id, None) => {

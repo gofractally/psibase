@@ -1082,6 +1082,7 @@ async fn event_loop(
             break Exit::StopAtBlock;
         }
     };
+    dialing.send_replace(false);
     drop(dialing);
     node.peer_events = None;
     if settings.status_interval != 0 {

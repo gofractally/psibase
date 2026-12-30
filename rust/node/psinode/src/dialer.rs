@@ -11,14 +11,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, watch, Mutex, Notify};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 struct DialedPeer {
     sender: LinkSender,
     frames: Rc<Mutex<mpsc::Receiver<Vec<u8>>>>,
-    closed: Rc<Notify>,
+    closed: watch::Sender<bool>,
 }
 
 impl ConnectionBase for DialedPeer {
@@ -43,12 +43,12 @@ impl ConnectionBase for DialedPeer {
 
     fn async_read(&self, callback: ReadHandler) {
         let frames = self.frames.clone();
-        let closed = self.closed.clone();
+        let mut closed = self.closed.subscribe();
         tokio::task::spawn_local(async move {
             let mut frames = frames.lock().await;
             let frame = tokio::select! {
                 biased;
-                _ = closed.notified() => None,
+                _ = closed.wait_for(|value| *value) => None,
                 frame = frames.recv() => frame,
             };
             callback(frame);
@@ -57,7 +57,7 @@ impl ConnectionBase for DialedPeer {
 
     fn close(&self, code: CloseCode) {
         use psinode_net::CloseCode as Wire;
-        self.closed.notify_one();
+        self.closed.send_replace(true);
         self.sender.close(match code {
             CloseCode::Normal => Wire::Normal,
             CloseCode::Duplicate => Wire::Duplicate,
@@ -149,7 +149,7 @@ pub(crate) fn start(
                                 node.add_peer(Rc::new(DialedPeer {
                                     sender,
                                     frames: Rc::new(Mutex::new(frames)),
-                                    closed: Rc::default(),
+                                    closed: watch::channel(false).0,
                                 }))
                             })
                             .await;

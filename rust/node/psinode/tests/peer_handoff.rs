@@ -12,12 +12,14 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 #[derive(Debug, PartialEq)]
 enum Event {
     ReadAgain,
     Connected(Vec<i32>),
     Closed(CloseCode),
+    WebSocketClosed(u16),
     Stopped,
 }
 
@@ -57,6 +59,7 @@ impl ConnectionBase for Peer {
 struct Adapter {
     events: mpsc::Sender<Event>,
     listener: Option<std::os::unix::net::UnixListener>,
+    worker: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Subsystem for Adapter {
@@ -68,7 +71,7 @@ impl Subsystem for Adapter {
         let events = self.events.clone();
         let observed = events.clone();
         let listener = tokio::net::UnixListener::from_std(self.listener.take().unwrap()).unwrap();
-        tokio::spawn(async move {
+        self.worker = Some(tokio::spawn(async move {
             let (ready, read_again) = oneshot::channel();
             let queued = handle
                 .call(move |node| {
@@ -80,14 +83,14 @@ impl Subsystem for Adapter {
                     }))
                 })
                 .await;
-            if queued == Some(true) {
+            let socket = if queued == Some(true) {
                 let exchange = async {
                     read_again.await.ok()?;
                     let (socket, _) = listener.accept().await.ok()?;
                     let mut ws = tokio_tungstenite::accept_async(socket).await.ok()?;
                     while let Some(frame) = ws.next().await {
                         let frame = frame.ok()?;
-                        let tokio_tungstenite::tungstenite::Message::Binary(data) = &frame else {
+                        let WsMessage::Binary(data) = &frame else {
                             continue;
                         };
                         if matches!(decode_native(data), Ok(Some(Message::Init(_)))) {
@@ -111,8 +114,13 @@ impl Subsystem for Adapter {
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 };
-                let _ = tokio::time::timeout(Duration::from_secs(5), exchange).await;
-            }
+                tokio::time::timeout(Duration::from_secs(5), exchange)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             if queued.is_some() {
                 assert!(std::process::Command::new("kill")
                     .args(["-TERM", &std::process::id().to_string()])
@@ -120,15 +128,28 @@ impl Subsystem for Adapter {
                     .unwrap()
                     .success());
             }
-        });
+            if let Some(mut ws) = socket {
+                while let Some(Ok(frame)) = ws.next().await {
+                    if let WsMessage::Close(Some(close)) = frame {
+                        observed
+                            .send(Event::WebSocketClosed(close.code.into()))
+                            .unwrap();
+                        let _ = ws.flush().await;
+                        break;
+                    }
+                }
+            }
+        }));
         Ok(self)
     }
 }
 
 impl Running for Adapter {
     fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        self.events.send(Event::Stopped).unwrap();
-        Box::pin(async {})
+        Box::pin(async move {
+            self.worker.unwrap().await.unwrap();
+            self.events.send(Event::Stopped).unwrap();
+        })
     }
 }
 
@@ -159,6 +180,7 @@ fn subsystem_and_configured_websocket_get_distinct_peer_ids() {
         vec![Box::new(Adapter {
             events,
             listener: Some(listener),
+            worker: None,
         })],
     );
     assert_eq!(code, Ok(0));
@@ -168,6 +190,7 @@ fn subsystem_and_configured_websocket_get_distinct_peer_ids() {
             Event::ReadAgain,
             Event::Connected(vec![0, 1]),
             Event::Closed(CloseCode::Shutdown),
+            Event::WebSocketClosed(1001),
             Event::Stopped
         ]
     );
