@@ -7,3 +7,7 @@
 [submodule "eos-vm"]
 	path = external/eos-vm
 	url = https://github.com/gofractally/eos-vm.git
+[submodule "packages/user/Home"]
+	path = packages/user/Home
+	url = https://github.com/gofractally/PsibaseHome.git
+	branch = main
