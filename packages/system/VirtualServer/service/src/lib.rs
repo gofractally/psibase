@@ -1218,17 +1218,16 @@ mod service {
             // reserve the transaction is billed to if one was named
             // (`bill_to_sub`), and to the payer's own fuel otherwise.
             // ONE RULE, whoever named the reserve and when: the payer's
-            // auth service in the check of the first action's authority
-            // (a credential's reserve, named by `credential`), or an
-            // action of the payer's own. A transaction billed to a
+            // auth service in the check of the first action's authority,
+            // or an action of the payer's own. A transaction billed to a
             // reserve is paid by that reserve, all of it.
             //
             // (It was the payer's own fuel whatever was named, from the
-            // day the size was charged here at the end: a transaction a
-            // credential signs was then refused for its bytes wherever
-            // `cred-sys` held no fuel of its own, though the
-            // credential's reserve had been paid for them. While the
-            // size had a call of its own, after the check of the first
+            // day the size was charged here at the end: a transaction
+            // whose reserve the payer's auth service named was then
+            // refused for its bytes wherever the payer held no fuel of
+            // its own, though the reserve had been paid for them. While
+            // the size had a call of its own, after the check of the first
             // authority and before the first action, a reserve named in
             // that check paid it and one named by an action did not.)
             let amount_bytes = started.net_bytes as u64;

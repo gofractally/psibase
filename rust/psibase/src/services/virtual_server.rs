@@ -1512,8 +1512,8 @@ pub const KIND_FUEL: crate::services::tokens::Kind = crate::services::tokens::Ki
 
 /// The escrow kind, of this service's own, of a named reserve of fuel
 /// (`vserver.<owner>.<KIND_RESERVE>.<tag>`). Unlike an account's main fuel
-/// ([`KIND_FUEL`]), a reserve is not kept when it is empty: there is one
-/// per credential, and an emptied one leaves no row behind.
+/// ([`KIND_FUEL`]), a reserve is not kept when it is empty: an emptied
+/// one leaves no row behind.
 pub const KIND_RESERVE: crate::services::tokens::Kind = crate::services::tokens::Kind::own(16);
 
 /// The escrow type, of this service's own, in which it holds the fees it has
@@ -1597,8 +1597,7 @@ mod reserve_tag_tests {
         let hash = crate::sha256(b"games");
         let first: [u8; 8] = hash[..8].try_into().unwrap();
         assert_eq!(res_sub_tag("games"), Tag(u64::from_le_bytes(first)));
-        // The names in use: a credential's number in decimal digits (the
-        // credentials service names one reserve for each), and words.
+        // Names of two shapes: a number in decimal digits, and words.
         let mut seen = std::collections::BTreeSet::new();
         for id in 0..100_000u32 {
             assert!(seen.insert(res_sub_tag(&id.to_string())), "{id}");

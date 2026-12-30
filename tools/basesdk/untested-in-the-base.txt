@@ -62,16 +62,6 @@ why:   Never tested here: terms are given only after a call to the invite servic
        run on a chain that has none (Invite left). Owed where the invite service lives: a
        case that boots it without a favor service and reads the terms.
 
-path:  packages/system/Credentials/service/src/lib.rs
-what:  The theft of a reserve from a credential that the invite service issued: a service
-       that holds a credential of its own names the key of an invite's credential, to have
-       an action its user cannot pay for billed to that reserve, and is refused. The case
-       that stays ("Steal resources") runs the same theft against a credential an account
-       issued for itself.
-why:   packages/system/Credentials/service/cpp/test/Credentials-test.cpp made the second
-       credential with the package Invite (createInvite), which left. Owed where the
-       invite service lives.
-
 path:  packages/system/VirtualServer/service/src/lib.rs
 what:  Billing along the road of an invite: an invite paid for out of the inviter's deposit
        with the invite service; the transaction that creates the account, sent as the

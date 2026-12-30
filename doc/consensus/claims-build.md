@@ -700,16 +700,16 @@ services' part (3.3).
 
 BUILT IN RUST, IN PART. Run by the Rust node's own tests, which run the built modules:
 the checkers `verify-k1`, `verify-r1`, `verify-bls`; `auth-sig`; `setcode`'s hold of
-code; `producers`' use of a checker's answer; `get_active`, `credentials`' reader of
-a transaction's claims; and `auth-multi`'s rule for a member that is a key (each a Rust
-build of a system service). Of the library
+code; `producers`' use of a checker's answer; `get_active` and `checkAuthSys`,
+`credentials`' two readers of a claim; and `auth-multi`'s rule for a member that is a key
+(each a Rust build of a system service). Of the library
 (`rust/psibase`) those tests run `checker_code` and `hold_checker_code` (through
-`auth-sig` and `auth-multi`), `checker_id` and `is_current_checker` (through
-`get_active` and `auth-multi`) and `claimed_code_id`.
+`auth-sig` and `auth-multi`), `checker_hash` (through `credentials`),
+`is_current_checker` (through `auth-multi`) and `claimed_code_id`.
 Changed and compiled, NOT run by those tests: the checkers `verify-384`, `verify-fn5`
-(Falcon) and `verify-mld` (ML-DSA), `credentials`' check of a transaction sent as a
-credential (`checkAuthSys`), and `auth-recover`. Their own tests run in the tester, which
-moves with the other node's half. The tests of `verify-384` and of `auth-recover` that
+(Falcon) and `verify-mld` (ML-DSA), and `auth-recover`. Their own tests run in the
+tester, which moves with the other node's half; so do `credentials`' own, which send a
+transaction as a credential. The tests of `verify-384` and of `auth-recover` that
 sign a transaction form its claim with the hash of the checker's code (`Chain::key_claim`
 of the tester library, which reads the hash from the test's chain); those of
 `auth-recover` are not run yet, those of `verify-384` are (below).
@@ -805,9 +805,9 @@ a transaction's claims and of the claims handed to `checkAuthSys`:
 |---|---|---|
 | `auth-sig`: `checkAuthSys` and its own actions that need a key | which key of the account signed | the id stored with that key (below) |
 | `auth-multi`: a member that is a key | whether that member approved | the id stored with that key; for a key in a definer's answer, a current checker of the key's type as well (below) |
-| `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | a current checker of the key's type (below) |
+| `credentials`: `checkAuthSys` | whether a transaction sent as `cred-sys` carries a credential's key | the code that the checker account stored with the credential holds now (below) |
 | `credentials`: `get_active` | which credential the transaction carries (`invite` accepts an invite by it) | the same |
-| `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | the same |
+| `auth-recover`: `checkAuthSys` | whether the account's key, the key being set or the recovery key signed | a current checker of the key's type (below) |
 | the relay's chain service: `carried` | whether the transaction carries a relay claim | not moved (below) |
 
 These pass claims on and decide nothing by them: `transact` (to the sender's auth
@@ -1024,17 +1024,29 @@ What this rule costs, said plainly:
   that moment, and a claim by id does not read the consensus record. Standing behaviour,
   not of this set; said here because a release of checkers meets it.
 
-**A claim for a key that no service stored with an id** (`credentials`, `auth-recover`).
-A credential is stored as the hash of its key, and `auth-recover` stores keys without a
+**A claim for a key that no service stored with an id** (`auth-recover`).
+`auth-recover` stores keys without a
 checker. For these a claim counts where its 8 bytes are the id of the code that one of
 the accounts the table allows for the key's type, being a verifier of this chain (K3's
 test, the flag included), holds at that moment
 (`is_current_checker`; at most two code rows are read for each claim tried), and its
-`rawData` is the key. Both readers in `credentials` apply it: `checkAuthSys` refuses the
-transaction (`Claim must name a verifier allowed for its key`), and `get_active` does not
-see a credential in a claim that names other code. The texts are the old ones, and that
-one now says less than it means: a signer that names the id of code the checker's account
-held earlier gets it too. WHAT THIS RESTS ON:
+`rawData` is the key.
+
+**A claim for a credential's key** (`credentials`). A credential is stored as the hash of
+its key with the ACCOUNT of its checker, which its issuer names: `issue` refuses an
+account that is not a verifier of this chain at that moment (K3's test, the flag
+included; `<account> is not a verify service of this chain`). The table of key types is
+not asked: the service is handed the hash of a key and never the key, so a key of a type
+the table does not know is issued with whichever verifier of the chain its issuer names.
+A claim counts for the credential where it names the code that account holds at that
+moment, the account still being a verifier of this chain (`checker_hash`: one code row is
+read), and its `rawData` is the key. Code that another checker of the key's type holds
+does not count: a P-256 key issued with `verify-r1` is not claimed under the code
+`verify-br1` holds. Both readers in `credentials` apply it: `checkAuthSys` refuses the
+transaction (`Claim must name the code of the credential's verifier`), and `get_active`
+does not see a credential in a claim that names other code.
+
+WHAT THESE TWO REST ON:
 these keys are checked by whatever code the checker's account holds when they are used.
 Whoever may replace that code replaces the check of every open credential and, for an
 account under `auth-recover`, of all three of its keys (the account's key, a key being
@@ -1691,10 +1703,18 @@ services).
 6. `a_credential_is_active_only_by_a_claim_that_names_its_keys_checker`. With no claim no
    credential is active; with the key's claim naming the code its checker's account
    holds, the credential is; with the same key claimed under code that accepts
-   everything, the node takes the proof and no credential is active. And K3's flag: a
-   credential for a P-256 key, claimed under code that an account named `verify-br1`
-   holds with no flag, is not active either (seen to fail against the module as it was
-   before the flag was asked again).
+   everything, the node takes the proof and no credential is active. And K3's flag: no
+   credential is issued with an account named `verify-br1` that holds code with no flag,
+   and a credential for a P-256 key, issued with `verify-r1` and claimed under that
+   code, is not active either. `checkAuthSys`, asked by itself, takes the claim under
+   the hash of the code the credential's checker holds and refuses it under a hash that
+   only begins like that one. The package's own tests
+   (`packages/system/Credentials/service/src/tests.rs`, in the tester) send the
+   transactions: a P-256 key issued with `verify-r1` signs under the code of
+   `verify-r1` and is refused under the code `verify-br1` holds, and `get_active`
+   answers the same way; nothing is issued with an account that is no verifier; a
+   claim stops counting when the checker's account loses the flag; a key of a type the
+   table does not know is used with a checker of the test's own.
 7. A transaction is taken only on the fork that has the block it was signed for
    (`named_block`), its claim naming the checker's id; and
    `a_proof_is_checked_against_the_block_the_transaction_names`,
@@ -2066,9 +2086,8 @@ The K1 and K2 refusals are in `auth_sig_keys_and_the_states_of_an_account`, as t
 Said above and shown by no test yet:
 
 - K3's other two conditions (a zero `codeHash`; a `vmType` that is not 0);
-- `credentials`' `checkAuthSys` and `auth-recover` (also their part of K3's flag: for
-  `credentials` the flag is shown through `get_active` only), and the three Rust-only
-  checkers returning `true` (they run in the tester);
+- `auth-recover` (also its part of K3's flag), and the three Rust-only checkers
+  returning `true` (they run in the tester);
 - a checker other than a type's default stored with a key (the only one, `verify-br1`,
   has no Rust build);
 - an id carried through a recovery request across a change of the checker's code, and
@@ -2214,7 +2233,7 @@ with one added refusal by id (rule 4), unless the owner says otherwise (board as
 | The claim is for | Its 8 bytes are | Who puts them there, reading what |
 |---|---|---|
 | 1. a key an auth service has stored for the account (`auth-sig`: `owner`, `active`, a prior owner key; a role's keys) | the id stored WITH that key | whoever forms the claim reads the account's record, the pair (`checker`, `key`), and takes its id (`checker`: the 8 bytes of the id, as the record's query answers them; a member `verifier`, an account's name in text, is not read). Never worked out from the checker account's name: the stored id may be of code that account no longer holds |
-| 2. a key no auth service has stored: a credential's key, a recovery key, a key proven for the first time (sign-up, an invite) | the id of the code that the key type's default checker account holds NOW (the first 8 bytes of its `codeHash`; the rule `is_current_checker` of 3.3 takes it) | whoever forms the claim reads it from the chain when the transaction is formed, each time |
+| 2. a key no auth service has stored: a credential's key, a recovery key, a key proven for the first time (sign-up, an invite) | the id of the code that the key type's default checker account holds NOW (the first 8 bytes of its `codeHash`; the rule `is_current_checker` of 3.3 takes it). A credential's key: of the code that the checker account its issuer named holds NOW (3.3); the `credentials` plugin takes the default account's, and so signs for a credential issued with that account | whoever forms the claim reads it from the chain when the transaction is formed, each time |
 | 3. a proof an app attaches with a checker of its own (evidence) | the id of the code the checker account the app's plugin NAMED holds now | the HOST, never the plugin: the plugin names an account, as today; the host decides by that account, reads its code's id and writes it into the claim |
 
 **The reading of row 2: `GET /common/checkers`,** answered by every host as the head is

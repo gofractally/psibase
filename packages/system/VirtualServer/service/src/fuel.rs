@@ -31,8 +31,8 @@ pub const FUEL_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS
     .with(Terms::ANYONE_DEPOSITS)
     .with(Terms::KEEP_ZERO);
 
-/// A named reserve of fuel: as fuel, but gone when it is empty. There is
-/// one per credential, and a used-up one leaves no row behind.
+/// A named reserve of fuel: as fuel, but gone when it is empty. A used-up
+/// one leaves no row behind.
 pub const RESERVE_TERMS: Terms = Terms::TRUSTEE_WITHDRAWS.with(Terms::ANYONE_DEPOSITS);
 
 /// The fee receiver's fees: this service pays in; the receiver withdraws,

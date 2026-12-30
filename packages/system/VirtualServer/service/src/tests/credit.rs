@@ -884,9 +884,9 @@ fn a_named_reserve_has_a_credit_of_its_own(chain: Chain) -> Result<(), psibase::
     // OF THE TRANSACTION, ITS BYTES TOO, and her main credit is as it was.
     // (The bytes were her main credit's, and she was told of both, while
     // the size was charged to the payer's own fuel whatever reserve was
-    // named: a transaction whose reserve the payer's auth service names,
-    // a credential's, was then refused for its bytes where the payer held
-    // no fuel of its own.)
+    // named: a transaction whose reserve the payer's auth service names
+    // was then refused for its bytes where the payer held no fuel of its
+    // own.)
     let main = credit_of(&chain, alice, None);
     let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
     billed.get()?;

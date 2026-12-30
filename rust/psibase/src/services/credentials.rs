@@ -53,6 +53,8 @@ pub mod service {
     ///
     /// Parameters:
     /// - `pubkey_fingerprint`: The fingerprint of the credential public key
+    /// - `verifier`: The account of the verify service that checks proofs made with the key.
+    ///   It must be a verify service of this chain.
     /// - `expires`: The number of seconds until the credential expires
     /// - `allowed_actions`: The actions that the credential is allowed to call on the issuer service
     ///
@@ -60,10 +62,12 @@ pub mod service {
     /// The caller service is the credential issuer.
     ///
     /// A transaction sent from the CREDENTIAL_SENDER account must include a proof for a claim
-    /// that matches the specified public key.
+    /// that matches the specified public key and names the code `verifier` holds when the
+    /// transaction runs.
     #[action]
     fn issue(
         pubkey_fingerprint: crate::Checksum256,
+        verifier: AccountNumber,
         expires: Option<u32>,
         allowed_actions: Vec<MethodNumber>,
     ) -> u32 {
@@ -83,7 +87,9 @@ pub mod service {
         unimplemented!()
     }
 
-    /// Gets the `id` of the active credential
+    /// Gets the `id` of the active credential: the one whose key a claim of
+    /// the transaction carries. A claim counts only where it names the code
+    /// the credential's verifier holds now, as in `checkAuthSys`.
     #[action]
     fn get_active() -> Option<u32> {
         unimplemented!()

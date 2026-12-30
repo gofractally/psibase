@@ -1,7 +1,7 @@
 #[psibase::service_tables]
 pub mod tables {
 
-    use psibase::services::{nft::Wrapper as Nft, transact::Wrapper as Transact};
+    use psibase::services::transact::Wrapper as Transact;
     use psibase::{Checksum256, *};
 
     #[table(name = "InitTable", index = 0)]
@@ -27,10 +27,6 @@ pub mod tables {
                 return;
             }
             table.put(&InitRow {}).unwrap();
-
-            Nft::call().setAutoDebit(Some(false));
-
-            Nft::call_as(crate::CRED_SYS).setAutoDebit(Some(false));
         }
     }
 
@@ -78,6 +74,7 @@ pub mod tables {
     pub struct Credential {
         pub id: u32,
         pub pubkey_fingerprint: Checksum256,
+        pub verifier: AccountNumber,
         pub creation_date: TimePointSec,
 
         // Optional issuer data
@@ -106,6 +103,7 @@ pub mod tables {
     impl Credential {
         pub fn add(
             pubkey_fingerprint: Checksum256,
+            verifier: AccountNumber,
             expires: Option<u32>,
             allowed_actions: Vec<MethodNumber>,
         ) -> u32 {
@@ -122,6 +120,7 @@ pub mod tables {
                 .put(&Credential {
                     id,
                     pubkey_fingerprint,
+                    verifier,
                     creation_date: now,
                     issuer: get_sender(),
                     expiry_date: expires.map(|e| now + psibase::Seconds::from_ticks(e as i64)),
@@ -130,6 +129,10 @@ pub mod tables {
                 .unwrap();
 
             id
+        }
+
+        pub fn is_checked_by_its_verifier(&self, claim: &Claim) -> bool {
+            psibase::checker_hash(self.verifier).is_some_and(|held| held == claim.verifier)
         }
     }
 }

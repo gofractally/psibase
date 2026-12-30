@@ -37,6 +37,8 @@ namespace SystemService
       ///
       /// Parameters:
       /// - `pubkey_fingerprint`: The fingerprint of the credential public key
+      /// - `verifier`: The account of the verify service that checks proofs made with the key.
+      ///   It must be a verify service of this chain.
       /// - `expires`: The number of seconds until the credential expires
       /// - `allowed_actions`: The actions that the credential is allowed to call on the issuer service
       ///
@@ -44,17 +46,12 @@ namespace SystemService
       /// The caller service is the credential issuer.
       ///
       /// A transaction sent from the CREDENTIAL_SENDER account must include a proof for a claim
-      /// that matches the specified public key.
+      /// that matches the specified public key and names the code `verifier` holds when the
+      /// transaction runs.
       uint32_t issue(psibase::Checksum256                      pubkey_fingerprint,
+                     psibase::AccountNumber                    verifier,
                      std::optional<uint32_t>                   expires,
                      const std::vector<psibase::MethodNumber>& allowed_actions);
-
-      // A credential's fuel is the reserve of `cred-sys` named by the credential's
-      // id, with the account that bills (`Transact::getBillingService`):
-      // `VirtualServer::fuelAddress(billing, CREDENTIAL_SENDER, std::to_string(id))`.
-      // Whoever funds a credential transfers into it, in the token resources are
-      // billed in. Where nobody bills a credential has no fuel, and is used all
-      // the same.
 
       /// Gets the fingerprint of the specified credential pubkey
       psibase::Checksum256 getFingerprint(uint32_t id);
@@ -62,7 +59,9 @@ namespace SystemService
       /// Gets the `expiry_date` of the specified credential
       std::optional<psibase::TimePointSec> get_expiry_date(uint32_t id);
 
-      /// Gets the `id` of the active credential
+      /// Gets the `id` of the active credential: the one whose key a claim of
+      /// the transaction carries. A claim counts only where it names the code
+      /// the credential's verifier holds now, as in `checkAuthSys`.
       std::optional<uint32_t> get_active();
 
       /// Deletes the specified credential.
@@ -78,7 +77,7 @@ namespace SystemService
       method(getDlgsSys, sender),
       method(isAuthSys, sender, authorizers),
       method(isRejectSys, sender, rejecters),
-      method(issue, pubkey_fingerprint, expires, allowed_actions),
+      method(issue, pubkey_fingerprint, verifier, expires, allowed_actions),
       method(get_active),
       method(getFingerprint, id),
       method(get_expiry_date, id),

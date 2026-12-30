@@ -13,10 +13,10 @@
 //! which ACCOUNTS hold the standard verifiers; the functions at the end of
 //! this file read which code they hold now.
 //!
-//! - A claim for a key that no service stored with its checker's hash (a
-//!   credential's key, a key under `auth-recover`) is acceptable if it
-//!   names the code that a verifier allowed for its key holds now:
-//!   `is_current_checker`.
+//! - A claim for a key that no service stored with a checker (a key under
+//!   `auth-recover`) must name the code that a verifier allowed for its
+//!   key holds now (`is_current_checker`); a claim for a credential's key,
+//!   the code that the verifier its issuer named holds now (`checker_hash`).
 //! - A claim for an account must name the hash the account's auth service
 //!   stored with its key (auth-sig): the hash of the code the key's
 //!   verifier held when the key was stored. The default verifier is

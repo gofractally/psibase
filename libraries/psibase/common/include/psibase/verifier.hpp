@@ -17,7 +17,7 @@
 // mapping; the verifier services recognize their keys with the same
 // functions.
 //
-// - A claim on its own (a credential, a guest key) is acceptable if it names
+// - A claim on its own (a guest key) is acceptable if it names
 //   any verifier allowed for its key: isAllowedVerifier.
 // - A claim for an account must name the verifier the account stored with
 //   its key (auth-sig). The default is verifierFor.

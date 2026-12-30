@@ -16,16 +16,15 @@ cut      AuthSig named VirtualServer (for its plugin's import, below). AuthSig i
          Minimal's closure through Host and Producers: the closure reached billing by it too
 cut      Supervisor named Nft. The package is site files only: no service and no
          install script, so nothing of it asks Nft at an install
-cut      packages/system/Credentials/Cargo.toml named VirtualServer. The service asks
-         `transact` which account bills and calls that one (BY NAME, ON THE INVITE ROAD,
-         below); the package names Tokens and Nft still. A chain has credentials, and so
-         invites, with no billing service on it
+cut      packages/system/Credentials/Cargo.toml named VirtualServer, Tokens and Nft. The
+         service calls no billing service, nor `tokens`, nor `nft` (BY NAME, ON THE INVITE
+         ROAD, below). A chain has credentials with none of the three on it
 stays    packages/system/VirtualServer/Cargo.toml:18 VirtualServer names Tokens
 stays    TestDefault names Tokens and Nft, and VirtualServer itself since the cut (it had
          it through Minimal): tests of Tokens and of Relay on this set use `vserver`
 stays    :2266-2267 DevDefault, :2290-2291 ProdDefault, :2307-2308 PrivDefault name all four
 stays    Explorer :1896, Config :1955-1958, TestUsers :1988, and by their manifests AppStore,
-         Bridge, Credentials, Hosts, MultiAuth: each names one or more; none is in the closure
+         Bridge, Hosts, MultiAuth: each names one or more; none is in the closure
 With the four cuts Minimal's closure is 37 packages (40 less VirtualServer, Tokens, Nft). No
 package of the closure names AppStore. (`check-tree.py --sets Minimal` prints the 37.)
 
@@ -69,9 +68,10 @@ no tie   no install or boot script of a package of the closure calls one of the 
 BY NAME, ON THE INVITE ROAD (not of the closure: Credentials, the invite service, x-signup)
 cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its name
          (`is_billing_enabled` and `bill_to_sub` for a credential's transaction,
-         `del_res_sub` when a credential is consumed). It calls the account `transact`
-         names (`getBillingService`), and none where `transact` names nobody
-         (gofractally/psibase#3553, #3559)
+         `del_res_sub` when a credential is consumed), then the account `transact` names
+         (gofractally/psibase#3553, #3559). It calls no billing service: one that charges
+         a credential's transaction to somebody else asks `get_active` itself. Its `init`
+         called `nft` (`setAutoDebit`, service/src/tables.rs): cut as well
 cut      c++: the invite service (not of this tree: psinet carries it, with this cut,
          which is commit 9487e79d54) called `vserver` by its name in its two C++ services
          and its query service: whether billing is on, the billing token, the prices an

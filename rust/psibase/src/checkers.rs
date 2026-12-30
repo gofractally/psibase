@@ -228,10 +228,10 @@ impl Checkers {
     }
 
     /// The hash a claim names for a key that NO auth service stored (a key
-    /// proven for the first time, a credential's key): the entry of the
-    /// default checker account of the key's type. `key` is the DER bytes
-    /// of a SubjectPublicKeyInfo. No entry: this chain has no checker for
-    /// that type of key, and nothing can be signed with it here.
+    /// proven for the first time; a credential's key issued with that
+    /// account): the entry of the default checker account of the key's
+    /// type. `key` is a DER SubjectPublicKeyInfo. No entry: this chain has
+    /// no checker for that type of key, and nothing can be signed with it.
     pub fn for_key(&self, key: &[u8]) -> Result<Checksum256, NoChecker> {
         let checker = crate::verifier_for(key).ok_or(NoChecker::NoKeyType)?;
         self.held_by(checker)

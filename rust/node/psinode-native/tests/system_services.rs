@@ -11904,10 +11904,10 @@ fn accepts_anything() -> Vec<u8> {
     answers(Some(1))
 }
 
-// A CREDENTIAL IS THE ACTIVE ONE ONLY FOR A CLAIM THAT NAMES A CHECKER OF
-// ITS KEY (doc/consensus/claims-build.md, 3.3). Any stored code can check
-// a claim, so every reader of a transaction's claims has to ask which code
-// a claim names, not only which key it carries.
+// A CREDENTIAL IS THE ACTIVE ONE ONLY FOR A CLAIM THAT NAMES THE CODE OF
+// THE CHECKER ITS ISSUER NAMED (doc/consensus/claims-build.md, 3.3). Any
+// stored code can check a claim, so every reader of a transaction's claims
+// has to ask which code a claim names, not only which key it carries.
 // FAULT (found by the second reading of the services): `get_active` took
 // a claim for a credential's key by the key alone. A claim that named code
 // which accepts everything, with the public key of somebody's credential,
@@ -11922,8 +11922,6 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
         true,
         vec![
             ("credential", 0, CREDENTIALS_WASM.to_vec()),
-            // (what the service's `init` calls: here it answers nothing)
-            ("nft", 0, answers(None)),
             ("yes-code", 0, accepts_anything()),
             // (a name the table of verifiers allows for a P-256 key, held
             // here by code that is nobody's checker: no flag)
@@ -11964,6 +11962,7 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             "issue",
             psio::to_pssz(&(
                 psibase::sha256(&key.spki),
+                account("verify-k1"),
                 None::<u32>,
                 Vec::<MethodNumber>::new(),
             )),
@@ -11993,12 +11992,13 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
     );
     // THE SAME KEY UNDER A HASH THAT ONLY BEGINS LIKE ITS CHECKER'S: the
     // first 8 bytes of the hash of the code `verify-k1` holds, and zeros
-    // after them. All 32 bytes are asked of a current checker, so the
-    // credential is not the active one. (No code has that hash, so the
-    // node refuses the proof; what is shown beside it is the service's
-    // own answer.) It fails where the hashes are compared by their first
-    // bytes. The answer is held to its value at this test's end, in one
-    // assertion with `checkAuthSys`, so that one run shows both.
+    // after them. All 32 bytes are compared with the hash of the code the
+    // credential's checker holds, so the credential is not the active one.
+    // (No code has that hash, so the node refuses the proof; what is shown
+    // beside it is the service's own answer.) It fails where the hashes
+    // are compared by their first bytes. The answer is held to its value
+    // at this test's end, in one assertion with `checkAuthSys`, so that
+    // one run shows both.
     let k1 = genesis_hash(VERIFY_K1_WASM);
     let not_held: Result<(), String> =
         Err("the claim names code this chain does not hold".to_string());
@@ -12028,7 +12028,8 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
     // AN ALLOWED CHECKER'S NAME IS NOT ENOUGH (rule K3). The table allows
     // `verify-br1` for a P-256 key, and on this chain that name holds code
     // that accepts everything and carries no flag: the chain's authority
-    // made it nobody's checker. A credential for a P-256 key is not the
+    // made it nobody's checker. No credential is issued with it, and a
+    // credential for a P-256 key, issued with `verify-r1`, is not the
     // active one by a claim that names that code.
     // FAULT (found by the second reading, in its second round): the
     // library's rule asked only that an account of the table held the
@@ -12047,18 +12048,24 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
         // and the code named takes it all the same)
         signing: k256::ecdsa::SigningKey::from_slice(&[34u8; 32]).unwrap(),
     };
-    let issued = chain
-        .call_started(
+    let mut issued_with = |verifier: &str| {
+        chain.call_started(
             "alice",
             "credential",
             "issue",
             psio::to_pssz(&(
                 psibase::sha256(&p256_key.spki),
+                account(verifier),
                 None::<u32>,
                 Vec::<MethodNumber>::new(),
             )),
         )
-        .unwrap();
+    };
+    assert_eq!(
+        issued_with("verify-br1"),
+        Err("verify-br1 is not a verify service of this chain".to_string())
+    );
+    let issued = issued_with("verify-r1").unwrap();
     let other: u32 = psio::from_pssz(&issued).unwrap();
     assert_ne!(other, id);
     now = seconds(status(&chain).head.unwrap().header.time);
@@ -12089,6 +12096,7 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
             "issue",
             psio::to_pssz(&(
                 psibase::sha256(&spender.spki),
+                account("verify-k1"),
                 None::<u32>,
                 vec![MethodNumber::from("ping")],
             )),
@@ -12125,7 +12133,7 @@ fn a_credential_is_active_only_by_a_claim_that_names_its_keys_checker() {
         (
             (not_held, answer(None)),
             Ok(psio::to_pssz(&true)),
-            Err("Claim must name a verifier allowed for its key".to_string())
+            Err("Claim must name the code of the credential's verifier".to_string())
         )
     );
 }
@@ -15753,11 +15761,7 @@ fn an_auth_service_not_taught_the_gateway_facts_answers_as_before() {
         "gateway-untaught-credentials",
         transact_wasm(),
         true,
-        vec![
-            ("credential", 0, CREDENTIALS_WASM.to_vec()),
-            // (what the service's `init` calls: here it answers nothing)
-            ("nft", 0, answers(None)),
-        ],
+        vec![("credential", 0, CREDENTIALS_WASM.to_vec())],
         |bc| {
             let boot = Tapos {
                 expiration: TimePointSec::from_ticks(3),
@@ -15793,7 +15797,12 @@ fn an_auth_service_not_taught_the_gateway_facts_answers_as_before() {
             "alice",
             "credential",
             "issue",
-            psio::to_pssz(&(psibase::sha256(&key.spki), None::<u32>, vec![spend])),
+            psio::to_pssz(&(
+                psibase::sha256(&key.spki),
+                account("verify-k1"),
+                None::<u32>,
+                vec![spend],
+            )),
         )
         .unwrap();
     let allowed = (account("alice"), spend);
