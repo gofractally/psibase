@@ -184,7 +184,7 @@ neither mark above fits:
 
 ### Each test that fails meanwhile, and its mark at this commit
 
-Sixteen C++ test cases have the tag `[!shouldfail]`, and four entries have
+Fourteen C++ test cases have the tag `[!shouldfail]`, and four entries have
 `WILL_FAIL TRUE`: the section "Test cases marked as known to fail" names each, with its
 mark. Two of the entries are of the node program written in C++, in the last row of the
 table below (gofractally/psibase#3381). The third is a test of the Rust node's UI events
@@ -201,7 +201,6 @@ answers (`rust/CMakeLists.txt`, gofractally/psibase#3420), in the row before the
 | `test_consensus-deltas`, one case | "delta join: the fallback vector", `libraries/net/test/test_delta_join.cpp` | a stored file of the older form of a code row | `[!shouldfail]` |
 | `test_consensus-snapshot-tools`, seven cases | seven of the twelve `[snapshot-tools]` cases of `libraries/net/test/test_snapshot_tools.cpp` | the snapshot tools name a checker by account | `[!shouldfail]`, in a build with the Rust tester alone |
 | `VmLimitsTests`, one case | "A module too large for an instance-pool slot is loaded from the artifact store after a restart", `libraries/psibase/native/tests/VmLimitsTests.inc` | the case builds a module "too large for a slot" at the ceiling of a table, which is a slot's length now | `[!shouldfail]` |
-| `t-psibase-tests`, one case; `t-Transact-test`, one case | "auth-sig: a claim must name the verifier stored with the account's key", `packages/psibase_tests/test/test_verifier_keys.cpp`; "Test push_transaction: two claims that name two codes", `packages/system/Transact/test/Transact-test.cpp` | each stores a verifier built from its C++ source, which holds a float type | `[!shouldfail]` |
 | The index test of the tester written in C++ | `programs/psitest/tests/index.cpp` | the 8 pages. By reading, no longer the deployment root: that tester ends a block through `BlockContext::writeRevision`, which makes it since its twin; it was not built | not registered in a build with the Rust tester, so it does not run there; no mark |
 | 32 cases under the tester written in C++ | `rust/node/psitest/compare.py:143-179` | no run mode `verify` of `call` | on the list `RUST_ONLY`; they pass under the Rust tester, which every build runs |
 | `the_fallback_case_both_nodes_run` | `rust/node/psinode/tests/delta_join.rs:1120` | a recorded file of the older form of a claim (its status row is the first row refused) and of a code row | `#[should_panic]` (merge 1b05a5a655, as the five of the next four rows) |
@@ -320,13 +319,17 @@ captured cases hold claims of the older form.
 
 ### Test cases marked as known to fail
 
-Sixteen cases of six C++ test programs fail on this branch by plan, and each has its mark
+Fourteen cases of four C++ test programs fail on this branch by plan, and each has its mark
 in the source: the tag `[!shouldfail]`, and directly above the case a comment of at most
 four lines that begins `// KNOWN TO FAIL`, names the issue the case waits for, and ends
 "Take this mark out in the commit that lands it: the case then passes and the mark makes
 it fail." The marks were written at `e8a1d55e67`, by reading: the cases and their causes
 are those of the run of `e6860c3895` on an x86_64 Linux machine that gofractally/psibase#2599
 reports. No program with a mark had been compiled or run when this was written.
+Two more were marked then for gofractally/psibase#3410, one of `t-psibase-tests` and one
+of `t-Transact-test`: each stores a verifier built from its C++ source, which holds a
+float type. Code a claim names may hold one since 29 December 2026, both pass, and their
+marks are out.
 
 Four entries of the test set are marked the other way, and are the last four rows of
 the table: the property `WILL_FAIL TRUE`, given by a `set_tests_properties` command, and
@@ -375,8 +378,6 @@ the entry waited for. An entry that runs out of its time fails with the mark as 
 | `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A block without an index request removes the erased rows of failed events` | gofractally/psibase#3275 | `[!shouldfail]` |
 | `IndexBlockVectorsTests` | `libraries/psibase/native/tests/IndexBlockVectorsTests.cpp` | `A node that follows holds a block to its record of failed events at the join` | gofractally/psibase#3275 | `[!shouldfail]` |
 | `VmLimitsTests` | `libraries/psibase/native/tests/VmLimitsTests.inc` | `A module too large for an instance-pool slot is loaded from the artifact store after a restart` | gofractally/psibase#3399 | `[!shouldfail]` |
-| `t-psibase-tests` | `packages/psibase_tests/test/test_verifier_keys.cpp` | `auth-sig: a claim must name the verifier stored with the account's key` | gofractally/psibase#3410 | `[!shouldfail]` |
-| `t-Transact-test` | `packages/system/Transact/test/Transact-test.cpp` | `Test push_transaction: two claims that name two codes` | gofractally/psibase#3410 | `[!shouldfail]` |
 | `psinode` | `programs/psinode/CMakeLists.txt` | `psinode_test_ui_events-test_replaced_key_closes_the_accounts_sockets_and_no_event_follows` | gofractally/psibase#3381 | `WILL_FAIL TRUE` |
 | `psinode` | `programs/psinode/CMakeLists.txt` | `psinode_test_ui_events-test_expired_token_ends_its_socket_at_the_next_delivery` | gofractally/psibase#3381 | `WILL_FAIL TRUE` |
 | `psinoder` | `rust/CMakeLists.txt` | `rust-node-ui-events-test_first_subscriber_reads_again_once` | gofractally/psibase#2423 | `WILL_FAIL TRUE` |
@@ -401,10 +402,6 @@ What each waits for:
 - The case of `VmLimitsTests`: the case written again with the ceiling of a table at
   65,536. It builds a module "too large for a slot" at the ceiling, and the ceiling is a
   slot's length now.
-- The cases of `t-psibase-tests` and `t-Transact-test`: a run. Each case stores a
-  verifier built from its C++ source as a second code for one key, and by the issue the
-  node refused a claim that names it, for the float type it holds. That rule is gone
-  since 29 December 2026, and the cases have not been run since.
 - The two entries of `psinode_test_ui_events`: the event hub of the node program written
   in C++ holding a socket to the end of its sign-in (the row of the first table on the
   sockets of the event service).
@@ -423,30 +420,14 @@ Where the tag alone did not fit:
   that file: the tag in a build with the Rust tester (`PSIBASE_TESTER_IS_RUST`, set by the
   same `CMakeLists.txt`), nothing in a build with the other. It goes by the build's
   tester, whatever `PSITEST_EXECUTABLE` names when the program is run.
-- THE CASE OF `t-Transact-test` WAS A SECTION of the case "Test push_transaction": "Two
-  claims that name two codes: the code a key service holds stays, the other goes". Catch2
-  has the tag for a case and none for a section, and a tag on the whole case would let
-  its other sections fail unseen. The section stands, with no line changed, in a case of
-  its own with that case's set-up; a note in "Test push_transaction" says where it stood.
-- THE TWO `t-` CASES RUN IN THE BUILD'S TESTER TOO, and one test module is run by both
-  testers in the run that compares them, so their tag cannot go by the tester. It is right
-  under both now. Under the Rust tester they fail for gofractally/psibase#3410. Under the
-  tester written in C++ they fail too, by reading and by no run: that program reads a
-  claim's 8 bytes as an account and takes no transaction signed by a key
-  (`rust/node/psitest/compare.py`, the comment above `CALL_VERIFY`). The tag becomes wrong
-  there on the day that program takes a claim by its code's hash and still runs code with a
-  float type. Neither case is on a list of `compare.py`, and no line of it changes. That
-  run reads Catch2's XML report, in which a marked case that fails as known has
-  `OverallResult success="true"`: `compare.py` writes "pass" for it under each tester, and
-  "fail" on the day it passes. The text of the two reports is compared as before.
 
 To list them: `git grep -n '// KNOWN TO FAIL,' -- '*.cpp' '*.inc'` gives the first line of
-each mark's comment, with its issue: sixteen lines. `git grep -n '!shouldfail' -- '*.cpp'
-'*.inc'` gives the nine tags written out, the macro's definition and the comment of
+each mark's comment, with its issue: fourteen lines. `git grep -n '!shouldfail' -- '*.cpp'
+'*.inc'` gives the seven tags written out, the macro's definition and the comment of
 `test_checker_accepts.cpp`; `git grep -n KNOWN_TO_FAIL_ON` gives the macro and its seven.
-`git grep -n WILL_FAIL -- '*CMakeLists.txt'` gives the two commands that mark the three
+`git grep -n WILL_FAIL -- '*CMakeLists.txt'` gives the three commands that mark the four
 entries, and `git grep -n '# KNOWN TO FAIL,' -- '*CMakeLists.txt'` their comments.
-`tools/check-known-failures.py` prints the nineteen by name, each with its kind, and fails
+`tools/check-known-failures.py` prints the eighteen by name, each with its kind, and fails
 where the table above and the marks differ: a mark without a row, a row without a mark,
 other issues, the other kind, a mark without its comment. It reads `WILL_FAIL` in every
 CMake file of the tree, and fails too where the word is written in a way it does not read:
