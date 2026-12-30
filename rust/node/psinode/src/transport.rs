@@ -1,6 +1,6 @@
 //! Registration and lifecycle for admitted, ordered binary peer transports.
 
-use crate::run::NodeHandle;
+use crate::run::{NodeHandle, OUTBOX_CAPACITY};
 use std::cell::RefCell;
 use std::io::{self, ErrorKind};
 use std::rc::Rc;
@@ -37,7 +37,8 @@ impl PeerHandle {
     }
 
     /// Moves only the factory across threads. The connection and its read
-    /// callbacks live on the node thread. `Queued` precedes the handshake.
+    /// callbacks live on the node thread. Only `Queued` invokes the factory,
+    /// before the handshake.
     pub async fn add_connection<F, C>(&self, make: F) -> Handoff
     where
         F: FnOnce() -> C + Send + 'static,
@@ -49,15 +50,7 @@ impl PeerHandle {
             PeerState::Active => {}
         }
         self.0
-            .call(move |node| {
-                if node.peer_events.is_none() {
-                    Handoff::Stopping
-                } else if node.add_peer(Rc::new(make())) {
-                    Handoff::Queued
-                } else {
-                    Handoff::Paused
-                }
-            })
+            .call(move |node| node.queue_peer(|| Rc::new(make())))
             .await
             .unwrap_or(Handoff::Stopping)
     }
@@ -79,8 +72,6 @@ impl PeerHandle {
         }
     }
 }
-
-const OUTBOX: usize = 16;
 
 struct Write {
     data: Vec<u8>,
@@ -110,7 +101,7 @@ struct Driver {
 
 fn stream_pair(endpoint: String) -> (StreamPeer, Driver) {
     let (read, reads) = mpsc::channel(1);
-    let (write, writes) = mpsc::channel(OUTBOX);
+    let (write, writes) = mpsc::channel(OUTBOX_CAPACITY);
     let (stop, close) = oneshot::channel();
     (
         StreamPeer {
@@ -317,7 +308,7 @@ mod tests {
     async fn a_full_queue_fails_all_writes_once() {
         let (peer, driver) = stream_pair("test".into());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        for _ in 0..=OUTBOX {
+        for _ in 0..OUTBOX_CAPACITY {
             let tx = tx.clone();
             peer.async_write(
                 vec![1],
@@ -326,7 +317,9 @@ mod tests {
                 })),
             );
         }
-        drop(tx);
+        assert_eq!(driver.writes.len(), OUTBOX_CAPACITY);
+        assert!(peer.close.borrow().is_some());
+        peer.async_write(vec![1], Some(Box::new(move |ok| tx.send(ok).unwrap())));
         assert_eq!(
             driver
                 .run(tokio::io::empty(), tokio::io::sink())
@@ -334,7 +327,7 @@ mod tests {
                 .unwrap(),
             CloseCode::Error
         );
-        for _ in 0..=OUTBOX {
+        for _ in 0..=OUTBOX_CAPACITY {
             assert!(!rx.try_recv().unwrap());
         }
         assert!(matches!(

@@ -1267,7 +1267,7 @@ For message transports, implement `psinode::transport::ConnectionBase` and
 use `peers.add_connection(move || Connection::new(io)).await`. Only the
 factory crosses threads; it builds the connection on the node thread.
 `Handoff::Queued` precedes the handshake. `Paused` and `Stopping` reject the
-handoff and may drop the factory without invoking it. Invoke read callbacks
+handoff without invoking the factory. Invoke read callbacks
 asynchronously on the node thread, even for buffered messages. Complete each
 requested write once, including on failure. Bound the write queue and enforce
 `psinode::transport::MAX_MESSAGE_SIZE` before buffering a frame.
@@ -1277,6 +1277,7 @@ For ordered byte streams, a worker can instead await
 Both ends must use a four-byte big-endian length followed by that many bytes
 of one native message, including its type byte. The helper reads on request,
 rejects empty, oversized and service frames, and closes on write queue overflow.
+The queue uses the same `run::OUTBOX_CAPACITY` as the standalone connector.
 It flushes before reporting a successful write. On shutdown or restart it
 drains queued writes within the shutdown limit. The adapter owns the underlying
 transport and applies the returned close code. Existing WebSockets retain their

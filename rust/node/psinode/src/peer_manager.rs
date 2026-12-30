@@ -336,6 +336,10 @@ mod tests {
                 let events = Events::new();
                 let (sent, mut completions) = mpsc::unbounded_channel();
                 let mut manager = PeerManager::new(events.clone(), sent);
+                assert_eq!(
+                    node.queue_peer(|| panic!("factory invoked before startup")),
+                    crate::transport::Handoff::Stopping
+                );
                 let refused = Rc::new(MemoryPeer::default());
                 assert!(!node.add_peer(refused.clone()));
                 assert_eq!(refused.closed.get(), Some(CloseCode::Shutdown));
@@ -374,6 +378,10 @@ mod tests {
                 context.vault_gate.enforce();
                 manager.disconnect_all(&mut node, false);
                 assert_eq!(pending.closed.get(), Some(CloseCode::Shutdown));
+                assert_eq!(
+                    node.queue_peer(|| panic!("factory invoked with locked vault")),
+                    crate::transport::Handoff::Paused
+                );
                 let locked = Rc::new(MemoryPeer::default());
                 assert!(!node.add_peer(locked.clone()));
                 assert_eq!(locked.closed.get(), Some(CloseCode::Normal));

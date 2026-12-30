@@ -321,17 +321,28 @@ impl Node {
     /// Returns false and closes the connection if the vault is locked or
     /// the loop is stopped.
     pub fn add_peer(&self, connection: Rc<dyn psinode_native::socket::ConnectionBase>) -> bool {
-        use psinode_native::socket::CloseCode;
-        if let Some(events) = &self.peer_events {
-            if !self.chain.system_context().vault_gate.closed() {
-                events.add(connection);
-                return true;
-            }
-            connection.close(CloseCode::Normal);
-        } else {
-            connection.close(CloseCode::Shutdown);
+        use crate::transport::{CloseCode, Handoff};
+        match self.queue_peer(|| connection.clone()) {
+            Handoff::Queued => return true,
+            Handoff::Paused => connection.close(CloseCode::Normal),
+            Handoff::Stopping => connection.close(CloseCode::Shutdown),
         }
         false
+    }
+
+    pub(crate) fn queue_peer(
+        &self,
+        make: impl FnOnce() -> Rc<dyn crate::transport::ConnectionBase>,
+    ) -> crate::transport::Handoff {
+        use crate::transport::Handoff;
+        let Some(events) = &self.peer_events else {
+            return Handoff::Stopping;
+        };
+        if self.chain.system_context().vault_gate.closed() {
+            return Handoff::Paused;
+        }
+        events.add(make());
+        Handoff::Queued
     }
 
     /// C++ `peer_manager::add_connection` → `network().connect(id)`. The

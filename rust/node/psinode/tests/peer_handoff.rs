@@ -12,6 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::mpsc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
@@ -95,9 +96,28 @@ impl Subsystem for Adapter {
                         pending: RefCell::default(),
                     })
                     .await;
+                let (local, mut remote) = tokio::io::duplex(65536);
+                let stream_peers = peers.clone();
+                let stream = tokio::spawn(async move {
+                    let (reader, writer) = tokio::io::split(local);
+                    stream_peers
+                        .serve_stream("memory".into(), reader, writer)
+                        .await
+                });
                 let socket = if queued == Handoff::Queued {
                     let exchange = async {
                         read_again.await.ok()?;
+                        let len = remote.read_u32().await.ok()?;
+                        if len as usize > psinode::transport::MAX_MESSAGE_SIZE {
+                            return None;
+                        }
+                        let mut init = vec![0; len as usize];
+                        remote.read_exact(&mut init).await.ok()?;
+                        if !matches!(decode_native(&init), Ok(Some(Message::Init(_)))) {
+                            return None;
+                        }
+                        remote.write_u32(len).await.ok()?;
+                        remote.write_all(&init).await.ok()?;
                         let (socket, _) = listener.accept().await.ok()?;
                         let mut ws = tokio_tungstenite::accept_async(socket).await.ok()?;
                         while let Some(frame) = ws.next().await {
@@ -119,7 +139,7 @@ impl Subsystem for Adapter {
                                     )
                                 })
                                 .await?;
-                            if count >= 2 {
+                            if count >= 3 && ids.len() == 3 {
                                 observed.send(Event::Connected(ids)).ok()?;
                                 return Some(ws);
                             }
@@ -151,6 +171,10 @@ impl Subsystem for Adapter {
                         }
                     }
                 }
+                tokio::io::copy(&mut remote, &mut tokio::io::sink())
+                    .await
+                    .unwrap();
+                assert_eq!(stream.await.unwrap().unwrap(), CloseCode::Shutdown);
                 assert_eq!(
                     *state.wait_for(|s| *s == PeerState::Stopping).await.unwrap(),
                     PeerState::Stopping
@@ -177,7 +201,7 @@ impl Running for Adapter {
 }
 
 #[test]
-fn subsystem_and_configured_websocket_get_distinct_peer_ids() {
+fn subsystem_stream_and_configured_websocket_get_distinct_peer_ids() {
     let dir = tempfile::tempdir().unwrap();
     let env = Environment {
         current_dir: dir.path().to_owned(),
@@ -211,7 +235,7 @@ fn subsystem_and_configured_websocket_get_distinct_peer_ids() {
         received.try_iter().collect::<Vec<_>>(),
         [
             Event::ReadAgain,
-            Event::Connected(vec![0, 1]),
+            Event::Connected(vec![0, 1, 2]),
             Event::Closed(CloseCode::Shutdown),
             Event::WebSocketClosed(1001),
             Event::Stopped
