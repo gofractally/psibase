@@ -116,7 +116,7 @@ mod service {
         fn check_user_auth(&self, user: AccountNumber) -> Answer<()> {
             if self.user != Some(user) {
                 return Err(format!(
-                    "permission denied: '{}' must authorize your app to make this query. Send it through `nft:plugin/authorized::graphql`.",
+                    "permission denied: this query is answered to '{}' alone, signed in at this service's own host.",
                     user
                 ));
             }
@@ -131,8 +131,8 @@ mod service {
     impl Query {
         /// Paginated history of ownership changes for `account`.
         ///
-        /// Requires the queried account to authorize the request through
-        /// `nft:plugin/authorized::graphql`.
+        /// Answered to `account` alone, signed in at this service's own
+        /// host.
         fn ownerChanges(
             &self,
             account: AccountNumber,
@@ -225,7 +225,7 @@ mod service {
         ) -> Answer<Connection<Nft>> {
             if !crate::may_list(self.user, issuer, user) {
                 return Err(
-                    "permission denied: an account's NFTs are listed for that account and an issuer's for that issuer; look one NFT up by its id with `nftDetails`. Send a listing through `nft:plugin/authorized::graphql`.".into(),
+                    "permission denied: an account's NFTs are listed for that account and an issuer's for that issuer, each signed in at this service's own host; look one NFT up by its id with `nftDetails`.".into(),
                 );
             }
             let table = NftTable::with_service(psibase::services::nft::SERVICE);
@@ -274,8 +274,8 @@ mod service {
 
         /// Pending NFT credits/debits for `user`.
         ///
-        /// Requires the queried account to authorize the request through
-        /// `nft:plugin/authorized::graphql`.
+        /// Answered to `user` alone, signed in at this service's own
+        /// host.
         fn user_pending(
             &self,
             user: AccountNumber,
@@ -369,8 +369,8 @@ mod service {
 
         /// NFTs `user` has credited and not yet debited or uncredited.
         ///
-        /// Requires the queried account to authorize the request through
-        /// `nft:plugin/authorized::graphql`.
+        /// Answered to `user` alone, signed in at this service's own
+        /// host.
         fn userCredits(
             &self,
             user: AccountNumber,
@@ -394,8 +394,8 @@ mod service {
 
         /// NFTs credited to `user` that have not yet been debited or uncredited.
         ///
-        /// Requires the queried account to authorize the request through
-        /// `nft:plugin/authorized::graphql`.
+        /// Answered to `user` alone, signed in at this service's own
+        /// host.
         fn userDebits(
             &self,
             user: AccountNumber,
@@ -438,8 +438,8 @@ mod service {
         // node's `/proxy/nft/...`, gofractally/psibase#2328): it arrives
         // as a request to this service's own host with the session of the
         // app's host, so `user` is that app's visitor and it is the app's
-        // page that asks. An app reads what is an account's through this
-        // service's plugin, which asks the user first.
+        // page that asks. What is an account's is answered to that
+        // account's own session at this host, and to nobody else.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
         let own_host = format!("{}.{root}", psibase::services::nft::SERVICE);
