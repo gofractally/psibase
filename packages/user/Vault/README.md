@@ -911,9 +911,10 @@ there, wasmtime here). A module built for the interface above, as
   to the vault's code, the module's file from a `--dev` site; a shared
   module; a library; every refusal's words. `rust/psicl/src/driver.rs` and
   `vaultd.rs`: a plugin's call through the runtime's binding; a locked
-  vault; the idle time; a frame of the most bytes; and the records of a run
-  opened and sealed by the built `vault.wasm`, where `PSICL_VAULT_WASM`
-  names it. All in ctest `rs-test-terminal`. The module's test kit
+  vault; the idle time; a frame of the most bytes; and, where
+  `PSICL_VAULT_WASM` names the built `vault.wasm`, the records of a run
+  opened and sealed by it, and a sealed run asked of the vault process over
+  its socket (below). All in ctest `rs-test-terminal`. The module's test kit
   (`rust/psibase_vault/tests/sealed_kit`) makes the same bytes as
   `ui/src/sealed/wasm.testkit.ts`.
 - `e2e/sealed-run.mjs`: the built pages in Chromium and WebKit, run by hand.
@@ -953,7 +954,7 @@ there, wasmtime here). A module built for the interface above, as
   `cli-login`'s own functions (`e2e/sealed-run-terminal.ts`) and read by the
   sign-in's own reader. Not in it: a passkey, the sign-in page and its
   sealing to the terminal's one-time key, a chain, a signing key, and the
-  vault process's socket.
+  vault process's socket (a test of its own, below).
 - **Not run on a chain**: no real plugin has called `sealed_run` through a
   node yet.
 - **Two implementations of one rule.** The key, the record's form, the
@@ -965,9 +966,17 @@ there, wasmtime here). A module built for the interface above, as
   has no imports and builds for wasm: this vault could take the key, the
   record, the packing and the module's first check from it. That is not
   done.
-- **Not run through the vault process's socket**: the terminal's tests ask
-  the vault process's code in their own process. A real `psicl vault serve`
-  answers a sealed run first on a chain, with a real plugin.
+- **Through the vault process's socket, in one test**
+  (`rust/psicl/src/vaultd.rs`, `tests`): the process's own `serve` runs in a
+  thread of the test on the built `vault.wasm`, and is asked over the home's
+  socket as `psicl` asks it. A module it does not hold is asked for, sent
+  and run; the record it sealed opens on a second connection; one call
+  sends a module of the most bytes with the most bytes a call wraps;
+  another account is refused; told to stop, it ends and leaves the keys'
+  files and the lock's. The terminal's other tests ask the process's code in
+  their own thread. Not run: a sealed run asked of a separate
+  `psicl vault serve` process, which happens first on a chain, with a real
+  plugin.
 - A browser that keeps the vault's storage apart under each site answers a
   sealed run as it answers `ks/app-decap`: only under the dock's pages.
 
