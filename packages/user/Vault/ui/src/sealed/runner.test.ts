@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { pack, unpack } from "./module";
 import { type FromRunner, MAX_KEPT, type RunnerPort, type ToRunner, fillRandom, serveRunner } from "./runner-core";
-import { RUN, sealedModule } from "./wasm.testkit";
+import { CALLS, RUN, libraryName, sealedModule } from "./wasm.testkit";
 
 let client: typeof import("./runner-client");
 let made: number;
@@ -191,5 +191,57 @@ describe("where no runner can be made", () => {
     it("a call fails, and not as the caller's input", async () => {
         client.setRunnerDoor(undefined);
         expect(await refusal(client.prepareModule("00".repeat(32)))).toEqual({ said: undefined });
+    });
+});
+
+describe("the libraries of a module, in the runner", () => {
+    const library = named({ onlyChangesTheHash: 200 });
+    const calling = (mark: number, of = library.hash, from = "tools", module = "prove") => named({ imports: [{ library: libraryName(of, from, module) }], run: CALLS.andAnswersWhatItSaid(0), onlyChangesTheHash: mark });
+    const offered = (one: { module: Uint8Array; hash: string }) => ({ hash: one.hash, module: one.module.slice() });
+    const lacks = (one: { hash: string }, from = "tools", module = "prove") => ({ said: "invalid-input", reason: "library-needed", package: from, module, hash: one.hash });
+    const input = pack([text("one")], text("args"));
+
+    it("says which library it lacks, by the package, the module and the hash the import names, and runs nothing until it holds it", async () => {
+        const caller = calling(1);
+        expect(await refusal(client.prepareModule(caller.hash, caller.module.slice()))).toEqual(lacks(library));
+        expect(await refusal(client.runModule(caller.hash, "wrap", input.slice()))).toEqual(lacks(library));
+        await client.prepareModule(caller.hash, undefined, [offered(library)]);
+        expect(unpack(await client.runModule(caller.hash, "wrap", input.slice()))).toEqual({ records: [input], rest: text("") });
+    });
+
+    it("takes for a library the module kept under the hash the import names, and no other that was offered", async () => {
+        const caller = calling(2);
+        const other = named({ onlyChangesTheHash: 201 });
+        expect(await refusal(client.prepareModule(caller.hash, caller.module.slice(), [offered(other)]))).toEqual(lacks(library));
+        await client.prepareModule(caller.hash, undefined, [offered(other), offered(library)]);
+    });
+
+    it("keeps one compiled copy of a library for every module that names it", async () => {
+        const [first, second] = [calling(3), calling(4, library.hash, "range-proof", "prove.v2")];
+        await client.prepareModule(first.hash, first.module.slice(), [offered(library)]);
+        await client.prepareModule(second.hash, second.module.slice());
+        expect(unpack(await client.runModule(second.hash, "reveal", input.slice()))!.rest).toEqual(input);
+    });
+
+    it("refuses a library that calls a library, which runs as a module all the same", async () => {
+        const middle = calling(5);
+        const top = calling(6, middle.hash, "tools", "middle");
+        expect(await refusal(client.prepareModule(top.hash, top.module.slice(), [offered(middle), offered(library)]))).toEqual({ said: "invalid-input", reason: "module-refused" });
+        expect(await refusal(client.runModule(top.hash, "wrap", input.slice()))).toEqual({ said: "invalid-input", reason: "module-refused" });
+        await client.prepareModule(middle.hash);
+        expect(unpack(await client.runModule(middle.hash, "reveal", input.slice()))!.rest).toEqual(input);
+    });
+
+    it("keeps a library as it keeps a module: one unused longest is asked for again, and one a run used is not", async () => {
+        const caller = calling(7);
+        await client.prepareModule(caller.hash, caller.module.slice(), [offered(library)]);
+        const others = Array.from({ length: MAX_KEPT - 2 }, (_, i) => named({ onlyChangesTheHash: 100 + i }));
+        for (const { module, hash } of others) await client.prepareModule(hash, module.slice());
+        await client.runModule(caller.hash, "wrap", input.slice());
+        for (const { module, hash } of [named({ onlyChangesTheHash: 150 }), named({ onlyChangesTheHash: 151 })]) await client.prepareModule(hash, module.slice());
+        await client.prepareModule(caller.hash);
+        for (const { module, hash } of Array.from({ length: MAX_KEPT - 1 }, (_, i) => named({ onlyChangesTheHash: 160 + i }))) await client.prepareModule(hash, module.slice());
+        expect(await refusal(client.prepareModule(caller.hash))).toEqual({ said: "invalid-input", reason: "module-needed" });
+        expect(await refusal(client.prepareModule(caller.hash, caller.module.slice()))).toEqual(lacks(library));
     });
 });

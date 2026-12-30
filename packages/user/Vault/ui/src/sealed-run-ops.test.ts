@@ -8,7 +8,7 @@ import { accountNumber } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
 import { MAX_INPUT, MAX_RECORDS, pack, unpack } from "./sealed/module";
 import { fillRandom, serveRunner } from "./sealed/runner-core";
-import { RUN, sealedModule } from "./sealed/wasm.testkit";
+import { CALLS, RUN, libraryName, sealedModule } from "./sealed/wasm.testkit";
 import { openVault } from "./vault.testkit";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -257,5 +257,46 @@ describe("who is answered a sealed run, and where", () => {
         await sealedOf("alice", "x");
         await ks({ op: "ks/left", app: "home", account: "alice" });
         expect(runners.dropped).toBe(1);
+    });
+});
+
+describe("a sealed run of a module that calls a library", () => {
+    const LIBRARY = sealedModule({ onlyChangesTheHash: 77 });
+    const LIBRARY_HASH = hex(sha256(LIBRARY));
+    const CALLER = sealedModule({ imports: [{ library: libraryName(LIBRARY_HASH) }], run: CALLS.andAnswersWhatItSaid(0) });
+    const LACKS = { said: "invalid-input", reason: "library-needed", package: "tools", module: "prove", hash: LIBRARY_HASH };
+    const calling = (method: string, records: string[], args: string, more: Record<string, unknown> = {}) =>
+        ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: hex(sha256(CALLER)), method, records, args, ...more });
+
+    beforeEach(async () => {
+        browser().use();
+        await open(passkey(0x2a, "alice"), "alice");
+    });
+
+    it("says which library the runner lacks, takes its bytes in `libraries`, and seals and opens under the key of the module that was run", async () => {
+        expect(await refusal(calling("wrap", [], text("amount 250")))).toEqual({ said: "invalid-input", reason: "module-needed" });
+        expect(await refusal(calling("wrap", [], text("amount 250"), { module: CALLER.slice() }))).toEqual(LACKS);
+        const wrapped = await calling("wrap", [], text("amount 250"), { libraries: [LIBRARY.slice()] });
+        expect(wrapped.sealed).toHaveLength(1);
+        const opened = unpack(hexToBytes((await calling("reveal", wrapped.sealed, "")).result))!;
+        expect(opened.records.map((record) => new TextDecoder().decode(unpack(record)!.rest))).toEqual(["amount 250"]);
+        expect(await refusal(calling("reveal", wrapped.sealed, "", { app: "chat" }))).toEqual(NOT_SEALED_HERE(0));
+        expect(await refusal(run("alice", "reveal", wrapped.sealed, "", LIBRARY))).toEqual(NOT_SEALED_HERE(0));
+    });
+
+    it("keeps a library under the hash of its bytes made here: bytes that are not the library named leave it lacking", async () => {
+        expect(await refusal(calling("wrap", [], "", { module: CALLER.slice(), libraries: [MODULE.slice(), ANOTHER.slice()] }))).toEqual(LACKS);
+        expect(await refusal(calling("wrap", [], ""))).toEqual(LACKS);
+        expect((await calling("wrap", [], "", { libraries: [ANOTHER.slice(), LIBRARY.slice()] })).sealed).toHaveLength(1);
+    });
+
+    it("refuses libraries that are not at most four modules of bytes, before the vault is opened or a runner made", async () => {
+        const five = Array.from({ length: 5 }, () => LIBRARY.slice());
+        for (const libraries of [five, [new Uint8Array(0)], ["00"], LIBRARY.slice(), [LIBRARY.slice(), null], "", { length: 0 }]) {
+            await load(true);
+            browser().use();
+            expect(await refusal(calling("wrap", [], "", { module: CALLER.slice(), libraries }))).toEqual({ said: "invalid-input" });
+            expect(runners.made).toBe(0);
+        }
     });
 });

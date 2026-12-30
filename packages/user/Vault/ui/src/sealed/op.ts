@@ -1,13 +1,15 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "../core";
-import { MAX_INPUT, MAX_MODULE, MAX_RECORDS, isMethod, pack, unpack } from "./module";
+import { MAX_INPUT, MAX_LIBRARIES, MAX_MODULE, MAX_RECORDS, isMethod, pack, unpack } from "./module";
 import { RECORD_OVERHEAD, openRecord, recordKey, sealRecord } from "./records";
 import { runModule } from "./runner-client";
+import type { Offered } from "./runner-core";
 
 export interface SealedRunAsked {
     hash: Uint8Array;
     module?: Uint8Array;
+    libraries: Uint8Array[];
     method: string;
     records: Uint8Array[];
     args: Uint8Array;
@@ -20,19 +22,27 @@ const hex = (value: unknown, what: string): Uint8Array => {
     return hexToBytes(value);
 };
 
-export const sealedRunAsked = (request: { hash?: unknown; module?: unknown; method?: unknown; records?: unknown; args?: unknown }): SealedRunAsked => {
+const isModule = (value: unknown): value is Uint8Array => value instanceof Uint8Array && value.length > 0 && value.length <= MAX_MODULE;
+
+export const sealedRunAsked = (request: { hash?: unknown; module?: unknown; libraries?: unknown; method?: unknown; records?: unknown; args?: unknown }): SealedRunAsked => {
     const hash = hex(request.hash, "the module's hash");
     if (hash.length !== 32) throw refused("the module's hash is 32 bytes");
     const module = request.module;
-    if (module !== undefined && (!(module instanceof Uint8Array) || module.length === 0 || module.length > MAX_MODULE)) throw refused(`a module is 1 to ${MAX_MODULE} bytes`);
+    if (module !== undefined && !isModule(module)) throw refused(`a module is 1 to ${MAX_MODULE} bytes`);
+    const libraries = request.libraries ?? [];
+    if (!Array.isArray(libraries) || libraries.length > MAX_LIBRARIES || !libraries.every(isModule)) throw refused(`the libraries are at most ${MAX_LIBRARIES} modules of 1 to ${MAX_MODULE} bytes`);
     if (!isMethod(request.method)) throw refused("a method is 1 to 64 of a-z, 0-9 and '_', and starts with a letter");
     if (!Array.isArray(request.records) || request.records.length > MAX_RECORDS) throw refused(`at most ${MAX_RECORDS} records a call`);
     const records = request.records.map((record) => hex(record, "a record"));
     const args = hex(request.args, "the arguments");
     const opened = records.reduce((sum, record) => sum + 4 + Math.max(0, record.length - RECORD_OVERHEAD), 4 + args.length);
     if (opened > MAX_INPUT) throw refused(`the opened records and the arguments are at most ${MAX_INPUT} bytes a call`);
-    return { hash, module, method: request.method, records, args };
+    return { hash, module, libraries, method: request.method, records, args };
 };
+
+/** Safety: a library is kept under the hash of its bytes made here, whatever it was offered for. */
+export const librariesOffered = (asked: SealedRunAsked): Promise<Offered[]> =>
+    Promise.all(asked.libraries.map(async (module) => ({ hash: bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", module as BufferSource))), module })));
 
 /** Safety: the bytes run are the bytes named, by a hash made here; a hash somebody states is taken for no bytes but these. */
 export const moduleIsTheOneNamed = async (asked: SealedRunAsked) => {

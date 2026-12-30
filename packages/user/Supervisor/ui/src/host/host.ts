@@ -2130,7 +2130,8 @@ export class ClientHost {
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
                 return void settle(door(request).then((said) => appKeyAnswer(request, said)));
             }
-            case "sealed_run": {
+            case "sealed_run":
+            case "sealed_run_shared": {
                 if (call.notification) return;
                 if (this.refusedForRead(call)) return;
                 const door = this.keysFor(call);
@@ -2138,8 +2139,8 @@ export class ClientHost {
                 const fetchModule = this.deps.sealedModule;
                 if (!fetchModule) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
-                const asked = sealedRunAsked(args);
-                if (typeof asked === "string") return this.fail(id, failure("host", `sealed_run: ${asked}`));
+                const asked = sealedRunAsked(args, call.method === "sealed_run_shared");
+                if (typeof asked === "string") return this.fail(id, failure("host", `${call.method}: ${asked}`));
                 this.sealedModules ??= new SealedModules(fetchModule);
                 return void settle(this.sealedModules.run(call.app, asked, door));
             }

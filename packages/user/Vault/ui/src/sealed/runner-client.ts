@@ -1,5 +1,5 @@
 import { VaultError } from "../core";
-import type { FromRunner, ToRunner } from "./runner-core";
+import type { FromRunner, Offered, ToRunner } from "./runner-core";
 
 export const READY_MS = 10_000;
 export const ANSWER_MS = 10_000;
@@ -99,10 +99,10 @@ const ask = (message: Asked, transfer: Transferable[]): Promise<Answered> => {
     return answered;
 };
 
-const refusal = (said: Refused) => new VaultError("invalid-input", said.message, { reason: said.reason, ...(said.code === undefined ? {} : { code: said.code }) });
+const refusal = (said: Refused) => new VaultError("invalid-input", said.message, { reason: said.reason, ...(said.code === undefined ? {} : { code: said.code }), ...said.library });
 
-export const prepareModule = async (hash: string, module?: Uint8Array): Promise<void> => {
-    const said = await ask({ op: "prepare", hash, module }, module ? [module.buffer] : []);
+export const prepareModule = async (hash: string, module?: Uint8Array, libraries: Offered[] = []): Promise<void> => {
+    const said = await ask({ op: "prepare", hash, module, libraries }, [...(module ? [module.buffer] : []), ...libraries.map((library) => library.module.buffer)]);
     if (!said.ok) throw refusal(said);
 };
 

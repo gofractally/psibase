@@ -74,11 +74,29 @@ export const RUN = {
     answersNoList: answerAt(SCRATCH, 2),
     answersEightRandomBytes: [...i32(SCRATCH + 4), ...i32(8), 0x10, 0x00, ...answerAt(SCRATCH, 12)],
     answersHowOftenItsInstanceRan: [0x23, 0x01, ...i32(1), ADD, 0x24, 0x01, ...i32(SCRATCH + 4), 0x23, 0x01, ...store32, ...answerAt(SCRATCH, 8)],
+    answersNoRecordsAndNoResult: answerAt(SCRATCH, 4),
+    answersNothingAtAll: answerAt(SCRATCH, 0),
 };
+
+const DROP = 0x1a;
+const CALL = 0x10;
+const asked = [...local(METHOD), ...local(1), ...local(INPUT), ...local(INPUT_LENGTH)];
+
+export const CALLS = {
+    andAnswersWhatItSaid: (library: number) => [...asked, CALL, library],
+    twiceAndAnswersWhatItSaidLast: (library: number) => [...asked, CALL, library, DROP, ...asked, CALL, library],
+    andAnswersNothingOfIt: (library: number) => [...asked, CALL, library, DROP, ...RUN.answersNoRecordsAndNoResult],
+    andAnswersTheNumberItGot: (library: number) => [...i32(SCRATCH + 4), ...asked, CALL, library, 0x37, 0x03, 0x00, ...answerAt(SCRATCH, 12)],
+    withInputAt: (library: number, at: number, length: number) => [...local(METHOD), ...local(1), ...i32(at), ...i32(length), CALL, library, DROP, ...RUN.answersNoRecordsAndNoResult],
+    withMethodAt: (library: number, at: number, length: number) => [...i32(at), ...i32(length), ...local(INPUT), ...local(INPUT_LENGTH), CALL, library, DROP, ...RUN.answersNoRecordsAndNoResult],
+    withItsInputAsTheMethod: (library: number) => [...local(INPUT), ...local(INPUT_LENGTH), ...local(INPUT), ...local(INPUT_LENGTH), CALL, library],
+};
+
+export const libraryName = (hash: string, from = "tools", module = "prove") => `lib:${from}/${module}@${hash}`;
 
 export interface Shape {
     run?: number[];
-    imports?: ("random" | "clock" | "memory")[];
+    imports?: ("random" | "clock" | "memory" | { library: string; field?: string; table?: true })[];
     start?: boolean;
     memory?: number[] | null;
     without?: string;
@@ -93,9 +111,12 @@ const IMPORT = {
     memory: [...text("env"), ...text("memory"), 0x02, 0x01, 1, 16],
 };
 
+const imported = (one: NonNullable<Shape["imports"]>[number]) =>
+    typeof one === "string" ? IMPORT[one] : [...text(one.library), ...text(one.field ?? "run"), ...(one.table ? [0x01, 0x70, 0x00, 0x00] : [0x00, 2])];
+
 export const sealedModule = (shape: Shape = {}): Uint8Array => {
     const imports = shape.imports ?? [];
-    const first = imports.filter((name) => name !== "memory").length;
+    const first = imports.filter((one) => (typeof one === "string" ? one !== "memory" : !one.table)).length;
     const [alloc, version, run, nothing] = [first, first + 1, first + 2, first + 3];
     const exported = [
         ["memory", 0x02, 0],
@@ -107,7 +128,7 @@ export const sealedModule = (shape: Shape = {}): Uint8Array => {
     return Uint8Array.from([
         ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
         ...section(1, vec([fn([I32], [I32]), fn([], [I32]), fn([I32, I32, I32, I32], [I64]), fn([I32, I32], []), fn([], [])])),
-        ...(imports.length ? section(2, vec(imports.map((name) => IMPORT[name]))) : []),
+        ...(imports.length ? section(2, vec(imports.map(imported))) : []),
         ...section(3, vec([[0], [1], [2], [4]])),
         ...(memory ? section(5, vec([memory])) : []),
         ...section(6, vec([[I32, 0x01, ...i32(1024), 0x0b], [I32, 0x01, ...i32(0), 0x0b]])),
