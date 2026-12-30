@@ -160,8 +160,7 @@ pub struct RemoteConnection {
     usage: Option<psinode_native::usage_meter::UsageHandle>,
     executor: Arc<NodeExecutor>,
     events: mpsc::UnboundedSender<HubEvent>,
-    /// The peer manager's callback for the read in progress.
-    read: RefCell<Option<ReadHandler>>,
+    reads: Rc<RefCell<HashMap<u64, ReadHandler>>>,
 }
 
 impl ConnectionBase for RemoteConnection {
@@ -182,7 +181,7 @@ impl ConnectionBase for RemoteConnection {
         }));
     }
     fn async_read(&self, callback: ReadHandler) {
-        *self.read.borrow_mut() = Some(callback);
+        self.reads.borrow_mut().insert(self.pid, callback);
         let pid = self.pid;
         let events = self.events.clone();
         let failed = self.events.clone();
@@ -206,6 +205,7 @@ impl ConnectionBase for RemoteConnection {
     }
     fn close(&self, code: CloseCode) {
         let pid = self.pid;
+        self.reads.borrow_mut().remove(&pid);
         self.executor.post(Box::new(move |_| {
             let connection = P2P.with(|p2p| p2p.borrow_mut().remove(&pid));
             if let Some(connection) = connection {
@@ -304,8 +304,7 @@ pub struct Http {
     threads: psinode_http::threads::ThreadsConfig,
     /// Every thread's counters, once the server has started.
     thread_status: Arc<Mutex<Option<Arc<psinode_http::threads::ThreadsStatus>>>>,
-    /// The peer connections by the number the HTTP thread gave them.
-    remote: HashMap<u64, Rc<RemoteConnection>>,
+    peer_reads: Rc<RefCell<HashMap<u64, ReadHandler>>>,
     start: Option<std::sync::mpsc::Sender<()>>,
     started: std::sync::mpsc::Receiver<Result<Started, String>>,
     done: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -927,7 +926,7 @@ impl Http {
             status,
             threads,
             thread_status,
-            remote: HashMap::new(),
+            peer_reads: Rc::default(),
             start: Some(start),
             started,
             done: Some(done),
@@ -1001,21 +1000,12 @@ impl Http {
                     usage,
                     executor: self.executor.clone(),
                     events: self.events_tx.clone(),
-                    read: RefCell::new(None),
+                    reads: self.peer_reads.clone(),
                 });
-                if chain.add_peer(connection.clone()) {
-                    self.remote.insert(pid, connection);
-                }
+                chain.add_peer(connection);
             }
             HubEvent::P2pRead { pid, message } => {
-                let ended = message.is_none();
-                let callback = self
-                    .remote
-                    .get(&pid)
-                    .and_then(|c| c.read.borrow_mut().take());
-                if ended {
-                    self.remote.remove(&pid);
-                }
+                let callback = self.peer_reads.borrow_mut().remove(&pid);
                 if let Some(callback) = callback {
                     callback(message);
                 }

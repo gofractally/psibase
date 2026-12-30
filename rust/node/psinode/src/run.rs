@@ -932,6 +932,7 @@ async fn event_loop(
     let mut store_failure_said = false;
 
     let exit = loop {
+        tokio::task::consume_budget().await;
         // A deadline that has passed is looked at here, against the clock,
         // and not only through a timer of the runtime: the runtime's timers
         // move when this thread waits, and while requests keep coming it
@@ -1091,31 +1092,24 @@ async fn event_loop(
                 log::error!(target: "psinode", "The producer name was not changed to {name}: {e:?}");
             }
         }
-        // What the peers of the services brought (connections, messages,
-        // their ends), until there is nothing more: a message's handling
-        // asks for the connection's next one.
+
         let mut step = step;
         if closed {
             if let Some(manager) = &mut service_peers {
                 manager.disconnect_all(node, false);
             }
         } else if service_peers.is_some() {
-            loop {
-                // (A block that had no room is offered again by the peer's
-                // next message: without this the turn would not end.)
-                note_block_refused_for_space(node, &storage_full);
-                if storage_full.seen() {
-                    break;
-                }
+            note_block_refused_for_space(node, &storage_full);
+            if !storage_full.seen() {
                 drain_actions(node, &peers, &mut service_peers, &sent_tx);
-                match service_peers.as_mut().expect("checked").turn(node) {
-                    Ok(false) => break,
-                    Ok(true) => {}
-                    Err(e) => {
-                        if matches!(step, Ok(None)) {
-                            step = Err(e);
-                        }
+                if let Err(e) = service_peers.as_mut().expect("checked").turn(node) {
+                    if matches!(step, Ok(None)) {
+                        step = Err(e);
                     }
+                }
+                note_block_refused_for_space(node, &storage_full);
+                if !storage_full.seen() {
+                    drain_actions(node, &peers, &mut service_peers, &sent_tx);
                 }
             }
         }

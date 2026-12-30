@@ -231,13 +231,9 @@ impl PeerManager {
     /// (the node may have queued actions, and more may have been queued
     /// here meanwhile).
     pub fn turn(&mut self, node: &mut Node) -> ForkResult<bool> {
-        let mut any = false;
-        loop {
-            let event = self.events.queue.borrow_mut().pop_front();
-            let Some(event) = event else {
-                return Ok(any);
-            };
-            any = true;
+        let queued = self.events.queue.borrow().len();
+        for _ in 0..queued {
+            let event = self.events.queue.borrow_mut().pop_front().unwrap();
             match event {
                 Event::Add(connection) => {
                     let id = self.next_peer_id;
@@ -259,19 +255,19 @@ impl PeerManager {
                         log::debug!(target: "p2p", "[peer {id}] Sending message: {}", init.to_log_string());
                     }
                     connection.async_write(init.encode(), None);
-                    let connected = node.connect(id);
-                    self.async_recv(id, &connection);
-                    connected?;
+                    node.connect(id)?;
+                    if node.connected.contains(&id) {
+                        self.async_recv(id, &connection);
+                    }
                 }
                 Event::Read(id, Some(data)) => {
                     // C++: `if (!c->closed) network().recv(id, buf)`, then
                     // the next read.
-                    if self.connections.contains_key(&id) {
-                        let received = self.recv(node, id, data);
-                        if let Some(connection) = self.connections.get(&id).cloned() {
+                    if let Some(connection) = self.connections.get(&id).cloned() {
+                        self.recv(node, id, data)?;
+                        if node.connected.contains(&id) {
                             self.async_recv(id, &connection);
                         }
-                        received?;
                     }
                 }
                 Event::Read(id, None) => {
@@ -279,6 +275,7 @@ impl PeerManager {
                 }
             }
         }
+        Ok(queued != 0)
     }
 }
 
@@ -359,6 +356,17 @@ mod tests {
                 assert!(manager.turn(&mut node).unwrap());
                 assert!(manager.connections().is_empty());
                 assert_eq!(peer.closed.get(), Some(CloseCode::Normal));
+
+                let oversized = Rc::new(MemoryPeer::default());
+                assert!(node.add_peer(oversized.clone()));
+                assert!(manager.turn(&mut node).unwrap());
+                let frame = vec![0; psinode_net::MAX_MESSAGE_SIZE + 1];
+                oversized.read.take().unwrap().send(frame).unwrap();
+                tokio::time::timeout(limit, events.wait()).await.unwrap();
+                assert!(manager.turn(&mut node).unwrap());
+                assert!(oversized.read.borrow().is_none());
+                assert!(!node.connected.contains(&1));
+                assert!(manager.close(1, CloseCode::Error));
 
                 let pending = Rc::new(MemoryPeer::default());
                 assert!(node.add_peer(pending.clone()));

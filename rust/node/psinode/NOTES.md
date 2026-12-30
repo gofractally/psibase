@@ -1259,7 +1259,9 @@ let queued = handle.call(move |node| node.add_peer(Rc::new(Connection::new(io)))
 ```
 
 `Connection` implements `psinode_native::socket::ConnectionBase`. Keep the
-`Rc` and read handler on the node thread. For example, `async_read` can use
+`Rc` and read handler on the node thread. Always invoke the read callback
+asynchronously, after `async_read` returns, even for a buffered message.
+For example, `async_read` can use
 `tokio::task::spawn_local` to await one message from a bounded channel and
 invoke the callback with that message or `None` on EOF. This wakes the loop.
 Keep I/O and heavy work off the node thread. Complete each requested write
