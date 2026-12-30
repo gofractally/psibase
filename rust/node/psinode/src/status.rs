@@ -197,7 +197,7 @@ impl Status {
         };
         format!(
             concat!(
-                "{{\"implementation\":\"psinode-rs\",",
+                "{{\"implementation\":\"psinoder\",",
                 "\"head\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"irreversible\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"term\":{},\"termAhead\":{},\"blockStartFailure\":{},\"blockNotExecuted\":{},\"algorithm\":{},\"producers\":{},",

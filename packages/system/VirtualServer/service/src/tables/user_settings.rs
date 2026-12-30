@@ -13,7 +13,7 @@ struct ResourceRequirement {
 }
 
 // Resources required for a simple token transfer, MEASURED on a live
-// chain (psinode-rs, a transfer signed with one secp256k1 key;
+// chain (psinoder, a transfer signed with one secp256k1 key;
 // gofractally/psibase#2445): 228 bytes of network; 1 billable unit of CPU
 // (it runs well under the unit, a millisecond, and a transaction is billed
 // a whole unit at least); and, in BILLED bytes (gofractally/psibase#2437),

@@ -3,7 +3,7 @@
 //! the C++.
 //!
 //! ```text
-//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 \
+//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinoder-storage-cap1 \
 //! PSINODE_CPP_BUILD=<the C++ build directory> \
 //!   cargo test -p psinode-native --test cpp_database -- --nocapture
 //! ```

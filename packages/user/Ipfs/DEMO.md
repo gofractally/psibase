@@ -1,6 +1,6 @@
 # Files: where to try the page
 
-A chain is running for this, on the Rust node (`psinode-rs`), booted 2026-12-07.
+A chain is running for this, on the Rust node (`psinoder`), booted 2026-12-07.
 
 ## Open
 
@@ -96,7 +96,7 @@ PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
 
 ## The node
 
-- Binary: `<build>/rust-node-target/release/psinode-rs`
+- Binary: `<build>/rust-node-target/release/psinoder`
 - Data: `/tmp/files-chain`. Log: `/tmp/files-chain/node.log`. Pid file:
   `/tmp/files-chain/psinode.pid`.
 - Stop: `kill $(cat /tmp/files-chain/psinode.pid)`
@@ -105,7 +105,7 @@ PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
   ```sh
   cd <build>
   PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/files-chain/admin-enroll-password.txt) \
-  nohup ./rust-node-target/release/psinode-rs /tmp/files-chain --producer prod --host files.lvh.me \
+  nohup ./rust-node-target/release/psinoder /tmp/files-chain --producer prod --host files.lvh.me \
       --listen https://127.0.0.1:8741 --listen /tmp/files-chain/socket \
       --tls-cert ~/.psibase-dev-ca-lvh/files.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/files.lvh.me.key \
       >> /tmp/files-chain/node.log 2>&1 &

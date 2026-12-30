@@ -532,7 +532,7 @@ def self_test():
                                *[f'{name}={values[name]}' for name in c],
                                *([f'{BUILD_DIR}={kept}'] if kept else []),
                                f'/b/rust/release/cargo-psibase {sub} --manifest-path {manifest} '
-                               f'--target-dir {target} --psitest /b/psitest-rs']))
+                               f'--target-dir {target} --psitest /b/psitestr']))
         return ' && '.join(parts)
 
     def statement(name, command, kinds=NEEDED, pool='services', at='services/target'):

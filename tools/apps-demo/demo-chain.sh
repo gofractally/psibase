@@ -1,6 +1,6 @@
 #!/bin/bash
 # A chain on which the network's front page, the dock, shows the network's
-# apps (gofractally/psibase#2438): one Rust node (psinode-rs), DevDefault,
+# apps (gofractally/psibase#2438): one Rust node (psinoder), DevDefault,
 # billing ON as the boot leaves it. An account is made with the psibase tool
 # over the node's socket (`psibase create`), and fuel.sh beside this script
 # gives it fuel.

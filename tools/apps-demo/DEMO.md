@@ -1,7 +1,7 @@
 # The network's apps from the landing page: where to try it
 
 gofractally/psibase#2438. A chain is running for this on the Rust node
-(`psinode-rs`), booted 2026-12-07 from branch `claude/apps-on-www-2438`
+(`psinoder`), booted 2026-12-07 from branch `claude/apps-on-www-2438`
 (worktree `<checkout>`, build
 `<build>`). Node and every package are of
 that one tree.
@@ -49,7 +49,7 @@ PSIBASE_HOST=apps.lvh.me tools/apps-demo/fuel.sh \
 
 ## The node
 
-- Binary: `<build>/rust/rust-node-target/release/psinode-rs`
+- Binary: `<build>/rust/rust-node-target/release/psinoder`
 - Data: `/tmp/apps-chain`. Log: `/tmp/apps-chain/node.log`. Pid file:
   `/tmp/apps-chain/psinode.pid`.
 - Stop: `kill $(cat /tmp/apps-chain/psinode.pid)`
@@ -58,7 +58,7 @@ PSIBASE_HOST=apps.lvh.me tools/apps-demo/fuel.sh \
   ```sh
   cd <build>
   PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/apps-chain/admin-enroll-password.txt) \
-  nohup ./rust/rust-node-target/release/psinode-rs /tmp/apps-chain --producer prod --host apps.lvh.me \
+  nohup ./rust/rust-node-target/release/psinoder /tmp/apps-chain --producer prod --host apps.lvh.me \
       --listen https://127.0.0.1:8751 --listen /tmp/apps-chain/socket \
       --tls-cert ~/.psibase-dev-ca-lvh/apps.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/apps.lvh.me.key \
       >> /tmp/apps-chain/node.log 2>&1 &

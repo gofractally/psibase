@@ -2,17 +2,17 @@
 """A chain started from an image serves the pages the chain it was cut from
 served (gofractally/psibase#3522), on real nodes.
 
-  a  a psinode-rs that produces a chain booted with `Minimal` (which brings
+  a  a psinoder that produces a chain booted with `Minimal` (which brings
      the file store and the pages of the base: every app's pages and client
      plugin are files of the store's replicated tier)
-  b  a psinode-rs on a new directory that `psinode-rs-load-snapshot` filled
-     from the file `psinode-rs-create-snapshot` made of a's directory; it
+  b  a psinoder on a new directory that `psinoder-load-snapshot` filled
+     from the file `psinoder-create-snapshot` made of a's directory; it
      is started as the chain's producer and goes on with the chain (with
      `--skip-consensus-record-wait`: its directory has no record of what
      the producer's name signed, and a, the only node that signed with
      it, is stopped for good; without it b signs nothing for five to ten
      minutes)
-  c  a psinode-rs on a new directory filled the same way from the file
+  c  a psinoder on a new directory filled the same way from the file
      made of b's directory
 
 Four addresses are asked of a, each of which must answer 200 there: the
@@ -52,8 +52,8 @@ must carry: an image can be handed on from node to node.
                       [--host <name>.localhost] [--keep]
 
 The build directory gives `rust/release/psibase` and
-`share/psibase/packages`; the tools directory gives `psinode-rs`,
-`psinode-rs-create-snapshot` and `psinode-rs-load-snapshot`. Nothing
+`share/psibase/packages`; the tools directory gives `psinoder`,
+`psinoder-create-snapshot` and `psinoder-load-snapshot`. Nothing
 listens on TCP: each node is reached through the unix socket in its
 directory. No key is made or read: the producer has none, and signs with
 the empty signature. Only the Python standard library.
@@ -82,7 +82,7 @@ def limited(argv, seconds):
 
 
 class Node:
-    """A psinode-rs in its directory, reached through its unix socket."""
+    """A psinoder in its directory, reached through its unix socket."""
 
     def __init__(self, args, name, producer=False):
         self.args = args
@@ -100,7 +100,7 @@ class Node:
         operator says the name has signed nothing that is still undecided
         (--skip-consensus-record-wait)."""
         os.makedirs(self.dir, exist_ok=True)
-        argv = [os.path.join(self.args.tools, 'psinode-rs'), self.dir, '--insecure-test-mode', '-l', self.socket,
+        argv = [os.path.join(self.args.tools, 'psinoder'), self.dir, '--insecure-test-mode', '-l', self.socket,
                 '--host', self.args.host, '--artifacts', os.path.join(self.args.work, 'artifacts')]
         if self.producer:
             argv += ['-p', PRODUCER]
@@ -189,7 +189,7 @@ def shown(body):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='gives rust/release/psibase and share/psibase/packages')
-    parser.add_argument('--tools', required=True, help='the directory of psinode-rs and its two snapshot programs')
+    parser.add_argument('--tools', required=True, help='the directory of psinoder and its two snapshot programs')
     parser.add_argument('--work', required=True, help='scratch directory (must not exist or be empty)')
     parser.add_argument('--host', default='psibase.localhost', help='the host name of the test network')
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
@@ -265,9 +265,9 @@ def main():
         def image_of(node, path):
             """The file the program makes of a stopped node's directory: the
             number of the block it is of, or None."""
-            r, seconds = tool('psinode-rs-create-snapshot', [node.dir, path])
+            r, seconds = tool('psinoder-create-snapshot', [node.dir, path])
             made = check(r.returncode == 0 and os.path.exists(path),
-                         'psinode-rs-create-snapshot of %s in %.1f s: %s' % (node.name, seconds, said(r)))
+                         'psinoder-create-snapshot of %s in %.1f s: %s' % (node.name, seconds, said(r)))
             if not made:
                 return None
             print('      the image of %s: %d bytes' % (node.name, os.path.getsize(path)), flush=True)
@@ -277,9 +277,9 @@ def main():
         def started_from(path, node, takes_over=False):
             """`node`, started on a new directory that the load program
             filled from the file; None if the file was not loaded."""
-            r, seconds = tool('psinode-rs-load-snapshot',
+            r, seconds = tool('psinoder-load-snapshot',
                               ['--artifacts', os.path.join(args.work, 'artifacts'), node.dir, path])
-            if not check(r.returncode == 0, 'psinode-rs-load-snapshot into %s in %.1f s: %s'
+            if not check(r.returncode == 0, 'psinoder-load-snapshot into %s in %.1f s: %s'
                          % (node.name, seconds, said(r))):
                 return None
             node.start(takes_over)

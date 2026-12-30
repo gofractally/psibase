@@ -4,7 +4,7 @@
   mounts_live.py --build B --node P [--kind rust|cpp] --work W --out O
                  [--artifacts DIR]
 
-Starts the node P (psinode-rs, or the C++ psinode with --kind cpp) on new
+Starts the node P (psinoder, or the C++ psinode with --kind cpp) on new
 database directories under W, with the node-local services of the build
 directory B, and reads files through the service x-admin over HTTP on the
 node's UNIX socket: x-admin answers GET /packages/<name> with what the
@@ -130,7 +130,7 @@ class Run:
         argv = [self.args.node, directory, '--insecure-test-mode', '-l', sock, '--host', 'psibase.localhost'] + list(extra)
         environment = dict(os.environ)
         if not self.cpp:
-            # The installation psinode-rs takes its node-local services
+            # The installation psinoder takes its node-local services
             # from, and $PSIBASE_DATADIR with it; the C++ node takes both
             # from where its binary is, which is B.
             environment['PSINODE_RS_PREFIX'] = self.build
@@ -304,12 +304,12 @@ class Run:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the CMake build directory (share/psibase/packages)')
-    parser.add_argument('--node', required=True, help='psinode-rs, or the C++ psinode with --kind cpp')
+    parser.add_argument('--node', required=True, help='psinoder, or the C++ psinode with --kind cpp')
     parser.add_argument('--kind', choices=['rust', 'cpp'], default='rust')
     parser.add_argument('--work', required=True, help='a new or empty scratch directory with a short path')
     parser.add_argument('--out', required=True, help='where the report and the nodes\' logs go')
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
-    parser.add_argument('--artifacts', help='psinode-rs: where compiled services are kept between its starts')
+    parser.add_argument('--artifacts', help='psinoder: where compiled services are kept between its starts')
     args = parser.parse_args()
     os.makedirs(args.work, exist_ok=True)
     if os.listdir(args.work):

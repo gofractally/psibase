@@ -4,7 +4,7 @@
 // the canonical bytes, the runs of a part record, the id, the merge of
 // adjoining deltas, the delta set, and which ranges are merged at which
 // checkpoint. Everything here is a function of bytes and block numbers: no
-// database is read. The Rust twin is psinode-rs's state-delta code; both
+// database is read. The Rust twin is psinoder's state-delta code; both
 // are held to doc/consensus/vectors/state-deltas.json and
 // state-delta-merge.json.
 //

@@ -1,7 +1,7 @@
 # Progress (M1: T14, T16, T17)
 
 Updated after each phase, so that a restart loses nothing. Details and
-commands: `NOTES.md`. Logs of the live runs: `/tmp/psinode-rs-sync-build/keep/`.
+commands: `NOTES.md`. Logs of the live runs: `/tmp/psinoder-sync-build/keep/`.
 
 | Acceptance item | State | Numbers | When |
 |---|---|---|---|
@@ -81,8 +81,8 @@ the node behind `rs3` (run 3 is the record: 35 of 37, see above).
 
 Started 2026-12-02 in the worktree `<home>/psibase-rust-integrate`
 (`rust-node` at `667e3c8ce`, merging `rust-node-sync` at `4319b6a73`).
-Updated after each step. Scratch: `/tmp/psinode-rs-integ-*` (build logs in
-`/tmp/psinode-rs-integ-build/`). Judgment calls are listed as they are made
+Updated after each step. Scratch: `/tmp/psinoder-integ-*` (build logs in
+`/tmp/psinoder-integ-build/`). Judgment calls are listed as they are made
 and end up in `NOTES.md`.
 
 ## Steps
@@ -112,7 +112,7 @@ and end up in `NOTES.md`.
    `psinode::options` etc. still name them.
    `psinode::run::prepare` of the `rust/` side is now
    `psinode_options::startup::prepare`.
-2. **Options of `psinode-rs` only** (`--status-interval`, `--dump-state`,
+2. **Options of `psinoder` only** (`--status-interval`, `--dump-state`,
    `--dump-dbs`, `--artifacts`, `--reconnect-seconds`, `--stop-at-block`)
    are in the Boost-port table as *exact-only* options: found by their
    whole name only, never by prefix, not in `--help`, not in the config
@@ -138,7 +138,7 @@ and end up in `NOTES.md`.
    raw texts and are unchanged.
 6. **"Not implemented" report**: every option that was *given* (command
    line or config file) and has no subsystem is logged at `warning` as
-   `not implemented in psinode-rs yet: <option>` when the node starts
+   `not implemented in psinoder yet: <option>` when the node starts
    (`psinode::settings`). Defaults are not reported. `producer`,
    `passphrase-file`, `database-template` only when not empty; `p2p` only
    when on.
@@ -148,7 +148,7 @@ and end up in `NOTES.md`.
    signatures are still verified by the chain's verify services (a
    consensus rule), not natively.
 8. **`PSINODE_RS_PRINT_CONFIG=1`** makes the binary print the effective
-   configuration as JSON and exit 0 (what `psinode-rs` of the `rust/` side
+   configuration as JSON and exit 0 (what `psinoder` of the `rust/` side
    did always); the differential check uses it.
 9. `psinode-config`'s file logger now creates the directories of its file
    (Boost does); a first start configures loggers before the database
@@ -157,7 +157,7 @@ and end up in `NOTES.md`.
    32 MiB sizing hints (the sync side used `Create` and 1 GiB hints; the
    hints reserve nothing).
 
-## Live runs with the integrated binary (logs: `/tmp/psinode-rs-integ-build/live-*.log`)
+## Live runs with the integrated binary (logs: `/tmp/psinoder-integ-build/live-*.log`)
 
 * through (run 0): PASSED, 7 checks, 0 failed. 209 blocks, 1,256 rows
   byte-identical on the C++ node behind the Rust node, slowest of 378
@@ -232,7 +232,7 @@ and end up in `NOTES.md`.
   psinode-config 28, psinode-prover 30, psinode-net 25 (3 ignored),
   psinode-storage 21, psinode-difftest 18, psinode-admission 20 (9
   ignored): all pass.
-* capture replays (`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`):
+* capture replays (`PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full`):
   7 of 7, 224 s.
 * `psinode-options/capture/config_check.py` against the live C++ node with
   the node's binary (25 minutes): no difference between the programs. 297
@@ -245,7 +245,7 @@ and end up in `NOTES.md`.
 
 ## Addition from the coordinator (arrived during the acceptance runs)
 
-Merge `rust-node-http` (`4452df94e`) and make `psinode-rs` sync and serve
+Merge `rust-node-http` (`4452df94e`) and make `psinoder` sync and serve
 HTTP, AFTER the original scope is committed; allowed to stop after the
 original scope if it cannot be finished cleanly.
 
@@ -311,7 +311,7 @@ HTTP merge, runs:
   connector has the peers, so the document the services read is now written
   without them (`AdminOptions::without_peers`).
 * `http_diff.py` with the unified binary as the Rust side
-  (`PSINODE_HTTP_RS=.../psinode-rs`; the Rust node gets the chain from the
+  (`PSINODE_HTTP_RS=.../psinoder`; the Rust node gets the chain from the
   C++ follower as a peer and serves at its head, block 44): **444 of 449
   equal**. The 5: the 3 known PSSZ wordings (`push_boot` with garbage), and
   2 new ones, both `GET /peers` on x-peers: the C++ follower lists one peer,
@@ -319,7 +319,7 @@ HTTP merge, runs:
   Rust node lists none (its connection is the native connector's, which
   x-peers does not know: the gap of T20). With `psinode-http-serve` (no
   peer on either side) these two were equal. Limits and timeouts measured
-  equal (4.0 s). Log: `/tmp/psinode-rs-integ-build/http-diff-2.log`.
+  equal (4.0 s). Log: `/tmp/psinoder-integ-build/http-diff-2.log`.
 * next: `sync_live.py --phase http` (the corpus while both follow a live
   producer), then single, bad, cluster, through, kill with HTTP listening.
 * `sync_live.py --phase http` (unified binary, the corpus twice, while a
@@ -331,7 +331,7 @@ HTTP merge, runs:
   connections (one half a request) and requests in flight: status 0 in
   0.15 s (first run).
 * running: single, bad, cluster, through, kill with HTTP listening
-  (`/tmp/psinode-rs-integ-build/live2-*.log`, `all2.log`).
+  (`/tmp/psinoder-integ-build/live2-*.log`, `all2.log`).
 * single with HTTP listening and local services installed: PASSED, 32 of
   32. State still byte-identical: 395 ids, 1,500 rows (1,005 + 495) for
   rs1 and rs2, also read by the C++ psitest; `create-snapshot` identical
@@ -350,8 +350,8 @@ HTTP merge, runs:
     `XAdmin.psi`, `XCommonApi.psi`, `CommonApi.psi` in the build tree at
     07:47, between the C++ node's installation of its local services
     (07:29) and the Rust node's (07:56). Not the node's.
-  - on a fresh capture (`/tmp/psinode-rs-integ-http2`): **446 of 449**, the
-    3 known PSSZ wordings. `/tmp/psinode-rs-integ-build/http-diff-4.log`.
+  - on a fresh capture (`/tmp/psinoder-integ-http2`): **446 of 449**, the
+    3 known PSSZ wordings. `/tmp/psinoder-integ-build/http-diff-4.log`.
 * next: offline tests of every side with the final code, clippy, notes,
   review notes, commit.
 * offline, final code: `rust/` 159 passed (12 ignored); node workspace:
@@ -384,7 +384,7 @@ Started from `5efda97e1` (accepted; `rust-node` on GitHub is that commit).
 | F1 | every script default and NOTES.md names `<home>/psibase-cpp-reference` instead of the live build tree; fixtures that read the tree re-recorded; offline tests of both workspaces | done. 20 files changed path (the five recorded fixture files that *mention* the live tree as where they were recorded are left as records). `psinode-http/tests/data/recorded-unbooted.json` re-recorded against the frozen copy: 4 of 413 exchanges changed (x-admin's `/`, `/` as a browser, `/index.html`, `/common/common-lib.js`: the rebuilt XAdmin package). No other test reads the tree. `psinode --help` of the frozen copy equals the fixture. `cargo test --offline --no-fail-fast`: `rust/` (the seven node crates) 159 passed, 0 failed, 12 ignored; node workspace (`--workspace`) 138 passed, 0 failed, 1 ignored. Missing from the frozen copy: `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services` (none used by the gate, the HTTP differential or the option check; the two `cpp-reference/build.sh` need the second and third) |
 | F2 | merge `rust-node-snapshot` (`6782456b2`); the load-snapshot tool on the current option code; offline tests incl. its 8; `sync_live.py` snapshot, snapshot-cluster, single | merged (`0b4201875`): 4 conflicts (`lib.rs`, `live/sync_live.py`, `PROGRESS.md`, `NOTES.md`); `Cargo.toml`, `status.rs` and the rest merged by themselves; the tool has its own two-argument reader and needed no port (its database open now uses the node's arguments). Offline: node workspace 152 passed, 0 failed; `rust/` 159 passed; the 8 snapshot tests pass with the capture (11 s). Live with the unified binary (HTTP on) and the frozen reference: see below |
 
-Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
+Runs after the snapshot merge (`/tmp/psinoder-integ-build/live3-*.log`):
 
 * snapshot (unified binary, frozen reference): PASSED, 64 checks, 0 failed.
 * snapshot-cluster: PASSED, 34 checks, 0 failed (1,150 rows byte-identical on every node).
@@ -396,14 +396,14 @@ Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
 # T20 (peers through services): branch `rust-node-peers`
 
 Worktree `<home>/psibase-rust-peers`, from `01d7d7f2e`. Updated
-after each step. Scratch `/tmp/psinode-rs-peers-*`; logs of the live runs
-`/tmp/psinode-rs-peers-build/live-*.log`. The live phase is
+after each step. Scratch `/tmp/psinoder-peers-*`; logs of the live runs
+`/tmp/psinoder-peers-build/live-*.log`. The live phase is
 `live/sync_live.py --phase peers [--peers-parts serve,connect,reconnect,duplicates,snapshot,robust]`:
 
     perl -e 'alarm 1500; exec @ARGV' python3 rust/node/psinode/live/sync_live.py \
       --build <home>/psibase-cpp-reference \
-      --state-dump /tmp/psinode-rs-peers-build/state-dump.wasm \
-      --phase peers --time-limit 1450 --work /tmp/psinode-rs-peers-runN
+      --state-dump /tmp/psinoder-peers-build/state-dump.wasm \
+      --phase peers --time-limit 1450 --work /tmp/psinoder-peers-runN
 
 What was built (details in `NOTES.md`, "Peers through services (T20)"):
 
@@ -433,11 +433,11 @@ What was built (details in `NOTES.md`, "Peers through services (T20)"):
 | **stopping point 3** (`/connect`, `/disconnect`, reconnect, duplicates) | **passed** | 15 of 15 requests alike; `--p2p` off 401 on both; reconnect: failed dial at 30.0 s, connected again at 90.0 s on both; duplicates: (made, ended) per node (4,2) (4,2) (5,2) in the mixed trio and in the C++ trio, nothing after 45 s of 75 s |
 | **stopping point 4** (snapshot to a C++ node that dials in) | **passed** | far: "Receiving snapshot from peer", 3 headers, 23 parts, 1,668 rows, head 380, followed to 573, state byte-identical |
 | **stopping point 5** (robustness of `/p2p`) | **passed** | 11 kinds of client, 28 connections; 10 as the C++; 1 known difference (the C++ keeps a dead socket, the Rust node closes it); socket set back at baseline (4 sockets, 3 WebSockets) |
-| the whole `--phase peers` (run 9, final binary) | **102 checks, 0 failed** | `/tmp/psinode-rs-peers-build/live-peers-9.log`; 7 Rust nodes and 11 C++ followers on block 573, 1,916 rows byte-identical to the producer's |
+| the whole `--phase peers` (run 9, final binary) | **102 checks, 0 failed** | `/tmp/psinoder-peers-build/live-peers-9.log`; 7 Rust nodes and 11 C++ followers on block 573, 1,916 rows byte-identical to the producer's |
 | offline | passed | node workspace (`rust/node/psizam`, `--workspace`): 158 passed, 0 failed, 1 ignored; `rust/` node crates: 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-http, psinode-native |
 | notes | done | `NOTES.md` "Peers through services (T20)" (the "not started" section is replaced); `../psinode-http/NOTES.md`, `../psinode-native/NOTES.md`, `../psinode-net/NOTES.md`; `doc/rust-node-review-notes.md` |
 
-Runs of `--phase peers` (logs `/tmp/psinode-rs-peers-build/live-peers-N.log`):
+Runs of `--phase peers` (logs `/tmp/psinoder-peers-build/live-peers-N.log`):
 1-2 serve only (the hand-over worked at the first run; the failures were
 the script's); 3 connect; 4 hung in the script (`activity(seconds=0)` ran
 for ever; fixed); 5 reconnect + duplicates (C++ disconnects were counted by
@@ -458,7 +458,7 @@ C++; judgment call 2).
 Found, not T20's: a Rust node that serves peers spends about 0.3 s per
 block between "New head block" and its next log line (`reset_producers` /
 `blocknet_on_fork_switch` / `gc`), in the pre-T20 logs too
-(`/tmp/psinode-rs-integ-1j9jpb9q/out/through/logs`): a debug build that
+(`/tmp/psinoder-integ-1j9jpb9q/out/through/logs`): a debug build that
 serves peers while it syncs gains about half a block a second on the chain.
 
 **State: all five stopping points reached and committed.** Open: TLS;
@@ -470,7 +470,7 @@ one still does not" and "Not verified". No process left running.
 # Snapshots (plan T26; branch `rust-node-snapshot`)
 
 Updated after each step. Order: file -> replay -> receive -> create -> serve.
-Scratch: `/tmp/psinode-rs-snap-*`. Build dir: `CARGO_TARGET_DIR=/tmp/psinode-rs-snap-build/target`.
+Scratch: `/tmp/psinoder-snap-*`. Build dir: `CARGO_TARGET_DIR=/tmp/psinoder-snap-build/target`.
 
 Plan of files (new modules; edits to existing files are listed at the end):
 
@@ -482,7 +482,7 @@ Plan of files (new modules; edits to existing files are listed at the end):
   send_snapshot}`.
 * `src/snapshot.rs` (psinode): the four connection states and their
   handlers (`blocknet.hpp:535-587`, `:1193-1386`), `light_verify` of cft/bft.
-* `src/load_snapshot.rs` + `src/bin/psinode-rs-load-snapshot.rs`: the port
+* `src/load_snapshot.rs` + `src/bin/psinoder-load-snapshot.rs`: the port
   of `programs/snapshot/load-snapshot.cpp` + `LightValidator.hpp` (native,
   since `psitest` is not ported).
 
@@ -491,8 +491,8 @@ Plan of files (new modules; edits to existing files are listed at the end):
 | reading (plan, C++ sources, existing Rust) | done | |
 | `fork_db_snapshot.rs` (native): LightHeaderState, SnapshotLoader, SnapshotSender, apply_snapshot, get_last_snapshot_id, get_next_light_header_num | written, compiles, 3 unit tests of `KeyRanges` | |
 | `snapshot.rs` (psinode): the 4 connection states, sender + receiver, light_verify | written | marked edits in blocknet.rs / node.rs / bft.rs / lib.rs |
-| `load_snapshot.rs` + `src/bin/psinode-rs-load-snapshot.rs` | written; loads `single/a.light.snapshot` of the capture (head 204) | new dep of psinode: flate2 (already in the lock file) |
-| offline tests `tests/snapshot.rs` (need `PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`) | **8 of 8 pass** (12 s) | file load x5 (4 load, `cluster/c.snapshot` refused exactly as the C++ tool refuses it), 14 corrupted files refused with db unchanged, replay of `relay-g-e.p2pcap` into the receiver (state = g's: 854 + 124 rows, 7 node-local rows, 7 block log rows, 2 proofs), the sender's 30 frames byte-identical to C++ `e`'s (35,066,785 bytes), Rust->Rust serve, 15 changed transfers refused, header signature check map |
+| `load_snapshot.rs` + `src/bin/psinoder-load-snapshot.rs` | written; loads `single/a.light.snapshot` of the capture (head 204) | new dep of psinode: flate2 (already in the lock file) |
+| offline tests `tests/snapshot.rs` (need `PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full`) | **8 of 8 pass** (12 s) | file load x5 (4 load, `cluster/c.snapshot` refused exactly as the C++ tool refuses it), 14 corrupted files refused with db unchanged, replay of `relay-g-e.p2pcap` into the receiver (state = g's: 854 + 124 rows, 7 node-local rows, 7 block log rows, 2 proofs), the sender's 30 frames byte-identical to C++ `e`'s (35,066,785 bytes), Rust->Rust serve, 15 changed transfers refused, header signature check map |
 
 Found so far (details go to NOTES.md):
 * C++: `create-snapshot --blocks` of a chain that left BFT cannot be loaded into a new database by `load-snapshot` ("BFT requires auxConsensusData to prove irreversibility"): confirmed with the C++ tool on `cluster/c.snapshot`.
@@ -507,40 +507,40 @@ Next: cargo test of all crates + clippy, commit; then `sync_live.py --phase snap
 | `ws-relay --corrupt part@N / snapsig@0` (difftest tool) | done | |
 | status JSON: `logStart`, `snapshot{...}`; two Rust-only info log lines | done | status.rs: additive |
 | `load_snapshot` takes `notes` out-parameter (stderr lines also on refusal) | done; tests 8/8 | |
-| `live/sync_live.py --phase snapshot` | written; run 1 started (`/tmp/psinode-rs-snap-run1`, log `/tmp/psinode-rs-snap-build/live-snapshot-1.log`) | command below |
+| `live/sync_live.py --phase snapshot` | written; run 1 started (`/tmp/psinoder-snap-run1`, log `/tmp/psinoder-snap-build/live-snapshot-1.log`) | command below |
 
 Live command (from the repository root):
 
     perl -e 'alarm 1500; exec @ARGV' python3 rust/node/psinode/live/sync_live.py \
       --build <home>/psibase-tokens-build \
-      --state-dump /tmp/psinode-rs-snap-build/state-dump.wasm \
-      --phase snapshot --time-limit 1450 --work /tmp/psinode-rs-snap-runN --keep
+      --state-dump /tmp/psinoder-snap-build/state-dump.wasm \
+      --phase snapshot --time-limit 1450 --work /tmp/psinoder-snap-runN --keep
 
 (`state-dump.wasm` copied from `<home>/psibase-rust-node/rust/psinode-difftest/state-dump/target/wasm32-wasip1/release/`.)
-| live `--phase snapshot` run 1 | **PASSED: 64 checks, 0 failed** (log and out kept in `/tmp/psinode-rs-snap-build/keep/`) | file: snapshot at block 219 of a 220-block chain, 1,525 rows equal to the C++ tool's load; 14 corrupted files, both tools the same words, Rust db empty after each; receive: rsp loaded block 219 from C++ e (5 headers, 25 parts, 1,517 rows); corrupt relays: same reason as C++ ("State checksum does not match", "signature invalid"), clean retry loads; serve: C++ h from rss (file-loaded), C++ h2 from rsp (p2p-loaded), states byte-identical to the producer's (1,684 rows), nothing above info in their logs; follow 70 s lag <= 1; create-snapshot: rsg/rsf/rss byte-identical to the producer's (38,174,783 bytes), p2p-loaded Rust nodes byte-identical to p2p-loaded C++ g (38,174,751: the empty block proofs) |
+| live `--phase snapshot` run 1 | **PASSED: 64 checks, 0 failed** (log and out kept in `/tmp/psinoder-snap-build/keep/`) | file: snapshot at block 219 of a 220-block chain, 1,525 rows equal to the C++ tool's load; 14 corrupted files, both tools the same words, Rust db empty after each; receive: rsp loaded block 219 from C++ e (5 headers, 25 parts, 1,517 rows); corrupt relays: same reason as C++ ("State checksum does not match", "signature invalid"), clean retry loads; serve: C++ h from rss (file-loaded), C++ h2 from rsp (p2p-loaded), states byte-identical to the producer's (1,684 rows), nothing above info in their logs; follow 70 s lag <= 1; create-snapshot: rsg/rsf/rss byte-identical to the producer's (38,174,783 bytes), p2p-loaded Rust nodes byte-identical to p2p-loaded C++ g (38,174,751: the empty block proofs) |
 | caveat of run 1 | the `--blocks` file check used a file made without `--blocks` (script bug, fixed): rerun needed | |
 | live `--phase snapshot` run 2 (script with the `--blocks` fix; final binary) | **PASSED: 64 checks, 0 failed** | snapshot at block 219; `--blocks` file: both tools load it, 1,953 rows equal (218 block log rows, 218 proofs), 75,667,157-byte dumps identical; the rest as run 1 (producer ended on 315; create-snapshot 38,174,855 bytes identical for a, e, rsg, rsf, rss; 38,174,823 for g, h, h2, cpart, csnapsig, rsp, rspart, rssnapsig) |
 | offline: Rust-loaded `cluster/c.light.snapshot` (BFT history) has the node-local rows the C++ loader wrote (`node-e.statedump`): 7 rows | passes | |
 | native NOTES: section "Snapshots in the fork database", "In the C++" 7-10 | written | |
-| psinode NOTES: table rows, commands; the "Snapshots" section drafted in `/tmp/psinode-rs-snap-build/notes-snapshots.md` (not yet in NOTES.md) | in progress | |
+| psinode NOTES: table rows, commands; the "Snapshots" section drafted in `/tmp/psinoder-snap-build/notes-snapshots.md` (not yet in NOTES.md) | in progress | |
 | `--phase snapshot-cluster` (test_snapshot.py's chain: CFT, BFT, CFT; BFT proof in the file) | written, not yet run | next |
 | reruns of single / bad / cluster / through | pending | after snapshot-cluster |
 | live `--phase snapshot-cluster` run 2 (run 1: script pushed to a non-producer, timed out) | 34 checks, **2 failed, both in the script's create comparison, not in the node**: with 3 CFT producers a node with one way to the producers holds only b's signature for a checkpoint (C++ g, h, h2 too: 36,049,842 bytes; rsp byte-identical to g), nodes with peers b and c hold all three (b, e, rsg, rsf byte-identical: 36,050,232). rss (file-loaded, single producer peer b) = b's file less two signatures. Everything else passed: file with a BFT proof loaded by both tools (1,052 rows identical), damaged BFT proof refused with the same words, receive (7 headers, 24 parts, 1,041 rows, producers CFT:[a,b,c]), serve to h and h2, states identical (1,108 rows) | criterion rewritten (rows equal, signatures a subset of the producer's); rerun as run 3 |
 | live `--phase snapshot-cluster` run 3 | did not start: C++ node d exited at startup with "Invalid zip" while mounting the build tree's packages (not ours; another session was presumably writing there); 0 checks | rerun |
-| live `--phase snapshot-cluster` run 4 (final script) | **PASSED: 34 checks, 0 failed** (`/tmp/psinode-rs-snap-build/keep/live-snapshot-cluster-4.log`) | snapshot at block 40 (CFT:[a,b,c] after BFT), 7 headers; rsp loaded block 48 over p2p; all ended on 109; create-snapshot: rsg, rsf byte-identical to C++ e (3 signatures; b's differs from e's only in signature order); rsp byte-identical to C++ g, h, h2 (1 signature); rss = b's rows with 1 of b's 3 signatures |
-| reruns of the old phases (through, bad, cluster, single), sequential, logs `/tmp/psinode-rs-snap-build/live-old-<phase>.log` | started | |
-| reruns of the old phases (final binary) | **all pass**: through 6 checks, bad 34, cluster 17, single 37; 0 failed | logs in `/tmp/psinode-rs-snap-build/keep/live-old-*.log` |
+| live `--phase snapshot-cluster` run 4 (final script) | **PASSED: 34 checks, 0 failed** (`/tmp/psinoder-snap-build/keep/live-snapshot-cluster-4.log`) | snapshot at block 40 (CFT:[a,b,c] after BFT), 7 headers; rsp loaded block 48 over p2p; all ended on 109; create-snapshot: rsg, rsf byte-identical to C++ e (3 signatures; b's differs from e's only in signature order); rsp byte-identical to C++ g, h, h2 (1 signature); rss = b's rows with 1 of b's 3 signatures |
+| reruns of the old phases (through, bad, cluster, single), sequential, logs `/tmp/psinoder-snap-build/live-old-<phase>.log` | started | |
+| reruns of the old phases (final binary) | **all pass**: through 6 checks, bad 34, cluster 17, single 37; 0 failed | logs in `/tmp/psinoder-snap-build/keep/live-old-*.log` |
 | final offline: `cargo test` psinode (9 unit, 7 replay, 4 routing, 8 snapshot; with the capture) and psinode-native (36); from `rust/`: psinode-difftest and psinode-net (43 pass, 3 ignored); clippy `-D warnings` clean for psinode, psinode-native, psinode-difftest | passed | |
 | NOTES.md: section "Snapshots (plan T26)", "In the C++" 11-18; native NOTES | written | |
 
-**T26 state: done in every acceptance item** (file, replay, receive, create, serve). Open, by design or dependency: a C++ node connecting *to* the Rust node (needs the listener, T20); a Rust producer signing checkpoints (T23); see NOTES.md "Snapshots", "Not verified". No process is left running; scratch directories of the runs are deleted; `/tmp/psinode-rs-snap-build/` keeps logs (6 MB), compiled artifacts and `state-dump.wasm`.
+**T26 state: done in every acceptance item** (file, replay, receive, create, serve). Open, by design or dependency: a C++ node connecting *to* the Rust node (needs the listener, T20); a Rust producer signing checkpoints (T23); see NOTES.md "Snapshots", "Not verified". No process is left running; scratch directories of the runs are deleted; `/tmp/psinoder-snap-build/` keeps logs (6 MB), compiled artifacts and `state-dump.wasm`.
 
 # Production (plan T23, T24, T25; branch `rust-node-produce`)
 
 Started 2026-12-02 in the worktree `<home>/psibase-rust-produce`
 (`rust-node` at `9d554e53a`). Updated after each step, so that a restart
-loses nothing. Scratch: `/tmp/psinode-rs-prod-*`; build directory
-`CARGO_TARGET_DIR=/tmp/psinode-rs-prod-build/target` (logs beside it).
+loses nothing. Scratch: `/tmp/psinoder-prod-*`; build directory
+`CARGO_TARGET_DIR=/tmp/psinoder-prod-build/target` (logs beside it).
 C++ reference: `<home>/psibase-cpp-reference` (read-only).
 
 Order of work: A (single producer, T23) -> B (CFT as a producer, T24) ->
@@ -575,7 +575,7 @@ signs), `block_context.rs` (`call_next_transaction`,
 | A1 | ForkDb production side, block context additions | written, compiles |
 | A2 | `producer.rs`, `cft.rs` in full, loop integration, endpoints | written, compiles; not yet run |
 | A3 | first boot of a chain by the Rust node (`psibase boot`) | done: `psibase boot` of the frozen reference against the Rust node's `push_boot` (Minimal, Explorer, AuthSig: 24 s in a debug build); blocks on the second; `push_transaction` applied |
-| A4 | `live/sync_live.py --phase produce` (written) | run 1 (`/tmp/psinode-rs-prod-build/live-produce1.log`): 30 checks, 6 failed. Passed: 167 steps of the `single` activity on the Rust producer, 0 failed; C++ follower from genesis and a C++ node syncing 66 blocks from genesis later, both ended on the Rust producer's last block (117) with 116 ids equal, rejected nothing, nothing above info in their logs; states byte-identical (1,226 rows) for the Rust producer, both C++ nodes, and the Rust database read by the C++ psitest; 2 SIGKILLs mid-production, stored head not behind the last produced block, production resumed; SIGTERM 0.13 s; `psinode-replay` of the chain equal; `psibase` create account / install package against it. Failed: (1) state checksum messages mostly not sent: the signature was published after `gc` had dropped the block from the best-chain index, so `peer_has_block` was false and the message waited for ever (fixed: `do_gc` publishes first); (2) create-snapshot differed for that reason (the followers had no signatures); (3) the push comparison compared the root action's data, which is the transaction itself with each chain's tapos (script fixed) |
+| A4 | `live/sync_live.py --phase produce` (written) | run 1 (`/tmp/psinoder-prod-build/live-produce1.log`): 30 checks, 6 failed. Passed: 167 steps of the `single` activity on the Rust producer, 0 failed; C++ follower from genesis and a C++ node syncing 66 blocks from genesis later, both ended on the Rust producer's last block (117) with 116 ids equal, rejected nothing, nothing above info in their logs; states byte-identical (1,226 rows) for the Rust producer, both C++ nodes, and the Rust database read by the C++ psitest; 2 SIGKILLs mid-production, stored head not behind the last produced block, production resumed; SIGTERM 0.13 s; `psinode-replay` of the chain equal; `psibase` create account / install package against it. Failed: (1) state checksum messages mostly not sent: the signature was published after `gc` had dropped the block from the best-chain index, so `peer_has_block` was false and the message waited for ever (fixed: `do_gc` publishes first); (2) create-snapshot differed for that reason (the followers had no signatures); (3) the push comparison compared the root action's data, which is the transaction itself with each chain's tapos (script fixed) |
 | A5 | produce run 2 with the gc fix (`live-produce2.log`) | 30 checks, 3 failed, all three in the script: state checksums 83 of 83 verified by the C++ follower from genesis; `create-snapshot` byte-identical for the Rust producer and both C++ nodes (39,524,397 bytes); states identical (1,226 rows); psinode-replay equal. Script: (a) a C++ node that syncs later has no signature for checkpoints made before it connected (broadcast once; C++ producers the same): criterion now "every checkpoint of a block produced while connected"; (b) the push comparison still compared the root action (old script was loaded) |
 | A6 | produce runs 3 to 6 (script work: the push comparison, the packing check, the CLI) | run 4: 36 of 36; run 5: 38 checks, 2 failed, both understood (below); **run 6 (final script and binary, `--follow-seconds 60 --seed 20261206`, `live-produce6.log`): 38 checks, 0 failed.** Run 5's two: (a) the C++ follower verified 111 of 112 checkpoints: the producer was killed (SIGKILL) 0.2 s after it had signed and stored the signature of block 67's checkpoint and before the message left; after the restart the signature is in the row, and only a newly made signature is broadcast (`ForkDb.hpp:1818-1839`): the C++ has the same window. The script now tells this case from a defect by the producer's log (verified before the kill, never "Sending message: state checksum") and notes it. (b) two answers differed in `transact::kvNotify`'s size of the status row: 1,511 bytes on the Rust chain, 1,130 on the C++ chain. The row holds the pending consensus from the block N that changes the producers until N is irreversible, and during block N+1 also N's header with its `newConsensus` (as `head`); on the Rust chain two pushes ran in block N+1, on the C++ chain all ran in N. Objective state (the C++ followers hold it byte for byte), timing of the pushes. Masked with the other four chain-specific values; the sizes are in the report |
 | A7 | `--phase produce-dev` (the dev packages, `--block-key`, both kinds of producer) | **13 checks, 0 failed** (`live-dev4.log`): 70 packages on both; the Rust producer's dev chain byte-identical on its C++ follower (4,511 rows, 61,844,758 bytes); every psibase command the same exit status and last line on both (the dev chain refuses what needs root's authorization, on both). `psibase boot` took 58 s against the Rust node (debug build, one thread) and 15 s against the C++ node |
@@ -587,8 +587,8 @@ signs), `block_context.rs` (`call_next_transaction`,
 | C3 | produce-bft run 3 (script: all nodes converge before the comparison) | **74 checks, 0 failed** (`live-bft3.log`): six leaders stopped (three Rust, three C++), SIGKILL twice, all 7 nodes on block 195, state byte-identical (1,101 rows), ra 106 prepares / 97 commits, rb 74 / 73, rc 38 / 33, never two at one height and term |
 | D2 | every phase with the binary of commit `303518418` plus a clippy type alias (`live-old-*.log`, `live-final-produce.log`) | all passed: through 7, bad 34, cluster 17, kill 22 (20 SIGKILLs of followers), http 4 (716 of 726 alike, the 10 known), snapshot 64, snapshot-cluster 34, single 32; produce 39 (`live-final-produce.log`), produce-cft 45, produce-bft 76, produce-dev 13. (One produce run in between, `live-old-produce.log`: 38 checks, 2 failed, both in the script's criteria and both refined: a late C++ node misses the checkpoints signed before its connection was up, measured from the first one it verified; and a C++ node that was writing to the producer when it was killed logs "Broken pipe".) Offline: node workspace 155 passed, 0 failed, 1 ignored; `rust/` (the seven crates) 159 passed, 0 failed, 12 ignored |
 | D3 | found in the final produce run's log: 0.27 s between a block's commit and its leaving, every block | cause: `ForkDb::get_block_id(1)` unpacked the boot block at every new head for a peer that synced from genesis (its `last_received` is block 1, the zero id; the cache of irreversible ids took zero for "unknown"). Measured with temporary timing lines (removed): `on_fork_switch` 266 ms, of which the common ancestor of `last_received` all of it; after the fix the block and the state signature leave in the millisecond of the commit. It also explains why 2 of 16 SIGKILLs hit the "signature stored, not sent" window (it was 0.27 s wide). One line in `psinode-native/src/fork_db.rs` |
-| D4 | every phase again with the final binary (the fix of D3; `/tmp/psinode-rs-prod-build/live-fin-*.log`) | **all passed, 0 failed checks**: produce 39 (141 blocks, 110 of 110 checkpoints verified by the C++ follower from genesis, 1,257 rows and `create-snapshot` 39,524,074 bytes byte-identical on the Rust producer and both C++ nodes, 163 of 163 answers equal to a C++ producer's, 2 SIGKILLs, SIGTERM 0.15 s, psinode-replay equal); produce-dev 13 (70 packages, 4,511 rows byte-identical); produce-cft 45 (five leaders stopped, all 6 nodes on block 113, 1,054 rows byte-identical); produce-bft 72 (four BFT leaders stopped, 3 SIGKILLs of Rust producers mid-round, all 7 nodes on block 151, 1,081 rows byte-identical; signed ra 88/83, rb 64/63, rc 38/34 prepares/commits, no two at one height and term); through 7 (a C++ node synced 130 blocks through the Rust node in 25 s, where it took 59 s before D3; 1,238 rows); single 32 (388 ids, 1,511 rows, `create-snapshot` identical); cluster 17 (84 ids, 53 commits, 1,058 rows); bad 34; http 4 (716 of 726, the 10 known); snapshot 64; snapshot-cluster 34; kill 22 (20 SIGKILLs of followers, 20 recoveries; 264 ids, 1,350 rows byte-identical) |
-| D5 | offline, final code | node workspace `cargo test --offline --workspace --no-fail-fast`: 155 passed, 0 failed, 1 ignored (3 new: `tests/bft_producer.rs`; `tests/settings.rs` updated: `producer`, `key`, `proof-timeout-ms` are no longer reported). With the capture (`PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full`): replay_capture 7 of 7 (144 s), snapshot 8 of 8. `rust/` (psinode-options, -config, -prover, -net, -storage, -difftest, -admission): 159 passed, 0 failed, 12 ignored. clippy `-D warnings` clean: psinode, psinode-native. (One run of the workspace tests beside three live phases had `psinode-http --test robustness` fail once with "Connection refused"; alone and in the final run it passes; that crate is unchanged.) |
+| D4 | every phase again with the final binary (the fix of D3; `/tmp/psinoder-prod-build/live-fin-*.log`) | **all passed, 0 failed checks**: produce 39 (141 blocks, 110 of 110 checkpoints verified by the C++ follower from genesis, 1,257 rows and `create-snapshot` 39,524,074 bytes byte-identical on the Rust producer and both C++ nodes, 163 of 163 answers equal to a C++ producer's, 2 SIGKILLs, SIGTERM 0.15 s, psinode-replay equal); produce-dev 13 (70 packages, 4,511 rows byte-identical); produce-cft 45 (five leaders stopped, all 6 nodes on block 113, 1,054 rows byte-identical); produce-bft 72 (four BFT leaders stopped, 3 SIGKILLs of Rust producers mid-round, all 7 nodes on block 151, 1,081 rows byte-identical; signed ra 88/83, rb 64/63, rc 38/34 prepares/commits, no two at one height and term); through 7 (a C++ node synced 130 blocks through the Rust node in 25 s, where it took 59 s before D3; 1,238 rows); single 32 (388 ids, 1,511 rows, `create-snapshot` identical); cluster 17 (84 ids, 53 commits, 1,058 rows); bad 34; http 4 (716 of 726, the 10 known); snapshot 64; snapshot-cluster 34; kill 22 (20 SIGKILLs of followers, 20 recoveries; 264 ids, 1,350 rows byte-identical) |
+| D5 | offline, final code | node workspace `cargo test --offline --workspace --no-fail-fast`: 155 passed, 0 failed, 1 ignored (3 new: `tests/bft_producer.rs`; `tests/settings.rs` updated: `producer`, `key`, `proof-timeout-ms` are no longer reported). With the capture (`PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full`): replay_capture 7 of 7 (144 s), snapshot 8 of 8. `rust/` (psinode-options, -config, -prover, -net, -storage, -difftest, -admission): 159 passed, 0 failed, 12 ignored. clippy `-D warnings` clean: psinode, psinode-native. (One run of the workspace tests beside three live phases had `psinode-http --test robustness` fail once with "Connection refused"; alone and in the final run it passes; that crate is unchanged.) |
 
 ## Judgment calls (production)
 
@@ -627,7 +627,7 @@ produced, in any run.
 
 **State (2026-12-02): A, B and C are done and committed on
 `rust-node-produce` (not pushed).** No process is left running. Scratch:
-only `/tmp/psinode-rs-prod-build/` remains: the harness output of every
+only `/tmp/psinoder-prod-build/` remains: the harness output of every
 run (`live-*.log`; the final ones are `live-fin-<phase>.log`), the node
 logs and reports of the final runs (`keep/<phase>/`), the scripts used
 along the way (`scripts/`), the compiled artifacts and the cargo target
@@ -638,14 +638,14 @@ directory (4.7 GB; delete at will).
 
 Started 2026-12-02 in the worktree `<home>/psibase-rust-merge2`
 (`rust-node` at `32fdaa90b`, merging `rust-node-peers` at `00367a7c3`).
-Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
-`/tmp/psinode-rs-merge2-build/`). Updated after each step.
+Scratch: `/tmp/psinoder-merge2-*` (build and run logs in
+`/tmp/psinoder-merge2-build/`). Updated after each step.
 
 | # | Step | State |
 |---|---|---|
 | 1 | merge: textual conflicts (`lib.rs`, `sync_live.py`, three notes files) | done |
 | 2 | one owner of the database callbacks (`psinode-http` `Node::new`; `HttpConfig::next_transaction`); `producer::watch_next_transaction` and the thread-local hooks removed; the production flush after the services' and the peers' turn; the node lent to HTTP jobs during shutdown too | done, builds (`cargo build --workspace --all-targets` in `rust/node/psizam`) |
-| 3 | offline tests, clippy | done on the final tree: `rust/node/psizam` workspace 162 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http (`/tmp/psinode-rs-merge2-build/test-vm-final.log`, `test-rust-final.log`, `clippy-final.log`) |
+| 3 | offline tests, clippy | done on the final tree: `rust/node/psizam` workspace 162 passed, 0 failed, 1 ignored; `rust/` node crates 159 passed, 0 failed, 12 ignored; clippy `-D warnings` clean for psinode, psinode-native, psinode-http (`/tmp/psinoder-merge2-build/test-vm-final.log`, `test-rust-final.log`, `clippy-final.log`) |
 | 4 | the 13 existing live phases with the merged binary | done, all pass with binary 2: "Runs" below |
 | 5 | new live phases: `produce-peers`, `produce-cft-mesh`, `produce-bft-mesh` | done: 52, 64, 129 checks, 0 failed |
 | 6 | notes, review notes | done: `NOTES.md`, "Production with peers through services"; `../psinode-http/NOTES.md`; `doc/rust-node-review-notes.md` |
@@ -672,7 +672,7 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
    transaction pushed to a node that is not in the producer set is not
    forwarded: C++ `ProducerMulticastSocket::send` (`blocknet.hpp:260-277`)
    sends only when the node is leader, follower or candidate. Shown live
-   with two C++ nodes (`/tmp/psinode-rs-merge2-build/scripts/fwd_ref.py`):
+   with two C++ nodes (`/tmp/psinoder-merge2-build/scripts/fwd_ref.py`):
    HTTP 200 with `"error":"Transaction expired"` after 10.7 s. The
    `produce-peers` phase pushes to a C++ and to a Rust node that do not
    produce, with a Rust and with a C++ producer, and checks that all four
@@ -745,7 +745,7 @@ Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
 ## Runs
 
 Binary 1 (the merge commit `8112277e4`; logs in
-`/tmp/psinode-rs-merge2-build/binary1/`): `through` 6 of 6, `single` 32
+`/tmp/psinoder-merge2-build/binary1/`): `through` 6 of 6, `single` 32
 of 32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48,
 `produce-cft-mesh` 66 of 66, `produce-bft-mesh` 126 of 126 (with finding
 8 present in the two mesh runs). `kill` was stopped for the rebuild.
@@ -753,7 +753,7 @@ of 32, `bad` 34 of 34, `cluster` 17 of 17, `produce-peers` 48 of 48,
 Binary 2 (with the fix of finding 8): every phase is run again; results
 below as they come.
 
-Binary 2, as they finish (`/tmp/psinode-rs-merge2-build/live-A-*.log`,
+Binary 2, as they finish (`/tmp/psinoder-merge2-build/live-A-*.log`,
 `live-B-*.log`; two streams at a time):
 
 * `produce-bft-mesh`: 129 checks, 0 failed (no silent connection, no
@@ -782,4 +782,4 @@ Second runs of the mesh phases with the final script
 `produce-cft-mesh` 74 of 74.
 
 Nothing is left running (checked: no process whose command line names
-`/tmp/psinode-rs-merge2`). Not pushed.
+`/tmp/psinoder-merge2`). Not pushed.

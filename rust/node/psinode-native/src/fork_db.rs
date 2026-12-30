@@ -1015,7 +1015,7 @@ pub const CATCH_UP_MIN: usize = 4;
 
 thread_local! {
     /// Where the time of the received blocks this thread ran went, summed
-    /// (a measurement: `psinode-rs-delta-bench`): the producer's
+    /// (a measurement: `psinoder-delta-bench`): the producer's
     /// signature; the start of the block; the proofs of its transactions;
     /// its transactions; the close (the status row, `onBlock`, the history
     /// index, and the revision); of the close, the revision alone (the

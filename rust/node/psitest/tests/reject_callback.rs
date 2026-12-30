@@ -381,7 +381,7 @@ impl Script {
             std::process::id()
         ));
         std::fs::write(&path, self.text()).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
             .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -389,7 +389,7 @@ impl Script {
             .env_remove("PSITEST_TIMEOUT")
             .env_remove("PSITEST_DEBUG_MODULE")
             .spawn()
-            .expect("psitest-rs starts");
+            .expect("psitestr starts");
         let mut out = child.stdout.take().unwrap();
         let mut err = child.stderr.take().unwrap();
         let out = std::thread::spawn(move || {
@@ -411,7 +411,7 @@ impl Script {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = std::fs::remove_file(&path);
-                panic!("psitest-rs did not end in 300 s");
+                panic!("psitestr did not end in 300 s");
             }
             std::thread::sleep(Duration::from_millis(20));
         };

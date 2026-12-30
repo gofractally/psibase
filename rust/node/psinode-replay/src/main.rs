@@ -109,7 +109,7 @@ fn run() -> i32 {
 
     let scratch = database.is_none();
     let database = database.unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("psinode-rs-exec-replay-{}", std::process::id()))
+        std::env::temp_dir().join(format!("psinoder-exec-replay-{}", std::process::id()))
     });
     let recorded = match &expect_traces {
         Some(path) => match psinode_replay::traces::read_recorded(path) {

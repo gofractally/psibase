@@ -12,7 +12,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-integ-settings-{}-{}",
+            "psinoder-integ-settings-{}-{}",
             name,
             std::process::id()
         ));
@@ -332,7 +332,7 @@ fn defaults_and_empty_values_are_not_named() {
 /// With the node-local services of an installation the node serves HTTP:
 /// plain listeners, `host`, `http-timeout` and `database-template` are
 /// acted on, and so are `service-threads` and the thread options of
-/// `psinode-rs` (plan T32); a TLS listener is one of the HTTP server's,
+/// `psinoder` (plan T32); a TLS listener is one of the HTTP server's,
 /// with `tls-cert` and `tls-key`, and the node does not start with a TLS
 /// listener and no certificate. `tls-trustfile` is whom the node trusts
 /// when it connects with TLS.

@@ -183,8 +183,7 @@ mod tests {
 
     #[test]
     fn a_file_is_appended_committed_read_and_removed() {
-        let root =
-            std::env::temp_dir().join(format!("psinode-rs-filestore-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("psinoder-filestore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = FileStore::new(&root);
         let service: AccountNumber = "x-ipfs".parse().unwrap();

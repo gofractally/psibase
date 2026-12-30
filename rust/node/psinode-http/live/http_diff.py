@@ -401,7 +401,7 @@ class RustNode:
                 shutil.copy(config, os.path.join(self.dir, 'config'))
             env = dict(os.environ)
             env['PSINODE_RS_PREFIX'] = build
-            artifacts = '/tmp/psinode-rs-fixtures-cache/rust-artifacts'
+            artifacts = '/tmp/psinoder-fixtures-cache/rust-artifacts'
             os.makedirs(artifacts, exist_ok=True)
             args = [self.unified, self.dir, '-l', self.sock, '--insecure-test-mode']
             for host in hosts:
@@ -422,7 +422,7 @@ class RustNode:
             'PSINODE_HTTP_PREFIX': build,
             'PSINODE_HTTP_REPLAY': '%s:%s' % (os.path.join(out, 'a.snapshot'), os.path.join(out, 'tap-a.p2pcap')),
             'PSINODE_HTTP_UNTIL': str(head),
-            'PSINODE_HTTP_ARTIFACTS': '/tmp/psinode-rs-fixtures-cache/rust-artifacts',
+            'PSINODE_HTTP_ARTIFACTS': '/tmp/psinoder-fixtures-cache/rust-artifacts',
             'PSINODE_HTTP_DUMP': self.dump,
         })
         os.makedirs(env['PSINODE_HTTP_ARTIFACTS'], exist_ok=True)
@@ -1050,8 +1050,8 @@ def record_unbooted(build, out_path):
     sys.path.insert(0, os.path.join(REPO, 'programs', 'psinode', 'tests'))
     sys.path.insert(0, os.path.join(REPO, 'external', 'psio', 'python', 'src'))
     import psinode
-    os.environ.setdefault('PSIBASE_NATIVE_AOT_CACHE', '/tmp/psinode-rs-fixtures-cache/native-aot')
-    work = tempfile.mkdtemp(prefix='psinode-rs-http-rec-', dir='/tmp')
+    os.environ.setdefault('PSIBASE_NATIVE_AOT_CACHE', '/tmp/psinoder-fixtures-cache/native-aot')
+    work = tempfile.mkdtemp(prefix='psinoder-http-rec-', dir='/tmp')
     node = psinode.Node(executable=os.path.join(build, 'psinode'), dir=os.path.join(work, 'n'), hostname='n',
                         start=False, extra_args=['--http-timeout', '4'])
     recorded = []
@@ -1128,7 +1128,7 @@ def main():
     sys.path.insert(0, os.path.join(REPO, 'programs', 'psinode', 'tests'))
     sys.path.insert(0, os.path.join(REPO, 'external', 'psio', 'python', 'src'))
     import psinode
-    os.environ.setdefault('PSIBASE_NATIVE_AOT_CACHE', '/tmp/psinode-rs-fixtures-cache/native-aot')
+    os.environ.setdefault('PSIBASE_NATIVE_AOT_CACHE', '/tmp/psinoder-fixtures-cache/native-aot')
     work = os.path.realpath(os.path.join(args.capture, 'work'))
     out = os.path.realpath(os.path.join(args.capture, 'out', 'single'))
     meta = json.load(open(os.path.join(out, 'meta.json')))

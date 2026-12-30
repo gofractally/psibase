@@ -1,8 +1,8 @@
 #!/bin/bash
-# One Rust node (psinode-rs) as the only producer of a throwaway chain with
+# One Rust node (psinoder) as the only producer of a throwaway chain with
 # the `ipfs` package on it, for live.py (gofractally/psibase#2431).
 #
-#   boot.sh <build-dir> <psinode-rs> <port> <chain-dir>
+#   boot.sh <build-dir> <psinoder> <port> <chain-dir>
 #
 # Environment: PSIBASE_HOST (a name under .lvh.me of this chain's own),
 # PSIBASE_CA (the developer CA that signs it).
@@ -15,7 +15,7 @@
 # Refuses a chain directory that exists and a port that is bound. Prints the
 # node's PID; the node keeps running. Stop it with: kill $(cat <chain-dir>/psinode.pid)
 set -euo pipefail
-BUILD=${1:?build dir}; NODE=${2:?psinode-rs}; PORT=${3:?port}; DIR=${4:?chain dir}
+BUILD=${1:?build dir}; NODE=${2:?psinoder}; PORT=${3:?port}; DIR=${4:?chain dir}
 HOST=${PSIBASE_HOST:?PSIBASE_HOST}; CA=${PSIBASE_CA:?PSIBASE_CA}
 [ ! -e "$DIR" ] || { echo "chain directory $DIR exists" >&2; exit 3; }
 LISTENING=$( (lsof -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true) | awk 'NR > 1 { print $1; exit }')

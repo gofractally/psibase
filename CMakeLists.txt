@@ -73,22 +73,22 @@ set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 # The tester: the program that runs test modules (t-*, rs-test-*) and the
 # schema generators of the package build.
 #
-#   -DPSIBASE_TESTER=rust   psitest-rs, of the Rust node workspace (rust/node)
+#   -DPSIBASE_TESTER=rust   psitestr, of the Rust node workspace (rust/node)
 #   -DPSIBASE_TESTER=cpp    psitest (programs/psitest)
 #
 # Everything that runs the tester runs ${PSIBASE_TESTER_EXECUTABLE} and
 # depends on the target psibase-tester; a test adds
 # ${PSIBASE_TESTER_ENVIRONMENT} to its environment. Nothing names psitest or
-# psitest-rs directly, and nothing is copied: psitest-rs runs from the cargo
+# psitestr directly, and nothing is copied: psitestr runs from the cargo
 # target directory, where no packages are beside it, so its tests are told
 # where the build's packages are (PSIBASE_DATADIR).
 #
 # With rust, psitest (C++) is not part of `all`, is not installed, and its
 # own tests are not registered.
-set(PSIBASE_TESTER rust CACHE STRING "The tester the build and its tests run: rust (psitest-rs) or cpp (psitest)")
+set(PSIBASE_TESTER rust CACHE STRING "The tester the build and its tests run: rust (psitestr) or cpp (psitest)")
 set_property(CACHE PSIBASE_TESTER PROPERTY STRINGS rust cpp)
 if(NOT PSIBASE_TESTER MATCHES "^(rust|cpp)$")
-    message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitest-rs) or cpp (psitest)")
+    message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitestr) or cpp (psitest)")
 endif()
 
 # The programs written in C++ that run natively: the node (programs/psinode,
@@ -100,7 +100,7 @@ endif()
 #
 # OFF, the default: none of them is configured, built, tested, installed or
 # packaged. The node program is the Rust one (rust/node) and the tester is
-# psitest-rs. Services written in C++, the C++ service library and its wasm
+# psitestr. Services written in C++, the C++ service library and its wasm
 # tests are built by the wasm compilers either way. The option is passed to
 # the wasm project as PSIBASE_TESTER is.
 option(PSIBASE_BUILD_CPP_NODE
@@ -117,10 +117,10 @@ endif()
 # passed to the wasm project as PSIBASE_TESTER is.
 include(cmake/ServiceForms.cmake)
 
-# The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
+# The Rust node workspace's tools (psinoder, psinode-replay, psitestr) are
 # built by one cargo command into one target directory. The ctest entry
 # rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
-# with other packages or features, cargo would link psitest-rs again each
+# with other packages or features, cargo would link psitestr again each
 # time the other command ran, and everything made with it would be made
 # again.
 set(PSIBASE_RUST_NODE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-target)
@@ -130,7 +130,7 @@ set(PSIBASE_RUST_NODE_BUILD_COMMAND
         -p psinode -p psinode-replay -p psitest --features psinode/crash-points)
 
 if(PSIBASE_TESTER STREQUAL "rust")
-    set(PSIBASE_TESTER_EXECUTABLE "" CACHE FILEPATH "Prebuilt psitest-rs (otherwise built from source)")
+    set(PSIBASE_TESTER_EXECUTABLE "" CACHE FILEPATH "Prebuilt psitestr (otherwise built from source)")
     set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${CMAKE_CURRENT_BINARY_DIR}/share/psibase)
     if(PSIBASE_TESTER_EXECUTABLE)
         if(NOT EXISTS "${PSIBASE_TESTER_EXECUTABLE}" OR IS_DIRECTORY "${PSIBASE_TESTER_EXECUTABLE}")
@@ -138,12 +138,12 @@ if(PSIBASE_TESTER STREQUAL "rust")
         endif()
         add_custom_target(psibase-tester DEPENDS "${PSIBASE_TESTER_EXECUTABLE}")
     else()
-        set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+        set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitestr)
         # Let Cargo track its inputs, leaving the executable unchanged on a no-op build.
         add_custom_target(psibase-tester
             COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
             BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
-            COMMENT "Building psitest-rs (the Rust node workspace)"
+            COMMENT "Building psitestr (the Rust node workspace)"
             VERBATIM
         )
     endif()
@@ -158,7 +158,7 @@ message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})
 
 # The node program as it is installed (component ServerBin).
 #
-# The psinode-rs that the command above leaves in the build directory is the
+# The psinoder that the command above leaves in the build directory is the
 # TEST build: `psinode/crash-points` compiles in three switches that the
 # environment of the process arms (PSINODE_RS_CRASH_AFTER,
 # PSINODE_RS_RUN_FAULT, PSINODE_RS_STORE_FAULT), by which the tests of the
@@ -175,15 +175,15 @@ message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})
 # one of the programs is not there afterwards, before any is installed. No
 # program is installed from the tests' directory in its place.
 #
-# Installed: psinode-rs; psinode-rs-create-snapshot and
-# psinode-rs-load-snapshot (snapshot files); psinode-rs-truncate-block-log
-# and psinode-rs-verify-store (the block log and the store of a stopped
-# node); psinode-rs-delta-sync (a database brought to a node's head by its
+# Installed: psinoder; psinoder-create-snapshot and
+# psinoder-load-snapshot (snapshot files); psinoder-truncate-block-log
+# and psinoder-verify-store (the block log and the store of a stopped
+# node); psinoder-delta-sync (a database brought to a node's head by its
 # state deltas); psinode-replay (the blocks of a snapshot file or of a
 # recording executed from an empty store and compared).
-# Left in the build directory: psinode-rs-delta-bench and
-# psinode-rs-delta-merge (a measurement and a comparison of two nodes' files,
-# which the same command builds), psitest-rs (component Tester, above) and
+# Left in the build directory: psinoder-delta-bench and
+# psinoder-delta-merge (a measurement and a comparison of two nodes' files,
+# which the same command builds), psitestr (component Tester, above) and
 # the tools of psinode-difftest.
 #
 # With PSIBASE_BUILD_CPP_NODE the node program written in C++ is installed
@@ -191,12 +191,12 @@ message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})
 set(PSIBASE_RUST_NODE_INSTALL_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-install-target)
 set(PSIBASE_RUST_NODE_INSTALL_PROGRAMS)
 foreach(program IN ITEMS
-        psinode-rs
-        psinode-rs-create-snapshot
-        psinode-rs-load-snapshot
-        psinode-rs-truncate-block-log
-        psinode-rs-verify-store
-        psinode-rs-delta-sync
+        psinoder
+        psinoder-create-snapshot
+        psinoder-load-snapshot
+        psinoder-truncate-block-log
+        psinoder-verify-store
+        psinoder-delta-sync
         psinode-replay)
     list(APPEND PSIBASE_RUST_NODE_INSTALL_PROGRAMS ${PSIBASE_RUST_NODE_INSTALL_TARGET}/release/${program})
 endforeach()

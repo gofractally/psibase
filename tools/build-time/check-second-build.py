@@ -114,7 +114,7 @@ ASKED_EACH_TIME = (
 # The same for a target with a command of its own: CMake names its step CMakeFiles/<target>,
 # a file that no command writes.
 TARGETS_ASKED_EACH_TIME = (
-    ('psibase-tester', "psitest-rs, a cargo build of the Rust node's workspace (CMakeLists.txt)",
+    ('psibase-tester', "psitestr, a cargo build of the Rust node's workspace (CMakeLists.txt)",
      CARGO),
 )
 # The rule CMake gives the statement that runs it again (build.ninja and what it writes with it).
@@ -486,7 +486,7 @@ def self_test():
         (['share/psibase/packages/CommonApi.psi'], 'CUSTOM_COMMAND',
          [parser, lib + '/dist/common-lib.js'], 'Packaging CommonApi'),
         (['CMakeFiles/psibase-tester'], 'CUSTOM_COMMAND', [],
-         'Building psitest-rs (the Rust node workspace)'),
+         'Building psitestr (the Rust node workspace)'),
         (['Other-prefix/src/Other-stamp/Other-build'], 'CUSTOM_COMMAND', [],
          "Performing build step for 'Other'"),
         (['rust/all'], 'phony', [], None),
@@ -518,7 +518,7 @@ def self_test():
         ex(f"output {stamp}build doesn't exist"),
         "[1/5] Performing build step for 'ComponentParser'",
         ex("output CMakeFiles/psibase-tester doesn't exist"),
-        '[2/5] Building psitest-rs (the Rust node workspace)',
+        '[2/5] Building psitestr (the Rust node workspace)',
         ex(f'{stamp}build is dirty'), "[3/5] No install step for 'ComponentParser'",
         ex(f'{parser} is dirty'), '[4/5] Packaging CommonApi',
         ex(f'{stamp}install is dirty'), ex(f'{stamp}build is dirty'),
@@ -535,7 +535,7 @@ def self_test():
         ex('native/all is dirty'), ex("output CMakeFiles/psibase-tester doesn't exist"),
         ex('CMakeFiles/psibase-tester is dirty'),
     ] + ran(5, "Performing build step for 'ComponentParser'",
-            'Building psitest-rs (the Rust node workspace)',
+            'Building psitestr (the Rust node workspace)',
             "No install step for 'ComponentParser'", 'Packaging CommonApi',
             "Completed 'ComponentParser'")
     # The issue's line, of a build on Linux: the library's statement names a file that its

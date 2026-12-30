@@ -1,7 +1,7 @@
 # The Resources page: where to see it
 
 gofractally/psibase#2445. A chain is running for this on the Rust node
-(`psinode-rs`), booted 2026-12-08 from branch `claude/vserver-ui` (with `claude/vserver-disk-model` c04472e181 merged) (worktree
+(`psinoder`), booted 2026-12-08 from branch `claude/vserver-ui` (with `claude/vserver-disk-model` c04472e181 merged) (worktree
 `<checkout>`, build
 `<build>`). Node and every package are of
 that one tree. DevDefault, billing on.
@@ -93,7 +93,7 @@ PID 26721 (also in `/tmp/vserver-ui/chain3/psinode.pid`).
 kill $(cat /tmp/vserver-ui/chain3/psinode.pid)
 
 # start again, with the chain as it was
-<build>/rust/rust-node-target/release/psinode-rs /tmp/vserver-ui/chain3 \
+<build>/rust/rust-node-target/release/psinoder /tmp/vserver-ui/chain3 \
     --producer prod --host vsui.lvh.me --listen https://127.0.0.1:8809 --listen /tmp/vserver-ui/chain3/socket \
     --tls-cert ~/.psibase-dev-ca-lvh/vsui.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/vsui.lvh.me.key \
     >> /tmp/vserver-ui/chain3/node.log 2>&1 &

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Token transfers per second of one psibase node: the C++ `psinode` or the
-Rust `psinode-rs`, as the single producer of a fresh dev chain.
+Rust `psinoder`, as the single producer of a fresh dev chain.
 
     python3 rust/node/psinode/live/tps_bench.py --build <C++ build> \\
-        --psinode-rs <psinode-rs> --load <psibase-load> --replay <psinode-replay> \\
+        --psinoder <psinoder> --load <psibase-load> --replay <psinode-replay> \\
         --work /tmp/psibase-tps-<name> run --impl cpp|rust [options]
 
 What one `run` does (the same for both nodes; ../PERF.md has the numbers):
@@ -129,7 +129,7 @@ class Node:
         self.url = 'http://psibase.localhost/'
         with open(os.path.join(self.dir, 'config'), 'x') as f:
             f.write(CONFIG % (bench.args.service_threads, LOG_FILTER, LOG_FORMAT))
-        exe = bench.psinode_rs if kind == 'rust' else os.path.join(bench.build, 'psinode')
+        exe = bench.psinoder if kind == 'rust' else os.path.join(bench.build, 'psinode')
         argv = [exe, self.dir, '-l', self.socketpath]
         if kind == 'rust':
             argv.append('--insecure-test-mode')
@@ -146,7 +146,7 @@ class Node:
         env.setdefault(ADMIN_ENROLL_VARIABLE, ADMIN_ENROLL_PASSWORD)
         if kind == 'rust':
             argv += ['--artifacts', os.path.join(bench.cache, 'rs-artifacts')]
-            # More options of psinode-rs (the thread options of plan T32)
+            # More options of psinoder (the thread options of plan T32)
             argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
             env['PSINODE_RS_PREFIX'] = bench.build
         else:
@@ -256,7 +256,7 @@ class Bench:
         self.args = args
         self.build = os.path.abspath(args.build)
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
-        self.psinode_rs = os.path.abspath(args.psinode_rs)
+        self.psinoder = os.path.abspath(args.psinoder)
         self.load_tool = os.path.abspath(args.load)
         self.replay_tool = os.path.abspath(args.replay) if args.replay else None
         self.work = os.path.abspath(args.work)
@@ -871,7 +871,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build: psinode, rust/release/psibase, share/psibase/packages (default: $PSINODE_CPP_BUILD; there is no other default)')
-    parser.add_argument('--psinode-rs', default='rust/node/target/release/psinode-rs')
+    parser.add_argument('--psinoder', default='rust/node/target/release/psinoder')
     parser.add_argument('--load', default='rust/target/release/psibase-load')
     parser.add_argument('--replay', default='rust/node/target/release/psinode-replay',
                         help="psinode-replay: reads the block log (transactions per block) and replays it; '' to skip")

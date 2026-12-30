@@ -1562,8 +1562,8 @@ of it that are separable and heavy; `libraries/net` → `psinode-net`;
 | `rust/psinode-prover` | `OpenSSLProver`, `PKCS11Prover`, `pkcs11.*` | Software signer (reusing `psibase::crypto`), PKCS #11 signer (C binding). |
 | `rust/psinode-net` | `libraries/net` | `messages`, `serializer`, `peer_manager`, `routing::{base, shortest_path}`, `blocknet`, `cft`, `bft`, timers. Generic over a `Chain` trait so the C++ test structure (mock routing, mock timers) carries over. |
 | `rust/psinode-http` | `libraries/psibase_http` | hyper server, sessions, native endpoints, `HttpSocket`, `WebSocket`, client (`send_request`), log stream. |
-| `rust/psinode` | `programs/psinode` | The binary: options, config, `run`, `init` (local packages). Built as `psinode-rs` until one implementation is chosen, so both can be installed side by side. |
-| `rust/psitest` | `programs/psitest` | The tester binary (`psitest-rs`). |
+| `rust/psinode` | `programs/psinode` | The binary: options, config, `run`, `init` (local packages). Built as `psinoder` until one implementation is chosen, so both can be installed side by side. |
+| `rust/psitest` | `programs/psitest` | The tester binary (`psitestr`). |
 | `rust/psinode-difftest` | (new) | Fixture capture, `p2p-tap`, `ws-relay`, `psinode-replay`, `state-dump`, comparison drivers. Test tooling only. |
 
 Design patterns to carry over, because a reader of the C++ will look for them:
@@ -1932,7 +1932,7 @@ identifiers, not a count: there is no T06.
 
 **T17. The node binary, first milestone. (M1)** *(needs T13, T16)*
 
-- Scope: `psinode-rs <database> --peer <url> [--peer-token …]`: open or create
+- Scope: `psinoder <database> --peer <url> [--peer-token …]`: open or create
   the store, build `ForkDb`, connect out with T15, run T16, reconnect with
   back-off, log head and commit progress in the C++ log phrases the test
   harness greps for, expose one trivial status endpoint on a unix socket
@@ -2060,7 +2060,7 @@ After M1.
   node, started on a directory with the stock `config.in`, publishes a
   `HostConfigRow.config` JSON equal (as JSON values) to the C++ node's, and
   that a config edit made through `x-admin` rewrites the file to the same text
-  the C++ node writes; `psinode-rs --help` lists every option `psinode --help`
+  the C++ node writes; `psinoder --help` lists every option `psinode --help`
   lists.
 
 **T23. Block production. (M3)** *(needs T19, T21)*

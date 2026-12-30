@@ -28,7 +28,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-integ-old-database-{}-{}",
+            "psinoder-integ-old-database-{}-{}",
             name,
             std::process::id()
         ));

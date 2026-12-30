@@ -5,7 +5,7 @@
 #
 # Boots chain A at https://rlya.lvh.me:8827 and chain B at
 # https://rlyb.lvh.me:8829 (HOST_A, PORT_A, HOST_B, PORT_B name others),
-# each one psinode-rs with one producer `prod`
+# each one psinoder with one producer `prod`
 # that SIGNS: the node is given a new secp256k1 key (--key) and the chain is
 # booted with it (--block-key), so the first producers have a key and the
 # chain can be proven to another. Each chain is DevDefault with Merkle,
@@ -31,7 +31,7 @@ RANGE=${RANGE:-8}
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
 BUILD=$(cd "$BUILD" && pwd -P)
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd -P)
-NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinoder}
 PSIBASE=$BUILD/rust/release/psibase
 [ -x "$NODE" ] && [ -x "$PSIBASE" ] || { echo "no node at $NODE or no psibase at $PSIBASE" >&2; exit 1; }
 # Which of the two to boot: both, or the one named (CHAINS=a or CHAINS=b).

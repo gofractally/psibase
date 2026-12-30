@@ -5,7 +5,7 @@
 //! C++-written database", for the commands):
 //!
 //! ```text
-//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 cargo test -p psinode-storage --test cpp_store
+//! PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinoder-storage-cap1 cargo test -p psinode-storage --test cpp_store
 //! ```
 //!
 //! with `<capture>/work/single/<node>/state` the store of a cleanly stopped

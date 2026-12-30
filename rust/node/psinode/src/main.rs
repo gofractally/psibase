@@ -1,4 +1,4 @@
-//! `psinode-rs <database> [options]`: the command line and the config file
+//! `psinoder <database> [options]`: the command line and the config file
 //! of the C++ `psinode` (`psinode-options`), then the node (`psinode::run`).
 //!
 //! As in the C++: `--help` and `--version` print to standard error and
@@ -9,7 +9,7 @@
 //! Environment of this binary only (the C++ has none of them):
 //! `PSINODE_RS_PRINT_CONFIG=1` prints the effective configuration as JSON
 //! and exits 0 without opening anything (the differential check of the
-//! options uses it); `PSINODE_RS_HELP=1` adds the options of `psinode-rs`
+//! options uses it); `PSINODE_RS_HELP=1` adds the options of `psinoder`
 //! only to `--help`; `PSINODE_RS_TRACE=1` lets trace records through.
 
 use psinode::options::{self, Environment, Outcome};
@@ -159,11 +159,11 @@ fn main() -> ExitCode {
     if code == 0 {
         if let Some(restart) = psinode::admin_config::take_restart(&startup.root.join("config")) {
             let args = psinode::admin_config::restart_arguments(&options.command_line, &restart);
-            log::info!(target: "psinode", "{}", if restart.args.soft { "Soft restart (a new process, as every restart of psinode-rs)" } else { "Restart" });
+            log::info!(target: "psinode", "{}", if restart.args.soft { "Soft restart (a new process, as every restart of psinoder)" } else { "Restart" });
             psinode::logging::shutdown();
             let program = std::env::args_os()
                 .next()
-                .unwrap_or_else(|| "psinode-rs".into());
+                .unwrap_or_else(|| "psinoder".into());
             let error = psinode::admin_config::exec_restart(&program, &options.database, &args);
             eprintln!(
                 "psinode: restart failed: {}: {error}",

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """WebSockets held, WebSocket messages and read requests per second of one
-psibase node (the C++ `psinode` or the Rust `psinode-rs`) while it produces
+psibase node (the C++ `psinode` or the Rust `psinoder`) while it produces
 blocks: the baseline of plan T32 and the measurement its later phases repeat.
 
-    python3 rust/node/psinode-http/live/sock_bench.py --work /tmp/psinode-rs-threads-<name> \\
+    python3 rust/node/psinode-http/live/sock_bench.py --work /tmp/psinoder-threads-<name> \\
         --impl cpp|rust [--label L] [--service-threads N] \\
         [--do idle,active,get] [--idle-list 1000,2000,10000] ...
 
@@ -25,7 +25,7 @@ every message is given to `x-echo::recv` by `x-http::recv` and sent back with
           `GET /common/tapos/head` of `transact` and a GraphQL POST
           (`explorer`: the last block), requests per second and percentiles.
 
-With --ui-events (the C++ node only: `psinode-rs` has no UI events yet) the
+With --ui-events (the C++ node only: `psinoder` has no UI events yet) the
 node keeps UI events and serves `x-events`'s `/subscribe`
 (gofractally/psibase#2311), and:
 
@@ -250,7 +250,7 @@ class SockBench(tps_bench.Bench):
         return result
 
     def threads(self, node):
-        """psinode-rs: every thread's counters (`/native/admin/rs/threads`)."""
+        """psinoder: every thread's counters (`/native/admin/rs/threads`)."""
         if node.kind != 'rust':
             return None
         return json.loads(node.request('GET', '/native/admin/rs/threads', service='x-admin'))
@@ -686,7 +686,7 @@ class SockBench(tps_bench.Bench):
                 self.note('mixture: %s' % str(e)[-400:])
                 result['mixture'] = {'error': str(e)[-400:]}
         if 'stats' in todo:
-            # psinode-rs only: what its requests did to the node-local
+            # psinoder only: what its requests did to the node-local
             # databases (`/native/admin/rs/threads`), per request.
             def reading():
                 return json.loads(node.request('GET', '/native/admin/rs/threads', service='x-admin'))
@@ -722,12 +722,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),
                         help='the C++ build directory (default: $PSINODE_CPP_BUILD; there is no other default)')
-    parser.add_argument('--psinode-rs', default='rust/node/target/release/psinode-rs')
+    parser.add_argument('--psinoder', default='rust/node/target/release/psinoder')
     parser.add_argument('--sockload', default='rust/target/release/psibase-sockload')
     parser.add_argument('--load', default='rust/target/release/psibase-load')
     parser.add_argument('--replay', default='')
     parser.add_argument('--work', required=True)
-    parser.add_argument('--cache', default='/tmp/psinode-rs-threads-cache')
+    parser.add_argument('--cache', default='/tmp/psinoder-threads-cache')
     parser.add_argument('--service-threads', type=int, default=4)
     parser.add_argument('--impl', choices=['cpp', 'rust'], required=True)
     parser.add_argument('--label', default='')
@@ -751,7 +751,7 @@ def main():
     parser.add_argument('--accounts', type=int, default=2)
     parser.add_argument('--fuel', type=float, default=500000)
     parser.add_argument('--out', default='')
-    parser.add_argument('--rs-extra', default='', help='more options for psinode-rs (the thread options)')
+    parser.add_argument('--rs-extra', default='', help='more options for psinoder (the thread options)')
     parser.add_argument('--load-connections', type=int, default=16, help='getload: connections of the transfer load')
     args = parser.parse_args()
     if not args.build:

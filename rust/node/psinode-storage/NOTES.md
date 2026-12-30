@@ -128,7 +128,7 @@ minutes):
 cd rust
 cargo build -p psinode-difftest
 cargo build --manifest-path psinode-difftest/state-dump/Cargo.toml --target wasm32-wasip1 --release
-C=/tmp/psinode-rs-storage-cap1
+C=/tmp/psinoder-storage-cap1
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
     --build <home>/psibase-cpp-reference --out $C/out --work $C/work --keep \
     --scenario single --time-limit 820 --follow-seconds 20
@@ -315,8 +315,8 @@ perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-storage -p psin
 perl -e 'alarm 900; exec @ARGV' cargo clippy --offline --no-deps --all-targets -p psinode-storage -p psinode-native
 
 # with the full capture, the kept C++ node directories and the C++ psitest
-PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
-PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinode-rs-storage-cap1 \
+PSINODE_DIFFTEST_CORPUS=/tmp/psinoder-fixtures-full \
+PSINODE_STORAGE_CPP_CAPTURE=/tmp/psinoder-storage-cap1 \
 PSINODE_CPP_BUILD=<home>/psibase-cpp-reference \
   perl -e 'alarm 1500; exec @ARGV' cargo test --offline -p psinode-storage -p psinode-native -- --nocapture
 ```

@@ -275,8 +275,8 @@ let
       ../rust/psibase_vault
     ];
   });
-  rustNode = nodeTool { name = "psinode-rs"; crate = "psinode"; };
-  rustTester = nodeTool { name = "psitest-rs"; crate = "psitest"; };
+  rustNode = nodeTool { name = "psinoder"; crate = "psinode"; };
+  rustTester = nodeTool { name = "psitestr"; crate = "psitest"; };
   cargoPsibase = rustTool {
     name = "cargo-psibase";
     crate = "cargo-psibase";
@@ -446,8 +446,8 @@ in
   packages = {
     default = psibase;
     psibase = psibase;
-    psinode-rs = rustNode;
-    psitest-rs = rustTester;
+    psinoder = rustNode;
+    psitestr = rustTester;
     cargo-psibase = cargoPsibase;
     wasm-deps = wasmDeps;
     cargo-vendor = cargoVendor;

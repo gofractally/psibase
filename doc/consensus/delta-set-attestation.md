@@ -21,7 +21,7 @@ a checkpoint. There is no other snapshot format in this design.
 | Canonical delta bytes, IPFS file id, 1 MiB chunks | state-deltas.md 2 to 4 | Yes |
 | Merging on a schedule every node derives from the chain: fan-out F, lowest level L, rate R; checkpoint = last block of a level-L range (every F^L blocks; 512 at the default F = 8, L = 3, the owner's choice of 2026-12-14) once irreversible; the base moves when what follows reaches half of it; a merge's result takes its place at a checkpoint fixed when the merge is decided | state-deltas.md 10, 11 | Yes; F, L, R are node settings, not chain state |
 | The delta set: one IPFS directory block naming every delta up to the checkpoint; set id = its sha256 | book, "The delta set" | Yes; the schedule of decided merges travels beside the set, not in it as `pending` |
-| Joining from a set, then the block deltas after it, then running blocks | state-deltas.md 12 | Yes: by the node itself (`--delta-sync-from`, `--trusted-head`; step 1 of section 7, state-deltas.md 12, "In the node") and by the tool `psinode-rs-delta-sync`, from ONE peer's admin stream, before the node starts. Unattested: the set id is that peer's word |
+| Joining from a set, then the block deltas after it, then running blocks | state-deltas.md 12 | Yes: by the node itself (`--delta-sync-from`, `--trusted-head`; step 1 of section 7, state-deltas.md 12, "In the node") and by the tool `psinoder-delta-sync`, from ONE peer's admin stream, before the node starts. Unattested: the set id is that peer's word |
 | A state loaded from a set carries the reference of its head's delta | state-deltas.md 6a | Yes |
 | Commit, then reveal: `DeltaCommit`, `deltaSet` in a header, two thirds | book, "Attesting" (decided: PB-N-O5, O12) | Yes, on the Rust node (branch `claude/rs-sync`): section 9 says exactly what, and where it differs from section 3 |
 | Light validation of the headers a joiner is given | book, "Joining" | No |
@@ -464,7 +464,7 @@ differ).
 | Each rule, kept and broken (12 tests) | `rust/node/psinode-native/src/delta_attest.rs` | `cargo test -p psinode-native --lib delta_attest` |
 | The forms and their vectors | `rust/node/psinode-net/tests/delta_attest_vectors.rs`, `rust/psibase/src/block_store.rs`, `block_id.rs` | `cargo test -p psinode-net --test delta_attest_vectors` |
 | The real consensus code on a mock clock, 8 scenarios: one producer; seven BFT producers of which two never commit (attested) and of which three never commit (never attested, blocks go on); a producer that commits to garbage; a producer that is slow by many blocks; a leader that includes no commits (the next leader does); a change of the producers across a checkpoint (that checkpoint is skipped by every node, the next is attested); a node that is no producer | `rust/node/psinode/tests/consensus_sim/attest.rs` | `cargo test -p psinode --test consensus_sim attest` |
-| Live, real `psinode-rs` processes with F = 4, L = 1 under token transfers: one producer and a follower; three, then seven BFT producers; six of seven; the seventh back | `rust/node/psinode/live/delta_attest_live.py`; ctest `rust-node-live-delta-attest` | see the script's head |
+| Live, real `psinoder` processes with F = 4, L = 1 under token transfers: one producer and a follower; three, then seven BFT producers; six of seven; the seventh back | `rust/node/psinode/live/delta_attest_live.py`; ctest `rust-node-live-delta-attest` | see the script's head |
 
 With keys (the script's phase `keys`: seven BFT producers, each with a
 secp256k1 key of its own that `verify-k1` verifies; the transactions
@@ -700,7 +700,7 @@ As of the merge thread's last pass (at least every 5 s). Each pass that
 removes something logs `Delta files removed: N files, B bytes freed
 (the attested set is at block C); ...`.
 
-`psinode-rs-delta-merge --check <database>/state-deltas` reads every
+`psinoder-delta-merge --check <database>/state-deltas` reads every
 file the kept sets name and holds it to its id and size, and each
 directory block to its schedule; it prints the sets and the number of
 merged deltas that nothing names.

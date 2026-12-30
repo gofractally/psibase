@@ -33,7 +33,7 @@ struct Outcome {
 
 /// Runs the tool with a time limit of its own: no test leaves a process.
 fn psitest(args: &[&str], env: &[(&str, &str)]) -> Outcome {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_psitest-rs"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_psitestr"));
     command
         .args(args)
         .stdin(Stdio::null())
@@ -44,7 +44,7 @@ fn psitest(args: &[&str], env: &[(&str, &str)]) -> Outcome {
     for (name, value) in env {
         command.env(name, value);
     }
-    let mut child = command.spawn().expect("psitest-rs starts");
+    let mut child = command.spawn().expect("psitestr starts");
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().expect("wait") {
@@ -53,7 +53,7 @@ fn psitest(args: &[&str], env: &[(&str, &str)]) -> Outcome {
         if start.elapsed() > Duration::from_secs(120) {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("psitest-rs {args:?} did not end in 120 s");
+            panic!("psitestr {args:?} did not end in 120 s");
         }
         std::thread::sleep(Duration::from_millis(20));
     };

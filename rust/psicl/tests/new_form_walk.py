@@ -129,7 +129,7 @@ Usage:
   PSICL_NODE=<build folder> python3 new_form_walk.py
 
 Environment:
-  PSICL_NODE        a build folder: rust/rust-node-target/release/psinode-rs,
+  PSICL_NODE        a build folder: rust/rust-node-target/release/psinoder,
                     rust/release/psibase, share/psibase/packages,
                     test-services/VerifyMirror.wasm and its -schema.json.
                     Nothing is written there            [none: must be given]
@@ -165,7 +165,7 @@ import time
 BUILD = os.environ.get('PSICL_NODE')
 if not BUILD:
     sys.exit('PSICL_NODE is not set: a build folder (see the head of rust/psicl/tests/new_form_walk.py)')
-NODE = BUILD + '/rust/rust-node-target/release/psinode-rs'
+NODE = BUILD + '/rust/rust-node-target/release/psinoder'
 PSIBASE = BUILD + '/rust/release/psibase'
 PSICL = os.environ.get('PSICL_WALK_PSICL') or BUILD + '/rust/release/psicl'
 PACKAGES = BUILD + '/share/psibase/packages'

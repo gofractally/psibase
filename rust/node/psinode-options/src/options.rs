@@ -643,7 +643,7 @@ fn parse_dbs(s: &str) -> Option<Vec<u32>> {
     s.split(',').map(|n| n.parse::<u32>().ok()).collect()
 }
 
-/// The options `psinode-rs` has and the C++ `psinode` does not. They are
+/// The options `psinoder` has and the C++ `psinode` does not. They are
 /// on the command line only, are not in `--help` (so that the help stays
 /// the C++ text), and are found only by their whole name
 /// ([`OptionDescription::exact_only`]): the C++ would keep each of them as
@@ -654,7 +654,7 @@ fn parse_dbs(s: &str) -> Option<Vec<u32>> {
 /// `--peer` is not here: the C++ takes it (it is x-admin's, see
 /// [`AdminOptions`]).
 pub fn rust_only_options() -> OptionsDescription {
-    let mut d = OptionsDescription::new("psinode-rs only");
+    let mut d = OptionsDescription::new("psinoder only");
     let mut add = |name, semantic, description: &str| {
         let mut o = option(name, "", semantic, description);
         o.exact_only = true;
@@ -771,7 +771,7 @@ impl Default for DeltaSync {
 
 /// `block-proofs`: whether the node takes blocks with the proofs of their
 /// transactions (doc/consensus/block-sections.md, section 4). Of
-/// `psinode-rs` only, and, as [`thread_options`], read from the config file
+/// `psinoder` only, and, as [`thread_options`], read from the config file
 /// too and kept when the node rewrites the file; the command line wins.
 /// Not in the host configuration document the services read.
 pub const BLOCK_PROOFS: &str = "block-proofs";
@@ -787,7 +787,7 @@ pub const BLOCK_COMPRESSION: &str = "block-compression";
 pub const BLOCK_OPTIONS: [&str; 3] = [BLOCK_COMPRESSION, BLOCK_LOG_COMPRESSION, BLOCK_PROOFS];
 
 pub fn block_proofs_options() -> OptionsDescription {
-    let mut d = OptionsDescription::new("psinode-rs only: blocks");
+    let mut d = OptionsDescription::new("psinoder only: blocks");
     let mut o = option(
         BLOCK_PROOFS,
         "",
@@ -827,20 +827,20 @@ pub const THREAD_OPTIONS: [&str; 8] = [
     "query-threads",
 ];
 
-/// Plan T32: how `psinode-rs` spreads queries over threads. Not in the C++
+/// Plan T32: how `psinoder` spreads queries over threads. Not in the C++
 /// node (each is listed in `doc/rust-node-review-notes.md`). Unlike the
-/// other options of `psinode-rs` only, these are read from the config file
+/// other options of `psinoder` only, these are read from the config file
 /// too, and the node keeps them when it rewrites the file; they are not in
 /// the host configuration document the services read (x-admin stops a node
 /// on a key it does not know). No abbreviation, as [`rust_only_options`].
 pub fn thread_options() -> OptionsDescription {
-    let mut d = OptionsDescription::new("psinode-rs only: queries and connections");
+    let mut d = OptionsDescription::new("psinoder only: queries and connections");
     let mut add = |name, semantic, description: &str| {
         let mut o = option(name, "", semantic, description);
         o.exact_only = true;
         d.add(o);
     };
-    // Not a thread option: the one other option of psinode-rs only that
+    // Not a thread option: the one other option of psinoder only that
     // the config file has too, and it is read, kept and hidden from the
     // services the same way (`LIGHT-RECORDS.md`).
     add(
@@ -886,7 +886,7 @@ pub fn thread_options() -> OptionsDescription {
     d
 }
 
-/// The help of [`rust_only_options`] and [`thread_options`]. `psinode-rs
+/// The help of [`rust_only_options`] and [`thread_options`]. `psinoder
 /// --help` does not print it; it is in `NOTES.md` and printed for
 /// `PSINODE_RS_HELP=1`.
 pub fn rust_only_help() -> String {
@@ -901,7 +901,7 @@ pub fn rust_only_help() -> String {
 }
 
 /// Everything the command line knows (C++ `desc`), and the options of
-/// `psinode-rs` only
+/// `psinoder` only
 pub fn command_line_options() -> OptionsDescription {
     let mut d = common_options();
     d.options.extend(command_only_options());
@@ -1064,7 +1064,7 @@ pub struct Options {
     /// the config file (not those that only have their default), in order
     /// of name. `logger.*` options are not listed.
     pub given: Vec<String>,
-    /// The options of `psinode-rs` only ([`rust_only_options`])
+    /// The options of `psinoder` only ([`rust_only_options`])
     pub rust: RustOnly,
 }
 
@@ -1817,7 +1817,7 @@ mod tests {
             .filter(char::is_ascii_digit)
             .collect();
         std::env::temp_dir().join(format!(
-            "psinode-rs-integ-options-{}-{thread}",
+            "psinoder-integ-options-{}-{thread}",
             std::process::id()
         ))
     }
@@ -2235,7 +2235,7 @@ mod tests {
             .config
             .keys()
             .all(|name| !THREAD_OPTIONS.iter().any(|t| name == t)));
-        // Not in the C++ help; in the help of psinode-rs's own options
+        // Not in the C++ help; in the help of psinoder's own options
         for name in THREAD_OPTIONS {
             assert!(!help_text().contains(name), "{name}");
             assert!(rust_only_help().contains(&format!("--{name} ")), "{name}");

@@ -40,7 +40,7 @@
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
 //                  (default: what the page has)
-//   PSINODE_BIN    the node to start (default the build's psinode-rs)
+//   PSINODE_BIN    the node to start (default the build's psinoder)
 //   PSINODE_ARGS   more options for the node, which are then in the hand-off's
 //                  command line (a person's start has none)
 //   BEHIND_PROXY=1 THE NODE BEHIND A PROXY, as a server runs one: the node is
@@ -1018,7 +1018,7 @@ export const partOne = async (options = {}) => {
     const ca = options.ca;
     expect(ca && fs.existsSync(path.join(ca, "ca.pem")), `PSIBASE_CA must name a CA's directory, and its certificate is not there (${ca ? path.join(ca, "ca.pem") : "PSIBASE_CA is not set"}): there is no default`);
     const password = options.password ?? "walk-one-time-password-1213";
-    const node = options.node ?? path.join(build, "rust/rust-node-target/release/psinode-rs");
+    const node = options.node ?? path.join(build, "rust/rust-node-target/release/psinoder");
     const tls = hostCertificate(chainDir, host, ca);
     // (For a walk that reads everything the node writes: every logger of the node at this filter, set as an operator
     // sets one, in the node's config file before its first start. production-secret.mjs.)

@@ -20,7 +20,7 @@ what C++ node `b` sent in the same situation:
   bad       what `a` does with an oversize message, a message at the limit,
             a malformed message, a wrong protocol version.
 
-Every node listens on a unix socket in a new /tmp/psinode-rs-p2p-* directory
+Every node listens on a unix socket in a new /tmp/psinoder-p2p-* directory
 (`a` also on one loopback TCP port chosen by the system). Every child
 process is killed by PID when the script ends, however it ends. Run it
 under a time limit as well:
@@ -222,7 +222,7 @@ class Live:
         # A Rust node serves nothing over plain HTTP on a port: with Rust
         # reference nodes `a` has its socket alone and the tcp case is not
         # run (the peer link over TLS is the node's own tests').
-        rust_reference = bool(getattr(args, 'psinode_rs', None))
+        rust_reference = bool(getattr(args, 'psinoder', None))
         port = None if rust_reference else free_port()
         if rust_reference:
             self.say('booting node a (%s), unix socket' % cap.version())
@@ -487,8 +487,8 @@ class Live:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
-    parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinode-rs-p2p-*)')
-    parser.add_argument('--psinode-rs', help='the reference nodes a and b are this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinoder-p2p-*)')
+    parser.add_argument('--psinoder', help='the reference nodes a and b are this Rust node instead of the C++ psinode of --build')
     parser.add_argument('--keep', action='store_true', help='keep the scratch directory')
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'), help='where ws-relay is')
     parser.add_argument('--test-binary', help='the built tests/live.rs binary (default: found with cargo)')
@@ -502,13 +502,13 @@ def main():
     parser.add_argument('--strict-order', action='store_true',
                         help='also require the same interleaving of service and native handshake messages')
     parser.add_argument('--time-limit', type=int, default=840, help='seconds before everything is stopped')
-    parser.add_argument('--aot-seed', default='/tmp/psinode-rs-fixtures-cache/native-aot',
+    parser.add_argument('--aot-seed', default='/tmp/psinoder-fixtures-cache/native-aot',
                         help='a compiled-service cache to copy into the scratch directory, if it exists (read only)')
     parser.add_argument('--report', help='also write the report here')
     args = parser.parse_args()
 
     if args.work is None:
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-p2p-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinoder-p2p-', dir='/tmp')
     args.work = capture_chain.socket_paths.work_path(args.work)
     args.out = os.path.join(args.work, 'out')
     # The compiled-service cache lives in the scratch directory too.

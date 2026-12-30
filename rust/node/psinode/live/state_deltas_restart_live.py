@@ -2,8 +2,8 @@
 """State deltas through a restart (doc/consensus/state-deltas.md, "Through
 a restart").
 
-  a  a psinode-rs that produces
-  b  a psinode-rs that takes a's blocks as a peer and checks every header
+  a  a psinoder that produces
+  b  a psinoder that takes a's blocks as a peer and checks every header
      against the delta it made itself
 
 Both run with PSINODE_RS_TEST_STATE_DELTA_LATE_MS: the delta thread is that
@@ -24,7 +24,7 @@ the headers it then makes name deltas b made too (b accepts the blocks and
 has a's state); a node stopped cleanly, and b however it was stopped, has
 the file and makes nothing again.
 
-  state_deltas_restart_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir>
+  state_deltas_restart_live.py --build <cmake build dir> --psinoder <binary> --work <empty dir>
 """
 import argparse
 import os
@@ -43,7 +43,7 @@ AGAIN = 'made the state delta of the head again'
 
 
 def log_count(node, text):
-    with open(os.path.join(node.dir, 'psinode-rs.log'), errors='replace') as f:
+    with open(os.path.join(node.dir, 'psinoder.log'), errors='replace') as f:
         return f.read().count(text)
 
 
@@ -71,7 +71,7 @@ def after_head_moves(node, sig, delay=0.1):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--late-ms', type=int, default=700)

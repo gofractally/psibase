@@ -202,7 +202,7 @@ fn module_at(rows: &[Vec<u8>], directory: Option<&std::path::Path>) -> String {
 }
 
 fn psitest(module: &std::path::Path) -> (i32, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(module)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -210,7 +210,7 @@ fn psitest(module: &std::path::Path) -> (i32, String) {
         .env_remove("PSITEST_TIMEOUT")
         .env_remove("PSITEST_DEBUG_MODULE")
         .spawn()
-        .expect("psitest-rs starts");
+        .expect("psitestr starts");
     let mut stderr = String::new();
     child
         .stderr
@@ -511,7 +511,7 @@ fn the_dump_of_a_block_log_row_is_the_block() {
     assert_eq!(psitest(&path), (0, String::new()));
 
     let out = dir.join("block-log.statedump");
-    let status = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
+    let status = Command::new(env!("CARGO_BIN_EXE_psitestr"))
         .arg(&wasm)
         .arg(&chain)
         .arg(&out)

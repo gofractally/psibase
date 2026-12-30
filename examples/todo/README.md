@@ -779,7 +779,7 @@ app is not installed as a package.
 ## What was run
 
 Everything in this README was run on macOS (Apple silicon), with the node
-`psinode-rs`, against the psibase branch `bytemaster/head` at `3f0d6e7e65`
+`psinoder`, against the psibase branch `bytemaster/head` at `3f0d6e7e65`
 with the deploy branch `claude/deploy-flow` merged, except what is marked
 "not run". THE FOLDER'S LAYOUT CHANGED AFTER MOST OF THIS WAS RUN (the
 settled layout: `psibase.json`, `server/`, `client/`, `cli/`, `site/`). Run

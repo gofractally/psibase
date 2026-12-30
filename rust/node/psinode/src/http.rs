@@ -8,7 +8,7 @@
 //! (`psinode_http::threads`), with its socket in that thread's set, also
 //! when the service keeps it and answers later; a posted run and its
 //! continuation by a worker of the run queue. What needs one owner lives on
-//! a thread of its own, [`hub_main`] (`psinode-rs-http`), which has a
+//! a thread of its own, [`hub_main`] (`psinoder-http`), which has a
 //! database handle and an engine write session of its own and runs
 //! `Node::run`:
 //!
@@ -400,7 +400,7 @@ fn hub_config(
     });
     // Configuration changes, restart and shutdown through x-admin: the
     // check of a new document, and what follows its write (the config file,
-    // the loggers, the producer name: on `psinode-rs-config`, not on this
+    // the loggers, the producer name: on `psinoder-config`, not on this
     // thread and never on the one that executes blocks).
     args.admin.clone().install(&mut http);
     // A shutdown request does two things, in this order: its arguments are
@@ -876,7 +876,7 @@ impl Http {
         let (started_tx, started) = std::sync::mpsc::channel();
         let (done_tx, done) = tokio::sync::oneshot::channel();
         let thread = std::thread::Builder::new()
-            .name("psinode-rs-http".into())
+            .name("psinoder-http".into())
             .spawn({
                 let executor = executor.clone();
                 let events = events_tx.clone();

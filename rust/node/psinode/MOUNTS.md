@@ -1,7 +1,7 @@
 # Mounts and `readFile`
 
 What a node lets its services read from the host's disk, in the C++ node
-(`psinode`) and in the Rust node (`psinode-rs`), and where the Rust node is
+(`psinode`) and in the Rust node (`psinoder`), and where the Rust node is
 stricter on purpose. Tracking: gofractally/psibase#2389, gap 5.
 
 Code: C++ `libraries/psibase/native/{include/psibase/Mount.hpp,src/Mount.cpp}`,
@@ -156,8 +156,8 @@ C++ node has the same exposure and, in addition, the FIFO.
 ## The Rust node's table
 
 One per process (`psinode_native::mount::install`), set by the program that
-runs the node before it runs a service: `psinode-rs` (`main.rs`) and
+runs the node before it runs a service: `psinoder` (`main.rs`) and
 `psibrowser` (`node.rs`), through `psinode::mounts::install`. The C++ node
-has it in `SharedState`/`SystemContext` (`mountpoints`). `psitest-rs` installs
+has it in `SharedState`/`SystemContext` (`mountpoints`). `psitestr` installs
 none, like the C++ `psitest`: there `readFile` returns `-1`.
 

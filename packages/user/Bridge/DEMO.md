@@ -15,7 +15,7 @@ a hash. A token goes from one to the other and back, from a terminal.
 | Process | PID in `/tmp/bridge/chains/a/psinode.pid` | PID in `/tmp/bridge/chains/b/psinode.pid` |
 | Chain id | `00000002d1d89a6c44c8a95745d71474f5241666bc48e6a0b3701836548d0de2` | `00000002353017e637e18e29a5e3393a02034c270d5d982a768fff56b222de40` |
 
-Each is one `psinode-rs` node (this tree's build) with one producer
+Each is one `psinoder` node (this tree's build) with one producer
 `prod` that signs, under BFT, booted as DevDefault with Merkle, Relay and
 Bridge. Each chain is registered on the other and each chain's producers
 have endorsed the channel for the other.

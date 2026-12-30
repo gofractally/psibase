@@ -82,7 +82,7 @@ namespace psibase
       // `testerVault(chain, 1)`): `made()` is false until
       // `unlockForDevelopment`, and it is not to be asked before. Its master
       // key is 32 random bytes, drawn here: every such vault has keys of
-      // its own, as every vault file of the Rust tester has (psitest-rs,
+      // its own, as every vault file of the Rust tester has (psitestr,
       // chain.rs), and no secret that is written down makes them.
       struct NotMade
       {

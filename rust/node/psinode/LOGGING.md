@@ -1,6 +1,6 @@
 # The node's log: the contract
 
-What `psinode-rs` logs, to where, and what of that is the same as the C++
+What `psinoder` logs, to where, and what of that is the same as the C++
 `psinode`. The C++ is `libraries/psibase/native/src/log.cpp` (Boost.Log
 1.90 underneath; the file logger is Boost's `text_file_backend`),
 `LogQueue.hpp`, `LogSocket.cpp` and `libraries/psibase_http/
@@ -85,13 +85,13 @@ format reads an attribute only as the type it is registered with
 (`psinode-config/src/log/mod.rs`, `ATTRIBUTES`; C++ `do_init`,
 `log.cpp:2704`).
 
-| Attribute | Type | Where the C++ sets it | Where `psinode-rs` sets it |
+| Attribute | Type | Where the C++ sets it | Where `psinoder` sets it |
 |---|---|---|---|
 | `Message` | string | every record | every record |
 | `Severity` | `debug` < `info` < `notice` < `warning` < `error` < `critical` | every record | the `log` level; `logging::notice`, `logging::critical` |
 | `TimeStamp` | time, UTC | every record (when it is made) | the same |
 | `Host` | string | `gethostname` | the same |
-| `Process` | string | the executable's name (`psinode`) | the same (`psinode-rs`) |
+| `Process` | string | the executable's name (`psinode`) | the same (`psinoder`) |
 | `ProcessId` | process id | every record | the same |
 | `Channel` | string | the logger object: `chain`, `block`, `consensus`, `p2p`, `http`, `service`, `transaction`; none for `loggers::generic` | the `log` target; none for target `psinode`. Other crates' records (warnings and errors only) have their module path |
 | `BlockId` | checksum | `PSIBASE_LOG_CONTEXT_BLOCK` (`ForkDb.hpp`, `blocknet.hpp`) | the same records: the node crates write `block <num> <id>: text`, `logging.rs` takes the prefix off |

@@ -151,7 +151,7 @@ impl Chain {
     /// clock, so with it a test would fail whenever its machine is busy
     /// enough. A test of the cut itself asks for it, for its own chain
     /// (a fork starts without it), and is then on the clock by its own
-    /// choice. psitest-rs only.
+    /// choice. psitestr only.
     pub fn cut_runs(&self, on: bool) {
         unsafe { tester_raw::testerCutRuns(self.chain_handle, on as u32) }
     }
@@ -159,7 +159,7 @@ impl Chain {
     /// Makes this chain's node vault (the first time) and unlocks it
     /// with the tester's fixed secret, so that a node-local service that
     /// keeps its keys in the vault can be tested. A new chain has no
-    /// vault, as a node nobody signed in to. psitest-rs only.
+    /// vault, as a node nobody signed in to. psitestr only.
     pub fn unlock_vault(&self) {
         unsafe { tester_raw::testerVault(self.chain_handle, 1) }
     }
@@ -167,7 +167,7 @@ impl Chain {
     /// Sets a typed secret of this chain's node vault (what an admin sets
     /// on a node), under its whole label, `<service>.<name>`; an empty
     /// value takes it away. The vault is one `unlock_vault` made.
-    /// psitest-rs only.
+    /// psitestr only.
     pub fn set_vault_secret(&self, label: &str, value: &[u8]) {
         unsafe {
             tester_raw::testerVaultSecret(
@@ -180,7 +180,7 @@ impl Chain {
         }
     }
 
-    /// Locks this chain's node vault. psitest-rs only.
+    /// Locks this chain's node vault. psitestr only.
     pub fn lock_vault(&self) {
         unsafe { tester_raw::testerVault(self.chain_handle, 2) }
     }

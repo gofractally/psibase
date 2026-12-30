@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Runs one test module under psitest-rs, as the build's own psitest would.
+"""Runs one test module under psitestr, as the build's own psitest would.
 
-    run_module.py --build <C++ build dir> --rs <psitest-rs> --out <dir> module.wasm [args...]
+    run_module.py --build <C++ build dir> --rs <psitestr> --out <dir> module.wasm [args...]
 
 A tester finds the packages a test chain boots from under its own
 executable's directory, so the Rust tester is copied to <out> next to a link
@@ -27,7 +27,7 @@ def main():
     opts = parser.parse_args()
     build = os.path.abspath(opts.build)
     os.makedirs(opts.out, exist_ok=True)
-    tester = os.path.join(opts.out, 'psitest-rs')
+    tester = os.path.join(opts.out, 'psitestr')
     shutil.copy2(opts.rs, tester)
     share = os.path.join(opts.out, 'share')
     if not os.path.lexists(share):

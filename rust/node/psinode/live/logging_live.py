@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A psinode-rs with file loggers: it logs, the files rotate.
+"""A psinoder with file loggers: it logs, the files rotate.
 
-  logging_live.py --psinode-rs <psinode-rs> --build <C++ build tree>
+  logging_live.py --psinoder <psinoder> --build <C++ build tree>
                   --work <scratch directory> [--time-limit SECONDS]
 
 One node on an empty database directory, its HTTP on a unix socket, three
@@ -32,7 +32,7 @@ HTTP request" record at debug). Checked:
      a rotated one.
 
 --build is for the node-local services of that build
-(share/psibase/packages): without them psinode-rs has no HTTP server, and a
+(share/psibase/packages): without them psinoder has no HTTP server, and a
 request is not a record.
 
 The admin log stream (`/native/admin/log`, LOGGING.md, section 6) is read
@@ -178,7 +178,7 @@ class Node:
         if os.path.exists(self.socketpath):
             os.remove(self.socketpath)
         # (--artifacts: the compiled services go to the scratch directory)
-        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socketpath, '--host', 'psibase.localhost',
+        argv = [self.args.psinoder, self.dir, '--insecure-test-mode', '-l', self.socketpath, '--host', 'psibase.localhost',
                 '--artifacts', os.path.join(self.args.work, 'artifacts')]
         env = dict(os.environ)
         env['PSINODE_RS_PREFIX'] = os.path.abspath(self.args.build)
@@ -424,14 +424,14 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--build', required=True, help='the C++ build tree, for its node-local services')
     parser.add_argument('--work', required=True, help='a scratch directory (short: it holds a unix socket)')
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--time-limit', type=int, default=300, help='seconds for the rotations to be seen')
     parser.add_argument('--start-limit', type=int, default=600, help='seconds for the node to answer (a first start installs its services)')
     args = parser.parse_args()
-    args.psinode_rs = os.path.abspath(args.psinode_rs)
+    args.psinoder = os.path.abspath(args.psinoder)
     args.work = os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
     try:

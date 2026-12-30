@@ -79,7 +79,7 @@ Without `PSIBROWSER_EMBED_PREFIX` the executable needs `--prefix <installation>`
 ## What was checked (2026-12-04, arm64 macOS)
 
 Against a dev chain (`psibase boot` with the dev packages) produced by a
-`psinode-rs` of this commit on `127.0.0.1:8090`:
+`psinoder` of this commit on `127.0.0.1:8090`:
 
 * headless: synced from genesis to the head, served `www`, `supervisor`
   from its own state on IPv4 and IPv6 loopback, ended with status 0 on SIGINT;

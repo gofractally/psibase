@@ -1,7 +1,7 @@
 // The service count of a transaction (doc/consensus/service-count.md), run
 // from the vectors both nodes share: doc/consensus/vectors/service-count.json.
 // This test is one wasm; the C++ node's tester (psitest) and the Rust node's
-// (psitest-rs) each run it, so each implementation's count is held to the
+// (psitestr) each run it, so each implementation's count is held to the
 // same file.
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>

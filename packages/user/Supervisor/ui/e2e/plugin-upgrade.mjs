@@ -62,7 +62,7 @@
 // removes when it ends: passed, failed, stopped by a signal or by its time limit (KEEP=1 leaves the folder, never
 // the node or the proxy, which are stopped by the pids they were started with).
 //
-//   WALK_TOOLS=<a build-shaped directory: rust/rust-node-target/release/psinode-rs, rust/release/psibase,
+//   WALK_TOOLS=<a build-shaped directory: rust/rust-node-target/release/psinoder, rust/release/psibase,
 //               share/psibase/packages>
 //   PLAYWRIGHT=<a directory that holds node_modules/playwright-core>
 //   [IPFS_PSI=<Ipfs.psi>]             installed over the booted one before the walk (the file store that tells
@@ -116,8 +116,8 @@ const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
 delete process.env.WALK_BROWSER;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tree = path.resolve(here, "../../../../..");
-if (!TOOLS || !fs.existsSync(path.join(TOOLS, "rust/rust-node-target/release/psinode-rs")) || !PLAYWRIGHT || !fs.existsSync(path.join(PLAYWRIGHT, "node_modules/playwright-core"))) {
-    console.error("not started: WALK_TOOLS names a build-shaped directory with psinode-rs, PLAYWRIGHT a directory that holds node_modules/playwright-core (see the top of this file)");
+if (!TOOLS || !fs.existsSync(path.join(TOOLS, "rust/rust-node-target/release/psinoder")) || !PLAYWRIGHT || !fs.existsSync(path.join(PLAYWRIGHT, "node_modules/playwright-core"))) {
+    console.error("not started: WALK_TOOLS names a build-shaped directory with psinoder, PLAYWRIGHT a directory that holds node_modules/playwright-core (see the top of this file)");
     process.exit(2);
 }
 for (const [name, file] of [["IPFS_PSI", process.env.IPFS_PSI], ["SUPERVISOR_PSI", process.env.SUPERVISOR_PSI]])

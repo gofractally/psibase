@@ -1084,7 +1084,7 @@ TEST_CASE("the merger: an id in the other letter case names nothing",
 
 // Not a test: writes the block deltas of the made-up chain, one file a
 // block, for the two nodes' tools to be run on the same directory and
-// compared (psibase-delta-merge and psinode-rs-delta-merge print the
+// compared (psibase-delta-merge and psinoder-delta-merge print the
 // same lines and write the same files):
 //
 //   PSIBASE_DELTA_CHAIN_DIR=DIR PSIBASE_DELTA_CHAIN_BLOCKS=200 \

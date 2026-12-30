@@ -53,7 +53,7 @@ are on one chain with one producer, e and f boot chains of their own):
      node started again on the same directory follows or produces, and
      the two have one state
 
-  delta_join_live.py --build <cmake build dir> --psinode-rs <binary> --work <empty dir> [--phases a,b,c,d,e,f,s]
+  delta_join_live.py --build <cmake build dir> --psinoder <binary> --work <empty dir> [--phases a,b,c,d,e,f,s]
 
 The build directory gives `rust/release/psibase` and
 `share/psibase/packages`. Nothing listens on TCP: every node is reached
@@ -81,7 +81,7 @@ SPAN = FAN_OUT ** LOWEST_LEVEL
 
 
 class Node(PlainNode):
-    """A psinode-rs in its directory; `extra` are more arguments of every
+    """A psinoder in its directory; `extra` are more arguments of every
     start."""
 
     def __init__(self, live, name, producer=False, peers=(), extra=()):
@@ -89,12 +89,12 @@ class Node(PlainNode):
         self.live = live
         self.extra = list(extra)
         self.env = dict(live.env)
-        self.log_path = os.path.join(self.dir, 'psinode-rs.log')
+        self.log_path = os.path.join(self.dir, 'psinoder.log')
         self._api = None
 
     def spawn(self, extra=(), env=None, peers=None):
         """Starts the process and does not wait for it."""
-        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
+        argv = [self.args.psinoder, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
                 '--reconnect-seconds', '1', '--artifacts', os.path.join(self.live.args.work, 'artifacts')]
         if self.producer:
             argv += ['-p', self.name]
@@ -191,7 +191,7 @@ class Live:
         """A new directory for the nodes of a chain."""
         work = os.path.join(self.args.work, name)
         os.makedirs(work)
-        self.chain_args = argparse.Namespace(work=work, psinode_rs=self.args.psinode_rs, build=self.args.build)
+        self.chain_args = argparse.Namespace(work=work, psinoder=self.args.psinoder, build=self.args.build)
 
     def node(self, name, **kw):
         node = Node(self, name, **kw)
@@ -860,7 +860,7 @@ JOIN_UNFINISHED = 'this database holds a join by deltas that did not finish: sta
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
-    parser.add_argument('--psinode-rs', required=True)
+    parser.add_argument('--psinoder', required=True)
     parser.add_argument('--work', required=True)
     parser.add_argument('--keep', action='store_true', help='keep the node directories after a run that passed')
     parser.add_argument('--phases', default='a,b,c,d,e,f,s')
@@ -871,7 +871,7 @@ def main():
     parser.add_argument('--rate', type=int, default=3000000)
     args = parser.parse_args()
     args.build = os.path.abspath(args.build)
-    args.psinode_rs = os.path.abspath(args.psinode_rs)
+    args.psinoder = os.path.abspath(args.psinoder)
     args.work = os.path.abspath(args.work)
     os.makedirs(args.work, exist_ok=True)
     if os.listdir(args.work):

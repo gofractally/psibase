@@ -70,7 +70,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(
-            "psinode-rs-integ-unlock-wakes-{}-{}",
+            "psinoder-integ-unlock-wakes-{}-{}",
             name,
             std::process::id()
         ));

@@ -1,4 +1,4 @@
-# psitest-rs: progress
+# psitestr: progress
 
 Task T30 of `doc/rust-node-port-plan.md`. Branch `rust-node-psitest`,
 worktree `~/psibase-rust-psitest`. Everything is in `NOTES.md`; this file
@@ -21,7 +21,7 @@ says where the work stands.
 5. Rust service tests through `cargo-psibase test --psitest=...`: two
    crates, equal.
 6. Snapshots: `create-snapshot` byte-identical; `load-snapshot` under
-   `psitest-rs` gives a directory `psinode-rs` starts from.
+   `psitestr` gives a directory `psinoder` starts from.
 7. `cargo test`, clippy `-D warnings` for `psitest`, `psinode-native`,
    `psinode-vm`.
 

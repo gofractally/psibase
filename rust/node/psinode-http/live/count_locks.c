@@ -5,7 +5,7 @@
 //
 //   cc -O2 -dynamiclib -o count_locks.dylib count_locks.c
 //   DYLD_INSERT_LIBRARIES=count_locks.dylib COUNT_LOCKS_FILE=/tmp/x.locks \
-//       COUNT_LOCKS_SITES=http- psinode-rs ...
+//       COUNT_LOCKS_SITES=http- psinoder ...
 //
 // macOS only (dyld interposing). What is counted:
 //

@@ -64,7 +64,7 @@ CA=$PSIBASE_CA/ca.pem
 PORT_OPEN=${PORT_OPEN:-8841}; PORT_CLOSED=${PORT_CLOSED:-8843}
 OPEN=open.localhost; CLOSED=closed.localhost
 PSIBASE=$BUILD/rust/release/psibase
-NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinoder}
 CARRY=${CARRY:-$BUILD/carrier-target/aarch64-apple-darwin/release/carry}
 [ -f "$CA" ] || { echo "no developer certificate authority at $PSIBASE_CA" >&2; exit 1; }
 

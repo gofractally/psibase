@@ -20,11 +20,11 @@ The node boots a chain and is given a second node as a peer, requests that
 succeed and fail, and transactions that succeed and fail, so that the
 records have the attributes of every channel.
 
-Everything is in a new /tmp/psinode-rs-prover-* directory; nodes listen on
+Everything is in a new /tmp/psinoder-prover-* directory; nodes listen on
 unix sockets in it; every child is killed by PID at the end.
 
   perl -e 'alarm 590; exec @ARGV' python3 psinode-config/capture/log_capture.py \\
-      --build "$PSINODE_CPP_BUILD" --out /tmp/psinode-rs-prover-logs \\
+      --build "$PSINODE_CPP_BUILD" --out /tmp/psinoder-prover-logs \\
       --reduce psinode-config/fixtures/log
 """
 import argparse
@@ -177,11 +177,11 @@ class Capture:
     def __init__(self, args):
         self.args = args
         self.build = os.path.abspath(args.build)
-        # The node whose log is captured: the Rust node when --psinode-rs
+        # The node whose log is captured: the Rust node when --psinoder
         # names it (the fixtures are then what that node wrote: regression
         # vectors, not a comparison with another node).
-        self.psinode = os.path.abspath(args.psinode_rs) if args.psinode_rs else os.path.join(self.build, 'psinode')
-        if args.psinode_rs:
+        self.psinode = os.path.abspath(args.psinoder) if args.psinoder else os.path.join(self.build, 'psinode')
+        if args.psinoder:
             # (where the Rust node finds the packages and services of the build)
             os.environ['PSINODE_RS_PREFIX'] = self.build
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
@@ -391,7 +391,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True)
     parser.add_argument('--out', required=True, help='directory for the full capture')
-    parser.add_argument('--psinode-rs', help='capture from this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--psinoder', help='capture from this Rust node instead of the C++ psinode of --build')
     parser.add_argument('--work')
     parser.add_argument('--keep', action='store_true')
     parser.add_argument('--seconds', type=int, default=12, help='how long the workload goes on after it is set up')
@@ -400,13 +400,13 @@ def main():
     parser.add_argument('--keep-one-in', type=int, default=4)
     parser.add_argument('--max-probe', type=int, default=12000)
     parser.add_argument('--time-limit', type=int, default=560)
-    parser.add_argument('--aot-cache', default='/tmp/psinode-rs-prover-cache/native-aot')
+    parser.add_argument('--aot-cache', default='/tmp/psinoder-prover-cache/native-aot')
     args = parser.parse_args()
     if args.reduce_only:
         reduce(os.path.abspath(args.out), os.path.abspath(args.reduce), args.keep_one_in, args.max_probe)
         return
     if args.work is None:
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-prover-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinoder-prover-', dir='/tmp')
     args.work = os.path.realpath(args.work)
     os.makedirs(args.aot_cache, exist_ok=True)
     os.environ['PSIBASE_NATIVE_AOT_CACHE'] = args.aot_cache

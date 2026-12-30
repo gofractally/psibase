@@ -2,7 +2,7 @@
 //! up to `run`): the command line, the config file as options, the host
 //! configuration and its JSON, and the rewriting of the config file (plan
 //! task T22). The node that runs with them is `rust/node/psinode` (binary
-//! `psinode-rs`); this crate needs no engine.
+//! `psinoder`); this crate needs no engine.
 //!
 //! | Module | C++ |
 //! |---|---|

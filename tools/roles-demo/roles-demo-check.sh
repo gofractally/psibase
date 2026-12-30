@@ -6,7 +6,7 @@
 #   roles-demo-check.sh <build-dir> <scratch-dir> <port>
 #
 #   <build-dir>    a finished build, as tools/page-load/boot-chain.sh takes it:
-#                  rust/release/psibase, rust/rust-node-target/release/psinode-rs,
+#                  rust/release/psibase, rust/rust-node-target/release/psinoder,
 #                  share/psibase/packages
 #   <scratch-dir>  a directory that does not exist yet (or is empty). This
 #                  script makes it, keeps everything of the run in it (the
@@ -92,7 +92,7 @@ case "$PORT" in ''|*[!0-9]*) refuse "the port is a number: $PORT ($USAGE)" ;; es
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || refuse "no such port: $PORT"
 CLI=$BUILD/rust/release/psibase
 [ -x "$CLI" ] || refuse "no psibase command at $CLI"
-[ -n "${PSINODE_BIN:-}" ] || [ -x "$BUILD/rust/rust-node-target/release/psinode-rs" ] || refuse "no node at $BUILD/rust/rust-node-target/release/psinode-rs"
+[ -n "${PSINODE_BIN:-}" ] || [ -x "$BUILD/rust/rust-node-target/release/psinoder" ] || refuse "no node at $BUILD/rust/rust-node-target/release/psinoder"
 [ -d "$BUILD/share/psibase/packages" ] || refuse "no packages at $BUILD/share/psibase/packages"
 # (Empty unless ROLES_DEMO_PACKAGES is set: then the demo installs nothing, and no file is looked for.)
 PKGS=${ROLES_DEMO_PACKAGES:-}

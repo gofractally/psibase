@@ -7,7 +7,7 @@
 //! |---|---|
 //! | [`Schedule`] | The rule alone: no file, no thread. Given the sizes and ids of the deltas, which stand in the set at each checkpoint, which merges are decided and where each takes its place |
 //! | [`set_directory`] | The delta set as one IPFS directory block; its sha256 is the set id |
-//! | [`Merger`] | The schedule with the files: runs the merges, a chunk at a time for the long ones, writes each merged delta under its id, the set of each checkpoint, and its own state. One owner, one thread (`state_delta_merger.rs` in a node; `psinode-rs-delta-merge` over a directory of files) |
+//! | [`Merger`] | The schedule with the files: runs the merges, a chunk at a time for the long ones, writes each merged delta under its id, the set of each checkpoint, and its own state. One owner, one thread (`state_delta_merger.rs` in a node; `psinoder-delta-merge` over a directory of files) |
 //!
 //! PROVISIONAL, not approved by the owner: the merge rate R (the third
 //! parameter) defaults to 100,000,000 bytes a block. The three

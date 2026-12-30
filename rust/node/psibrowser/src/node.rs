@@ -266,7 +266,7 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
             env.package_path().display()
         )
     })?;
-    // As `psinode-rs`'s main: the config file may use these.
+    // As `psinoder`'s main: the config file may use these.
     std::env::set_var("PREFIX", &env.prefix);
     std::env::set_var("PSIBASE_DATADIR", env.prefix.join("share").join("psibase"));
     admin_enrolment_password(config)?;

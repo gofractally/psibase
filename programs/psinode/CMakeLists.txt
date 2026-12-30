@@ -3,7 +3,7 @@
 # top CMakeLists.txt). Without it this directory registers the tests of the
 # Python helpers that start no node and copies the config template (at the
 # end), and nothing else; the Rust node's entries (rust/CMakeLists.txt) run
-# the node tests of tests/ on psinode-rs.
+# the node tests of tests/ on psinoder.
 if(PSIBASE_BUILD_CPP_NODE)
     if(ENABLE_SSL)
         if (BUILD_STATIC)

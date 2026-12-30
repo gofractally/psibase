@@ -6,7 +6,7 @@ of `programs/psinode/main.cpp`, listen specs, the host configuration and
 its JSON, and the rewriting of the config file. Plan task T22, with
 `../psinode-config` (config file, loggers).
 
-This crate was `rust/node/psinode` on branch `rust-node`, when `psinode-rs` was
+This crate was `rust/node/psinode` on branch `rust-node`, when `psinoder` was
 the program that printed its configuration. The node is `rust/node/psinode` now
 (node workspace) and uses this crate as a library; **the notes of both are
 one document: `../psinode/NOTES.md`**. In it:
@@ -15,7 +15,7 @@ one document: `../psinode/NOTES.md`**. In it:
   line rules, the value forms, the environment, the files, the
   configuration document, rewriting;
 * "The binary": what the node does with each option, and the options of
-  `psinode-rs` only (they are in this crate's table as exact-only entries);
+  `psinoder` only (they are in this crate's table as exact-only entries);
 * "How the C++ configuration is observed" and "Results of the option check
   against the C++ node": the differential check (`capture/config_check.py`,
   `capture/config_corpus.py`) and what it found (`fixtures/`);

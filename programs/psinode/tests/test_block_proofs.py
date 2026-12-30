@@ -5,7 +5,7 @@
 # signed transactions, reaches the same state as a node that takes whole
 # blocks, and receives fewer bytes of blocks.
 #
-# For psinode-rs only: the C++ node has no such option.
+# For psinoder only: the C++ node has no such option.
 
 from psinode import Cluster, PrivateKey
 from services import Accounts, AuthSig

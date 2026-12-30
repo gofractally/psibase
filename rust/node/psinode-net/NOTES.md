@@ -38,14 +38,14 @@ perl -e 'alarm 570; exec @ARGV' python3 psinode-net/live/p2p_live.py \
       --build <home>/psibase-cpp-reference --time-limit 540
 ```
 
-The live script makes a new `/tmp/psinode-rs-p2p-*` directory for
+The live script makes a new `/tmp/psinoder-p2p-*` directory for
 everything (node databases, the compiled-service cache, recordings), gives
 every node a unix socket inside it and node `a` one loopback TCP port chosen
 by the system, kills every child by PID however it ends, lists any process
 whose command line still names the directory (and fails if there is one),
 and deletes the directory on success (`--keep` keeps it). It copies the
 compiled-service cache of earlier capture runs
-(`/tmp/psinode-rs-fixtures-cache/native-aot`) into its own directory if that
+(`/tmp/psinoder-fixtures-cache/native-aot`) into its own directory if that
 exists; this only saves compile time. The three live tests can also be run
 by hand against any node: see the head of `tests/live.rs`.
 

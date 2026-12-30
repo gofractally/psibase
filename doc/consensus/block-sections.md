@@ -1107,7 +1107,7 @@ Rust node; each must hold in the C++ node too.
 | The state checksum (`StateChecksum`, `on_state_checksum`, the snapshot signatures) | the roots of the service and native databases (0 and 2) only | the block log is not in it; nothing to do |
 | `BlockMessage`, `BlockHeaderMessage`, snapshot messages between peers | `SignedBlock` | PSSZ (section 1); the node inflates the row and packs the block (`ForkDb::get`) |
 | A snapshot file (`psibase create-snapshot`, with or without `--blocks`) | rows of the block log | **the PSSZ of the `Block`, as before**: the writer inflates each row (`create_snapshot.rs`, `write_db` and `header_only`), the loader stores each block in its own form (`load_snapshot.rs`). A file is the same bytes whichever node wrote it. |
-| `psinode-rs --dump-state` with database 3 | rows of the block log | the PSSZ of the `Block` (`status.rs`); the default dump is databases 0 and 2 |
+| `psinoder --dump-state` with database 3 | rows of the block log | the PSSZ of the `Block` (`status.rs`); the default dump is databases 0 and 2 |
 | `truncate-block-log` | whether a row holds more than its header | compares blocks, not rows |
 | State deltas | the writes to the `service` and `native` databases | the block log is in no delta (`header-v2.md`, section 5); the rewriting of a row is not a write a delta sees |
 

@@ -1,4 +1,4 @@
-//! `psinode-rs-load-snapshot DATABASE SNAPSHOT-FILE`: the native equivalent
+//! `psinoder-load-snapshot DATABASE SNAPSHOT-FILE`: the native equivalent
 //! of `psibase load-snapshot` (a wasm program that the C++ `psitest` runs;
 //! `psitest` is not ported). See `psinode::load_snapshot`.
 //!
@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: psinode-rs-load-snapshot [--artifacts DIR|none] DATABASE SNAPSHOT-FILE";
+const USAGE: &str = "Usage: psinoder-load-snapshot [--artifacts DIR|none] DATABASE SNAPSHOT-FILE";
 
 fn main() {
     let mut positional: Vec<String> = Vec::new();

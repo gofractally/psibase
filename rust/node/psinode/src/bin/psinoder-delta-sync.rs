@@ -1,4 +1,4 @@
-//! `psinode-rs-delta-sync DATABASE ADDRESS`: brings a database to one
+//! `psinoder-delta-sync DATABASE ADDRESS`: brings a database to one
 //! block below the head of the node at `ADDRESS` (`host:port` of its HTTP
 //! listener, or the path of its unix socket) by taking every block's state delta from the node's stream and applying it. No
 //! service runs. See `psinode::delta_sync`.
@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 const USAGE: &str =
-    "Usage: psinode-rs-delta-sync [--host NAME] [--trusted-head BLOCK-ID] [--batch DELTAS] [--fetch-each] [--block-deltas] DATABASE ADDRESS";
+    "Usage: psinoder-delta-sync [--host NAME] [--trusted-head BLOCK-ID] [--batch DELTAS] [--fetch-each] [--block-deltas] DATABASE ADDRESS";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");

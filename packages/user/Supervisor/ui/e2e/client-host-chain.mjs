@@ -33,7 +33,7 @@
 //   The rest of the environment is passed on to the walk, or to the program, as it is (CHROME, SHOTS, CONSOLE,
 //   HELD_CAP_MS, ...).
 //
-// THE BUILD FOLDER holds rust/rust-node-target/release/psinode-rs, rust/release/psibase and share/psibase/packages
+// THE BUILD FOLDER holds rust/rust-node-target/release/psinoder, rust/release/psibase and share/psibase/packages
 // (DevDefault with the Genesis package, so the network bills; XSignup, XIndex and XEvents for the node itself).
 //
 // THE SHARED LIBRARY'S BUILT ENTRY, common-lib's dist/tapos.js in this tree (the library's build makes it), is what
@@ -95,7 +95,7 @@ const host = process.env.PSIBASE_HOST ?? "clienthost.localhost";
 const walkFile = path.join(here, "client-host.mjs");
 /** What is run on the chain, in words: the walk, or the program in its place. */
 const whatRuns = program ? "the program" : "the walk";
-const tools = { node: path.join(build, "rust/rust-node-target/release/psinode-rs"), psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages") };
+const tools = { node: path.join(build, "rust/rust-node-target/release/psinoder"), psibase: path.join(build, "rust/release/psibase"), packages: path.join(build, "share/psibase/packages") };
 // The node's head is one packed record: it is read by the shared library's own reader, which is the format library's.
 // A plain node loads no source that takes the format library, so the reader comes from the library's BUILT entry
 // `./tapos` (replay-modes.mjs beside this file takes it the same way).

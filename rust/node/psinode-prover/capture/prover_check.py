@@ -33,14 +33,14 @@ the C++ side the same question:
             on the token through Rust's PKCS11Prover is applied by a C++
             node.
 
-Every node has a new database directory under a new /tmp/psinode-rs-prover-*
+Every node has a new database directory under a new /tmp/psinoder-prover-*
 work directory and listens only on a unix socket inside it. Every child is
 killed by PID at the end, whatever happens; the script fails if a process
 naming the work directory is left.
 
   cargo build -p psinode-prover --features pkcs11 -p psinode-difftest
   perl -e 'alarm 880; exec @ARGV' python3 psinode-prover/capture/prover_check.py \\
-      --build "$PSINODE_CPP_BUILD" --out /tmp/psinode-rs-prover-out
+      --build "$PSINODE_CPP_BUILD" --out /tmp/psinoder-prover-out
 """
 import argparse
 import hashlib
@@ -81,11 +81,11 @@ class Check:
     def __init__(self, args):
         self.args = args
         self.build = os.path.abspath(args.build)
-        # The node that signs: the Rust node when --psinode-rs names it
+        # The node that signs: the Rust node when --psinoder names it
         # (the fixtures are then what that node signed: regression
         # vectors, not a comparison with another node).
-        self.psinode = os.path.abspath(args.psinode_rs) if args.psinode_rs else os.path.join(self.build, 'psinode')
-        if args.psinode_rs:
+        self.psinode = os.path.abspath(args.psinoder) if args.psinoder else os.path.join(self.build, 'psinode')
+        if args.psinoder:
             # (where the Rust node finds the packages and services of the build)
             os.environ['PSINODE_RS_PREFIX'] = self.build
         self.psibase = os.path.join(self.build, 'rust', 'release', 'psibase')
@@ -497,7 +497,7 @@ class Check:
         # node answers its claim, lists it and signs with it; there is no
         # config line to read, and its public key is as the vault gives it
         # (not compressed). A key of any other kind still gets its line.
-        vault_kinds = ('verify-r1',) if self.args.psinode_rs else ()
+        vault_kinds = ('verify-r1',) if self.args.psinoder else ()
         for service in ('verify-k1', 'verify-r1', 'verify-br1'):
             lines_before = self.config_keys(a)
             ok, claims = self.new_key(a, {'service': service})
@@ -899,8 +899,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--out', required=True, help='directory for the results')
-    parser.add_argument('--psinode-rs', help='run the check with this Rust node instead of the C++ psinode of --build')
-    parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinode-rs-prover-*)')
+    parser.add_argument('--psinoder', help='run the check with this Rust node instead of the C++ psinode of --build')
+    parser.add_argument('--work', help='directory for node databases (default: a new /tmp/psinoder-prover-*)')
     parser.add_argument('--keep', action='store_true', help='keep the work directory')
     parser.add_argument('--tools', default=os.path.join(REPO, 'rust', 'node', 'target', 'debug'),
                         help='where prover-tool and p2p-tap are')
@@ -910,12 +910,12 @@ def main():
     parser.add_argument('--sign-rounds', type=int, default=5)
     parser.add_argument('--blocks-per-key', type=int, default=6)
     parser.add_argument('--time-limit', type=int, default=840, help='seconds before everything is stopped')
-    parser.add_argument('--aot-cache', default='/tmp/psinode-rs-prover-cache/native-aot',
+    parser.add_argument('--aot-cache', default='/tmp/psinoder-prover-cache/native-aot',
                         help='compiled-service cache shared by the nodes of every run')
     args = parser.parse_args()
 
     if args.work is None:
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-prover-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinoder-prover-', dir='/tmp')
     args.work = os.path.realpath(args.work)
     os.makedirs(args.aot_cache, exist_ok=True)
     os.environ['PSIBASE_NATIVE_AOT_CACHE'] = args.aot_cache

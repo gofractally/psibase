@@ -18,7 +18,7 @@
 # node yourself (`kill $(cat <chain-dir>/psinode.pid)`) before running it
 # again for the same directory.
 #   BUILD  the build directory (default ~/psibase-tokens-build)
-#   PSINODE_BIN  the node to start (default the build's psinode-rs, as a
+#   PSINODE_BIN  the node to start (default the build's psinoder, as a
 #                test node: see boot-chain.sh)
 #   PSIBASE_HOST  the network's host name (default psibase.localhost); give each
 #                 test network its own, e.g. mynet.localhost, so a browser's
@@ -46,7 +46,7 @@ refuse() { echo "demo-chain.sh: $1" >&2; exit 3; }
 # (Compared with the directory as it is named and as it resolves: /tmp is /private/tmp on a Mac.)
 REAL=$( (cd "$CHAIN" 2>/dev/null && pwd -P) || echo "$CHAIN")
 RUNNING=$(ps -axo pid=,command= | awk -v dir="${CHAIN%/}" -v real="$REAL" -v host="$HOST" '
-    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinode-rs") next
+    { exe = $2; sub(/.*\//, "", exe); if (exe != "psinode" && exe != "psinoder") next
       for (i = 3; i <= NF; i++) {
           d = $i; sub(/\/+$/, "", d)
           if (d == dir || d == real) { print "pid " $1 " runs with the directory " $i; next }

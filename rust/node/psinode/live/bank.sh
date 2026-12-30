@@ -3,7 +3,7 @@
 # this checkout. From anywhere. What may be set in the environment:
 #   BANK_PREFIX  a CMake build directory: share/psibase/packages and
 #                rust/release/psibase            (default: <repo>/build)
-#   BANK_BIN     the directory of psinode-rs and its tools
+#   BANK_BIN     the directory of psinoder and its tools
 #                                (default: <repo>/rust/node/target/release)
 #   BANK_TOOL    psibase-bank (default: <repo>/rust/target/release/psibase-bank)
 #   BANK_CACHE   compiled services, kept between runs

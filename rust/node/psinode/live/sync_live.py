@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The M1 gate (doc/rust-node-port-plan.md, T17): `psinode-rs` against live
+"""The M1 gate (doc/rust-node-port-plan.md, T17): `psinoder` against live
 C++ nodes.
 
 C++ nodes are booted from an existing build (never written to) in a new
-scratch directory `/tmp/psinode-rs-integ-*`, every node on a unix socket
+scratch directory `/tmp/psinoder-integ-*`, every node on a unix socket
 inside it. The Rust node is started as the C++ test harness starts a C++
 node (a config file in its database directory with a logger section, the
 same command line, `--peer` for its peers); it connects to the C++ nodes,
@@ -50,7 +50,7 @@ Phases (one chain each; run them one at a time, each under a time limit):
 
   snapshot (plan T26) One C++ producer with signed state checkpoints. At a
            few hundred blocks `psibase create-snapshot` of its directory.
-           1. file: `psinode-rs-load-snapshot` loads it into an empty Rust
+           1. file: `psinoder-load-snapshot` loads it into an empty Rust
               database; the state is compared with what the C++
               `load-snapshot` loads; corrupted files go to both tools and
               what they say is compared; the Rust node then follows;
@@ -71,7 +71,7 @@ Phases (one chain each; run them one at a time, each under a time limit):
            nodes receive one from Rust nodes; create-snapshot at the end.
 
   produce  (plan T23) A chain booted and produced by a Rust node
-           (`psinode-rs -p a`, driven through its HTTP like a C++ node:
+           (`psinoder -p a`, driven through its HTTP like a C++ node:
            `psibase boot`, push_transaction, the key endpoint). It dials
            two C++ nodes: one follows from genesis, one starts late and
            syncs the whole chain. The capture's `single` activity
@@ -138,10 +138,10 @@ Phases (one chain each; run them one at a time, each under a time limit):
            an endless loop cut off on a worker while the node goes on;
            SIGTERM with a run in flight.
 
-  snapshot-make  (gap 12) `psinode-rs-create-snapshot` against `psibase
+  snapshot-make  (gap 12) `psinoder-create-snapshot` against `psibase
            create-snapshot` on the directories of a C++ producer, a C++
            follower and a Rust follower, byte for byte; the Rust-made file
-           loaded by both load programs; `psinode-rs-truncate-block-log`
+           loaded by both load programs; `psinoder-truncate-block-log`
            of a Rust and of a C++ node's directory (the log before and
            after, read by both nodes' tools); empty C++ and Rust nodes
            behind the truncated nodes are sent a snapshot; a Rust node
@@ -414,8 +414,8 @@ def ws_read_until_closed(s, timeout, answer_close=True):
 # The config file a Rust node is given: the one the C++ test harness writes
 # for a C++ node (programs/psinode/tests/psinode.py, `_default_config`), with
 # the logger the C++ nodes of this script have (LOG_FORMAT, the capture's
-# filter). Its three options have no subsystem in psinode-rs yet and are
-# reported in its log as "not implemented in psinode-rs yet".
+# filter). Its three options have no subsystem in psinoder yet and are
+# reported in its log as "not implemented in psinoder yet".
 RS_CONFIG = '''# psinode config
 mount  = $PSIBASE_DATADIR/packages
 
@@ -427,7 +427,7 @@ type   = console
 filter = %s
 format = %s
 '''
-NOT_IMPLEMENTED = 'not implemented in psinode-rs yet'
+NOT_IMPLEMENTED = 'not implemented in psinoder yet'
 
 
 # The cost of the row that records a transaction that is not sequenced
@@ -440,11 +440,11 @@ EXPIRED_RECORD_ROWS_REMOVED = (0, RECORD_ROW_COST, 2 * RECORD_ROW_COST)
 
 
 class RustNode:
-    """A psinode-rs process on a database directory, started as the C++ test
+    """A psinoder process on a database directory, started as the C++ test
     harness starts a C++ node: a `config` file in the directory, `-l
     <dir>/socket --host psibase.localhost --p2p` on the command line; and
     `--peer <url>` for each peer, which the C++ takes too (x-admin reads
-    it). Only the last line of options is psinode-rs's own."""
+    it). Only the last line of options is psinoder's own."""
 
     def __init__(self, live, scenario, name, peers, extra=None, sync=None, env=None, hosts=(), p2p=True):
         self.live = live
@@ -452,8 +452,8 @@ class RustNode:
         self.dir = os.path.join(live.work, scenario, name)
         os.makedirs(self.dir, exist_ok=True)
         self.socketpath = socket_paths.socket_path(os.path.join(self.dir, 'socket'))
-        self.logpath = os.path.join(self.dir, 'psinode-rs.log')
-        self.outpath = os.path.join(self.dir, 'psinode-rs.out')
+        self.logpath = os.path.join(self.dir, 'psinoder.log')
+        self.outpath = os.path.join(self.dir, 'psinoder.out')
         self.peers = list(peers)
         self.extra = list(extra or [])
         self.sync = sync
@@ -468,14 +468,14 @@ class RustNode:
                 f.write(RS_CONFIG % ('database-sync = %s\n' % sync if sync else '', cc.LOG_FILTER, LOG_FORMAT))
 
     def start(self):
-        argv = [self.live.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socketpath]
+        argv = [self.live.psinoder, self.dir, '--insecure-test-mode', '-l', self.socketpath]
         for host in self.hosts:
             argv += ['--host', host]
         argv += ['--host', 'psibase.localhost'] + (['--p2p'] if self.p2p else [])
         for peer in self.peers:
             argv += ['--peer', peer]
         argv += ['--status-interval', '1', '--reconnect-seconds', '2', '--artifacts', self.live.rs_artifacts]
-        # More options for every psinode-rs of the run (plan T32: service-threads and the thread options)
+        # More options for every psinoder of the run (plan T32: service-threads and the thread options)
         argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
         argv += self.extra
         env = dict(os.environ)
@@ -614,7 +614,7 @@ class RustNode:
         return out
 
     def dump(self, path, dbs='0,2'):
-        r = subprocess.run([self.live.psinode_rs, self.dir, '--dump-state', path, '--dump-dbs', dbs,
+        r = subprocess.run([self.live.psinoder, self.dir, '--dump-state', path, '--dump-dbs', dbs,
                             '--artifacts', 'none'],
                            capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
@@ -623,8 +623,8 @@ class RustNode:
 
 
 # The nodes this script names "C++" (ca, cb, the "C++ producer", ...) run
-# the executable of --cpp-psinode. Without that option they run psinode-rs
-# like every other node (cc.Capture: the node of a run with --psinode-rs is
+# the executable of --cpp-psinode. Without that option they run psinoder
+# like every other node (cc.Capture: the node of a run with --psinoder is
 # the Rust node), and what the script prints and records says so: a run of
 # Rust nodes alone is not a run against a C++ node.
 CPP_ROLE = 'Rust-as-C++'
@@ -661,7 +661,7 @@ class RoleNamingOutput:
 class Live(cc.Capture):
     def __init__(self, args):
         super().__init__(args)
-        self.psinode_rs = os.path.abspath(args.psinode_rs)
+        self.psinoder = os.path.abspath(args.psinoder)
         # What the nodes the script calls C++ run
         self.cpp_is_rust = not args.cpp_psinode
         if args.cpp_psinode:
@@ -673,7 +673,7 @@ class Live(cc.Capture):
         else:
             print('NO C++ NODE IN THIS RUN: --cpp-psinode was not given, so every node runs %s. The nodes the script '
                   'names as the C++ side (ca, cb, ..., "the C++ producer") are printed and recorded as "%s".'
-                  % (self.psinode_rs, CPP_ROLE), flush=True)
+                  % (self.psinoder, CPP_ROLE), flush=True)
             sys.stdout = RoleNamingOutput(sys.stdout)
         self.rs_artifacts = os.path.join(self.work, 'rs-artifacts')
         self.checks = []
@@ -743,7 +743,7 @@ class Live(cc.Capture):
     def tester_statedump(self, directory, path, dbs=('0', '2')):
         """The databases of a stopped node's directory, read by state-dump.wasm
         under the build's tester (--tester): the C++ psitest in a build that
-        chose it, psitest-rs in every other. Under psitest-rs a Rust node's
+        chose it, psitestr in every other. Under psitestr a Rust node's
         directory is read by the node's own storage code a second time, not
         by C++ code."""
         tool = self.args.state_dump
@@ -1214,7 +1214,7 @@ class Live(cc.Capture):
         node.push_transaction = push
 
     def rs_producer(self, cluster, name, peers=(), extra=(), start=True, listen=(), producer=True, env=None):
-        """A psinode-rs process that produces as `name`, driven through the
+        """A psinoder process that produces as `name`, driven through the
         C++ test harness's Node (programs/psinode/tests/psinode.py): the
         same command line as a C++ node (`-p name`, `--p2p`), its HTTP on
         the unix socket (and on `listen`). Its peers (`--peer`) are dialled
@@ -1225,7 +1225,7 @@ class Live(cc.Capture):
             argv += ['--peer', peer]
         argv += ['--reconnect-seconds', '1', '--artifacts', self.rs_artifacts] + list(extra)
         argv += os.environ.get('PSINODE_RS_EXTRA', '').split()
-        node = psinode.Node(executable=self.psinode_rs, dir=os.path.join(cluster.dir, name), hostname=name,
+        node = psinode.Node(executable=self.psinoder, dir=os.path.join(cluster.dir, name), hostname=name,
                             producer=name if producer else None, listen=list(listen),
                             log_filter=cc.LOG_FILTER, log_format=LOG_FORMAT,
                             env=cc.admin_env(listen, dict({'PSINODE_RS_PREFIX': self.build}, **(env or {}))),
@@ -2558,7 +2558,7 @@ class Live(cc.Capture):
         sections = unix_get(a.socketpath, '/native/admin/rs/sections')
         t2 = threads(a)
         self.report['sections'] = sections
-        kinds_of = lambda name: ('block thread' if name == 'main' else 'HTTP thread' if name == 'psinode-rs-http'
+        kinds_of = lambda name: ('block thread' if name == 'main' else 'HTTP thread' if name == 'psinoder-http'
                                  else 'run workers' if name.startswith('run-') else 'query workers' if name.startswith('query')
                                  else 'service threads' if name.startswith('http') or name.startswith('service') else name)
         groups = {}
@@ -5910,14 +5910,14 @@ class Live(cc.Capture):
         return r.returncode, self.load_result(r.returncode, self.tool_lines(r.stdout + r.stderr))
 
     def rs_load(self, directory, path):
-        tool = os.path.join(os.path.dirname(self.psinode_rs), 'psinode-rs-load-snapshot')
+        tool = os.path.join(os.path.dirname(self.psinoder), 'psinoder-load-snapshot')
         r = subprocess.run([tool, '--artifacts', self.rs_artifacts, directory, path],
                            capture_output=True, text=True, timeout=300)
         return r.returncode, self.load_result(r.returncode, self.tool_lines(r.stdout + r.stderr))
 
     def rs_dump_dir(self, directory, path, dbs='0,2'):
         """--dump-state of a directory no node runs on. Returns the line it prints."""
-        r = subprocess.run([self.psinode_rs, directory, '--dump-state', path, '--dump-dbs', dbs,
+        r = subprocess.run([self.psinoder, directory, '--dump-state', path, '--dump-dbs', dbs,
                             '--artifacts', 'none'],
                            capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
@@ -5925,27 +5925,27 @@ class Live(cc.Capture):
         return r.stdout.strip()
 
     def rs_tool(self, name):
-        """A program of the Rust node, beside psinode-rs."""
-        return os.path.join(os.path.dirname(self.psinode_rs), name)
+        """A program of the Rust node, beside psinoder."""
+        return os.path.join(os.path.dirname(self.psinoder), name)
 
     def rs_create(self, directory, path, blocks=False, gzip=False):
-        """`psinode-rs-create-snapshot` of a stopped node's directory:
+        """`psinoder-create-snapshot` of a stopped node's directory:
         (status, the lines it wrote)."""
-        argv = [self.rs_tool('psinode-rs-create-snapshot')] + (['--blocks'] if blocks else []) + (['--gzip'] if gzip else [])
+        argv = [self.rs_tool('psinoder-create-snapshot')] + (['--blocks'] if blocks else []) + (['--gzip'] if gzip else [])
         r = subprocess.run(argv + [directory, path], capture_output=True, text=True, timeout=300)
         return r.returncode, self.tool_lines(r.stdout + r.stderr)
 
     def create_snapshot(self, node, directory, path, blocks=False):
         """`psibase create-snapshot` (the C++ tool) of a stopped node's
-        directory. Every time, `psinode-rs-create-snapshot` of the same
+        directory. Every time, `psinoder-create-snapshot` of the same
         directory too (gap 12): it must write the same bytes, or fail when
         the C++ tool fails."""
         argv = ['create-snapshot'] + (['--blocks'] if blocks else []) + [directory, path]
         r = node.run_psibase(argv, check=False, capture_output=True, text=True)
         made = r.returncode == 0 and os.path.exists(path)
-        what = '`psinode-rs-create-snapshot%s` of %s' % (' --blocks' if blocks else '', os.path.basename(directory))
-        if not os.path.exists(self.rs_tool('psinode-rs-create-snapshot')):
-            self.check(False, 'create: psinode-rs-create-snapshot is not beside psinode-rs')
+        what = '`psinoder-create-snapshot%s` of %s' % (' --blocks' if blocks else '', os.path.basename(directory))
+        if not os.path.exists(self.rs_tool('psinoder-create-snapshot')):
+            self.check(False, 'create: psinoder-create-snapshot is not beside psinoder')
         else:
             rs_path = os.path.join(self.work, 'rs-made-%d.snapshot' % len(self.checks))
             code, lines = self.rs_create(directory, rs_path, blocks)
@@ -6056,7 +6056,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
         self.check(code == 0 and lines == lines_e,
-                   'file: psinode-rs-load-snapshot loads the C++ snapshot (block %s) with the result lines of the C++ tool: %s' % (snap_head, ' / '.join(lines)[:300]))
+                   'file: psinoder-load-snapshot loads the C++ snapshot (block %s) with the result lines of the C++ tool: %s' % (snap_head, ' / '.join(lines)[:300]))
         dump_f = os.path.join(out, 'rsf-loaded.statedump')
         line = self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4')
         self.note(line)
@@ -6536,7 +6536,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
         self.check(code == 0 and lines == lines_e,
-                   'file: psinode-rs-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) with the result lines of the C++ tool: %s'
+                   'file: psinoder-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) with the result lines of the C++ tool: %s'
                    % (counts.get(3, 0), ' / '.join(lines)[:300]))
         dump_f = os.path.join(out, 'rsf-loaded.statedump')
         self.note(self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4'))
@@ -6773,8 +6773,8 @@ class Live(cc.Capture):
     # ---- phases: snapshot-make, storage-full (gap 12; SNAPSHOT-AND-BLOCKLOG.md) ----
 
     def rs_truncate(self, directory, start=None, dry_run=False):
-        """`psinode-rs-truncate-block-log` of a stopped node's directory."""
-        argv = [self.rs_tool('psinode-rs-truncate-block-log')]
+        """`psinoder-truncate-block-log` of a stopped node's directory."""
+        argv = [self.rs_tool('psinoder-truncate-block-log')]
         if start is not None:
             argv += ['--start', str(start)]
         if dry_run:
@@ -6783,14 +6783,14 @@ class Live(cc.Capture):
         return r.returncode, self.tool_lines(r.stdout + r.stderr)
 
     def rs_verify(self, directory):
-        """`psinode-rs-verify-store` of a stopped node's directory."""
-        r = subprocess.run([self.rs_tool('psinode-rs-verify-store'), directory], capture_output=True, text=True, timeout=900)
+        """`psinoder-verify-store` of a stopped node's directory."""
+        r = subprocess.run([self.rs_tool('psinoder-verify-store'), directory], capture_output=True, text=True, timeout=900)
         return r.returncode, self.tool_lines(r.stdout + r.stderr)
 
     def block_log(self, directory, path, by):
         """({block: value}, {block: proof}) of a stopped node's directory at
         its head, read by the build's tester (`by` = 'cpp', the road for a
-        C++ node's directory) or by psinode-rs."""
+        C++ node's directory) or by psinoder."""
         if by == 'cpp':
             self.tester_statedump(directory, path, dbs=('3', '4'))
         else:
@@ -6806,15 +6806,15 @@ class Live(cc.Capture):
 
         One C++ producer with signed state checkpoints; a Rust node (rsg)
         and a C++ node (cg) follow it from genesis. They are stopped and:
-        1. make: `psinode-rs-create-snapshot` of each of the three
+        1. make: `psinoder-create-snapshot` of each of the three
            directories, with and without --blocks, against `psibase
            create-snapshot` of the same directory, byte for byte; --gzip
            of both inflates to the same file;
         2. load: the file the Rust program made from the Rust node's
            directory is loaded by `psibase load-snapshot` (C++ node e) and
-           by `psinode-rs-load-snapshot` (Rust nodes rsf and rb): the same
+           by `psinoder-load-snapshot` (Rust nodes rsf and rb): the same
            words and the same rows;
-        3. truncate: `psinode-rs-truncate-block-log` of rsg's and of cg's
+        3. truncate: `psinoder-truncate-block-log` of rsg's and of cg's
            directory. The block log before and after, read by both nodes'
            tools; the snapshot file before and after; the store verified;
         4. the nodes start again. e and rsf follow the producer; an empty
@@ -6887,11 +6887,11 @@ class Live(cc.Capture):
                              lambda directory=directory, path=path, form=form: self.create_snapshot(a, directory, path, blocks=form),
                              required=(name == 'a' and not form)) is not None:
                     files[(name, form)] = path
-        made_checks = [text for ok, text in self.checks if ok and text.startswith('create: `psinode-rs-create-snapshot')]
+        made_checks = [text for ok, text in self.checks if ok and text.startswith('create: `psinoder-create-snapshot')]
         self.check(len(made_checks) == 6, 'make: six files compared (three directories, with and without --blocks): %d identical' % len(made_checks))
         rs_snap = os.path.join(out, 'rsg.rs.snapshot')
         code, lines = self.rs_create(rsg.dir, rs_snap)
-        self.check(code == 0 and os.path.exists(rs_snap), 'make: psinode-rs-create-snapshot of the Rust node\'s directory: %s' % ' / '.join(lines)[:200])
+        self.check(code == 0 and os.path.exists(rs_snap), 'make: psinoder-create-snapshot of the Rust node\'s directory: %s' % ' / '.join(lines)[:200])
         rows = read_dump(rs_snap)
         counts = {}
         for db, _, _ in rows:
@@ -6933,7 +6933,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, rs_snap)
         self.check(code == 0 and lines == lines_e,
-                   'load: psinode-rs-load-snapshot loads it with the result lines of the C++ tool: %s' % ' / '.join(lines)[:300])
+                   'load: psinoder-load-snapshot loads it with the result lines of the C++ tool: %s' % ' / '.join(lines)[:300])
         dump_e, dump_f = os.path.join(out, 'e-loaded.statedump'), os.path.join(out, 'rsf-loaded.statedump')
         try:
             self.tester_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))
@@ -6976,7 +6976,7 @@ class Live(cc.Capture):
                 log_cpp, proofs_cpp = self.block_log(directory, os.path.join(work, 'log.statedump'), 'cpp')
                 log_rs, proofs_rs = self.block_log(directory, os.path.join(work, 'log.statedump'), 'rs')
                 self.check(log_cpp == log_rs and proofs_cpp == proofs_rs,
-                           "truncate: %s: the build's tester and psinode-rs read the same block log and proofs from the truncated directory (%d blocks, %d proofs)"
+                           "truncate: %s: the build's tester and psinoder read the same block log and proofs from the truncated directory (%d blocks, %d proofs)"
                            % (name, len(log_cpp), len(proofs_cpp)))
                 # Below the start: the headers the snapshot file holds, and
                 # those a snapshot of another stored state would hold (a
@@ -7954,13 +7954,13 @@ def main():
                                                            'peers', 'produce', 'produce-dev', 'produce-cft', 'produce-bft',
                                                            'produce-peers', 'produce-cft-mesh', 'produce-bft-mesh', 'run-pool', 'call-limits', 'service-count',
                                                            'ui-events', 'snapshot-make', 'storage-full'])
-    parser.add_argument('--psinode-rs', default=os.path.join(NODE, 'target', 'debug', 'psinode-rs'))
+    parser.add_argument('--psinoder', default=os.path.join(NODE, 'target', 'debug', 'psinoder'))
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'),
                         help='where ws-relay is (cargo build -p psinode-difftest --bins)')
     parser.add_argument('--state-dump', required=True, help='the state-dump wasm tool (psinode-difftest/state-dump), run under --tester')
     parser.add_argument('--tester', required=True,
                         help="the tester that runs --state-dump: the build's own (CMake: PSIBASE_TESTER_EXECUTABLE)")
-    parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinode-rs-sync-*)')
+    parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinoder-sync-*)')
     parser.add_argument('--out', help='where reports and logs go (default: <work>/out)')
     parser.add_argument('--keep', action='store_true', help='keep the scratch directory')
     parser.add_argument('--time-limit', type=int, default=1400)
@@ -7974,7 +7974,7 @@ def main():
     parser.add_argument('--events-no-compare', action='store_true',
                         help='ui-events: without the two measurements for comparison (a block at a time; the C++ node)')
     parser.add_argument('--no-conformance', action='store_true')
-    parser.add_argument('--rs-extra', default='', help='through: extra options for psinode-rs')
+    parser.add_argument('--rs-extra', default='', help='through: extra options for psinoder')
     parser.add_argument('--rs-trace', action='store_true', help='through: PSINODE_RS_TRACE=1 (the link logs every write)')
     parser.add_argument('--through-timeout', type=int, default=240)
     parser.add_argument('--through-blocks', type=int, default=10, help='through: blocks before the two nodes start')
@@ -7990,7 +7990,7 @@ def main():
     parser.add_argument('--no-through', action='store_true', help='single: without the C++ node that syncs through a Rust node')
     parser.add_argument('--no-aux', action='store_true', help='cluster: without the pair of followers behind proof-rewriting relays')
     parser.add_argument('--cpp-psinode',
-                        help='the C++ psinode that runs the nodes this script calls C++. Without it those nodes run psinode-rs too, '
+                        help='the C++ psinode that runs the nodes this script calls C++. Without it those nodes run psinoder too, '
                              'and the output names them "%s"' % CPP_ROLE.replace('%', '%%'))
     parser.add_argument('--cpp-kill', action='store_true',
                         help='produce-bft: also SIGKILL a C++ producer mid-round and compare its consensus record with what the others saw it sign (needs a C++ node that keeps the record)')
@@ -7998,11 +7998,11 @@ def main():
                         help='produce-cft, produce-bft: without the kills right after a vote / a prepare / a commit')
     parser.add_argument('--bft-sets', default='cft0,bft1,bft2,bft3,cft9',
                         help='produce-bft: the configurations to go through (cft0, bft1, bft2, bft3, cft9)')
-    parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',
+    parser.add_argument('--aot-cache', default='/tmp/psinoder-fixtures-cache/native-aot',
                         help="the C++ nodes' cache of compiled services")
     args = parser.parse_args()
     if args.work is None:
-        args.work = tempfile.mkdtemp(prefix='psinode-rs-integ-', dir='/tmp')
+        args.work = tempfile.mkdtemp(prefix='psinoder-integ-', dir='/tmp')
     # (the real path, unless that is too long for a unix socket's path and
     # --work is a short link to it: socket_paths.py)
     args.work = socket_paths.work_path(args.work)

@@ -7,7 +7,7 @@
 # As packages/user/Relay/live/two-chains.sh boots its pair, with the
 # bridge on each chain: chain A at https://brga.lvh.me:8831 and chain B
 # at https://brgb.lvh.me:8833 (HOST_A, PORT_A, HOST_B, PORT_B name
-# others), each one psinode-rs with one producer `prod` that SIGNS (a new
+# others), each one psinoder with one producer `prod` that SIGNS (a new
 # secp256k1 block key, given to the node and named at boot), booted as
 # DevDefault with Merkle, Relay and Bridge from the build's own packages,
 # (PACKAGES names others), named NAME_A / NAME_B (default alpha-net and
@@ -40,7 +40,7 @@ PACKAGES=${PACKAGES:-DevDefault Merkle Relay Bridge}
 CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca-lvh}
 BUILD=$(cd "$BUILD" && pwd -P)
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd -P)
-NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinode-rs}
+NODE=${PSINODE_BIN:-$BUILD/rust/rust-node-target/release/psinoder}
 PSIBASE=$BUILD/rust/release/psibase
 [ -x "$NODE" ] && [ -x "$PSIBASE" ] || { echo "no node at $NODE or no psibase at $PSIBASE" >&2; exit 1; }
 # Which of the two to boot: both, or the one named (CHAINS=a or CHAINS=b).

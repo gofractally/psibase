@@ -1042,9 +1042,9 @@ endif()
 
 # ---- fixtures: the tools --------------------------------------------------
 
-# psinode-rs, psinode-rs-load-snapshot, psinode-rs-create-snapshot,
-# psinode-rs-truncate-block-log, psinode-rs-verify-store, psinode-replay and
-# psitest-rs. The command is the one the target psibase-tester runs when
+# psinoder, psinoder-load-snapshot, psinoder-create-snapshot,
+# psinoder-truncate-block-log, psinoder-verify-store, psinode-replay and
+# psitestr. The command is the one the target psibase-tester runs when
 # PSIBASE_TESTER is rust (the top CMakeLists.txt): `ninja` has then built
 # these already, and this entry finds nothing to do.
 add_test(
@@ -1093,13 +1093,13 @@ set_tests_properties(rust-node-build-state-dump PROPERTIES
 
 # ---- fixtures: what nodes of this build did --------------------------------
 #
-# The captures are of the Rust node (--psinode-rs): the C++ psinode is no
+# The captures are of the Rust node (--psinoder): the C++ psinode is no
 # test node (it does not know --insecure-test-mode, which every node of the
 # tests is started with), so a capture from it cannot start. What the crate
 # tests then hold is that a replay, a second node and the tools agree with
 # what a running Rust node did and wrote; the comparison with the C++ node
 # comes back with a C++ node that can be a test node.
-set(rust_node_capture_node --psinode-rs ${rust_node_tools}/psinode-rs)
+set(rust_node_capture_node --psinoder ${rust_node_tools}/psinoder)
 
 # The two scenarios of capture_chain.py in full (PSINODE_DIFFTEST_CORPUS):
 # about 12 minutes, about 750 MB.
@@ -1350,13 +1350,13 @@ if(PSIBASE_BUILD_CPP_NODE)
         TIMEOUT 7200
     )
 
-    # psitest-rs against the C++ psitest: every *-test.wasm of the build under
+    # psitestr against the C++ psitest: every *-test.wasm of the build under
     # both, case by case (rust/node/psitest/NOTES.md). The reports stay in
     # ${CMAKE_BINARY_DIR}/rust-node-psitest-compare.
     add_test(
         NAME rust-node-psitest-compare
         COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare.py --build ${CMAKE_BINARY_DIR}
-                --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
+                --rs ${rust_node_tools}/psitestr --out ${CMAKE_BINARY_DIR}/rust-node-psitest-compare --time-limit 1200
     )
     set_tests_properties(rust-node-psitest-compare PROPERTIES
         FIXTURES_REQUIRED "rust-node-tools;wasm-tests"
@@ -1392,7 +1392,7 @@ set_tests_properties(rust-node-psitest-compare-selftest PROPERTIES
 add_test(
     NAME rust-node-service-count
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
-            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-service-count
+            --rs ${rust_node_tools}/psitestr --out ${CMAKE_BINARY_DIR}/rust-node-service-count
             psibase-tests.wasm "[service-count]"
 )
 set_tests_properties(rust-node-service-count PROPERTIES
@@ -1408,7 +1408,7 @@ set_tests_properties(rust-node-service-count PROPERTIES
 add_test(
     NAME rust-node-handle-mode
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/run_module.py --build ${CMAKE_BINARY_DIR}
-            --rs ${rust_node_tools}/psitest-rs --out ${CMAKE_BINARY_DIR}/rust-node-handle-mode
+            --rs ${rust_node_tools}/psitestr --out ${CMAKE_BINARY_DIR}/rust-node-handle-mode
             psibase-tests.wasm "[handle-mode]"
 )
 set_tests_properties(rust-node-handle-mode PROPERTIES
@@ -1417,7 +1417,7 @@ set_tests_properties(rust-node-handle-mode PROPERTIES
     PASS_REGULAR_EXPRESSION "All tests passed"
 )
 
-# psinode-rs against live C++ nodes of this build: one phase of
+# psinoder against live C++ nodes of this build: one phase of
 # psinode/live/sync_live.py each. The node databases are in a scratch
 # directory in <build>/rust-node-work that is removed when the phase ends. The reports and logs
 # of a phase are in ${CMAKE_BINARY_DIR}/rust-node-live/<phase>: removed when
@@ -1431,7 +1431,7 @@ if(PSIBASE_BUILD_CPP_NODE)
     foreach(phase single produce produce-cft produce-bft snapshot run-pool call-limits service-count ui-events snapshot-make storage-full)
         add_test(
             NAME rust-node-live-${phase}
-            COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+            COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinoder ${rust_node_tools}/psinoder
                     --phase ${phase} --out ${CMAKE_BINARY_DIR}/rust-node-live/${phase} --time-limit 1450
         )
         set_tests_properties(rust-node-live-${phase} PROPERTIES
@@ -1450,13 +1450,13 @@ if(PSIBASE_BUILD_CPP_NODE)
 endif()
 
 # The C++ node's Python tests of UI events (programs/psinode/tests/
-# test_ui_events.py) with psinode-rs as the node: the cases it passes, and
+# test_ui_events.py) with psinoder as the node: the cases it passes, and
 # test_block_without_room, the producer's deferral of a transaction the
 # block has no room for the events of (gofractally/psibase#2423). The
 # interpreter is the one of every Python entry here: it needs the modules of
 # programs/psinode/tests/requirements.txt (cryptography, websockets).
 set(rust_node_python_test ${rust_node_ci} node-test --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-    --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src)
+    --psinoder ${rust_node_tools}/psinoder --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src)
 add_test(
     NAME rust-node-ui-events
     COMMAND ${rust_node_python_test} --test test_ui_events --time-limit 1700
@@ -1577,7 +1577,7 @@ set_tests_properties(rust-node-ui-events-test_slowest_is_shed
 
 # The sign-up service's roads that act for a guest, against a page of
 # another host (gofractally/psibase#3386; programs/psinode/tests/
-# test_signup.py, the C++ node's test too), with psinode-rs as the node: no
+# test_signup.py, the C++ node's test too), with psinoder as the node: no
 # road takes a body a page can send without asking; a guest's cookie on a
 # request that names another origin, or that a browser labels as another
 # host's page's and that names none, is no guest; and the arrival road
@@ -1601,7 +1601,7 @@ set_tests_properties(rust-node-signup-guest-roads PROPERTIES
 
 # The last step of a sign-in with `ifNoVisitor=1` in its form
 # (gofractally/psibase#3532; programs/psinode/tests/test_sites.py, the C++
-# node's test too), with psinode-rs as the node: the visitor's cookie is set
+# node's test too), with psinoder as the node: the visitor's cookie is set
 # only where the browser has none that stands, and a 200 means that one
 # stands once the answer is taken. One case of that file, and the only entry
 # that runs it where the C++ node is not built. No other case of the file is
@@ -1694,7 +1694,7 @@ set_tests_properties(rust-node-clean-stop PROPERTIES
     TIMEOUT 700
 )
 
-# A request psinode-rs holds when it is told to stop is answered 503
+# A request psinoder holds when it is told to stop is answered 503
 # {"outcome":"wait_ended"} (programs/psinode/tests/test_wait_ended.py;
 # packages/system/Transact/PUSH-LEVELS.md).
 add_test(
@@ -1709,7 +1709,7 @@ set_tests_properties(rust-node-wait-ended PROPERTIES
 )
 
 # A query sent on receipt of the reply that says a transaction is in a
-# block reads that block: psinode-rs holds what onBlock answers until the
+# block reads that block: psinoder holds what onBlock answers until the
 # block is its head, on the producer and on a node that is sent the block
 # (programs/psinode/tests/test_block_reply.py;
 # packages/system/Transact/PUSH-LEVELS.md, N1). The other outcome of the
@@ -1746,7 +1746,7 @@ set_tests_properties(rust-node-file-store PROPERTIES
 # The node's vault (node/psinode/VAULT.md): the block-signing key is the
 # vault's; the node holds its claim and produces while the vault is
 # unlocked, holds none and produces nothing when started locked, and is
-# stopped by a secret that does not unlock it. psinode-rs only: the C++
+# stopped by a secret that does not unlock it. psinoder only: the C++
 # node has no vault yet (programs/psinode/tests/test_vault.py).
 add_test(
     NAME rust-node-vault
@@ -1789,7 +1789,7 @@ set_tests_properties(rust-node-send-files PROPERTIES
 )
 
 # A P-384 key made by the command line signs a transaction that the
-# verify-384 service accepts, on psinode-rs, on a chain that names VerifyP384;
+# verify-384 service accepts, on psinoder, on a chain that names VerifyP384;
 # and a chain of the Minimal set has no verify-384 and refuses such a key as
 # an account's (gofractally/psibase#2554;
 # programs/psinode/tests/test_psibase.py). About 90 s.
@@ -1821,14 +1821,14 @@ set_tests_properties(rust-node-psibase-upgrade PROPERTIES
     TIMEOUT 400
 )
 
-# psinode-rs with file loggers: made to log, its files rotated by size, by
+# psinoder with file loggers: made to log, its files rotated by size, by
 # time and at its end (psinode/live/logging_live.py; psinode/LOGGING.md).
 # The node's files are kept in ${CMAKE_BINARY_DIR}/rust-node-live/logging
 # when it fails.
 add_test(
     NAME rust-node-live-logging
     COMMAND ${rust_node_ci} logging --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/logging --time-limit 300
+            --psinoder ${rust_node_tools}/psinoder --out ${CMAKE_BINARY_DIR}/rust-node-live/logging --time-limit 300
 )
 set_tests_properties(rust-node-live-logging PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
@@ -1837,7 +1837,7 @@ set_tests_properties(rust-node-live-logging PROPERTIES
     TIMEOUT 1800
 )
 
-# Mounts and readFile (rust/node/psinode/MOUNTS.md): psinode-rs with the
+# Mounts and readFile (rust/node/psinode/MOUNTS.md): psinoder with the
 # harness's default config and with mounts of the script's own, files read
 # through x-admin over HTTP and refused outside the mounts.
 # psinode/live/mounts_live.py; its scratch directory is in
@@ -1845,7 +1845,7 @@ set_tests_properties(rust-node-live-logging PROPERTIES
 add_test(
     NAME rust-node-live-mounts
     COMMAND ${rust_node_ci} mounts --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --out ${CMAKE_BINARY_DIR}/rust-node-live/mounts --time-limit 1400
+            --psinoder ${rust_node_tools}/psinoder --out ${CMAKE_BINARY_DIR}/rust-node-live/mounts --time-limit 1400
 )
 set_tests_properties(rust-node-live-mounts PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
@@ -1855,7 +1855,7 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
 )
 
 # A node that joins by state deltas itself (doc/consensus/state-deltas.md,
-# section 12, "In the node"): psinode-rs nodes only, each reached through
+# section 12, "In the node"): psinoder nodes only, each reached through
 # the unix socket in its directory, nothing on TCP.
 # psinode/live/delta_join_live.py: one producer and joiners (killed part
 # way, far behind, a wrong trusted block, a changed byte), a producer that
@@ -1867,7 +1867,7 @@ set_tests_properties(rust-node-live-mounts PROPERTIES
 add_test(
     NAME rust-node-live-delta-join
     COMMAND ${rust_node_ci} delta-join --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --psinoder ${rust_node_tools}/psinoder --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
             --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-join --time-limit 3000
 )
 set_tests_properties(rust-node-live-delta-join PROPERTIES
@@ -1879,9 +1879,9 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 
 # A chain started from a snapshot file serves the pages the chain it was
 # cut from served (gofractally/psibase#3522): psinode/live/image_pages_live.py.
-# One psinode-rs produces a chain booted with Minimal and is asked four
-# addresses; psinode-rs-create-snapshot makes a file of its directory,
-# psinode-rs-load-snapshot loads it into a new one, and a psinode-rs started
+# One psinoder produces a chain booted with Minimal and is asked four
+# addresses; psinoder-create-snapshot makes a file of its directory,
+# psinoder-load-snapshot loads it into a new one, and a psinoder started
 # there must answer the same four with the same bytes, at once and after a
 # block of its own; a file made of ITS directory is loaded into a third, which
 # must answer the first of them. Nothing on TCP. Its
@@ -1891,7 +1891,7 @@ set_tests_properties(rust-node-live-delta-join PROPERTIES
 add_test(
     NAME rust-node-live-image-pages
     COMMAND ${rust_node_ci} image-pages --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs
+            --psinoder ${rust_node_tools}/psinoder
             --out ${CMAKE_BINARY_DIR}/rust-node-live/image-pages --time-limit 600
 )
 set_tests_properties(rust-node-live-image-pages PROPERTIES
@@ -1902,7 +1902,7 @@ set_tests_properties(rust-node-live-image-pages PROPERTIES
 )
 
 # Attesting delta sets (doc/consensus/delta-set-attestation.md, section 9):
-# psinode/live/delta_attest_live.py, psinode-rs nodes only, nothing on TCP.
+# psinode/live/delta_attest_live.py, psinoder nodes only, nothing on TCP.
 # One producer and a follower, then three and seven BFT producers under
 # transfers: every checkpoint is attested on every node with the id of the
 # node's own set; six of seven still attest. With the attested join: an
@@ -1919,7 +1919,7 @@ set_tests_properties(rust-node-live-image-pages PROPERTIES
 add_test(
     NAME rust-node-live-delta-attest
     COMMAND ${rust_node_ci} delta-attest --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures}
-            --psinode-rs ${rust_node_tools}/psinode-rs --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
+            --psinoder ${rust_node_tools}/psinoder --pythonpath ${PSIBASE_PSIO_SOURCE_DIR}/python/src
             --out ${CMAKE_BINARY_DIR}/rust-node-live/delta-attest --time-limit 3000
 )
 set_tests_properties(rust-node-live-delta-attest PROPERTIES
@@ -1932,10 +1932,10 @@ set_tests_properties(rust-node-live-delta-attest PROPERTIES
 # Configuration changes, restart and shutdown through x-admin
 # (gofractally/psibase#2389; rust/node/psinode/ADMIN-CONFIG.md): one Rust
 # node, no C++ node, psinode/live/admin_config_live.py. It needs the
-# node-local services of this build and psinode-rs, nothing else.
+# node-local services of this build and psinoder, nothing else.
 add_test(
     NAME rust-node-live-admin-config
-    COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinode-rs ${rust_node_tools}/psinode-rs
+    COMMAND ${rust_node_ci} live ${rust_node_ci_inputs} --psinoder ${rust_node_tools}/psinoder
             --phase admin-config --out ${CMAKE_BINARY_DIR}/rust-node-live/admin-config --time-limit 600
 )
 # (77: this machine has no development certificate; the phase says so)
@@ -1948,7 +1948,7 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 
 # The terminal client's live drivers, whole (tools/landing/psicl-drivers.sh:
 # wallet_test.py, pty_test.py, landing_many_apps.py), each on
-# a chain it boots from this build with psinode-rs, over https and a unix
+# a chain it boots from this build with psinoder, over https and a unix
 # socket, with homes of its own under a new directory the script makes in
 # TMPDIR (/tmp if that is not set) and the run leaves (logs, chains, homes:
 # nothing is removed). With no PSIBASE_CA it makes a certificate authority of
@@ -1958,7 +1958,7 @@ set_tests_properties(rust-node-live-admin-config PROPERTIES
 #   ctest -L live          (PSIBASE_HOST and PSIBASE_CA as boot-chain.sh takes them, or neither)
 add_test(
     NAME psicl-drivers
-    COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinode-rs PSICL_TARGET=${CMAKE_BINARY_DIR}/psicl-drivers-target
+    COMMAND ${CMAKE_COMMAND} -E env PSINODE_BIN=${rust_node_tools}/psinoder PSICL_TARGET=${CMAKE_BINARY_DIR}/psicl-drivers-target
             bash ${CMAKE_SOURCE_DIR}/tools/landing/psicl-drivers.sh ${CMAKE_BINARY_DIR}
 )
 set_tests_properties(psicl-drivers PROPERTIES

@@ -167,16 +167,16 @@ extern "C" {
     /// Whether a limit that a service arms for a run of the chain (the
     /// host function `setMaxCpuTime`: the default run limit of `transact`,
     /// a billing service's) ends the run, as on a node that produces: 0
-    /// no, which a chain starts with, anything else yes. psitest-rs only.
+    /// no, which a chain starts with, anything else yes. psitestr only.
     pub fn testerCutRuns(chain_handle: u32, on: u32);
 
     /// The chain's vault (the node vault of a node-local service's
     /// `vault` call). A new chain has none. Mode 1 makes it and unlocks it
-    /// with the tester's fixed secret; mode 2 locks it. psitest-rs only.
+    /// with the tester's fixed secret; mode 2 locks it. psitestr only.
     pub fn testerVault(chain_handle: u32, mode: u32);
     /// A typed secret of the chain's vault, under its whole label
     /// (`<service>.<name>`), on a vault unlocked with `testerVault`. An
-    /// empty value takes it away. psitest-rs only.
+    /// empty value takes it away. psitestr only.
     pub fn testerVaultSecret(
         chain_handle: u32,
         label: *const u8,

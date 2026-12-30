@@ -63,7 +63,7 @@ fn read(path: std::path::PathBuf) -> String {
 
 #[test]
 fn a_record_nobody_wants_costs_nothing() {
-    let dir = std::env::temp_dir().join(format!("psinode-rs-logs-cost-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("psinoder-logs-cost-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();

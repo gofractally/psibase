@@ -1,6 +1,6 @@
 # The node's records for a light client
 
-A prototype in the Rust node (`psinode-rs`). The C++ node does not have it
+A prototype in the Rust node (`psinoder`). The C++ node does not have it
 yet; "What the C++ node must do" below is the list for it.
 
 A relay that carries proofs of this chain to another chain needs three
@@ -174,7 +174,7 @@ for good:
   `start` on (the record is not written yet).
 
 A confirm of a block whose header the node no longer has (after
-`psinode-rs-truncate-block-log`) is dropped as old. At most 64 rows go per
+`psinoder-truncate-block-log`) is dropped as old. At most 64 rows go per
 commit, so a node that starts with a backlog works it off over many blocks.
 
 ## `producerChange` (97)
@@ -467,7 +467,7 @@ something the consensus rules guarantee: see "Not built".
 `confirm-retention` (seconds). Default 2592000 (30 days). 0: every confirm
 is kept for good. On the command line (`--confirm-retention 86400`) and in
 the config file (`confirm-retention = 86400`); the command line wins. An
-option of `psinode-rs` only, read like the query options
+option of `psinoder` only, read like the query options
 (`options::thread_options`): the node keeps it when it rewrites its config
 file and it is not passed to the services.
 
@@ -501,7 +501,7 @@ Nothing here changes what a node accepts or computes for a block.
 
 ## Not built
 
-* **Snapshot files.** `psinode-rs-load-snapshot` (the port of `psibase
+* **Snapshot files.** `psinoder-load-snapshot` (the port of `psibase
   load-snapshot`) verifies the same headers with its own validator and
   does not write the records: a node loaded from a file has no
   `firstBlock` row and no `producerChange` rows for the changes before the

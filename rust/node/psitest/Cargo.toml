@@ -11,8 +11,11 @@ description = "The psibase chain-scenario test host in Rust (programs/psitest): 
 license = "MIT"
 # A member of the node workspace (see ../psinode-native/NOTES.md, "Workspaces").
 
+# The tester written in Rust is psitestr; the one written in C++
+# (programs/psitest) is psitestc. bin/psitest is a link to the build's
+# default (the top CMakeLists.txt).
 [[bin]]
-name = "psitest-rs"
+name = "psitestr"
 path = "src/main.rs"
 
 [dependencies]

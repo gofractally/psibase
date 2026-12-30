@@ -215,7 +215,7 @@ pub struct ProductionState {
     pub unrouted: Unrouted,
     /// Rust only: what a node that is not a producer does with what its
     /// services send to the producers (a transaction `r-transact`
-    /// forwards). `None`, as in the C++ and in `psinode-rs`: it is dropped,
+    /// forwards). `None`, as in the C++ and in `psinoder`: it is dropped,
     /// so a transaction pushed to such a node is never applied. A program
     /// that links the node may take them instead
     /// (`run::Embedding::forward_to_producers`).

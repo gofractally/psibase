@@ -116,7 +116,7 @@ namespace psibase::net
    // rust/node/psinode/src/status.rs) that this node has, with the Rust
    // names, in the Rust order and written as the Rust writes them (ids
    // in upper-case hex). `implementation` says which node answers:
-   // "psinode" here, "psinode-rs" there.
+   // "psinode" here, "psinoder" there.
    //
    // Not here, because this node does not count them: blocksReceived,
    // blocksExecuted, messagesReceived, messagesSent,

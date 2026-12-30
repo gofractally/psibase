@@ -34,8 +34,7 @@ fn keys_on_a_token() {
         eprintln!("PSINODE_PROVER_SOFTHSM_MODULE is not set: skipped");
         return;
     };
-    let dir =
-        std::env::temp_dir().join(format!("psinode-rs-prover-softhsm-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("psinoder-prover-softhsm-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("tokens")).unwrap();
     let conf = dir.join("softhsm.conf");
