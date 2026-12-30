@@ -562,7 +562,8 @@ namespace
    // (VirtualServer.hpp), whatever its name: here `get_billing_token`,
    // `is_billing_enabled`, `std_buffer_cost` and, as the inviting account,
    // `get_resources`. The one list of what the invite road asks of a
-   // billing service is in packages/user/Invite/src/Invite.cpp.
+   // billing service is the invite service's own (its Invite.cpp, where
+   // the invite service lives: this tree has none).
    //
    // Only where chainIsBooted. (A call that fails aborts the request: a
    // read of who bills that fails is never taken for "nobody bills".)

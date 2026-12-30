@@ -222,7 +222,6 @@ function(add suffix)
             ../../packages/system/VirtualServer/service/cpp/include
             ../../packages/user/CommonApi/include
             ../../packages/user/Explorer/include
-            ../../packages/user/Invite/include
             ../../packages/user/Nft/include
             ../../packages/user/Packages/include
             ../../packages/user/Sites/include

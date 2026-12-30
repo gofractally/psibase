@@ -72,14 +72,15 @@ cut      packages/system/Credentials/service/src/lib.rs called `vserver` by its 
          `del_res_sub` when a credential is consumed). It calls the account `transact`
          names (`getBillingService`), and none where `transact` names nobody
          (gofractally/psibase#3553, #3559)
-cut      c++: packages/user/Invite/src/Invite.cpp, RInvite.cpp and the query service
-         (query-service/src/lib.rs) called `vserver` by its name: whether billing is on,
-         the billing token, the prices an invite is reckoned from, `set_inviter`, and the
-         fuel addresses with `vserver` as trustee. They ask the account `transact` names;
-         where it names nobody an invite is made and used with no fuel, no reserve and no
-         token, and gives nothing. Invite.cpp holds THE ONE LIST of what the invite road
-         asks of a billing service: ten actions beyond the interface `transact` sends, and
-         the two fuel addresses. An open contract: no interface file states it
+cut      c++: the invite service (not of this tree: psinet carries it, with this cut,
+         which is commit 9487e79d54) called `vserver` by its name in its two C++ services
+         and its query service: whether billing is on, the billing token, the prices an
+         invite is reckoned from, `set_inviter`, and the fuel addresses with `vserver` as
+         trustee. They ask the account `transact` names; where it names nobody an invite
+         is made and used with no fuel, no reserve and no token, and gives nothing. Its
+         Invite.cpp holds THE ONE LIST of what the invite road asks of a billing service:
+         ten actions beyond the interface `transact` sends, and the two fuel addresses.
+         An open contract: no interface file states it
 cut      c++: packages/local/XSignup/src/XSignup.cpp took "the account `vserver` holds
          code" for "this network bills", and asked that account by name (the billing
          token, whether billing is on, a standard buffer's cost, the inviting account's

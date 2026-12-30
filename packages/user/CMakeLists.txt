@@ -55,7 +55,6 @@ function(add suffix)
         DynLd/include
         Events/include
         Explorer/include
-        Invite/include
         Nft/include
         Nop/include
         Packages/include
@@ -72,7 +71,6 @@ if(DEFINED IS_WASM)
     add_subdirectory(DynLd)
     add_subdirectory(Events)
     add_subdirectory(Explorer)
-    add_subdirectory(Invite)
     add_subdirectory(Nft)
     add_subdirectory(Nop)
     add_subdirectory(Packages)

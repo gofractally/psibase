@@ -28,7 +28,6 @@ members = [
     "user/Host/plugin/prompt",
     "user/Host/plugin/types",
     "user/Host/LoginPrompt/plugin",
-    "user/Invite/plugin",
     "user/Kdf/plugin",
     "user/KvTests/plugin",
     "user/Packages/plugin",

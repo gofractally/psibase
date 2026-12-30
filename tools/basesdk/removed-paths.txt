@@ -108,7 +108,7 @@ packages/user/Cli/
 
 ## psinet: what a launched network adds to the smallest boot
 # The smallest boot is 40 packages: what the set Minimal needs, without billing, the token
-# service and NFTs, and with all seven signature checkers. These nine package folders
+# service and NFTs, and with all seven signature checkers. These ten package folders
 # hold none of the 40, and no crate that stays depends on them. Those not yet sorted
 # (BrotliCodec, Identity, SimpleService, WebCrypto) go to psinet with the rest.
 # (41 packages since BaseNames joined Minimal: a package of the build list, with no folder.)
@@ -122,10 +122,13 @@ packages/system/WsAuth/
 packages/user/BrotliCodec/
 packages/user/Genesis/
 packages/user/Identity/
+packages/user/Invite/
 packages/user/SimpleService/
 packages/user/SingleProd/
 packages/user/WebCrypto/
 packages/user/Www/
+# The page of the documents made from the invite service's C++ headers.
+doc/src/default-apps/invite.md
 # The production walk (packages/local/XAdmin/ui/e2e/production-walk.mjs) still asks for a
 # node's invites, which go through the invite service, and for the miner's pot of the mining
 # app (packages/user/Mining/, below). Its head lists the steps; they stay as written.

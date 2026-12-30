@@ -113,7 +113,6 @@ set(UI_PROJECTS
     user/AppStore/ui:AppStore_js
     user/Bridge/ui:Bridge_js
     user/Relay/ui:Relay_js
-    user/Invite/ui:Invite_js
     system/VirtualServer/ui:VServer_js
     system/Accounts/ui:Accounts_js
     system/AuthDelegate/ui:AuthDelegate_js

@@ -48,7 +48,8 @@ pub mod service {
     /// first. They are of the resource service's interface
     /// (`psibase::services::virtual_server`), whatever account answers
     /// it; the one list of what the invite road asks of a billing
-    /// service is in packages/user/Invite/src/Invite.cpp.
+    /// service is the invite service's own (its Invite.cpp, where the
+    /// invite service lives: this tree has none).
     fn billing() -> Option<AccountNumber> {
         let named = Transact::call().getBillingService();
         (named.value != 0).then_some(named)
