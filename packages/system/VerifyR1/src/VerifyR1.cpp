@@ -22,8 +22,8 @@
 // fixed-size curve arithmetic.
 //
 // This is the default verifier for the curve. verify-br1 is a second,
-// independent implementation that an account may choose instead; both
-// accept and reject exactly the same claims and proofs.
+// independent implementation that an account may choose instead. The two
+// differ only for a hash that is 0 modulo the group order: see VerifyBr1.cpp.
 //
 // A claim is a DER SubjectPublicKeyInfo and a proof is the 64-byte signature
 // r || s over the transaction hash.

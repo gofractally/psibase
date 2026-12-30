@@ -1,6 +1,8 @@
 // The two P-256 verifiers must agree: verify-r1 (Botan) and the second
 // verifier (BearSSL) are given the same key, digest and signature, and each
-// must accept exactly what the other accepts.
+// must accept exactly what the other accepts. The one difference there is,
+// over a digest of 0 modulo the group order, is named at the test case that
+// asserts it.
 //
 // The cases are generated here from fresh keys on every run, so the count is
 // fixed and the keys are not. The Wycheproof vectors are a fixed set:
@@ -17,9 +19,11 @@
 #include <services/system/VerifyK1.hpp>
 #include <services/system/VerifyR1.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <map>
+#include <set>
 #include <variant>
 
 using namespace psibase;
@@ -530,6 +534,89 @@ TEST_CASE("P-256 verifiers agree: Wycheproof ECDSA P-256 SHA-256 P1363 vectors")
    CHECK(vectors == 262);
    CHECK(d.tally.disagreed == 0);
    CHECK(d.tally.unexpected == 0);
+}
+
+// The cases of doc/consensus/vectors/p256-checkers.json, put to the verify-r1
+// the chain holds, to verify-r1 as built from C++ on Botan (VerifyR1.wasm,
+// under an account of its own) and to verify-br1.
+//
+// THE NAMED DIFFERENCE: over a digest of 0 modulo the group order, verify-br1
+// refuses a valid signature and takes r of zero under any key, where
+// verify-r1 answers as the rule does. No hash gives such a digest: it is 32
+// zero bytes or the bytes of the order, and no input is known whose SHA-256
+// is either. A checker is handed one only by a caller that chooses the 32
+// bytes itself, so verify-br1 is safe only where the digest is a hash, as a
+// transaction's is.
+TEST_CASE("P-256 verifiers: coordinates not below the prime and digests of 0 modulo the order")
+{
+   Differential d;
+   const auto   botan = AccountNumber{"botan-r1"};
+   d.t.addService(botan, "VerifyR1.wasm", CodeRow::isVerify);
+
+   auto contents = readWholeFile("p256-checkers.json");
+   auto document =
+       psio::from_ijson<psio::json_value>(std::string{contents.data(), contents.size()});
+   auto cases = document.find("cases");
+   REQUIRE(cases != nullptr);
+   REQUIRE(cases->as_array() != nullptr);
+
+   struct Checker
+   {
+      std::string   name;
+      AccountNumber service;
+   };
+   const Checker checkers[] = {{"verify-r1", VerifyR1::service},
+                               {"verify-r1 built from C++", botan},
+                               {VerifyBr1::service.str(), VerifyBr1::service}};
+   for (auto& checker : checkers)
+   {
+      auto code = d.t.codeHashOf(checker.service);
+      REQUIRE(code.has_value());
+      std::printf("%s holds the code %s\n", checker.name.c_str(),
+                  toHex(std::span<const unsigned char>{code->data(), code->size()}).c_str());
+   }
+
+   const std::set<std::string> br1AnswersOtherwise = {
+       "the known key's signature of a digest of 32 zero bytes",
+       "the same signature over the bytes of n, which are 0 modulo n",
+       "r of zero and s of 1 over a digest of 32 zero bytes",
+       "r of zero and s of 1 over the bytes of n",
+       "r of zero and s of 1 over a digest of 32 zero bytes, under the key with a small X",
+   };
+
+   std::size_t count = 0, named = 0;
+   for (auto& entry : *cases->as_array())
+   {
+      auto name    = *entry.find("name")->as_string();
+      auto digest  = fromHex(*entry.find("digest")->as_string());
+      auto outcome = *entry.find("outcome")->as_string();
+      REQUIRE(digest.size() == 32);
+      REQUIRE((outcome == "accepted" || outcome == "refused"));
+      Case c{name, fromHex(*entry.find("key")->as_string()), {},
+             fromHex(*entry.find("signature")->as_string()), outcome == "accepted"};
+      std::copy(digest.begin(), digest.end(), c.hash.begin());
+      ++count;
+      const bool differs = br1AnswersOtherwise.contains(name);
+      named += differs;
+      if (differs)
+         REQUIRE((std::ranges::equal(digest, Scalar{}) || std::ranges::equal(digest, order)));
+
+      std::string line = "  " + name + " (the rule: " + outcome + ")\n";
+      for (auto& checker : checkers)
+      {
+         const bool here   = differs && checker.service == VerifyBr1::service;
+         auto       reason = d.decide(checker.service, c);
+         auto       answer = reason.empty() ? std::string{"accepted"} : reason;
+         line += "    " + checker.name + ": " + answer + (here ? " (the named difference)" : "") +
+                 "\n";
+         INFO(name << "\n  " << checker.name << ": " << answer);
+         CHECK(reason.empty() == (*c.expected != here));
+      }
+      std::printf("%s", line.c_str());
+      std::fflush(stdout);
+   }
+   CHECK(count == 14);
+   CHECK(named == br1AnswersOtherwise.size());
 }
 
 // verify-r1 is deployed with its curve already set up (prestart in
