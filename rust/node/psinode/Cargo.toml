@@ -72,6 +72,8 @@ flate2 = "1.0"
 serde_json = "1.0"
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 # Reads the recordings and snapshot files of the C++ captures.
 psinode-difftest = { path = "../psinode-difftest" }
 tempfile = "3.10"

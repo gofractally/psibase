@@ -1237,12 +1237,51 @@ jobs the other): the table at the head of `psinode/src/http.rs`.
 * *`push_boot`*: the chain's own operation. The request is checked and
   answered on the HTTP thread, which waits for the loop to boot the chain
   (`chainCalls`).
-* *Peer connections*: the peer manager is the loop's; a connection is a
-  WebSocket on the HTTP thread, and the loop holds a `RemoteConnection`
+* *Peer connections*: the peer manager is the loop's. For a service's
+  WebSocket on the HTTP thread, the loop holds a `RemoteConnection`
   whose reads, writes and close are jobs for that thread. A peer's message
   therefore passes through the HTTP thread's queue before the loop sees it
   (it passed through the loop's HTTP jobs before). This is why that thread
   runs no posted run's action: the run workers do, as before.
+
+**Handing a peer to the node.** A `run::Subsystem` can supply an already
+admitted connection alongside `x-peers` or the standalone `--peer` dialer.
+All connections share one peer ID allocator, handshake and dispatch path.
+The adapter handles listening, dialing, admission,
+duplicates and reconnects. Only pass native peer messages, in order, one
+complete binary message per read.
+
+Implement `Subsystem::start` for synchronous setup or `start_async` returning
+`run::StartupFuture` for operations such as binding a listener. The node
+awaits startup hooks in order. Spawn workers for ongoing work: waiting for
+`NodeHandle::call` or an active network inside a startup hook would deadlock.
+
+Give workers `let peers = handle.peers()` rather than the full node handle.
+`peers.state()` returns a watch receiver. The network starts `Paused`, becomes
+`Active` when ready and unlocked, returns to `Paused` on lock and enters
+`Stopping` before the final sends. Cancel pending dials on pause. Stop accepting
+connections on `Stopping` or channel closure, but let active writers drain.
+The node rechecks admission on its own thread.
+
+For message transports, implement `psinode::transport::ConnectionBase` and
+use `peers.add_connection(move || Connection::new(io)).await`. Only the
+factory crosses threads; it builds the connection on the node thread.
+`Handoff::Queued` precedes the handshake. `Paused` and `Stopping` reject the
+handoff without invoking the factory. Invoke read callbacks
+asynchronously on the node thread, even for buffered messages. Complete each
+requested write once, including on failure. Bound the write queue and enforce
+`psinode::transport::MAX_MESSAGE_SIZE` before buffering a frame.
+
+For ordered byte streams, a worker can instead await
+`peers.serve_stream(endpoint, reader, writer)` for the life of the connection.
+Both ends must use a four-byte big-endian length followed by that many bytes
+of one native message, including its type byte. The helper reads on request,
+rejects empty, oversized and service frames, and closes on write queue overflow.
+The queue uses the same `run::OUTBOX_CAPACITY` as the standalone connector.
+It flushes before reporting a successful write. On shutdown or restart it
+drains queued writes within the shutdown limit. The adapter owns the underlying
+transport and applies the returned close code. Existing WebSockets retain their
+own message boundaries.
 
 **One thread more.** The socket set is one thread's (`Rc`, `Cell`), peer
 connections are sockets of it, and its thread must execute neither blocks
@@ -2446,7 +2485,7 @@ producer) sent in the recording of the same traffic
 
 | Message | When |
 |---|---|
-| `InitMessage` | on connect (the link, `psinode-net`) |
+| `InitMessage` | on connect (`peer_manager.rs`) |
 | the two `x-peers` service messages | on connect (the link) |
 | `HelloRequest` | the stream described above; one message when the head is committed |
 | `RequestRoutesMessage` | to every peer whenever the producer pair changes (`on_producer_change`) |
@@ -4012,9 +4051,11 @@ native reconnects.
 
 **`psinode-net`'s connector is the fallback of a node without node-local
 services** (a binary with no `share/psibase/packages` beside it): there is
-no x-peers then, and `run.rs` dials `--peer` itself as before
-(`tests/cli.rs` runs that path). `--reconnect-seconds` only applies there.
-The two links are never active together, so their peer ids cannot collide.
+no x-peers then, and `dialer.rs` maintains one connection per normalised
+`--peer` URL. `--reconnect-seconds` only applies there. The WebSocket worker
+handles the service handshake and passes native frames through a bounded
+channel. Its socket number identifies the WebSocket in the service handshake;
+the node assigns the peer ID when it accepts the connection.
 
 ### Stopping
 

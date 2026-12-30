@@ -22,14 +22,9 @@
 //! | `disconnect(id, code)` | [`PeerManager::disconnect`], [`PeerManager::close`] |
 //! | `disconnect_all(restart)` | [`PeerManager::disconnect_all`] |
 //!
-//! The sockets live on the node thread (`psinode-http`'s `WebSocket`), so
-//! their callbacks run on it, but inside a job of the HTTP side, where the
-//! node itself is not at hand: they queue [`Events`], and the loop calls
-//! [`PeerManager::turn`] after every job. That is the C++ order too (every
-//! handler is posted to the chain's context).
-//!
-//! The other link, `psinode-net`'s own connector, is what a node without
-//! node-local services uses (`run.rs`); the two are never active together.
+//! [`Node::add_peer`] accepts connections from services and subsystems.
+//! The manager and read callbacks run on the node thread. A read completion
+//! wakes the loop even when the connection has its own event source.
 
 use crate::node::Node;
 use psinode_native::fork_db::ForkResult;
@@ -50,7 +45,10 @@ enum Event {
 
 /// What the sockets tell the manager, in order.
 #[derive(Clone, Default)]
-pub struct Events(Rc<RefCell<VecDeque<Event>>>);
+pub struct Events {
+    queue: Rc<RefCell<VecDeque<Event>>>,
+    ready: Rc<tokio::sync::Notify>,
+}
 
 impl Events {
     pub fn new() -> Events {
@@ -59,18 +57,29 @@ impl Events {
 
     /// The `socketP2P` callback (`HttpConfig::socket_p2p`).
     pub fn socket_p2p(&self) -> Box<SocketP2P> {
-        let events = self.0.clone();
-        Box::new(move |connection| events.borrow_mut().push_back(Event::Add(connection)))
+        let events = self.clone();
+        Box::new(move |connection| events.add(connection))
     }
 
     /// C++ `add_connection(conn)`, for a connection that is announced to
     /// the loop itself (`crate::http::RemoteConnection`).
     pub fn add(&self, connection: Rc<dyn ConnectionBase>) {
-        self.0.borrow_mut().push_back(Event::Add(connection));
+        self.push(Event::Add(connection));
+    }
+
+    fn push(&self, event: Event) {
+        self.queue.borrow_mut().push_back(event);
+        self.ready.notify_one();
+    }
+
+    pub(crate) async fn wait(&self) {
+        while self.is_empty() {
+            self.ready.notified().await;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
+        self.queue.borrow().is_empty()
     }
 }
 
@@ -109,9 +118,9 @@ impl PeerManager {
 
     /// C++ `async_recv(id, conn)`: asks for the connection's next message.
     fn async_recv(&self, id: PeerId, connection: &Rc<dyn ConnectionBase>) {
-        let events = self.events.0.clone();
+        let events = self.events.clone();
         connection.async_read(Box::new(move |message| {
-            events.borrow_mut().push_back(Event::Read(id, message));
+            events.push(Event::Read(id, message));
         }));
     }
 
@@ -175,7 +184,14 @@ impl PeerManager {
         } else {
             CloseCode::Shutdown
         };
+        let pending = std::mem::take(&mut *self.events.queue.borrow_mut());
+        for event in pending {
+            if let Event::Add(connection) = event {
+                connection.close(code);
+            }
+        }
         for (id, connection) in std::mem::take(&mut self.connections) {
+            crate::logging::forget_peer(id);
             self.stats.disconnected += 1;
             node.disconnect(id);
             connection.close(code);
@@ -184,7 +200,7 @@ impl PeerManager {
 
     /// C++ `routing_base::recv(peer, bytes)`.
     fn recv(&mut self, node: &mut Node, id: PeerId, data: Vec<u8>) -> ForkResult<()> {
-        if data.is_empty() {
+        if data.is_empty() || data.len() > psinode_net::MAX_MESSAGE_SIZE {
             log::warn!(target: "p2p", "[peer {id}] Invalid message");
             node.disconnect_peer(id);
             return Ok(());
@@ -215,13 +231,9 @@ impl PeerManager {
     /// (the node may have queued actions, and more may have been queued
     /// here meanwhile).
     pub fn turn(&mut self, node: &mut Node) -> ForkResult<bool> {
-        let mut any = false;
-        loop {
-            let event = self.events.0.borrow_mut().pop_front();
-            let Some(event) = event else {
-                return Ok(any);
-            };
-            any = true;
+        let queued = self.events.queue.borrow().len();
+        for _ in 0..queued {
+            let event = self.events.queue.borrow_mut().pop_front().unwrap();
             match event {
                 Event::Add(connection) => {
                     let id = self.next_peer_id;
@@ -243,16 +255,17 @@ impl PeerManager {
                         log::debug!(target: "p2p", "[peer {id}] Sending message: {}", init.to_log_string());
                     }
                     connection.async_write(init.encode(), None);
-                    let connected = node.connect(id);
-                    self.async_recv(id, &connection);
-                    connected?;
+                    node.connect(id)?;
+                    if node.connected.contains(&id) {
+                        self.async_recv(id, &connection);
+                    }
                 }
                 Event::Read(id, Some(data)) => {
                     // C++: `if (!c->closed) network().recv(id, buf)`, then
                     // the next read.
-                    if self.connections.contains_key(&id) {
+                    if let Some(connection) = self.connections.get(&id).cloned() {
                         let received = self.recv(node, id, data);
-                        if let Some(connection) = self.connections.get(&id).cloned() {
+                        if node.connected.contains(&id) {
                             self.async_recv(id, &connection);
                         }
                         received?;
@@ -263,5 +276,117 @@ impl PeerManager {
                 }
             }
         }
+        Ok(queued != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psinode_native::db::SharedDatabase;
+    use psinode_native::fork_db::ForkDb;
+    use psinode_native::socket::{ReadHandler, WriteHandler};
+    use psinode_native::vm_engine::WasmCache;
+    use psinode_storage::{DatabaseConfig, OpenMode};
+    use std::cell::Cell;
+    use tokio::sync::oneshot;
+
+    #[derive(Default)]
+    struct MemoryPeer {
+        writes: RefCell<Vec<Vec<u8>>>,
+        read: RefCell<Option<oneshot::Sender<Vec<u8>>>>,
+        closed: Cell<Option<CloseCode>>,
+    }
+
+    impl ConnectionBase for MemoryPeer {
+        fn async_write(&self, data: Vec<u8>, callback: Option<WriteHandler>) {
+            self.writes.borrow_mut().push(data);
+            if let Some(done) = callback {
+                done(true);
+            }
+        }
+
+        fn async_read(&self, callback: ReadHandler) {
+            let (tx, rx) = oneshot::channel();
+            assert!(self.read.replace(Some(tx)).is_none());
+            tokio::task::spawn_local(async move { callback(rx.await.ok()) });
+        }
+
+        fn close(&self, code: CloseCode) {
+            self.closed.set(Some(code));
+            self.read.take();
+        }
+    }
+
+    #[tokio::test]
+    async fn handed_peer_wakes_the_node_for_messages_and_eof() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let shared = SharedDatabase::open(
+                    &dir.path().join("db"),
+                    &DatabaseConfig::with_sizes(1 << 30),
+                    OpenMode::CreateNew,
+                )
+                .unwrap();
+                let context =
+                    crate::run::node_system_context(&shared, WasmCache::new(128, None).unwrap())
+                        .unwrap();
+                let mut node = Node::new(ForkDb::new(context.clone()).unwrap()).unwrap();
+                let events = Events::new();
+                let (sent, mut completions) = mpsc::unbounded_channel();
+                let mut manager = PeerManager::new(events.clone(), sent);
+                assert_eq!(
+                    node.queue_peer(|| panic!("factory invoked before startup")),
+                    crate::transport::Handoff::Stopping
+                );
+                let refused = Rc::new(MemoryPeer::default());
+                assert!(!node.add_peer(refused.clone()));
+                assert_eq!(refused.closed.get(), Some(CloseCode::Shutdown));
+
+                node.peer_events = Some(events.clone());
+                let peer = Rc::new(MemoryPeer::default());
+                assert!(node.add_peer(peer.clone()));
+                assert!(manager.turn(&mut node).unwrap());
+                let init = peer.writes.borrow()[0].clone();
+                assert!(matches!(decode_native(&init), Ok(Some(Message::Init(_)))));
+                manager.async_send(0, init.clone(), true);
+                assert_eq!(completions.try_recv().unwrap(), (0, true));
+                peer.read.take().unwrap().send(init).unwrap();
+                let limit = std::time::Duration::from_secs(2);
+                tokio::time::timeout(limit, events.wait()).await.unwrap();
+                assert!(manager.turn(&mut node).unwrap());
+                drop(peer.read.take().unwrap());
+                tokio::time::timeout(limit, events.wait()).await.unwrap();
+                assert!(manager.turn(&mut node).unwrap());
+                assert!(manager.connections().is_empty());
+                assert_eq!(peer.closed.get(), Some(CloseCode::Normal));
+
+                let oversized = Rc::new(MemoryPeer::default());
+                assert!(node.add_peer(oversized.clone()));
+                assert!(manager.turn(&mut node).unwrap());
+                let frame = vec![0; psinode_net::MAX_MESSAGE_SIZE + 1];
+                oversized.read.take().unwrap().send(frame).unwrap();
+                tokio::time::timeout(limit, events.wait()).await.unwrap();
+                assert!(manager.turn(&mut node).unwrap());
+                assert!(oversized.read.borrow().is_none());
+                assert!(!node.connected.contains(&1));
+                assert!(manager.close(1, CloseCode::Error));
+
+                let pending = Rc::new(MemoryPeer::default());
+                assert!(node.add_peer(pending.clone()));
+                context.vault_gate.enforce();
+                manager.disconnect_all(&mut node, false);
+                assert_eq!(pending.closed.get(), Some(CloseCode::Shutdown));
+                assert_eq!(
+                    node.queue_peer(|| panic!("factory invoked with locked vault")),
+                    crate::transport::Handoff::Paused
+                );
+                let locked = Rc::new(MemoryPeer::default());
+                assert!(!node.add_peer(locked.clone()));
+                assert_eq!(locked.closed.get(), Some(CloseCode::Normal));
+                assert!(events.is_empty());
+            })
+            .await;
     }
 }

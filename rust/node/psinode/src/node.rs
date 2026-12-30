@@ -70,6 +70,7 @@ pub struct Node {
     /// C++ `chain()`.
     pub chain: ForkDb,
     pub actions: VecDeque<Action>,
+    pub(crate) peer_events: Option<crate::peer_manager::Events>,
     /// The peers the link has told us about and that we have not closed.
     pub(crate) connected: Vec<PeerId>,
     /// Catch-up (`blocknet::recv_block`): since when blocks of the past
@@ -228,6 +229,7 @@ impl Node {
         Node {
             chain,
             actions: VecDeque::new(),
+            peer_events: None,
             connected: Vec::new(),
             catch_up_waiting: None,
             catch_up_pace: (0, std::time::Duration::ZERO),
@@ -313,9 +315,38 @@ impl Node {
 
     // ---- what the link tells the node ----
 
+    /// Queues an established, admitted native peer. Construct the connection
+    /// on the node thread inside [`crate::run::NodeHandle::call`]. Read
+    /// completions may use `tokio::task::spawn_local`.
+    /// Returns false and closes the connection if the vault is locked or
+    /// the loop is stopped.
+    pub fn add_peer(&self, connection: Rc<dyn psinode_native::socket::ConnectionBase>) -> bool {
+        use crate::transport::{CloseCode, Handoff};
+        match self.queue_peer(|| connection.clone()) {
+            Handoff::Queued => return true,
+            Handoff::Paused => connection.close(CloseCode::Normal),
+            Handoff::Stopping => connection.close(CloseCode::Shutdown),
+        }
+        false
+    }
+
+    pub(crate) fn queue_peer(
+        &self,
+        make: impl FnOnce() -> Rc<dyn crate::transport::ConnectionBase>,
+    ) -> crate::transport::Handoff {
+        use crate::transport::Handoff;
+        let Some(events) = &self.peer_events else {
+            return Handoff::Stopping;
+        };
+        if self.chain.system_context().vault_gate.closed() {
+            return Handoff::Paused;
+        }
+        events.add(make());
+        Handoff::Queued
+    }
+
     /// C++ `peer_manager::add_connection` → `network().connect(id)`. The
-    /// `InitMessage` has been queued by the link already
-    /// (`psinode_net::RoutingBase`).
+    /// `InitMessage` has been queued by the peer manager already.
     pub fn connect(&mut self, peer: PeerId) -> ForkResult<()> {
         self.connected.push(peer);
         match self.routing_connect(peer) {
