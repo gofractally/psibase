@@ -22,6 +22,18 @@ pub const NO_BLOCK_ID: Checksum256 = [0; 32];
 pub const NOT_THE_HEADS_BLOCK: &str =
     "the transaction's header does not name the block it would be signed for";
 
+/// What a signer says where the chain's limit for a transaction's proofs
+/// does not cover the checks of `claims` signatures
+/// ([`SigningHead::signature_budget`] gives none). Such a transaction is
+/// not made: it is never signed with a budget of 0 in the place of the one
+/// it needs. The one sentence of every signer in Rust.
+pub fn limit_does_not_cover(claims: usize) -> String {
+    match claims {
+        1 => "the chain's limit for proofs does not cover one signature".to_string(),
+        claims => format!("the chain's limit for proofs does not cover {claims} signatures"),
+    }
+}
+
 /// What a node refuses a transaction with whose `refBlockIndex` names a
 /// slot of the record of recent blocks that was never written. The same
 /// text in both nodes.
@@ -776,5 +788,24 @@ impl SigningHead {
             claimBudget: self.key_signature_budget(keys)?,
             ..self.hash_tapos()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// THE FAULT: the words for one signature said of several, or the
+    /// other way round.
+    #[test]
+    fn the_limits_words_count_the_signatures() {
+        assert_eq!(
+            [1, 2, 3].map(limit_does_not_cover),
+            [
+                "the chain's limit for proofs does not cover one signature",
+                "the chain's limit for proofs does not cover 2 signatures",
+                "the chain's limit for proofs does not cover 3 signatures",
+            ]
+        );
     }
 }

@@ -105,7 +105,10 @@ See [when the policy can narrow](work.md#signing-and-frame-policy).
 
 ## Signing and the legacy bridge
 
-**Today, the vault signs a digest, not a transaction it has inspected.** The browser
+**The vault signs a hash. It never receives a transaction.** It is the secure
+enclave of this design: it holds keys and signs 32 bytes for a caller that is
+allowed to ask, and knows nothing of any application or of what a transaction
+holds. What is signed is checked by the host, before it asks. The browser
 host can start without the legacy [Supervisor](../supervisor.md)
 or [plugin runtime](../plugins.md). Even if the app uses only client plugins, the
 host-only frame loads the legacy Supervisor on the first transaction if it hasn't
@@ -119,10 +122,13 @@ already done so (`src/legacy-start.ts`).
 4. The frame checks the packed actions against the approved list before the
    `transact` plugin submits the signed transaction to the node.
 
-**Planned, not built:** [Replace the signing bridge](work.md#engineering-tasks)
-so the broker sends the full transaction to the vault (`ks/sign-tx`). The vault
-would check the transaction, hash it and sign the digest. The host would submit
-the signed transaction to the node without the legacy `transact` **plugin**.
+**Planned, not built:** [Replace the signing bridge](work.md#engineering-tasks).
+The host packs the transaction from the list of actions it checked and hashes
+it, in place of the legacy `transact` plugin: what was checked and what is
+hashed are then the same bytes, and step 4 is made before the signature, not
+after it. The vault is asked as today (`ks/sign`) and does not change. The host
+would submit the signed transaction to the node without the legacy `transact`
+**plugin**.
 The on-chain `transact` **service** stays in place. Removing this bridge would
 not by itself remove the Supervisor's other uses, such as running legacy plugins
 and handling [session fallbacks](#sessions-and-query-tokens).

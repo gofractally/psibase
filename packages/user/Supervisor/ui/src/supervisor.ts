@@ -1635,10 +1635,11 @@ export class Supervisor implements AppInterface {
     // comparison cannot be made before the signature. It is made HERE,
     // after the signature exists and BEFORE the push: the signature of a
     // transaction that differs is in this frame's memory and is dropped
-    // with it; it is sent to nobody. (When the vault is shown the
-    // transaction and hashes it itself, `ks/sign-tx`, the same comparison
-    // is made there on the bytes before they are signed. Until then this
-    // one must stand.) Between the first check and the push nothing else
+    // with it; it is sent to nobody. (When this host packs the transaction
+    // itself, from the actions it checked, what is hashed is what was
+    // checked, before the vault is asked. The vault is never shown a
+    // transaction: it signs a hash. Until then this one must stand.)
+    // Between the first check and the push nothing else
     // runs with the plugins: `hostSubmit` is ONE entry of this
     // supervisor's queue from its first check to its end, the wait for the
     // vault included (`entryQueue`; the argument is written out where the
@@ -2157,10 +2158,11 @@ export class Supervisor implements AppInterface {
                         //     signature of a transaction that fails the
                         //     comparison is never sent. That a signature
                         //     for it exists at all, for a moment, in this
-                        //     frame, is what `ks/sign-tx` will end (the
-                        //     vault is shown the transaction, checks it
-                        //     and hashes it itself). Until then the
-                        //     comparison at the push must stand.
+                        //     frame, ends when this host packs the
+                        //     transaction itself from the actions it
+                        //     checked (the vault still signs a hash, and
+                        //     is never shown a transaction). Until then
+                        //     the comparison at the push must stand.
                         await Promise.all(this.keyStoreWork.values());
                         const answer = await vaultRequest(e.service, e.account, e.request);
                         if (!answer.ok) {

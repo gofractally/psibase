@@ -412,8 +412,8 @@ export class PluginHost implements HostInterface {
                 // A PUSH THE NODE REFUSED: its answer, as the node sent it,
                 // under the code `REFUSED_PUSH`. The legacy `transact`
                 // plugin, which made the push, reads who refused, which
-                // action, the bytes and the words out of it (its
-                // refusal.rs) and hands them back typed (`finish-tx`).
+                // action, the bytes and the words out of it (the Rust
+                // library's reader) and hands them back typed (`finish-tx`).
                 if (isPush(req) && bytes) {
                     throw {
                         ...this.recoverableError(decodeText(bytes)),

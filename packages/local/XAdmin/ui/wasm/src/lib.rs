@@ -287,11 +287,6 @@ fn public_key(pem: String) -> Result<AnyPublicKey, String> {
     parse_public_key_pem(Some(pem))?.ok_or_else(|| "no key".to_string())
 }
 
-/// What a builder says where the chain's limit does not cover the check of
-/// one signature: nothing is built, and never a transaction with a claim
-/// and the budget 0.
-const LIMIT_TOO_SMALL: &str = "the chain's limit for proofs does not cover one signature";
-
 /// THE CODE A CLAIM FOR THE PRODUCER'S KEY NAMES, from the bytes the page
 /// hands a builder (world.wit, `key-checker`): the hash of the code that
 /// checks the key, all 32 bytes, as the page read it from the node for
@@ -336,7 +331,7 @@ fn sequenced(
         },
         &[claim_gas::SIGNATURE_CHECK],
     )
-    .ok_or_else(|| LIMIT_TOO_SMALL.to_string())?;
+    .ok_or_else(|| limit_does_not_cover(1))?;
     let transaction = Transaction {
         tapos: Tapos {
             claimBudget: budget,
