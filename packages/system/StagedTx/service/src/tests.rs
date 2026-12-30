@@ -488,15 +488,18 @@ mod tests {
     /// auth service, not its decider.
     ///
     /// While bob is held, what is sent as `owned` is refused: the owner's
-    /// decider is asked, not the owner's auth service. The same of an
-    /// owner that sends nothing itself: `sub`, a numbered sub-account,
-    /// owns `kept`; held, its primary account still runs `actAs` as it,
-    /// and that is refused where the owner is asked about.
+    /// decider is asked, not the owner's auth service.
+    ///
+    /// A numbered sub-account's base account runs any action as it
+    /// unasked, and not while the sub-account is held: `sub` owns `kept`,
+    /// and bob has Transact run `actAs` as `sub`. Held, that is refused
+    /// to bob as to anybody; released, it is taken again.
     ///
     /// Faults it catches: an auth service running any action as an
-    /// account it manages whatever the hold (Transact's `runAs`); the
-    /// owner's auth service asked whatever the hold (auth-delg's
-    /// `checkAuthSys` and `actAs`).
+    /// account it manages whatever the hold, and the base account of a
+    /// sub-account running any action as it whatever the hold (Transact's
+    /// `runAs`); the owner's auth service asked whatever the hold
+    /// (auth-delg's `checkAuthSys`).
     #[psibase::test_case(packages("StagedTx"))]
     fn a_hold_stops_the_owner_and_the_owned(chain: psibase::Chain) -> Result<(), psibase::Error> {
         const NOT_AUTHORIZED: &str = "runAs: caller is not authorized";
@@ -532,8 +535,8 @@ mod tests {
         Nft::Wrapper::push_from(&chain, owned).mint(None).get()?;
         assert_eq!(get_nr_nfts(&chain, owned)?, 4);
 
-        // An owner that is a numbered sub-account, held: its primary
-        // account runs `actAs` as it.
+        // A numbered sub-account, held: its base account runs nothing as
+        // it.
         let sub = account!("bob+1");
         Accounts::push_from(&chain, bob)
             .newAccount(sub, row_of(&chain, bob)?.0, NewAccountMode::RequireNew)
@@ -549,10 +552,53 @@ mod tests {
         };
         through_sub().get()?;
         hold(&chain, sub)?;
-        through_sub().match_error("the owner's authorization does not cover nft::mint")?;
+        through_sub().match_error(NOT_AUTHORIZED)?;
         release(&chain, sub)?;
         through_sub().get()?;
         assert_eq!(get_nr_nfts(&chain, kept)?, 2);
+        Ok(())
+    }
+
+    /// WITHIN ONE `actAs`, AN ACTION THAT PUTS THE OWNER ON HOLD ENDS THE
+    /// OWNER'S WORD FOR THE ACTIONS AFTER IT. Before each action it runs
+    /// as the owned account, auth-delg asks who decides for the owner.
+    /// The owned account here is the accounts service's own, the one
+    /// account anybody is held as: bob has it hold bob and then mint. The
+    /// mint is refused and the whole transaction with it, so bob is not
+    /// held. The other way round both are taken.
+    ///
+    /// Fault it catches: the owner's auth service asked whatever the hold
+    /// (auth-delg's `actAs`).
+    #[psibase::test_case(packages("StagedTx"))]
+    fn an_owner_held_within_its_own_act_as_covers_nothing_after_it(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let bob = account!("bob");
+        chain.new_account(bob)?;
+        let carol = account!("carol");
+        chain.new_account(carol)?;
+        own(&chain, Accounts::SERVICE, bob)?;
+        let hold_bob = || Accounts::pack_from(Accounts::SERVICE).freeze(vec![bob], None);
+        let mint = || Nft::Wrapper::pack_from(Accounts::SERVICE).mint(None);
+        let act_as = |actions: Vec<Action>| {
+            AuthDelegate::push_from(&chain, bob).actAs(Accounts::SERVICE, actions)
+        };
+        let state_of_bob = || -> Result<u8, psibase::Error> {
+            Ok(Accounts::push_from(&chain, carol)
+                .getAccount(bob)
+                .get()?
+                .unwrap()
+                .state)
+        };
+
+        act_as(vec![hold_bob(), mint()])
+            .match_error("the owner's authorization does not cover nft::mint")?;
+        assert_eq!(state_of_bob()?, 0);
+        assert_eq!(get_nr_nfts(&chain, Accounts::SERVICE)?, 0);
+
+        act_as(vec![mint(), hold_bob()]).get()?;
+        assert_eq!(state_of_bob()?, HELD);
+        assert_eq!(get_nr_nfts(&chain, Accounts::SERVICE)?, 1);
         Ok(())
     }
 

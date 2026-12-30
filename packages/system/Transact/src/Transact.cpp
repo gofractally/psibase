@@ -4,6 +4,8 @@
 // decides for the account (`accounts::decider`, which is `accounts` itself
 // while the account is held). Three places: the check of an action's
 // sender, the requester `runAs` takes unasked, and the walk of delegates.
+// And `runAs` takes the base of a numbered sub-account unasked whatever
+// the hold, where the Rust form asks while the sub-account is held.
 #include <algorithm>
 #include <optional>
 #include <psibase/UiEvent.hpp>
@@ -1005,7 +1007,8 @@ namespace SystemService
 
       if (transactStatus && transactStatus->enforceAuth)
       {
-         // TODO(cpp-catch-up): asks `accounts::decider`
+         // TODO(cpp-catch-up): asks `accounts::decider`; the base of a
+         // held sub-account is not taken unasked
          auto authService = to<Accounts>().getAuthOf(action.sender);
 
          if (requester != authService && requester != action.sender &&

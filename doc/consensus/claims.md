@@ -192,14 +192,17 @@ proposal no claim is read at all: approvals are counted by seat, each the act of
 member account that sent `approve`, so one key that stands behind two member accounts
 approves once as each and is two approvals. That is the owner's rule of 26 December 2026
 (his words are quoted there, with what was settled from them); a shared account whose
-members each have a key of their own is not affected. Where others act for the account
+members each have a key of their own is not affected. The approval of a member account
+that the accounts service holds (`accounts::freeze`) is not counted while the hold lasts,
+whenever it was given; it stays in the proposal and is counted again after the release.
+Where others act for the account
 with no proposal of its own (`transact::runAs`, the staged-transaction service), they
 find its members by a walk of who stands behind whom, and from a walk at most one seat is
 counted: by this service's answers, an account that needs two or more approvals is acted
 for only by its own transaction with enough keys or by its own proposal. (Not every road
 asks an auth service, and those are the chain's rules: the account itself and the base
-account of a shared account that is a sub-account, through `transact::runAs`, and a
-service with the privilege.) A
+account of a shared account that is a sub-account and is not held, through
+`transact::runAs`, and a service with the privilege.) A
 rejection found by a walk is one seat's as well: it counts only where a member that is an
 account and may approve rejected, and is weighed against every approving seat of the
 record, its keys included. The account's own rejection is final, whatever the action. A

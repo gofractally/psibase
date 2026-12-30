@@ -4378,22 +4378,20 @@ fn the_account_to_freeze_is_not_told_before_the_vote_carries(
     Ok(())
 }
 
-/// S40. A HOLD STAYS WHATEVER THE ACCOUNT'S AUTH SERVICE IS SET TO. The
-/// accounts service keeps the hold in the account's row, apart from its
-/// auth service: setting the auth service of a frozen account releases
-/// nothing.
+/// S40. NOTHING IS DONE AS A HELD ACCOUNT, BY ITS BASE ACCOUNT EITHER. X
+/// has a numbered sub-account, and runs any action as it unasked
+/// (Transact's `runAs`): it sets the sub-account's auth service. A
+/// decision freezes the sub-account. While it is held X is refused as
+/// anybody is, and the sub-account's auth service stays what it was;
+/// what is sent as the sub-account is refused, and a second `Freeze` of
+/// it is refused as frozen already. An `Unfreeze` releases it: X runs
+/// as it again, and it sends.
 ///
-/// How it is set here: X has a sub-account, which a decision freezes; X,
-/// which runs any action as its sub-account unasked, sets the
-/// sub-account's auth service. The sub-account is held still: what is
-/// sent as it is refused, a second `Freeze` of it is refused as frozen
-/// already, and an `Unfreeze` releases it.
-///
-/// Fault it catches: the hold read from the account's auth service, or
-/// ended when the auth service is set (the producers read that the
-/// account is frozen, and it acts as before).
+/// Fault it catches: the base of a sub-account taken unasked whatever
+/// the hold (X sets the held sub-account's auth service and acts as it
+/// at will: a hold the base account walks around).
 #[psibase::test_case(packages("Producers"))]
-fn a_hold_stays_whatever_the_auth_service_is_set_to(
+fn nothing_is_done_as_a_held_sub_account_by_its_base_either(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     settle(&chain);
@@ -4404,29 +4402,36 @@ fn a_hold_stays_whatever_the_auth_service_is_set_to(
         .newAccount(sub, was, NewAccountMode::RequireNew)
         .get()?;
     chain.start_block();
+    let sent_as_sub = || accounts::Wrapper::push_from(&chain, sub).setAuthServ(was);
+    let by_its_base = |auth_service: AccountNumber| {
+        transact::Wrapper::push_from(&chain, X).runAs(
+            accounts::Wrapper::pack_from(sub).setAuthServ(auth_service),
+            vec![],
+        )
+    };
+
+    // X sets its sub-account's auth service: to another, and back.
+    for auth_service in [AUTH_NONE, was] {
+        by_its_base(auth_service).get()?;
+        chain.start_block();
+        assert_eq!(auth_service_of(&chain, sub), auth_service);
+    }
 
     decide(&chain, Change::Freeze(sub))?;
     assert!(held(&chain, sub));
+    by_its_base(AUTH_NONE).match_error(NOT_AUTHORIZED)?;
     assert_eq!(auth_service_of(&chain, sub), was);
-
-    // X sets its sub-account's auth service: to another, and back.
-    let sent_as_sub = || accounts::Wrapper::push_from(&chain, sub).setAuthServ(was);
-    for auth_service in [AUTH_NONE, was] {
-        transact::Wrapper::push_from(&chain, X)
-            .runAs(
-                accounts::Wrapper::pack_from(sub).setAuthServ(auth_service),
-                vec![],
-            )
-            .get()?;
-        chain.start_block();
-        assert_eq!(auth_service_of(&chain, sub), auth_service);
-        assert!(held(&chain, sub));
-        sent_as_sub().match_error(&held_words(sub))?;
-    }
+    assert!(held(&chain, sub));
+    sent_as_sub().match_error(&held_words(sub))?;
     propose(&chain, A, Change::Freeze(sub)).match_error("xavier+1 is frozen already")?;
 
     decide(&chain, Change::Unfreeze(sub))?;
     assert!(!held(&chain, sub));
+    by_its_base(AUTH_NONE).get()?;
+    chain.start_block();
+    assert_eq!(auth_service_of(&chain, sub), AUTH_NONE);
+    by_its_base(was).get()?;
+    chain.start_block();
     sent_as_sub().get()?;
     Ok(())
 }

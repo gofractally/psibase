@@ -678,7 +678,7 @@ pub mod service {
             let decider = accounts().decider(action.sender);
             if requester != decider
                 && requester != action.sender
-                && requester != action.sender.base()
+                && (requester != action.sender.base() || decider == services::accounts::SERVICE)
             {
                 let matched =
                     run_as_matches(action.sender, requester, action.service, action.method);

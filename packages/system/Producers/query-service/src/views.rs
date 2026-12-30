@@ -439,14 +439,13 @@ pub struct Settings {
     pub maxUiEvents: Limit,
 }
 
-/// An account a decision of the producers froze. (The auth service
-/// the freeze took from it is not here: it is kept in one place, by
-/// the accounts service. That service's own query answers it as a
-/// paged list of ALL the frozen accounts,
+/// An account a decision of the producers froze. (The hold itself is
+/// not here: it is a mark in the account's own row, kept in one
+/// place, by the accounts service, and the account's auth service
+/// stays what it was. That service's own query answers it as a paged
+/// list of ALL the frozen accounts,
 /// `frozenAccounts(first: N) { edges { node { account authService } } }`,
-/// and has no read by one account yet: that read comes with the
-/// change of the accounts service that also refuses `setAuthServ`
-/// while an account is frozen.)
+/// and has no read by one account yet.)
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::GraphqlObject)]
 pub struct Frozen {
     pub account: AccountNumber,

@@ -1478,11 +1478,10 @@ fn a_card_is_answered_with_its_account(chain: psibase::Chain) -> Result<(), psib
 /// unfreezes it. An account nobody can act as that no decision froze
 /// (one made so) is not answered as frozen: no decision of the
 /// producers gives it an auth service, and a page must not offer to
-/// unfreeze it. The answer says the account and no more: the auth
-/// service the freeze took is the accounts service's record, which
-/// this service cannot read ("cannot read from another service's
-/// prefix"). That service's own query side answers it as a paged list
-/// of all the frozen accounts
+/// unfreeze it. The answer says the account and no more: the hold
+/// itself is a mark in the account's row, which is the accounts
+/// service's to answer. That service's own query side answers it as a
+/// paged list of all the frozen accounts
 /// (`frozenAccounts(first: N) { edges { node { account authService } } }`)
 /// and has no read by one account yet.
 ///
