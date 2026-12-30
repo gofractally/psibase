@@ -61,6 +61,12 @@ import { DOCK_APP, SUPERVISOR_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markKeyNeeded, markSent } from "./host/failure";
 import { answersOfPushReply } from "./host/answers";
 import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
+import { type Signer, hostMakes } from "./host/host-makes";
+import type { HowSigned } from "./host/how-signed";
+import type { Ask, AskPrepared } from "./host/key-ids";
+import { type Maker, loadMaker } from "./host/maker";
+import { keepSequence, keptSequence, raiseSequence } from "./host/sequence-kept";
+import { noteAnswered, noteSending } from "./host/signed-log";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -1538,6 +1544,21 @@ export class Supervisor implements AppInterface {
     // it is kept here. (A test gives another.)
     readKeyHashes: (user: string, ask: (service: string, request: Uint8Array) => Promise<Uint8Array | undefined>) => Promise<readonly string[]> = async (user, ask) =>
         (await import("./host/key-ids")).readKeyHashes(user, ask);
+    // `readSigner`: HOW `user`'S ACCOUNT SIGNS, as the chain says it now (host/how-signed.ts): it decides who makes a
+    // client plugin's transaction (`hostSubmit`). `maker`: the psibase library's maker of transactions
+    // (host/maker.ts), loaded once. `pushSigned`: a transaction this host made, sent to this network's node to be
+    // answered when its block is published; the node's status and its body as text. (A test gives each another.)
+    readSigner: (user: string, ask: Ask, askPrepared: AskPrepared) => Promise<HowSigned> = async (user, ask, askPrepared) =>
+        (await import("./host/how-signed")).readSigner(user, ask, askPrepared);
+    maker: () => Promise<Maker> = () => loadMaker();
+    pushSigned: (signed: Uint8Array) => Promise<{ status: number; body: string }> = async (signed) => {
+        const answer = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+            body: new Blob([signed as BlobPart]),
+        });
+        return { status: answer.status, body: await answer.text() };
+    };
     private signing: Signing | undefined;
     private finishing = false;
 
@@ -1730,6 +1751,140 @@ export class Supervisor implements AppInterface {
         guard.left = true;
     }
 
+    // A CLIENT PLUGIN'S TRANSACTION THAT THIS HOST MAKES ITSELF (host/host-makes.ts has the order and why): the doors
+    // it is given are this frame's own. `guard`: the open host transaction, which is told what left and for whom.
+    private async hostMakesIt(
+        app: string,
+        user: string,
+        transaction: HostTransaction,
+        shell: string | undefined,
+        own: OwnKeys | undefined,
+        signer: Signer,
+        guard: { left: boolean; sentFor: { app: string; shell?: string; background?: true; words?: string } },
+    ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
+        const [{ signerOutOfBounds }, maker] = await Promise.all([import("./host/consent"), this.maker()]);
+        const entered = () => this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) === user;
+        const reply = await hostMakes(user, signer, {
+            maker,
+            check: async () => {
+                if (!entered()) throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
+                const checked = await this.checkHostSubmit(app, user, transaction, shell, own);
+                // (The bound the legacy signer had is kept: what is served does not change with who makes it.)
+                const tooMuch = signerOutOfBounds(checked.evidence);
+                if (tooMuch) throw new Error(`host: evidence: ${tooMuch}`);
+                return checked;
+            },
+            readHead: this.readHead,
+            now: this.signingClock,
+            kept: () => keptSequence(user),
+            keep: (sequence) => keepSequence(user, sequence),
+            raise: (last) => raiseSequence(user, last),
+            locked: withTransactionLock,
+            sign: async (digest, key) => {
+                const answer = await vaultRequest("host", "host", { op: "ks/sign", digest: toHex(digest), publicKey: toHex(key) });
+                if (!answer.ok) throw this.vaultDidNotSign(answer, user);
+                return fromHex((answer.value as { signature: string }).signature);
+            },
+            entered,
+            push: async (signed) => {
+                const sent = noteSending(signed, { path: "plugin", ...guard.sentFor }, siblingUrl(null, "transact", "/push_transaction"));
+                guard.left = true;
+                let answer: { status: number; body: string };
+                try {
+                    answer = await this.pushSigned(signed);
+                } catch (e) {
+                    noteAnswered(sent, 0);
+                    throw new Error(`host: the node did not answer the transaction (${String((e as Error)?.message ?? e)}): nothing is known of it`);
+                }
+                noteAnswered(sent, answer.status, answer.body);
+                return answer;
+            },
+            chainLast: async () => {
+                try {
+                    const said = await this.ask("accounts", `query { getAccount(accountName: ${JSON.stringify(user)}) { txSequence } }`);
+                    const last = said === undefined ? undefined : (JSON.parse(said) as { data?: { getAccount?: { txSequence?: unknown } | null } }).data?.getAccount?.txSequence;
+                    return typeof last === "number" ? last : undefined;
+                } catch {
+                    return undefined;
+                }
+            },
+        });
+        const block = blockOfPushReply(reply);
+        console.debug(`client host: the transaction this host made is in block ${block || "the node's reply does not say"}`);
+        return { block, floor: block, answers: block ? answersOfPushReply(reply, transaction.actions.length) : undefined };
+    }
+
+    /** Why the vault did not sign a client plugin's transaction of `user`, as the failure the host that asked is handed. */
+    private vaultDidNotSign(answer: VaultAnswer, user: string): Error {
+        // THIS DEVICE CANNOT SIGN FOR THE ACCOUNT
+        // (gofractally/psibase#2905). The note for the
+        // sign-in page is left, as `sign` leaves it
+        // (vault-locked.ts). WHO TAKES THE PERSON TO
+        // THEIR PASSKEY IS NOT THIS FRAME'S TO SAY TO
+        // THE PAGE ABOVE IT: nothing is posted to the
+        // parent window here (`requestSignIn` is not
+        // called: on the client-plugin channel nobody
+        // heard it, and it carried the vault's request
+        // to whatever page framed this one). The
+        // failure carries a MARK (host/failure.ts
+        // `markKeyNeeded`) for the host that asked: it
+        // answers the page's call in its own sentence
+        // and tells the dock on that page's channel
+        // (host/host.ts), and the dock leads.
+        if (answer.code === "locked") {
+            noteVaultLocked(String(answer.detail?.account ?? user));
+            // (A `needs-user` text never begins
+            // "<app> <request>: ": the broker of client
+            // plugins reads that shape as its own. The
+            // sentence comes first; a field naming the
+            // account, if one is ever added, goes
+            // after it. host-submit.test.ts holds this.)
+            return markKeyNeeded(
+                new Error(`needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`),
+                "locked",
+            );
+        }
+        if (answer.code === "no-key") {
+            // The vault keeps no key the network takes
+            // for the account (none, or one from before
+            // its key was replaced elsewhere). `enter`:
+            // the request of the vault's frame for its
+            // own page, where the browser keeps the
+            // vault apart under these pages; it goes
+            // with the mark, to the dock's channel only.
+            noteKeyMissing(user);
+            // (As above: never "<app> <request>: ".)
+            return markKeyNeeded(
+                new Error(`needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`),
+                "no-key",
+                enterRequestOf(answer),
+            );
+        }
+        return new Error(`host: ${answer.message ?? "the vault did not sign"}`);
+    }
+
+    /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
+    private ask: Ask = async (service, query) => {
+        const token = this.getActiveQueryToken();
+        const answer = await fetch(siblingUrl(null, service, "/graphql"), {
+            method: "POST",
+            headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: query,
+        });
+        return answer.ok ? answer.text() : undefined;
+    };
+    /** One prepared query of a service (its `/pql`), with the user's token, asked now; undefined: the node did not answer it. */
+    private askPrepared: AskPrepared = async (service, request) => {
+        const token = this.getActiveQueryToken();
+        const answer = await fetch(siblingUrl(null, service, "/pql"), {
+            method: "POST",
+            cache: "no-store",
+            headers: { "Content-Type": "application/x-pql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: request as BodyInit,
+        });
+        return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : undefined;
+    };
+
     // THE CHECK before a client plugin's transaction is signed here: the one
     // function of host/consent.ts (`checkSubmit` -> `checkHostTransaction`),
     // on the transaction's packed bytes, with the page's app as THIS frame
@@ -1749,27 +1904,7 @@ export class Supervisor implements AppInterface {
             import("./host/verifiers"),
         ]);
         const chain = await chainIdPromise;
-        /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
-        const ask = async (service: string, query: string) => {
-            const token = this.getActiveQueryToken();
-            const answer = await fetch(siblingUrl(null, service, "/graphql"), {
-                method: "POST",
-                headers: { "Content-Type": "application/graphql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                body: query,
-            });
-            return answer.ok ? answer.text() : undefined;
-        };
-        /** One prepared query of a service (its `/pql`), with the user's token, asked now; undefined: the node did not answer it. */
-        const askPrepared = async (service: string, request: Uint8Array) => {
-            const token = this.getActiveQueryToken();
-            const answer = await fetch(siblingUrl(null, service, "/pql"), {
-                method: "POST",
-                cache: "no-store",
-                headers: { "Content-Type": "application/x-pql", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-                body: request as BodyInit,
-            });
-            return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : undefined;
-        };
+        const { ask, askPrepared } = this;
         return checkSubmit(transaction, app, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
@@ -1942,6 +2077,13 @@ export class Supervisor implements AppInterface {
                 });
                 this.vaultAnswers.clear();
                 this.keyStoreWork.clear();
+                // WHO MAKES THE TRANSACTION. For an account that signs with one key its record holds, or with none,
+                // THE HOST ITSELF (host/host-makes.ts): from the list it checked, for the head it reads, with the
+                // vault signing the 32 bytes that stand for it. No plugin is between the check and the signature, and
+                // nothing below this runs for it. An account that signs any other way is its auth service's plugin's
+                // to sign for, through the legacy `transact` plugin and the door, as before.
+                const how = await this.readSigner(user, this.ask, this.askPrepared);
+                if (how.is !== "other") return await this.hostMakesIt(app, user, transaction, shell, own, how, guard);
                 // ONE SIGNING: its head is read where `finish-tx` first asks for it, which in every round is after
                 // that round's check has answered (the check is the first thing a round does, `finish-tx` the
                 // last), and is held for every round that follows.
@@ -2165,53 +2307,7 @@ export class Supervisor implements AppInterface {
                         //     the comparison at the push must stand.
                         await Promise.all(this.keyStoreWork.values());
                         const answer = await vaultRequest(e.service, e.account, e.request);
-                        if (!answer.ok) {
-                            // THIS DEVICE CANNOT SIGN FOR THE ACCOUNT
-                            // (gofractally/psibase#2905). The note for the
-                            // sign-in page is left, as `sign` leaves it
-                            // (vault-locked.ts). WHO TAKES THE PERSON TO
-                            // THEIR PASSKEY IS NOT THIS FRAME'S TO SAY TO
-                            // THE PAGE ABOVE IT: nothing is posted to the
-                            // parent window here (`requestSignIn` is not
-                            // called: on the client-plugin channel nobody
-                            // heard it, and it carried the vault's request
-                            // to whatever page framed this one). The
-                            // failure carries a MARK (host/failure.ts
-                            // `markKeyNeeded`) for the host that asked: it
-                            // answers the page's call in its own sentence
-                            // and tells the dock on that page's channel
-                            // (host/host.ts), and the dock leads.
-                            if (answer.code === "locked") {
-                                noteVaultLocked(String(answer.detail?.account ?? user));
-                                // (A `needs-user` text never begins
-                                // "<app> <request>: ": the broker of client
-                                // plugins reads that shape as its own. The
-                                // sentence comes first; a field naming the
-                                // account, if one is ever added, goes
-                                // after it. host-submit.test.ts holds this.)
-                                throw markKeyNeeded(
-                                    new Error(`needs-user: ${user}'s vault is locked. Use your passkey to unlock it, then try again.`),
-                                    "locked",
-                                );
-                            }
-                            if (answer.code === "no-key") {
-                                // The vault keeps no key the network takes
-                                // for the account (none, or one from before
-                                // its key was replaced elsewhere). `enter`:
-                                // the request of the vault's frame for its
-                                // own page, where the browser keeps the
-                                // vault apart under these pages; it goes
-                                // with the mark, to the dock's channel only.
-                                noteKeyMissing(user);
-                                // (As above: never "<app> <request>: ".)
-                                throw markKeyNeeded(
-                                    new Error(`needs-user: no key for ${user} is kept in this browser. Use your passkey to sign in to ${user} again, then try again.`),
-                                    "no-key",
-                                    enterRequestOf(answer),
-                                );
-                            }
-                            throw new Error(`host: ${answer.message ?? "the vault did not sign"}`);
-                        }
+                        if (!answer.ok) throw this.vaultDidNotSign(answer, user);
                         // The signature is kept under the digest it is
                         // of: it is used only by a round that makes the
                         // same transaction.
