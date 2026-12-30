@@ -5,13 +5,11 @@ import { AuthorizedGraphqlPlugin } from "./authorized-graphql-plugin";
 import { Plugin as Config } from "./config";
 import { callPluginFunction } from "./lib/call-plugin-function";
 import { Plugin as Packages } from "./packages";
-import { Plugin as Profiles } from "./profiles";
 import { Plugin as Tokens } from "./tokens";
 
 const config = new Config("config");
 const packages = new Packages("packages");
 const tokens = new Tokens("tokens");
-const profiles = new Profiles("profiles");
 
 const invite = new AuthorizedGraphqlPlugin("invite");
 const evaluation = new AuthorizedGraphqlPlugin("evaluation");
@@ -26,7 +24,6 @@ export {
     config,
     packages,
     tokens,
-    profiles,
     vserver,
     invite,
     evaluation,
