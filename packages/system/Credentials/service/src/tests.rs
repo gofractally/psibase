@@ -327,9 +327,13 @@ mod tests {
             .unwrap()
     }
 
-    /// NOBODY BILLS, AND THE NAME `vserver` IS NO ACCOUNT: a chain of this
-    /// package alone. A credential is issued, signs a transaction and is
-    /// consumed.
+    /// NOBODY BILLS, AND THE NAME `vserver` IS NO ACCOUNT: a chain of the
+    /// smallest set and this package. A credential is issued, signs a
+    /// transaction and is consumed.
+    ///
+    /// The chain is booted here: the chain `psibase::test_case` gives holds
+    /// TestDefault whatever the case names, and TestDefault names the
+    /// billing package.
     ///
     /// FAULT: this service asked the account `vserver` by its name whether
     /// billing is on, at every transaction a credential signs, and told it
@@ -338,10 +342,15 @@ mod tests {
     /// without that account no credential could be used or consumed, so no
     /// invite either. (And the package named VirtualServer among its
     /// dependencies, so a chain with credentials always had the account.)
-    #[psibase::test_case(packages("Credentials"))]
-    fn a_credential_is_used_and_consumed_where_nobody_bills(
-        chain: psibase::Chain,
-    ) -> Result<(), psibase::Error> {
+    #[test]
+    fn a_credential_is_used_and_consumed_where_nobody_bills() -> Result<(), psibase::Error> {
+        let chain = Chain::new();
+        chain
+            .boot_with(
+                &Chain::test_registry(),
+                &["Minimal".to_string(), "Credentials".to_string()],
+            )
+            .unwrap();
         chain.new_account(ORDINARY)?;
         assert_eq!(
             (
@@ -350,7 +359,7 @@ mod tests {
                 chain.code_hash_of(VSERVER)
             ),
             (AccountNumber::new(0), false, None),
-            "(who bills, whether `vserver` is an account, its code) on a chain of this package"
+            "(who bills, whether `vserver` is an account, its code) on the smallest set and this package"
         );
 
         let (signing, public) = key(7);
