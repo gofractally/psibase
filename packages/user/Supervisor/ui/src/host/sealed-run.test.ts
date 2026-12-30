@@ -9,7 +9,7 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { MAX_SEALED_INPUT, MAX_SEALED_MODULE, MAX_SEALED_RECORDS, type SealedRunRequest, sealedModulePath, sealedRunAsked } from "./sealed-run";
 
-const turns = () => new Promise((r) => setTimeout(r, 5));
+const turns = () => new Promise((r) => setTimeout(r, 50));
 const MODULE = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 7, 7]);
 const HASH = createHash("sha256").update(MODULE).digest("hex");
 const RECORD = "01" + "ab".repeat(40);
@@ -65,12 +65,17 @@ const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: b
         answer(id: number, method: string, json: string): void;
         siteChanged(block: number, body: Uint8Array): void;
     };
-    inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    const waiting = new Map<number, () => void>();
+    inner.answer = (id, method, json) => {
+        answers.push({ id, method, json });
+        waiting.get(id)?.();
+    };
     let last = 100;
     const ask = async (app: string, args: object, call: Partial<HostCall> = {}) => {
         const id = ++last;
+        const answered = new Promise<void>((resolve) => waiting.set(id, resolve));
         inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method: "sealed_run", json: JSON.stringify(args), ...call } as unknown as HostCall);
-        await turns();
+        await (call.notification ? turns() : answered);
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
     };
