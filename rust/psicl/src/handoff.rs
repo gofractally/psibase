@@ -561,7 +561,7 @@ impl Offer {
 
 /// A record from its text. A record of another version is said to be
 /// one, in words, before anything else of it is read.
-fn read(plain: &[u8]) -> Result<Record> {
+pub(crate) fn read(plain: &[u8]) -> Result<Record> {
     #[derive(serde::Deserialize)]
     struct Versioned {
         v: u32,

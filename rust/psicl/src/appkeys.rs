@@ -114,7 +114,8 @@ pub fn public_answer(call: &AppKeyCall, said: Vec<u8>) -> Result<Vec<u8>, String
 }
 
 /// THE HOST CALLS THE CLI SUPERVISOR ANSWERS FROM THE VAULT PROCESS: every one of a view's or a plugin's
-/// calls that comes near a key of the user. No other call of a module reaches the vault process.
+/// calls that comes near a key of the user. Beside these only a plugin's sealed run reaches the vault process
+/// ([`crate::sealed_modules`]).
 pub const OF_THE_VAULT: &[&str] = &[
     psibase_broker::broker::APP_DECAP,
     psibase_broker::broker::APP_SIGN,

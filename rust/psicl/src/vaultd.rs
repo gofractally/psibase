@@ -56,7 +56,9 @@ pub(crate) struct Ask {
     /// `has_roots` (a flag), `app_decap`
     /// and `app_sign` (`bytes`: a packed `psibase_vault::roots::Use`;
     /// answers a packed `Vec<Vec<u8>>`), `app_pub` (the same `Use` with
-    /// no items; answers a public key). `put_aside` forgets them (they
+    /// no items; answers a public key), `sealed_run` (`bytes`: a packed
+    /// `crate::sealed_run::Asked`; answers a packed `Said`: sealed
+    /// records and a module's result, or why not). `put_aside` forgets them (they
     /// are made again from the passkey at the next sign-in through the
     /// browser).
     ///
@@ -150,6 +152,7 @@ pub(crate) const OPS: &[&str] = &[
     "app_pub",
     "app_seal",
     "app_open",
+    "sealed_run",
     "opens",
     "rewrap",
     "unlock",
@@ -188,11 +191,18 @@ fn write_frame(stream: &mut impl Write, bytes: &[u8]) -> std::io::Result<()> {
     stream.flush()
 }
 
+/// Safety: a frame of more bytes is refused before it is read. It holds
+/// a sealed module, or a library, of the most bytes one is, with one
+/// call's records and arguments beside it ([`crate::sealed_run::Asked`]).
+const MAX_FRAME: usize = psibase_vault::sealed_run::MAX_MODULE
+    + psibase_client_plugin::host::MAX_SEALED_INPUT
+    + (1 << 20);
+
 fn read_frame(stream: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     stream.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
-    if len > 1 << 20 {
+    if len > MAX_FRAME {
         return Err(std::io::Error::other("a frame too large"));
     }
     let mut bytes = vec![0u8; len];
@@ -290,12 +300,13 @@ impl Wasm {
 
 /// WHAT THE VAULT PROCESS AND psicl SAY TO EACH OTHER, numbered: raised
 /// whenever an operation's meaning changes (2: `export` is asked the
-/// vault's password every time). The process outlives the program that
+/// vault's password every time; 3: `sealed_run`, and a frame that holds
+/// a module). The process outlives the program that
 /// started it, so after psicl is replaced an older process may still run,
 /// with the older rules. psicl does not talk to it: every answer carries
 /// the number, and another number is refused IN WORDS that say what to do
 /// (`VaultClient::ask`). `stop` is the one thing still said to it.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// What psicl says of a vault process of another version.
 fn other_version(theirs: Option<u32>) -> String {
@@ -334,6 +345,7 @@ struct Server {
     home: Home,
     module: Module,
     lock: Lock,
+    runner: Option<crate::sealed_run::Runner>,
 }
 
 fn now_seconds() -> u64 {
@@ -363,6 +375,7 @@ impl Server {
                 used: now,
                 cost,
             },
+            runner: None,
         }
     }
 
@@ -757,6 +770,19 @@ impl Server {
                 file.write(&self.home)?;
                 Answer::default()
             }
+            "sealed_run" => {
+                let said = self.sealed_run(ask)?;
+                let answer = Answer {
+                    bytes: psio::to_pssz(&said),
+                    ..Answer::default()
+                };
+                // Safety: a run that did not happen is a refused request, answered in words a host reads. It does
+                // not move the idle time.
+                if !said.reason.is_empty() {
+                    return Ok(answer);
+                }
+                answer
+            }
             _ => self.unlocked(ask)?,
         };
         if self.lock.open {
@@ -768,6 +794,19 @@ impl Server {
     #[cfg(test)]
     fn handle(&mut self, ask: Ask) -> Result<Answer> {
         self.handle_at(ask, Instant::now())
+    }
+
+    /// Safety: a sealed module runs here, in an instance that ends with the call. The key is made in
+    /// `vault.wasm` for the hash of the bytes that run, and no operation answers it ([`crate::sealed_run`]).
+    fn sealed_run(&mut self, ask: &Ask) -> Result<crate::sealed_run::Said> {
+        let mut runner = match self.runner.take() {
+            Some(runner) => runner,
+            None => crate::sealed_run::Runner::new()?,
+        };
+        let vault = |request: Request| self.module(request);
+        let said = crate::sealed_run::answer(&mut runner, vault, &ask.name, &ask.bytes);
+        self.runner = Some(runner);
+        said
     }
 
     /// The operations of an UNLOCKED vault ([`Server::handle_at`] refused the rest).
@@ -1810,6 +1849,21 @@ impl VaultClient {
             })?
             .bytes)
     }
+    /// Safety: ONLY for a call the broker handed out (`sealed_run`,
+    /// `sealed_run_shared`). The app in `asked` is that call's stamp,
+    /// never a plugin's word. Sealed records and the module's result come
+    /// back, or why not; no key does.
+    pub fn sealed_run(
+        &self,
+        name: &str,
+        asked: &crate::sealed_run::Asked,
+    ) -> Result<crate::sealed_run::Said> {
+        let answer = self.ask(Ask {
+            bytes: psio::to_pssz(asked),
+            ..Self::named("sealed_run", name)
+        })?;
+        psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
+    }
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)
     }
@@ -1914,7 +1968,7 @@ fn is_account(number: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use psibase_vault::{method, Request, Vault};
     use ring::{aead, pbkdf2, rand::SecureRandom};
     use std::num::NonZeroU32;
@@ -2161,7 +2215,7 @@ mod tests {
     }
 
     /// A signing key as a sign-in hands one over (a PKCS #8 PEM document).
-    fn signing_key(seed: u8) -> String {
+    pub(crate) fn signing_key(seed: u8) -> String {
         use p256::pkcs8::EncodePrivateKey;
         p256::SecretKey::from_slice(&[seed; 32])
             .unwrap()
@@ -2194,7 +2248,7 @@ mod tests {
     }
 
     /// (A test's own directory, file by file: nothing is removed by a tree.)
-    fn tidy(dir: &std::path::Path) {
+    pub(crate) fn tidy(dir: &std::path::Path) {
         let mut left = std::collections::BTreeMap::new();
         files_under(dir, dir, &mut left);
         for name in left.keys() {
@@ -2235,8 +2289,33 @@ mod tests {
         use psibase_vault::roots::{key, Item, Use};
         let dir = std::env::temp_dir().join(format!("psicl-vault-export-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("keys")).unwrap();
-        let (handed, secrets, enc) = root_secrets();
+        let (handed, mut secrets, enc) = root_secrets();
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        // A sealed module of notes-x, and the key of what it seals for alice (Vault sealed/records.ts
+        // `sealedRunKey`, written out here): HMAC-SHA-256(P, u32le(1) || 15 || chain || account || app || hash).
+        let (sealed_module, its_hash) =
+            crate::sealed_run::tests::named(&crate::sealed_run::kit::Shape::default());
+        let account = psibase::AccountNumber::from_exact("alice").unwrap().value;
+        let run_key = {
+            let mut text = 1u32.to_le_bytes().to_vec();
+            text.push(15);
+            text.extend_from_slice(&[0xc4; 32]);
+            text.extend_from_slice(&account.to_le_bytes());
+            text.extend_from_slice(&app.to_le_bytes());
+            text.extend_from_slice(&its_hash);
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &[1; 32]);
+            ring::hmac::sign(&key, &text).as_ref().to_vec()
+        };
+        secrets.push(("a sealed module's run key", run_key));
+        let sealed_run = |name: &str, method: &str| Ask {
+            op: "sealed_run".into(),
+            name: name.into(),
+            bytes: psio::to_pssz(&crate::sealed_run::Asked {
+                app: "notes-x".into(),
+                ..crate::sealed_run::tests::asked(&sealed_module, method, &[], b"what is sealed")
+            }),
+            ..Ask::default()
+        };
         let with_key = |kind: u8, label: &str, child: u64, value: &[u8]| {
             psio::to_pssz(&Use {
                 app,
@@ -2365,6 +2444,11 @@ mod tests {
                 false,
             ),
             (named("has_roots"), true),
+            // A sealed module run for her: what it seals; a run that is refused in words (no such method);
+            // one for an account whose secret is not held.
+            (sealed_run("alice", "wrap"), true),
+            (sealed_run("alice", "Wrap"), true),
+            (sealed_run("bob", "wrap"), false),
             (named("names"), true),
             (
                 Ask {
@@ -3318,7 +3402,7 @@ mod tests {
             "lock_now",
             "stop",
         ];
-        const REFUSED: [&str; 20] = [
+        const REFUSED: [&str; 21] = [
             "names",
             "generate",
             "import",
@@ -3330,6 +3414,7 @@ mod tests {
             "app_pub",
             "app_seal",
             "app_open",
+            "sealed_run",
             "opens",
             "rewrap",
             "unlock",
@@ -3400,6 +3485,241 @@ mod tests {
             }
         }
         tidy(&dir);
+    }
+
+    /// A SEALED RUN THAT DID NOT HAPPEN IS A REFUSED REQUEST, though it is answered in words a host reads
+    /// and not as a failure: it does not move the idle time. One that happened does.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the idle time moved by a sealed
+    /// run that was refused; not moved by one that ran.
+    #[test]
+    fn a_sealed_run_that_did_not_happen_does_not_move_the_idle_time_and_one_that_ran_does() {
+        use super::Ask;
+        use crate::sealed_run::{reason, Asked, Said};
+        use std::time::Duration;
+        let dir =
+            std::env::temp_dir().join(format!("psicl-vault-sealed-idle-{}", std::process::id()));
+        let (mut server, _, _, _) = with_alice(&dir);
+        let named = |op: &str| Ask {
+            op: op.to_string(),
+            name: "alice".to_string(),
+            ..Ask::default()
+        };
+        let (module, _) =
+            crate::sealed_run::tests::named(&crate::sealed_run::kit::Shape::default());
+        let run = |method: &str, records: &[Vec<u8>], with_the_bytes: bool| {
+            let asked = crate::sealed_run::tests::asked(&module, method, records, b"x");
+            Ask {
+                bytes: psio::to_pssz(&Asked {
+                    module: if with_the_bytes {
+                        module.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    ..asked
+                }),
+                ..named("sealed_run")
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+        let said = |server: &mut super::Server, ask: Ask, seconds: u64| -> Said {
+            psio::from_pssz(&server.handle_at(ask, at(seconds)).unwrap().bytes).unwrap()
+        };
+        let left = |server: &mut super::Server, seconds: u64| {
+            let status = server.handle_at(named("status"), at(seconds)).unwrap();
+            let status: super::Status = psio::from_pssz(&status.bytes).unwrap();
+            (status.locked, status.left)
+        };
+        let set_idle = Ask {
+            text: "60".into(),
+            ..named("set_idle")
+        };
+        server.handle_at(set_idle, t0).unwrap();
+        // 50 s: refused, as the bytes are not held yet; then run, and the time runs from here.
+        let needed = said(&mut server, run("wrap", &[], false), 50);
+        assert_eq!(needed.reason, reason::MODULE_NEEDED);
+        assert_eq!(said(&mut server, run("wrap", &[], true), 50).reason, "");
+        // 100 s: runs that do not happen (what is no method; a record that is none).
+        let no_method = said(&mut server, run("Wrap", &[], false), 100);
+        assert_eq!(no_method.reason, reason::MALFORMED);
+        let no_record = said(&mut server, run("reveal", &[vec![0]], false), 100);
+        assert_eq!(no_record.reason, reason::NOT_SEALED_HERE);
+        assert_eq!(left(&mut server, 105), (false, 5));
+        // 109 s: it runs (59 s after the last run), and the time runs from here.
+        assert_eq!(said(&mut server, run("wrap", &[], false), 109).reason, "");
+        assert_eq!(left(&mut server, 160), (false, 9));
+        let no_record = said(&mut server, run("reveal", &[vec![0]], false), 165);
+        assert_eq!(no_record.reason, reason::NOT_SEALED_HERE);
+        // 170 s: 61 s after the last run that happened. Locked, whatever was refused in between.
+        assert_eq!(
+            refusal(server.handle_at(run("wrap", &[], false), at(170))),
+            crate::lock::LOCKED
+        );
+        tidy(&dir);
+    }
+
+    /// THE VAULT'S MODULE AS THE BUILD MAKES IT (`vault.wasm`), where every other test here runs the same code
+    /// natively: the records of a sealed run are opened and sealed by the module, one record of the most
+    /// bytes a call holds and the most records too, and what either sealed the other opens. Run where
+    /// `PSICL_VAULT_WASM` names the module (ctest `rs-test-terminal` does); without it the test says so and
+    /// shows nothing.
+    #[test]
+    fn the_vault_module_the_build_makes_opens_and_seals_the_records_of_a_sealed_run() {
+        use crate::sealed_run::tests::{asked, named, texts};
+        use crate::sealed_run::{kit::Shape, reason, Asked, Said};
+        use psibase_vault::sealed_run::{Records, MAX_OUTPUT, MAX_RECORDS, RECORD_OVERHEAD};
+        if std::env::var_os("PSICL_VAULT_WASM").is_none() {
+            eprintln!("NOT RUN: PSICL_VAULT_WASM names no vault.wasm");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("psicl-vault-sealed-wasm-{}", std::process::id()));
+        let (built, natively) = (dir.join("built"), dir.join("natively"));
+        let (mut native, _, handed, _) = with_alice(&natively);
+        std::fs::create_dir_all(built.join("keys")).unwrap();
+        let mut wasm = super::Server::new(
+            crate::config::Home(built.clone()),
+            super::Module::Wasm(super::Wasm::load().unwrap()),
+            crate::lock::TEST_COST,
+            std::time::Instant::now(),
+        );
+        let first = super::Ask {
+            op: "set_password".into(),
+            text: PASSWORD.into(),
+            ..super::Ask::default()
+        };
+        wasm.handle(first).unwrap();
+        let alice = super::Ask {
+            op: "take_in".into(),
+            name: "alice".into(),
+            passphrase: "correct horse".into(),
+            text: signing_key(7),
+            roots: handed,
+            ..super::Ask::default()
+        };
+        wasm.handle(alice).unwrap();
+
+        // A memory of 128 pages, at most 256: room for a call of the most bytes.
+        let (module, hash) = named(&Shape {
+            memory: Some(vec![0x01, 0x80, 0x01, 0x80, 0x02]),
+            ..Shape::default()
+        });
+        let run = |server: &mut super::Server, asked: Asked| -> Said {
+            let ask = super::Ask {
+                op: "sealed_run".into(),
+                name: "alice".into(),
+                bytes: psio::to_pssz(&asked),
+                ..super::Ask::default()
+            };
+            psio::from_pssz(&server.handle(ask).unwrap().bytes).unwrap()
+        };
+        let wrapped = |server: &mut super::Server, what: &[u8]| -> Vec<Vec<u8>> {
+            let said = run(server, asked(&module, "wrap", &[], what));
+            assert_eq!(
+                (said.reason.as_str(), said.sealed.len()),
+                ("", 1),
+                "{}",
+                said.message
+            );
+            said.sealed
+        };
+        let revealed = |server: &mut super::Server, records: &[Vec<u8>]| -> Vec<String> {
+            let said = run(server, asked(&module, "reveal", records, b""));
+            assert_eq!(said.reason, "", "{}", said.message);
+            texts(&said.result)
+        };
+        let by_the_module = wrapped(&mut wasm, b"sealed by the module");
+        assert_eq!(
+            revealed(&mut wasm, &by_the_module),
+            ["sealed by the module"]
+        );
+        assert_eq!(
+            revealed(&mut native, &by_the_module),
+            ["sealed by the module"]
+        );
+        let by_the_code = wrapped(&mut native, b"sealed by the code");
+        assert_eq!(revealed(&mut wasm, &by_the_code), ["sealed by the code"]);
+        let in_chat = Asked {
+            app: "chat".into(),
+            ..asked(&module, "reveal", &by_the_module, b"")
+        };
+        assert_eq!(run(&mut wasm, in_chat).reason, reason::NOT_SEALED_HERE);
+
+        // ONE RECORD OF THE MOST BYTES A CALL HOLDS: sealed by the module, then opened and sealed again.
+        let most = vec![0x5a; MAX_OUTPUT - 12];
+        let large = wrapped(&mut wasm, &most);
+        assert_eq!(large[0].len(), 4 + most.len() + RECORD_OVERHEAD);
+        let again = run(&mut wasm, asked(&module, "echo", &large, b""));
+        assert_eq!(
+            (again.reason.as_str(), again.sealed.len()),
+            ("", 1),
+            "{}",
+            again.message
+        );
+        assert_eq!(again.sealed[0].len(), large[0].len());
+
+        // THE MOST RECORDS A CALL HOLDS: sealed by the module, then opened and sealed again in one run.
+        let sealing = Request {
+            method: method::SEALED_SEAL.into(),
+            name: "alice".into(),
+            bytes: psio::to_pssz(&Records {
+                app: "notes".into(),
+                module: hash.to_vec(),
+                records: vec![b"one of many".to_vec(); MAX_RECORDS],
+            }),
+            entropy: (0..12 * MAX_RECORDS)
+                .map(|i| (i / 12 % 251) as u8)
+                .collect(),
+            ..Request::default()
+        };
+        let many: Vec<Vec<u8>> = psio::from_pssz(&wasm.module(sealing).unwrap().bytes).unwrap();
+        assert_eq!(many.len(), MAX_RECORDS);
+        let all = run(&mut wasm, asked(&module, "echo", &many, b""));
+        assert_eq!(
+            (all.reason.as_str(), all.sealed.len()),
+            ("", MAX_RECORDS),
+            "{}",
+            all.message
+        );
+        let opened = run(&mut native, asked(&module, "reveal", &all.sealed[..2], b""));
+        assert_eq!(opened.reason, "", "{}", opened.message);
+
+        tidy(&built);
+        tidy(&natively);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): a frame held to the megabyte it
+    /// was before a module went in one (the largest sealed run does not fit); no bound at all.
+    #[test]
+    fn a_frame_holds_the_largest_sealed_run_and_one_of_more_bytes_is_refused_unread() {
+        use psibase_client_plugin::host::MAX_SEALED_INPUT;
+        use psibase_vault::sealed_run::MAX_MODULE;
+        let largest = psio::to_pssz(&super::Ask {
+            op: "sealed_run".into(),
+            name: "alice".into(),
+            bytes: psio::to_pssz(&crate::sealed_run::Asked {
+                app: "notes".into(),
+                hash: vec![0; 32],
+                module: vec![0; MAX_MODULE],
+                method: "a".repeat(64),
+                records: vec![Vec::new(); psibase_client_plugin::host::MAX_SEALED_RECORDS],
+                args: vec![0; MAX_SEALED_INPUT],
+                ..Default::default()
+            }),
+            ..super::Ask::default()
+        });
+        assert!(largest.len() > MAX_MODULE + MAX_SEALED_INPUT && largest.len() <= super::MAX_FRAME);
+        let mut sent = Vec::new();
+        super::write_frame(&mut sent, &largest).unwrap();
+        assert!(super::read_frame(&mut &sent[..]).unwrap() == largest);
+        // One byte more than a frame holds: refused by its length, before a byte of it is read.
+        let length = (super::MAX_FRAME as u32 + 1).to_le_bytes();
+        let refused = super::read_frame(&mut &length[..]).unwrap_err();
+        assert_eq!(refused.to_string(), "a frame too large");
+        let most = (super::MAX_FRAME as u32).to_le_bytes();
+        let cut = super::read_frame(&mut &most[..]).unwrap_err();
+        assert_ne!(cut.to_string(), "a frame too large");
     }
 
     /// FAULTS CAUGHT: the idle clock moved by a REFUSED request; moved by `status`; moved by a request of a
