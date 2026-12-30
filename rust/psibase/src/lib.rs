@@ -50,6 +50,7 @@ mod native_tables;
 mod package;
 mod package_handle;
 mod plugin_error;
+pub mod refusal;
 #[cfg(not(target_family = "wasm"))]
 mod rpc;
 mod scan_result;
@@ -107,6 +108,7 @@ pub use native_tables::*;
 pub use package::*;
 pub use package_handle::*;
 pub use paste;
+pub use refusal::{PushRefusal, PushRefusalError};
 #[cfg(not(target_family = "wasm"))]
 pub use rpc::*;
 pub use scan_result::*;

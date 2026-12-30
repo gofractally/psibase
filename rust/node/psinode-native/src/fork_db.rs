@@ -8,7 +8,7 @@
 //! pruning) is plan T14 and is not here: [`execute_block`] takes the state
 //! of the block before and returns the state of the block.
 
-use crate::block_context::BlockContext;
+use crate::block_context::{BlockContext, StatedGas};
 use crate::db::{ConstRevisionPtr, Database, WriterPtr};
 use crate::error::{check, Error, Result};
 use crate::header_validation::{check_announced_limits, copy_services, update_services};
@@ -927,11 +927,12 @@ pub fn validate_transaction_signatures(
             verify_bc.check_before_runs(transaction.bytes(), Some(proofs.len()))?;
             continue;
         }
-        // ALL THE PROOFS OF THE TRANSACTION, UNDER ITS BUDGET
-        // (doc/consensus/claims-build.md, 4.3), also where it has no
-        // claim (it then states the budget 0). No time limit: gas ends
-        // every run, the same on every node. Both parts are borrowed from
-        // the block's sections.
+        // ALL THE PROOFS OF THE TRANSACTION (doc/consensus/
+        // claims-build.md, 4.3), also where it has no claim (it then
+        // states the budget 0). Each claim's code is run to its verdict:
+        // a block is not held to this node's count of a run
+        // (`StatedGas::NotHeld`), and a run has no limit of time or of
+        // gas here. Both parts are borrowed from the block's sections.
         //
         // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, for what it left
         // of these proofs, and only once everything the check asks before
@@ -939,10 +940,14 @@ pub fn validate_transaction_signatures(
         // node is not run for a transaction that a count refuses. A
         // failure of that question is the node's own, and is this
         // function's error as it was.
-        let (ran, checked) =
-            verify_bc.verify_proofs_asking(transaction.bytes(), proofs, None, None, || {
-                bc.call_preverify(transaction, proofs)
-            })?;
+        let (ran, checked) = verify_bc.verify_proofs_asking(
+            transaction.bytes(),
+            proofs,
+            None,
+            None,
+            || bc.call_preverify(transaction, proofs),
+            StatedGas::NotHeld,
+        )?;
         traces.extend(ran);
         // What the check left is the transaction's when the block's
         // transactions are executed (G6).
@@ -5729,11 +5734,12 @@ impl ForkDb {
         // One transaction, shared by the verification of its proofs and
         // its execution, and moved into the block when it is applied.
         let trx = Rc::new(trx);
-        // All its proofs, under its budget (claims-build.md, 4.3): the
-        // check a node that applies the block makes, also where the
-        // transaction has no claim. This producer's own time limit for a
-        // proof, where it has set one, declines a transaction it could
-        // have taken and is no rule of the chain.
+        // All its proofs, under the gas it states (claims-build.md, 4.3),
+        // also where the transaction has no claim: this producer's own
+        // threshold (`StatedGas::Held`), which a node that applies the
+        // block does not ask. Its time limit for a proof, where it has
+        // set one, declines a transaction the same way and is no rule of
+        // the chain either.
         //
         // THE NODE'S OWN PRE-CHECK IS ASKED BY THE CHECK, and only once
         // everything the check asks before any run has passed
@@ -5747,6 +5753,7 @@ impl ForkDb {
             self.proof_watchdog_limit,
             Some(&bc),
             || bc.call_preverify(&trx.transaction, &trx.proofs),
+            StatedGas::Held,
         )?;
         match checked {
             Ok(checked) => bc.proofs_checked(checked),

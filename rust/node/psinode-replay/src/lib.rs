@@ -24,6 +24,7 @@ use psibase::{
 use psinode_difftest::{capture, snapshot_file::SnapshotFile};
 use psinode_native::block_context::BlockContext;
 use psinode_native::block_context::EmittedEvent;
+use psinode_native::block_context::StatedGas;
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::fork_db::{build_state_checksum, execute_block, BlockHeaderState};
 use psinode_native::system_context::SystemContext;
@@ -701,8 +702,14 @@ fn speculate(
         verify_bc
             .start(time, Default::default(), 0, 0)
             .map_err(|e| e.to_string())?;
-        let (traces, result) =
-            verify_bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[]);
+        let (traces, result) = verify_bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[],
+            StatedGas::Held,
+        );
         match result {
             Ok(checked) => checked,
             // Refused at the node's own door, before it was queued: the

@@ -23,7 +23,7 @@ use psibase::{
     AccountNumber, Action, Block, BlockTime, Checksum256, Claim, CodeRow, DbId, GenesisActionData,
     GenesisService, SignedTransaction, Tapos, Transaction,
 };
-use psinode_native::block_context::BlockContext;
+use psinode_native::block_context::{BlockContext, StatedGas};
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
 use psinode_native::index_threads::{unpack_record, IndexThreads, Spawn};
 use psinode_native::prover::FixedProver;
@@ -3702,10 +3702,17 @@ fn sha256_is_the_same_in_every_kind_of_run() {
             proofs: vec![Vec::new()],
             subjectiveData: None,
         });
-        bc.verify_proofs(trx.transaction.bytes(), &trx.proofs, None, None, &[])
-            .1
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        bc.verify_proofs(
+            trx.transaction.bytes(),
+            &trx.proofs,
+            None,
+            None,
+            &[],
+            StatedGas::Held,
+        )
+        .1
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     };
     assert_eq!(verify(&hashing_checker(false)), Ok(()));
     let error = verify(&hashing_checker(true)).unwrap_err();

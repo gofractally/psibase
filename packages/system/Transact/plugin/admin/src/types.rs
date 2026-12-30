@@ -59,7 +59,7 @@ impl Head {
         .ok_or_else(|| {
             TransactionError(format!(
                 "{}: nothing was signed.",
-                signing_head::limit_does_not_cover(claims)
+                psibase::limit_does_not_cover(claims)
             ))
             .into()
         })

@@ -124,7 +124,7 @@ impl Api for TransactQueryAuth {
             signing_head::head_of(&Server::get_bytes(signing_head::ENDPOINT)?)
                 .map_err(|why| Error::from(NoHead(why)))
         })?
-        .ok_or_else(|| ProofLimit(signing_head::limit_does_not_cover(claims.len())))?;
+        .ok_or_else(|| ProofLimit(psibase::limit_does_not_cover(claims.len())))?;
 
         let tx = sign_in::transaction(
             sender, service, &root_host, made_at, expiration, claims, budget,

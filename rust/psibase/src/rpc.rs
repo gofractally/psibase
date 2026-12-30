@@ -1,3 +1,4 @@
+use crate::refusal::PushRefusal;
 use crate::{
     check_inclusion_proof, get_block_num, inclusion_proof_block, key_claim, next_sequence,
     services::{auth_sig, packages, transact},
@@ -1455,49 +1456,6 @@ impl PushReply {
             .or_else(|| traced.and_then(|trace| trace.cause).map(u32::from));
         !cause.is_some_and(|code| CAUSES_NOT_OF_WHAT_WAS_SENT.contains(&code))
     }
-}
-
-/// The answer to a refused push (doc/consensus/host-api.md, section 16):
-/// the body of a status 500, and `PushReply::refusal`. Every member is
-/// text, as the reply's own are.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
-pub struct PushRefusal {
-    /// `"service"` or `"node"`.
-    pub cause: String,
-    pub error: PushRefusalError,
-    pub text: String,
-}
-
-impl PushRefusal {
-    /// The node's cause code (`causes` of doc/consensus/host-api.json)
-    /// where the cause is the node's: `error.bytes`, a u32, low byte
-    /// first. None for a service's cause, and none where the bytes are
-    /// not that.
-    pub fn node_cause(&self) -> Option<u32> {
-        if self.cause != "node" {
-            return None;
-        }
-        let code = psio::from_hex_array::<4>(&self.error.bytes).ok()?;
-        Some(u32::from_le_bytes(code))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PushRefusalError {
-    /// The transaction id, 64 lower-case hex digits.
-    pub trx_id: String,
-    /// The top-level action that failed; none of the three when the
-    /// failure is outside an action.
-    #[serde(default)]
-    pub action_index: Option<u32>,
-    #[serde(default)]
-    pub service: Option<String>,
-    #[serde(default)]
-    pub method: Option<String>,
-    /// Lower-case hex: a service's bytes as they are, or the node's cause
-    /// code as a u32, low byte first.
-    pub bytes: String,
 }
 
 /// The id of the transaction a push sends, from the bytes that are sent
