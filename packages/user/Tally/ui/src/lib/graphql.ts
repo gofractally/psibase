@@ -149,6 +149,9 @@ const zPayRequest = z.object({
     memo: z.string(),
     expiresAt: z.number(),
     createdAt: z.number(),
+    notify: z.boolean(),
+    settleVia: z.string().nullable(),
+    refId: z.string().nullable(),
 });
 
 const zPayAuth = z.object({
@@ -361,7 +364,7 @@ export async function fetchRequests(account: string): Promise<PayRequest[]> {
     const data = await gqlAuth<{ requests: PayRequest[] }>(
         `{ requests(account: "${account}") {
             id groupId kind poster counterparty assetId amount remaining memo
-            expiresAt createdAt
+            expiresAt createdAt notify settleVia refId
         } }`,
     );
     return zPayRequest.array().parse(data.requests);

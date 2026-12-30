@@ -224,6 +224,7 @@ mod service {
 
     /// Search a path from `from` to `to` and seal it. `user` is the caller:
     /// the payer or the payee. The quote behind `quotePath` and pool buys.
+    #[allow(clippy::too_many_arguments)]
     fn seal_route(
         user: AccountNumber,
         from: AccountNumber,
@@ -232,12 +233,15 @@ mod service {
         fromAsset: u16,
         toAsset: Option<u16>,
         max_hops: u8,
+        first_hop: Option<AccountNumber>,
+        last_hop: Option<AccountNumber>,
     ) -> Result<RouteQuote> {
         let mut graph = build_path_graph(&[from, to], max_hops);
         let for_payer = user != from;
         if for_payer {
             limit_first_hops_to_payer_consent(&mut graph.lines, from, to);
         }
+        limit_path_endpoints(&mut graph.lines, from, to, toAsset, first_hop, last_hop);
         let found = graph.single(from, to, amount, fromAsset, toAsset, max_hops);
         let Some(quote) = found else {
             return Err(async_graphql::Error::new(if for_payer {
@@ -856,6 +860,9 @@ mod service {
         memo: String,
         expiresAt: i64,
         createdAt: i64,
+        notify: bool,
+        settleVia: Option<AccountNumber>,
+        refId: Option<String>,
     }
 
     #[derive(SimpleObject)]
@@ -906,6 +913,9 @@ mod service {
                 memo: r.memo.to_string(),
                 expiresAt: time_sec(r.expires_at),
                 createdAt: time_sec(r.created_at),
+                notify: r.notify,
+                settleVia: (r.settle_via != GLOBAL).then_some(r.settle_via),
+                refId: (r.ref_id != 0).then(|| r.ref_id.to_string()),
             }
         }
     }
@@ -1437,6 +1447,24 @@ mod service {
                 .map(PayRequestView::from))
         }
 
+        /// One open request by `(poster, refId)`. Same visibility rules as `request`.
+        async fn requestByRef(
+            &self,
+            poster: AccountNumber,
+            refId: String,
+        ) -> Result<Option<PayRequestView>> {
+            let me = self.user()?;
+            let ref_id = refId
+                .parse::<u64>()
+                .ok()
+                .filter(|&n| n != 0)
+                .ok_or_else(|| async_graphql::Error::new("refId must be a positive integer"))?;
+            Ok(PayRequest::get_by_ref(poster, ref_id)
+                .filter(|r| r.poster == me || r.counterparty == me || r.counterparty.value == 0)
+                .filter(|r| r.remaining.value > 0 && r.is_live())
+                .map(PayRequestView::from))
+        }
+
         /// Repeating payments where `account` is the payer or the payee.
         /// Only series the caller is a party to are returned.
         async fn payAuths(&self, account: AccountNumber) -> Result<Vec<PayAuthView>> {
@@ -1553,6 +1581,8 @@ mod service {
         /// `amount` is a decimal string. Exact-out requires the payee to receive
         /// that amount exactly, skipping routes that round past it. Otherwise
         /// it is what the payer sends. Caller must be the payer or the payee.
+        /// Optional `firstHop` pins hop 0; optional `lastHop` pins the final debtor into `to`.
+        #[allow(clippy::too_many_arguments)]
         async fn quotePath(
             &self,
             from: AccountNumber,
@@ -1562,6 +1592,8 @@ mod service {
             toAsset: Option<u16>,
             maxHops: Option<u8>,
             exactOut: Option<bool>,
+            firstHop: Option<AccountNumber>,
+            lastHop: Option<AccountNumber>,
         ) -> Result<RouteQuote> {
             let user = self.user()?;
             if user != from && user != to {
@@ -1597,11 +1629,15 @@ mod service {
             } else {
                 RouteAmount::Send(amount_raw)
             };
-            seal_route(user, from, to, amount, fromAsset, toAsset, max_hops)
+            seal_route(
+                user, from, to, amount, fromAsset, toAsset, max_hops, firstHop, lastHop,
+            )
         }
 
         /// Private transfer preview. Amount is raw input, or raw destination
         /// units when exactOut. Only the signed-in payer can simulate their book.
+        /// Optional `firstHop` pins hop 0; optional `lastHop` pins the final debtor into `to`.
+        #[allow(clippy::too_many_arguments)]
         async fn quotePayment(
             &self,
             to: AccountNumber,
@@ -1610,6 +1646,8 @@ mod service {
             toAsset: u16,
             maxHops: Option<u8>,
             exactOut: Option<bool>,
+            firstHop: Option<AccountNumber>,
+            lastHop: Option<AccountNumber>,
         ) -> Result<PaymentQuote> {
             let payer = self.user()?;
             if payer == to {
@@ -1631,7 +1669,8 @@ mod service {
                 RouteAmount::Send(raw)
             };
             let depth = maxHops.unwrap_or(6).clamp(1, 12);
-            let graph = build_path_graph(&[payer, to], depth);
+            let mut graph = build_path_graph(&[payer, to], depth);
+            limit_path_endpoints(&mut graph.lines, payer, to, Some(toAsset), firstHop, lastHop);
             let paths = match graph.single(payer, to, target, fromAsset, Some(toAsset), depth) {
                 Some(path) => vec![path],
                 None => tally::path_find::find_payment_split(
@@ -1909,6 +1948,8 @@ mod service {
                             assetId,
                             Some(r.asset_id),
                             max_hops,
+                            None,
+                            None,
                         ) {
                             Ok(route) => route,
                             Err(e) => {
@@ -1977,6 +2018,8 @@ mod service {
                         assetId,
                         Some(r.asset_id),
                         max_hops,
+                        None,
+                        None,
                     ) {
                         Ok(route) => route,
                         Err(e) => {
@@ -2527,6 +2570,58 @@ mod service {
                 edge.is_line = false;
             }
         }
+    }
+
+    /// Constrain the first creditor drawn by `from` and/or the final debtor
+    /// drawing on `to` in the destination asset. The payee may be an intermediate
+    /// in another asset. Zeroing capacity preserves `is_line` for consent checks.
+    fn limit_path_endpoints(
+        lines: &mut [LineEdge],
+        from: AccountNumber,
+        to: AccountNumber,
+        to_asset: Option<u16>,
+        first_hop: Option<AccountNumber>,
+        last_hop: Option<AccountNumber>,
+    ) {
+        for edge in lines.iter_mut() {
+            if let Some(fh) = first_hop {
+                if edge.debtor == from && edge.creditor != fh {
+                    edge.capacity = 0;
+                }
+            }
+            if let Some(lh) = last_hop {
+                if edge.creditor == to
+                    && to_asset.is_none_or(|asset| edge.asset_id == asset)
+                    && edge.debtor != lh
+                {
+                    edge.capacity = 0;
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn last_hop_only_restricts_arrivals_in_the_destination_asset() {
+        let payer = AccountNumber::new(1);
+        let payee = AccountNumber::new(2);
+        let via = AccountNumber::new(3);
+        let arrival = |debtor, asset_id| LineEdge {
+            creditor: payee,
+            debtor,
+            asset_id,
+            capacity: 100,
+            reverse_claim: 0,
+            exposure: 0,
+            is_line: true,
+        };
+        let mut lines = [arrival(payer, 1), arrival(payer, 2), arrival(via, 2)];
+        limit_path_endpoints(&mut lines, payer, payee, Some(2), None, Some(via));
+        assert_eq!(lines.each_ref().map(|edge| edge.capacity), [100, 0, 100]);
+
+        // Without a destination asset, either asset could be the final draw.
+        limit_path_endpoints(&mut lines, payer, payee, None, None, Some(via));
+        assert_eq!(lines.each_ref().map(|edge| edge.capacity), [0, 0, 100]);
     }
 
     #[action]

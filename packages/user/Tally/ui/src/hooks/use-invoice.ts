@@ -23,6 +23,9 @@ const requestSchema = z.object({
     memo: z.string(),
     expiresAt: z.number().int(),
     createdAt: z.number().int(),
+    notify: z.boolean(),
+    settleVia: z.string().nullable(),
+    refId: z.string().nullable(),
 });
 
 async function fetchInvoice(
@@ -33,7 +36,7 @@ async function fetchInvoice(
         tallyAuthorized.authorized.graphql,
         `{ request(id: ${id}) {
             id groupId kind poster counterparty assetId amount remaining memo
-            expiresAt createdAt
+            expiresAt createdAt notify settleVia refId
         } }`,
     );
     if (data.request === null) return null;

@@ -519,6 +519,10 @@ export function useQuotePath() {
              * true: `amount` is what payee receives (you absorb hop/FX fees).
              */
             exactOut?: boolean;
+            /** Optional first creditor drawn by fromAccount. */
+            firstHop?: string;
+            /** Optional final debtor drawing on toAccount. */
+            lastHop?: string;
         }): Promise<PathQuote> => {
             const exactOut = p.exactOut === true;
             // JSON.stringify gives a valid GraphQL string literal, so free
@@ -534,7 +538,7 @@ export function useQuotePath() {
                 };
             }>(
                 tallyAuthorized.authorized.graphql,
-                `{ quotePath(from: ${JSON.stringify(p.fromAccount)}, to: ${JSON.stringify(p.toAccount)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, ${p.maxHops === undefined ? "" : `maxHops: ${p.maxHops}, `}exactOut: ${exactOut}) {
+                `{ quotePath(from: ${JSON.stringify(p.fromAccount)}, to: ${JSON.stringify(p.toAccount)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, ${p.maxHops === undefined ? "" : `maxHops: ${p.maxHops}, `}${p.firstHop ? `firstHop: ${JSON.stringify(p.firstHop)}, ` : ""}${p.lastHop ? `lastHop: ${JSON.stringify(p.lastHop)}, ` : ""}exactOut: ${exactOut}) {
                     route amountIn amountOut minReturn expiresAt hopCount
                 } }`,
             );
@@ -645,13 +649,15 @@ export function useQuotePayment() {
             toAsset: number;
             maxHops?: number;
             exactOut?: boolean;
+            firstHop?: string;
+            lastHop?: string;
         }): Promise<PaymentQuote> => {
             const exactOut = p.exactOut === true;
             const { quotePayment: q } = await quoteGraphql<{
                 quotePayment: PaymentQuote;
             }>(
                 tallyAuthorized.authorized.graphql,
-                `{ quotePayment(to: ${JSON.stringify(p.to)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, ${p.maxHops === undefined ? "" : `maxHops: ${p.maxHops}, `}exactOut: ${exactOut}) {
+                `{ quotePayment(to: ${JSON.stringify(p.to)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, ${p.maxHops === undefined ? "" : `maxHops: ${p.maxHops}, `}${p.firstHop ? `firstHop: ${JSON.stringify(p.firstHop)}, ` : ""}${p.lastHop ? `lastHop: ${JSON.stringify(p.lastHop)}, ` : ""}exactOut: ${exactOut}) {
                     amountIn amountOut minReturn expiresAt
                     legs { route amountIn amountOut minReturn expiresAt hopCount }
                     simulation {

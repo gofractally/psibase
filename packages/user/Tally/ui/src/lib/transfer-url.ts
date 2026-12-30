@@ -4,6 +4,8 @@ export type TransferPrefill = {
     fromAsset?: number;
     toAsset?: number;
     requestId?: number;
+    /** Optional penultimate hop required by an invoice. */
+    lastHop?: string;
     /** Asset symbol. When it matches, both sides use it instead of the page currency. */
     currency?: string;
 };

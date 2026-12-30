@@ -229,7 +229,7 @@ Not a table: a snapshot of one `Pair` row. For creditor C, debtor D, asset X:
 
 ## Path pay
 
-`path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed list of hops from the query service; each hop is `(account, asset_id)` plus the exact amount it must draw, and execution fails if the live price of any hop differs.
+`path_pay(route, amount, min_return, invoice)` is atomic. `route` is a sealed list of hops from the query service; each hop is `(account, asset_id)` plus the exact amount it must draw, and execution fails if the live price of any hop differs.
 
 ### Hop 0
 
@@ -257,16 +257,24 @@ If hop *i*’s asset differs from hop *i−1*, the previous hop’s **creditor**
 
 Share the link or QR code from **Outgoing → Link & QR**. `/pay/:id` identifies the invoice, not a fixed amount. The signed-in checkout refreshes the outstanding balance before review. Print the receipt on success; the ledger removes a fully paid invoice.
 
-`pay_inv(route, max_spend, request_id)`:
+`pay_inv(route, max_spend, invoice)`:
 
 - Remaining on the invoice is the exact **out**.
 - Walk hops **backward** (undo hop fees, then FX) to compute the required send.
 - Require send ≤ `max_spend`, then execute that send.
 - Last hop must be the invoice poster in that asset.
 
-If rounding skips the amount due, `quotePath` with `exactOut: true` looks for another route rather than overpaying. `path_pay` can also pass a `request_id` for a partial payment. Both actions reject a payment above the live remaining amount.
+If rounding skips the amount due, `quotePath` with `exactOut: true` looks for another route rather than overpaying. `path_pay` can also pass an `InvoiceId` for a partial payment. Both actions reject a payment above the live remaining amount.
 
-An invoice fulfill **does not** shrink an existing debt to the payee. The books that change are the hop draws. Fulfill only decreases `remaining` and writes history.
+An invoice fulfill **does not** shrink an existing debt to the payee. The books that change are the hop draws. Fulfillment updates the remaining amount and history, then calls the poster if notifications are enabled.
+
+For example, on Pippa → Jo → Oli, an invoice from Oli with `settle_via = Jo` accepts the payment whether it increases Jo's debt to Oli or reduces Oli's debt to Jo. A route through a different final account fails, even if only one leg of a split takes that route. The billed account is not a restriction on who can pay.
+
+### Checked payouts
+
+Use `quotePath(firstHop: ...)` to find a suitable route. A quote filter is not a spending rule. Supply `pay_checked(route, amount_in, amount_out, requirements)` with expectations from the payer's own records, not from the supplied quote. Tally checks the signer, exact input and output, payee, source and destination assets and optional first hop against the sealed route, then reprices the draws as usual.
+
+Set `PaymentRequirements.unwind_only` to require the entire first draw to reduce a claim the payer already holds against that first account. Even one unit of new borrowing fails, regardless of available credit. Later intermediaries still use their normal forwarding terms. This action pays one route without an invoice.
 
 ### Reviewing and splitting a payment
 

@@ -234,7 +234,7 @@ fn queue_path_payment(
         route,
         amount: Quantity::new(amount),
         min_return: Quantity::new(min_return),
-        request_id,
+        invoice: request_id.map(tally::tables::InvoiceId::Id),
     })
 }
 
@@ -694,6 +694,9 @@ impl Api for TallyPlugin {
                 .parse()
                 .map_err(|_| ErrorType::ConversionError("memo too long (max 80 bytes)".into()))?,
             expires_at: expires_at_seconds.map(time_point),
+            notify: None,
+            settle_via: None,
+            ref_id: None,
         })
     }
 
@@ -990,7 +993,7 @@ impl Api for TallyPlugin {
             routes,
             amount_in: Quantity::new(parse_raw(&amount_in)?),
             amount_out: Quantity::new(parse_raw(&amount_out)?),
-            request_id,
+            invoice: request_id.map(tally::tables::InvoiceId::Id),
         })
     }
 
@@ -1025,7 +1028,7 @@ impl Api for TallyPlugin {
         queue_action(tally::action_structs::pay_inv {
             route,
             max_spend,
-            request_id,
+            invoice: tally::tables::InvoiceId::Id(request_id),
         })
     }
 

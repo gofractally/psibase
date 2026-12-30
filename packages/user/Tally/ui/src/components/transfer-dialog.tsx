@@ -10,6 +10,7 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 
+import { AccountName } from "@/components/account-name";
 import { AccountSuggestions } from "@/components/account-suggestions";
 import { AmountRow } from "@/components/amount-row";
 import { defaultAssetId } from "@/components/asset-select";
@@ -57,7 +58,7 @@ export { transferPrefillFromSearch } from "@/lib/transfer-url";
 const QUOTE_STALE =
     "The payment details changed. Review the new quote before sending.";
 
-function quoteError(message: string, invoice: boolean): string {
+function quoteError(message: string, invoice: boolean, lastHop?: string): string {
     if (/expired|stale/i.test(message)) {
         return "This quote expired. Retry to get a new quote before paying.";
     }
@@ -69,6 +70,9 @@ function quoteError(message: string, invoice: boolean): string {
             message,
         )
     ) {
+        if (invoice && lastHop) {
+            return "Tally couldn’t find a route through the required settlement account. Check your available credit or ask the payee about another route.";
+        }
         return invoice
             ? "Tally couldn’t find a way to pay this invoice. Check your available credit or try again later."
             : "Tally couldn’t find a way to send this amount. Check the account, try a smaller amount or change the currency.";
@@ -303,6 +307,7 @@ export function TransferDialog({
         !!to &&
         !!driverAmount &&
         !driverError;
+    const lastHop = prefill?.lastHop;
     const key = canFind
         ? [
               user,
@@ -312,6 +317,7 @@ export function TransferDialog({
               edited,
               driverAmount,
               requestId,
+              lastHop ?? "",
           ].join("|")
         : "";
     const current = result?.key === key ? result : null;
@@ -319,7 +325,7 @@ export function TransferDialog({
     const reviewing = quote !== null && review === quote;
     const failure =
         current && "error" in current
-            ? quoteError(current.error, invoice)
+            ? quoteError(current.error, invoice, lastHop)
             : null;
 
     const runQuote = useCallback(() => {
@@ -334,7 +340,12 @@ export function TransferDialog({
         }
         const id = ++quoteSeq.current;
         setResult(null);
-        const params = { fromAsset, toAsset, exactOut: edited === "receive" };
+        const params = {
+            fromAsset,
+            toAsset,
+            exactOut: edited === "receive",
+            lastHop,
+        };
         const callbacks = {
             onSuccess: (quote: TransferQuote) => {
                 if (id === quoteSeq.current) setResult({ key, quote });
@@ -376,6 +387,7 @@ export function TransferDialog({
         toAsset,
         edited,
         driverPrecision,
+        lastHop,
         quotePath,
         quotePayment,
     ]);
@@ -524,6 +536,12 @@ export function TransferDialog({
                             <>
                                 To {recipient}. The invoice sets the amount they
                                 receive.
+                                {lastHop && (
+                                    <>
+                                        {" "}Payment must settle via{" "}
+                                        <AccountName account={lastHop} />.
+                                    </>
+                                )}
                             </>
                         ) : (
                             "Enter either amount for a quote. Sending can increase what you owe."

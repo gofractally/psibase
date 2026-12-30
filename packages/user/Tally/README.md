@@ -83,6 +83,16 @@ Choose **Request** on Accounts or **Requests → New request**. On a person’s 
 - **Ask for a payment** creates an invoice. Share it from **Outgoing → Link & QR**. The link and QR code point to `/pay/:id` and contain no amount or payment instructions. Sign in to see the live invoice. **Review payment** refreshes the balance before you confirm. Print the receipt after payment; fully paid invoices are removed and the link cannot recover the receipt.
 - **I already paid** asks the named person to confirm a payment or expense outside Tally (please-book). Choose **Incoming → Review → Confirm** only if you received the payment or had the expense covered. Confirmation updates the balance; it sends no money.
 
+### Service invoices
+
+The service action `st_req` accepts three optional arguments after expiry:
+
+- `settle_via` (invoice only): require the account immediately before the poster on **every** leg. On a direct payment this is the payer. It selects the relationship, not the direction of the balance after netting. Use the invoice's `settleVia` as `lastHop` in `quotePath` or `quotePayment`.
+- `notify` (invoice only): call the poster's `on_inv_paid(request_id, asset_id, total_paid, total_invoiced, payer, ref_id)` synchronously after each payment. **Authenticate Tally as the sender**. `payer` funded this installment and may differ from the beneficiary recorded by the poster. `ref_id` is `None` if omitted at creation. Totals are cumulative, in raw asset units. Tally stores the updated balance through the callback and removes a fully paid row only after the callback succeeds. Use the arguments rather than calling back into Tally. Rejecting a callback rolls back the payment; require equal totals to reject installments.
+- `ref_id`: a nonzero u64 scoped to the poster. Query with `requestByRef(poster, refId)` using a decimal string. Expired requests return `null` even before cleanup. A live duplicate fails. Fulfillment or cancellation releases the reference; reusing an expired reference removes the old row. Use a fresh reference for each attempt, not as a permanent payment identifier.
+
+`pay_inv` requires an `InvoiceId`; `path_pay` and `pay_split` take an optional one. Use `InvoiceId::Id(id)` for an existing invoice. For one transaction, choose a fresh reference, have the poster call `st_req` and store its returned ID, then pay with `InvoiceId::Ref(InvoiceRef { poster, ref_id })`. Quote the route before creation. No request ID prediction is needed. The legacy plugin still takes numeric IDs and creates requests with the optional fields unset.
+
 ## Group expenses
 
 Choose **Groups → New group** and add 2–16 people including yourself. For each person choose **Account** for an existing username or **Personal invite** for a named pending seat. The owner can also add people later. New seats start with zero shares for earlier expenses. Groups stay open after settlement. Any member can add expenses in up to four currencies, including currencies with recorded payments. Only the owner can cancel an empty group with no payment history.
@@ -102,7 +112,7 @@ The authenticated queries `expenseGroups(before)` (20 newest memberships per pag
 
 ## Path pay
 
-`path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed blob from the query service, not a hop list. The query service searches, then seals the hops; execution opens the blob and never searches. It checks the sender is the quoted payer, the blob is not expired (60 seconds) and was sealed with the current key, and `amount` matches. Everything below describes what each hop then does.
+`path_pay(route, amount, min_return, invoice)` is atomic. `route` is a sealed blob from the query service, not a hop list. The query service searches, then seals the hops; execution opens the blob and never searches. It checks the sender is the quoted payer, the blob is not expired (60 seconds) and was sealed with the current key, and `amount` matches. Everything below describes what each hop then does.
 
 **Every hop is quoted to an exact amount.** Each sealed slot carries what that hop draws, in the hop's asset and after fees. Execution prices every hop live and aborts with `path price changed since the quote` if any draw differs. Changing a forward fee, FX quote, pool fee or reserve after the quote therefore fails the payment if it changes a draw. It does not fill at a worse price just because that price is still above `min_return`. `min_return` stays as your own floor on top. A fee that moves and moves back before inclusion does not matter, and settings that do not change any draw (a looser limit, a later expiry) do not invalidate a quote. There is no separate revision counter on lines or offers.
 
@@ -110,7 +120,7 @@ The authenticated queries `expenseGroups(before)` (20 newest memberships per pag
 - **Later hops** — the current path debtor must have a **live** path-forward offer. Specific next hop if live; otherwise a live global. Expired specific does **not** block the global. Buy-claim offers are not used here.
 - **Asset change** — the previous hop’s **creditor** (middle man) sizes the next hop: with their relay curve for the pair if they posted one, otherwise their creditor-side FX offer. The payer’s claim stays in the from-asset; the middle man takes the to-asset liability. The sender’s offer is ignored.
 - **min_return** — final **amount_out** in the last hop’s asset must be at least this.
-- **Invoice** — `pay_inv(route, max_spend, request_id)` pays exactly the outstanding amount. `max_spend` is the send budget. An exact-out `quotePath` skips routes where FX or relay rounding would overpay, and returns no path if none can deliver exactly. `path_pay` with an invoice ID allows partial payments but rejects overpayments.
+- **Invoice** — `pay_inv(route, max_spend, invoice)` pays exactly the outstanding amount. `max_spend` is the send budget. An exact-out `quotePath` skips routes where FX or relay rounding would overpay, and returns no path if none can deliver exactly. `path_pay` with an invoice ID allows partial payments but rejects overpayments.
 
 `quotePayment` uses the signed-in payer. Pass `amount` as a raw integer string (unlike `quotePath`, which accepts a decimal). Set `exactOut` to target what the recipient gets rather than what you spend. Review shows the quoted totals, the amounts per path and the projected changes to your claims, debt and available credit in the spending currency. This is not a reservation.
 
@@ -215,7 +225,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 
 ### Actions (service)
 
-Omit `next_hop` or `debtor` for global offers. Omit `expires_at` for no expiry, and `request_id` for an unlinked deposit or payment. Explicit zero values are not substitutes for omitted arguments. Fees use `fee_ppm` (`feePpm` in GraphQL); 10,000 ppm = 1%. Claim spreads are signed.
+Omit `next_hop` or `debtor` for global offers. Omit `expires_at` for no expiry, `request_id` for an unlinked deposit, and `invoice` for an unlinked payment. Explicit zero values are not substitutes for omitted arguments. Fees use `fee_ppm` (`feePpm` in GraphQL); 10,000 ppm = 1%. Claim spreads are signed.
 
 The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `removeClaimOffer`. Claim and FX sides are `buy` or `sell`, cash directions `in` or `out`, and request kinds `invoice` or `please-book`. The new action ABI and required `Line.budget_started` field require a coordinated deployment and fresh or migrated ledger data.
 
@@ -231,7 +241,8 @@ The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `
 | `st_netting` | Set or clear a settlement preference (`setNetting` in the plugin; omit account for currency default, `undefined` to inherit) |
 | `settle` | Submit a sealed proposal for a circle of three or more people with its currency and exact reduction |
 | `set_claim` / `rm_claim` | Post / remove a buy or sell claim offer; omit debtor for global |
-| `path_pay` | Multi-hop draw (`min_return`; optional `request_id` ticks an invoice) |
+| `path_pay` | Multi-hop draw (`min_return`; optional `invoice` ticks an invoice) |
+| `pay_checked` | Exact single-route payout with independently checked payee, currencies, optional first hop and optional unwind-only first draw |
 | `pay_inv` | Pay invoice: exact remaining, `max_spend` budget |
 | `cr_group` / `cr_grp_inv` / `cncl_group` | Start with accounts or a mix of accounts and personal invitations / cancel an empty group as owner |
 | `add_member` / `add_grp_inv` | Append a username or pending seat as owner at the current revision |

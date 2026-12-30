@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useInterval } from "usehooks-ts";
 
+import { AccountName } from "@/components/account-name";
 import { formatExpiresAt } from "@/components/expires-at-picker";
 import { PageHeader } from "@/components/page-header";
 import { QueryError } from "@/components/query-error";
@@ -108,7 +109,8 @@ function Invoice({ user, id }: { user: string; id: number }) {
             fresh.data.groupId !== current.groupId ||
             fresh.data.remaining !== current.remaining ||
             fresh.data.assetId !== current.assetId ||
-            fresh.data.poster !== current.poster
+            fresh.data.poster !== current.poster ||
+            fresh.data.settleVia !== current.settleVia
         ) {
             toast("Invoice updated. Check the new details before continuing.");
             return;
@@ -142,7 +144,17 @@ function Invoice({ user, id }: { user: string; id: number }) {
                 <dt>Status</dt>
                 <dd role="status">{status}</dd>
                 <dt>Payee</dt>
-                <dd>{row.poster}</dd>
+                <dd>
+                    <AccountName account={row.poster} />
+                </dd>
+                {row.settleVia && (
+                    <>
+                        <dt>{paidAt ? "Settled via" : "Must settle via"}</dt>
+                        <dd>
+                            <AccountName account={row.settleVia} />
+                        </dd>
+                    </>
+                )}
                 <dt>Reference</dt>
                 <dd>Invoice #{id}</dd>
                 <dt>Memo</dt>
@@ -150,7 +162,9 @@ function Invoice({ user, id }: { user: string; id: number }) {
                 {paidAt ? (
                     <>
                         <dt>Payer</dt>
-                        <dd>{user}</dd>
+                        <dd>
+                            <AccountName account={user} />
+                        </dd>
                         <dt>Confirmed</dt>
                         <dd>{paidAt.toLocaleString()}</dd>
                     </>
@@ -158,9 +172,11 @@ function Invoice({ user, id }: { user: string; id: number }) {
                     <>
                         <dt>Billed to</dt>
                         <dd>
-                            {isNamedAccount(row.counterparty)
-                                ? row.counterparty
-                                : "Anyone"}
+                            {isNamedAccount(row.counterparty) ? (
+                                <AccountName account={row.counterparty} />
+                            ) : (
+                                "Anyone"
+                            )}
                         </dd>
                         <dt>Expires</dt>
                         <dd>{formatExpiresAt(row.expiresAt)}</dd>
@@ -217,6 +233,7 @@ function Invoice({ user, id }: { user: string; id: number }) {
                         amount: review.remaining,
                         fromAsset: review.assetId,
                         toAsset: review.assetId,
+                        lastHop: review.settleVia ?? undefined,
                     }}
                     onPaid={() => {
                         setReceipt({

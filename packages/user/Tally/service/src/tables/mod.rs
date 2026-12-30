@@ -31,7 +31,7 @@ pub use helpers::{
     ActivityKind, GLOBAL,
 };
 pub(crate) use path::draw_payment_leg;
-pub use path::{draw_path, path_required_send, run_path, run_sell_path};
+pub use path::{draw_path, last_hop_debtor, path_required_send, run_path, run_sell_path};
 #[cfg(test)]
 pub(crate) use path::{peek_required_send, price_test_hops};
 pub use vault::{pay_from_vault, vault_balance};
@@ -138,6 +138,82 @@ pub enum CashDirection {
 pub enum RequestKind {
     Invoice(()),
     PleaseBook(()),
+}
+
+/// A reference is unique only among a poster's open requests.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszView,
+    psio::JsonText,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct InvoiceRef {
+    pub poster: psibase::AccountNumber,
+    pub ref_id: u64,
+}
+
+/// Use Id for an existing invoice, Ref for atomic creation and payment.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszView,
+    psio::JsonText,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum InvoiceId {
+    Id(u32),
+    Ref(InvoiceRef),
+}
+
+impl InvoiceId {
+    pub(crate) fn resolve(self) -> u32 {
+        match self {
+            Self::Id(id) => {
+                assert!(id != 0, "request id must not be zero");
+                id
+            }
+            Self::Ref(r) => tables::PayRequest::get_by_ref_assert(r.poster, r.ref_id).id,
+        }
+    }
+}
+
+/// Payer-supplied expectations, independent of the sealed route.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszView,
+    psio::JsonText,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct PaymentRequirements {
+    pub payee: psibase::AccountNumber,
+    pub from_asset: u16,
+    pub to_asset: u16,
+    pub first_hop: Option<psibase::AccountNumber>,
+    /// The first draw must only reduce an existing claim of the payer.
+    pub unwind_only: bool,
 }
 
 #[psibase::service_tables]
@@ -279,6 +355,12 @@ pub mod tables {
         pub memo: Memo,
         pub expires_at: TimePointSec,
         pub created_at: TimePointSec,
+        /// Invoice only: invoke `on_inv_paid` on `poster` when a payment is applied.
+        pub notify: bool,
+        /// Invoice only: if non-zero, every payment leg must arrive directly from this account.
+        pub settle_via: AccountNumber,
+        /// Optional poster-scoped reference id (`0` = none) for lookup without knowing `id`.
+        pub ref_id: u64,
     }
 
     impl PayRequest {
@@ -297,6 +379,12 @@ pub mod tables {
         #[secondary_key(2)]
         fn by_counterparty(&self) -> (AccountNumber, u32) {
             (self.counterparty, self.id)
+        }
+
+        /// Open requests keyed by poster-chosen `ref_id` (`0` = none).
+        #[secondary_key(3)]
+        fn by_ref(&self) -> (AccountNumber, u64, u32) {
+            (self.poster, self.ref_id, self.id)
         }
     }
 

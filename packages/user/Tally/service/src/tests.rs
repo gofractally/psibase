@@ -8,7 +8,9 @@ mod tests {
         FxOffer, FxSide, InitTable, Pair, PairTable, PayAuth, PayAuthTab, PayRequest, RequestKind,
         TallyInvite, TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
     };
-    use crate::tables::{ExpenseGroup, GroupExpense, Row};
+    use crate::tables::{
+        ExpenseGroup, GroupExpense, InvoiceId, InvoiceRef, PaymentRequirements, Row,
+    };
     use crate::Wrapper;
     use psibase::services::token_types::{Decimal, Precision, Quantity};
     use psibase::services::tokens::{
@@ -664,6 +666,182 @@ mod tests {
             .unwrap();
         ensure_route_key(chain);
         (alice, gary, steve, usd)
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_pay_checked_pins_terms_and_limits_new_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        let (route, send, receive, _) = quote_route(&chain, alice, steve, usd, 490)?;
+        let terms = PaymentRequirements {
+            payee: steve,
+            from_asset: usd,
+            to_asset: usd,
+            first_hop: Some(gary),
+            unwind_only: false,
+        };
+        let pay = |input: u64, output: u64, expected| {
+            Wrapper::push_from(&chain, alice).pay_checked(
+                route.clone(),
+                input.into(),
+                output.into(),
+                expected,
+            )
+        };
+        Wrapper::push_from(&chain, steve)
+            .pay_checked(route.clone(), send.into(), receive.into(), terms)
+            .match_error("route was quoted for a different payer")?;
+        pay(
+            send,
+            receive,
+            PaymentRequirements {
+                first_hop: Some(AccountNumber::new(0)),
+                ..terms
+            },
+        )
+        .match_error("account must not be zero")?;
+        pay(
+            send,
+            receive,
+            PaymentRequirements {
+                payee: gary,
+                ..terms
+            },
+        )
+        .match_error("payment payee mismatch")?;
+        pay(
+            send,
+            receive,
+            PaymentRequirements {
+                first_hop: Some(steve),
+                ..terms
+            },
+        )
+        .match_error("payment first hop mismatch")?;
+        pay(
+            send,
+            receive,
+            PaymentRequirements {
+                from_asset: 0,
+                ..terms
+            },
+        )
+        .match_error("payment asset mismatch")?;
+        pay(
+            send,
+            receive,
+            PaymentRequirements {
+                to_asset: 0,
+                ..terms
+            },
+        )
+        .match_error("payment asset mismatch")?;
+        pay(send + 1, receive, terms).match_error("payment amount mismatch")?;
+        pay(send, receive - 1, terms).match_error("payment amount mismatch")?;
+        pay(
+            send,
+            receive,
+            PaymentRequirements {
+                unwind_only: true,
+                ..terms
+            },
+        )
+        .match_error("payment would create new debt")?;
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+        assert_eq!(exp(&chain, steve, gary, usd), 0);
+        pay(send, receive, terms).get()?;
+        assert_eq!(exp(&chain, gary, alice, usd), send);
+        assert_eq!(exp(&chain, steve, gary, usd), receive);
+
+        // Even with reciprocal credit, a payout must not cross through zero.
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(gary, usd, 100.into(), false)
+            .get()?;
+        let unwind = |amount: u64| {
+            let route = seal_with(
+                &chain,
+                gary,
+                vec![hop(alice, usd)],
+                amount,
+                amount,
+                chain_seconds(&chain) + 60,
+            );
+            Wrapper::push_from(&chain, gary).pay_checked(
+                route,
+                amount.into(),
+                amount.into(),
+                PaymentRequirements {
+                    payee: alice,
+                    first_hop: Some(alice),
+                    unwind_only: true,
+                    ..terms
+                },
+            )
+        };
+        unwind(send + 1).match_error("payment would create new debt")?;
+        assert_eq!(exp(&chain, gary, alice, usd), send);
+        unwind(send).get()?;
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+        assert_eq!(exp(&chain, alice, gary, usd), 0);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_invoice_partial_by_ref_settles_by_netting(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, _, usd) = quoted_net(&chain);
+        let route = seal_with(
+            &chain,
+            alice,
+            vec![hop(gary, usd)],
+            100,
+            100,
+            chain_seconds(&chain) + 60,
+        );
+        Wrapper::push_from(&chain, alice)
+            .path_pay(route, 100.into(), 100.into(), None)
+            .get()?;
+        let id = Wrapper::push_from(&chain, alice)
+            .st_req(
+                RequestKind::Invoice(()),
+                None,
+                usd,
+                100.into(),
+                "net".into(),
+                None,
+                None,
+                Some(gary),
+                Some(77),
+            )
+            .get()?;
+        let invoice = InvoiceId::Ref(InvoiceRef {
+            poster: alice,
+            ref_id: 77,
+        });
+        let reverse = |amount| {
+            seal_with(
+                &chain,
+                gary,
+                vec![hop(alice, usd)],
+                amount,
+                amount,
+                chain_seconds(&chain) + 60,
+            )
+        };
+        Wrapper::push_from(&chain, gary)
+            .path_pay(reverse(40), 40.into(), 40.into(), Some(invoice))
+            .get()?;
+        assert_eq!(PayRequest::get_assert(id).remaining.value, 60);
+        assert_eq!(exp(&chain, gary, alice, usd), 60);
+        Wrapper::push_from(&chain, gary)
+            .pay_inv(reverse(60), 60.into(), invoice)
+            .get()?;
+        assert!(PayRequest::get_by_ref(alice, 77).is_none());
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+        assert_eq!(exp(&chain, alice, gary, usd), 0);
+        Ok(())
     }
 
     #[psibase::test_case(packages("Tally"))]
@@ -1469,6 +1647,84 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Tally"))]
+    fn test_pay_checked_unwind_only_allows_forwarded_credit(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let gary = PAYMENT_VIA[0];
+        // Alice holds 10 against Gary. Gary holds nothing against Steve.
+        assert_eq!(exp(&chain, PAYMENT_PAYER, gary, usd), 10);
+        assert_eq!(exp(&chain, PAYMENT_PAYEE, gary, usd), 0);
+        let route = seal_with(
+            &chain,
+            PAYMENT_PAYER,
+            vec![hop(gary, usd), hop(PAYMENT_PAYEE, usd)],
+            10,
+            10,
+            chain_seconds(&chain) + 60,
+        );
+        Wrapper::push_from(&chain, PAYMENT_PAYER)
+            .pay_checked(
+                route,
+                10.into(),
+                10.into(),
+                PaymentRequirements {
+                    payee: PAYMENT_PAYEE,
+                    from_asset: usd,
+                    to_asset: usd,
+                    first_hop: Some(gary),
+                    unwind_only: true,
+                },
+            )
+            .get()?;
+        assert_eq!(exp(&chain, PAYMENT_PAYER, gary, usd), 0);
+        assert_eq!(exp(&chain, gary, PAYMENT_PAYER, usd), 0);
+        assert_eq!(exp(&chain, PAYMENT_PAYEE, gary, usd), 10);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_quote_payment_split_respects_last_hop(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let [gary, james, _] = PAYMENT_VIA;
+        // Alice can reach Gary directly with 40 and through James with 35.
+        // The remaining 25 can reach Steve only through Mike.
+        offer_line(&chain, gary, james, usd);
+        let pinned = |amount: u64| {
+            let query = format!(
+                r#"{{ quotePayment(to: "steve", amount: "{amount}", fromAsset: {usd}, toAsset: {usd},
+                    exactOut: true, lastHop: "gary") {{ amountOut legs {{ route }} }} }}"#
+            );
+            tally_gql_as(&chain, PAYMENT_PAYER, &query)
+        };
+        let reply = pinned(75)?;
+        let quote = &reply["data"]["quotePayment"];
+        assert_eq!(quote["amountOut"], "75", "{reply}");
+        let legs = quote["legs"].as_array().unwrap();
+        assert_eq!(legs.len(), 2);
+        for leg in legs {
+            let route = crate::route::open(
+                &TEST_ROUTE_KEY,
+                leg["route"].as_str().unwrap(),
+                chain_seconds(&chain),
+            )
+            .unwrap();
+            assert_eq!(route.hops.last().unwrap().account, PAYMENT_PAYEE);
+            assert_eq!(route.hops[route.hops.len() - 2].account, gary);
+        }
+        let unrestricted = tally_gql_as(&chain, PAYMENT_PAYER, &payment_query(usd, 100, true))?;
+        assert_eq!(unrestricted["data"]["quotePayment"]["amountOut"], "100");
+        let rejected = pinned(100)?;
+        assert!(
+            gql_error(&rejected).contains("no path or split payment available"),
+            "{rejected}"
+        );
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
     fn test_quote_payment_prefers_single(chain: psibase::Chain) -> Result<(), psibase::Error> {
         let usd = payment_net(&chain);
         offer_line(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd);
@@ -1744,11 +2000,19 @@ mod tests {
                 110.into(),
                 "lunch".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let payer = Wrapper::push_from(&chain, PAYMENT_PAYER);
         payer
-            .pay_split(routes.clone(), 100.into(), 100.into(), Some(id))
+            .pay_split(
+                routes.clone(),
+                100.into(),
+                100.into(),
+                Some(InvoiceId::Id(id)),
+            )
             .get()
             .expect_err("a split cannot partially settle an invoice");
         assert_eq!(PayRequest::get_assert(id).remaining.value, 110);
@@ -1764,11 +2028,11 @@ mod tests {
             10.into(),
         );
         payer
-            .path_pay(direct, 10.into(), 10.into(), Some(id))
+            .path_pay(direct, 10.into(), 10.into(), Some(InvoiceId::Id(id)))
             .get()?;
         assert_eq!(PayRequest::get_assert(id).remaining.value, 100);
         payer
-            .pay_split(routes, 100.into(), 100.into(), Some(id))
+            .pay_split(routes, 100.into(), 100.into(), Some(InvoiceId::Id(id)))
             .get()?;
         assert!(PayRequest::get(id).is_none());
         assert_eq!(exp(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd), 10);
@@ -1789,13 +2053,20 @@ mod tests {
                 Quantity::new(400),
                 "lunch".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let q = quote_between(&chain, alice, alice, steve, (usd, usd), 400, true);
 
         // A budget under the quoted send is refused.
         let low = Wrapper::push_from(&chain, alice)
-            .pay_inv(q.route.clone(), Quantity::new(q.amount_in - 1), id)
+            .pay_inv(
+                q.route.clone(),
+                Quantity::new(q.amount_in - 1),
+                InvoiceId::Id(id),
+            )
             .get()
             .expect_err("budget below the send");
         assert!(
@@ -1809,7 +2080,11 @@ mod tests {
             .set_forward(None, usd, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         let moved = Wrapper::push_from(&chain, alice)
-            .pay_inv(q.route.clone(), Quantity::new(q.amount_in * 2), id)
+            .pay_inv(
+                q.route.clone(),
+                Quantity::new(q.amount_in * 2),
+                InvoiceId::Id(id),
+            )
             .get()
             .expect_err("the fee moved");
         assert!(
@@ -1824,7 +2099,7 @@ mod tests {
             .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .pay_inv(q.route, Quantity::new(q.amount_in), id)
+            .pay_inv(q.route, Quantity::new(q.amount_in), InvoiceId::Id(id))
             .get()?;
         assert!(PayRequest::get(id).is_none());
         assert_eq!(exp(&chain, steve, gary, usd), 400);
@@ -3269,6 +3544,9 @@ mod tests {
                 5_0000.into(),
                 "coffee".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
@@ -3283,7 +3561,7 @@ mod tests {
                 ),
                 5_0506.into(),
                 5_0000.into(),
-                Some(id),
+                Some(InvoiceId::Id(id)),
             )
             .get()?;
 
@@ -3503,12 +3781,15 @@ mod tests {
                 Quantity::new(700),
                 "x".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let inv = Wrapper::push_from(&chain, alice).pay_inv(
             seal_inv(&chain, alice, vec![hop(gary, aud), hop(steve, usd)], id),
             Quantity::new(2_000),
-            id,
+            InvoiceId::Id(id),
         );
         let err = inv
             .trace
@@ -4842,6 +5123,9 @@ mod tests {
                         usd,
                         Quantity::new(100),
                         "m".into(),
+                        None,
+                        None,
+                        None,
                         None,
                     )
                     .get()
@@ -6967,8 +7251,37 @@ mod tests {
                 100.into(),
                 "".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .match_error(invalid)?;
+        owner
+            .st_req(
+                RequestKind::Invoice(()),
+                None,
+                usd,
+                100.into(),
+                "".into(),
+                None,
+                None,
+                zero,
+                None,
+            )
+            .match_error(invalid)?;
+        owner
+            .st_req(
+                RequestKind::Invoice(()),
+                None,
+                usd,
+                100.into(),
+                "".into(),
+                None,
+                None,
+                None,
+                Some(0),
+            )
+            .match_error("ref id must not be zero")?;
         owner
             .set_forward(
                 None,
@@ -6983,7 +7296,7 @@ mod tests {
             .deposit(alice, usd, 1.into(), Some(0))
             .match_error("request id must not be zero")?;
         owner
-            .path_pay(String::new(), 1.into(), 1.into(), Some(0))
+            .path_pay(String::new(), 1.into(), 1.into(), Some(InvoiceId::Id(0)))
             .match_error("request id must not be zero")?;
         Ok(())
     }
@@ -7035,6 +7348,9 @@ mod tests {
                 usd,
                 Quantity::new(1),
                 "".into(),
+                None,
+                None,
+                None,
                 None
             )
             .get()
@@ -7471,6 +7787,9 @@ mod tests {
                 Quantity::new(400),
                 "for lunch".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         assert_eq!(PayRequest::get_assert(id).remaining.value, 400);
@@ -7485,7 +7804,7 @@ mod tests {
                 ),
                 Quantity::new(400),
                 Quantity::new(400),
-                Some(id),
+                Some(InvoiceId::Id(id)),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -7509,6 +7828,9 @@ mod tests {
                 101.into(),
                 "".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let quote = |send| {
@@ -7525,7 +7847,7 @@ mod tests {
         let over = quote(61); // (61 - 10) * 2
         assert_eq!(over.amount_out, 102);
         let err = Wrapper::push_from(&chain, n.isabelle)
-            .pay_inv(over.route.clone(), 61.into(), id)
+            .pay_inv(over.route.clone(), 61.into(), InvoiceId::Id(id))
             .get()
             .expect_err("invoice cannot be paid exactly");
         assert!(
@@ -7534,7 +7856,7 @@ mod tests {
             "{err}"
         );
         let err = Wrapper::push_from(&chain, n.isabelle)
-            .path_pay(over.route, 61.into(), 102.into(), Some(id))
+            .path_pay(over.route, 61.into(), 102.into(), Some(InvoiceId::Id(id)))
             .get()
             .expect_err("path_pay must not overpay either");
         assert!(
@@ -7553,7 +7875,12 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, n.isabelle)
-            .path_pay(quote(60).route, 60.into(), 100.into(), Some(id))
+            .path_pay(
+                quote(60).route,
+                60.into(),
+                100.into(),
+                Some(InvoiceId::Id(id)),
+            )
             .get()?;
         assert_eq!(PayRequest::get_assert(id).remaining.value, 1);
         assert_eq!(exp(&chain, n.mike, n.john, n.usd), 100);
@@ -7570,7 +7897,7 @@ mod tests {
             true,
         );
         Wrapper::push_from(&chain, n.isabelle)
-            .pay_inv(exact.route, exact.amount_in.into(), id)
+            .pay_inv(exact.route, exact.amount_in.into(), InvoiceId::Id(id))
             .get()?;
         assert!(PayRequest::get(id).is_none());
         assert_eq!(exp(&chain, n.mike, n.john, n.usd), 101);
@@ -7610,6 +7937,9 @@ mod tests {
                 5_0000.into(),
                 "coffee".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
@@ -7617,7 +7947,7 @@ mod tests {
             .pay_inv(
                 seal_inv(&chain, mitchell, vec![hop(john, aud), hop(cafe, aud)], id),
                 20_0000.into(),
-                id,
+                InvoiceId::Id(id),
             )
             .get()?;
 
@@ -7661,6 +7991,9 @@ mod tests {
                 5_0000.into(),
                 "coffee".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
@@ -7668,7 +8001,7 @@ mod tests {
             .pay_inv(
                 seal_inv(&chain, mitchell, vec![hop(john, aud), hop(cafe, aud)], id),
                 20_0000.into(),
-                id,
+                InvoiceId::Id(id),
             )
             .get()?;
 
@@ -7710,13 +8043,16 @@ mod tests {
                 5_0000.into(),
                 "coffee".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
         let failed = Wrapper::push_from(&chain, mitchell).pay_inv(
             seal_inv(&chain, mitchell, vec![hop(john, aud), hop(cafe, aud)], id),
             4_0000.into(),
-            id,
+            InvoiceId::Id(id),
         );
         let err = failed
             .trace
@@ -7778,13 +8114,16 @@ mod tests {
                 Quantity::new(700),
                 "x".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
         let failed = Wrapper::push_from(&chain, alice).pay_inv(
             seal_inv(&chain, alice, vec![hop(gary, aud), hop(steve, usd)], id),
             Quantity::new(500),
-            id,
+            InvoiceId::Id(id),
         );
         let err = failed
             .trace
@@ -7833,6 +8172,9 @@ mod tests {
                 Quantity::new(100),
                 "".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
@@ -7842,7 +8184,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                Some(id)
+                Some(InvoiceId::Id(id))
             )
             .get()
             .is_err());
@@ -7854,7 +8196,7 @@ mod tests {
                 seal(&chain, gary, vec![hop(steve, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                Some(id),
+                Some(InvoiceId::Id(id)),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -7883,6 +8225,9 @@ mod tests {
                 Quantity::new(100),
                 "".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -7890,7 +8235,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(steve, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                Some(id),
+                Some(InvoiceId::Id(id)),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -7918,6 +8263,9 @@ mod tests {
                 usd,
                 Quantity::new(100),
                 "".into(),
+                None,
+                None,
+                None,
                 None
             )
             .get()
@@ -7954,6 +8302,9 @@ mod tests {
                 Quantity::new(1_000),
                 "cash in person".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
 
@@ -7986,6 +8337,9 @@ mod tests {
                 usd,
                 Quantity::new(50),
                 "".into(),
+                None,
+                None,
+                None,
                 None,
             )
             .get()?;
@@ -10913,6 +11267,9 @@ mod tests {
                 Quantity::new(1_363),
                 "aud".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let hops = vec![
@@ -10924,7 +11281,7 @@ mod tests {
             .pay_inv(
                 seal_inv(&chain, net.bob, hops.clone(), id),
                 Quantity::new(999),
-                id,
+                InvoiceId::Id(id),
             )
             .get()
             .expect_err("999 is under the curve's required send");
@@ -10939,7 +11296,7 @@ mod tests {
             .pay_inv(
                 seal_inv(&chain, net.bob, hops, id),
                 Quantity::new(1_000),
-                id,
+                InvoiceId::Id(id),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -11922,13 +12279,16 @@ mod tests {
                 Quantity::new(500),
                 "usd".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let short = Wrapper::push_from(&chain, net.bob)
             .pay_inv(
                 seal_inv(&chain, net.bob, hops.clone(), id),
                 Quantity::new(500),
-                id,
+                InvoiceId::Id(id),
             )
             .get()
             .expect_err("500 is one short of the sequential curve");
@@ -11942,7 +12302,7 @@ mod tests {
             .pay_inv(
                 seal_inv(&chain, net.bob, hops.clone(), id),
                 Quantity::new(501),
-                id,
+                InvoiceId::Id(id),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -11998,10 +12358,17 @@ mod tests {
                 Quantity::new(1),
                 "usd".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, net.bob)
-            .pay_inv(seal_inv(&chain, net.bob, hops, id), Quantity::new(2), id)
+            .pay_inv(
+                seal_inv(&chain, net.bob, hops, id),
+                Quantity::new(2),
+                InvoiceId::Id(id),
+            )
             .get()?;
         assert!(PayRequest::get(id).is_none());
         assert_eq!(exp(&chain, carol, net.john, net.usd), 1);
@@ -12060,13 +12427,16 @@ mod tests {
                 Quantity::new(1_400),
                 "usd".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let short = Wrapper::push_from(&chain, net.bob)
             .pay_inv(
                 seal_inv(&chain, net.bob, hops.clone(), id),
                 Quantity::new(1_024),
-                id,
+                InvoiceId::Id(id),
             )
             .get()
             .expect_err("1024 is below the send that delivers 1400");
@@ -12081,7 +12451,7 @@ mod tests {
             .pay_inv(
                 seal_inv(&chain, net.bob, hops, id),
                 Quantity::new(1_500),
-                id,
+                InvoiceId::Id(id),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -12179,6 +12549,9 @@ mod tests {
                 wow,
                 Quantity::new(gold),
                 "mailed gold".into(),
+                None,
+                None,
+                None,
                 None,
             )
             .get()?;
@@ -14467,12 +14840,15 @@ mod tests {
                 Quantity::new(700),
                 "x".into(),
                 None,
+                None,
+                None,
+                None,
             )
             .get()?;
         let inv = Wrapper::push_from(&chain, alice).pay_inv(
             seal_inv(&chain, alice, vec![hop(gary, aud), hop(steve, usd)], id),
             Quantity::new(2_000),
-            id,
+            InvoiceId::Id(id),
         );
         let err = inv
             .trace
@@ -16762,8 +17138,13 @@ mod tests {
             )
         };
         offer_line(&chain, JOHN, MIKE, usd);
-        mike.path_pay(route(35), 35.into(), 35.into(), Some(invoice))
-            .get()?;
+        mike.path_pay(
+            route(35),
+            35.into(),
+            35.into(),
+            Some(InvoiceId::Id(invoice)),
+        )
+        .get()?;
         for member in [JOHN, MIKE] {
             assert_eq!(
                 progress(member),
@@ -16778,7 +17159,10 @@ mod tests {
             serde_json::json!({"invoiceId": null, "remaining": null})
         );
         john.rm_req(invoice).get()?;
-        assert!(mike.pay_inv(route(55), 55.into(), invoice).get().is_err());
+        assert!(mike
+            .pay_inv(route(55), 55.into(), InvoiceId::Id(invoice))
+            .get()
+            .is_err());
         let group = ExpenseGroup::by_pk(&id).unwrap();
         assert_eq!(group.plan(), vec![(usd, MIKE, JOHN, 55)]);
         assert_eq!(exp(&chain, JOHN, MIKE, usd), 35);
@@ -16790,7 +17174,8 @@ mod tests {
         let replacement = mike.stl_group(id, group.revision, 0).get()?;
         assert_ne!(replacement, invoice);
         assert_eq!(PayRequest::get_assert(replacement).amount.value, 55);
-        mike.pay_inv(route(55), 55.into(), replacement).get()?;
+        mike.pay_inv(route(55), 55.into(), InvoiceId::Id(replacement))
+            .get()?;
         let paid = ExpenseGroup::by_pk(&id).unwrap();
         assert_eq!(paid.revision, group.revision + 2);
         assert!(paid.plan().is_empty());
@@ -16822,7 +17207,7 @@ mod tests {
             .get()?;
         let invoice = mike.stl_group(id, 2, 0).get()?;
         assert_eq!(group().plan(), vec![(usd, MIKE, JOHN, 90)]);
-        mike.pay_inv(route(MIKE, JOHN, 90), 90.into(), invoice)
+        mike.pay_inv(route(MIKE, JOHN, 90), 90.into(), InvoiceId::Id(invoice))
             .get()?;
         assert_eq!(group().revision, 4);
         assert!(group().plan().is_empty());
@@ -16851,7 +17236,7 @@ mod tests {
         assert_eq!(group().expenses[0].author, MIKE);
         assert_eq!(group().plan(), vec![(usd, JOHN, MIKE, 30)]);
         let refund = mike.stl_group(id, 5, 0).get()?;
-        john.pay_inv(route(JOHN, MIKE, 30), 30.into(), refund)
+        john.pay_inv(route(JOHN, MIKE, 30), 30.into(), InvoiceId::Id(refund))
             .get()?;
         assert_eq!(group().revision, 7);
         assert!(group().plan().is_empty());
@@ -16999,7 +17384,7 @@ mod tests {
         offer_line(chain, creditor, debtor, asset);
         let route = seal_inv(chain, debtor, vec![hop(creditor, asset)], invoice);
         Wrapper::push_from(chain, debtor)
-            .pay_inv(route, amount.into(), invoice)
+            .pay_inv(route, amount.into(), InvoiceId::Id(invoice))
             .get()
             .unwrap();
         assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
@@ -17056,7 +17441,9 @@ mod tests {
                 );
                 offer_line(&chain, creditor, debtor, asset);
                 let route = seal_inv(&chain, debtor, vec![hop(creditor, asset)], invoice);
-                sender.pay_inv(route, amount.into(), invoice).get()?;
+                sender
+                    .pay_inv(route, amount.into(), InvoiceId::Id(invoice))
+                    .get()?;
                 let k = currency(asset);
                 settled[k][member(creditor)] += amount as i64;
                 settled[k][member(debtor)] -= amount as i64;
@@ -17244,7 +17631,7 @@ mod tests {
             ),
         ];
         Wrapper::push_from(&chain, JOHN)
-            .pay_split(routes, 50.into(), 50.into(), Some(invoice))
+            .pay_split(routes, 50.into(), 50.into(), Some(InvoiceId::Id(invoice)))
             .get()?;
         assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
         pay_cycle_leg(&chain, id, usd, BRANDON, 30);
@@ -17267,7 +17654,7 @@ mod tests {
         offer_line(&chain, BRANDON, gary, usd);
         let route = seal(&chain, gary, vec![hop(BRANDON, usd)], 50.into());
         Wrapper::push_from(&chain, gary)
-            .path_pay(route, 50.into(), 50.into(), Some(invoice))
+            .path_pay(route, 50.into(), 50.into(), Some(InvoiceId::Id(invoice)))
             .get()?;
         assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
         assert_eq!(exp(&chain, BRANDON, gary, usd), 50);
@@ -17910,6 +18297,642 @@ mod tests {
         assert_eq!(netting_settings(&chain, BRANDON), settings);
         brandon.st_netting(None, usd, None).get()?;
         assert!(netting_settings(&chain, BRANDON).is_empty());
+        Ok(())
+    }
+
+    /// Minimal Psibase service WASM whose `called` returns cleanly (accepts `on_inv_paid`).
+    /// WAT: `(module (memory (export "memory") 1) (func (export "start") (param i64))
+    ///   (func (export "called") (param i64 i64 i64 i32 i32))
+    ///   (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024))`
+    const ACCEPTING_CALLBACK_WASM: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7e, 0x00,
+        0x60, 0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x04,
+        0x03, 0x00, 0x01, 0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x2b, 0x04, 0x06, 0x6d, 0x65,
+        0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x06,
+        0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x01, 0x0d, 0x70, 0x73, 0x69, 0x62, 0x61, 0x73,
+        0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x0a, 0x0d, 0x03, 0x02, 0x00, 0x0b,
+        0x02, 0x00, 0x0b, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b,
+    ];
+
+    /// Minimal Psibase service WASM whose `called` traps (`unreachable`), rolling back the tx.
+    const REJECTING_CALLBACK_WASM: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x03, 0x60, 0x01, 0x7e, 0x00,
+        0x60, 0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x04,
+        0x03, 0x00, 0x01, 0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x2b, 0x04, 0x06, 0x6d, 0x65,
+        0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, 0x06,
+        0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64, 0x00, 0x01, 0x0d, 0x70, 0x73, 0x69, 0x62, 0x61, 0x73,
+        0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x0a, 0x0e, 0x03, 0x02, 0x00, 0x0b,
+        0x03, 0x00, 0x00, 0x0b, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b,
+    ];
+
+    fn collect_inv_paid_calls(
+        trace: &TransactionTrace,
+    ) -> Vec<(AccountNumber, crate::hooks_structs::on_inv_paid)> {
+        fn walk(
+            at: &ActionTrace,
+            out: &mut Vec<(AccountNumber, crate::hooks_structs::on_inv_paid)>,
+        ) {
+            if at.action.sender == Wrapper::SERVICE
+                && at.action.method == MethodNumber::from("on_inv_paid")
+            {
+                let args: crate::hooks_structs::on_inv_paid =
+                    psio::from_pssz(&at.action.rawData).expect("unpack on_inv_paid");
+                out.push((at.action.service, args));
+            }
+            for inner in &at.inner_traces {
+                if let InnerTraceEnum::ActionTrace(sub) = &inner.inner {
+                    walk(sub, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for at in &trace.action_traces {
+            walk(at, &mut out);
+        }
+        out
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_invoice_notify_callback_full_and_partial(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        // Zero Gary's forwarding fee so sent == delivered in this test.
+        Wrapper::push_from(&chain, gary)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
+            .get()?;
+        // Deploy a minimal callback receiver on `steve`.
+        chain.deploy_service(steve, ACCEPTING_CALLBACK_WASM)?;
+
+        // Non-notifying invoice emits no `on_inv_paid` inner call.
+        let silent_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(100),
+                "quiet".into(),
+                None,
+                Some(false),
+                None,
+                None,
+            )
+            .get()?;
+        let res = Wrapper::push_from(&chain, alice).pay_inv(
+            seal_inv(
+                &chain,
+                alice,
+                vec![hop(gary, usd), hop(steve, usd)],
+                silent_id,
+            ),
+            Quantity::new(200),
+            InvoiceId::Id(silent_id),
+        );
+        res.get()?;
+        assert!(collect_inv_paid_calls(&res.trace).is_empty());
+
+        // Notifying invoice emits `on_inv_paid` with cumulative `total_paid` on partial + final payments.
+        let notify_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(gary), // Alice pays on behalf of the billed account.
+                usd,
+                Quantity::new(300),
+                "notify".into(),
+                None,
+                Some(true),
+                None,
+                None,
+            )
+            .get()?;
+
+        let part1 = Wrapper::push_from(&chain, alice).path_pay(
+            seal(
+                &chain,
+                alice,
+                vec![hop(gary, usd), hop(steve, usd)],
+                Quantity::new(120),
+            ),
+            Quantity::new(120),
+            Quantity::new(120),
+            Some(InvoiceId::Id(notify_id)),
+        );
+        part1.get()?;
+        let calls1 = collect_inv_paid_calls(&part1.trace);
+        assert_eq!(calls1.len(), 1);
+        assert_eq!(calls1[0].0, steve);
+        assert_eq!(calls1[0].1.request_id, notify_id);
+        assert_eq!(calls1[0].1.payer, alice);
+        assert_eq!(calls1[0].1.ref_id, None);
+        assert_eq!(calls1[0].1.asset_id, usd);
+        assert_eq!(calls1[0].1.total_paid, Quantity::new(120));
+        assert_eq!(calls1[0].1.total_invoiced, Quantity::new(300));
+
+        let part2 = Wrapper::push_from(&chain, alice).pay_inv(
+            seal_inv(
+                &chain,
+                alice,
+                vec![hop(gary, usd), hop(steve, usd)],
+                notify_id,
+            ),
+            Quantity::new(200),
+            InvoiceId::Id(notify_id),
+        );
+        part2.get()?;
+        let calls2 = collect_inv_paid_calls(&part2.trace);
+        assert_eq!(calls2.len(), 1);
+        assert_eq!(calls2[0].0, steve);
+        assert_eq!(calls2[0].1.request_id, notify_id);
+        assert_eq!(calls2[0].1.payer, alice);
+        assert_eq!(calls2[0].1.ref_id, None);
+        assert_eq!(calls2[0].1.asset_id, usd);
+        assert_eq!(calls2[0].1.total_paid, Quantity::new(300));
+        assert_eq!(calls2[0].1.total_invoiced, Quantity::new(300));
+        assert!(PayRequest::get(notify_id).is_none());
+
+        // Callback rejection aborts and rolls back balances and invoice state atomically.
+        let exp_before = exp(&chain, steve, gary, usd);
+        chain.deploy_service(steve, REJECTING_CALLBACK_WASM)?;
+        let reject_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(50),
+                "reject".into(),
+                None,
+                Some(true),
+                None,
+                None,
+            )
+            .get()?;
+        assert!(Wrapper::push_from(&chain, alice)
+            .pay_inv(
+                seal_inv(
+                    &chain,
+                    alice,
+                    vec![hop(gary, usd), hop(steve, usd)],
+                    reject_id
+                ),
+                Quantity::new(50),
+                InvoiceId::Id(reject_id),
+            )
+            .get()
+            .is_err());
+        assert_eq!(exp(&chain, steve, gary, usd), exp_before);
+        assert_eq!(PayRequest::get_assert(reject_id).remaining.value, 50);
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_invoice_settle_via_enforcement(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        Wrapper::push_from(&chain, gary)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
+            .get()?;
+        chain.deploy_service(steve, ACCEPTING_CALLBACK_WASM)?;
+        let dave = account!("dave");
+        chain.new_account(dave).unwrap();
+        // Add an alternate route alice -> dave -> steve and a direct line alice -> steve.
+        Wrapper::push_from(&chain, dave)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, steve)
+            .st_crd_lne(dave, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, steve)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, dave)
+            .set_forward(Some(steve), usd, Quantity::new(0), 0, None, true)
+            .get()?;
+
+        let inv_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(200),
+                "via gary".into(),
+                None,
+                Some(true),
+                Some(gary),
+                None,
+            )
+            .get()?;
+
+        // Direct 1-hop from alice (last_hop_debtor == alice != gary) is rejected.
+        Wrapper::push_from(&chain, alice)
+            .pay_inv(
+                seal_inv(&chain, alice, vec![hop(steve, usd)], inv_id),
+                Quantity::new(200),
+                InvoiceId::Id(inv_id),
+            )
+            .match_error("invoice settlement account mismatch")?;
+
+        // Multi-hop through dave (last_hop_debtor == dave != gary) is rejected.
+        Wrapper::push_from(&chain, alice)
+            .pay_inv(
+                seal_inv(&chain, alice, vec![hop(dave, usd), hop(steve, usd)], inv_id),
+                Quantity::new(200),
+                InvoiceId::Id(inv_id),
+            )
+            .match_error("invoice settlement account mismatch")?;
+
+        // Split where one leg arrives via dave is rejected.
+        let leg_gary = seal_with(
+            &chain,
+            alice,
+            vec![hop(gary, usd), hop(steve, usd)],
+            100,
+            100,
+            chain_seconds(&chain) + 60,
+        );
+        let leg_dave = seal_with(
+            &chain,
+            alice,
+            vec![hop(dave, usd), hop(steve, usd)],
+            100,
+            100,
+            chain_seconds(&chain) + 60,
+        );
+        Wrapper::push_from(&chain, alice)
+            .pay_split(
+                vec![leg_gary, leg_dave],
+                Quantity::new(200),
+                Quantity::new(200),
+                Some(InvoiceId::Id(inv_id)),
+            )
+            .match_error("invoice settlement account mismatch")?;
+
+        // Multi-hop arriving via gary succeeds.
+        let ok = Wrapper::push_from(&chain, alice).pay_inv(
+            seal_inv(&chain, alice, vec![hop(gary, usd), hop(steve, usd)], inv_id),
+            Quantity::new(200),
+            InvoiceId::Id(inv_id),
+        );
+        ok.get()?;
+        assert_eq!(collect_inv_paid_calls(&ok.trace).len(), 1);
+
+        // 1-hop direct payment BY gary himself satisfies `settle_via == gary`.
+        let inv2 = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(gary),
+                usd,
+                Quantity::new(50),
+                "direct from gary".into(),
+                None,
+                None,
+                Some(gary),
+                None,
+            )
+            .get()?;
+        Wrapper::push_from(&chain, gary)
+            .pay_inv(
+                seal_inv(&chain, gary, vec![hop(steve, usd)], inv2),
+                Quantity::new(50),
+                InvoiceId::Id(inv2),
+            )
+            .get()?;
+        assert!(PayRequest::get(inv2).is_none());
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_invoice_ref_id_atomic_same_tx_and_lifecycle(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        Wrapper::push_from(&chain, gary)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
+            .get()?;
+        chain.deploy_service(steve, ACCEPTING_CALLBACK_WASM)?;
+
+        // Quote route BEFORE the invoice even exists, then create and pay by ref_id in ONE tx.
+        let route = seal_with(
+            &chain,
+            alice,
+            vec![hop(gary, usd), hop(steve, usd)],
+            250,
+            250,
+            chain_seconds(&chain) + 60,
+        );
+        let ref_id = 987_654_321_u64;
+        let mut tx = Transaction::default();
+        tx.actions.push(Wrapper::pack_from(steve).st_req(
+            RequestKind::Invoice(()),
+            Some(alice),
+            usd,
+            Quantity::new(250),
+            "atomic".into(),
+            None,
+            Some(true),
+            Some(gary),
+            Some(ref_id),
+        ));
+        tx.actions.push(Wrapper::pack_from(alice).pay_inv(
+            route,
+            Quantity::new(300),
+            InvoiceId::Ref(InvoiceRef {
+                poster: steve,
+                ref_id,
+            }),
+        ));
+        chain.fill_tapos(&mut tx, 2);
+        let trace = chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&tx).unwrap(),
+            ..Default::default()
+        });
+        chain.start_block();
+        ChainEmptyResult {
+            trace: trace.clone(),
+        }
+        .get()?;
+        let calls = collect_inv_paid_calls(&trace);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, steve);
+        assert_eq!(calls[0].1.payer, alice);
+        assert_eq!(calls[0].1.ref_id, Some(ref_id));
+        assert_eq!(calls[0].1.total_paid, Quantity::new(250));
+        assert_eq!(calls[0].1.total_invoiced, Quantity::new(250));
+        assert!(PayRequest::get_by_ref(steve, ref_id).is_none());
+
+        // After fulfillment, the same ref_id can be opened again; duplicate while open fails.
+        let open_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(100),
+                "reused".into(),
+                None,
+                None,
+                None,
+                Some(ref_id),
+            )
+            .get()?;
+        Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(50),
+                "dup".into(),
+                None,
+                None,
+                None,
+                Some(ref_id),
+            )
+            .match_error("request ref_id already open")?;
+
+        // GraphQL requestByRef returns the open invoice with notify/settleVia/refId.
+        let query = format!(
+            r#"{{ requestByRef(poster: "steve", refId: "{ref_id}") {{ id notify settleVia refId }} }}"#
+        );
+        let reply = tally_gql_as(&chain, alice, &query)?;
+        assert_eq!(reply["data"]["requestByRef"]["id"], open_id);
+        assert_eq!(reply["data"]["requestByRef"]["notify"], false);
+        assert!(reply["data"]["requestByRef"]["settleVia"].is_null());
+        assert_eq!(reply["data"]["requestByRef"]["refId"], ref_id.to_string());
+
+        // Cancelling frees ref_id.
+        Wrapper::push_from(&chain, steve).rm_req(open_id).get()?;
+        assert!(PayRequest::get_by_ref(steve, ref_id).is_none());
+
+        // Expired invoice automatically releases ref_id when a new invoice reuses it.
+        let exp_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(75),
+                "short-lived".into(),
+                Some(TimePointSec::from_ticks(1)),
+                None,
+                None,
+                Some(ref_id),
+            )
+            .get()?;
+        assert_eq!(PayRequest::get_by_ref_assert(steve, ref_id).id, exp_id);
+        let expired = tally_gql_as(&chain, alice, &query)?;
+        assert_eq!(
+            expired.pointer("/data/requestByRef"),
+            Some(&serde_json::Value::Null)
+        );
+        let replaced_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(75),
+                "replacement".into(),
+                None,
+                None,
+                None,
+                Some(ref_id),
+            )
+            .get()?;
+        assert!(PayRequest::get(exp_id).is_none());
+        assert_eq!(PayRequest::get_by_ref_assert(steve, ref_id).id, replaced_id);
+        let replacement = tally_gql_as(&chain, alice, &query)?;
+        assert_eq!(replacement["data"]["requestByRef"]["id"], replaced_id);
+        Wrapper::push_from(&chain, steve)
+            .rm_req(replaced_id)
+            .get()?;
+
+        // pay_split resolves and fulfills by `(poster, ref_id)` and triggers notify.
+        let dave = account!("dave");
+        chain.new_account(dave).unwrap();
+        Wrapper::push_from(&chain, dave)
+            .st_crd_lne(alice, usd, Quantity::new(500), false)
+            .get()?;
+        Wrapper::push_from(&chain, gary)
+            .st_crd_lne(dave, usd, Quantity::new(500), false)
+            .get()?;
+        Wrapper::push_from(&chain, dave)
+            .set_forward(Some(gary), usd, Quantity::new(0), 0, None, true)
+            .get()?;
+        let split_ref = 42_u64;
+        let split_id = Wrapper::push_from(&chain, steve)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(alice),
+                usd,
+                Quantity::new(200),
+                "split via gary".into(),
+                None,
+                Some(true),
+                Some(gary),
+                Some(split_ref),
+            )
+            .get()?;
+        let leg1 = seal_with(
+            &chain,
+            alice,
+            vec![hop(gary, usd), hop(steve, usd)],
+            120,
+            120,
+            chain_seconds(&chain) + 60,
+        );
+        let leg2 = seal_with(
+            &chain,
+            alice,
+            vec![hop(dave, usd), hop(gary, usd), hop(steve, usd)],
+            80,
+            80,
+            chain_seconds(&chain) + 60,
+        );
+        let split_res = Wrapper::push_from(&chain, alice).pay_split(
+            vec![leg1, leg2],
+            Quantity::new(200),
+            Quantity::new(200),
+            Some(InvoiceId::Ref(InvoiceRef {
+                poster: steve,
+                ref_id: split_ref,
+            })),
+        );
+        split_res.get()?;
+        let split_calls = collect_inv_paid_calls(&split_res.trace);
+        assert_eq!(split_calls.len(), 1);
+        assert_eq!(split_calls[0].1.request_id, split_id);
+        assert_eq!(split_calls[0].1.payer, alice);
+        assert_eq!(split_calls[0].1.ref_id, Some(split_ref));
+        assert_eq!(split_calls[0].1.total_paid, Quantity::new(200));
+        assert_eq!(split_calls[0].1.total_invoiced, Quantity::new(200));
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_quote_path_and_payment_endpoint_filters(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        ensure_route_key(&chain);
+        let dave = account!("dave");
+        let bob = account!("bob");
+        chain.new_account(dave).unwrap();
+        chain.new_account(bob).unwrap();
+
+        // Two disjoint paths: alice -> gary -> steve (fee 5) and alice -> dave -> steve (fee 0).
+        Wrapper::push_from(&chain, gary)
+            .set_forward(Some(steve), usd, Quantity::new(5), 0, None, true)
+            .get()?;
+        Wrapper::push_from(&chain, dave)
+            .st_crd_lne(alice, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, steve)
+            .st_crd_lne(dave, usd, Quantity::new(1_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, dave)
+            .set_forward(Some(steve), usd, Quantity::new(0), 0, None, true)
+            .get()?;
+
+        // Unfiltered picks the cheaper route via dave (0 fee -> send 100 for 100 out).
+        let q_free = format!(
+            r#"{{ quotePath(from: "alice", to: "steve", amount: "0.01", fromAsset: {usd}, toAsset: {usd}, exactOut: true) {{ route amountIn amountOut }} }}"#
+        );
+        let r_free = tally_gql_as(&chain, alice, &q_free)?;
+        assert_eq!(r_free["data"]["quotePath"]["amountIn"], "100");
+
+        // Pinning lastHop: "gary" forces the 5-unit fee path via gary (send 105 for 100 out).
+        let q_gary = format!(
+            r#"{{ quotePath(from: "alice", to: "steve", amount: "0.01", fromAsset: {usd}, toAsset: {usd}, exactOut: true, lastHop: "gary") {{ route amountIn amountOut }} }}"#
+        );
+        let r_gary = tally_gql_as(&chain, alice, &q_gary)?;
+        assert_eq!(r_gary["data"]["quotePath"]["amountIn"], "105");
+        assert_eq!(r_gary["data"]["quotePath"]["amountOut"], "100");
+
+        // Pinning firstHop: "gary" in quotePayment also selects gary (send 105 for 100 out).
+        let qp_gary = format!(
+            r#"{{ quotePayment(to: "steve", amount: "100", fromAsset: {usd}, toAsset: {usd}, exactOut: true, firstHop: "gary", lastHop: "gary") {{ amountIn amountOut legs {{ route }} }} }}"#
+        );
+        let rp_gary = tally_gql_as(&chain, alice, &qp_gary)?;
+        assert_eq!(rp_gary["data"]["quotePayment"]["amountIn"], "105");
+        assert_eq!(rp_gary["data"]["quotePayment"]["amountOut"], "100");
+
+        // Pinning an unconnected hop returns no path.
+        let q_none = format!(
+            r#"{{ quotePath(from: "alice", to: "steve", amount: "0.01", fromAsset: {usd}, toAsset: {usd}, exactOut: true, lastHop: "bob") {{ route }} }}"#
+        );
+        let r_none = tally_gql_as(&chain, alice, &q_none)?;
+        assert!(gql_error(&r_none).contains("no path"), "{r_none}");
+
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_request_notify_and_settle_via_validation(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        let ghost = account!("nobody");
+        chain.new_account(alice).unwrap();
+        chain.new_account(bob).unwrap();
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+
+        Wrapper::push_from(&chain, alice)
+            .st_req(
+                RequestKind::PleaseBook(()),
+                Some(bob),
+                usd,
+                Quantity::new(10),
+                "".into(),
+                None,
+                Some(true),
+                None,
+                None,
+            )
+            .match_error("notify is only supported on invoices")?;
+
+        Wrapper::push_from(&chain, alice)
+            .st_req(
+                RequestKind::PleaseBook(()),
+                Some(bob),
+                usd,
+                Quantity::new(10),
+                "".into(),
+                None,
+                None,
+                Some(bob),
+                None,
+            )
+            .match_error("settle_via is only supported on invoices")?;
+
+        Wrapper::push_from(&chain, alice)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(bob),
+                usd,
+                Quantity::new(10),
+                "".into(),
+                None,
+                None,
+                Some(alice),
+                None,
+            )
+            .match_error("invoice settle_via cannot be the poster")?;
+
+        assert!(Wrapper::push_from(&chain, alice)
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(bob),
+                usd,
+                Quantity::new(10),
+                "".into(),
+                None,
+                None,
+                Some(ghost),
+                None,
+            )
+            .get()
+            .is_err());
+
         Ok(())
     }
 }

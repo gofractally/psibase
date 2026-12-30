@@ -292,6 +292,9 @@ impl ExpenseGroup {
             amount.into(),
             self.name.clone(),
             TimePointSec::from_ticks(0),
+            false,
+            GLOBAL,
+            0,
         );
         GroupInvoice {
             invoice_id,

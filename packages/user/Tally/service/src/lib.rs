@@ -11,15 +11,44 @@ pub mod route;
 pub mod split;
 pub mod tables;
 
+/// Optional callback interface for services that post invoices with `notify = true`.
+#[psibase::service(
+    name = "tally-hooks",
+    actions = "hooks_actions",
+    wrapper = "hooks_wrapper",
+    structs = "hooks_structs",
+    dispatch = false,
+    pub_constant = false
+)]
+#[allow(non_snake_case, unused_variables)]
+pub mod hooks {
+    use psibase::{services::token_types::Quantity, AccountNumber};
+
+    /// Called on the poster after updating the invoice, before final removal.
+    /// Authenticate Tally as sender. `payer` funded this payment and may differ
+    /// from the billed account. Rejecting the call rolls back the entire payment.
+    #[action]
+    fn on_inv_paid(
+        request_id: u32,
+        asset_id: u16,
+        total_paid: Quantity,
+        total_invoiced: Quantity,
+        payer: AccountNumber,
+        ref_id: Option<u64>,
+    ) {
+        unimplemented!()
+    }
+}
+
 #[psibase::service(name = "tally", tables = "tables::tables")]
 pub mod service {
     use crate::tables::{
-        assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
+        assert_account_exists, draw_path, emit_activity_row, emit_pair_activity, last_hop_debtor,
         path_required_send, pay_from_vault, run_path, run_sell_path, vault_balance, ActivityKind,
         Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, Connection, ForwardOffer,
-        FxBound, FxExecution, FxOffer, FxSide, InitRow, InitTable, Pair, PayAuth, PayRequest,
-        RequestKind, RouteKey, RouteKeyTable, RoutingPolicy, Row, TallyInvite, TallyRelay,
-        TokenRelay, TokenSellLeg, GLOBAL,
+        FxBound, FxExecution, FxOffer, FxSide, InitRow, InitTable, InvoiceId, Pair, PayAuth,
+        PayRequest, PaymentRequirements, RequestKind, RouteKey, RouteKeyTable, RoutingPolicy, Row,
+        TallyInvite, TallyRelay, TokenRelay, TokenSellLeg, GLOBAL,
     };
     use psibase::{
         services::events,
@@ -246,6 +275,11 @@ pub mod service {
 
     fn request_or_none(id: Option<u32>) -> u32 {
         assert!(id != Some(0), "request id must not be zero");
+        id.unwrap_or_default()
+    }
+
+    fn ref_id_or_none(id: Option<u64>) -> u64 {
+        assert!(id != Some(0), "ref id must not be zero");
         id.unwrap_or_default()
     }
 
@@ -933,12 +967,12 @@ pub mod service {
     ///
     /// Each draw **auto-nets** that pair/asset (via [`Connection::draw`]).
     ///
-    /// `request_id` if supplied must be a live invoice; last hop must
+    /// `invoice` if supplied must be a live invoice; last hop must
     /// be the invoice poster in that asset. Partial payments are allowed,
     /// but the last draw must not exceed the invoice's remaining amount.
     #[action]
-    fn path_pay(route: String, amount: Quantity, min_return: Quantity, request_id: Option<u32>) {
-        let request_id = request_or_none(request_id);
+    fn path_pay(route: String, amount: Quantity, min_return: Quantity, invoice: Option<InvoiceId>) {
+        let request_id = invoice.map(InvoiceId::resolve).unwrap_or_default();
         assert!(amount.value > 0, "path_pay amount must be positive");
         let opened = open_route(&route);
         assert_route_payer(&opened);
@@ -960,6 +994,49 @@ pub mod service {
         );
     }
 
+    /// Pay exactly the specified amounts on a single route. The payer supplies
+    /// the destination and currencies independently of the quote.
+    #[action]
+    fn pay_checked(
+        route: String,
+        amount_in: Quantity,
+        amount_out: Quantity,
+        requirements: PaymentRequirements,
+    ) {
+        assert!(
+            amount_in.value > 0 && amount_out.value > 0,
+            "payment amounts must be positive"
+        );
+        let opened = open_route(&route);
+        assert_route_payer(&opened);
+        let terms = &opened.terms;
+        assert!(terms.payee == requirements.payee, "payment payee mismatch");
+        assert!(
+            terms.from_asset == requirements.from_asset && terms.to_asset == requirements.to_asset,
+            "payment asset mismatch"
+        );
+        assert!(
+            terms.amount_in == amount_in.value
+                && terms.amount_out == amount_out.value
+                && opened.hops.last().unwrap().amount == amount_out.value,
+            "payment amount mismatch"
+        );
+        let first = opened.hops[0];
+        let first_hop = account_or_global(requirements.first_hop);
+        if first_hop != GLOBAL {
+            assert!(first.account == first_hop, "payment first hop mismatch");
+        }
+        let payer = get_sender();
+        if requirements.unwind_only {
+            let connection = Connection::get_live(first.account, payer, first.asset_id);
+            assert!(
+                connection.new_draw(amount_in) == 0,
+                "payment would create new debt"
+            );
+        }
+        run_path(payer, &opened.hops, amount_in, amount_out, 0, "");
+    }
+
     /// Submit two to four routes as one payment. Each leg is repriced against
     /// the book left by the preceding legs; a failure rolls back the whole action.
     #[action]
@@ -967,8 +1044,9 @@ pub mod service {
         routes: Vec<String>,
         amount_in: Quantity,
         amount_out: Quantity,
-        request_id: Option<u32>,
+        invoice: Option<InvoiceId>,
     ) {
+        let request_id = invoice.map(InvoiceId::resolve);
         assert!(
             (2..=crate::split::MAX_LEGS).contains(&routes.len()),
             "expected two to four payment routes"
@@ -1006,11 +1084,19 @@ pub mod service {
         );
         let first = &legs[0].terms;
         let (payee, from, to) = (first.payee, first.from_asset, first.to_asset);
-        assert!(legs.iter().all(|l| (l.terms.payee, l.terms.from_asset, l.terms.to_asset) == (payee, from, to)),
-            "split routes must share a payee and currencies");
+        assert!(
+            legs.iter()
+                .all(|l| (l.terms.payee, l.terms.from_asset, l.terms.to_asset) == (payee, from, to)),
+            "split routes must share a payee and currencies"
+        );
+        let settlement_accounts: Vec<AccountNumber> = legs
+            .iter()
+            .map(|leg| last_hop_debtor(payer, &leg.hops))
+            .collect();
         if let Some(id) = request_id {
             assert!(
-                PayRequest::live_invoice_remaining(id, payee, to) == amount_out,
+                PayRequest::live_invoice_remaining(id, payee, to, &settlement_accounts)
+                    == amount_out,
                 "split must pay the exact invoice balance"
             );
         }
@@ -1021,7 +1107,15 @@ pub mod service {
             direct = direct.checked_add(created).expect("split credit overflow");
         }
         if let Some(id) = request_id {
-            PayRequest::fulfill_invoice(id, payer, payee, to, amount_out, direct);
+            PayRequest::fulfill_invoice(
+                id,
+                payer,
+                payee,
+                to,
+                &settlement_accounts,
+                amount_out,
+                direct,
+            );
         }
         emit_pair_activity(
             payer,
@@ -1096,7 +1190,9 @@ pub mod service {
             min_tokens,
         );
         if !direct {
-            let token = psibase::services::tokens::Wrapper::call().getToken(token_id).expect("unknown token");
+            let token = psibase::services::tokens::Wrapper::call()
+                .getToken(token_id)
+                .expect("unknown token");
             let precision = Precision::new(token.precision).expect("invalid token precision");
             let memo = format!(
                 "{} of token {token_id} to {recipient}",
@@ -1181,29 +1277,35 @@ pub mod service {
     /// and FX) and requires that send ≤ `max_spend`. A route whose output
     /// rounds past the exact remaining amount is rejected.
     ///
-    /// `request_id` must be a live invoice; last hop must be the invoice
+    /// `invoice` must be a live invoice; last hop must be the invoice
     /// poster in that asset. No `min_return`. Anyone with a path to the
     /// poster may pay (`counterparty` is who was billed, `0` = anyone).
     #[action]
-    fn pay_inv(route: String, max_spend: Quantity, request_id: u32) {
-        assert!(request_id != 0, "pay_inv requires an invoice");
+    fn pay_inv(route: String, max_spend: Quantity, invoice: InvoiceId) {
+        let request_id = invoice.resolve();
         assert!(max_spend.value > 0, "pay_inv max_spend must be positive");
         let opened = open_route(&route);
         assert_route_payer(&opened);
+        let sender = get_sender();
         let hops = &opened.hops;
         let last_hop = hops[hops.len() - 1];
         assert_eq!(
             last_hop.account, opened.terms.payee,
             "route does not end at the invoice payee"
         );
-        let remaining =
-            PayRequest::live_invoice_remaining(request_id, last_hop.account, last_hop.asset_id);
+        let via = last_hop_debtor(sender, hops);
+        let remaining = PayRequest::live_invoice_remaining(
+            request_id,
+            last_hop.account,
+            last_hop.asset_id,
+            &[via],
+        );
         let required = path_required_send(hops, remaining);
         assert!(
             required.value <= max_spend.value,
             "pay_inv max_spend below required send"
         );
-        run_path(get_sender(), hops, required, remaining, request_id, "");
+        run_path(sender, hops, required, remaining, request_id, "");
     }
 
     /// Repeating path payment. Sender is the payer. Returns the series id.
@@ -1268,8 +1370,12 @@ pub mod service {
     /// Post an invoice or please-book.
     ///
     /// Invoice: poster is payee; `counterparty` is who was billed (omit for anyone).
+    /// Set `notify` to call `on_inv_paid` on the poster upon payment.
+    /// Set `settle_via` to require every payment leg to arrive directly from that account.
+    /// Set `ref_id` to register an optional poster-scoped reference for `InvoiceId::Ref`.
     /// Please-book: poster asks `counterparty` (creditor) to deposit them.
     #[action]
+    #[allow(clippy::too_many_arguments)]
     fn st_req(
         kind: RequestKind,
         counterparty: Option<AccountNumber>,
@@ -1277,6 +1383,9 @@ pub mod service {
         amount: Quantity,
         memo: Memo,
         expires_at: Option<TimePointSec>,
+        notify: Option<bool>,
+        settle_via: Option<AccountNumber>,
+        ref_id: Option<u64>,
     ) -> u32 {
         let sender = get_sender();
         PayRequest::create(
@@ -1288,6 +1397,9 @@ pub mod service {
             amount,
             memo,
             expiry(expires_at),
+            notify.unwrap_or(false),
+            account_or_global(settle_via),
+            ref_id_or_none(ref_id),
         )
     }
 

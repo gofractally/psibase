@@ -1,8 +1,11 @@
 use super::RequestKind;
 use psibase::{services::token_types::Quantity, AccountNumber, Memo, TimePointSec};
 
-use super::{assert_account_exists, emit_pair_activity, expires_live, now, ActivityKind, Row};
-use crate::tables::tables::{Asset, InitRow, PayRequest};
+use super::{
+    assert_account_exists, emit_pair_activity, expires_live, now, ActivityKind, Row, GLOBAL,
+};
+use crate::tables::tables::{Asset, InitRow, PayRequest, RequestTab};
+use psibase::{ServiceWrapper, Table};
 
 impl PayRequest {
     pub const INVOICE: u8 = 1;
@@ -24,6 +27,22 @@ impl PayRequest {
         Self::get(id).unwrap_or_else(|| panic!("request {id} not found"))
     }
 
+    pub fn get_by_ref(poster: AccountNumber, ref_id: u64) -> Option<Self> {
+        if ref_id == 0 {
+            return None;
+        }
+        RequestTab::read()
+            .get_index_by_ref()
+            .range((poster, ref_id, 0)..=(poster, ref_id, u32::MAX))
+            .next()
+    }
+
+    pub fn get_by_ref_assert(poster: AccountNumber, ref_id: u64) -> Self {
+        assert!(ref_id != 0, "ref id must not be zero");
+        Self::get_by_ref(poster, ref_id)
+            .unwrap_or_else(|| panic!("request ref {ref_id} not found for {poster}"))
+    }
+
     pub fn is_live(&self) -> bool {
         expires_live(self.expires_at)
     }
@@ -33,6 +52,7 @@ impl PayRequest {
         assert!(self.is_live(), "request expired");
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         actor: AccountNumber,
         kind: RequestKind,
@@ -42,6 +62,9 @@ impl PayRequest {
         amount: Quantity,
         memo: Memo,
         expires_at: TimePointSec,
+        notify: bool,
+        settle_via: AccountNumber,
+        ref_id: u64,
     ) -> u32 {
         let kind = match kind {
             RequestKind::Invoice(()) => Self::INVOICE,
@@ -53,9 +76,27 @@ impl PayRequest {
                 counterparty != AccountNumber::new(0),
                 "request counterparty required"
             );
+            assert!(!notify, "notify is only supported on invoices");
+            assert!(
+                settle_via == GLOBAL,
+                "settle_via is only supported on invoices"
+            );
         }
         if counterparty != AccountNumber::new(0) {
             assert_account_exists(counterparty);
+        }
+        if settle_via != GLOBAL {
+            assert!(
+                settle_via != poster,
+                "invoice settle_via cannot be the poster"
+            );
+            assert_account_exists(settle_via);
+        }
+        if ref_id != 0 {
+            if let Some(existing) = Self::get_by_ref(poster, ref_id) {
+                assert!(!existing.is_live(), "request ref_id already open");
+                existing.erase();
+            }
         }
         assert!(amount.value > 0, "request amount must be positive");
         Asset::get_assert(asset_id);
@@ -71,6 +112,9 @@ impl PayRequest {
             memo,
             expires_at,
             created_at: now(),
+            notify,
+            settle_via,
+            ref_id,
         };
         row.save();
         let kind_s = if kind == Self::INVOICE {
@@ -118,8 +162,25 @@ impl PayRequest {
         row.erase();
     }
 
+    fn assert_settlement(&self, settlement_accounts: &[AccountNumber]) {
+        if self.settle_via != GLOBAL {
+            assert!(
+                !settlement_accounts.is_empty()
+                    && settlement_accounts
+                        .iter()
+                        .all(|&via| via == self.settle_via),
+                "invoice settlement account mismatch"
+            );
+        }
+    }
+
     /// Live remaining for an invoice path. Same checks as fulfill; no mutate.
-    pub fn live_invoice_remaining(id: u32, last_hop: AccountNumber, last_asset: u16) -> Quantity {
+    pub fn live_invoice_remaining(
+        id: u32,
+        last_hop: AccountNumber,
+        last_asset: u16,
+        settlement_accounts: &[AccountNumber],
+    ) -> Quantity {
         let row = Self::get_assert(id);
         assert!(row.kind == Self::INVOICE, "request is not an invoice");
         row.assert_live();
@@ -131,17 +192,20 @@ impl PayRequest {
             last_asset == row.asset_id,
             "invoice last hop asset mismatch"
         );
+        row.assert_settlement(settlement_accounts);
         row.remaining
     }
 
     /// After a successful path_pay: last hop must be the payee (poster).
     /// Signer is recorded as `payer` on the activity; any account with a
     /// path to the poster may fulfill (`counterparty` is who was billed).
+    #[allow(clippy::too_many_arguments)]
     pub fn fulfill_invoice(
         id: u32,
         payer: AccountNumber,
         last_hop: AccountNumber,
         last_asset: u16,
+        settlement_accounts: &[AccountNumber],
         delivered: Quantity,
         direct_credit: u64,
     ) {
@@ -156,6 +220,7 @@ impl PayRequest {
             last_asset == row.asset_id,
             "invoice last hop asset mismatch"
         );
+        row.assert_settlement(settlement_accounts);
         assert!(delivered.value > 0, "invoice fulfill delivered is zero");
         // The hops already booked `delivered`. Clipping just the fulfillment
         // would leave the ledger and the invoice history out of sync.
@@ -165,7 +230,9 @@ impl PayRequest {
             "invoice payment exceeds remaining",
         );
         let group_id = super::GroupInvoice::update(&row, Some(delivered));
-        row.persist_or_erase();
+        if row.notify || row.remaining.value > 0 {
+            row.save();
+        }
         emit_pair_activity(
             payer,
             row.poster,
@@ -183,6 +250,20 @@ impl PayRequest {
                 assert!(direct_credit <= delivered.value, "credit exceeds payment");
                 super::GroupDebt::record(group_id, row.asset_id, payer, row.poster, direct_credit);
             }
+        }
+        if row.notify {
+            let total_paid = Quantity::new(row.amount.value - row.remaining.value);
+            crate::hooks_wrapper::call_to(row.poster).on_inv_paid(
+                row.id,
+                row.asset_id,
+                total_paid,
+                row.amount,
+                payer,
+                (row.ref_id != 0).then_some(row.ref_id),
+            );
+        }
+        if row.remaining.value == 0 {
+            row.erase();
         }
     }
 

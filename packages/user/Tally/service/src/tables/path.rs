@@ -177,6 +177,15 @@ pub(crate) fn draw_payment_leg(
     result
 }
 
+/// The debtor on the final hop (the account delivering directly into the payee).
+pub fn last_hop_debtor(payer: AccountNumber, hops: &[QuotedHop]) -> AccountNumber {
+    if hops.len() >= 2 {
+        hops[hops.len() - 2].account
+    } else {
+        payer
+    }
+}
+
 /// Execute hops, optionally tick an invoice, emit sender↔payee activity.
 /// Returns last-hop amount. Panics if `forward < min_return`.
 ///
@@ -201,11 +210,13 @@ pub fn run_path(
         "path_pay final amount below min_return"
     );
     if request_id != 0 {
+        let via = last_hop_debtor(sender, hops);
         PayRequest::fulfill_invoice(
             request_id,
             sender,
             last_hop.account,
             last_hop.asset_id,
+            &[via],
             forward,
             direct,
         );
