@@ -80,9 +80,13 @@ pub use psibase_names::{account, method};
 /// service is one more name (asked of something older, it is answered
 /// "no such method", which the asker handles), a new failure kind is one
 /// more word. `Frame::hits` was added that way.
-pub const CONTRACT: u32 = 1;
+///
+/// From 3 on an action a module adds to a transaction is two numbers and
+/// bytes ([`host::Action`]): a module of 1 or 2 hands its method as text,
+/// which no client reads.
+pub const CONTRACT: u32 = 3;
 /// The contract of a module that answers a request more than once, or is
-/// answered so by another module (`export!` with `contract: 2`): everything
+/// answered so by another module (`export!` with `contract: 4`): everything
 /// of [`CONTRACT`], and
 /// - [`rt::next`]: one more answer to the request a task is serving;
 /// - a notification `cancel` from the host, whose body is the number of a
@@ -90,7 +94,7 @@ pub const CONTRACT: u32 = 1;
 ///   drops the tasks that serve it ([`live::withdrawn`]).
 /// A client carries a stream only from a module of this contract and only
 /// to one; a module of [`CONTRACT`] is run as before.
-pub const CONTRACT_STREAMS: u32 = 2;
+pub const CONTRACT_STREAMS: u32 = 4;
 pub use page::{Connection, Edge, Page, PageInfo};
 pub use rt::{log, now_ms, spawn, Incoming, LocalFuture};
 pub use table::{Batch, Row, Table};
