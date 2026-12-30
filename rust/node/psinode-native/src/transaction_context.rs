@@ -1458,7 +1458,19 @@ impl TransactionContext {
                     psibase::claim_gas::Refusal::UnderSetup.to_string(),
                 )
             })?;
-            Ok((Named::Hash(hash), limits, most, ClaimDraws::of(pair)))
+            // The count is this node's own (claims.md, section 7): a node
+            // holds the call to it where it builds the block, and a block
+            // that is applied makes the call to its answer.
+            if self.block_context.is_producing.get() {
+                Ok((Named::Hash(hash), limits, most, ClaimDraws::of(pair)))
+            } else {
+                Ok((
+                    Named::Hash(hash),
+                    limits,
+                    crate::block_context::GAS_NOT_HELD,
+                    ClaimDraws::NOTHING,
+                ))
+            }
         });
         let (ac, result) = match limits {
             Err(e) => (ac, Err(e)),

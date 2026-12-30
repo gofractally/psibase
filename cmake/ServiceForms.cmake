@@ -167,8 +167,9 @@ psibase_service_form(VerifyK1 DEFAULT rust CRATE verify-k1-service PACKAGE Verif
 
 psibase_service_form(VerifyR1 DEFAULT rust CRATE verify-r1-service PACKAGE VerifyR1
     CPP_NODE_TESTS
-    REFUSED "the C++ form holds a float type (in what it links of Botan), and the node"
-            "refuses a claim that names such code (gofractally/psibase#3410)")
+    REFUSED "the C++ form holds a float type (in what it links of Botan), and has not"
+            "been run under a node since code a claim names may hold one"
+            "(gofractally/psibase#3410)")
 
 # Stops the configure with ONE line. (CMake breaks the words of an error
 # into lines of its own length, except where a line begins with a blank.)

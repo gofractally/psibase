@@ -32,7 +32,7 @@
 use app_build::cpp::{self, asks_for_the_base_only, commands, run, Does, Kit, Library};
 use app_build::cpp_build::{self, Given, Made, Places};
 use app_build::{kit, library, read, Role};
-use psizam::admission::{admit_for_a_claim, Scope, VmOptions};
+use psizam::admission::{admit_with, Scope, VmOptions};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -435,13 +435,12 @@ fn auth_any_in_cpp_is_built_whole() {
 /// service may not ask for. And it asks for exactly two functions:
 /// `setRetval` for its answer and `abortMessage` for a refusal.
 ///
-/// What this holds out: libsecp256k1's own default callbacks print with
-/// `fprintf`, and a module that links them links the C library's printing,
-/// which holds `f64`: the node then refuses the module before a check
-/// runs, in the words `the type f64: a claim's code may hold none`. The
-/// description tells the library to take its callbacks from the service
+/// libsecp256k1's own default callbacks print with `fprintf`, and a
+/// module that links them links the C library's printing. The description
+/// tells the library to take its callbacks from the service
 /// (`USE_EXTERNAL_DEFAULT_CALLBACKS=1`), and the service gives them
-/// (`psibase/secp256k1Callbacks.hpp`).
+/// (`psibase/secp256k1Callbacks.hpp`): the module asks the node for the two
+/// calls below and no other.
 #[test]
 #[ignore = "runs the real compiler and wasm-opt: name them and APP_BUILD_ARCHIVES (see the top), pass --ignored"]
 fn verify_k1_in_cpp_is_code_a_claim_may_name() {
@@ -474,7 +473,7 @@ fn verify_k1_in_cpp_is_code_a_claim_may_name() {
 
     // the node's rule for a claim's code, as a chain applies it to a
     // service (psizam's admission, which the node runs before it compiles)
-    if let Err(refusal) = admit_for_a_claim(&bytes, &VmOptions::default(), 0, Scope::Chain) {
+    if let Err(refusal) = admit_with(&bytes, &VmOptions::default(), 0, Scope::Chain) {
         panic!("verify-k1 in C++ is not code a claim may name: {refusal}");
     }
     let (asks, gives) = asks_and_gives(&bytes);

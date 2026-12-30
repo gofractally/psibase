@@ -531,14 +531,14 @@ hold an address, whole, to the page's 65,536 bytes; `memory.grow` answers -1
 for a page or more and 1 for none; a span of no bytes handed to the node above
 65,536 fails the call for such a module alone.
 
-What a service's code meets and a claim's does not, since a claim's code holds
-no vector and no atomic operator
-(`a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
-of `tests/sections_the_engine_reads.rs`, on the engine of a service's run):
+What code with a vector or an atomic operator meets
+(`code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+of `tests/sections_the_engine_reads.rs`, on the engine of a service's run and on
+that of a claim's, alike):
 
 - an access of 16 bytes at the address 65,535 with the offset 65,535 writes the
   bytes 131,070 to 131,085, the last of the instance's memory, and reads them
-  back. A claim's code reaches the byte 131,077 at the most;
+  back. Code with no vector operator reaches the byte 131,077 at the most;
 - an atomic access asks no alignment: an atomic load at the address 1 reads the
   bytes 1 to 4, where the same code without the section ends its run
   (misaligned);
