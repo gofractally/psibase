@@ -14,8 +14,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 psibase.workspace = true
+psio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-psio.workspace = true
