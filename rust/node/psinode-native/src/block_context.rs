@@ -210,6 +210,28 @@ pub struct PreChecked {
     pub time: std::time::Duration,
 }
 
+/// WHETHER A CHECK OF A TRANSACTION'S PROOFS HOLDS THE RUNS TO THE GAS
+/// THE TRANSACTION STATES (doc/consensus/claims.md, section 7). The gas a
+/// transaction states is the same number on every node: it is what its
+/// sender is billed. What a run uses is a node's own count, and decides
+/// no block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedGas {
+    /// A node deciding what it takes into a block it builds, into its
+    /// queue, or sends on: the runs together use at most what the stated
+    /// gas leaves, by this node's count, or the node declines the
+    /// transaction.
+    Held,
+    /// A block that is applied: each claim's code is run to its verdict.
+    /// The count decides nothing, and the runs are handed on as runs that
+    /// used nothing.
+    NotHeld,
+}
+
+/// What a run is given where it is not held to the stated gas: more than
+/// any run uses.
+pub(crate) const GAS_NOT_HELD: u64 = 1 << 62;
+
 /// WHAT THE CHECK OF A TRANSACTION'S PROOFS LEAVES of a transaction it
 /// accepted ([`BlockContext::verify_proofs`]; doc/consensus/
 /// claims-build.md, 4.3).
@@ -2237,10 +2259,17 @@ impl BlockContext {
         watchdog_limit: Option<std::time::Duration>,
         error_context: Option<&BlockContext>,
         tokens: &[Checksum256],
+        stated: StatedGas,
     ) -> (Vec<TransactionTrace>, Result<ProofsChecked>) {
         let at_hand = || Ok(tokens.to_vec());
-        match self.verify_proofs_asking(transaction, proofs, watchdog_limit, error_context, at_hand)
-        {
+        match self.verify_proofs_asking(
+            transaction,
+            proofs,
+            watchdog_limit,
+            error_context,
+            at_hand,
+            stated,
+        ) {
             Ok(answer) => answer,
             // (cannot be: the question above has its answer)
             Err(e) => (Vec::new(), Err(e)),
@@ -2282,6 +2311,7 @@ impl BlockContext {
         watchdog_limit: Option<std::time::Duration>,
         error_context: Option<&BlockContext>,
         tokens: impl FnOnce() -> Result<Vec<Checksum256>>,
+        stated: StatedGas,
     ) -> Result<(Vec<TransactionTrace>, Result<ProofsChecked>)> {
         self.check_proofs(
             transaction,
@@ -2290,6 +2320,7 @@ impl BlockContext {
             error_context,
             tokens,
             None,
+            stated,
         )
     }
 
@@ -2333,6 +2364,7 @@ impl BlockContext {
             None,
             none_at_hand,
             Some(&mut made),
+            StatedGas::Held,
         ) {
             Ok(answer) => answer,
             // (cannot be: the question above has its answer)
@@ -2364,6 +2396,7 @@ impl BlockContext {
         error_context: Option<&BlockContext>,
         tokens: impl FnOnce() -> Result<Vec<Checksum256>>,
         mut pre_check: Option<&mut PreChecked>,
+        stated: StatedGas,
     ) -> Result<(Vec<TransactionTrace>, Result<ProofsChecked>)> {
         use psibase::claim_gas;
         let id = psibase::sha256(transaction);
@@ -2403,10 +2436,15 @@ impl BlockContext {
                 budget,
                 runs: Vec::with_capacity(proofs.len()),
             };
-            let draws = crate::transaction_context::ClaimDraws::of(pair);
-            // B3 and B4, claim by claim: what the runs so far have left
-            // of `R`
-            let mut left = limit;
+            let held = stated == StatedGas::Held;
+            let draws = if held {
+                crate::transaction_context::ClaimDraws::of(pair)
+            } else {
+                crate::transaction_context::ClaimDraws::NOTHING
+            };
+            // B3 and B4, claim by claim, where the runs are held: what
+            // the runs so far have left of `R`
+            let mut left = if held { limit } else { GAS_NOT_HELD };
             for i in 0..proofs.len() {
                 let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
                     // AN ERROR THAT CANNOT HAPPEN. The library answers
@@ -2443,6 +2481,10 @@ impl BlockContext {
                         run?
                     }
                 };
+                if !held {
+                    checked.runs.push(claim_gas::Run::default());
+                    continue;
+                }
                 // (a run made here that used more was refused where it
                 // was made: this is a remembered run's refusal)
                 let used = match u64::try_from(run.used(pair)) {

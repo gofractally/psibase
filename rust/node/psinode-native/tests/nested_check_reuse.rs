@@ -22,6 +22,13 @@
 //! block in the same words (`nested_reuse::Pair`). Where the remembered
 //! run is to be taken, they are also asked how many runs each made.
 //!
+//! WHAT A RUN USED IS HELD TO THE STATED GAS WHERE A NODE DECIDES WHAT IT
+//! TAKES, AND IN NO BLOCK IT IS GIVEN (doc/consensus/claims.md, section
+//! 7). So a transaction whose runs are over its budget is declined by
+//! both nodes where they make the block, and the block that holds it is
+//! taken by both where they are given it (`Pair::over`); the check asked
+//! directly prices a remembered run as a run made there on both paths.
+//!
 //! The tests (a) to (k) were written before the thing was built. Above
 //! each test: THE ONE CHANGE TO THE CODE THAT WOULD MAKE IT FAIL. Three
 //! failed until it was built, the node with the token running the claim
@@ -322,7 +329,9 @@ fn a_called_code_removed_and_stored_again_is_taken_in_a_block_a_node_is_given() 
 ///    words for runs that are together over the budget. Asked of both
 ///    directly with no token for the THIRD claim (the node with the tokens
 ///    runs it, with what two taken runs left), and then in a block with
-///    all three taken (it makes no run).
+///    all three taken (it makes no run): a block they make leaves the
+///    transaction out, and a block they are given, which holds it, they
+///    take.
 ///
 /// WOULD FAIL IF a run taken from a pre-check were held to the whole of
 /// `R` and not to what the runs before it left; if nothing were taken off
@@ -425,7 +434,7 @@ fn a_calling_run_among_several_claims(path: Path) {
     assert_eq!((&with.checked, &without.checked), (&refused, &refused));
     assert_eq!(
         (with.refused.as_deref(), without.refused.as_deref()),
-        (Some(TOGETHER), Some(TOGETHER))
+        (pair.over(TOGETHER), pair.over(TOGETHER))
     );
     assert_eq!((with.runs, without.runs), (0, 3));
 }
@@ -436,7 +445,7 @@ fn a_calling_run_among_several_claims_is_held_to_what_is_left_in_a_block_a_node_
 }
 
 #[test]
-fn a_calling_run_among_several_claims_is_held_to_what_is_left_in_a_block_a_node_is_given() {
+fn a_calling_run_among_several_claims_over_what_is_left_is_no_fault_of_a_block_a_node_is_given() {
     a_calling_run_among_several_claims(Path::Received);
 }
 
@@ -592,7 +601,7 @@ fn the_pair_changed(path: Path, names: Names) {
     assert_eq!((&with.checked, &without.checked), (&refused, &refused));
     assert_eq!(
         (with.refused.as_deref(), without.refused.as_deref()),
-        (Some(OVER), Some(OVER))
+        (pair.over(OVER), pair.over(OVER))
     );
     assert_eq!((with.runs, without.runs), (0, 1));
 }
@@ -812,7 +821,7 @@ fn priced_as_a_fresh_run(path: Path, shape: Priced) {
             over_with.refused.as_deref(),
             over_without.refused.as_deref()
         ),
-        (Some(OVER), Some(OVER))
+        (pair.over(OVER), pair.over(OVER))
     );
 
     // Neither claim was run at the block by the node that pre-checked it
@@ -901,7 +910,10 @@ impl Grower {
 /// the claim, and the run ends at the grow, over its budget. The node
 /// with the token takes what the pre-check kept, which has the six pages
 /// in it, and that is priced over the budget. BOTH REFUSE, IN THE SAME
-/// WORDS, the one with no run and the other with one.
+/// WORDS, the one with no run and the other with one: the check asked
+/// directly, and the block they make. A BLOCK THEY ARE GIVEN, WHICH HOLDS
+/// THE TRANSACTION, BOTH TAKE: there the grow is paid by nobody, and the
+/// node that runs the claim runs it to its answer.
 ///
 /// In three shapes ([`Grower`]): the claim's code grows and calls nothing;
 /// it grows after its call; a code it calls grows.
@@ -993,7 +1005,7 @@ fn a_grow_the_budget_cannot_pay(path: Path) {
         );
         assert_eq!(
             (with.refused.as_deref(), without.refused.as_deref()),
-            (Some(OVER), Some(OVER)),
+            (pair.over(OVER), pair.over(OVER)),
             "{name}"
         );
         assert_eq!((with.runs, without.runs), (0, 1), "{name}");
@@ -1006,7 +1018,7 @@ fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_make() 
 }
 
 #[test]
-fn a_grow_the_budget_cannot_pay_is_refused_by_both_nodes_in_a_block_they_are_given() {
+fn a_grow_the_budget_cannot_pay_is_no_fault_of_a_block_both_nodes_are_given() {
     a_grow_the_budget_cannot_pay(Path::Received);
 }
 

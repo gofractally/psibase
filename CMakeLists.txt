@@ -449,8 +449,7 @@ if(DEFINED WASI_SDK_PREFIX)
     #
     # The library's own default callbacks print with fprintf before they
     # abort, and a module that links them links the C library's printing,
-    # which holds floating-point code: a claim's code may hold none, so the
-    # Rust node refuses such a verifier. The library is therefore told to take
+    # which a verifier has no use for. The library is therefore told to take
     # its two callbacks from the module that links it
     # (SECP256K1_USE_EXTERNAL_DEFAULT_CALLBACKS). EVERY SOURCE THAT INCLUDES
     # <secp256k1.h> INCLUDES <psibase/secp256k1Callbacks.hpp>, which defines

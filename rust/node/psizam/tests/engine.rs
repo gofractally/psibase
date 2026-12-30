@@ -1238,61 +1238,39 @@ fn an_artifact_compiled_under_another_cost_table_is_not_reused() {
     assert_eq!(cache.stats().loaded, 0);
 }
 
-/// THE CODE A CLAIM NAMES IS HELD TO ITS RULE WHERE A CACHE OF THE CLAIM
-/// ENGINES ADMITS IT, BEFORE A COMPILER IS GIVEN IT
-/// (`doc/consensus/claims.md`, section 7; the cases of the rule are
-/// `tests/claim_code.rs`). A module with one operator of floats is refused
-/// there in the rule's words, and nothing is compiled; the same module
-/// with an operator of integers in its place is compiled there; and a
-/// cache of the engines that count nothing, and one of the index threads'
-/// engines, admit and compile the module with the float.
+/// THE CODE A CLAIM NAMES MAY HOLD WHAT A SERVICE'S CODE MAY
+/// (`doc/consensus/claims.md`, section 7). A module with an operator of
+/// floats, one of vectors and an atomic one is admitted and compiled by a
+/// cache of the claim engines, as by a cache of the engines that count
+/// nothing and one of the index threads' engines.
 #[test]
-fn a_cache_of_the_claim_engines_refuses_a_float_before_it_compiles() {
+fn a_cache_of_the_claim_engines_compiles_floats_vectors_and_atomic_operators() {
     let imports = host_imports::<Double>().unwrap();
     let options = VmOptions::default();
-    let module = |body: &str| {
-        wat::parse_str(format!(
-            r#"(module (memory (export "memory") 1)
-                 (func (export "called") (param i64 i64 i64 i32 i32) {body}))"#
-        ))
-        .unwrap()
-    };
-    let float = module("(drop (f64.sqrt (f64.const 2)))");
-    let plain = module("(drop (i64.popcnt (i64.const 2)))");
-    let obtain = |cache: &ModuleCache<'_, Double>, wasm: &Vec<u8>| {
+    let wasm = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (func (export "called") (param i64 i64 i64 i32 i32)
+               (drop (f64.sqrt (f64.const 2)))
+               (drop (i8x16.popcnt (v128.const i64x2 1 2)))
+               (drop (i32.atomic.rmw.add (i32.const 0) (i32.const 1)))))"#,
+    )
+    .unwrap();
+    for runtimes in [
+        Runtimes::metered_every_operator(false, 4, &imports).unwrap(),
+        Runtimes::new(false, 4, &imports).unwrap(),
+        Runtimes::metered(false, 4, &imports).unwrap(),
+    ] {
+        let cache = ModuleCache::new(&runtimes, 8, None);
         cache
             .obtain(
-                &key_of(wasm, &options, 0),
+                &key_of(&wasm, &options, 0),
                 &options,
                 Scope::Chain,
                 || Ok::<_, String>(wasm.clone()),
                 None,
             )
             .map(|_| ())
-    };
-
-    let claims = Runtimes::metered_every_operator(false, 4, &imports).unwrap();
-    let cache = ModuleCache::new(&claims, 8, None);
-    match obtain(&cache, &float) {
-        Err(ObtainError::Refused(refusal)) => assert_eq!(
-            (refusal.stage, &*refusal.reason),
-            (
-                psizam::admission::Stage::Claim,
-                "the float operator 0x44: a claim's code may hold none"
-            )
-        ),
-        other => panic!("{:?}", other.map_err(|e| e.to_string())),
-    }
-    assert_eq!(cache.stats().compiled, 0);
-    obtain(&cache, &plain).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(cache.stats().compiled, 1);
-
-    for others in [
-        Runtimes::new(false, 4, &imports).unwrap(),
-        Runtimes::metered(false, 4, &imports).unwrap(),
-    ] {
-        let cache = ModuleCache::new(&others, 8, None);
-        obtain(&cache, &float).unwrap_or_else(|e| panic!("{e}"));
+            .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(cache.stats().compiled, 1);
     }
 }
@@ -1344,7 +1322,7 @@ fn claim_engines() -> [(&'static str, Runtime<()>); 2] {
 /// module whose table is MADE larger than the limit is no code.
 #[test]
 fn the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further() {
-    use psizam::admission::{admit_for_a_claim, Stage};
+    use psizam::admission::Stage;
     // One table at the most, under any limits: the default ones, every
     // member at its ceiling, and limits no state can hold (two tables
     // allowed by the member, which is above its ceiling of 1).
@@ -1373,7 +1351,7 @@ fn the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further() {
             ),
         ] {
             let wasm = wat::parse_str(text).unwrap();
-            let refusal = admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap_err();
+            let refusal = admit_with(&wasm, &options, 0, Scope::Local).unwrap_err();
             assert_eq!(
                 (refusal.stage, &*refusal.reason),
                 (Stage::Declarations, words),
@@ -1387,7 +1365,7 @@ fn the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further() {
     assert_eq!(most, 8192);
     // Made larger than the limit: no code.
     let larger = wat::parse_str(format!("(module (table {} funcref))", most + 1)).unwrap();
-    let refusal = admit_for_a_claim(&larger, &options, 0, Scope::Local).unwrap_err();
+    let refusal = admit_with(&larger, &options, 0, Scope::Local).unwrap_err();
     assert_eq!(
         (refusal.stage, &*refusal.reason),
         (
@@ -1397,7 +1375,7 @@ fn the_table_of_a_claims_code_is_one_and_grows_to_the_limit_and_no_further() {
     );
 
     let wasm = growing_table();
-    let admitted = admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap();
+    let admitted = admit_with(&wasm, &options, 0, Scope::Local).unwrap();
     let most = most as i32;
     for (which, runtime) in claim_engines() {
         let module = runtime
@@ -1467,7 +1445,7 @@ fn a_table_grows_alike_in_a_slot_of_the_pool_and_out_of_one() {
     options.max_table_elements = ceiling;
     options.check_ceilings().unwrap();
     let wasm = growing_table();
-    let admitted = psizam::admission::admit_for_a_claim(&wasm, &options, 0, Scope::Local).unwrap();
+    let admitted = admit_with(&wasm, &options, 0, Scope::Local).unwrap();
     let mut answers = Vec::new();
     for (which, runtime) in claim_engines() {
         let module = runtime
@@ -1844,9 +1822,10 @@ fn measure_the_largest_instance_the_proof_limits_allow() {
 /// power of two that brings its rows of this set to at most a nanosecond
 /// a unit on both reference hosts. The second is of a chain that raised
 /// its limits for proofs, up to the 512 pages they may allow: what a unit
-/// of the same code is worth there. EVERY ROW IS ADMITTED AS A CLAIM'S
-/// CODE IS, under the limits of its set, so none holds what a claim's
-/// code may not (a float, a vector, an atomic operator).
+/// of the same code is worth there. Every row is admitted as a claim's
+/// code is, under the limits of its set. NO ROW HOLDS AN OPERATOR OF
+/// FLOATS OR OF VECTORS, OR AN ATOMIC ONE: what a unit buys in those is
+/// not measured.
 ///
 /// WHAT THE BOUND RESTS ON. A unit's worth is "no code we could write
 /// takes more than a nanosecond for it on either reference host": the
@@ -1900,7 +1879,6 @@ fn measure_what_a_counted_unit_buys() {
                  in nanoseconds (`what_the_stored_checkers_use` prints it, `ns/gas`)"
             )
         });
-    use psizam::admission::admit_for_a_claim;
     // The pages the limits for proofs allow where a chain wrote none (the
     // library's `WasmConfigRow::DEFAULT_PROOF_PAGES`), and the most a
     // chain's limits for proofs may allow (the node's
@@ -2951,7 +2929,7 @@ fn measure_what_a_counted_unit_buys() {
         let wasm = wat::parse_str(text).unwrap();
         let mut options = VmOptions::default();
         options.max_pages = allowed as u32;
-        let admitted = admit_for_a_claim(&wasm, &options, 0, Scope::Module)
+        let admitted = admit_with(&wasm, &options, 0, Scope::Module)
             .unwrap_or_else(|refusal| panic!("a row that is no claim's code: {refusal}"));
         let module = runtime
             .engine()

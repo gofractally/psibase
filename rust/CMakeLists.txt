@@ -1288,7 +1288,7 @@ set_tests_properties(rust-node-consensus-sim PROPERTIES
 # for a claim, and a K1 check on it answers: the ignored test
 # the_verify_k1_that_is_named_is_admitted_and_answers of
 # psinode-native/tests/claim_gas_checkers.rs, with the module named. It is
-# admitted (a module that holds a float is refused in the rule's words), an
+# admitted, an
 # accepted check answers the byte 01, and every refusal is the one the
 # stored Rust build gives. No figure is pinned for it. THE ENTRY FAILS WHERE
 # THE FILE IS NOT THERE: the test reads it and says so. The default build

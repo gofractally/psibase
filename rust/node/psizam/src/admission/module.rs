@@ -9,7 +9,6 @@
 //! ported: the switch's refusal is.
 
 use crate::admission::body;
-use crate::admission::claim::Notes;
 use crate::admission::options::{policy, VmOptions};
 use crate::admission::reader::{check, Fail, Ptr, R};
 use crate::admission::writer::Writer;
@@ -339,9 +338,6 @@ pub(crate) struct Parser<'a, 'o> {
     measure_only: bool,
     /// `enable_tail_calls`: the code version has the tail-call instructions.
     tail_calls: bool,
-    /// No part of the port: what was read that the code a claim names may
-    /// not hold (`claim.rs`). Nothing here reads it.
-    pub notes: Notes,
 }
 
 impl<'a, 'o> Parser<'a, 'o> {
@@ -354,7 +350,6 @@ impl<'a, 'o> Parser<'a, 'o> {
             normalized: false,
             measure_only,
             tail_calls,
-            notes: Notes::default(),
         }
     }
 
@@ -565,8 +560,6 @@ impl<'a, 'o> Parser<'a, 'o> {
         self.module.types = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let ty = Self::parse_func_type(code)?;
-            self.notes.value_types(&ty.params);
-            self.notes.value_types(&ty.results);
             self.module.types.push(ty);
         }
         Ok(())
@@ -831,7 +824,6 @@ impl<'a, 'o> Parser<'a, 'o> {
         let ct = code.next()?;
         check(is_value_type(ct), "invalid global content type")?;
         no_externref(ct)?;
-        self.notes.value_type(ct);
         let mutable = code.varuint1()?;
         if mutable {
             // `max_mutable_globals_checker::on_mutable_global` (parser.hpp:57)
@@ -1209,7 +1201,6 @@ impl<'a, 'o> Parser<'a, 'o> {
             let ty = code.next()?;
             check(is_value_type(ty), "invalid local type")?;
             no_externref(ty)?;
-            self.notes.value_type(ty);
             if policy::COUNT_LOCALS {
                 // `on_local`: the product is 64-bit, the counter 32-bit.
                 let bytes = u64::from(size_for_type(ty)) * u64::from(count);
@@ -1271,7 +1262,6 @@ impl<'a, 'o> Parser<'a, 'o> {
                 body,
                 ft,
                 &mut writer,
-                &mut self.notes,
             )?;
             pairs.push(writer.emit_epilogue(i as u32)?);
             costs.push(cost);

@@ -205,8 +205,8 @@ assembles every file. The repository's `.gitignore` ignores `*.wat`;
 | `psizam_stack_meter` | true, always | shim:331 |
 | `psizam_unfused_madd` | true for the strict profile (code version 0) | shim:332; ECW:78-80 |
 | `epoch_interruption` | true | shim:333; ECW:82 |
-| `max_wasm_stack`, `async_stack_size` | 160 MiB, for the engines of every code version: 10 of the 18 parts of `native_stack` (288 MiB), 8 for ordinary frames and 2 for what the tail calls of code version 2 add, which a span that began in an instance of another version can hold (`doc/consensus/tail-calls.md`, section 5). The C++ has `native_stack / 2`, 128 MiB of 256 | shim:334-339; wrapper:600-601 |
-| native stack of the outermost call | mapped, one per thread, guard page below. The C++ maps 256 MiB; here every engine is given 288 MiB, because calls nested on it may be into code version 2 (`SERVICE_NATIVE_STACK_BYTES`) | shim:622-693; WH:49; ECW:46, :81 |
+| `max_wasm_stack`, `async_stack_size` | 128 MiB, for the engines of every code version: `native_stack / 2`, as the C++ has. The tail calls of code version 2 add nothing to it (`doc/consensus/tail-calls.md`, section 5) | shim:334-339; wrapper:600-601 |
+| native stack of the outermost call | mapped, one per thread, guard page below: 256 MiB, as the C++ maps (`SERVICE_NATIVE_STACK_BYTES`) | shim:622-693; WH:49; ECW:46, :81 |
 
 Per store (shim:702-750; `Runtime::instantiate`): `StoreLimits` with
 `memory_size = max_pages × 65536`, `table_elements = max_table_elements`
@@ -262,8 +262,7 @@ function sees what remained when wasm called it. `call` requires 4,096 bytes
 re-entered while its call is suspended (`HostContext::run`, `enter`), or
 another instance in another store, in which case it runs on the same native
 stack. `max_stack_bytes × 16 ≤ 256 MiB` is the node's check when a context is
-created (ECW:575), `× 18 ≤ 288 MiB` for code of version 2; it is chain policy
-and is not enforced here.
+created (ECW:575); it is chain policy and is not enforced here.
 
 **Memory and tables**: growth beyond the limit fails (`memory.grow`,
 `table.grow` return -1); it is not a trap. An initial size above the limit
@@ -467,8 +466,7 @@ live across its recursive call, `undercount_big` 1,000; both cost 16):
 
 The frames are about 704 and 7,900 native bytes for 16 budget bytes, 44 and
 494 native bytes per budget byte against the 16 that ECW:41-47 assumes. What
-stops the recursion is then wasmtime's own limit, `max_wasm_stack` = 128 MiB
-(160 MiB here since code version 2: `doc/consensus/tail-calls.md`, section 5),
+stops the recursion is then wasmtime's own limit, `max_wasm_stack` = 128 MiB,
 and the call still ends in a clean stack-overflow trap (no crash, on either
 implementation). But **how deep it gets is no longer a property of the wasm**:
 
@@ -496,7 +494,7 @@ operands after the block ends) and is a consensus change. **Raise with the
 owner.**
 
 A related arithmetic point: a 256 MiB native stack with `max_wasm_stack` of
-128 MiB (288 and 160 MiB here since code version 2) means the 16-to-1
+128 MiB means the 16-to-1
 assumption really has 8-to-1 of room per store
 entry, and a nested service call starts a new 128 MiB allowance from wherever
 its caller was. I did not construct a case where nested calls together exceed
@@ -531,14 +529,14 @@ hold an address, whole, to the page's 65,536 bytes; `memory.grow` answers -1
 for a page or more and 1 for none; a span of no bytes handed to the node above
 65,536 fails the call for such a module alone.
 
-What a service's code meets and a claim's does not, since a claim's code holds
-no vector and no atomic operator
-(`a_services_code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
-of `tests/sections_the_engine_reads.rs`, on the engine of a service's run):
+What code with a vector or an atomic operator meets
+(`code_with_the_profile_reaches_sixteen_bytes_at_once_and_its_atomics_ask_no_alignment`
+of `tests/sections_the_engine_reads.rs`, on the engine of a service's run and on
+that of a claim's, alike):
 
 - an access of 16 bytes at the address 65,535 with the offset 65,535 writes the
   bytes 131,070 to 131,085, the last of the instance's memory, and reads them
-  back. A claim's code reaches the byte 131,077 at the most;
+  back. Code with no vector operator reaches the byte 131,077 at the most;
 - an atomic access asks no alignment: an atomic load at the address 1 reads the
   bytes 1 to 4, where the same code without the section ends its run
   (misaligned);

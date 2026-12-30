@@ -5,9 +5,7 @@
 //! inaccessible page below it; calls nested inside it (a service calling a
 //! service) are already there and stay there. One stack per thread, kept
 //! between calls. Its size is the caller's: the node's engines are all
-//! given the same, 288 MiB (the C++ maps 256 MiB; the difference is the
-//! room of code version 2's tail calls, which a nested call may need
-//! whatever version the outermost is of).
+//! given the same, 256 MiB, as the C++ maps.
 //!
 //! The stack budget (`max_stack_bytes`) is what ends recursion; this stack
 //! only has to be large enough never to be what runs out first.
