@@ -670,7 +670,7 @@ pub fn refusal(reply: &str) -> Refusal {
 /// accepted once, so the fraction of the second it is made in (in
 /// nanoseconds, which fit the 32 bits) is the `nonce` of its one action:
 /// two logins of one account made in one second are not the same bytes.
-/// Its budget is stated when it is signed ([`crate::vaultd::to_sign`]).
+/// Its budget is stated when it is signed ([`psibase::to_sign`]).
 pub fn login_transaction(
     user: AccountNumber,
     host: &str,

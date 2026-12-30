@@ -5143,7 +5143,7 @@ impl Driver {
     /// Signs the waiting transaction for the block `head` names and sends
     /// it: its header names that block and states its budget, and the key
     /// signs the hash of that block's whole id and the transaction's id
-    /// ([`crate::vaultd::to_sign`]).
+    /// ([`psibase::to_sign`]).
     ///
     /// IT IS SEQUENCED (gofractally/psibase#2512): it is signed after a
     /// person's confirmation, by a key that may ask for its passphrase,
