@@ -18,20 +18,83 @@ pub const SERVICE: &str = "tokens";
 pub const MAX_IDS: usize = 100;
 pub const DEFAULT_PAGE: u32 = 50;
 
-/// The account of the network's billing service, which holds each
-/// account's prepaid fuel as an escrow of a kind of its own. The token
-/// service knows nothing of fuel; the wallet tells that one escrow apart
-/// by (this trustee, [`FUEL_KIND`]) to word it and to leave its use out
-/// of the history.
-pub const BILLING_SERVICE: &str = "vserver";
 /// The kind the billing service holds an account's fuel under: its own
 /// declaration's, and no kind of the token service.
 pub const FUEL_KIND: u8 = psibase::services::virtual_server::KIND_FUEL.value();
 
+/// The root field of the token service's query side that says which
+/// service bills: it asks `transact` (`getBillingService`) and answers
+/// the account, or null where none is named.
+pub const WHO_BILLS_FIELD: &str = "billingService";
+
+/// WHO BILLS ON THE NETWORK, AS AN ANSWER OF THE QUERY SIDE SAID IT
+/// ([`WHO_BILLS_FIELD`]). The network's billing service holds each
+/// account's prepaid fuel as an escrow of a kind of its own
+/// ([`FUEL_KIND`]). The token service knows nothing of fuel, and NO
+/// ACCOUNT IS NAMED IN THE WALLET: which account bills is `transact`'s
+/// own setting, which only the account `transact` changes. The wallet
+/// tells the fuel escrow apart by (the account that was answered, the
+/// kind) to word it and to leave its use out of a history, and answers
+/// its refill and an account's first fuel to that account's app alone.
+///
+/// THREE ANSWERS, AND THE THIRD IS NEVER TAKEN FOR THE SECOND: an answer
+/// that does not say who bills (the field is not in it) is no word that
+/// nobody bills.
+///
+/// AS OF ITS ANSWER'S BLOCK: no event says that the setting changed, so
+/// whoever holds one of these holds it until it reads again (the wallet's
+/// state: when its subscription is opened again, or the plugin is loaded
+/// anew).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WhoBills {
+    /// The answer did not say: nothing is known.
+    #[default]
+    NotSaid,
+    /// The network names no billing service: nobody bills.
+    Nobody,
+    /// The account the network names, as the answer wrote it (the text of
+    /// its number).
+    Service(String),
+}
+
+impl WhoBills {
+    /// From the field as an answer has it: absent, null, or an account.
+    fn said(field: Option<Option<String>>) -> WhoBills {
+        match field {
+            None => WhoBills::NotSaid,
+            Some(None) => WhoBills::Nobody,
+            Some(Some(account)) => WhoBills::Service(account),
+        }
+    }
+
+    /// THE ACCOUNT, FOR WORDING ([`is_fuel`]): empty where nobody bills,
+    /// and where the answer did not say. Nothing is then worded as fuel:
+    /// an escrow of the fuel kind is an escrow as any other. (Who may
+    /// CALL is not decided from this: a caller is held to the three
+    /// answers themselves.)
+    pub fn account(&self) -> &str {
+        match self {
+            WhoBills::Service(account) => account,
+            WhoBills::NotSaid | WhoBills::Nobody => "",
+        }
+    }
+}
+
+/// The field [`WHO_BILLS_FIELD`] of an answer, told apart three ways:
+/// absent (`None`), null (`Some(None)`), an account.
+fn who_bills_field<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// Whether an address is the fuel the billing service holds for an
-/// account.
-pub fn is_fuel(trustee: &str, kind: u8) -> bool {
-    kind == FUEL_KIND && trustee == BILLING_SERVICE
+/// account. `bills`: the account of the service that bills, as an answer
+/// said it ([`WhoBills::account`]); empty: nobody bills, and nothing is
+/// fuel. (Accounts by number: an answer writes one as the text of its
+/// number, a row may hold its spelling.)
+pub fn is_fuel(trustee: &str, kind: u8, bills: &str) -> bool {
+    kind == FUEL_KIND && !bills.is_empty() && same_account(trustee, bills)
 }
 
 type Result<T> = core::result::Result<T, ErrorType>;
@@ -208,9 +271,11 @@ pub fn watch_list(watch: &[u32]) -> Result<Vec<u32>> {
 }
 
 /// The query a view starts from: the first page of each of the user's
-/// two lists and the watched tokens, read at one block. `user` is a
-/// signed-in account's name; `None` asks for what is public, which is the
-/// watched tokens.
+/// two lists and the watched tokens, read at one block; and, with them
+/// and at the same block, WHICH SERVICE BILLS ([`WHO_BILLS_FIELD`]: what
+/// the rows are worded with, [`WhoBills`]). `user` is a signed-in
+/// account's name; `None` asks for what is public, which is the watched
+/// tokens and who bills.
 pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
     let watched = format!("tokens(ids: {}) {{ {TOKEN_FIELDS} }}", id_list(watch));
     Ok(match user {
@@ -220,9 +285,12 @@ pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
                 .iter()
                 .map(|which| list(*which, &user, PAGE as u32, None))
                 .collect();
-            format!("query {{ {} {watched} }}", lists.join(" "))
+            format!(
+                "query {{ {} {watched} {WHO_BILLS_FIELD} }}",
+                lists.join(" ")
+            )
         }
-        None => format!("query {{ {watched} }}"),
+        None => format!("query {{ {watched} {WHO_BILLS_FIELD} }}"),
     })
 }
 
@@ -852,7 +920,7 @@ pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> R
     }
     Ok(format!(
         "query {{ tokenHistory({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
-         pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
+         pageInfo {{ hasPreviousPage endCursor }} }} {WHO_BILLS_FIELD} headBlock }}"
     ))
 }
 
@@ -964,6 +1032,11 @@ const HISTORY_FIELDS: &str =
 /// a view that shows less leaves the rest out of the page it read
 /// ([`RawHistory::without_fuel_use`], [`RawHistory::of_address`]), and
 /// may then show fewer rows than the page has.
+///
+/// WHO BILLS IS ASKED IN THE SAME QUERY ([`WHO_BILLS_FIELD`], beside
+/// `headBlock`: read at the page's own block): a page's movements of fuel
+/// are worded, and left out, by the account its own answer names
+/// ([`RawHistory::page`]). The query names no account.
 pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
@@ -977,10 +1050,10 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str) -> Result<
         }
         args.push_str(&format!(", before: \"{after}\""));
     }
-    // `headBlock` beside it: the block both were read at.
+    // `headBlock` beside it: the block all of it was read at.
     Ok(format!(
         "query {{ history({args}) {{ edges {{ cursor node {{ {HISTORY_FIELDS} }} }} \
-         pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
+         pageInfo {{ hasPreviousPage endCursor }} }} {WHO_BILLS_FIELD} headBlock }}"
     ))
 }
 
@@ -1003,7 +1076,8 @@ pub const FIRST_FUEL_PAGE: u32 = 100;
 /// THE FIRST FUEL AN ACCOUNT WAS GIVEN: the oldest movement INTO the one
 /// address `holder` holds the user's fuel at (`<holder>/<user>`, the fuel
 /// kind), of the billing token `token`. `holder` is the app that asks,
-/// which is the billing service ([`BILLING_SERVICE`]). It is what the
+/// which is the service the network names as billing ([`WhoBills`]: the
+/// caller is held to it before this is asked). It is what the
 /// account was created with: an invite's fuel, a sign-up's standard
 /// buffer, whatever its creator moved there. The chain keeps it as the
 /// transfer's log entry, for 18 months, and nothing else records it.
@@ -1188,6 +1262,11 @@ pub struct AddressPage {
 /// after its own cursor (empty: from the start; `None`: that list is not
 /// asked for), and the block they are read at. Read the answer with
 /// [`address_page_from_json`].
+///
+/// WHO BILLS IS ASKED IN THE SAME QUERY ([`WHO_BILLS_FIELD`]): which of
+/// the page's escrows is the account's fuel is said by the account the
+/// page's own answer names, as of the page's block
+/// ([`addresses_from_json`]).
 pub fn addresses_query(
     user: &str,
     token: u32,
@@ -1219,7 +1298,7 @@ pub fn addresses_query(
         return Err(query_error("neither list is asked for"));
     }
     Ok(format!(
-        "query {{ {}{}headBlock }}",
+        "query {{ {}{}{WHO_BILLS_FIELD} headBlock }}",
         part(List::Mine, after_mine)?,
         part(List::HeldByMe, after_held)?
     ))
@@ -1230,6 +1309,17 @@ pub fn addresses_query(
 /// the block it was read at. [`address_page`] makes the page of it.
 pub fn address_view_from_json(json: &str, me: u64) -> Result<(View, u32)> {
     list_page_from_json(json, me)
+}
+
+/// [`address_view_from_json`], and WHO BILLS as the same answer says it:
+/// for a reader that words the page's fuel.
+pub fn addresses_from_json(json: &str, me: u64) -> Result<(View, u32, WhoBills)> {
+    let mut snapshot: SnapshotData = data(json)?;
+    let bills = WhoBills::said(snapshot.billing_service.take());
+    let block = snapshot
+        .head_block
+        .ok_or_else(|| query_error("the answer names no block"))?;
+    Ok((view_of(snapshot, me, block, &[])?, block, bills))
 }
 
 /// The page a view of [`address_view_from_json`] shows. `precision`: the
@@ -1585,6 +1675,9 @@ struct SnapshotData {
     tokens: Vec<Option<TokenJson>>,
     /// The block the answer was read at, where the query asked for it.
     head_block: Option<u32>,
+    /// Which service bills, where the query asked ([`WhoBills`]).
+    #[serde(default, deserialize_with = "who_bills_field")]
+    billing_service: Option<Option<String>>,
 }
 
 /// The view an answer to [`snapshot_query`] describes. `me` is the
@@ -1596,7 +1689,40 @@ struct SnapshotData {
 /// Each list is held as far as its page went: through its last row if
 /// the answer says there are more, whole otherwise (`View::reach`).
 pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Result<View> {
-    view_of(data(json)?, me, block, watch)
+    wallet_from_snapshot(json, me, block, watch).map(|(view, _)| view)
+}
+
+/// [`view_from_snapshot`], and WHO BILLS as the same answer says it: read
+/// with the view, at the view's block. (An answer without the field, as
+/// of a query that did not ask it: [`WhoBills::NotSaid`].)
+pub fn wallet_from_snapshot(
+    json: &str,
+    me: u64,
+    block: u32,
+    watch: &[u32],
+) -> Result<(View, WhoBills)> {
+    let mut snapshot: SnapshotData = data(json)?;
+    let bills = WhoBills::said(snapshot.billing_service.take());
+    Ok((view_of(snapshot, me, block, watch)?, bills))
+}
+
+/// The one question, alone: for a caller that holds no view to read it
+/// with ([`who_bills_from_json`]).
+pub fn who_bills_query() -> String {
+    format!("query {{ {WHO_BILLS_FIELD} }}")
+}
+
+/// The answer to [`who_bills_query`]. A refusal is an error, in the
+/// service's words; an answer without the field is [`WhoBills::NotSaid`].
+pub fn who_bills_from_json(json: &str) -> Result<WhoBills> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Said {
+        #[serde(default, deserialize_with = "who_bills_field")]
+        billing_service: Option<Option<String>>,
+    }
+    let said: Said = data(json)?;
+    Ok(WhoBills::said(said.billing_service))
 }
 
 /// The answer to [`list_page_query`]: the page as a view that holds that
@@ -1855,14 +1981,6 @@ pub fn apply_bodies(view: &mut View, block: u32, bodies: &[Vec<u8>]) -> bool {
 
 // ---------------------------------------------------------------------
 // For a home page (`host:home/view`): what happened, and a card
-
-/// The app of the network's resource service, which sells the fuel a
-/// transaction runs on. Its plugin deposits for the user without the user
-/// being asked each time (it refills fuel as it runs low, and buys fuel
-/// for another account when the user says so in its own pages), as it
-/// could with the service this one replaces. An app of the network's is
-/// named here when it is moved over to this service.
-pub const RESOURCE_APP: &str = "vserver";
 
 /// Where a notice or the card leads: the wallet.
 const WALLET_PATH: &str = "/";
@@ -2392,10 +2510,20 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
 ///   (a waiting transfer passed on to a third account is one of these).
 /// - `moved`: escrow to escrow.
 /// A page words an entry from this and the two addresses.
-pub fn describe(from: (&str, &str, u8), to: (&str, &str, u8), by: &str) -> &'static str {
+///
+/// `bills`: the account of the service that bills, as the answer the
+/// entry came in said it ([`WhoBills::account`]). Empty: nobody bills,
+/// and none of the three fuel words is said (a movement into an escrow of
+/// the fuel kind is `held`, as into any other).
+pub fn describe(
+    from: (&str, &str, u8),
+    to: (&str, &str, u8),
+    by: &str,
+    bills: &str,
+) -> &'static str {
     let own = |a: (&str, &str, u8)| a.0 == a.1 && a.2 == kind::NONE;
     let pending = |a: (&str, &str, u8)| a.2 == kind::WAITING;
-    let fuel = |a: (&str, &str, u8)| is_fuel(a.0, a.2);
+    let fuel = |a: (&str, &str, u8)| is_fuel(a.0, a.2, bills);
     if from.2 == kind::UNISSUED {
         "minted"
     } else if by != from.0 && by != from.1 {
@@ -2522,11 +2650,15 @@ struct HistoryData {
     #[serde(alias = "tokenHistory")]
     history: HistoryJson,
     head_block: u32,
+    /// Which service bills, as of the page's block ([`WhoBills`]).
+    #[serde(default, deserialize_with = "who_bills_field")]
+    billing_service: Option<Option<String>>,
 }
 
-/// A page of history as the service answered: newest first, and the
-/// block it was read at.
-pub struct RawHistory(HistoryJson, u32);
+/// A page of history as the service answered: newest first, the block it
+/// was read at, and who bills as the same answer says it (the account its
+/// movements of fuel are worded and left out by).
+pub struct RawHistory(HistoryJson, u32, WhoBills);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivityLine {
@@ -2573,7 +2705,11 @@ pub struct ActivityPageData {
 
 pub fn history_from_json(json: &str) -> Result<RawHistory> {
     let data: HistoryData = data(json)?;
-    Ok(RawHistory(data.history, data.head_block))
+    Ok(RawHistory(
+        data.history,
+        data.head_block,
+        WhoBills::said(data.billing_service),
+    ))
 }
 
 /// What a token's issuer is answered when it asks for every transfer of
@@ -2622,20 +2758,29 @@ impl RawHistory {
         self
     }
 
+    /// The account of the service that bills, as this page's own answer
+    /// said it: empty where nobody bills (or the answer did not say).
+    pub fn bills(&self) -> &str {
+        self.2.account()
+    }
+
     /// THE PAGE, WITHOUT WHAT THE BILLING SERVICE DID BY ITSELF WITH THE
-    /// USER'S FUEL: a movement out of `{BILLING_SERVICE, user, FUEL_KIND}`
-    /// is left out unless it went to the user's own balance (the user
-    /// taking it out), and so is a movement into it out of the billing
-    /// service's own balance (part of a price given back). What the user
-    /// pays in and takes out itself stays. (On a network that bills,
-    /// every transaction an account sends is one such movement.)
+    /// USER'S FUEL: a movement out of `{the service that bills, user,
+    /// FUEL_KIND}` is left out unless it went to the user's own balance
+    /// (the user taking it out), and so is a movement into it out of the
+    /// billing service's own balance (part of a price given back). What
+    /// the user pays in and takes out itself stays. (On a network that
+    /// bills, every transaction an account sends is one such movement.)
+    ///
+    /// The service that bills is the one THIS PAGE'S ANSWER names
+    /// ([`RawHistory::bills`]). Where it names none, nothing is fuel and
+    /// nothing is left out.
     pub fn without_fuel_use(mut self, user: &str) -> RawHistory {
+        let bills = self.2.account().to_string();
         // (Accounts by number: the service answers one as the text of its
         // number, the user is known by its spelling.)
         let fuel = |place: &PlaceJson| {
-            place.kind == FUEL_KIND
-                && same_account(&place.trustee, BILLING_SERVICE)
-                && same_account(&place.beneficiary, user)
+            is_fuel(&place.trustee, place.kind, &bills) && same_account(&place.beneficiary, user)
         };
         let own = |place: &PlaceJson, account: &str| {
             place.kind == kind::NONE
@@ -2645,8 +2790,7 @@ impl RawHistory {
         };
         self.0.edges.retain(|edge| {
             edge.node.transfer.as_ref().is_none_or(|t| {
-                !((fuel(&t.from) && !own(&t.to, user))
-                    || (fuel(&t.to) && own(&t.from, BILLING_SERVICE)))
+                !((fuel(&t.from) && !own(&t.to, user)) || (fuel(&t.to) && own(&t.from, &bills)))
             })
         });
         self
@@ -2668,8 +2812,10 @@ impl RawHistory {
 
     /// The page, newest first, as `me` reads it. `precisions` gives each
     /// token's decimal places; an amount of a token not listed is
-    /// written whole.
+    /// written whole. A movement of fuel is called so ([`describe`]) by
+    /// the account this page's own answer names as the one that bills.
     pub fn page(self, me: &str, precisions: &BTreeMap<u32, u8>) -> Result<ActivityPageData> {
+        let bills = self.2.account().to_string();
         let mut items = Vec::with_capacity(self.0.edges.len());
         // (The service answers newest first.)
         for edge in self.0.edges {
@@ -2696,7 +2842,7 @@ impl RawHistory {
             let kind = if node.flags & tokens_core::flag::BY_ISSUER != 0 {
                 "reported"
             } else {
-                describe(from, to, &node.by)
+                describe(from, to, &node.by, &bills)
             };
             let effect = effect_on(me, from, to);
             let waiting_tag = if node.to.kind == kind::WAITING {

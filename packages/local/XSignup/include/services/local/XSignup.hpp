@@ -69,10 +69,16 @@ namespace LocalService
       psibase::AccountNumber inviter{"signup"};
       /// What a new account is given to spend, in the token resources are
       /// billed in, as a decimal ("100", "2.5"). "0": no gift.
+      ///
+      /// WHERE NOBODY BILLS (`transact` names no billing service, as on a
+      /// default chain of the base system) there is no such token and no
+      /// fuel: an invite carries neither. `gift` and `fuel` are then "0" or
+      /// left out, a `gift` left out is kept as "0", and one above nothing
+      /// is refused when it is written (PUT /config).
       std::string gift = "100";
       /// What a new account is given as fuel, likewise. Left out: one
       /// standard resource buffer at the price of the moment the invite is
-      /// made (`vserver.std_buffer_cost`).
+      /// made (`std_buffer_cost` of the account that bills).
       std::optional<std::string> fuel;
       /// The most invites made in any 24 hours, whoever asks.
       std::uint32_t max_per_day = 100;
@@ -460,12 +466,19 @@ namespace LocalService
    /// pages is readable by the supervisor's pages only (CORS).
    ///
    /// - `GET /status`: what is offered, and the caller's own state:
-   ///   `{open, providers: [{name, label}], guest, recovery: {account,
+   ///   `{open, why, providers: [{name, label}], guest, recovery: {account,
    ///   valid_seconds} | null, inviter, gift, fuel, unit}`. `open`: the
-   ///   node invites, its inviting account is ready and the network bills
-   ///   in a token. `gift` and `fuel`: what an invite made now would carry,
-   ///   as decimals (empty when it cannot be said); `unit`: what the token
-   ///   is called.
+   ///   node invites, its inviting account is ready and can pay for an
+   ///   invite, and the network bills in a token; or, WHERE NOBODY BILLS
+   ///   (`transact` names no billing service), the node invites and its
+   ///   inviting account is ready: an invite takes nothing there, carries
+   ///   nothing (`gift`, `fuel` and `unit` are empty), and nothing is
+   ///   asked of the account. `why`: where it is not
+   ///   open for a reason a visitor can be told (the node's vault is
+   ///   locked; the inviting account cannot pay for an invite), that
+   ///   reason in words; empty otherwise. `gift` and `fuel`: what an invite
+   ///   made now would carry, as decimals (empty when it cannot be said);
+   ///   `unit`: what the token is called.
    /// - `GET /check_name?name=`: `{ok, problem, taken}`.
    /// - `POST /oauth/start {provider, browser, resume, purpose: "recover",
    ///   account}`: begins a provider sign-in by which the calling guest
@@ -603,14 +616,17 @@ namespace LocalService
    ///   the fuel). They are asked as the account itself, which this node
    ///   holds the key of in its vault (`x-keys.askAs`): the chain tells them to nobody
    ///   else. Left out while the account is not ready or the network bills
-   ///   in no token. `POST /inviter/accept`: the inviting account
+   ///   in no token, and where nobody bills. `POST /inviter/accept`: the
+   ///   inviting account
    ///   accepts the network's token (`tokens.accept` and `setState`, signed
    ///   here and handed to the node), so that payments to it land in its
-   ///   balance: its own act, which only this node can sign.
+   ///   balance: its own act, which only this node can sign. Where nobody
+   ///   bills there is no token to accept, and it is answered so.
    ///
    /// What the operator does: creates the inviting account with the key
    /// `/inviter` shows, sends it fuel, asks `POST /inviter/accept`, and
-   /// then sends it tokens. Nothing on chain names it as special. What it
+   /// then sends it tokens. (Where nobody bills: creates the account, and
+   /// nothing more.) Nothing on chain names it as special. What it
    /// holds is all that this node can spend, and all that the key in this
    /// node's vault puts at risk: keep it small and refill it. The key is
    /// `x-signup.inviter` in the node's vault: after a restart the node

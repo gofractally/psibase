@@ -1,0 +1,30 @@
+# The address of a candidate's node, as the candidate gives it: a host name or an address with a port, read by people
+# and by other nodes. No number holds it.
+producers result getCandidate ?.endpoint
+producers action regCandidate endpoint
+producers event CandidateSet endpoint
+producers row CandidateInfoTable endpoint
+# A producer's card: what an account says of the node it offers or runs, in its own words. Nothing of it is checked
+# against anything: the address other nodes connect to, who runs the node, the operator's own site, how the operator
+# is reached.
+producers action setCard card.peer
+producers action setCard card.operator
+producers action setCard card.site
+producers action setCard card.contact
+producers event CardSet card.peer
+producers event CardSet card.operator
+producers event CardSet card.site
+producers event CardSet card.contact
+producers row CardTable card.peer
+producers row CardTable card.operator
+producers row CardTable card.site
+producers row CardTable card.contact
+# What a release's publisher calls it: words for people who choose between releases. The release itself is named by
+# its id, which is bytes.
+producers action nameRelease release.label
+producers event ReleaseNamed label
+producers row ReleaseTable release.label
+producers row UpgradeTable label
+# The name of a code file in the account's folder, as the release lists it: a file name. What the account runs is
+# named by the hash beside it, which is bytes.
+producers row RunningTable code[].name

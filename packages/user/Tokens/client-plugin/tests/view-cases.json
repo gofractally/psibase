@@ -1713,6 +1713,321 @@
       "not_held_yet": [
         "account type 16"
       ]
+    },
+    {
+      "name": "fuel, on a network that names another billing service",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "address": {
+          "trustee": "fuel",
+          "beneficiary": "alice",
+          "kind": 31,
+          "tag": 0,
+          "name": ""
+        },
+        "keeper": "fuel",
+        "group": "Kept by @fuel",
+        "route": "/token/1/fuel/31",
+        "amount": "0.3000",
+        "spendable": false,
+        "shown": {
+          "what": "psi",
+          "detail": "fuel",
+          "amount": "0.3000 psi",
+          "figure": "0.3000",
+          "status": "It pays for this account's transactions. Only @fuel moves it.",
+          "actions": [
+            {
+              "label": "Deposit more",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "deposit",
+                "token": 1,
+                "token_text": "1",
+                "account": "fuel",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "31",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": 0,
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": 0,
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": [
+            "fuel"
+          ]
+        }
+      },
+      "group": "Kept by @fuel",
+      "route": "/token/1/fuel/31",
+      "says": [
+        "0.3000",
+        "It pays for this account's transactions. Only @fuel moves it.",
+        "Deposit more"
+      ],
+      "says_among_tokens": [
+        "psi"
+      ],
+      "not_held_yet": [
+        "fuel"
+      ]
+    },
+    {
+      "name": "the base's billing service's account of the kind fuel has, on that network",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "address": {
+          "trustee": "vserver",
+          "beneficiary": "alice",
+          "kind": 31,
+          "tag": 0,
+          "name": ""
+        },
+        "keeper": "vserver",
+        "group": "Kept by @vserver",
+        "route": "/token/1/vserver/31",
+        "amount": "0.3000",
+        "spendable": false,
+        "shown": {
+          "what": "psi",
+          "detail": "account type 31",
+          "amount": "0.3000 psi",
+          "figure": "0.3000",
+          "status": "It is yours, but only @vserver can move it.",
+          "actions": [
+            {
+              "label": "Deposit more",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "deposit",
+                "token": 1,
+                "token_text": "1",
+                "account": "vserver",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "31",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": 0,
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": 0,
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": [
+            "vserver"
+          ]
+        }
+      },
+      "group": "Kept by @vserver",
+      "route": "/token/1/vserver/31",
+      "says": [
+        "0.3000",
+        "It is yours, but only @vserver can move it.",
+        "Deposit more"
+      ],
+      "says_among_tokens": [
+        "psi"
+      ],
+      "not_held_yet": [
+        "account type 31"
+      ]
+    },
+    {
+      "name": "an account of the kind fuel has, on a network where nobody bills",
+      "list": "accounts",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "address": {
+          "trustee": "vserver",
+          "beneficiary": "alice",
+          "kind": 31,
+          "tag": 0,
+          "name": ""
+        },
+        "keeper": "vserver",
+        "group": "Kept by @vserver",
+        "route": "/token/1/vserver/31",
+        "amount": "0.3000",
+        "spendable": false,
+        "shown": {
+          "what": "psi",
+          "detail": "account type 31",
+          "amount": "0.3000 psi",
+          "figure": "0.3000",
+          "status": "It is yours, but only @vserver can move it.",
+          "actions": [
+            {
+              "label": "Deposit more",
+              "primary": false,
+              "form": true,
+              "draft": {
+                "kind": "deposit",
+                "token": 1,
+                "token_text": "1",
+                "account": "vserver",
+                "beneficiary": "",
+                "amount": "",
+                "memo": "",
+                "name": "",
+                "other": "",
+                "type_text": "31",
+                "tag": "",
+                "each": "",
+                "total": "",
+                "days": "",
+                "option": "",
+                "second": "",
+                "from": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": 0,
+                  "name": ""
+                },
+                "to": {
+                  "trustee": "",
+                  "beneficiary": "",
+                  "kind": 0,
+                  "tag": 0,
+                  "name": ""
+                },
+                "require_ack": false,
+                "from_now_on": false,
+                "fixed": null
+              }
+            }
+          ],
+          "names": [
+            "vserver"
+          ]
+        }
+      },
+      "group": "Kept by @vserver",
+      "route": "/token/1/vserver/31",
+      "says": [
+        "0.3000",
+        "It is yours, but only @vserver can move it.",
+        "Deposit more"
+      ],
+      "says_among_tokens": [
+        "psi"
+      ],
+      "not_held_yet": [
+        "account type 31"
+      ]
     }
   ],
   "waiting": [
@@ -37436,6 +37751,810 @@
           "What others send waits for you"
         ]
       }
+    },
+    {
+      "name": "a network that names another billing service: fuel is what that account holds",
+      "me": "alice",
+      "groups": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "title": "psi",
+        "accepted": true,
+        "refused": false,
+        "balance": {
+          "address": {
+            "trustee": "alice",
+            "beneficiary": "alice",
+            "kind": 0,
+            "tag": 0,
+            "name": ""
+          },
+          "key": "alice/alice/0/0",
+          "what": "balance",
+          "party": "",
+          "name": "Balance",
+          "memo": "",
+          "amount": "10.0000",
+          "figure": "10.0000",
+          "note": "",
+          "detail": [],
+          "marks": [
+            {
+              "text": "What others send waits for you",
+              "tone": "plain"
+            }
+          ],
+          "actions": [],
+          "more": [],
+          "names": []
+        },
+        "yours": {
+          "id": "yours",
+          "heading": "YOURS",
+          "role": "",
+          "party_heading": "",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "10.0000",
+          "total_note": "",
+          "empty": "",
+          "rows": []
+        },
+        "held_for_you": {
+          "id": "held-for-you",
+          "heading": "HELD FOR YOU",
+          "role": "(yours, kept by someone else)",
+          "party_heading": "Kept by",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "122.7500",
+          "total_note": "",
+          "empty": "",
+          "rows": [
+            {
+              "address": {
+                "trustee": "fuel",
+                "beneficiary": "alice",
+                "kind": 31,
+                "tag": 0,
+                "name": ""
+              },
+              "key": "fuel/alice/31/0",
+              "what": "fuel",
+              "party": "fuel",
+              "name": "Fuel",
+              "memo": "",
+              "amount": "122.4500",
+              "figure": "122.4500",
+              "note": "only @fuel moves it",
+              "detail": [
+                "122.0000 is your credit with @fuel, which your transactions are charged to; 0.4500 waits in its escrow to be taken into the credit.",
+                "It pays for this account's transactions and is not part of the balance you spend. Fuel you add waits in the escrow until @fuel takes it, all at once, into the credit."
+              ],
+              "marks": [
+                {
+                  "text": "Anyone may deposit",
+                  "tone": "plain"
+                }
+              ],
+              "actions": [
+                {
+                  "label": "Add fuel",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "between",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "fuel",
+                    "second": "",
+                    "from": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "fuel",
+                      "beneficiary": "alice",
+                      "kind": 31,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "more": [
+                {
+                  "label": "Place a standing order",
+                  "primary": false,
+                  "form": false,
+                  "draft": {
+                    "kind": "order",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "on",
+                    "second": "",
+                    "from": {
+                      "trustee": "fuel",
+                      "beneficiary": "alice",
+                      "kind": 31,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "names": [
+                "fuel"
+              ]
+            },
+            {
+              "address": {
+                "trustee": "vserver",
+                "beneficiary": "alice",
+                "kind": 31,
+                "tag": 0,
+                "name": ""
+              },
+              "key": "vserver/alice/31/0",
+              "what": "holding",
+              "party": "vserver",
+              "name": "Holding · type 31",
+              "memo": "",
+              "amount": "0.3000",
+              "figure": "0.3000",
+              "note": "only @vserver moves it",
+              "detail": [],
+              "marks": [
+                {
+                  "text": "Anyone may deposit",
+                  "tone": "plain"
+                }
+              ],
+              "actions": [
+                {
+                  "label": "Deposit more",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "deposit",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "vserver",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "31",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "",
+                    "second": "",
+                    "from": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "more": [
+                {
+                  "label": "Place a standing order",
+                  "primary": false,
+                  "form": false,
+                  "draft": {
+                    "kind": "order",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "on",
+                    "second": "",
+                    "from": {
+                      "trustee": "vserver",
+                      "beneficiary": "alice",
+                      "kind": 31,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "names": [
+                "vserver"
+              ]
+            }
+          ]
+        },
+        "held_by_you": {
+          "id": "held-by-you",
+          "heading": "HELD BY YOU FOR OTHERS",
+          "role": "(theirs, kept by you)",
+          "party_heading": "Belongs to",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "0.0000",
+          "total_note": "",
+          "empty": "You hold nothing for others",
+          "rows": []
+        },
+        "to_claim": "",
+        "notes": [],
+        "more": "",
+        "block": 0,
+        "names": []
+      },
+      "says": [
+        "psi",
+        "YOURS",
+        "10.0000",
+        "HELD FOR YOU",
+        "(yours, kept by someone else)",
+        "122.7500",
+        "Kept by",
+        "Name",
+        "Amount",
+        "fuel",
+        "Fuel",
+        "122.4500",
+        "only @fuel moves it",
+        "122.0000 is your credit with @fuel, which your transactions are charged to; 0.4500 waits in its escrow to be taken into the credit.",
+        "It pays for this account's transactions and is not part of the balance you spend. Fuel you add waits in the escrow until @fuel takes it, all at once, into the credit.",
+        "Add fuel",
+        "vserver",
+        "Holding · type 31",
+        "0.3000",
+        "only @vserver moves it",
+        "Deposit more",
+        "HELD BY YOU FOR OTHERS",
+        "(theirs, kept by you)",
+        "0.0000",
+        "You hold nothing for others",
+        "10.0000"
+      ],
+      "says_when_open": {
+        "fuel/alice/31/0": [
+          "Anyone may deposit",
+          "Place a standing order"
+        ],
+        "vserver/alice/31/0": [
+          "Anyone may deposit",
+          "Place a standing order"
+        ],
+        "alice/alice/0/0": [
+          "What others send waits for you"
+        ]
+      }
+    },
+    {
+      "name": "a network that names another billing service, all of the fuel credit",
+      "me": "alice",
+      "groups": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "title": "psi",
+        "accepted": true,
+        "refused": false,
+        "balance": {
+          "address": {
+            "trustee": "alice",
+            "beneficiary": "alice",
+            "kind": 0,
+            "tag": 0,
+            "name": ""
+          },
+          "key": "alice/alice/0/0",
+          "what": "balance",
+          "party": "",
+          "name": "Balance",
+          "memo": "",
+          "amount": "10.0000",
+          "figure": "10.0000",
+          "note": "",
+          "detail": [],
+          "marks": [
+            {
+              "text": "What others send waits for you",
+              "tone": "plain"
+            }
+          ],
+          "actions": [],
+          "more": [],
+          "names": []
+        },
+        "yours": {
+          "id": "yours",
+          "heading": "YOURS",
+          "role": "",
+          "party_heading": "",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "10.0000",
+          "total_note": "",
+          "empty": "",
+          "rows": []
+        },
+        "held_for_you": {
+          "id": "held-for-you",
+          "heading": "HELD FOR YOU",
+          "role": "(yours, kept by someone else)",
+          "party_heading": "Kept by",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "122.4500",
+          "total_note": "",
+          "empty": "",
+          "rows": [
+            {
+              "address": {
+                "trustee": "fuel",
+                "beneficiary": "alice",
+                "kind": 31,
+                "tag": 0,
+                "name": ""
+              },
+              "key": "fuel/alice/31/0",
+              "what": "fuel",
+              "party": "fuel",
+              "name": "Fuel",
+              "memo": "",
+              "amount": "122.4500",
+              "figure": "122.4500",
+              "note": "only @fuel moves it",
+              "detail": [
+                "All of it is your credit with @fuel, which your transactions are charged to.",
+                "It pays for this account's transactions and is not part of the balance you spend. Fuel you add waits in the escrow until @fuel takes it, all at once, into the credit."
+              ],
+              "marks": [],
+              "actions": [
+                {
+                  "label": "Add fuel",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "between",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "fuel",
+                    "second": "",
+                    "from": {
+                      "trustee": "alice",
+                      "beneficiary": "alice",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "fuel",
+                      "beneficiary": "alice",
+                      "kind": 31,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "more": [],
+              "names": [
+                "fuel"
+              ]
+            }
+          ]
+        },
+        "held_by_you": {
+          "id": "held-by-you",
+          "heading": "HELD BY YOU FOR OTHERS",
+          "role": "(theirs, kept by you)",
+          "party_heading": "Belongs to",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "0.0000",
+          "total_note": "",
+          "empty": "You hold nothing for others",
+          "rows": []
+        },
+        "to_claim": "",
+        "notes": [],
+        "more": "",
+        "block": 0,
+        "names": []
+      },
+      "says": [
+        "psi",
+        "YOURS",
+        "10.0000",
+        "HELD FOR YOU",
+        "(yours, kept by someone else)",
+        "122.4500",
+        "Kept by",
+        "Name",
+        "Amount",
+        "fuel",
+        "Fuel",
+        "122.4500",
+        "only @fuel moves it",
+        "All of it is your credit with @fuel, which your transactions are charged to.",
+        "It pays for this account's transactions and is not part of the balance you spend. Fuel you add waits in the escrow until @fuel takes it, all at once, into the credit.",
+        "Add fuel",
+        "HELD BY YOU FOR OTHERS",
+        "(theirs, kept by you)",
+        "0.0000",
+        "You hold nothing for others",
+        "10.0000"
+      ],
+      "says_when_open": {
+        "fuel/alice/31/0": [],
+        "alice/alice/0/0": [
+          "What others send waits for you"
+        ]
+      }
+    },
+    {
+      "name": "a network where nobody bills: nothing is fuel",
+      "me": "alice",
+      "groups": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "title": "psi",
+        "accepted": true,
+        "refused": false,
+        "balance": {
+          "address": {
+            "trustee": "alice",
+            "beneficiary": "alice",
+            "kind": 0,
+            "tag": 0,
+            "name": ""
+          },
+          "key": "alice/alice/0/0",
+          "what": "balance",
+          "party": "",
+          "name": "Balance",
+          "memo": "",
+          "amount": "10.0000",
+          "figure": "10.0000",
+          "note": "",
+          "detail": [],
+          "marks": [
+            {
+              "text": "What others send waits for you",
+              "tone": "plain"
+            }
+          ],
+          "actions": [],
+          "more": [],
+          "names": []
+        },
+        "yours": {
+          "id": "yours",
+          "heading": "YOURS",
+          "role": "",
+          "party_heading": "",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "10.0000",
+          "total_note": "",
+          "empty": "",
+          "rows": []
+        },
+        "held_for_you": {
+          "id": "held-for-you",
+          "heading": "HELD FOR YOU",
+          "role": "(yours, kept by someone else)",
+          "party_heading": "Kept by",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "0.3000",
+          "total_note": "",
+          "empty": "",
+          "rows": [
+            {
+              "address": {
+                "trustee": "vserver",
+                "beneficiary": "alice",
+                "kind": 31,
+                "tag": 0,
+                "name": ""
+              },
+              "key": "vserver/alice/31/0",
+              "what": "holding",
+              "party": "vserver",
+              "name": "Holding · type 31",
+              "memo": "",
+              "amount": "0.3000",
+              "figure": "0.3000",
+              "note": "only @vserver moves it",
+              "detail": [],
+              "marks": [
+                {
+                  "text": "Anyone may deposit",
+                  "tone": "plain"
+                }
+              ],
+              "actions": [
+                {
+                  "label": "Deposit more",
+                  "primary": false,
+                  "form": true,
+                  "draft": {
+                    "kind": "deposit",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "vserver",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "31",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "",
+                    "second": "",
+                    "from": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "more": [
+                {
+                  "label": "Place a standing order",
+                  "primary": false,
+                  "form": false,
+                  "draft": {
+                    "kind": "order",
+                    "token": 1,
+                    "token_text": "1",
+                    "account": "",
+                    "beneficiary": "",
+                    "amount": "",
+                    "memo": "",
+                    "name": "",
+                    "other": "",
+                    "type_text": "",
+                    "tag": "",
+                    "each": "",
+                    "total": "",
+                    "days": "",
+                    "option": "on",
+                    "second": "",
+                    "from": {
+                      "trustee": "vserver",
+                      "beneficiary": "alice",
+                      "kind": 31,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "to": {
+                      "trustee": "",
+                      "beneficiary": "",
+                      "kind": 0,
+                      "tag": 0,
+                      "name": ""
+                    },
+                    "require_ack": false,
+                    "from_now_on": false,
+                    "fixed": null
+                  }
+                }
+              ],
+              "names": [
+                "vserver"
+              ]
+            }
+          ]
+        },
+        "held_by_you": {
+          "id": "held-by-you",
+          "heading": "HELD BY YOU FOR OTHERS",
+          "role": "(theirs, kept by you)",
+          "party_heading": "Belongs to",
+          "name_heading": "Name",
+          "amount_heading": "Amount",
+          "total": "0.0000",
+          "total_note": "",
+          "empty": "You hold nothing for others",
+          "rows": []
+        },
+        "to_claim": "",
+        "notes": [],
+        "more": "",
+        "block": 0,
+        "names": []
+      },
+      "says": [
+        "psi",
+        "YOURS",
+        "10.0000",
+        "HELD FOR YOU",
+        "(yours, kept by someone else)",
+        "0.3000",
+        "Kept by",
+        "Name",
+        "Amount",
+        "vserver",
+        "Holding · type 31",
+        "0.3000",
+        "only @vserver moves it",
+        "Deposit more",
+        "HELD BY YOU FOR OTHERS",
+        "(theirs, kept by you)",
+        "0.0000",
+        "You hold nothing for others",
+        "10.0000"
+      ],
+      "says_when_open": {
+        "vserver/alice/31/0": [
+          "Anyone may deposit",
+          "Place a standing order"
+        ],
+        "alice/alice/0/0": [
+          "What others send waits for you"
+        ]
+      }
     }
   ],
   "figures": [
@@ -38311,6 +39430,192 @@
         "1.0000",
         "Held for you",
         "0.0000",
+        "Held by you",
+        "0.0000"
+      ]
+    },
+    {
+      "name": "a network that names another billing service: fuel is what that account holds",
+      "me": "alice",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "route": "/token/1",
+        "figures": [
+          {
+            "id": "yours",
+            "label": "Yours",
+            "figure": "10.0000",
+            "zero": false
+          },
+          {
+            "id": "held-for-you",
+            "label": "Held for you",
+            "figure": "122.7500",
+            "zero": false
+          },
+          {
+            "id": "held-by-you",
+            "label": "Held by you",
+            "figure": "0.0000",
+            "zero": true
+          }
+        ],
+        "waiting": false,
+        "to_claim": "",
+        "status": "",
+        "names": []
+      },
+      "says": [
+        "psi",
+        "Yours",
+        "10.0000",
+        "Held for you",
+        "122.7500",
+        "Held by you",
+        "0.0000"
+      ]
+    },
+    {
+      "name": "a network that names another billing service, all of the fuel credit",
+      "me": "alice",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "route": "/token/1",
+        "figures": [
+          {
+            "id": "yours",
+            "label": "Yours",
+            "figure": "10.0000",
+            "zero": false
+          },
+          {
+            "id": "held-for-you",
+            "label": "Held for you",
+            "figure": "122.4500",
+            "zero": false
+          },
+          {
+            "id": "held-by-you",
+            "label": "Held by you",
+            "figure": "0.0000",
+            "zero": true
+          }
+        ],
+        "waiting": false,
+        "to_claim": "",
+        "status": "",
+        "names": []
+      },
+      "says": [
+        "psi",
+        "Yours",
+        "10.0000",
+        "Held for you",
+        "122.4500",
+        "Held by you",
+        "0.0000"
+      ]
+    },
+    {
+      "name": "a network where nobody bills: nothing is fuel",
+      "me": "alice",
+      "row": {
+        "token": {
+          "id": 1,
+          "precision": 4,
+          "name": "psi",
+          "label": "psi",
+          "unrecallable": false,
+          "issued": "1000000.0000",
+          "retired": "",
+          "max_issued": "1000000000.0000",
+          "icon": [],
+          "unfreezable": false,
+          "issuer": "psi",
+          "approves_holders": false,
+          "open_to_all": false,
+          "issuer_sees_all": false,
+          "uncancellable": false,
+          "proxies": 0,
+          "may_proxy": 0,
+          "cancelled": 0,
+          "keeps_history": false
+        },
+        "token_name": "psi",
+        "route": "/token/1",
+        "figures": [
+          {
+            "id": "yours",
+            "label": "Yours",
+            "figure": "10.0000",
+            "zero": false
+          },
+          {
+            "id": "held-for-you",
+            "label": "Held for you",
+            "figure": "0.3000",
+            "zero": false
+          },
+          {
+            "id": "held-by-you",
+            "label": "Held by you",
+            "figure": "0.0000",
+            "zero": true
+          }
+        ],
+        "waiting": false,
+        "to_claim": "",
+        "status": "",
+        "names": []
+      },
+      "says": [
+        "psi",
+        "Yours",
+        "10.0000",
+        "Held for you",
+        "0.3000",
         "Held by you",
         "0.0000"
       ]
@@ -39327,6 +40632,225 @@
       ],
       "says_not": [
         "Held for you",
+        "Held by you"
+      ]
+    },
+    {
+      "name": "a network that names another billing service: fuel is what that account holds",
+      "me": "alice",
+      "list": {
+        "groups": [
+          {
+            "issuer": "",
+            "folded": false,
+            "tokens": [
+              {
+                "token": {
+                  "id": 1,
+                  "precision": 4,
+                  "name": "psi",
+                  "label": "psi",
+                  "unrecallable": false,
+                  "issued": "1000000.0000",
+                  "retired": "",
+                  "max_issued": "1000000000.0000",
+                  "icon": [],
+                  "unfreezable": false,
+                  "issuer": "psi",
+                  "approves_holders": false,
+                  "open_to_all": false,
+                  "issuer_sees_all": false,
+                  "uncancellable": false,
+                  "proxies": 0,
+                  "may_proxy": 0,
+                  "cancelled": 0,
+                  "keeps_history": false
+                },
+                "token_name": "psi",
+                "own_name": "",
+                "route": "/token/1",
+                "figures": [
+                  {
+                    "id": "yours",
+                    "label": "Yours",
+                    "figure": "10.0000",
+                    "zero": false
+                  },
+                  {
+                    "id": "held-for-you",
+                    "label": "Held for you",
+                    "figure": "122.7500",
+                    "zero": false
+                  }
+                ],
+                "waiting": false,
+                "to_claim": "",
+                "status": "",
+                "names": []
+              }
+            ]
+          }
+        ],
+        "by_issuer": false,
+        "searchable": false,
+        "more": false,
+        "no_match": "",
+        "searched": false
+      },
+      "says": [
+        "psi",
+        "Yours",
+        "10.0000",
+        "Held for you",
+        "122.7500"
+      ],
+      "says_not": [
+        "Held by you"
+      ]
+    },
+    {
+      "name": "a network that names another billing service, all of the fuel credit",
+      "me": "alice",
+      "list": {
+        "groups": [
+          {
+            "issuer": "",
+            "folded": false,
+            "tokens": [
+              {
+                "token": {
+                  "id": 1,
+                  "precision": 4,
+                  "name": "psi",
+                  "label": "psi",
+                  "unrecallable": false,
+                  "issued": "1000000.0000",
+                  "retired": "",
+                  "max_issued": "1000000000.0000",
+                  "icon": [],
+                  "unfreezable": false,
+                  "issuer": "psi",
+                  "approves_holders": false,
+                  "open_to_all": false,
+                  "issuer_sees_all": false,
+                  "uncancellable": false,
+                  "proxies": 0,
+                  "may_proxy": 0,
+                  "cancelled": 0,
+                  "keeps_history": false
+                },
+                "token_name": "psi",
+                "own_name": "",
+                "route": "/token/1",
+                "figures": [
+                  {
+                    "id": "yours",
+                    "label": "Yours",
+                    "figure": "10.0000",
+                    "zero": false
+                  },
+                  {
+                    "id": "held-for-you",
+                    "label": "Held for you",
+                    "figure": "122.4500",
+                    "zero": false
+                  }
+                ],
+                "waiting": false,
+                "to_claim": "",
+                "status": "",
+                "names": []
+              }
+            ]
+          }
+        ],
+        "by_issuer": false,
+        "searchable": false,
+        "more": false,
+        "no_match": "",
+        "searched": false
+      },
+      "says": [
+        "psi",
+        "Yours",
+        "10.0000",
+        "Held for you",
+        "122.4500"
+      ],
+      "says_not": [
+        "Held by you"
+      ]
+    },
+    {
+      "name": "a network where nobody bills: nothing is fuel",
+      "me": "alice",
+      "list": {
+        "groups": [
+          {
+            "issuer": "",
+            "folded": false,
+            "tokens": [
+              {
+                "token": {
+                  "id": 1,
+                  "precision": 4,
+                  "name": "psi",
+                  "label": "psi",
+                  "unrecallable": false,
+                  "issued": "1000000.0000",
+                  "retired": "",
+                  "max_issued": "1000000000.0000",
+                  "icon": [],
+                  "unfreezable": false,
+                  "issuer": "psi",
+                  "approves_holders": false,
+                  "open_to_all": false,
+                  "issuer_sees_all": false,
+                  "uncancellable": false,
+                  "proxies": 0,
+                  "may_proxy": 0,
+                  "cancelled": 0,
+                  "keeps_history": false
+                },
+                "token_name": "psi",
+                "own_name": "",
+                "route": "/token/1",
+                "figures": [
+                  {
+                    "id": "yours",
+                    "label": "Yours",
+                    "figure": "10.0000",
+                    "zero": false
+                  },
+                  {
+                    "id": "held-for-you",
+                    "label": "Held for you",
+                    "figure": "0.3000",
+                    "zero": false
+                  }
+                ],
+                "waiting": false,
+                "to_claim": "",
+                "status": "",
+                "names": []
+              }
+            ]
+          }
+        ],
+        "by_issuer": false,
+        "searchable": false,
+        "more": false,
+        "no_match": "",
+        "searched": false
+      },
+      "says": [
+        "psi",
+        "Yours",
+        "10.0000",
+        "Held for you",
+        "0.3000"
+      ],
+      "says_not": [
         "Held by you"
       ]
     },

@@ -36,6 +36,12 @@ const VIEW: &str = "tokens/view";
 /// the library's name for it alone fails these tests.)
 const LANDING: &str = "home";
 
+/// THE ACCOUNT THIS TEST'S CHAIN NAMES AS ITS BILLING SERVICE, where a
+/// test does not say another. NOT `vserver`, the base's own billing
+/// service: the wallet names no account, and a name written into it
+/// again would answer the wrong app in every test here.
+const BILLS: &str = "fuel";
+
 /// How the refusal of a caller begins.
 fn not_the_caller() -> String {
     format!("{}: ", api::NOT_THE_CALLER)
@@ -216,6 +222,75 @@ fn query_of(asked: &Envelope) -> String {
 fn the_node_answers(store: &mut Store, asked: &Envelope, body: Vec<u8>) -> Outcome {
     broker::reply(plugin, asked.request, OK, body);
     outcome_in(&serve(store))
+}
+
+/// What a node says when the wallet asks it WHICH SERVICE BILLS: the
+/// reply's kind and its body.
+type Said = (&'static str, Vec<u8>);
+
+/// The answer of a chain whose `transact` names `account` as its billing
+/// service; `None`: it names none (the field is null).
+fn names(account: Option<&str>) -> Said {
+    let account = account.map_or("null".to_string(), |a| format!("\"{a}\""));
+    (
+        OK,
+        psio::to_pssz(&format!(r#"{{"data":{{"billingService":{account}}}}}"#).into_bytes()),
+    )
+}
+
+/// THE WAYS A NODE DOES NOT SAY WHO BILLS, none of which is the word
+/// "nobody bills": it is not reached; it refuses the query (a token
+/// service that has no such field yet); its answer leaves the field out;
+/// its answer is not an answer.
+fn unanswered() -> Vec<(&'static str, Said)> {
+    let ok = |text: &str| (OK, psio::to_pssz(&text.as_bytes().to_vec()));
+    vec![
+        (
+            "the node is not reached",
+            (ERROR, psio::to_pssz(&"the node is not reached".to_string())),
+        ),
+        (
+            "the service refuses the query",
+            ok(r#"{"errors":[{"message":"no field billingService"}]}"#),
+        ),
+        ("the answer leaves the field out", ok(r#"{"data":{}}"#)),
+        ("the answer is no answer", ok("<html>502</html>")),
+    ]
+}
+
+/// A CALL THAT IS HELD TO THE SERVICE THAT BILLS, on a chain whose node
+/// says `said` when it is asked who bills. The stamped message; THE ONE
+/// THING THE WALLET THEN ASKS OF THE NODE IS THAT QUESTION, which names
+/// no account; the node's answer to it. What became of the message, and
+/// what the wallet sent once it was answered.
+fn asked_on_a_chain_that_says(
+    store: &mut Store,
+    said: Said,
+    origin: &str,
+    from: &str,
+    method: &str,
+    body: Vec<u8>,
+) -> (Outcome, Vec<Envelope>) {
+    let (outcome, out) = stamped(store, origin, from, method, body);
+    assert_eq!(outcome, Outcome::Working, "{method}, {from} on {origin}");
+    let asked = asked_the_node(&out, "query").clone();
+    assert_eq!(
+        query_of(&asked),
+        "query { billingService }",
+        "{method}, {from} on {origin}"
+    );
+    broker::reply(plugin, asked.request, said.0, said.1);
+    let out = serve(store);
+    (outcome_in(&out), out)
+}
+
+/// The failure's text, of a call that failed for another reason than its
+/// class of caller.
+fn failed(outcome: &Outcome) -> &str {
+    match outcome {
+        Outcome::Failed(said) => said,
+        other => panic!("{other:?}"),
+    }
 }
 
 fn page() -> Page {
@@ -712,33 +787,240 @@ fn the_card_is_for_the_landing_pages_plugin_on_its_own_page() {
     }
 }
 
-/// THE RESOURCE APP's plugin has the wallet add a refill to a transaction,
-/// for its own page (and on the host's request to it, whose chain is its
-/// own); no other app does, nor the resource app's plugin on a chain
-/// another app began: a refill moves the person's funds.
+// ---------------------------------------------------------------------
+// THE TWO CALLS FOR THE SERVICE THAT BILLS, AND FOR NO OTHER APP: the
+// refill (`refuel`) and an account's first fuel (`first_fuel`). Which
+// account bills is the chain's own setting: the wallet asks the node at
+// each call, and names no account itself.
+
+/// A refill of at most `at_most` units of token 1, into the transaction
+/// the plugin that asks has open (9: `serve` says so).
+fn refill_of(at_most: &str) -> Vec<u8> {
+    psio::to_pssz(&(1u32, at_most.to_string(), "fuel".to_string()))
+}
+
+fn refill() -> Vec<u8> {
+    refill_of("50000")
+}
+
+/// THE TRANSFER A REFILL ADDS: `units` of token 1 out of alice's own
+/// balance into what `bills` holds for alice under the fuel kind.
+fn refill_into(bills: &str, units: u64) -> host::Action {
+    use psibase::ServiceWrapper;
+    let number = |name: &str| psibase::AccountNumber::from_exact(name).unwrap();
+    host::Action {
+        method: "transfer".to_string(),
+        data: tokens::Wrapper::pack()
+            .transfer(
+                1,
+                tokens::Address::own(number("alice")),
+                tokens::Address {
+                    trustee: number(bills),
+                    beneficiary: number("alice"),
+                    kind: tokens::Kind(tokens_client_plugin::logic::FUEL_KIND),
+                    tag: tokens::Tag::NONE,
+                },
+                psibase::services::token_types::Quantity::new(units),
+                psibase::Memo::try_from("fuel".to_string()).unwrap(),
+                vec![],
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
+            )
+            .rawData
+            .to_vec(),
+    }
+}
+
+/// (a) THE APP OF THE ACCOUNT THE CHAIN NAMES has the wallet add a refill
+/// to its transaction, WHICHEVER ACCOUNT THAT IS: `fuel` where the chain
+/// names `fuel`, the base's `vserver` where it names `vserver`, an
+/// account of any other name where it names that. The transfer is what
+/// it always was: out of the person's own balance, into what THE CALLER
+/// holds for the person under the fuel kind, at most what is asked and
+/// never more than the person has (alice has 1000000 units of token 1).
 #[test]
-fn a_refill_is_the_resource_apps_plugin_for_its_own_page() {
-    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
-    let refill = || psio::to_pssz(&(1u32, "50000".to_string(), "fuel".to_string()));
-    let mut store = wallet_of_alice();
-    let (outcome, out) = stamped(&mut store, fuel, fuel, "refuel", refill());
-    // The wallet's own transfer, into the caller's transaction (the host
-    // of this test does not answer it: the call waits there).
-    assert_eq!((outcome, left(&out)), (Outcome::Working, vec!["tx_add"]));
-    let mut store = fresh(wallet_of_alice);
-    for (origin, from) in [
-        ("shop", "shop"),
-        ("shop", fuel),
-        ("tokens", fuel),
-        (LANDING, fuel),
+fn the_app_of_the_account_the_chain_names_has_the_wallet_add_a_refill() {
+    for (bills, at_most, added) in [
+        (BILLS, "50000", 50_000),
+        ("vserver", "50000", 50_000),
+        ("meter", "50000", 50_000),
+        (BILLS, "7000000", 1_000_000),
     ] {
-        let (outcome, out) = stamped(&mut store, origin, from, "refuel", refill());
+        fresh(move || {
+            let mut store = wallet_of_alice();
+            let (outcome, out) = asked_on_a_chain_that_says(
+                &mut store,
+                names(Some(bills)),
+                bills,
+                bills,
+                "refuel",
+                refill_of(at_most),
+            );
+            // The wallet's own transfer, into the caller's transaction (the
+            // host of this test does not answer it: the call waits there).
+            assert_eq!(
+                (outcome, left(&out)),
+                (Outcome::Working, vec!["tx_add"]),
+                "{bills}"
+            );
+            let add: args::tx_add = psio::from_pssz(&asked_the_node(&out, "tx_add").body).unwrap();
+            assert_eq!(
+                (add.handle, add.actions),
+                (9, vec![refill_into(bills, added)]),
+                "{bills}, at most {at_most}"
+            );
+        });
+    }
+}
+
+/// A REFILL MOVES THE PERSON'S FUNDS: it is for the billing service's
+/// plugin acting for ITS OWN PAGE (and on the host's request to it, whose
+/// chain is its own). On a chain another app's page began it is refused
+/// by who asks, before the node is asked anything.
+#[test]
+fn a_refill_is_not_added_on_a_chain_another_apps_page_began() {
+    let mut store = wallet_of_alice();
+    for origin in ["shop", "tokens", LANDING] {
+        let (outcome, out) = stamped(&mut store, origin, BILLS, "refuel", refill());
         assert!(
-            outcome.refused()
-                || matches!(&outcome, Outcome::Failed(said) if from != fuel && said.contains("resource app only")),
-            "refuel, {from} on {origin}: {outcome:?}"
+            outcome.refused(),
+            "refuel, {BILLS} on {origin}: {outcome:?}"
         );
-        assert_eq!(left(&out), [""; 0], "refuel, {from} on {origin}");
+        assert_eq!(left(&out), [""; 0], "refuel, {BILLS} on {origin}");
+    }
+}
+
+/// (b) NO OTHER APP IS ANSWERED, AND `vserver` IS ANOTHER APP WHERE THE
+/// CHAIN NAMES ANOTHER ACCOUNT. On a chain that names `fuel`, the base's
+/// billing service (installed, and billing nobody) is refused the refill
+/// and the first fuel as a shop is; and on a chain that names `vserver`,
+/// `fuel` is. Nothing is added to a transaction and no history is read.
+#[test]
+fn vserver_is_refused_on_a_chain_that_names_another_account() {
+    for (bills, from) in [
+        (BILLS, "vserver"),
+        (BILLS, "shop"),
+        ("vserver", BILLS),
+        ("vserver", "shop"),
+    ] {
+        fresh(move || {
+            let mut store = wallet_of_alice();
+            let (outcome, out) = asked_on_a_chain_that_says(
+                &mut store,
+                names(Some(bills)),
+                from,
+                from,
+                "refuel",
+                refill(),
+            );
+            assert_eq!(
+                failed(&outcome),
+                "fuel is refilled by the service that bills on this network only",
+                "{from}, where {bills} bills"
+            );
+            assert_eq!(left(&out), [""; 0], "{from}, where {bills} bills");
+            for origin in [LANDING, from] {
+                let (outcome, out) = asked_on_a_chain_that_says(
+                    &mut store,
+                    names(Some(bills)),
+                    origin,
+                    from,
+                    "first_fuel",
+                    psio::to_pssz(&(1u32,)),
+                );
+                assert_eq!(
+                    failed(&outcome),
+                    "an account's first fuel is told to the service that bills on this network only",
+                    "{from} on {origin}, where {bills} bills"
+                );
+                assert_eq!(left(&out), [""; 0], "{from} on {origin}");
+            }
+        });
+    }
+}
+
+/// (c) WHERE NOBODY BILLS, NOBODY IS ANSWERED. The chain's `transact`
+/// names no billing service (the field is null): the refill and the
+/// first fuel are refused to every app, the base's `vserver` among them,
+/// in words that say that nobody bills.
+#[test]
+fn where_nobody_bills_nobody_is_answered_and_the_words_say_so() {
+    for from in [BILLS, "vserver", "shop"] {
+        fresh(move || {
+            let mut store = wallet_of_alice();
+            let (outcome, out) =
+                asked_on_a_chain_that_says(&mut store, names(None), from, from, "refuel", refill());
+            assert_eq!(
+                failed(&outcome),
+                "no service bills on this network: there is no fuel to refill",
+                "{from}"
+            );
+            assert_eq!(left(&out), [""; 0], "{from}");
+            let (outcome, out) = asked_on_a_chain_that_says(
+                &mut store,
+                names(None),
+                LANDING,
+                from,
+                "first_fuel",
+                psio::to_pssz(&(1u32,)),
+            );
+            assert_eq!(
+                failed(&outcome),
+                "no service bills on this network: there is no first fuel to tell",
+                "{from}"
+            );
+            assert_eq!(left(&out), [""; 0], "{from}");
+        });
+    }
+}
+
+/// (d) A READ THAT FAILED IS NOT THE WORD "NOBODY BILLS", AND NO ACCOUNT
+/// IS FALLEN BACK TO. Where the node does not say who bills (it is not
+/// reached, it refuses the query, its answer leaves the field out or is
+/// no answer), the refill and the first fuel are refused to every app,
+/// `vserver` and the account that would have been named among them, in
+/// OTHER words than (c)'s: the network did not answer.
+#[test]
+fn a_read_that_failed_is_refused_in_other_words_than_nobody_bills() {
+    for (how, _) in unanswered() {
+        for from in [BILLS, "vserver"] {
+            fresh(move || {
+                let said = || {
+                    unanswered()
+                        .into_iter()
+                        .find(|(name, _)| *name == how)
+                        .unwrap()
+                        .1
+                };
+                let mut store = wallet_of_alice();
+                let (outcome, out) =
+                    asked_on_a_chain_that_says(&mut store, said(), from, from, "refuel", refill());
+                let words = failed(&outcome);
+                assert!(
+                    words.starts_with(
+                        "the network did not answer which service bills: fuel is not refilled"
+                    ) && !words.contains("no service bills"),
+                    "{from}, {how}: {words}"
+                );
+                assert_eq!(left(&out), [""; 0], "{from}, {how}");
+                let (outcome, out) = asked_on_a_chain_that_says(
+                    &mut store,
+                    said(),
+                    LANDING,
+                    from,
+                    "first_fuel",
+                    psio::to_pssz(&(1u32,)),
+                );
+                let words = failed(&outcome);
+                assert!(
+                    words.starts_with(
+                        "the network did not answer which service bills: an account's first fuel is not told"
+                    ) && !words.contains("no service bills"),
+                    "{from}, {how}: {words}"
+                );
+                assert_eq!(left(&out), [""; 0], "{from}, {how}");
+            });
+        }
     }
 }
 
@@ -758,27 +1040,34 @@ fn oldest_movement(trustee: &str, beneficiary: &str, kind: u8) -> Vec<u8> {
     )
 }
 
-/// (a) THE RESOURCE APP's plugin is told the first fuel of the signed-in
-/// account ON A CHAIN ANOTHER APP'S PAGE BEGAN (the landing page asks the
-/// resource app for its card, and the resource app asks the wallet): the
-/// fuel is what the resource app itself holds for the account, so the
-/// read is of its own address. The node is asked for that one address,
-/// with the SENDER as its trustee.
+/// (a) THE APP OF THE ACCOUNT THE CHAIN NAMES is told the first fuel of
+/// the signed-in account ON A CHAIN ANOTHER APP'S PAGE BEGAN (the landing
+/// page asks the billing service's app for its card, and that app asks
+/// the wallet): the fuel is what that app itself holds for the account,
+/// so the read is of its own address. The node is asked who bills, and
+/// then for that one address, with the SENDER as its trustee. Whichever
+/// account the chain names: `fuel`, or the base's `vserver`.
 #[test]
-fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
-    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+fn the_app_of_the_account_the_chain_names_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
     let kind = tokens_client_plugin::logic::FUEL_KIND;
-    for origin in [LANDING, "shop", "tokens", fuel] {
+    for (bills, origin) in [
+        (BILLS, LANDING),
+        (BILLS, "shop"),
+        (BILLS, "tokens"),
+        (BILLS, BILLS),
+        ("vserver", LANDING),
+    ] {
         fresh(move || {
             let mut store = wallet_of_alice();
-            let (outcome, out) = stamped(
+            let (outcome, out) = asked_on_a_chain_that_says(
                 &mut store,
+                names(Some(bills)),
                 origin,
-                fuel,
+                bills,
                 "first_fuel",
                 psio::to_pssz(&(1u32,)),
             );
-            assert_eq!(outcome, Outcome::Working, "{fuel} on {origin}");
+            assert_eq!(outcome, Outcome::Working, "{bills} on {origin}");
             let asked = asked_the_node(&out, "query").clone();
             let text = query_of(&asked);
             assert!(
@@ -790,21 +1079,23 @@ fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
                 "{text}"
             );
             assert_eq!(
-                the_node_answers(&mut store, &asked, oldest_movement(fuel, "alice", kind)),
+                the_node_answers(&mut store, &asked, oldest_movement(bills, "alice", kind)),
                 Outcome::Ok(psio::to_pssz(&"1000000".to_string())),
-                "{fuel} on {origin}"
+                "{bills} on {origin}"
             );
         });
     }
     // A row that is not of the asking app's own address is not told: one
-    // another trustee holds, or one held for another account.
-    for (trustee, beneficiary) in [("exchange", "alice"), (fuel, "bob")] {
+    // another trustee holds (the base's billing service, which bills
+    // nobody here, as any other), or one held for another account.
+    for (trustee, beneficiary) in [("exchange", "alice"), ("vserver", "alice"), (BILLS, "bob")] {
         fresh(move || {
             let mut store = wallet_of_alice();
-            let (_, out) = stamped(
+            let (_, out) = asked_on_a_chain_that_says(
                 &mut store,
+                names(Some(BILLS)),
                 LANDING,
-                fuel,
+                BILLS,
                 "first_fuel",
                 psio::to_pssz(&(1u32,)),
             );
@@ -822,37 +1113,17 @@ fn the_resource_app_reads_the_fuel_it_holds_whatever_page_began_the_chain() {
     }
 }
 
-/// (b) UNDER THE SAME STAMPS ANOTHER APP IS NOT TOLD IT: the fuel is the
-/// resource app's to read, and nothing is asked of the node for anybody
-/// else. Nor is anything that is not a plugin: a view, the broker, the
-/// wallet's own plugin. And the refill, which moves the person's funds,
-/// stays with the resource app's own page.
+/// (b) NOTHING THAT IS NOT AN APP'S PLUGIN IS TOLD IT, AND THE NODE IS
+/// NOT ASKED FOR SUCH A CALLER: a view (the billing service's own among
+/// them), the broker, the wallet's own plugin. (Another app's plugin is
+/// asked about and refused: `vserver_is_refused_on_a_chain_that_names_
+/// another_account`.)
 #[test]
-fn the_first_fuel_is_told_to_no_other_app_and_no_view() {
-    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+fn the_first_fuel_is_told_to_no_view() {
     let mut store = wallet_of_alice();
+    let its_view = format!("{BILLS}/view");
     for (origin, from) in [
-        (LANDING, "shop"),
-        ("shop", "shop"),
-        (LANDING, LANDING),
-        (fuel, "shop"),
-    ] {
-        let (outcome, out) = stamped(
-            &mut store,
-            origin,
-            from,
-            "first_fuel",
-            psio::to_pssz(&(1u32,)),
-        );
-        assert!(
-            matches!(&outcome, Outcome::Failed(said) if said.contains("resource app only")),
-            "{from} on {origin}: {outcome:?}"
-        );
-        assert_eq!(left(&out), [""; 0], "{from} on {origin}");
-    }
-    let its_view = format!("{fuel}/view");
-    for (origin, from) in [
-        (fuel, its_view.as_str()),
+        (BILLS, its_view.as_str()),
         (LANDING, "home/view"),
         ("tokens", VIEW),
         ("tokens", "tokens"),
@@ -972,10 +1243,10 @@ fn an_app_is_told_what_it_holds_itself_and_nobody_elses_under_any_origin() {
 /// on a chain another app's page began is still refused every read of the
 /// person's balances, accepted tokens and created tokens, with the
 /// person's grant or without it, and everything the wallet shows its own
-/// view; the resource app as any other.
+/// view; the billing service's app as any other.
 #[test]
 fn a_read_of_the_persons_own_balances_is_still_refused_on_a_chain_another_app_began() {
-    let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    let fuel = BILLS;
     let mut store = wallet_of_alice();
     grant(&mut store, "bank");
     grant(&mut store, fuel);
@@ -1467,16 +1738,17 @@ mod through_the_broker {
         }
     }
     /// THE LANDING PAGE'S RESOURCES CARD. The landing page's view asks its
-    /// plugin, which asks the resource app's plugin for its card; that
-    /// plugin, while it serves it, asks the wallet for the account's first fuel. The broker
-    /// stamps the message: sent by the resource app, on a chain the
-    /// landing page began. The wallet asks the node for the address the
-    /// SENDER holds, and answers. On the same chain the same plugin is
-    /// refused the person's own balances, and the refill.
+    /// plugin, which asks the billing service's plugin for its card; that
+    /// plugin, while it serves it, asks the wallet for the account's first
+    /// fuel. The broker stamps the message: sent by that app, on a chain
+    /// the landing page began. The wallet asks the node who bills (the
+    /// chain here names `fuel`), then for the address the SENDER holds,
+    /// and answers. On the same chain the same plugin is refused the
+    /// person's own balances, and the refill.
     #[test]
-    fn the_resource_app_serving_the_landing_page_reads_the_fuel_it_holds_and_nothing_of_the_persons(
-    ) {
-        let fuel = tokens_client_plugin::logic::RESOURCE_APP;
+    fn the_billing_app_serving_the_landing_page_reads_the_fuel_it_holds_and_nothing_of_the_persons()
+    {
+        let fuel = BILLS;
         let (mut broker, mut store) = started();
         let (view, landing, resources) = (
             Scripted::default(),
@@ -1516,8 +1788,9 @@ mod through_the_broker {
         broker.notify(fuel, "poke", vec![]);
         let before = store.clone();
         let calls = run(&mut broker, &mut store);
-        // The node is asked twice, each time for the sender's own rows;
-        // nobody is shown a question and no transaction is begun.
+        // The node is asked who bills (for the first fuel: the refill is
+        // refused by who asks, before that) and for the sender's own
+        // rows; nobody is shown a question and no transaction is begun.
         assert_eq!(asked_of_the_host(&calls), ["query", "read"]);
         let text = |call: &HostCall| {
             String::from_utf8(
@@ -1528,7 +1801,17 @@ mod through_the_broker {
             )
             .unwrap()
         };
-        let first = calls.iter().find(|c| c.method == "query").unwrap();
+        let who = calls.iter().find(|c| c.method == "query").unwrap();
+        assert_eq!(text(who), "query { billingService }");
+        assert_eq!(broker.open_transactions(), 0);
+        assert_eq!(store, before);
+        // The chain names the sender: the wallet then asks for the
+        // sender's own address, and for nothing else.
+        let (reply, body) = names(Some(fuel));
+        broker.host_reply(who.id, reply, body);
+        let then = run(&mut broker, &mut store);
+        assert_eq!(asked_of_the_host(&then), ["query"]);
+        let first = then.iter().find(|c| c.method == "query").unwrap();
         assert!(
             text(first).contains(r#"history(user: "alice", tokenId: 1, first: 100)"#),
             "{}",

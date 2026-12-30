@@ -36,8 +36,11 @@
 //! THAT CHARGE COMES AT THE TRANSACTION'S END, with the others
 //! (`endTransaction`): `transact` tells the size when it starts the
 //! transaction, before the first action's authority is checked, and who
-//! pays (the account, or a reserve its auth service names in that check)
-//! is known only after. So a transaction whose payer cannot pay for its
+//! pays (the account, or a reserve of it: one its auth service names in
+//! that check, or one an action of its own names) is known only after:
+//! the size is charged to whichever the transaction is billed to at its
+//! end, as its time and its disk are. So a transaction whose payer
+//! cannot pay for its
 //! bytes is run and then refused; it stores nothing, and what bounds the
 //! run is the limit this service answered the start with, which is what
 //! the payer's fuel affords.

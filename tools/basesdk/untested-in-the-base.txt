@@ -22,7 +22,8 @@ what:  That what x-signup asks of an invite service is what such a service answe
        service x-signup does not make them.
 why:   The invite service's headers left with its package, Invite. Owed where the invite
        service lives: a test that fails when either side changes a member, an order or a
-       number.
+       number. One is written: the last case of packages/local/XSignup/test/XSignup-test.cpp
+       as commit eb98195473 has it, which needs the invite service's headers and package.
 
 path:  packages/local/XSignup/src/XSignup.cpp
 what:  Sign-up through a provider, from the ticket as far as the account: the invite the
@@ -32,19 +33,25 @@ what:  Sign-up through a provider, from the ticket as far as the account: the in
        locked vault closing sign-up in words; a ticket counting only in the browser it was
        issued to; where the visitor was going, carried from the first request to the
        arrival, and a destination's fragment cut off; what the operator is told the
-       inviting account holds, and how many invites that funds.
-why:   Nine cases of packages/local/XSignup/test/XSignup-test.cpp booted the packages
-       Genesis (a network's token) and Invite, which left. The twelve cases that stay run
-       on a chain with no invite service, where a request for an invite is answered "not
-       inviting", or "no invites to give" where the node's inviting account is there with
-       its key. Owed where the invite service lives.
+       inviting account holds, and how many invites that funds; sign-up not being open,
+       and saying why, while the inviting account cannot pay for an invite; and, where
+       nobody bills, the node inviting with no fuel, no gift and no token, an unused
+       invite taken back and a used one deleted with nothing paid, and a gift or a fuel
+       above nothing refused when it is set.
+why:   Thirteen cases of packages/local/XSignup/test/XSignup-test.cpp as commit
+       eb98195473 has it boot the package InviteService, which is not of this tree
+       (there the chain makes its own token: no Genesis). The twelve cases that stay
+       run on a chain with no invite service, where a request for an invite is answered
+       "not inviting", or "no invites to give" where the node's inviting account is
+       there with its key. Owed where the invite service lives.
 
 path:  packages/local/XSignup/src/XSignup.cpp
 what:  The recovery partner's tie: the inviting account acting as recovery partner for a
-       user who signs in again.
-why:   One case of packages/local/XSignup/test/XSignup-test.cpp, which rests on an invite
-       having made the account (Genesis and Invite, as above). Owed where the invite
-       service lives.
+       user who signs in again; and a recovery grant being kept where the node's newest
+       block is too old to sign on.
+why:   Two cases of packages/local/XSignup/test/XSignup-test.cpp as commit eb98195473 has
+       it, which rest on an invite having made the account (InviteService, as above).
+       Owed where the invite service lives.
 
 path:  packages/local/XSignup/src/XSignup.cpp
 what:  That terms are given on a network with an invite service and no favor service
