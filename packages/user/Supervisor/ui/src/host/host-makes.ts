@@ -24,13 +24,15 @@
 //
 // WHO IS SERVED: an account that signs with one key its record holds, or with none. How the account signs is read
 // from the chain by the caller; an account that signs another way does not come here.
+import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { Refusal } from "@psibase/common-lib";
 import { signedElsewhereText } from "@psibase/common-lib/tapos";
 
 import { type Checked, type KeyStoreSignature, sameActions, whyNotSigned } from "./consent";
 import type { Maker } from "./maker";
 import { type HeadAnswer, Signing, whyNoHead, whyNotForHead, whyNotSignedFor } from "./signing-head";
-import type { PackedClaim } from "./transaction";
+import { methodName } from "../method-number";
+import type { PackedAction, PackedClaim } from "./transaction";
 
 /** How the account signs, as the chain says it now. */
 export type Signer =
@@ -67,7 +69,21 @@ export type MakeDoors = {
     push: (signed: Uint8Array) => Promise<{ status: number; body: string }>;
     /** The account's last sequence as the chain holds it now; undefined: it could not be read. */
     chainLast: () => Promise<number | undefined>;
+    /** Told `publishingLine` of each transaction that is made, before the vault is asked. */
+    publishing: (line: string) => void;
+    /** Told that a transaction refused for its sequence is signed again. */
+    again: () => void;
 };
+
+/**
+ * What this frame's console is told of a transaction the host makes: the line the legacy `transact` plugin
+ * writes of one it makes ("Publishing transaction (sequence N of account)", then the actions by name and the
+ * count of claims), so that whoever reads the console for it (a developer, a walk) reads both; and that the host
+ * made it.
+ */
+export const publishingLine = (user: string, sequence: number | null, actions: readonly PackedAction[], claims: number): string =>
+    `Publishing transaction (${sequence === null ? "not sequenced" : `sequence ${sequence} of ${user}`}), made by the host: \n` +
+    JSON.stringify({ actions: actions.map((a) => ({ sender: accountName(a.sender), service: accountName(a.service), method: methodName(a.method) })), claims }, null, 2);
 
 const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
 
@@ -83,9 +99,10 @@ export const hostMakes = async (user: string, signer: Signer, doors: MakeDoors):
             const read = new Signing(doors.readHead, doors.now).head();
             if (read.is !== "head") throw new Error(`host: ${whyNoHead(read)}`);
             const own: PackedClaim[] = signer.is === "key" ? [{ verifier: signer.verifier, data: signer.key }] : [];
+            const claims = [...own, ...checked.evidence.map((piece) => piece.claim)];
             let made;
             try {
-                made = doors.maker.toSign(read.packed, checked.actions, [...own, ...checked.evidence.map((piece) => piece.claim)], { kept: doors.kept() });
+                made = doors.maker.toSign(read.packed, checked.actions, claims, { kept: doors.kept() });
             } catch (e) {
                 // (The library makes no transaction for this head and these claims, and says why: nothing to sign.)
                 throw new Error(`host: ${(e as Error).message}: nothing was signed`);
@@ -94,6 +111,7 @@ export const hostMakes = async (user: string, signer: Signer, doors: MakeDoors):
             if (why !== undefined) throw new Error(`host: ${why}`);
             // (Kept before the vault is asked, under the lock: another tab of this origin signs above it.)
             if (made.sequence !== null) doors.keep(made.sequence);
+            doors.publishing(publishingLine(user, made.sequence, checked.actions, claims.length));
             return { checked, made, head: read.head };
         });
         const byVault: KeyStoreSignature[] = signer.is === "key" ? [{ key: signer.key, signature: await doors.sign(made.signedHash, signer.key), digest: made.signedHash }] : [];
@@ -112,7 +130,10 @@ export const hostMakes = async (user: string, signer: Signer, doors: MakeDoors):
         if (judged.applied) return answer.body;
         if (judged.sequenceLast !== null) {
             doors.raise(Math.max(judged.sequenceLast, (await doors.chainLast()) ?? 0));
-            if (!again) continue;
+            if (!again) {
+                doors.again();
+                continue;
+            }
             throw new Error(`chain: ${signedElsewhereText(user)}`);
         }
         const failed: Error & { refusal?: Refusal } = new Error(`chain: ${judged.words}`);

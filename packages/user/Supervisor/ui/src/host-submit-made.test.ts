@@ -208,6 +208,20 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         expect(sequences()[3]).toBe(HEAD_SECONDS + 1);
     });
 
+    it("WHAT THE FRAME'S CONSOLE IS TOLD: of each transaction the host makes, the line the legacy plugin wrote of one it made (the sequence, the account, the actions by name, the count of claims), and that the host made it; a reader of the legacy line reads it", async () => {
+        const said = vi.spyOn(console, "log");
+        const { supervisor } = supervisorOf("alice");
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens", "transfer"), action("tokens", "burn")]));
+        const lines = said.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith("Publishing transaction"));
+        expect(lines).toEqual([
+            `Publishing transaction (sequence ${HEAD_SECONDS} of alice), made by the host: \n` +
+                JSON.stringify({ actions: [{ sender: "alice", service: "tokens", method: "transfer" }, { sender: "alice", service: "tokens", method: "burn" }], claims: 1 }, null, 2),
+        ]);
+        // (As the walks read the legacy plugin's line: packages/user/Supervisor/ui/e2e/replay-modes.mjs, packages/user/Home/ui/e2e/roles.mjs.)
+        expect(/Publishing transaction \(sequence (\d+) of ([a-z0-9-]+)\)/.exec(lines[0])?.slice(1)).toEqual([String(HEAD_SECONDS), "alice"]);
+        expect([...lines[0].matchAll(/"service": "([^"]+)",?\s*(?:\[console\.log\])?\s*"method": "([^"]+)"/g)].map((x) => `${x[1]}::${x[2]}`)).toEqual(["tokens::transfer", "tokens::burn"]);
+    });
+
     it("THE CHECK is made before anything is read or asked: another service's action, a mixed list, an empty list and what needs a confirmation are refused with no head read, the vault not asked and nothing pushed", async () => {
         for (const [refused, words] of [
             [tx([action("symbol")]), /^host: an action of another service is not signed for a page of tokens unasked$/],
@@ -469,10 +483,12 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
 
         it("is signed again ONCE, as a new signing: the check answers again, the head is read again, the vault signs another hash, and the second push is above the account's last sequence as the chain holds it; the submit ends well", async () => {
             const asked = chainSays(HEAD_SECONDS + 30);
+            const debugged = vi.spyOn(console, "debug");
             const { supervisor, pushed } = supervisorOf("alice", undefined, [used(HEAD_SECONDS + 7), { status: 200, body: APPLIED }]);
             expect(await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 61, floor: 61, answers: undefined });
             expect(events).toEqual(["signer", "check", "head", "vault", "push", "check", "head", "vault", "push"]);
             expect(asked).toEqual(['query { getAccount(accountName: "alice") { txSequence } }']);
+            expect(debugged.mock.calls.filter((call) => String(call[0]).includes("signed elsewhere; it is signed again")).length).toBe(1);
             expect(pushed.map((signed) => Number(taposOf(signedOf(signed).transaction).expiration))).toEqual([HEAD_SECONDS, HEAD_SECONDS + 31]);
             expect(pushed[1]).toEqual(packSignedTransaction(expected("alice", [action("tokens")], HEAD_SECONDS + 31, [OWN_CLAIM]), [SIGNATURE]));
             expect(vault.request.mock.calls.map((call) => (call[2] as { digest: string }).digest)).toEqual(pushed.map((signed) => hex(signsFor(signedOf(signed).transaction))));
@@ -495,8 +511,10 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
 
         it("refused for its sequence a second time, it is not signed a third time: the person reads the sentence, and the failure is marked sent", async () => {
             chainSays(HEAD_SECONDS + 30);
+            const debugged = vi.spyOn(console, "debug");
             const { supervisor, pushed } = supervisorOf("alice", undefined, [used(HEAD_SECONDS + 7)]);
             const failed = await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])));
+            expect(debugged.mock.calls.filter((call) => String(call[0]).includes("signed elsewhere; it is signed again")).length).toBe(1);
             expect([failed.message, failed.sent, pushed.length, vault.request.mock.calls.length]).toEqual(["chain: Another transaction of alice was signed elsewhere a moment ago: try again.", true, 2, 2]);
         });
     });

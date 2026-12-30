@@ -1785,6 +1785,8 @@ export class Supervisor implements AppInterface {
             kept: () => keptSequence(user),
             keep: (sequence) => keepSequence(user, sequence),
             raise: (last) => raiseSequence(user, last),
+            publishing: (line) => console.log(line),
+            again: () => console.debug("client host: the transaction's sequence was used by one signed elsewhere; it is signed again with the next"),
             locked: withTransactionLock,
             sign: async (digest, key) => {
                 const answer = await vaultRequest("host", "host", { op: "ks/sign", digest: toHex(digest), publicKey: toHex(key) });
