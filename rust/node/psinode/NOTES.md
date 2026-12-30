@@ -1245,9 +1245,9 @@ jobs the other): the table at the head of `psinode/src/http.rs`.
   runs no posted run's action: the run workers do, as before.
 
 **Handing a peer to the node.** A `run::Subsystem` can supply an already
-admitted connection alongside `x-peers`, or without HTTP when no standalone
-`--peer` URLs are configured. The standalone dialer owns its own peer IDs
-and cannot share the link. The adapter handles listening, dialing, admission,
+admitted connection alongside `x-peers` or the standalone `--peer` dialer.
+All connections share one peer ID allocator, handshake and dispatch path.
+The adapter handles listening, dialing, admission,
 duplicates and reconnects. Only pass native peer messages, in order, one
 complete binary message per read. Enforce `psinode_net::MAX_MESSAGE_SIZE`
 before buffering a frame and bound the write queue.
@@ -2471,7 +2471,7 @@ producer) sent in the recording of the same traffic
 
 | Message | When |
 |---|---|
-| `InitMessage` | on connect (the link, `psinode-net`) |
+| `InitMessage` | on connect (`peer_manager.rs`) |
 | the two `x-peers` service messages | on connect (the link) |
 | `HelloRequest` | the stream described above; one message when the head is committed |
 | `RequestRoutesMessage` | to every peer whenever the producer pair changes (`on_producer_change`) |
@@ -4037,9 +4037,11 @@ native reconnects.
 
 **`psinode-net`'s connector is the fallback of a node without node-local
 services** (a binary with no `share/psibase/packages` beside it): there is
-no x-peers then, and `run.rs` dials `--peer` itself as before
-(`tests/cli.rs` runs that path). `--reconnect-seconds` only applies there.
-The two links are never active together, so their peer ids cannot collide.
+no x-peers then, and `dialer.rs` maintains one connection per normalised
+`--peer` URL. `--reconnect-seconds` only applies there. The WebSocket worker
+handles the service handshake and passes native frames through a bounded
+channel. Its socket number identifies the WebSocket in the service handshake;
+the node assigns the peer ID when it accepts the connection.
 
 ### Stopping
 

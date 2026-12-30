@@ -20,7 +20,7 @@
 //! | [`snapshot`] | `blocknet.hpp`: the fast-forward and snapshot connection states; `light_verify` |
 //! | [`cft`] | `cft.hpp` |
 //! | [`bft`] | `bft.hpp`, what a node that does not vote runs |
-//! | [`peer_manager`] | `peer_manager.hpp` over the connections `x-peers` hands to the node |
+//! | [`peer_manager`] | `peer_manager.hpp` over all established peer connections |
 //! | [`consensus_record`] | `ConsensusRecord.hpp`: what a producer keeps on disk so that it does not sign twice after a restart |
 //! | [`run`] | `main.cpp` `run`: the database, the loop, the subsystems |
 //! | [`http`] | the HTTP server (`psinode-http`) as a part of the run loop: `main.cpp:1716-1749`, `:2356-2393` |
@@ -47,6 +47,7 @@ pub mod delta_join;
 pub mod delta_proof;
 pub mod delta_stream;
 pub mod delta_sync;
+mod dialer;
 pub mod http;
 pub mod leaving;
 pub mod load_snapshot;

@@ -298,7 +298,13 @@ fn a_node_started_on_the_stock_config() {
     };
     let log = || std::fs::read_to_string(db.join("node.log")).unwrap_or_default();
 
-    let mut child = start(&["--peer", "db/no-such-socket", "--reconnect-seconds", "1"]);
+    let mut child = start(&[
+        "--insecure-test-mode",
+        "--peer",
+        "db/no-such-socket",
+        "--reconnect-seconds",
+        "1",
+    ]);
     wait_for("the node to start", &|| {
         log().contains("Could not open p2p connection")
     });

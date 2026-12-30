@@ -1,3 +1,4 @@
+use futures_util::{SinkExt, StreamExt};
 use psinode::options::{self, Environment, Outcome};
 use psinode::run::{run, NodeHandle, Running, Subsystem};
 use psinode::settings::Settings;
@@ -15,6 +16,7 @@ use tokio::sync::oneshot;
 #[derive(Debug, PartialEq)]
 enum Event {
     ReadAgain,
+    Connected(Vec<i32>),
     Closed(CloseCode),
     Stopped,
 }
@@ -52,15 +54,20 @@ impl ConnectionBase for Peer {
     }
 }
 
-struct Adapter(mpsc::Sender<Event>);
+struct Adapter {
+    events: mpsc::Sender<Event>,
+    listener: Option<std::os::unix::net::UnixListener>,
+}
 
 impl Subsystem for Adapter {
     fn name(&self) -> &'static str {
         "memory-peer"
     }
 
-    fn start(self: Box<Self>, handle: NodeHandle) -> Result<Box<dyn Running>, String> {
-        let events = self.0.clone();
+    fn start(mut self: Box<Self>, handle: NodeHandle) -> Result<Box<dyn Running>, String> {
+        let events = self.events.clone();
+        let observed = events.clone();
+        let listener = tokio::net::UnixListener::from_std(self.listener.take().unwrap()).unwrap();
         tokio::spawn(async move {
             let (ready, read_again) = oneshot::channel();
             let queued = handle
@@ -74,7 +81,37 @@ impl Subsystem for Adapter {
                 })
                 .await;
             if queued == Some(true) {
-                let _ = tokio::time::timeout(Duration::from_secs(5), read_again).await;
+                let exchange = async {
+                    read_again.await.ok()?;
+                    let (socket, _) = listener.accept().await.ok()?;
+                    let mut ws = tokio_tungstenite::accept_async(socket).await.ok()?;
+                    while let Some(frame) = ws.next().await {
+                        let frame = frame.ok()?;
+                        let tokio_tungstenite::tungstenite::Message::Binary(data) = &frame else {
+                            continue;
+                        };
+                        if matches!(decode_native(data), Ok(Some(Message::Init(_)))) {
+                            ws.send(frame).await.ok()?;
+                            break;
+                        }
+                    }
+                    loop {
+                        let (count, ids) = handle
+                            .call(|node| {
+                                (
+                                    node.stats.messages_received,
+                                    node.peers.iter().map(|p| p.id).collect::<Vec<_>>(),
+                                )
+                            })
+                            .await?;
+                        if count >= 2 {
+                            observed.send(Event::Connected(ids)).ok()?;
+                            return Some(ws);
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(5), exchange).await;
             }
             if queued.is_some() {
                 assert!(std::process::Command::new("kill")
@@ -90,13 +127,13 @@ impl Subsystem for Adapter {
 
 impl Running for Adapter {
     fn stop(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        self.0.send(Event::Stopped).unwrap();
+        self.events.send(Event::Stopped).unwrap();
         Box::pin(async {})
     }
 }
 
 #[test]
-fn a_subsystem_hands_a_peer_to_the_node_without_http() {
+fn subsystem_and_configured_websocket_get_distinct_peer_ids() {
     let dir = tempfile::tempdir().unwrap();
     let env = Environment {
         current_dir: dir.path().to_owned(),
@@ -108,21 +145,28 @@ fn a_subsystem_hands_a_peer_to_the_node_without_http() {
         panic!("expected run options");
     };
     let startup = prepare(&options, &env.current_dir, None, None).unwrap();
-    let settings = Settings::new(&options, &startup, None).unwrap();
-    assert!(settings.peers.is_empty());
+    let mut settings = Settings::new(&options, &startup, None).unwrap();
+    let path = dir.path().join("peer.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    settings.peers = vec![path.to_str().unwrap().to_owned()];
     let (events, received) = mpsc::channel();
     let code = run(
         &options,
         &startup,
         &settings,
         &dir.path().join("no-template"),
-        vec![Box::new(Adapter(events))],
+        vec![Box::new(Adapter {
+            events,
+            listener: Some(listener),
+        })],
     );
     assert_eq!(code, Ok(0));
     assert_eq!(
         received.try_iter().collect::<Vec<_>>(),
         [
             Event::ReadAgain,
+            Event::Connected(vec![0, 1]),
             Event::Closed(CloseCode::Shutdown),
             Event::Stopped
         ]

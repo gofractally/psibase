@@ -318,8 +318,8 @@ impl Node {
     /// Queues an established, admitted native peer. Construct the connection
     /// on the node thread inside [`crate::run::NodeHandle::call`]. Read
     /// completions may use `tokio::task::spawn_local`.
-    /// Returns false and closes the connection if the vault is locked,
-    /// the standalone dialer owns the link, or the loop is stopped.
+    /// Returns false and closes the connection if the vault is locked or
+    /// the loop is stopped.
     pub fn add_peer(&self, connection: Rc<dyn psinode_native::socket::ConnectionBase>) -> bool {
         use psinode_native::socket::CloseCode;
         if let Some(events) = &self.peer_events {
@@ -335,8 +335,7 @@ impl Node {
     }
 
     /// C++ `peer_manager::add_connection` → `network().connect(id)`. The
-    /// `InitMessage` has been queued by the link already
-    /// (`psinode_net::RoutingBase`).
+    /// `InitMessage` has been queued by the peer manager already.
     pub fn connect(&mut self, peer: PeerId) -> ForkResult<()> {
         self.connected.push(peer);
         match self.routing_connect(peer) {

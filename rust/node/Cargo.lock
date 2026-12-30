@@ -2793,6 +2793,7 @@ name = "psinode"
 version = "0.29.0"
 dependencies = [
  "flate2",
+ "futures-util",
  "log",
  "psibase",
  "psinode-config",
@@ -2810,6 +2811,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "wat",
  "zip",
 ]

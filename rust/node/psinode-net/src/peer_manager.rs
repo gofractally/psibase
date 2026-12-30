@@ -141,15 +141,72 @@ struct Raw {
     event: PeerEvent,
 }
 
-struct Entry {
+pub struct LinkSender {
     shared: Arc<ConnShared>,
     outbox: mpsc::Sender<Outgoing>,
+}
+
+impl LinkSender {
+    fn new(connection: &Connection) -> (Self, mpsc::Receiver<Outgoing>) {
+        let shared = ConnShared::new(connection.info.clone());
+        let (outbox, receiver) = mpsc::channel(connection.config.outbox_capacity.max(1));
+        (Self { shared, outbox }, receiver)
+    }
+
+    pub fn info(&self) -> &ConnectionInfo {
+        &self.shared.info
+    }
+
+    pub fn try_send(&self, message: Vec<u8>) -> Result<SendTicket, SendError> {
+        if self.shared.is_closed() {
+            return Err(SendError::Closed);
+        }
+        let (done, ticket) = oneshot::channel();
+        self.outbox
+            .try_send(Outgoing {
+                data: message,
+                done: Some(done),
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => SendError::Full,
+                mpsc::error::TrySendError::Closed(_) => SendError::Closed,
+            })?;
+        Ok(SendTicket(ticket))
+    }
+
+    pub fn close(&self, code: CloseCode) {
+        self.shared.closed.store(true, Ordering::SeqCst);
+        self.shared.close(code);
+    }
+}
+
+impl Connection {
+    /// A single WebSocket link for an external peer manager. Drive the future
+    /// on an I/O worker. The receiver yields native frames in wire order.
+    pub fn into_link(
+        self,
+    ) -> (
+        LinkSender,
+        mpsc::Receiver<Vec<u8>>,
+        impl std::future::Future<Output = DisconnectReason> + Send,
+    ) {
+        let (sender, outbox) = LinkSender::new(&self);
+        let (inbound, frames) = mpsc::channel(1);
+        let driver = connection::run(
+            self,
+            sender.shared.clone(),
+            outbox,
+            inbound,
+            std::convert::identity,
+        );
+        (sender, frames, driver)
+    }
 }
 
 struct State {
     next_peer_id: PeerId,
     next_socket: i32,
-    connections: BTreeMap<PeerId, Entry>,
+    connections: BTreeMap<PeerId, LinkSender>,
     tasks: JoinSet<()>,
     urls: HashMap<String, AbortHandle>,
     shutdown: bool,
@@ -277,20 +334,9 @@ impl PeerManager {
     /// resolves when the message has been written (the C++ handler `f`);
     /// it may be dropped.
     pub fn async_send(&self, id: PeerId, message: Vec<u8>) -> Result<SendTicket, SendError> {
-        let (done, ticket) = oneshot::channel();
         let state = self.inner.state.lock().unwrap();
         let entry = state.connections.get(&id).ok_or(SendError::UnknownPeer)?;
-        entry
-            .outbox
-            .try_send(Outgoing {
-                data: message,
-                done: Some(done),
-            })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => SendError::Full,
-                mpsc::error::TrySendError::Closed(_) => SendError::Closed,
-            })?;
-        Ok(SendTicket(ticket))
+        entry.try_send(message)
     }
 
     /// Queues a message, waiting for room in the outbox, and then waits
@@ -332,8 +378,7 @@ impl PeerManager {
         let entry = self.inner.state.lock().unwrap().connections.remove(&id);
         match entry {
             Some(entry) => {
-                entry.shared.closed.store(true, Ordering::SeqCst);
-                entry.shared.close(code);
+                entry.close(code);
                 true
             }
             None => false,
@@ -350,8 +395,7 @@ impl PeerManager {
         };
         let entries = std::mem::take(&mut self.inner.state.lock().unwrap().connections);
         for entry in entries.into_values() {
-            entry.shared.closed.store(true, Ordering::SeqCst);
-            entry.shared.close(code);
+            entry.close(code);
         }
     }
 
@@ -403,8 +447,8 @@ impl Inner {
         self: &Arc<Self>,
         connection: Connection,
     ) -> Result<(PeerId, Arc<ConnShared>), ConnectError> {
-        let shared = ConnShared::new(connection.info.clone());
-        let (outbox, outbox_rx) = mpsc::channel(connection.config.outbox_capacity.max(1));
+        let (sender, outbox_rx) = LinkSender::new(&connection);
+        let shared = sender.shared.clone();
         let weak = Arc::downgrade(self);
         let events = self.events.clone();
         let mut state = self.state.lock().unwrap();
@@ -415,13 +459,7 @@ impl Inner {
         let id = state.next_peer_id;
         state.next_peer_id += 1;
         log::info!(target: "p2p", "[peer {} {}] Connected", id, shared.info.endpoint);
-        state.connections.insert(
-            id,
-            Entry {
-                shared: shared.clone(),
-                outbox,
-            },
-        );
+        state.connections.insert(id, sender);
         let task_shared = shared.clone();
         state.tasks.spawn(async move {
             let shared = task_shared;
