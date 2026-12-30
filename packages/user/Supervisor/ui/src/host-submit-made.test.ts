@@ -8,7 +8,7 @@ import { TestPlugin } from "@/test/test-plugin";
 import { sha256 } from "@noble/hashes/sha256";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
 import { readSigningHead } from "@psibase/common-lib/tapos";
@@ -115,12 +115,13 @@ const made = (user: string | null, how: HowSigned = { is: "key", key: KEY, verif
     const calls: Call[] = [];
     const events: string[] = [];
     const pushed: Uint8Array[] = [];
-    const state = { user, wrap: (maker: Maker): Maker => maker, makers: 0 };
+    const state = { user, token: "a-token" as string | null, wrap: (maker: Maker): Maker => maker, makers: 0 };
     const supervisor = new Supervisor();
     supervisor.readHead = () => (events.push("head"), { status: 200, body: PACKED_HEAD });
     supervisor.readKeyHashes = async () => (events.push("check"), [hashText(KEY_CHECKER)]);
     supervisor.readSigner = async () => (events.push("signer"), how);
     supervisor.maker = async () => (++state.makers, state.wrap(await realMaker()));
+    const realPush = supervisor.pushSigned;
     supervisor.pushSigned = async (signed) => {
         events.push("push");
         pushed.push(signed);
@@ -135,7 +136,7 @@ const made = (user: string | null, how: HowSigned = { is: "key", key: KEY, verif
         };
         return one;
     };
-    const all = [plugin("host", "accounts", () => state.user), plugin("host", "auth", () => "a-token"), plugin("transact", "admin", () => null), plugin("transact", "plugin", () => null)];
+    const all = [plugin("host", "accounts", () => state.user), plugin("host", "auth", () => state.token), plugin("transact", "admin", () => null), plugin("transact", "plugin", () => null)];
     vi.spyOn(supervisor as unknown as { doPreload: () => Promise<void> }, "doPreload").mockImplementation(async function (this: Supervisor) {
         const plugins = (this as unknown as { plugins: Plugins }).plugins as unknown as { getServiceContext: (service: string) => { plugins: TestPlugin[] } };
         for (const p of all) {
@@ -143,7 +144,7 @@ const made = (user: string | null, how: HowSigned = { is: "key", key: KEY, verif
             if (!ctx.plugins.some((e) => e.id.plugin === p.id.plugin)) ctx.plugins.push(p);
         }
     });
-    return { supervisor, calls, events, pushed, state, transact: () => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method) };
+    return { supervisor, calls, events, pushed, state, realPush, transact: () => calls.filter((c) => c.plugin.startsWith("transact")).map((c) => c.method) };
 };
 /** A maker that is the real one but for `toSign`, which a case changes: a fault planted between the check and the vault. */
 const faulty = (toSign: (real: Maker, ...args: Parameters<Maker["toSign"]>) => Made) => (real: Maker) =>
@@ -301,6 +302,45 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         supervisor.readHead = () => ({ status: 200, body: low });
         expect((await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])))).message).toBe("host: the chain's limit for proofs does not cover one signature: nothing was signed");
         expect([vault.request.mock.calls.length, pushed.length]).toEqual([0, 0]);
+    });
+
+    it("WHERE THE MAKER COULD NOT BE LOADED nothing is signed: the failure is the host's, with why; the next submit loads it again", async () => {
+        const { supervisor, pushed, state } = supervisorOf("alice");
+        const real = supervisor.maker;
+        supervisor.maker = async () => Promise.reject(new Error("/transaction-maker.wasm was answered with status 404"));
+        expect((await failure(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")])))).message).toBe("host: the transaction maker could not be loaded (/transaction-maker.wasm was answered with status 404): nothing was signed");
+        expect([vault.request.mock.calls.length, pushed.length, state.makers]).toEqual([0, 0, 0]);
+        supervisor.maker = real;
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        expect([vault.request.mock.calls.length, pushed.length, state.makers]).toEqual([1, 1, 1]);
+    });
+
+    it("THE PUSH is the request the legacy plugin's was: the record, POSTed to the transact service's `/push_transaction`, to be answered when its block is published, under the user's token for this app; with no token of the user's, under the guest's; with neither, under none", async () => {
+        // (The supervisor's own address on the network of these pages: the guest's token goes to this network only.)
+        const happy = (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM;
+        const was = window.location.href;
+        happy.setURL("http://supervisor.psibase.localhost:8080/");
+        onTestFinished(() => happy.setURL(was));
+        const { supervisor, realPush, state } = supervisorOf("alice");
+        const sent: [string, { method: string; headers: Record<string, string>; body: Blob }][] = [];
+        vi.stubGlobal("fetch", async (url: string, init: { method: string; headers: Record<string, string>; body: Blob }) => {
+            if (!String(url).includes("/push_transaction")) return new Response(NO_MAP, { status: 200, headers: { "Content-Type": "application/json" } });
+            sent.push([String(url), init]);
+            return new Response(JSON.stringify(APPLIED), { status: 200 });
+        });
+        supervisor.pushSigned = realPush;
+        expect(await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).toEqual({ block: 61, floor: 61, answers: undefined });
+        state.token = null;
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        localStorage.setItem("psibase.guest-session.v1", JSON.stringify({ token: "the-guests", guest: "00".repeat(16), exp: 4_000_000_000 }));
+        await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+        const request = { "Content-Type": "application/octet-stream", Accept: "application/json" };
+        expect(sent.map(([url, init]) => [new URL(url).hostname.split(".")[0], new URL(url).pathname + new URL(url).search, init.method, init.headers])).toEqual([
+            ["transact", "/push_transaction?wait_for=block", "POST", { ...request, Authorization: "Bearer a-token" }],
+            ["transact", "/push_transaction?wait_for=block", "POST", request],
+            ["transact", "/push_transaction?wait_for=block", "POST", { ...request, Authorization: "Bearer the-guests" }],
+        ]);
+        expect(new Uint8Array(await sent[0][1].body.arrayBuffer())).toEqual(packSignedTransaction(expected("alice", [action("tokens")], HEAD_SECONDS, [OWN_CLAIM]), [SIGNATURE]));
     });
 
     it("THE KEY'S CLAIM IS HELD TO THE HASHES THE CHECK READ: a key whose checker's hash that reading lacks is not pushed", async () => {

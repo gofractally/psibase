@@ -134,8 +134,9 @@ account signs is read from the chain, with nothing a plugin said (`host/how-sign
 5. The Supervisor sends the 32 bytes to the vault on `vault.<network>` (`ks/sign`).
    The vault signs them and returns the signature, never the private key.
 6. The maker packs the record that is pushed. The host holds it to what was checked,
-   claim for claim and proof for proof, and pushes it; the maker reads the node's
-   answer (the library's reader of a refusal).
+   claim for claim and proof for proof, and pushes it, under the token the legacy
+   plugin's push went out under (the user's for the app, or the guest's); the maker
+   reads the node's answer (the library's reader of a refusal).
 
 No function of the legacy `transact` plugin is called for such a transaction, and no
 plugin stands between the check and the signature. What the frame still asks the

@@ -4,12 +4,12 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { transactionBytes } from "@psibase/common-lib";
 import { type SequenceMemory, readSigningHead, sequencedTapos } from "@psibase/common-lib/tapos";
 
-import { compiledMaker, makerBuilt, realMaker } from "../test/maker-wasm";
+import { MAKER_WASM, compiledMaker, makerBuilt, realMaker } from "../test/maker-wasm";
 import { loadMaker } from "./maker";
 import { accountNumber, methodNumber, packSignedTransaction, packTransaction } from "./transaction";
 
@@ -93,5 +93,27 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         const module = () => (++asked, compiledMaker());
         expect(await loadMaker(module)).toBe(await loadMaker(module));
         expect(asked).toBe(1);
+    });
+
+    describe("the loader, in a context that has loaded none", () => {
+        afterEach(() => vi.unstubAllGlobals());
+        const fresh = async () => (vi.resetModules(), (await import("./maker")).loadMaker);
+
+        it("a load that failed is not kept: whoever asks next loads again", async () => {
+            const load = await fresh();
+            await expect(load(async () => Promise.reject(new Error("no module")))).rejects.toThrow("no module");
+            const maker = await load(compiledMaker);
+            expect(maker.toSign(PACKED_HEAD, actions, [], null).sequence).toBeNull();
+        });
+
+        it("asks Supervisor's own site for `/transaction-maker.wasm`; an answer that is not the file (a status that is not 200) is no module", async () => {
+            const asked: unknown[] = [];
+            const answers = [new Response("not found", { status: 404 }), new Response(readFileSync(MAKER_WASM))];
+            vi.stubGlobal("fetch", async (...request: unknown[]) => (asked.push(request), answers.shift()));
+            const load = await fresh();
+            await expect(load()).rejects.toThrow("/transaction-maker.wasm was answered with status 404");
+            expect((await load()).toSign(PACKED_HEAD, actions, [], null).sequence).toBeNull();
+            expect(asked).toEqual([["/transaction-maker.wasm"], ["/transaction-maker.wasm"]]);
+        });
     });
 });

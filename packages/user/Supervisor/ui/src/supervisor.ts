@@ -45,7 +45,7 @@ import {
     signDigest,
 } from "../../../Vault/ui/src/keystore-codec";
 import { holdPluginClock } from "./component-loading/loader";
-import { requestSignIn } from "./guest-session";
+import { guestBearerFor, requestSignIn } from "./guest-session";
 import {
     abandonRoundWrites,
     beginQueryRound,
@@ -1552,9 +1552,12 @@ export class Supervisor implements AppInterface {
         (await import("./host/how-signed")).readSigner(user, ask, askPrepared);
     maker: () => Promise<Maker> = () => loadMaker();
     pushSigned: (signed: Uint8Array) => Promise<{ status: number; body: string }> = async (signed) => {
-        const answer = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
+        const url = siblingUrl(null, "transact", "/push_transaction?wait_for=block");
+        // (Under the token the legacy `transact` plugin's push went out under: the user's for this app, or the guest's.)
+        const token = this.getActiveQueryToken() ?? guestBearerFor(url);
+        const answer = await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
+            headers: { "Content-Type": "application/octet-stream", Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
             body: new Blob([signed as BlobPart]),
         });
         return { status: answer.status, body: await answer.text() };
@@ -1762,7 +1765,10 @@ export class Supervisor implements AppInterface {
         signer: Signer,
         guard: { left: boolean; sentFor: { app: string; shell?: string; background?: true; words?: string } },
     ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
-        const [{ signerOutOfBounds }, maker] = await Promise.all([import("./host/consent"), this.maker()]);
+        const { signerOutOfBounds } = await import("./host/consent");
+        const maker = await this.maker().catch((e: unknown) => {
+            throw new Error(`host: the transaction maker could not be loaded (${String((e as Error)?.message ?? e)}): nothing was signed`);
+        });
         const entered = () => this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) === user;
         const reply = await hostMakes(user, signer, {
             maker,

@@ -134,8 +134,14 @@ export class Maker {
 
 let maker: Promise<Maker> | undefined;
 
+const fetched = async (): Promise<WebAssembly.Module> => {
+    const answer = await fetch(MAKER_PATH);
+    if (!answer.ok) throw new Error(`${MAKER_PATH} was answered with status ${answer.status}`);
+    return compileResponse(answer);
+};
+
 /** The maker of this context: its module is asked for once. `module`: where a test has it from. */
-export const loadMaker = (module: () => Promise<WebAssembly.Module> = () => compileResponse(fetch(MAKER_PATH))): Promise<Maker> => {
+export const loadMaker = (module: () => Promise<WebAssembly.Module> = fetched): Promise<Maker> => {
     const loading = (maker ??= module().then((compiled) => Maker.start(compiled)));
     // A load that failed is tried again by whoever asks next.
     loading.catch(() => maker === loading && (maker = undefined));
