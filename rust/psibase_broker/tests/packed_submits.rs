@@ -105,6 +105,27 @@ fn submits() -> Vec<(&'static str, Submit)> {
                 own: Some(vec![0]),
             },
         ),
+        // Evidence a broker hands out, on a shared transaction: the opener's
+        // piece for a verify service of its package, and the piece of a
+        // plugin that joined for its own app's validator, each with a claim
+        // of one byte or more. Beside the opener's action stand the actions
+        // of two other apps.
+        (
+            "evidence-and-others-actions",
+            Submit {
+                actions: vec![
+                    deposit.clone(),
+                    of(account!("tokens"), method!("credit"), &[1, 2]),
+                    of(account!("meter"), method!("refill"), &[]),
+                ],
+                evidence: Some(vec![
+                    proved.clone(),
+                    piece(account!("tokens+255"), &[1], &[9]),
+                ]),
+                evidence_by: Some(vec![account!("ethbridge"), account!("tokens")]),
+                own: Some(vec![0]),
+            },
+        ),
         // Evidence from a broker that did not say whose each piece is, nor
         // which actions are the submitting plugin's.
         (
@@ -186,7 +207,7 @@ fn submits() -> Vec<(&'static str, Submit)> {
 /// its transaction, and the record. Every case of `submits` is the
 /// transaction of at least one.
 ///
-/// The first ten are SENDS: the broker's own test (`src/broker.rs`) makes
+/// The first eleven are SENDS: the broker's own test (`src/broker.rs`) makes
 /// each by modules and holds the body of the host call it hands out to
 /// these bytes. The last four are records for a host's reader alone, which
 /// no broker hands out; each says why.
@@ -297,6 +318,27 @@ fn calls() -> Vec<(&'static str, &'static str, SubmitCall)> {
             "a-fronts-own-send",
             "arguments-with-zeros-and-none",
             own(account!("accounts")),
+        ),
+        // A shared transaction that carries evidence. The opener's own view
+        // asked; the plugins of two other apps added their actions with their
+        // word that the user allowed them, one once and one standing: nobody
+        // is asked, and the evidence rides.
+        (
+            "evidence-and-two-joined",
+            "evidence-and-others-actions",
+            SubmitCall {
+                joined: vec![
+                    Joined {
+                        service: tokens,
+                        how: 1,
+                    },
+                    Joined {
+                        service: meter,
+                        how: 2,
+                    },
+                ],
+                ..own(ethbridge)
+            },
         ),
         // NO SEND: a broker always says which actions are the plugin's.
         ("own-not-said", "none-of-the-three", own(tokens)),

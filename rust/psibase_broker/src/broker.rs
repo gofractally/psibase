@@ -7700,6 +7700,82 @@ mod tests {
                 let calls = poke(&mut broker, "accounts");
                 (broker, calls)
             }
+            "evidence-and-two-joined" => {
+                let (mut broker, bridge, serving) = own_view("ethbridge");
+                let (tokens, meter) = (Fake::default(), Fake::default());
+                broker.add_plugin("tokens", Box::new(tokens.clone()));
+                broker.add_plugin("meter", Box::new(meter.clone()));
+                // What the host listed: a verify service of the bridge's package, and the wallet's own validator.
+                let validator = AccountNumber::from_text("tokens+255").expect("a sub-account");
+                broker.set_allowed_verifiers("ethbridge", vec![account("verify-eth")]);
+                broker.set_allowed_verifiers("tokens", vec![validator]);
+                let a_piece = |verify_service, claim: &[u8], proof: &[u8]| Evidence {
+                    verify_service,
+                    claim: claim.to_vec(),
+                    proof: proof.to_vec(),
+                };
+                bridge.send_next(host_request("tx_open", 2, Vec::new(), serving));
+                poke(&mut broker, "ethbridge");
+                let handle: u64 = psio::from_pssz(&answer_to(&bridge, 2).body).unwrap();
+                // The opener's own action, and its own piece.
+                bridge.send_next(host_request(
+                    "tx_add",
+                    3,
+                    psio::to_pssz(&(handle, vec![act("deposit", &[5])])),
+                    serving,
+                ));
+                bridge.send_next(host_request(
+                    "tx_prove",
+                    4,
+                    prove(
+                        handle,
+                        vec![a_piece(account("verify-eth"), &[0xaa; 4], &[0xbb, 0xcc])],
+                    ),
+                    serving,
+                ));
+                // The wallet's plugin, asked: its action with its word (once), and its own validator's piece.
+                bridge.send_next(Envelope {
+                    on_behalf_of: Some(serving),
+                    ..request("tokens", "join", 5)
+                });
+                poke(&mut broker, "ethbridge");
+                let at_tokens = tokens.last().request;
+                tokens.send_next(host_request(
+                    "tx_add_allowed",
+                    6,
+                    psio::to_pssz(&(handle, vec![act("credit", &[1, 2])], Allowed::Once as u8)),
+                    at_tokens,
+                ));
+                tokens.send_next(host_request(
+                    "tx_prove",
+                    7,
+                    prove(handle, vec![a_piece(validator, &[1], &[9])]),
+                    at_tokens,
+                ));
+                poke(&mut broker, "tokens");
+                // The meter's plugin, asked: its action with its word of a standing permission.
+                bridge.send_next(Envelope {
+                    on_behalf_of: Some(serving),
+                    ..request("meter", "join", 8)
+                });
+                poke(&mut broker, "ethbridge");
+                let at_meter = meter.last().request;
+                meter.send_next(host_request(
+                    "tx_add_allowed",
+                    9,
+                    psio::to_pssz(&(handle, vec![act("refill", &[])], Allowed::Standing as u8)),
+                    at_meter,
+                ));
+                poke(&mut broker, "meter");
+                bridge.send_next(host_request(
+                    "tx_submit",
+                    10,
+                    psio::to_pssz(&(handle,)),
+                    serving,
+                ));
+                let calls = poke(&mut broker, "ethbridge");
+                (broker, calls)
+            }
             _ => return None,
         };
         let call = calls.into_iter().find(|call| call.method == SUBMIT)?;
@@ -7720,9 +7796,10 @@ mod tests {
 
     /// WHAT THE BROKER HANDS OUT IS THE VECTORS' BYTES, AND THE RECORD SAYS WHAT THE CALL CARRIES. Each send of
     /// the vectors is made here by modules (the app's own view, another app's, a plugin of its own accord, a
-    /// shared transaction, the fuel app's top-up): the body of the host call is, byte for byte, the record every
-    /// host reads for that send, and each member of the record a host decides by is the member the broker's own
-    /// steps left on the call. Every case of the vectors is a send made here or is named as none (`NOT_SENT`).
+    /// shared transaction, one that carries evidence, the fuel app's top-up): the body of the host call is, byte
+    /// for byte, the record every host reads for that send, and each member of the record a host decides by is
+    /// the member the broker's own steps left on the call. Every case of the vectors is a send made here or is
+    /// named as none (`NOT_SENT`).
     #[test]
     fn each_send_of_the_vectors_is_handed_out_as_its_bytes_and_the_record_says_what_the_call_carries(
     ) {
