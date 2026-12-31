@@ -2986,7 +2986,8 @@ pub(crate) mod tests {
     /// FAULTS CAUGHT (planted with the operations unchanged, seen to fail here, then taken out): `app_open`
     /// answered while locked (the two names added to `WHILE_LOCKED`); the sign-out (`put_aside`) not telling
     /// the module to forget; the box not dropped at the sign-out (the unlock brings the secret back); the
-    /// module asked with one app whatever the request names.
+    /// module asked with one app whatever the request names; the module writing a sealed record of version
+    /// 2 and opening one of any version.
     #[test]
     fn an_apps_data_is_sealed_for_that_app_only_unlocked_and_until_the_sign_out() {
         use super::Ask;
@@ -3032,10 +3033,15 @@ pub(crate) mod tests {
                 "{other}: {why}"
             );
         }
-        // (That it is the browser's key and the browser's bound text: rust/psibase_vault/tests/sealing.rs.)
-        assert!(
-            sealed.starts_with(br#"{"v":1,"alg":"A256GCM","nonce":""#),
-            "not the sealed text"
+        // WHAT THE PROCESS ANSWERS IS THE SEALED RECORD ITSELF, as the module made it: version 1, and the
+        // ciphertext with its tag. (That it is the browser's key, the browser's bound text and the browser's
+        // bytes: rust/psibase_vault/tests/sealing.rs.)
+        let record =
+            psio::pssz::decode_strict::<psio::Pssz, psibase_vault::sealing::VaultEnvelope>(&sealed)
+                .expect("not the sealed record");
+        assert_eq!(
+            (record.version, record.ciphertext.len()),
+            (1, b"alice's settings".len() + 16)
         );
 
         // LOCKED: neither, and the refusal is the lock's.

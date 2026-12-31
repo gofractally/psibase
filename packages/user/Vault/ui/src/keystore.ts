@@ -52,7 +52,7 @@ import { readOwnLogin } from "./passkey/own-login";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
 import { librariesOffered, moduleIsTheOneNamed, sealedRun, sealedRunAsked } from "./sealed/op";
 import { dropRunner, prepareModule } from "./sealed/runner-client";
-import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf, withSealedRunKey } from "./session";
+import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, checkToOpen, checkToSeal, openBytes, Portable, rootsOf, sealBytes, settingsKeyOf, withSealedRunKey } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -957,8 +957,12 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/open": {
             const account = String(request.account);
             const app = appOf(request.app);
-            // (Read before the vault is opened. How much: session.ts `sealBytes` and `openBytes` hold it.)
+            // (Read as bytes, then held to the name's rule and to the most that is sealed or opened at once, BEFORE THE
+            // APP'S KEY IS MADE: what is refused for its name or its size has no key made for it, and the vault is not
+            // read for it. session.ts `checkToSeal`, `checkToOpen`.)
             const bytes = request.op === "ks/seal" ? bytesOf(F["ks/seal"].request.data, request.data) : bytesOf(F["ks/open"].request.sealed, request.sealed);
+            if (request.op === "ks/seal") checkToSeal(request.name, bytes);
+            else checkToOpen(request.name, bytes);
             const key = await appKey(account, app, direct, epochs);
             try {
                 if (request.op === "ks/seal") return { sealed: await sealBytes(key, account, app, request.name, bytes) };

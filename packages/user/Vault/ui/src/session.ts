@@ -10,6 +10,7 @@ import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPri
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import { backupFileWords } from "./opened-with-words";
 import { sealedRunKey } from "./sealed/records";
+import { MAX_SEAL, MAX_SEALED, SEAL_NONCE, SEAL_TAG, SEAL_VERSION, VaultEnvelope } from "./sealed-data";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -650,43 +651,54 @@ export const appSign = (account: string, app: string, v: Uint8Array, items: { di
 // P) never leaves this origin. What is sealed is bound to the network, the
 // account, the app and a name of the app's own (the additional data), so a
 // file is good only where it was made for: another app's, another account's
-// or another name's does not open. The sealed bytes are pjson:
-// `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`.
+// or another name's does not open. The sealed bytes are ONE PACKED RECORD
+// (sealed-data.ts `VaultEnvelope`): a version, the nonce, the ciphertext with
+// its tag. There is no other form, and none is read.
 
-/** The most that is sealed or opened in one call: settings, not files. */
-export const MAX_SEAL = 256 * 1024;
+/** The most that is sealed in one call (settings, not files), and the most a sealed block is: sealed-data.ts. */
+export { MAX_SEAL, MAX_SEALED };
 const SEAL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const sealAad = (chainHex: string, account: string, app: string, name: string) => utf8ToBytes(`psibase/vault/app-data/v1\n${chainHex}:${account}\n${app}\n${name}`);
 const sealKey = (key: Uint8Array, use: KeyUsage) => crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, [use]);
 const checkSeal = (name: string, bytes: Uint8Array, most: number) => {
-    if (typeof name !== "string" || !SEAL_NAME.test(name)) throw new Error("That is not a name for sealed data.");
-    if (!(bytes instanceof Uint8Array) || bytes.length > most) throw new Error("That is more than is sealed at once.");
+    if (typeof name !== "string" || !SEAL_NAME.test(name)) throw new VaultError("invalid-input", "That is not a name for sealed data.");
+    if (!(bytes instanceof Uint8Array) || bytes.length > most) throw new VaultError("invalid-input", "That is more than is sealed at once.");
 };
+
+/**
+ * WHAT IS ASKED IS HELD TO THE NAME'S RULE AND TO THE MOST BEFORE A KEY IS MADE FOR IT: data to seal to `MAX_SEAL`
+ * bytes, a block to open to `MAX_SEALED`. keystore.ts asks this of `ks/seal` and `ks/open` before it makes the app's
+ * key, so what is refused for its name or its size has no key made for it. `sealBytes` and `openBytes` hold the same
+ * rule for whoever calls them.
+ */
+export const checkToSeal = (name: string, plain: Uint8Array) => checkSeal(name, plain, MAX_SEAL);
+export const checkToOpen = (name: string, sealed: Uint8Array) => checkSeal(name, sealed, MAX_SEALED);
 
 /** `plain`, sealed under `key` (the app's settings key: the caller's, and the caller wipes it) for this account, app and name. */
 export const sealBytes = async (key: Uint8Array, account: string, app: string, name: string, plain: Uint8Array): Promise<Uint8Array> => {
     checkSeal(name, plain, MAX_SEAL);
-    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const nonce = crypto.getRandomValues(new Uint8Array(SEAL_NONCE));
     const aad = sealAad(bytesToHex(await chainId()), account, app, name);
-    const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad as BufferSource }, await sealKey(key, "encrypt"), plain as BufferSource));
-    return utf8ToBytes(JSON.stringify({ v: 1, alg: "A256GCM", nonce: bytesToHex(nonce), data: bytesToHex(data) }));
+    const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad as BufferSource }, await sealKey(key, "encrypt"), plain as BufferSource));
+    return VaultEnvelope.encodeChecked({ version: SEAL_VERSION, nonce, ciphertext });
 };
 
 /** What `sealBytes` sealed. Throws where it was not sealed under this key for this account, app and name, or was changed. */
 export const openBytes = async (key: Uint8Array, account: string, app: string, name: string, sealed: Uint8Array): Promise<Uint8Array> => {
-    // (Hex and the wrapping: a little over twice the bytes.)
-    checkSeal(name, sealed, 2 * MAX_SEAL + 256);
-    let file: { v?: unknown; alg?: unknown; nonce?: unknown; data?: unknown } | null;
+    checkSeal(name, sealed, MAX_SEALED);
+    const notSealed = () => new Error("That is not sealed data of this vault's.");
+    let block: { version: number; nonce: Uint8Array; ciphertext: Uint8Array };
     try {
-        file = JSON.parse(new TextDecoder().decode(sealed));
+        // (The record and nothing beside it: a member more than its three is refused, not passed over.)
+        block = VaultEnvelope.decode(sealed, { rejectUnknown: true });
     } catch {
-        file = null;
+        // (In these words only: what the reader says of the bytes is not passed on.)
+        throw notSealed();
     }
-    if (!file || file.v !== 1 || file.alg !== "A256GCM" || typeof file.nonce !== "string" || !/^[0-9a-f]{24}$/.test(file.nonce) || typeof file.data !== "string" || !/^([0-9a-f]{2})+$/.test(file.data))
-        throw new Error("That is not sealed data of this vault's.");
+    if (block.version !== SEAL_VERSION || block.ciphertext.length < SEAL_TAG) throw notSealed();
     const aad = sealAad(bytesToHex(await chainId()), account, app, name);
     try {
-        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: hexToBytes(file.nonce) as BufferSource, additionalData: aad as BufferSource }, await sealKey(key, "decrypt"), hexToBytes(file.data) as BufferSource));
+        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: block.nonce as BufferSource, additionalData: aad as BufferSource }, await sealKey(key, "decrypt"), block.ciphertext as BufferSource));
     } catch {
         throw new Error("That was not sealed for this app and account, or it was changed.");
     }
