@@ -524,6 +524,10 @@ BY_THIS_ALONE = " Nothing else would refuse it: this question alone stands in it
 STAND_IN = (" The sub-account's own auth service is a stand-in of the test that says yes: no "
             "auth service of the tree takes it that a sub-account acts as its primary "
             "(canActAsSys).")
+# An action that is run as the primary and refuses ITSELF: the service whose action it is, and
+# its words. STATED, as the answers are: they are that service's own.
+OWNED = "an account the primary owns, which is under auth-delg"
+NOT_COVERED = ("auth-delg", "the owner's authorization does not cover <action>")
 BY_AUTH_SERVICE = [
     ("Q01", U_ANY, ELSEWHERE, None, ENOUGH,
      "auth-any asks nothing of anybody."),
@@ -591,6 +595,19 @@ BY_AUTH_SERVICE = [
      "file store asks for it). Sent by the sub-account it would be the primary's consent, "
      "and the next action of the transaction, of any sender, would give the primary that "
      "code. Refused the same way, and the transaction with it."),
+    ("Q17", U_SIG, "auth-delg", "actAs", ENOUGH,
+     "THE ONE THING THE PRIMARY'S ACTIVE KEY REACHES AND ITS SUB-ACCOUNT DOES NOT: "
+     + OWNED + ". The action is actAs for that account, of one action of another service. "
+     "auth-sig keeps actAs for no key and says that the primary's own word is enough for it, "
+     "so the action is run as the primary, the owner. It is refused by the action itself: "
+     "actAs asks who decides for the owner whether the KEYS OF THE TRANSACTION cover the "
+     "action it is to send (checkAuthSys, with the claims of the transaction), and a "
+     "sub-account's transaction has none of the primary's. THE REFUSAL RESTS ON THAT ONE "
+     "CALL. A road for an owner that has no keys (a shared account), built on the sender's "
+     "word in its place, would open every account the primary owns to the sub-account, the "
+     "actions that change who controls those accounts too: auth-delg decides for an owned "
+     "account, and runs what it sends with nobody else asked. Sent by the primary itself, "
+     "with its key, the same action is run.", NOT_COVERED),
 ]
 
 
@@ -1053,7 +1070,11 @@ NOTE = [
     "run as `runsAs`, or `refused` with these words and nothing is changed. `note` says why "
     "the service answers so, and what else would refuse the action. Three cases are of a "
     "service that holds the privilege (`staged-tx`, and `setcode` twice): each is refused "
-    "whatever the answer.",
+    "whatever the answer. Where a case has `refusedBy`, the action was run as the primary "
+    "and refused itself: the words are those of the service `refusedBy` names, with "
+    "`<action>` for the service and the action it was to send, the way that service writes "
+    "them. In that case the primary owns one more account, which is under auth-delg, and "
+    "the action is auth-delg's actAs for that account, of one action of another service.",
     "A case of `setActAsBy` is one setActAs(`child`, true, ..) for a sub-account whose own "
     "auth service takes it (a stand-in of the test, as in `byAuthService`), sent by its "
     "primary account `sender`, which is under the auth service `under`, on a chain of its own "
@@ -1195,8 +1216,8 @@ def file_bytes():
             case["runsAs"] = answer[1]
         sends.append(case)
     by_service = []
-    for name, under, to, action, own, why in BY_AUTH_SERVICE:
-        assert under in UNDER and own in (ENOUGH, NOT_ENOUGH)
+    for name, under, to, action, own, why, *itself in BY_AUTH_SERVICE:
+        assert under in UNDER and own in (ENOUGH, NOT_ENOUGH) and len(itself) <= 1
         assert to not in BY_NAME and (to == ELSEWHERE) == (action is None)
         case = {"case": name, "sender": ITS_SUB, "under": under, "to": to}
         if action is not None:
@@ -1208,6 +1229,11 @@ def file_bytes():
             assert (answer[1] == NOT_FOR_ONE_THAT_ACTS) == under_the_floor(to)
             assert under_the_floor(to) or own == NOT_ENOUGH
             case["refused"] = answer[1]
+        elif itself:
+            # Run as the primary, and refused by the action itself
+            assert answer == ("runs", THE_PRIMARY) and itself[0][0] == to
+            case["refused"] = itself[0][1]
+            case["refusedBy"] = itself[0][0]
         else:
             assert answer == ("runs", THE_PRIMARY)
             case["runsAs"] = answer[1]

@@ -5503,6 +5503,22 @@ fn the_small_services_answer() {
 /// to both. The transaction is refused in the words of the floor, and the
 /// primary has no code after it.
 ///
+/// AN ACCOUNT THE PRIMARY OWNS (Q17) is the one thing the primary's active
+/// key reaches and its sub-account does not. The primary, under
+/// `auth-sig`, owns `ownedone`, which is under `auth-delg`. The primary
+/// itself, with its key, sends `auth-delg::actAs(ownedone, [ownedone ->
+/// who::tell])`, and `who` is told by `ownedone`: the road is open to the
+/// owner's key. The sub-account sends the same: `auth-sig` says that the
+/// primary's own word is enough for `actAs`, the action is run as the
+/// primary, and it refuses itself, in `auth-delg`'s words. THE REFUSAL
+/// RESTS ON ONE CALL: `actAs` asks who decides for the owner whether the
+/// keys of the TRANSACTION cover the action (`checkAuthSys`, with the
+/// transaction's claims), and the sub-account's transaction has none of
+/// the primary's. A road for an owner that has no keys (a shared account;
+/// `actAs` says it is not built yet), built on the sender's word in the
+/// place of that call, would open every account the primary owns to the
+/// sub-account, the actions that change who controls them too.
+///
 /// NO CODE FOR THE PRIMARY (Q15, Q16): `setcode::setCode` for the primary
 /// itself, and `setcode::authCode`, the primary's consent to code. Each is
 /// refused in the words of the floor, and `auth-sig` says of each that
@@ -5521,7 +5537,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             .collect::<Vec<_>>(),
         [
             "Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12",
-            "Q13", "Q14", "Q15", "Q16"
+            "Q13", "Q14", "Q15", "Q16", "Q17"
         ],
         "the cases this test is known to run"
     );
@@ -5547,8 +5563,11 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
     let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
     const OWNER: &str = "theowner";
     const OTHER: &str = "mallory";
+    // (an account the primary owns)
+    const OWNED: &str = "ownedone";
+    let tell = MethodNumber::from("tell");
     let mut used = std::collections::BTreeSet::new();
-    let (mut run, mut refused) = (0, 0);
+    let (mut run, mut refused, mut by_the_action) = (0, 0, 0);
     let mut wrong: Vec<String> = Vec::new();
 
     for case in cases {
@@ -5683,8 +5702,64 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         // The action
         let to = text(case, "to");
         let named = case.get("action").map(|name| name.as_str().unwrap());
+        // (the service whose own words refuse an action that is run)
+        let itself = case.get("refusedBy").map(|by| by.as_str().unwrap());
+        let acts_for = |sender: AccountNumber| Action {
+            sender,
+            service: account("auth-delg"),
+            method: MethodNumber::from("actAs"),
+            rawData: psio::to_pssz(&(
+                account(OWNED),
+                vec![Action {
+                    sender: account(OWNED),
+                    service: account("who"),
+                    method: tell,
+                    rawData: Vec::new().into(),
+                }],
+            ))
+            .into(),
+        };
+        if (to.as_str(), named) == ("auth-delg", Some("actAs")) {
+            // The account the primary owns ...
+            assert_eq!(under, "auth-sig", "{id}");
+            plain_account(&mut chain, &mut now, OWNED);
+            for (service, method, args) in [
+                ("auth-delg", "setOwner", psio::to_pssz(&(primary,))),
+                (
+                    "accounts",
+                    "setAuthServ",
+                    psio::to_pssz(&(account("auth-delg"),)),
+                ),
+            ] {
+                assert_eq!(
+                    by_itself(&mut chain, &mut now, action(OWNED, service, method, args)),
+                    Ok(Vec::new()),
+                    "{id}"
+                );
+            }
+            assert_eq!(
+                stored_account_row(&chain, account(OWNED))
+                    .unwrap()
+                    .authService,
+                account("auth-delg"),
+                "{id}"
+            );
+            // ... which the primary itself acts for, with its key: the
+            // action it sends as the owned account is run as that account
+            let (proofs, answer, _, trace) = run_all_traced(
+                &mut chain,
+                &mut now,
+                &mut nonce,
+                k1,
+                vec![acts_for(primary)],
+                &[&key],
+            );
+            assert_eq!((proofs, answer), (Ok(()), Ok(Vec::new())), "{id}");
+            assert_eq!(callers_of(&trace, "who"), [(account(OWNED), tell)], "{id}");
+        }
         let (service, method, data): (&str, &str, Vec<u8>) = match (to.as_str(), named) {
             ("another service", None) => ("who", "tell", Vec::new()),
+            ("auth-delg", Some("actAs")) => ("auth-delg", "actAs", acts_for(sub).rawData.to_vec()),
             ("auth-sig", Some("setActive")) => {
                 ("auth-sig", "setActive", psio::to_pssz(&(other.spec(),)))
             }
@@ -5759,7 +5834,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             "{id}"
         );
         assert_eq!(
-            service != "who" && !under_floor,
+            service != "who" && !under_floor && itself.is_none(),
             owner_before.authService == account(service),
             "{id}"
         );
@@ -5839,6 +5914,16 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         // (a case that is not as the file says is named with the others
         // that are not, at the end)
         let expected = match case.get("refused") {
+            Some(words) if itself.is_some() => {
+                // (run as the primary, and refused by the action itself,
+                // in the words of its service: the primary's own word was
+                // enough, and nobody else was in the way)
+                assert!(enough && !under_floor, "{id}");
+                assert_eq!(itself, Some(service), "{id}");
+                refused += 1;
+                by_the_action += 1;
+                Err(words.as_str().unwrap().replace("<action>", "who::tell"))
+            }
             Some(words) => {
                 // (by the floor where the service holds the privilege,
                 // whatever the answer; else by the answer)
@@ -5871,7 +5956,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         unders.len(),
         "every primary is the primary of some case"
     );
-    assert_eq!((run, refused), (4, 12));
+    assert_eq!((run, refused, by_the_action), (4, 13, 1));
 }
 
 /// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY CAN NEVER GIVE THE PRIMARY CODE:
@@ -15635,6 +15720,24 @@ fn run_all_emitting(
     Result<Vec<Vec<u8>>, String>,
     Vec<psinode_native::block_context::EmittedEvent>,
 ) {
+    let (proofs, answers, events, _) = run_all_traced(chain, now, nonce, named, actions, keys);
+    (proofs, answers, events)
+}
+
+/// [`run_all_emitting`], and the trace of the transaction.
+fn run_all_traced(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    named: psibase::Checksum256,
+    actions: Vec<Action>,
+    keys: &[&Key],
+) -> (
+    Result<(), String>,
+    Result<Vec<Vec<u8>>, String>,
+    Vec<psinode_native::block_context::EmittedEvent>,
+    psibase::TransactionTrace,
+) {
     *now += 1;
     *nonce += 1;
     let bc = chain.block_at(*now);
@@ -15660,7 +15763,7 @@ fn run_all_emitting(
     });
     let events = bc.events.borrow().clone();
     chain.finish(bc);
-    (proofs, answers, events)
+    (proofs, answers, events, trace)
 }
 
 // A KEY IS STORED WITH THE ID OF ITS CHECKER'S CODE, and a claim counts for
