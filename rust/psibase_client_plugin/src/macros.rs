@@ -123,7 +123,8 @@ macro_rules! __result {
 /// number written is [`CONTRACT_STREAMS`](crate::CONTRACT_STREAMS), as a
 /// literal: any other number does not compile, so a source written for an
 /// older contract is not built as a module of this one by being built
-/// again.
+/// again. (`contract: 6` with one of the three parts missing or out of
+/// place does not compile either, and is told so: not told its number.)
 #[macro_export]
 macro_rules! export {
     (
@@ -162,6 +163,20 @@ macro_rules! export {
             interfaces: [$($interface),*],
             tables: [$($table),*],
         }
+    };
+    // `contract: 6` is said and what follows it is not the three parts:
+    // the number is right, so the words are about the rest. (Without this
+    // arm such a source fell to the next one and was told to write the
+    // `contract: 6` it has.)
+    (
+        contract: 6,
+        $($rest:tt)*
+    ) => {
+        ::core::compile_error!(
+            "export!: `contract: 6` is right; after it come `interfaces: [..]`, \
+             `tables: [..]` and `dispatch: ..`, each once and in that order, and \
+             one of them is missing, misspelled or out of place"
+        );
     };
     (
         contract: $other:literal,
