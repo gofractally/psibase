@@ -283,17 +283,18 @@ fn an_argument_a_step_does_not_say_as_such_is_refused() {
             [named("share", Argument::Whole(whole))]
         );
     }
-    for (value, what) in [
-        ("0.5", "a number that is not a whole number"),
-        ("1e3", "a number that is not a whole number"),
-        ("inf", "a number that is not a whole number"),
-        ("nan", "a number that is not a whole number"),
-        ("[1979-05-27]", "a date or a time"),
-        ("07:32:00", "a date or a time"),
-    ] {
+    // (`1e3` and `2.0` are whole and are not written as whole numbers)
+    for value in ["0.5", "1e3", "2.0", "inf", "nan"] {
         assert_eq!(
             refused(&with(value)),
-            format!("app.toml line 5: [[install]] arguments: `share` holds {what}, which a step does not say as such: write it as a text in quotes"),
+            "app.toml line 5: [[install]] arguments: `share` holds a number that is not written as a whole number, which a step does not say as such: write a whole number with no point and no exponent, and any other as a text in quotes",
+            "{value}"
+        );
+    }
+    for value in ["[1979-05-27]", "07:32:00"] {
+        assert_eq!(
+            refused(&with(value)),
+            "app.toml line 5: [[install]] arguments: `share` holds a date or a time, which a step does not say as such: write it as a text in quotes",
             "{value}"
         );
     }
@@ -345,6 +346,30 @@ fn a_text_is_printed_with_no_character_that_moves_the_cursor() {
         "{said}"
     );
     assert_eq!(said.matches(['\u{1b}', '\r']).count(), 0, "{said}");
+
+    // (and none that turns the reading order, in the plan's lines and in
+    // the psibase.json under them: the file holds each as its escape)
+    let turned = "pays \u{202e}seef\u{2069} \u{200f}\u{061c}\u{2028}";
+    let app = taken(&format!("{APP}[dependencies]\ntokens = \"{turned}\"\n"));
+    assert!(app
+        .dependencies
+        .iter()
+        .any(|needs| needs.account == "tokens" && needs.reason == turned));
+    let said = plan(&app);
+    assert!(
+        said.contains("\"reason\": \"pays \\u202eseef\\u2069 \\u200f\\u061c\\u2028\""),
+        "{said}"
+    );
+    assert!(
+        said.contains("pays \\u{202e}seef\\u{2069} \\u{200f}\\u{61c}\\u{2028}"),
+        "{said}"
+    );
+    assert_eq!(
+        said.matches(|c: char| turned.contains(c) && !c.is_ascii())
+            .count(),
+        0,
+        "{said}"
+    );
     assert_eq!(
         refused(&format!(
             "{APP}[[install]]\nmethod = \"init\"\n\"wh\\u001ben\" = 1\n"
@@ -364,8 +389,9 @@ fn an_app_with_no_account_has_no_step() {
 }
 
 /// A STEP SENT TO AN ACCOUNT OF THE APP IS SENT TO CODE THE APP HAS: the
-/// app's own account is the code of `[service]`, `+1` of `[query]`. A step
-/// to another app's account is that app's to answer.
+/// app's own account is the code of `[service]`, `+1` of `[query]`,
+/// `+<N+1>` of `[index.N]` and `+255` of `[validate]`. A step to another
+/// app's account is that app's to answer.
 #[test]
 fn a_step_to_an_account_of_the_app_is_sent_to_code_it_has() {
     let files = ["query/q.cpp", "site/index.html"];
@@ -377,11 +403,11 @@ fn a_step_to_an_account_of_the_app_is_sent_to_code_it_has() {
     let step = "[[install]]\nmethod = \"init\"\n";
     assert_eq!(
         read(&format!("account = \"chat\"\n[pages]\n{step}")),
-        Err("app.toml line 3: this install step is sent to chat, an account of this app, and no part of the app is that account's code: [service] is the code of the app's own account, [query] of +1".to_string())
+        Err("app.toml line 3: this install step is sent to chat, which is read as an account of this app, and no part of the app is that account's code ([service] is the app's own account, [query] is +1, [index.N] is +<N+1>, [validate] is +255)".to_string())
     );
     assert_eq!(
         read(&format!("account = \"chat\"\n[query]\n{step}service = \"chat+2\"\n")),
-        Err("app.toml line 3: this install step is sent to chat+2, an account of this app, and no part of the app is that account's code: [service] is the code of the app's own account, [query] of +1".to_string())
+        Err("app.toml line 3: this install step is sent to chat+2, which is read as an account of this app, and no part of the app is that account's code ([service] is the app's own account, [query] is +1, [index.N] is +<N+1>, [validate] is +255)".to_string())
     );
     assert_eq!(
         read(&format!(
@@ -395,6 +421,29 @@ fn a_step_to_an_account_of_the_app_is_sent_to_code_it_has() {
                 "account = \"chat\"\n[pages]\n{step}service = \"{other}\"\n"
             )),
             Ok(other.to_string())
+        );
+    }
+
+    let files = ["index3/i.cpp", "validate/v.cpp", "site/index.html"];
+    let sent = |service: &str| {
+        app_reader::read(
+            format!("account = \"chat\"\n[index.3]\n[validate]\n{step}service = \"{service}\"\n")
+                .as_bytes(),
+            files,
+            &no_text,
+        )
+        .map(|app| app.install[0].service.clone())
+        .map_err(|fault| fault.to_string())
+    };
+    for has in ["chat+4", "chat+255"] {
+        assert_eq!(sent(has), Ok(has.to_string()));
+    }
+    // (what follows the `+` is compared as written: no sub-account is
+    // written `+`, `+04` or `+3`, the number of the table)
+    for has_not in ["chat", "chat+1", "chat+3", "chat+", "chat+04"] {
+        assert_eq!(
+            sent(has_not),
+            Err(format!("app.toml line 4: this install step is sent to {has_not}, which is read as an account of this app, and no part of the app is that account's code ([service] is the app's own account, [query] is +1, [index.N] is +<N+1>, [validate] is +255)")),
         );
     }
 }
@@ -540,6 +589,43 @@ fn the_manifest_is_at_most_so_many_bytes() {
     taken(&format!("{APP}{}", step.repeat(3)));
     assert!(refused(&format!("{APP}{}", step.repeat(4)))
         .starts_with("app.toml: the psibase.json of this description comes to "));
+}
+
+/// A STEP AT THE MOST, AND WHAT THE READER WRITES OF IT, ARE TWO FILES
+/// (`tests/step-at-the-most/`): the description of one step of exactly
+/// [`MOST_STEP_BYTES`] bytes whose arguments go [`MOST_NESTING`] deep, and
+/// its `psibase.json`, byte for byte. Whoever else measures a step reads
+/// the same two files, so the measures cannot part unseen.
+#[test]
+fn a_step_at_the_most_is_written_as_the_file_beside_it() {
+    const DESCRIPTION: &str = include_str!("step-at-the-most/app.toml");
+    const WRITTEN: &str = include_str!("step-at-the-most/psibase.json");
+    assert_eq!(manifest(&taken(DESCRIPTION)), WRITTEN);
+
+    // (the step, from its opening brace to its closing one, in bytes:
+    // it holds characters of more than one byte, and escapes)
+    let step = WRITTEN
+        .split_once("    \"install\": [\n        ")
+        .and_then(|(_, steps)| steps.strip_suffix("\n    ]\n}\n"))
+        .expect("the file ends with its one step");
+    assert_eq!(step.len(), MOST_STEP_BYTES);
+    assert!(step.chars().count() < step.len());
+    assert!(step.starts_with('{') && step.ends_with("        }"));
+
+    assert_eq!(
+        refused(&DESCRIPTION.replacen("fill = \"m", "fill = \"mm", 1)),
+        "app.toml line 13: this install step comes to 4097 bytes as psibase.json says it, and a step is at most 4096"
+    );
+    for (innermost, deeper, line, name) in [
+        ("[1, \"x\"]", "[[1, \"x\"]]", 23, "deep"),
+        ("[\"eight\"]", "[[\"eight\"]]", 24, "d"),
+    ] {
+        assert_eq!(DESCRIPTION.matches(innermost).count(), 1);
+        assert_eq!(
+            refused(&DESCRIPTION.replacen(innermost, deeper, 1)),
+            format!("app.toml line {line}: [[install]] arguments: `{name}` holds lists and tables more than {MOST_NESTING} deep")
+        );
+    }
 }
 
 /// A DESCRIPTION IS AT MOST [`MOST_DESCRIPTION_BYTES`] BYTES. One that is
