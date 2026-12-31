@@ -330,7 +330,9 @@ mod service {
     /// The account's auth service decides whether it is sent, as for
     /// any action of the account; the account's owner sends it through
     /// `transact::asOwner`, and so takes the account back from an auth
-    /// service that would refuse.
+    /// service that would refuse. A sub-account that acts as the
+    /// account never sends it: no action of this service is run on
+    /// such a send.
     ///
     /// The record the new auth service keeps for the account is in force
     /// from then on, whoever wrote it, and code the account runs can set

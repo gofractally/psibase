@@ -559,6 +559,10 @@ mod service {
     /// * that account has an owner, whose claim the transaction carries
     /// * that account is not held (`accounts::freeze`)
     ///
+    /// A sub-account that acts as its primary account does not reach
+    /// it, whatever its transaction carries: no action of this service
+    /// is run on such a send.
+    ///
     /// The service `action` is sent to learns that it runs for the
     /// owner from [callFrame](Self::callFrame). What that service calls
     /// in turn runs as any call does.
