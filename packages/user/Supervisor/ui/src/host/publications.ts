@@ -234,6 +234,12 @@ const WRITTEN: ReadonlyMap<bigint, string> = new Map([
 /** What was added to one transaction: the actions, and which rows they are for. */
 export type Suffix = { actions: Action[]; /** The account's older key roots ride (`set`). */ roots?: boolean; account: boolean; app?: string; /** The app whose page's transaction carries them. */ carrier: string };
 const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
+/**
+ * A READ OF ONE OF THE DEVICE'S MARKS FAILED: the store's failure, with the store's words as its message. Made where
+ * a mark is read (`markAt`) and nowhere else, so that whoever catches a failure can tell this one from any other,
+ * wherever in a call it came.
+ */
+class MarkUnread extends Error {}
 
 export class Publications<Page = unknown> {
     /** An app's row that is to ride that app's next transaction, and of which kind. */
@@ -299,10 +305,17 @@ export class Publications<Page = unknown> {
     /**
      * REJECTS WHERE THE READ FAILS, in the store's words: A MARK THAT COULD NOT BE READ IS NOT "NO MARK" (the row may
      * be one the person removed). So `asked` fails as its call's failure, keeping the wish for the next read of that
-     * mark (`unmet`), and `suffix`, which reads its marks at its start, adds nothing and says nothing.
+     * mark (`unmet`), and `suffix` adds nothing and says nothing, whichever of its reads of a mark it was. THE
+     * FAILURE IS KNOWN AS A MARK'S READ (`MarkUnread`): every read of a mark for a publication is made here.
      */
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
-        return markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key), this.deps.now());
+        let kept: Uint8Array | null;
+        try {
+            kept = await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key);
+        } catch (e) {
+            throw new MarkUnread(String((e as Error)?.message ?? e));
+        }
+        return markOf(kept, this.deps.now());
     }
     private async setMarkAt(key: Uint8Array, mark: Mark | undefined): Promise<void> {
         try {
@@ -420,7 +433,7 @@ export class Publications<Page = unknown> {
         if (app === KEY_ROOTS_APP || accountNumber(app) === undefined) return "untold";
         let mark: Mark | undefined;
         try {
-            mark = markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+            mark = await this.mark(app);
         } catch {
             return "untold";
         }
@@ -486,11 +499,10 @@ export class Publications<Page = unknown> {
      * A PUBLICATION THAT WAS DUE AND DOES NOT RIDE IS SAID (`waits`, once for a reason), never passed over in
      * silence; and it is due again with the next transaction.
      *
-     * THE ONE CASE IN WHICH A TRANSACTION ADDS NOTHING WITHOUT A WORD: one of the device's marks, read at the start,
-     * COULD NOT BE READ. Whether a publication was due is not known then (the rows may be published long since, or
-     * the app's key one the person removed), so neither "one waits" nor "one rides" is said, and what was said
-     * before stays said. The store's words go to the log. (A mark that is read again later in the call and fails
-     * THEN is a failure like any other: said `failed`.)
+     * THE ONE CASE IN WHICH A TRANSACTION ADDS NOTHING WITHOUT A WORD: one of the device's marks COULD NOT BE READ,
+     * at the start of the call or where one is read again later in it (`MarkUnread`). Whether a publication was due
+     * is not known then (the rows may be published long since, or the app's key one the person removed), so neither
+     * "one waits" nor "one rides" is said, and what was said before stays said. The store's words go to the log.
      */
     async suffix(app: string, count: number, allowed: boolean, page?: Page): Promise<Suffix> {
         try {
@@ -498,19 +510,14 @@ export class Publications<Page = unknown> {
             // (A network with no key directory: nothing is read, no vault is asked, nothing is added.)
             if (this.noDirectory) return NOTHING;
             const kind = this.pending.get(app);
-            const marks = await Promise.all([
+            // (One of them that cannot be read: `MarkUnread`, caught below.)
+            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = await Promise.all([
                 this.mark(ACCOUNT_MARK),
                 this.markAt(accountFailedKey(app)),
                 kind === undefined ? undefined : this.mark(app),
                 this.markAt(ROOTS_MARK_KEY),
                 this.markAt(rootsFailedKey(app)),
-            ]).catch((e: unknown) => {
-                // (ONE OF THEM COULD NOT BE READ: nothing is added, and NOTHING IS SAID; the store's words go to the log.)
-                this.deps.log?.(`publication: nothing added (a mark could not be read: ${String((e as Error)?.message ?? e)})`);
-                return undefined;
-            });
-            if (!marks) return NOTHING;
-            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = marks;
+            ]);
             // (A WISH KEPT WHILE THE APP'S MARK COULD NOT BE READ MEETS ITS MARK HERE, as `asked` says: dropped at
             // any mark but `failed`; at `failed` and at none it stays queued, and `wantKey` below decides as for any.)
             if (this.unmet.delete(app) && appMark !== undefined && appMark.what !== "failed") this.pending.delete(app);
@@ -575,7 +582,11 @@ export class Publications<Page = unknown> {
             this.say("", app, page);
             return { actions: riding, ...(roots2 ? { roots: true } : {}), account: account2, ...(key2 ? { app } : {}), carrier: app };
         } catch (e) {
-            this.deps.log?.(`publication: nothing added (${String((e as Error)?.message ?? e)})`);
+            const words = String((e as Error)?.message ?? e);
+            // (A MARK COULD NOT BE READ, wherever in the call: nothing is added, and NOTHING IS SAID; the store's
+            // words go to the log.)
+            if (e instanceof MarkUnread) return this.deps.log?.(`publication: nothing added (a mark could not be read: ${words})`), NOTHING;
+            this.deps.log?.(`publication: nothing added (${words})`);
             this.say(WAITS.failed, app, page);
             return NOTHING;
         }

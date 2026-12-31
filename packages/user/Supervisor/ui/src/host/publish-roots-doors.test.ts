@@ -424,6 +424,22 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         ]);
     });
 
+    // A MARK IS READ AGAIN LATER IN A TRANSACTION'S CALL: the account's, once the directory has answered, before
+    // what the directory holds is marked. A read that fails THERE is the same case as one that fails at the start.
+    it.each([
+        ["this vault's own key", FIRST],
+        ["a key this vault does not make", hexOf(another(FIRST))],
+    ])("A MARK THAT IS READ AT THE START AND CANNOT BE READ LATER IN THE CALL (the directory holds %s for the account): nothing is added and NOTHING IS SAID, and the store's words are logged as a mark's", async (_holds, firstContact) => {
+        const d = device();
+        const store = d.store("alice");
+        const WORDS = "the tables of this test could not be read";
+        // (The account's mark: read at the start, and its SECOND read fails.)
+        let reads = 0;
+        const h = hostOver({ get: (...read) => (String(read[2]) === String(markKey(ACCOUNT_MARK)) && ++reads === 2 ? Promise.reject(new Error(WORDS)) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        h.world.firstContact = firstContact;
+        expect([await h.added("shop"), reads, h.waited, h.unadded]).toEqual([[], 2, [], [unreadLine(WORDS)]]);
+    });
+
     it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {
         const d = device();
         // Apps' marks, every second one a removal and the others a key of another passkey; and beside them the
