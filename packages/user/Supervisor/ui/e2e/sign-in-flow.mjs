@@ -64,7 +64,16 @@ import {
 // and of a name that is stored hashed the subject is `#` and thirteen characters, never the name: of names drawn at
 // random about one in four is such a name. In the tree the coder is taken from where it is; run from a flat copy,
 // names.mjs is beside this script AS A LINK to the tree's file (not a copy: it reads the tree's coder).
-const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+/**
+ * THE FILE BESIDE THE SCRIPT IS TAKEN ONLY WHERE THE TREE'S IS NOT THERE: what an import of the tree's file failed
+ * with is handed on (thrown again) unless it is the import's own code for a module that is not found. With every
+ * failure taken for that, a file that is there and could not be read as a module was reported as a file missing
+ * beside the script.
+ */
+const notThere = (e) => {
+    if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+};
+const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch((e) => (notThere(e), import("./names.mjs")));
 const A = process.argv[3] ?? readableName("fa1");
 const B = process.argv[4] ?? readableName("fb1");
 const C = process.argv[5] ?? readableName("fc1");
@@ -136,8 +145,8 @@ const DEV_PROVIDER = await (async () => {
 // THE DATABASE OF THE CLIENT PLUGINS' TABLES, ITS VERSION AND ITS ONE STORE, as the host names them: the host's own
 // constants (src/host/storage-keys.ts, which imports nothing), handed into the page as values. In the tree the file is
 // taken from where it is; run from a flat copy, storage-keys.ts is beside this script AS A LINK to the tree's file, as
-// names.mjs is.
-const { HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS } = await import("../src/host/storage-keys.ts").catch(() => import("./storage-keys.ts"));
+// names.mjs is (and taken only where the tree's is not there: `notThere`).
+const { HOST_TABLES_DB, HOST_TABLES_VERSION, HOST_TABLES_ROWS } = await import("../src/host/storage-keys.ts").catch((e) => (notThere(e), import("./storage-keys.ts")));
 
 const signOutEverywhere = async (p) => {
     await p.page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/`);
