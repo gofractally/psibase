@@ -128,12 +128,12 @@ const made = ({ compiler = false } = {}) => {
     /** The plugin makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
     const call = (method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false,method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /** The plugin dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
     const dropped = (id: number) =>
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: true,method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
     /** The plugin answers the page's live query `request` (the broker's number of it) with `answer`, as of `block`. */
     const shows = (request: number, block: number, answer: Uint8Array) =>
         inner.process({ ...nothing, error: null, request: 0, outside: [{ to: `${APP}/view`, from: APP, inReplyTo: request, method: "next", json: "null", live: { block, pending: false, followed: true, answer } }] } as unknown as Outcome);

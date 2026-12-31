@@ -121,7 +121,7 @@ const made = ({ user = "alice", compiler = false } = {}) => {
             },
         });
     let last = 100;
-    const hostCall = (id: number, method: string, json: string, notification: boolean) => ({ id, from: APP, app: APP, origin: APP, root: 0, notification,method, json }) as unknown as HostCall;
+    const hostCall = (id: number, method: string, json: string, notification: boolean) => ({ id, from: APP, app: APP, origin: APP, root: 0, notification, method, json }) as unknown as HostCall;
     /** The plugin's call to subscribe to `text`, OF ITS OWN ACCORD (no page's call is at its root). */
     const subscribes = (text: string) => hostCall(++last, "subscribe", JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(text)) } }), false);
     /** The broker's word that the plugin let go of the stream of `call`. */

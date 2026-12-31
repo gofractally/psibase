@@ -75,7 +75,7 @@ const made = (options: { user?: string; door?: boolean } = {}) => {
         const id = ++last;
         let root = 0;
         if (page) inner.open.set((root = ++roots), { channel: { app: page, send: () => undefined } as unknown as Channel, id: 1 });
-        inner.hostCall({ id, from, app: from, origin: page ?? from, root, notification,method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from, app: from, origin: page ?? from, root, notification, method, json: JSON.stringify(args) } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

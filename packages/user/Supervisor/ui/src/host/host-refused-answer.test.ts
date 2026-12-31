@@ -91,7 +91,7 @@ const made = () => {
     /** The plugin of `app` makes a host call, of its own accord. */
     const call = (app: string, method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false,method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /** The node says `message` on the socket. */

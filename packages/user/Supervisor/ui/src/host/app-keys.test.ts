@@ -39,7 +39,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withD
     /** The plugin of `app` asks, in a chain no page started (a subscription's update): root 0. */
     const ask = async (app: string, method: string, args: object, notification = false) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification,method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification, method, json: JSON.stringify(args) } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
