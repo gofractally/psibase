@@ -8,7 +8,7 @@ import { KIND, type Says, bytesOf } from "@/lib/plugin";
 import type { Candidate } from "@/lib/types";
 import { accountOf, fingerprint, refusalWords, sameAccount, sameBytes, versionOf, when } from "@/lib/words";
 
-const NODE_TEXT = "Your node holds the block key. Its admin page gives one text that carries the key and the proof that the node holds it. Paste it here; no key is typed by hand.";
+const NODE_TEXT = "Your node holds the block key. Asked with the command psibase prove-key, it gives one text that carries the key and the proof that it holds it. Paste that text here; no key is typed by hand.";
 const PASTE = "Paste the text your node gives for its key";
 
 const keyLine = (read: { key_id: Uint8Array | string }) => `Read from your node's text: the key ${fingerprint(bytesOf(read.key_id))}.`;
