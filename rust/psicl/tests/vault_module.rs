@@ -18,8 +18,17 @@
 //! knows and what to do next. Shown with the module given through two
 //! named pipes, one that the process reads and one that the asking
 //! psicl's look reads: whoever reads a pipe waits there until this test
-//! writes, so the test says which of the two goes on first, and nothing
-//! is ordered by time.
+//! writes, so the test says which of the two goes on first.
+//!
+//! ONE ORDER IS BY TIME, and it is psicl's own: the asking psicl tries
+//! the socket for five seconds before its look. Within them the process
+//! it started must be waiting at its pipe, and this test must have
+//! turned the module's name to the other pipe. Where the process needs
+//! longer to reach its read (a machine under load), the look reads at
+//! the process's pipe. A test here is then red at one of its deadlines,
+//! and the words of that red name whoever the test was waiting for
+//! there, not this: such a red says that this order was lost, and
+//! nothing of psicl. Neither test passes that way.
 //!
 //! FAULTS CAUGHT (planted, seen to fail here, then removed): the number not
 //! looked at; a module with no `form` counted as this psicl's; the number
@@ -28,7 +37,8 @@
 //! words not carried to the psicl that started the process; the process
 //! giving a number of its own; the socket not tried again after the look;
 //! the last words asking after a module that was found; the last words
-//! saying that the process did not start, and naming no next step.
+//! saying that the process did not start, and naming no next step; a
+//! folder that is already there taken for a test's home.
 use psio::{PsszPack, PsszUnpack};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -152,7 +162,16 @@ impl Run {
     fn empty(tag: &str) -> Run {
         // (A short path: a socket's name is at most about a hundred bytes.)
         let home = PathBuf::from(format!("/tmp/psicl-vm-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        // THE HOME IS OF THIS TEST'S MAKING, OR THERE IS NO RUN. A folder that is already there is not: it
+        // is refused in words, and no `Run` is made of it, so nothing in it is removed when the test ends.
+        match std::fs::create_dir(&home) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => panic!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                home.display()
+            ),
+            Err(error) => panic!("{}: {error}", home.display()),
+        }
         Run {
             home,
             served: None,
@@ -307,6 +326,35 @@ impl Drop for Run {
         let _ = std::fs::remove_dir(self.home.join("keys"));
         let _ = std::fs::remove_dir(&self.home);
     }
+}
+
+/// A FOLDER THAT IS ALREADY THERE IS NOT OF A TEST'S MAKING: no run is
+/// made in it, in words that name it, and it is left as it is. (The
+/// folder here is this test's own: made a line before, and removed by
+/// this test.)
+/// FAULT CAUGHT: a folder that is already there taken for the home (it
+/// is then emptied of the names a run removes, and removed, when the
+/// test ends).
+#[test]
+fn a_home_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
+    let home = PathBuf::from(format!("/tmp/psicl-vm-there-{}", std::process::id()));
+    std::fs::create_dir(&home).unwrap();
+    let refused = std::panic::catch_unwind(|| drop(Run::empty("there")));
+    let said = refused
+        .err()
+        .and_then(|why| why.downcast_ref::<String>().cloned());
+    let left = home.is_dir();
+    let _ = std::fs::remove_dir(&home);
+    assert_eq!(
+        (said, left),
+        (
+            Some(format!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                home.display()
+            )),
+            true
+        )
+    );
 }
 
 #[test]

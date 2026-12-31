@@ -4599,6 +4599,47 @@ pub(crate) mod tests {
         tidy(&dir);
     }
 
+    /// A folder of a test's own making at `dir`. One that is already there
+    /// is not of the test's making: it is refused in words and left as it
+    /// is, and the test that asked does not run in it.
+    fn made(dir: std::path::PathBuf) -> std::path::PathBuf {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => panic!(
+                "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                dir.display()
+            ),
+            Err(error) => panic!("{}: {error}", dir.display()),
+        }
+    }
+
+    /// A FOLDER THAT IS ALREADY THERE IS NOT OF A TEST'S MAKING ([`made`]):
+    /// it is refused in words that name it, and left. (The folder here is
+    /// this test's own: made a line before, and removed by this test.)
+    /// FAULT CAUGHT: a folder that is already there taken for the test's
+    /// home (what the test removes when it ends is then removed there).
+    #[test]
+    fn a_tests_folder_that_is_already_there_is_refused_in_words_and_left_as_it_is() {
+        let dir = std::path::PathBuf::from(format!("/tmp/psicl-vv-there-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let refused = std::panic::catch_unwind(|| made(dir.clone()));
+        let said = refused
+            .err()
+            .and_then(|why| why.downcast_ref::<String>().cloned());
+        let left = dir.is_dir();
+        let _ = std::fs::remove_dir(&dir);
+        assert_eq!(
+            (said, left),
+            (
+                Some(format!(
+                    "{} is already there: a folder this test did not make is not its home, and is left as it is",
+                    dir.display()
+                )),
+                true
+            )
+        );
+    }
+
     /// psicl USES NOTHING THAT A VAULT PROCESS OF ANOTHER VERSION ANSWERS (one started by the psicl of before, still
     /// running with the rules of before: it would answer an export without the vault's password). A process
     /// is played here on the home's socket, answering as one of before does (no `version`), then as this one.
@@ -4629,8 +4670,10 @@ pub(crate) mod tests {
             }
         }
         // (A short path: a socket's name is at most about a hundred bytes.)
-        let dir = std::path::PathBuf::from(format!("/tmp/psicl-vv-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = made(std::path::PathBuf::from(format!(
+            "/tmp/psicl-vv-{}",
+            std::process::id()
+        )));
         let away = Away(crate::config::Home(dir));
         let home = &away.0;
         let listener = std::os::unix::net::UnixListener::bind(super::socket_path(home)).unwrap();
