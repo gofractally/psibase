@@ -15,8 +15,9 @@
 //      script reads or writes that cookie), so the request left with the browser's cookies and was answered,
 //      whatever became of the frame that made it; and the slot gives nothing. OF A COOKIE OF A SLOT THE WALK READS
 //      THE NAME AND NEVER THE VALUE, there and in the request's own record. A RUN SO SLOW THAT 3b LOOKS 90 s OR MORE
-//      AFTER THE NOTE WAS LEFT cannot tell the node's answer from the cookie's own end: 3b then says NOT JUDGED, in
-//      a line that is neither ok nor FAIL, and the walk's last line says that a step was not judged.
+//      AFTER THE NOTE WAS LEFT cannot tell the node's answer from the cookie's own end: where nothing it looked at
+//      failed, 3b then says NOT JUDGED, in a line that is neither ok nor FAIL, and the walk's last line says that a
+//      step was not judged.
 //   4. THE DECIDING STEP, for every host written down in 2, before any other page is opened:
 //        - the browser holds no session cookie for the host any more;
 //        - `GET /common/whoami` with the browser's cookies answers {"account":null};
@@ -749,9 +750,10 @@ await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => 
 // asked, the status of each answer and the names of the slots' cookies each request left with, where the browser's
 // record has them (the frame that asked may be gone before its answer came, and not every browser's record names a
 // request's cookies); and the slots in transit afterwards (a page that starts after the sign-out may leave its own).
-// NOT JUDGED, where the look came 90 s or more after the note was left and the cookie is gone and the host was asked:
-// the cookie's own time is then too near for its absence to say what took it. The step says so in a line of its own
-// (`NotJudged`), which is neither `ok` nor `FAIL`.
+// NOT JUDGED, where the look came 90 s or more after the note was left and the cookie is gone, the host was asked and
+// the slot gives nothing: the cookie's own time is then too near for its absence to say what took it. The step says
+// so in a line of its own (`NotJudged`), which is neither `ok` nor `FAIL`. A slot that still gives something FAILS
+// whenever it is looked at.
 await step(`3b. the vault's host was asked to end its session and the note in transit there is gone: the request left with the browser's cookies and was answered`, async () => {
     check(noteLeft !== null, "no note was in transit before the sign-out (3a): nothing is held here");
     const ends = () => endsAsked.slice(noteLeft.ends);
@@ -768,14 +770,14 @@ await step(`3b. the vault's host was asked to end its session and the note in tr
     const left = await asVault(async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
     check(gone, `the note is still in transit ${Math.round(after / 1000)} s after it was left (the browser holds: ${slots.join(", ")}; asked then, its slot answered ${left}); ${told()}`);
     check(ends().length > 0, `the cookie of the note's slot is gone, and nothing asked the vault's host to end its session: ${told()}`);
+    check(left === 404, `the note's slot still gives something after the sign-out: the vault's host answered ${left}; ${told()}`);
     // TOO LATE TO JUDGE. A slot's cookie ends by itself, so a cookie that is gone this long after the note was left
     // says nothing of what took it, and neither does a slot that gives nothing. That is this run's slowness and not
-    // the product's: the step says that it could not judge, and is neither passed nor failed. (The two lines above
-    // are judged whenever they are looked at: a note that is still there was ended by nothing, and a host that was
-    // never asked was not asked.)
+    // the product's: the step says that it could not judge, and is neither passed nor failed. (The three lines above
+    // are judged whenever they are looked at: a note that is still there was ended by nothing, a host that was never
+    // asked was not asked, and a slot that still gives something was not emptied.)
     if (after >= NOTE_LASTS - 30000)
         throw new NotJudged(`the note's slot was looked at ${Math.round(after / 1000)} s after the note was left, and a slot's cookie ends by itself after ${NOTE_LASTS / 1000} s: that it is gone, and that its slot answers ${left}, says nothing here; ${told()}`);
-    check(left === 404, `the note's slot still gives something after the sign-out: the vault's host answered ${left}; ${told()}`);
     return `gone ${Math.round(after / 1000)} s after the note was left; the note's slot answers ${left}; in transit now: ${slots.join(", ") || "nothing"}; ${told()}`;
 }, { fatal: false });
 
