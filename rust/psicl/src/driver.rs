@@ -1114,8 +1114,10 @@ fn push_after(floor: u32, told_of: u32, session: bool) -> Option<u32> {
 
 /// A subscription that was answered and has been kept since for this long
 /// (milliseconds) was of use to its plugin: let go of later it is no
-/// failure, and it ends the app's row and count ([`Driver::let_go`]). The
-/// browser host's `KEPT_MS` (host.ts): one rule for both hosts.
+/// failure ([`Driver::let_go`]), and one that was first answered after
+/// its app's last failure ends the app's row and count
+/// ([`Driver::ends_the_record`]). The browser host's `KEPT_MS` (host.ts),
+/// the same length.
 const KEPT_MS: u64 = 1000;
 
 /// How many subscriptions in a row an app's plugin may let go of as soon
@@ -1435,9 +1437,14 @@ struct Sub {
     asked_again: u32,
     /// The block its query was answered at, once it was.
     answered: Option<u32>,
-    /// When its query was answered, by the driver's clock. None: not yet;
-    /// or it is the chain's head, which is no query of a service: nothing
-    /// that can come to nothing or be of use ([`Driver::let_go`]).
+    /// When its query was FIRST answered, by the driver's clock. An answer
+    /// that comes again for the same number does not move it: how long a
+    /// subscription was kept, and whether it was answered after a
+    /// failure, are counted from its first answer
+    /// ([`Driver::kept_long`], [`Driver::ends_the_record`]).
+    /// None: not yet; or it is the chain's head, which is no query of a
+    /// service: nothing that can come to nothing or be of use
+    /// ([`Driver::let_go`]).
     at: Option<u64>,
     /// What its plugin asked for, as the plugin made the request.
     request: Asks,
@@ -3255,15 +3262,19 @@ impl Driver {
             events::Event::Head(head) => {
                 self.told_of = self.told_of.max(head.block);
                 self.head = Some(head);
-                // A subscription that was kept is a good one: the end of
-                // its app's row and count.
-                let kept: Vec<String> = self
+                // A subscription that was answered AFTER its app's last
+                // failure and kept since is a good one: the end of that
+                // app's row and count ([`Driver::ends_the_record`]). One
+                // that stood before the failure ends nothing, and neither
+                // does any while a call of the app's is held: THE WAIT IS A
+                // FLOOR, and a head does not take it away.
+                let ended: Vec<String> = self
                     .subs
                     .values()
-                    .filter(|sub| self.kept_long(sub))
+                    .filter(|sub| self.ends_the_record(sub))
                     .map(|sub| sub.app.clone())
                     .collect();
-                for app in kept {
+                for app in ended {
                     self.failed_subs.remove(&app);
                 }
                 // The block moved on for everybody, also for those it held
@@ -3380,8 +3391,9 @@ impl Driver {
                 };
                 entry.answered = Some(block);
                 // (That it was answered does not yet say it was of use to
-                // the plugin: `let_go`.)
-                entry.at = Some(now);
+                // the plugin: `let_go`. THE FIRST ANSWER'S TIME STAYS: an
+                // answer that comes again is no new subscription.)
+                entry.at.get_or_insert(now);
                 entry.told = block;
                 // (One that was held and passed on is answered now: what
                 // its app shows is followed again, [`Driver::said_to`].)
@@ -4617,11 +4629,52 @@ impl Driver {
     // `momentFor`, `quiet`). Nothing here is scheduled: no timer asks for
     // anything.
 
-    /// Whether a subscription was answered and has been kept since for
-    /// [`KEPT_MS`]: it was of use to its plugin.
+    /// Whether a subscription was answered and has been kept for
+    /// [`KEPT_MS`] SINCE ITS FIRST ANSWER: it was of use to its plugin.
+    /// One measure, at a let-go and at the look that ends a record: one
+    /// that stood long and was answered again a moment ago was kept.
     fn kept_long(&self, sub: &Sub) -> bool {
         sub.at
             .is_some_and(|at| self.now().saturating_sub(at) >= KEPT_MS)
+    }
+
+    /// WHETHER `sub` ENDS ITS APP'S RECORD OF WHAT CAME TO NOTHING (the row
+    /// and the count go together: where the record ends, both end). Looked
+    /// at when the chain's head moves, for every subscription there is,
+    /// and when a subscription is let go of. Only the record of the
+    /// subscription's OWN app is looked at.
+    ///
+    /// ONLY ONE ANSWERED AFTER THE FAILURE DOES: its FIRST answer came
+    /// later than the record's last failure (strictly, by the driver's
+    /// clock), and it has been kept for [`KEPT_MS`] since that answer. One
+    /// that stood before the failure says nothing of what failed after
+    /// it, however long it stood; and an answer that comes again for it
+    /// is no first answer.
+    /// (One that was asked for before the failure and first answered after
+    /// it is one answered after the failure.)
+    ///
+    /// AND NOT WHILE A CALL OF THAT APP'S IS HELD that somebody still
+    /// waits for: what is held was not asked for yet, so nothing is known
+    /// of it. (A held call whose asker ended keeps nothing: nobody waits
+    /// for it. Nor does a held call of another app's.)
+    ///
+    /// So THE WAIT IS A FLOOR ([`Driver::wait_of`]) for what is held:
+    /// while a call of the app's is held, nothing but the moment that
+    /// passes it on takes the record away, whatever stands beside it and
+    /// however often the head moves.
+    fn ends_the_record(&self, sub: &Sub) -> bool {
+        let Some(failed) = self.failed_subs.get(&sub.app) else {
+            return false;
+        };
+        let Some(first) = sub.at else {
+            return false;
+        };
+        let after = first > failed.at;
+        let held = self
+            .held
+            .iter()
+            .any(|(id, (call, _))| call.app == sub.app && self.broker.is_open(*id));
+        after && self.kept_long(sub) && !held
     }
 
     /// THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it
@@ -4639,10 +4692,16 @@ impl Driver {
     /// never asked for, and a page stood still, said to be live).
     ///
     /// THE ROW HAS A BOUND: at [`SHORT_ROW`] in a row the app's next
-    /// subscriptions are held whatever they ask, like after a refusal. One
-    /// that was KEPT ([`KEPT_MS`]) is the end of the row and of the count.
+    /// subscriptions are held whatever they ask, like after a refusal.
     /// (While a failure that holds every query of the app's still waits
-    /// for its moment, this one changes nothing of that.)
+    /// for its moment, a short-lived one changes nothing of that.)
+    ///
+    /// ONE THAT WAS KEPT ([`KEPT_MS`]) IS NO SHORT-LIVED ONE. Where it was
+    /// first answered after the app's last failure, and no call of the
+    /// app's is held, it is the end of the row and of the count
+    /// ([`Driver::ends_the_record`]). Where not (it stood before the
+    /// failure, or a call is held), letting go of it CHANGES NOTHING: the
+    /// record is as it was, and nothing is counted.
     ///
     /// THE WAIT ([`Driver::wait_of`]) GROWS WITH WHAT WAS HELD AND CAME TO
     /// NOTHING AGAIN: the first of a row counts, and so does a query let go
@@ -4656,8 +4715,11 @@ impl Driver {
         if sub.at.is_none() {
             return;
         }
-        if self.kept_long(sub) {
+        if self.ends_the_record(sub) {
             self.failed_subs.remove(&sub.app);
+            return;
+        }
+        if self.kept_long(sub) {
             return;
         }
         let before = self.failed_subs.remove(&sub.app);
@@ -4739,11 +4801,16 @@ impl Driver {
     /// plugin is told nothing new, and no timer is set. It is passed on
     /// when a person is there for the answer, and the wait is the least
     /// time between two such askings. HELD FROM THE FAILURE ON, whenever
-    /// the next one comes: also one a plugin makes after the wait is over,
-    /// on a pause of its own, for the clock alone passes nothing on. THE
-    /// TWO LOOPS do not turn (a query refused, and one answered and let go
-    /// of at once): each is failed, its plugin subscribes again at once,
-    /// and that one is held: one turn.
+    /// the next one comes, for as long as the record stands: also one a
+    /// plugin makes after the wait is over, on a pause of its own, for the
+    /// clock alone passes nothing on, and neither does the chain's head
+    /// while what stands of the app's stood before the failure. (The
+    /// record ends without a moment only where a subscription of the
+    /// app's was first answered AFTER the failure and kept meanwhile, and
+    /// no call of the app's is held: [`Driver::ends_the_record`].) THE TWO
+    /// LOOPS do not turn (a query refused, and one answered and let go of
+    /// at once): each is failed, its plugin subscribes again at once, and
+    /// that one is held: one turn.
     fn held_now(&self, app: &str, asks: &Asks) -> bool {
         self.failed_subs.get(app).is_some_and(|failed| {
             !failed.passed
@@ -4760,8 +4827,9 @@ impl Driver {
     /// they are no longer held (the next that comes to nothing holds them
     /// again): so what this moment causes is asked for too. A MOMENT INSIDE
     /// THE WAIT does nothing, and schedules nothing: the next moment after
-    /// the wait does. (Nothing failed, and some are held from before one
-    /// was kept: passed on.)
+    /// the wait does. (An app with no record has no held call that
+    /// somebody waits for: its record ends only where none is,
+    /// [`Driver::ends_the_record`].)
     fn pass_on(&mut self, app: &str) {
         if self
             .failed_subs
@@ -14928,6 +14996,8 @@ pub(crate) mod tests {
             assert_eq!(a_turn(&mut m, n).len(), 2);
         }
         let kept = m.subscribes("{ kept }");
+        // (Answered AFTER the last one came to nothing: later by the clock.)
+        m.pass(1);
         m.answers(8);
         m.pass(1000);
         m.lets_go(kept);
@@ -14962,6 +15032,430 @@ pub(crate) mod tests {
         m.pass(1000);
         m.key();
         assert_eq!(m.sent(), ["ask 4 { markets mine: orders }"]);
+    }
+
+    /// The node tells of a new head of the chain: `block`.
+    fn the_head_moves(m: &mut Live, block: u32) {
+        m.driver
+            .socket_event(events::Event::Head(Head { block, time: 0 }));
+        m.driver.settle();
+    }
+
+    /// The market's record of what came to nothing: its count, and how
+    /// many of its row were short-lived. None: it has none.
+    fn record(m: &Live) -> Option<(u32, u32)> {
+        m.driver
+            .failed_subs
+            .get(MARKET)
+            .map(|failed| (failed.count, failed.short))
+    }
+
+    /// What the socket was sent, as [`Live::sent`] tells it.
+    fn sent_as(said: &[&str]) -> Vec<String> {
+        said.iter().map(|said| said.to_string()).collect()
+    }
+
+    /// THE LIST IS ANSWERED AND STANDS for five seconds; then the wider
+    /// query is asked for, as the subscription 2 (the test says what the
+    /// node makes of it). The driver, and the number of the plugin's
+    /// request for the list.
+    ///
+    /// (ON THE PLAYED SOCKET two subscriptions of one app stand side by
+    /// side. The program's socket keeps one for a service and ends the
+    /// older when a newer is sent (`events.rs`): there, what comes to
+    /// nothing beside one that stands is one that was never sent, as a
+    /// subscription whose door's request failed. The driver's rule is one
+    /// for both, and it is what these tests hold.)
+    fn the_list_stands_and_the_wider_is_asked_for(name: &str) -> (Live, u64) {
+        let mut m = Live::made(name);
+        let list = m.subscribes(LIST);
+        m.answers(1);
+        m.pass(5000);
+        m.subscribes(WIDER);
+        (m, list)
+    }
+
+    /// THE WAIT IS A FLOOR: A SUBSCRIPTION THAT STOOD BEFORE THE FAILURE
+    /// DOES NOT END THE RECORD WHEN THE HEAD MOVES. The list stands; the
+    /// wider query is refused, and the plugin, which keeps it up, asks
+    /// again at once: held. THE CHAIN'S HEAD MOVES: the record is still
+    /// there and the call still held, unanswered. A moment inside the wait
+    /// passes nothing on; a moment after it passes the call on. Refused
+    /// again: the count is 2, and the wait is the doubled one, whether the
+    /// head moves or not. THE FAULT: the look at a head that takes ANY
+    /// kept subscription of the app's: the record is gone at the head,
+    /// the moment inside the wait has the node asked, and the next
+    /// refusal counts from one again.
+    #[test]
+    fn a_subscription_that_stood_before_a_failure_does_not_end_the_record_when_the_head_moves() {
+        let (mut m, _) = the_list_stands_and_the_wider_is_asked_for("floor-head");
+        let next = m.will_subscribe(WIDER);
+        m.refuses(2);
+        m.sent();
+        the_head_moves(&mut m, 11);
+        let at_the_head = (
+            record(&m),
+            m.driver.held.len(),
+            m.plugin.replies(next).len(),
+        );
+        m.pass(1000);
+        m.key();
+        let inside = m.sent();
+        m.pass(1000);
+        m.key();
+        let after = m.sent();
+        m.will_subscribe(WIDER);
+        m.refuses(3);
+        m.sent();
+        let again = record(&m);
+        the_head_moves(&mut m, 12);
+        m.pass(2000);
+        m.key();
+        let inside_the_doubled = m.sent();
+        m.pass(2000);
+        m.key();
+        assert_eq!(
+            (
+                at_the_head,
+                inside,
+                after,
+                again,
+                inside_the_doubled,
+                m.sent()
+            ),
+            (
+                (Some((1, 0)), 1, 0),
+                sent_as(&[]),
+                sent_as(&["ask 3 { markets mine: orders }"]),
+                Some((2, 0)),
+                sent_as(&[]),
+                sent_as(&["ask 4 { markets mine: orders }"])
+            )
+        );
+    }
+
+    /// AN ANSWER THAT COMES AGAIN IS NO FIRST ANSWER. The list stands; the
+    /// wider query is refused, and the plugin asks nothing more. Then the
+    /// list is answered AGAIN (the driver takes an answer for a number
+    /// whenever one comes), a second passes and the head moves: the
+    /// record is still there. THE FAULT: the look by the time of a
+    /// subscription's LAST answer: that answer came after the failure,
+    /// and the record is gone.
+    #[test]
+    fn an_answer_that_comes_again_for_a_subscription_that_stood_before_the_failure_ends_nothing() {
+        let (mut m, _) = the_list_stands_and_the_wider_is_asked_for("floor-again");
+        m.refuses(2);
+        m.pass(1);
+        m.answers(1);
+        m.pass(1000);
+        the_head_moves(&mut m, 11);
+        assert_eq!(record(&m), Some((1, 0)));
+    }
+
+    /// A PLUGIN THAT PAUSES BY ITSELF IS HELD ALL THE SAME, where no
+    /// subscription of its app's was answered after the failure and kept
+    /// meanwhile. The list stands; the wider query is refused, and the
+    /// plugin does not ask again at once. The chain's head moves. Later
+    /// than the wait, with no moment of the person's, the plugin
+    /// subscribes anew: HELD, and nothing is asked of the node (the list
+    /// stood before the failure). THE FAULTS: the look at a head that
+    /// takes any kept subscription; and the look that does not compare
+    /// the first answer with the failure: the record is gone at the head,
+    /// and the new one is asked for at once.
+    #[test]
+    fn after_the_head_moved_what_a_plugin_asks_anew_of_its_own_accord_is_still_held() {
+        let (mut m, _) = the_list_stands_and_the_wider_is_asked_for("floor-pause");
+        m.refuses(2);
+        m.sent();
+        the_head_moves(&mut m, 11);
+        m.pass(3000);
+        let anew = m.subscribes(WIDER);
+        assert_eq!(
+            (m.sent(), m.driver.held.len(), m.plugin.replies(anew).len()),
+            (sent_as(&[]), 1, 0)
+        );
+    }
+
+    /// WHAT DOES END THE RECORD: a subscription of the app's that was
+    /// answered AFTER the failure and kept for a second. The list is
+    /// refused, the plugin's next one is held, and a moment after the wait
+    /// passes it on: answered. A head that comes before it was kept for a
+    /// second ends nothing; a head a second after its answer ends the
+    /// record, count and row. AND SO DOES ITS PLUGIN'S LETTING GO OF IT
+    /// THEN. THE FAULTS: a head that ends no record; and a let-go that
+    /// ends none.
+    #[test]
+    fn a_subscription_answered_after_the_failure_and_kept_for_a_second_ends_the_record() {
+        // When the head moves.
+        let mut m = Live::made("floor-ends-head");
+        m.refused();
+        m.pass(2000);
+        m.key();
+        m.answers(2);
+        the_head_moves(&mut m, 11);
+        let too_early = record(&m);
+        m.pass(1000);
+        the_head_moves(&mut m, 12);
+        // When its plugin lets go of it.
+        let mut n = Live::made("floor-ends-let-go");
+        let next = n.refused();
+        n.pass(2000);
+        n.key();
+        n.answers(2);
+        n.pass(1000);
+        let before = record(&n);
+        n.lets_go(next);
+        assert_eq!(
+            (too_early, record(&m), before, record(&n)),
+            (Some((1, 0)), None, Some((1, 0)), None)
+        );
+    }
+
+    /// "AFTER" IS STRICTLY LATER BY THE CLOCK: a subscription first
+    /// answered AT THE VERY TIME of the failure does not end the record.
+    /// The list is refused, a moment after the wait passes the plugin's
+    /// next one on, and it is answered. (The driver's clock is the
+    /// machine's, which a test moves on and cannot hold: the test writes
+    /// that answer's time as the failure's own.) It stands for a second
+    /// and the head moves: the record is still there. THE FAULT: "not
+    /// earlier" in place of "later".
+    #[test]
+    fn a_subscription_first_answered_at_the_very_time_of_the_failure_does_not_end_the_record() {
+        let mut m = Live::made("floor-tie");
+        m.refused();
+        m.pass(2000);
+        m.key();
+        m.answers(2);
+        let first = m.driver.subs.get(&2).and_then(|sub| sub.at);
+        if let (Some(failed), Some(first)) = (m.driver.failed_subs.get_mut(MARKET), first) {
+            failed.at = first;
+        }
+        m.pass(1000);
+        the_head_moves(&mut m, 11);
+        assert_eq!((first.is_some(), record(&m)), (true, Some((1, 0))));
+    }
+
+    /// THE RECORD STAYS WHILE A CALL OF THE APP'S IS HELD THAT SOMEBODY
+    /// WAITS FOR. The list is answered and let go of at once; asked again,
+    /// it is held. The wider query is asked for at once, answered after
+    /// that, and stands for a second: the head moves, AND THE RECORD
+    /// STAYS, for the held call was not asked for yet. A moment after the
+    /// wait passes the held call on: at the next head the record is over.
+    /// AND A HELD CALL WHOSE ASKER ENDED KEEPS NOTHING: the plugin is
+    /// started again while its call is held; the wider query of the new
+    /// instance is answered and stands for a second, and a head ends the
+    /// record, with the dead call still on the list. THE FAULTS: the held
+    /// call not looked at; and a held call counted though nobody waits
+    /// for it.
+    #[test]
+    fn the_record_stays_while_a_call_of_the_apps_is_held_that_somebody_waits_for() {
+        let mut m = Live::made("floor-held");
+        let list = m.subscribes(LIST);
+        m.answers(1);
+        m.lets_go(list);
+        m.subscribes(LIST);
+        m.pass(1);
+        m.subscribes(WIDER);
+        m.answers(2);
+        m.pass(1000);
+        the_head_moves(&mut m, 11);
+        let while_held = (record(&m), m.driver.held.len());
+        m.sent();
+        m.pass(1000);
+        m.key();
+        let passed_on = m.sent();
+        the_head_moves(&mut m, 12);
+        let after = record(&m);
+        // The asker of the held call ended: the plugin was started again.
+        let mut n = Live::made("floor-held-ended");
+        let list = n.subscribes(LIST);
+        n.answers(1);
+        n.lets_go(list);
+        n.subscribes(LIST);
+        let started_again = Fake::streams();
+        n.driver
+            .broker
+            .add_plugin(MARKET, Box::new(started_again.clone()));
+        n.driver.settle();
+        n.plugin = started_again;
+        n.pass(1);
+        n.subscribes(WIDER);
+        n.answers(2);
+        n.pass(1000);
+        the_head_moves(&mut n, 11);
+        assert_eq!(
+            (
+                while_held,
+                passed_on,
+                after,
+                (record(&n), n.driver.held.len())
+            ),
+            (
+                (Some((1, 1)), 1),
+                sent_as(&["ask 3 { markets }"]),
+                None,
+                (None, 1)
+            )
+        );
+    }
+
+    /// A SUBSCRIPTION THAT STOOD BEFORE THE FAILURE, LET GO OF WHILE THE
+    /// RECORD WAITS, CHANGES NOTHING. The list stands; the wider query is
+    /// refused; the plugin lets go of the list: the record is as it was
+    /// (one failure, no short-lived one), a different query is held like
+    /// any other, and the wait is still 2 s from the refusal. THE FAULTS:
+    /// a let-go that ends the record for ANY kept subscription (the
+    /// different query is asked for at once); and a kept one counted as
+    /// short-lived (the count is 2, and the wait 4 s).
+    #[test]
+    fn a_subscription_that_stood_before_the_failure_and_is_let_go_of_changes_nothing_of_the_record()
+    {
+        let (mut m, list) = the_list_stands_and_the_wider_is_asked_for("floor-let-go");
+        m.refuses(2);
+        m.lets_go(list);
+        let after = record(&m);
+        m.subscribes("{ other }");
+        let held = m.sent();
+        m.pass(2000);
+        m.key();
+        assert_eq!(
+            (after, held, m.sent()),
+            (
+                Some((1, 0)),
+                sent_as(&[
+                    "ask 1 { markets }",
+                    "ask 2 { markets mine: orders }",
+                    "stop 2",
+                    "stop 1"
+                ]),
+                sent_as(&["ask 3 { other }"])
+            )
+        );
+    }
+
+    /// "KEPT" IS COUNTED FROM A SUBSCRIPTION'S FIRST ANSWER, AT A LET-GO
+    /// TOO. The list stands for five seconds and is answered AGAIN (the
+    /// driver takes an answer for a number whenever one comes); a tenth
+    /// of a second later its plugin lets go of it. It was kept: no row
+    /// begins, and the same query asked again is asked for at once. THE
+    /// FAULT: the time of a subscription's LAST answer in place of its
+    /// first: let go of a moment after an answer, it counts as
+    /// short-lived, and the same query asked again is held.
+    #[test]
+    fn a_subscription_that_stood_long_and_was_answered_again_a_moment_ago_is_no_short_lived_one() {
+        let mut m = Live::made("kept-from-first");
+        let list = m.subscribes(LIST);
+        m.answers(1);
+        m.pass(5000);
+        m.answers(1);
+        m.pass(100);
+        m.lets_go(list);
+        m.subscribes(LIST);
+        assert_eq!(
+            (record(&m), m.sent()),
+            (
+                None,
+                sent_as(&["ask 1 { markets }", "stop 1", "ask 2 { markets }"])
+            )
+        );
+    }
+
+    /// ANOTHER APP'S PLUGIN, in the driver's broker: the bank's.
+    fn the_banks_plugin(m: &mut Live) -> Fake {
+        let bank = Fake::streams();
+        m.driver.broker.add_plugin("bank", Box::new(bank.clone()));
+        m.driver.settle();
+        bank
+    }
+
+    /// The bank's plugin subscribes to `query` of its own accord, as its
+    /// request `number`; or (`query` none) lets go of that request.
+    fn the_bank(m: &mut Live, bank: &Fake, number: u64, query: Option<&str>) {
+        bank.will_say(match query {
+            Some(query) => Envelope {
+                instance: bank.instance(),
+                request: number,
+                to: HOST.to_string(),
+                method: "subscribe".to_string(),
+                body: psio::to_pssz(&(host::Query::pql(query.as_bytes().to_vec()),)),
+                ..Envelope::default()
+            },
+            None => Envelope {
+                instance: bank.instance(),
+                to: HOST.to_string(),
+                method: psibase_client_plugin::envelope::CANCEL.to_string(),
+                body: psio::to_pssz(&number),
+                ..Envelope::default()
+            },
+        });
+        m.driver.broker.notify("bank", "poke", vec![]);
+        m.driver.settle();
+    }
+
+    /// The bank's record of what came to nothing, as [`record`] tells the
+    /// market's.
+    fn the_banks_record(m: &Live) -> Option<(u32, u32)> {
+        m.driver
+            .failed_subs
+            .get("bank")
+            .map(|failed| (failed.count, failed.short))
+    }
+
+    /// A RECORD IS ITS OWN APP'S: ANOTHER APP'S SUBSCRIPTION DOES NOT END
+    /// IT. The market's list is refused. After that a subscription of the
+    /// bank's is answered and stands for a second, and the head moves: the
+    /// market's record is still there. THE FAULT: a head at which a kept
+    /// subscription of any app ends every record.
+    #[test]
+    fn another_apps_kept_subscription_does_not_end_an_apps_record() {
+        let mut m = Live::made("floor-other-app");
+        let bank = the_banks_plugin(&mut m);
+        m.subscribes(LIST);
+        m.refuses(1);
+        m.pass(1);
+        the_bank(&mut m, &bank, 7, Some("{ accounts }"));
+        m.answers(2);
+        m.pass(1000);
+        the_head_moves(&mut m, 11);
+        assert_eq!(
+            (record(&m), m.sent()),
+            (
+                Some((1, 0)),
+                sent_as(&["ask 1 { markets }", "stop 1", "ask 2 { accounts }"])
+            )
+        );
+    }
+
+    /// AND A HELD CALL KEEPS ITS OWN APP'S RECORD ONLY. The market's list
+    /// is refused and its plugin's next one is held. The bank's first
+    /// subscription is answered and let go of at once (a record of the
+    /// bank's); its next, another query, is answered after that and
+    /// stands for a second. The head moves: THE BANK'S RECORD IS OVER,
+    /// though a call of the market's is held, and the market's is as it
+    /// was. THE FAULT: a held call of any app's that keeps every record.
+    #[test]
+    fn a_held_call_keeps_the_record_of_its_own_app_and_of_no_other() {
+        let mut m = Live::made("floor-held-other-app");
+        let bank = the_banks_plugin(&mut m);
+        m.refused();
+        the_bank(&mut m, &bank, 7, Some("{ accounts }"));
+        m.answers(2);
+        the_bank(&mut m, &bank, 7, None);
+        let before = the_banks_record(&m);
+        m.pass(1);
+        the_bank(&mut m, &bank, 8, Some("{ balances }"));
+        m.answers(3);
+        m.pass(1000);
+        the_head_moves(&mut m, 11);
+        assert_eq!(
+            (
+                before,
+                the_banks_record(&m),
+                record(&m),
+                m.driver.held.len()
+            ),
+            (Some((1, 1)), None, Some((1, 0)), 1)
+        );
     }
 
     #[test]

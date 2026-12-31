@@ -111,6 +111,18 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   holds every next one; the browser host fails that call and counts nothing. There, too, a
   subscription that ends because the network no longer takes the sign-in it went with is
   one that came to nothing.
+  WHAT ENDS the row and the count in the terminal host (`Driver::ends_the_record`): only a
+  subscription of the app's whose FIRST answer came after the app's last one that came to
+  nothing (strictly later by the host's clock) and that was kept for a second since that
+  answer, and only while no call of the app's is held that its plugin still waits for. The
+  host looks when the chain's head moves and when the plugin lets go of that subscription.
+  One that was first answered before the failure ends nothing, however long it stood and
+  whatever the node answers it again; let go of when it was kept for a second (counted
+  from its first answer), it changes nothing and is no short-lived one.
+  So the wait is a floor there: a held subscription is asked for at a moment that comes
+  after the wait and at nothing else, whatever the chain's head does; and one its plugin
+  makes later, after a pause of its own and before such a moment, is held like the first
+  unless the record has ended as said here.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 
 - A running instance learns that its module changed: psicl compares what it started with what
