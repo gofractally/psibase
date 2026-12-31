@@ -385,35 +385,52 @@ fn unanswered(error: std::io::Error) -> anyhow::Error {
 /// program is not its own, before it reads anything of it, BEGINS with
 /// them, and its reason follows ([`TurnedAway::told`]).
 ///
-/// THEY ARE READ ACROSS VERSIONS, AND HAVE TO STAY AS THEY ARE. By how a
-/// refusal begins, a psicl of any number tells a process that read
-/// nothing of its request from one that refused what was asked
-/// ([`turning_away`]). A process that words them otherwise is taken, by
-/// every psicl made before it, to have read the request.
+/// THEY ARE READ ACROSS VERSIONS, AND HAVE TO STAY AS THEY ARE. A psicl
+/// that looks at how a refusal begins ([`turning_away`]), whatever its
+/// number, tells by it a process that read nothing of its request from
+/// one that refused what was asked. A process that words them otherwise
+/// is taken, by every such psicl made before it, to have read the
+/// request. (A psicl that does not look at how a refusal begins tells the
+/// two apart by nothing.)
 const ANSWERS_PSICL_ONLY: &str = "the vault process answers psicl only";
 
-/// WHY `serve` TURNS A PEER AWAY ([`peer_verdict`]), and the sentence the
-/// peer is told for each. A FIXED SET: each sentence begins with the
-/// standing words ([`ANSWERS_PSICL_ONLY`]) and names no path and no pid
-/// (the log has those: [`NotAnswered`]). psicl knows each of them WHOLE
-/// ([`turning_away`]) and says the cause in words of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TurnedAway {
-    /// The peer's program is another file than this process's own.
-    AnotherFile,
-    /// The system did not say which program the peer is.
-    PeerNotSaid,
-    /// This process could not say its own program.
-    SelfNotSaid,
+/// AN ENUM, AND THE LIST OF ALL THAT IT HOLDS (`ALL`), WRITTEN FROM THE
+/// SAME NAMES: what is in the one is in the other, in the order it is
+/// written in. (A list kept by hand beside its enum lets a name be added
+/// to the enum alone; whatever goes over the list then never meets it.)
+macro_rules! with_the_list_of_all {
+    ($(#[$of:meta])* enum $name:ident { $($(#[$said:meta])* $each:ident,)+ }) => {
+        $(#[$of])*
+        enum $name {
+            $($(#[$said])* $each,)+
+        }
+
+        impl $name {
+            const ALL: [$name; [$($name::$each,)+].len()] = [$($name::$each,)+];
+        }
+    };
+}
+
+with_the_list_of_all! {
+    /// WHY `serve` TURNS A PEER AWAY ([`peer_verdict`]), and the sentence the
+    /// peer is told for each. A FIXED SET: each sentence begins with the
+    /// standing words ([`ANSWERS_PSICL_ONLY`]) and names no path and no pid
+    /// (the log has those: [`NotAnswered`]). psicl knows each of them WHOLE
+    /// ([`turning_away`]) and says the cause in words of its own: it goes
+    /// over `TurnedAway::ALL`, which holds every reason that is written
+    /// here.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum TurnedAway {
+        /// The peer's program is another file than this process's own.
+        AnotherFile,
+        /// The system did not say which program the peer is.
+        PeerNotSaid,
+        /// This process could not say its own program.
+        SelfNotSaid,
+    }
 }
 
 impl TurnedAway {
-    const ALL: [TurnedAway; 3] = [
-        TurnedAway::AnotherFile,
-        TurnedAway::PeerNotSaid,
-        TurnedAway::SelfNotSaid,
-    ];
-
     /// What the peer is told.
     fn told(self) -> &'static str {
         match self {
@@ -6397,6 +6414,83 @@ pub(crate) mod tests {
         assert_eq!(
             [came(&plainly[..]), came(&[0xff; 3][..])],
             [no_answer.clone(), no_answer]
+        );
+    }
+
+    /// A far end that TAKES THE FIRST `takes` BYTES written to it and fails
+    /// every write after them, and from which `said` is read: a connection
+    /// whose far end went while a frame was being written. (Of a small
+    /// frame a pair of sockets takes all or nothing.)
+    struct TakesSome {
+        takes: usize,
+        said: std::io::Cursor<Vec<u8>>,
+    }
+    impl std::io::Read for TakesSome {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            std::io::Read::read(&mut self.said, into)
+        }
+    }
+    impl std::io::Write for TakesSome {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.takes == 0 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let taken = bytes.len().min(self.takes);
+            self.takes -= taken;
+            Ok(taken)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A FRAME OF WHICH ONLY A PART WAS WRITTEN IS NOT WRITTEN. The far end
+    /// takes a frame's length and two bytes more, and no more; what it
+    /// said is there to be read. A refusal read there is handed on as one
+    /// read where the stop, or the request, was NOT written. A plain
+    /// answer read there answers nothing: the process is not said to have
+    /// ended, and the request is not said to be done.
+    /// FAULT CAUGHT: a frame taken as written once its length was (the
+    /// process is then said to have ended on half a stop, and a refusal is
+    /// said of a request that was sent).
+    #[test]
+    fn a_frame_written_in_part_is_not_written() {
+        let far_end = |said: &[u8]| {
+            let mut framed = (said.len() as u32).to_le_bytes().to_vec();
+            framed.extend_from_slice(said);
+            TakesSome {
+                takes: 6,
+                said: std::io::Cursor::new(framed),
+            }
+        };
+        let plainly = psio::to_pssz(&super::Answer {
+            version: Some(super::VERSION),
+            ..super::Answer::default()
+        });
+        let asked = |said: &[u8]| {
+            super::asked_over(
+                &mut far_end(said),
+                &super::VaultClient::named("unlock", "alice"),
+            )
+            .map(|(answer, written)| (answer.error, written))
+            .map_err(|failure| format!("{failure:#}"))
+        };
+        assert_eq!(
+            (
+                super::told_to_stop(&mut far_end(&turned_away())),
+                super::told_to_stop(&mut far_end(&plainly)),
+                asked(&refusal_in("no key is named alice", super::VERSION)),
+                asked(&plainly),
+            ),
+            (
+                super::Stopped::Refused {
+                    why: TURNED_AWAY.to_string(),
+                    written: false
+                },
+                super::Stopped::NoAnswer,
+                Ok((Some("no key is named alice".to_string()), false)),
+                Err("host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs".to_string()),
+            )
         );
     }
 
