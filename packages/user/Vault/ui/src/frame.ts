@@ -16,6 +16,8 @@
 // - And the dock's sign-out as an account where the worker failed: the
 //   page then takes away itself what that sign-out takes away here, by the
 //   same script (`leftDockHere`). It opens no record to do so.
+// - And what that sign-out asks of the node: this page asks it, as the
+//   request comes, on every road it then takes (the listener below).
 
 /** Supervisor's origin: this page's host with its first label replaced. */
 const supervisor = `${location.protocol}//supervisor.${location.host.slice(location.host.indexOf(".") + 1)}`;
@@ -26,6 +28,7 @@ import { epochs, raiseEpoch } from "./enter/epoch";
 import { forPost, notPosted } from "./keystore-wire";
 import { here } from "./place";
 import { RUNNER_PAGE, RUNNER_PORT, type RunnerAsked } from "./sealed/wire";
+import { endInTransit } from "./transit";
 
 const PASSKEY_OPS = "/passkey-ops.js";
 
@@ -87,8 +90,9 @@ core.postMessage({ place: here(), epochs: epochs() });
  * as an account, which this page then does itself, and answers in the same words (`signedOutByPage`). So each request
  * is kept WITH THE ACCOUNT IT SIGNS OUT OF THE DOCK, where it is such a sign-out: nothing says how far the worker came
  * with one it held (a worker whose script does not load did nothing for it), and what that sign-out takes away from
- * this place is safe to take away twice (keystore.ts `leftDockHere`: what is gone is not deleted again, a locked
- * vault stays locked, and the node is asked once more to end what is in transit at this host).
+ * this place is safe to take away twice (keystore.ts `leftDockHere`: what is gone is not deleted again, and a locked
+ * vault stays locked). The node is not asked a second time for it: this page asked as the request came (the listener
+ * below), before the worker was handed it.
  */
 const held = new Map<string, string | undefined>();
 let workerFailed = false;
@@ -99,10 +103,10 @@ const WORKER_FAILED = "the vault's worker failed and answers nothing: load the p
  * WORKER TAKES AWAY FROM THIS PLACE'S STORAGE FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY (keystore.ts `leftDockHere`): the
  * account's signing key kept here and its grants, and its vault here is locked (`signedOutHere`, the one place either
  * sign-out does it; nothing else takes these away before a page of the vault next starts: `forgetStaleKeys`); and the
- * dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts `dropSecretGrants`). AND THE NODE IS
- * ASKED TO END WHAT IS IN TRANSIT AT THIS HOST, as the worker asks it (transit.ts `endInTransit`). By the passkey
+ * dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts `dropSecretGrants`). By the passkey
  * operations' script, as the sign-in page's sign-out runs the same in a page (`pk/forget-account`): this script holds
- * none of it.
+ * none of it. WHAT THE SIGN-OUT ASKS OF THE NODE IS ASKED ALREADY, by the listener below as the request came: nothing
+ * here asks it again.
  *
  * THE ANSWER IS THE ONE EVERY REQUEST HAS WITH THE WORKER FAILED, in the same words, whatever becomes of the taking
  * away: it says nothing of what went, and Supervisor goes on as where the vault did not say. THAT IS ALSO WHAT HAS
@@ -114,21 +118,21 @@ const WORKER_FAILED = "the vault's worker failed and answers nothing: load the p
  * WHEN THE ANSWER IS POSTED. Supervisor goes on with its sign-out at the answer, and that may be what takes this page
  * away; and Supervisor's own part of the sign-out is done only once it has the answer.
  * - THE OPERATIONS' SCRIPT IS IN THIS PAGE ALREADY: the taking away is done first, and the answer is posted once it
- *   has ended, also where it failed. What is waited for is this page's own store: the node is asked, and its answer
- *   is not waited for. UNDER THE DOCK THIS IS THE ROAD OF A SIGN-OUT THAT COMES ONCE THE LOAD BEGUN AT THE WORKER'S
- *   FAILURE HAS ENDED (`core.onerror`). Nothing else puts the script in a page under the dock but an earlier
- *   sign-out by this page: what begins `pk/` is refused there (the listener below).
+ *   has ended, also where it failed. What is waited for is this page's own store, and nothing of the node's. UNDER
+ *   THE DOCK THIS IS THE ROAD OF A SIGN-OUT THAT COMES ONCE THE LOAD BEGUN AT THE WORKER'S FAILURE HAS ENDED
+ *   (`core.onerror`). Nothing else puts the script in a page under the dock but an earlier sign-out by this page:
+ *   what begins `pk/` is refused there (the listener below).
  * - IT IS NOT IN THE PAGE YET: THE ANSWER IS POSTED AT ONCE, and the taking away follows once the script has loaded.
  *   UNDER THE DOCK THIS IS THE ROAD OF A SIGN-OUT THE WORKER HELD AS IT FAILED, and of one that comes while the load
  *   begun at that failure is still open: it follows that one load (`passkeyOps`). The script comes from the network,
  *   and nothing but the browser ends a load that does not end: an answer that waited for it would hold up
  *   Supervisor's part for as long, and the dock's page waits less long than Supervisor does. Where the page is taken
- *   away before the script has loaded, or the script does not load, nothing is taken away, as where the taking away
- *   failed, and the node is not asked; the account's epoch is raised by then (the listener below), and what is kept
- *   for the account and judged by that epoch does not stand. Another account's grant is judged by its own, and what
- *   is in transit ends when its time is up. What comes after is the sign-in page's asking again, above, which
- *   takes away what the storage of the frame under that page holds (this frame's own storage, where the browser
- *   keeps none apart). So too where a worker that held the sign-out was ended at its failure with it half done.
+ *   away before the script has loaded, or the script does not load, nothing is taken away from this place's storage,
+ *   as where the taking away failed; the node is asked by then and the account's epoch is raised (the listener
+ *   below), and what is kept for the account and judged by that epoch does not stand. Another account's grant is
+ *   judged by its own. What comes after is the sign-in page's asking again, above, which takes away what the
+ *   storage of the frame under that page holds (this frame's own storage, where the browser keeps none apart). So
+ *   too where a worker that held the sign-out was ended at its failure with it half done.
  */
 const signedOutByPage = (id: string, account: string): void => {
     const answered = () => failed(id, WORKER_FAILED);
@@ -251,10 +255,19 @@ window.addEventListener("message", (event: MessageEvent) => {
     // TAKEN FROM `host` ALONE, the service of Supervisor's own plugins, as the worker's door takes what begins `ks/`
     // (answer.ts): in another service's name it is no sign-out to this page either, on the worker's road or its own.
     const signedOut = message.service === "host" && leftDockAs(message.request) ? String(message.request.account) : undefined;
-    if (signedOut !== undefined) raiseEpoch(signedOut);
+    if (signedOut !== undefined) {
+        // AND THE NODE IS ASKED TO END WHAT IS IN TRANSIT AT THIS HOST (transit.ts `endInTransit`; gofractally/
+        // psibase#3641). HERE, ONCE FOR THE REQUEST, BEFORE ANYTHING ELSE IS DONE FOR IT, AND NOT WAITED FOR: the one
+        // place this sign-out asks it. The worker asks nothing of the node for it, and neither does this page's own
+        // road (`signedOutByPage`). So the node is asked whatever becomes of the rest: the epoch's write, the worker,
+        // the store, the operations' script. A request of this document's, which the browser is asked to let
+        // outlive it.
+        void endInTransit();
+        raiseEpoch(signedOut);
+    }
     if (workerFailed) {
-        // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same, and the
-        // dock's sign-out as an account is then this page's own to do.)
+        // (A worker that failed is handed nothing more: see `held`. The node above is asked and the epoch raised all
+        // the same, and the dock's sign-out as an account is then this page's own to do.)
         if (signedOut === undefined) return failed(message.id, WORKER_FAILED);
         return signedOutByPage(message.id, signedOut);
     }

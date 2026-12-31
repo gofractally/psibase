@@ -14,6 +14,10 @@
 //
 // THE COOKIES are the jar of browser.testkit.ts, which takes a cookie out where a script asks it to and can be made to
 // refuse a write: the dock's sign-out removes cookies (the hold secrets, enter/epoch.ts) and writes one.
+//
+// THE NODE, as the frame's page reaches it, is a stand-in that notes each request with what stood at that moment
+// (`nodeAsked`) AND ANSWERS NONE: the page waits for no answer of the node's, so every case here ends without one.
+// (The cases that run the operations' own script put a node of their own in its place.)
 import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -46,6 +50,14 @@ let signedOut: string[];
 let signsOut: (account: string) => Promise<void>;
 /** The cookies of the vault's host. */
 let jar: Jar;
+/**
+ * What the frame's page asked of the node, each request with what stood as it was made: whether the browser was asked
+ * to let it outlive the page (`keepalive`), the host's cookies, how many requests the worker had been told of, and
+ * who the page had signed out of this place itself.
+ */
+let nodeAsked: { asked: string; outlives: boolean; cookies: string; toldWorker: number; signedOut: string[] }[];
+/** The one request the dock's sign-out as an account makes of the node: to end the host's session, which ends what is in transit at the host (transit.ts `endInTransit`). */
+const ENDS_SESSION = "POST /common/end-session";
 /** The frame's worker answers: what it says is handed to the frame's page as the browser hands it. */
 let workerAnswers: (event: { data: Record<string, unknown> }) => void;
 /** The frame's worker fails: what the browser says of it is handed to the frame's page as the browser hands it. */
@@ -149,6 +161,11 @@ beforeEach(() => {
     };
     const document = jar.document();
     vi.stubGlobal("document", document);
+    nodeAsked = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+        nodeAsked.push({ asked: `${init.method ?? "GET"} ${url}`, outlives: init.keepalive === true, cookies: document.cookie, toldWorker: forwarded().length, signedOut: [...signedOut] });
+        return new Promise<Response>(() => undefined);
+    });
     vi.stubGlobal(
         "Worker",
         class {
@@ -275,7 +292,7 @@ describe("WHO AN APP IS ENTERED AS, AND THAT IT WAS LEFT (`ks/entered`, `ks/arri
     });
 });
 
-describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the dock, with the account): the account's epoch is raised BEFORE the worker is told, and for nothing else", () => {
+describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the dock, with the account): the node is asked and the account's epoch is raised BEFORE the worker is told, and for nothing else", () => {
     /** The secrets of two holds of what a passkey unlocked, as the vault keeps them among the host's cookies (enter/epoch.ts): made here as a script of the vault's writes one. */
     const HOLDS = { "__Host-VH-AAAAAAAAAAA": "a".repeat(43), "__Host-VH-BBBBBBBBBBB": "b".repeat(43) };
     /** The hold secrets in the jar now, by their cookies' names and values. */
@@ -344,6 +361,34 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
         hand("1", "notes", { op: "ks/left", app: "home", account: "bob" });
         workerAnswers({ data: { id: "1", ok: false, code: "invalid-input", message: "what the worker said" } });
         expect({ handed: forwarded().map((t) => [t.message.id, t.message.service, t.message.epochs]), epoch: jar.value("__Host-VE-bob"), holds: holds() }).toEqual({ handed: [["1", "notes", { bob: 3 }]], epoch: "3", holds: HOLDS });
+    });
+
+    it("AND THE NODE IS ASKED TO END WHAT IS IN TRANSIT AT THIS HOST (transit.ts `endInTransit`; gofractally/psibase#3641), BY THE PAGE, ONCE, AS THE REQUEST COMES: while the account's epoch is as it was and the worker has been told nothing, in a request made to outlive the page. The worker is told in the same turn, the node having answered nothing", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
+        expect({ nodeAsked, handed: forwarded().map((t) => t.message.id) }).toEqual({
+            nodeAsked: [{ asked: ENDS_SESSION, outlives: true, cookies: "__Host-VE-bob=3", toldWorker: 0, signedOut: [] }],
+            handed: ["1"],
+        });
+    });
+
+    it("THE NODE IS ASKED FOR NOTHING ELSE: the dock's Log out that is refused for the app it names, another app's Log out that names an account, the dock's that names nobody, the dock's in another service's name than `host`, and another request each leave it unasked", async () => {
+        /** How many requests the node had been asked in all, once each of these was handed in. */
+        const after: Record<string, number> = {};
+        await load({ top: false, ancestors: [SUPERVISOR, NOTES] });
+        hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
+        after.refusedForItsApp = nodeAsked.length;
+        hand("2", "host", { op: "ks/left", app: "notes", account: "bob" });
+        after.anotherApps = nodeAsked.length;
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        hand("3", "host", { op: "ks/left", app: "home" });
+        after.namesNobody = nodeAsked.length;
+        hand("4", "notes", { op: "ks/left", app: "home", account: "bob" });
+        after.inAnotherServicesName = nodeAsked.length;
+        hand("5", "host", { op: "ks/held", app: "home", account: "bob" });
+        after.anotherRequest = nodeAsked.length;
+        expect(after).toEqual({ refusedForItsApp: 0, anotherApps: 0, namesNobody: 0, inAnotherServicesName: 0, anotherRequest: 0 });
     });
 });
 
@@ -752,6 +797,35 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
         });
 
+        it("THE NODE IS ASKED BY THE PAGE AS THE REQUEST COMES, THE SCRIPT IN THE PAGE ALREADY: once, while the account's epoch is as it was and before the page has the account signed out. The sign-out is answered once that has ended, the node having answered nothing", async () => {
+            jar.rewrite("__Host-VE-bob", "3");
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+            expect({ nodeAsked, signedOut }).toEqual({ nodeAsked: [{ asked: ENDS_SESSION, outlives: true, cookies: "__Host-VE-bob=3", toldWorker: 0, signedOut: [] }], signedOut: ["bob"] });
+        });
+
+        it("THE NODE IS ASKED ALL THE SAME WHERE THE SCRIPT IS NOT IN THE PAGE AND DOES NOT LOAD: once, as the request comes; nobody is signed out here, and that is warned of once", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            await loadWithout(() => {
+                throw new Error("what the browser said of the script");
+            }, [SUPERVISOR, HOME]);
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            const askedAtOnce = nodeAsked.map((n) => n.asked);
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_ALL_TAKEN_AWAY]));
+            expect({ askedAtOnce, asked: nodeAsked.map((n) => n.asked), signedOut }).toEqual({ askedAtOnce: [ENDS_SESSION], asked: [ENDS_SESSION], signedOut: [] });
+        });
+
+        it("THE SIGN-OUT WAS HANDED TO THE WORKER BEFORE IT FAILED: the node was asked as the request came, before the worker was told, AND IS NOT ASKED AGAIN as the page takes the sign-out's road itself", async () => {
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            hand("1", "host", LEFT);
+            workerFails(FAILURE);
+            await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+            expect({ nodeAsked: nodeAsked.map((n) => [n.asked, n.toldWorker]), signedOut }).toEqual({ nodeAsked: [[ENDS_SESSION, 0]], signedOut: ["bob"] });
+        });
+
         it("IN ANOTHER SERVICE'S NAME THAN `host` it is no sign-out to the page: with the worker failed it is answered at once as any request is, the passkey operations are not looked for as it comes, nobody is signed out, and the account's epoch is as it was", async () => {
             jar.rewrite("__Host-VE-bob", "3");
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
@@ -858,14 +932,17 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ replies: repliesTo("1"), grants: grantsIn(kept) }).toEqual({ replies: [failed("1", WORKER_FAILED)], grants: ["bob"] });
         });
 
-        it("WITH THE OPERATIONS' OWN SCRIPT, and the account's signed sign-in waits with the node for an app: the script has the node end what is in transit at this host, and the key store then answers that app's arriving frame (`ks/arrived`) that nothing waits", async () => {
+        it("WITH THE OPERATIONS' OWN SCRIPT, and the account's signed sign-in waits with the node for an app: THE PAGE has the node end what is in transit at this host, THE SCRIPT ASKS THE NODE NOTHING MORE (it is asked once in all), and the key store then answers that app's arriving frame (`ks/arrived`) that nothing waits", async () => {
             const kept: Stored = new Map();
             const ended = ownScriptOver(kept);
             /** What the node keeps in transit for this host, by slot (transit.ts): taken once, and all of it ended where the node ends the host's session. */
             const transit = new Map([["login/notes", "bob.dGhlIHNpZ24taW4"]]);
+            /** How often the node was asked to end the host's session. */
+            let endsAsked = 0;
             vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
                 if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
                 if (url === "/common/end-session" && init.method === "POST") {
+                    endsAsked += 1;
                     transit.clear();
                     return new Response("");
                 }
@@ -880,7 +957,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             workerFails(FAILURE);
             hand("1", "host", LEFT);
             await vi.waitFor(() => expect(ended()).toBe(true));
-            expect({ replies: repliesTo("1"), arrived: await answer("host", "host", { op: "ks/arrived", app: "notes" } as never, {}) }).toEqual({ replies: [failed("1", WORKER_FAILED)], arrived: {} });
+            expect({ replies: repliesTo("1"), endsAsked, arrived: await answer("host", "host", { op: "ks/arrived", app: "notes" } as never, {}) }).toEqual({ replies: [failed("1", WORKER_FAILED)], endsAsked: 1, arrived: {} });
         });
     });
 });
