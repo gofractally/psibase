@@ -1237,8 +1237,7 @@ namespace LocalService
             auto body = psibase::readFile(path);
             if (!body)
                return {};
-            result.body    = std::move(*body);
-            result.headers = allowCors(req, AccountNumber{"config"});
+            result.body = std::move(*body);
             return result;
          }
       }

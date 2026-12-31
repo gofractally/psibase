@@ -123,7 +123,6 @@ set(UI_PROJECTS
     user/Explorer/ui:Explorer_js
     user/Permissions/ui:Permissions_js
     user/Supervisor/ui:Supervisor_js
-    user/Config/ui:Config_js
     local/XAdmin/ui:XAdmin_js
     local/XProxy/ui:XProxy_js
 )
