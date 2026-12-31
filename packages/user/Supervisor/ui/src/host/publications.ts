@@ -290,12 +290,12 @@ export class Publications<Page = unknown> {
     private setMark(app: string, mark: Mark | undefined): Promise<void> {
         return this.setMarkAt(markKey(app), mark);
     }
+    /**
+     * REJECTS WHERE THE READ FAILS, in the store's words: A MARK THAT COULD NOT BE READ IS NOT "NO MARK" (the row may
+     * be one the person removed). So `asked` fails as its call's failure and queues nothing, and `suffix` adds nothing.
+     */
     private async markAt(key: Uint8Array): Promise<Mark | undefined> {
-        try {
-            return markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key), this.deps.now());
-        } catch {
-            return undefined;
-        }
+        return markOf(await this.deps.tables.get(HOST_OWN_APP, MARKS_TABLE, key), this.deps.now());
     }
     private async setMarkAt(key: Uint8Array, mark: Mark | undefined): Promise<void> {
         try {
@@ -426,6 +426,7 @@ export class Publications<Page = unknown> {
     /**
      * `app_publish(kind)` of `app`'s own plugin: queues the app's row and answers what is true NOW. Never sends.
      * (The broker decided who may ask and that `kind` is one of the two.)
+     * REJECTS, in the store's words, where the device's mark for the app could not be read: nothing is queued then.
      */
     async asked(app: string, kind: PublishKind): Promise<PublishAnswer> {
         if (accountNumber(app) !== undefined) this.declared.set(app, kind);
@@ -581,7 +582,9 @@ export class Publications<Page = unknown> {
         if (!chainRefused(why)) return;
         const at = this.deps.now();
         const again = async (key: Uint8Array, known: string, knownAt = markKey(known)) => {
-            if ((await this.markAt(knownAt))?.what === "same") return;
+            // (A mark that could not be read counts as none HERE and nowhere else: this queues and publishes nothing,
+            // and it never rejects, so the transaction's own failure is what its caller hands on.)
+            if ((await this.markAt(knownAt).catch(() => undefined))?.what === "same") return;
             const before = this.refused.get(key);
             if (before === undefined) return void this.refused.set(key, { skip: true });
             this.refused.delete(key);
