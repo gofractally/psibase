@@ -470,4 +470,42 @@ describe("IndexedDB binary tables", () => {
             [1, undefined], bytes(2), 2, [["chain", "alice", "app", "T", bytes(1)]],
         ]);
     });
+
+    // AN OPEN THAT IS HELD UP: the database is at an older version, and another connection to it does not close. A
+    // browser says `blocked` to such an open and goes on waiting; it ends the open only when that connection closes.
+    // On the tests' fake of IndexedDB (idb-fake.ts `holdUp`, `connections`).
+    it("an open that is held up fails in words, at once, for its call and for one that comes while it is held up, with no second open; the connection that arrives later is closed, and the next call opens the database again", async () => {
+        const { backend, fake } = device();
+        /** Turns of the microtask queue, which is all the fake answers on: no clock. */
+        const turns = async () => {
+            for (let i = 0; i < 100; ++i) await Promise.resolve();
+        };
+        // A database as version 1 had it, and a connection to it that stays open.
+        const old = await new Promise<IDBDatabase>((resolve, reject) => {
+            const open = fake.idb.open(HOST_TABLES_DB, 1);
+            open.onupgradeneeded = () => open.result.createObjectStore("rows");
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => resolve(open.result);
+        });
+        const letGo = fake.holdUp(HOST_TABLES_DB);
+        const opens = vi.spyOn(fake.idb, "open");
+        const t = backend("app", "T");
+        const said: string[] = [];
+        const say = (call: Promise<unknown>) => void call.then(() => said.push("answered"), (e: Error) => said.push(e.message));
+        say(t.get(bytes(1)));
+        await turns();
+        say(t.put([[bytes(1), bytes(2)]]));
+        await turns();
+        const heldUp = [[...said], opens.mock.calls.length, fake.version(HOST_TABLES_DB), fake.connections(HOST_TABLES_DB)];
+        // The other connection closes: the open goes on, the step runs, and its connection arrives.
+        old.close();
+        letGo();
+        await turns();
+        const arrived = [fake.version(HOST_TABLES_DB), fake.connections(HOST_TABLES_DB), opens.mock.calls.length];
+        const after = await t.put([[bytes(1), bytes(2)]]).then(() => t.get(bytes(1))).catch((e: Error) => e.message);
+        const words = "the plugins' tables could not be opened: another connection holds them at an older version and does not close";
+        expect([heldUp, arrived, after, opens.mock.calls.length, fake.connections(HOST_TABLES_DB)]).toEqual([
+            [[words, words], 1, 1, 1], [2, 0, 1], bytes(2), 2, 1,
+        ]);
+    });
 });

@@ -7,13 +7,18 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 
 import { sha256 } from "@noble/hashes/sha256";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
 import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
+import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
+import { MARKS_TABLE, isOtherMark, isRemovedMark, markBytes, markKey, removedMark } from "./publications";
 import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
+import { rootsDoors } from "./publish-roots-doors";
+import { HOST_OWN_APP } from "./storage-keys";
+import { MAX_PAGE, indexedDbBackend } from "./tables";
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf, taposOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -39,9 +44,14 @@ const DEFAULTS = (
 ).cases.find((c) => c.name === "the default checker of each key type (verify-k1, verify-r1, verify-384) with the three hashes")!;
 const [K1, P256] = DEFAULTS.entries.map((entry) => Uint8Array.from(entry.codeHash.match(/../g)!, (b) => parseInt(b, 16)));
 
-/** `checker`: what the account's record answers beside the key it signs with (not given: verify-r1's above). */
+/** The six doors that keep and read this device's marks. */
+type Marks = Pick<RootsDoors, "hold" | "release" | "held" | "others" | "markFor" | "rootsMarked">;
+/**
+ * `checker`: what the account's record answers beside the key it signs with (not given: verify-r1's above).
+ * `marks`: the marks' doors as the frame has them (publish-roots-doors.ts), in place of the ones made here.
+ */
 const made = (
-    o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown; der?: unknown } = {},
+    o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown; der?: unknown; marks?: Marks } = {},
 ) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
@@ -87,7 +97,10 @@ const made = (
         rootsMine: async (account) => (asked.push(`rootsMine ${account}`), o.rootsMine === "untold" || o.rootsMine === undefined ? undefined : o.rootsMine),
         mine: async (account, app) => (asked.push(`mine ${account} ${app}`), o.mine === "untold" ? undefined : (o.mine ?? !others.has(app))),
         held: async () => [...held],
+        markFor: async (_account, app) => (held.has(app) ? "removed" : others.has(app) ? "other" : undefined),
         now: () => now,
+        // (The marks' doors as the frame has them, where a test brings them: they take the place of the six made here.)
+        ...o.marks,
     };
     return { doors, asked, pushed, held, others, hasAccountRow: () => accountRow, later: (ms: number) => void (now += ms) };
 };
@@ -374,5 +387,64 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const frame = readFileSync(new URL("./frame.ts", import.meta.url), "utf8");
         expect(frame.match(/legacy\.keyRows\(/g)?.length).toBe(1);
         expect(frame).toMatch(/request\.action === "key-rows"[\s\S]{0,400}rootsWhose\(app, page\.channel/);
+    });
+});
+
+// MORE MARKS THAN THE LISTS' ONE PAGE HAS (publish-roots-doors.ts `appMarks`), with the marks' doors as the frame has
+// them, over the tests' in-memory IndexedDB (idb-fake.ts): WHAT A PRESS DOES TO THE APP IT NAMES DOES NOT TURN ON THE
+// LISTS. The chain's side is this file's own (`made`).
+describe("a press that names an app the lists do not reach (more marks than their one page has)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const name = (i: number) => `app${String(i).padStart(3, "0")}`;
+    let devices = 0;
+    /**
+     * A device that holds marks for more apps than a page has, in the order of their keys: every second one a
+     * removal, the others a key of another passkey. (The doors keep one backend an account and chain while their
+     * module lives, so each test names another chain.) `kind`: what the table itself keeps for an app, by its key.
+     */
+    const device = async () => {
+        vi.stubGlobal("indexedDB", fakeIndexedDb().idb);
+        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
+        const chain = `c0ffee1${++devices}`;
+        const unasked = async (): Promise<AppKeySaid> => ({ ok: false, code: "invalid-input", message: "not asked here" });
+        const { hold, release, held, others, markFor, rootsMarked } = rootsDoors(chain, async () => undefined, unasked, unasked);
+        const table = indexedDbBackend(chain, "bob")(HOST_OWN_APP, MARKS_TABLE);
+        await table.put(Array.from({ length: MAX_PAGE + 7 }, (_, i): [Uint8Array, Uint8Array] => [markKey(name(i)), i % 2 ? removedMark(1) : markBytes({ what: "other", at: 1 })]));
+        const kind = async (app: string) => {
+            const kept = await table.get(markKey(app));
+            return kept === null ? "none" : isRemovedMark(kept) ? "removed" : isOtherMark(kept) ? "other" : "another";
+        };
+        return { marks: { hold, release, held, others, markFor, rootsMarked }, kind };
+    };
+
+    it("THE REMOVE OF A ROW THAT HOLDS ANOTHER PASSKEY'S KEY DOES NOT HOLD, past the page exactly as inside it: one removeAppKey each, and the mark goes", async () => {
+        const d = await device();
+        const [inside, past] = [name(2), name(MAX_PAGE + 4)];
+        const h = made({ rows: [{ app: inside, kind: 1 }, { app: past, kind: 1 }], mine: false, marks: d.marks });
+        const before = [await d.kind(inside), await d.kind(past)];
+        await keyRowsAsked("bob", inside, true, h.doors);
+        await keyRowsAsked("bob", past, true, h.doors);
+        const sent = h.pushed.map((signed) => actionsOf(signedOf(signed).transaction).map((a) => [a.method, hex(a.data)]));
+        expect([before, sent, await d.kind(inside), await d.kind(past)]).toEqual([
+            ["other", "other"],
+            [[[methodNumber("removeAppKey"), hex(packRemove(inside)!)]], [[methodNumber("removeAppKey"), hex(packRemove(past)!)]]],
+            "none",
+            "none",
+        ]);
+    });
+
+    it("THE PRESS THAT NAMES A REMOVED APP LIFTS ITS HOLD AND SENDS NOTHING, past the page exactly as inside it; and the Remove of this device's own key there holds until that press", async () => {
+        const d = await device();
+        const [inside, past, own] = [name(1), name(MAX_PAGE + 5), name(MAX_PAGE + 20)];
+        const h = made({ rows: [{ app: own, kind: 1 }], marks: d.marks });
+        const before = [await d.kind(inside), await d.kind(past), await d.kind(own)];
+        await keyRowsAsked("bob", inside, true, h.doors);
+        await keyRowsAsked("bob", past, true, h.doors);
+        const lifted = [await d.kind(inside), await d.kind(past), h.pushed.length];
+        // (An app past the page with no mark, whose row holds this device's key: its Remove sends one transaction and holds.)
+        await keyRowsAsked("bob", own, true, h.doors);
+        const held = [await d.kind(own), h.pushed.length];
+        await keyRowsAsked("bob", own, true, h.doors);
+        expect([before, lifted, held, await d.kind(own), h.pushed.length]).toEqual([["removed", "removed", "none"], ["none", "none", 0], ["removed", 1], "none", 1]);
     });
 });

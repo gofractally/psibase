@@ -760,9 +760,9 @@ await step('eraseHostKept(), as "Erase what this browser kept" calls it, while a
     const rowsBefore = await other.evaluate(
         () =>
             new Promise((resolve) => {
-                // (At the host's version, src/host/storage-keys.ts `HOST_TABLES_VERSION`; never made: made as the host makes it.)
+                // (At the host's version, src/host/storage-keys.ts `HOST_TABLES_VERSION`, with the host's step, `upgradeHostTables`: the store made where it lacks, emptied below version 2.)
                 const open = indexedDB.open("psibase-client-plugin-tables", 2);
-                open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
+                open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
                 open.onsuccess = () => {
                     const count = open.result.transaction("rows").objectStore("rows").count();
                     count.onsuccess = () => (open.result.close(), resolve(count.result));
