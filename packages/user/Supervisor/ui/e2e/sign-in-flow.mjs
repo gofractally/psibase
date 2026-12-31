@@ -143,10 +143,11 @@ const signOutEverywhere = async (p) => {
     // (erasing it is the person's own act: "Erase what this browser kept" in Home's settings).
     await p.page.evaluate(() => new Promise((resolve, reject) => {
         localStorage.setItem("psibase.client-host.identity.v1", JSON.stringify({ wallet: { user: "somebody", token: "t" } }));
-        // (At the host's version, src/host/storage-keys.ts `HOST_TABLES_VERSION`, made as the host makes it; the row as
-        // the host keeps one: [chain id, user, app, table, the key's bytes] and the row's bytes.)
+        // (At the host's version, src/host/storage-keys.ts `HOST_TABLES_VERSION`, with the host's step, `upgradeHostTables`:
+        // the store made where it lacks, emptied below version 2; the row as the host keeps one: [chain id, user, app,
+        // table, the key's bytes] and the row's bytes.)
         const open = indexedDB.open("psibase-client-plugin-tables", 2);
-        open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
+        open.onupgradeneeded = (event) => (!open.result.objectStoreNames.contains("rows") ? open.result.createObjectStore("rows") : event.oldVersion < 2 ? open.transaction.objectStore("rows").clear() : undefined);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
             const db = open.result;

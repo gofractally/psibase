@@ -256,7 +256,7 @@ pub struct Verifiers {
 /// `T`, and the `T` it reads as packs again to the very same bytes. So
 /// each answer has one form: bytes that are another record's, or that say
 /// the same value in another form, are nobody's answer. The words say why.
-fn strict<T>(bytes: &[u8]) -> std::result::Result<T, String>
+pub(crate) fn strict<T>(bytes: &[u8]) -> std::result::Result<T, String>
 where
     T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
 {
@@ -269,7 +269,7 @@ where
 
 /// The words a module is failed with when its host answered a host call
 /// with what is no result of it.
-fn not_a_result(why: &str) -> String {
+pub(crate) fn not_a_result(why: &str) -> String {
     format!("the host answered what is not a result: {why}")
 }
 
@@ -2138,6 +2138,17 @@ impl Broker {
                             format!("{SUBMIT}: a transaction is sent by an app's plugin: a view asks its plugin for it"),
                         ),
                     );
+                }
+                return;
+            }
+            // A TABLE CALL IS READ HERE, ONCE, FOR EVERY HOST, and held to
+            // the mosts of table_bounds.rs. One that is over a most, or
+            // that does not read as the call, is refused to the module in
+            // words; no host is handed it, so nothing of it is written.
+            if let Some(why) = crate::table_bounds::refusal(&call.method, &call.body) {
+                self.counters.refused += 1;
+                if !call.notification {
+                    self.fail(call.id, &failure(kind::HOST, why));
                 }
                 return;
             }
@@ -5029,6 +5040,16 @@ mod tests {
         }
     }
 
+    /// The packed arguments of a `table_get` the broker hands on: for a
+    /// test whose module makes some host call that is no transaction. (A
+    /// table call that does not read is not handed on: `table_bounds`.)
+    fn a_get() -> Vec<u8> {
+        psio::to_pssz(&args::table_get {
+            table: "t".to_string(),
+            key: vec![7],
+        })
+    }
+
     /// One action of the plugin's own service: it names none.
     fn action(method: &str) -> Vec<Action> {
         vec![Action {
@@ -7903,7 +7924,7 @@ mod tests {
         let outcome = |nobody: &str| {
             let (mut broker, tokens, serving) = own_view("tokens");
             // An open host call of the plugin's, to be handed out as a transaction.
-            tokens.send_next(host_request("table_get", 7, vec![7], serving));
+            tokens.send_next(host_request("table_get", 7, a_get(), serving));
             let mut call = poke(&mut broker, "tokens").remove(0);
             match nobody {
                 "origin" => call.origin = "ghost".into(),
@@ -8051,7 +8072,7 @@ mod tests {
     #[test]
     fn a_packed_applied_answers_only_an_open_transaction() {
         let (mut broker, tokens, serving) = own_view("tokens");
-        tokens.send_next(host_request("table_get", 7, vec![7], serving));
+        tokens.send_next(host_request("table_get", 7, a_get(), serving));
         let call = poke(&mut broker, "tokens").remove(0);
         assert_eq!(
             (broker.host_applied(call.id, applied(9)), said(&tokens, 7)),
@@ -8109,7 +8130,7 @@ mod tests {
                 "{method}"
             );
             // Another host call of the same plugin's: the answer is its own.
-            tokens.send_next(host_request("table_get", 8, vec![7], 0));
+            tokens.send_next(host_request("table_get", 8, a_get(), 0));
             let other = poke(&mut broker, "tokens").remove(0);
             broker.host_reply(other.id, method, vec![5]);
             let answer = answer_to(&tokens, 8);
@@ -8897,7 +8918,7 @@ mod tests {
             ..Envelope::default()
         };
         view.send_next(to_host(SUBMIT, 5, &body));
-        view.send_next(to_host("table_get", 6, &[7]));
+        view.send_next(to_host("table_get", 6, &a_get()));
         let calls = poke(&mut broker, "tokens/view");
         assert_eq!(
             calls
@@ -8917,6 +8938,70 @@ mod tests {
         view.send_next(to_host(SUBMIT, 0, &body));
         assert!(poke(&mut broker, "tokens/view").is_empty());
         assert_eq!(broker.counters.refused - before, 2);
+    }
+
+    /// A TABLE CALL IS HELD TO ITS MOSTS BEFORE ANY HOST IS HANDED IT. Of
+    /// the calls a plugin makes in one turn the host is handed the one that
+    /// is exactly at a most, as the plugin packed it, and nothing of the
+    /// others: so nothing of them is written. A group with a row one byte
+    /// over is refused to the plugin in the most's words; a call whose bytes
+    /// are no record of it is refused in words too; a notification over a
+    /// most is answered nothing. Each of the three is counted. (Each most
+    /// by itself: table_bounds.rs.)
+    #[test]
+    fn a_table_call_over_a_most_or_that_does_not_read_is_refused_and_no_host_is_handed_it() {
+        let mut broker = Broker::new("alice", "c");
+        let tokens = Fake::default();
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.pump();
+        let before = broker.counters.refused;
+        let a_row_of = |len: usize| {
+            psio::to_pssz(&args::table_apply {
+                writes: vec![psibase_client_plugin::store::Write {
+                    table: "t".to_string(),
+                    key: vec![7],
+                    value: Some(vec![0xcd; len]),
+                    check: false,
+                    expect: None,
+                }],
+            })
+        };
+        let to_host = |method: &str, request: u64, body: Vec<u8>| Envelope {
+            to: "host".into(),
+            method: method.into(),
+            request,
+            body,
+            ..Envelope::default()
+        };
+        let at_the_most = a_row_of(8 << 20);
+        tokens.send_next(to_host("table_apply", 5, a_row_of((8 << 20) + 1)));
+        tokens.send_next(to_host("table_apply", 6, at_the_most.clone()));
+        tokens.send_next(to_host("table_get", 7, vec![7]));
+        tokens.send_next(to_host("table_apply", 0, a_row_of((8 << 20) + 1)));
+        let calls = poke(&mut broker, "tokens");
+        assert_eq!(
+            (
+                calls
+                    .iter()
+                    .map(|call| (call.method.as_str(), call.body == at_the_most))
+                    .collect::<Vec<_>>(),
+                said(&tokens, 5),
+                said(&tokens, 7),
+                broker.counters.refused - before,
+            ),
+            (
+                vec![("table_apply", true)],
+                (
+                    ERROR.to_string(),
+                    "host: table_apply: a row is at most 8388608 bytes".to_string()
+                ),
+                (
+                    ERROR.to_string(),
+                    "host: table_get: unreadable arguments".to_string()
+                ),
+                3,
+            )
+        );
     }
 
     /// WHO SENDS IS A NUMBER, made from the name the broker is started

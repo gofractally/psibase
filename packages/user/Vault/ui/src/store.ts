@@ -349,6 +349,42 @@ export const addRecord = <T extends { id: string }>(record: T) =>
         () => false,
     );
 export const deleteRecord = (id: string) => run("readwrite", (s) => s.delete(id));
+/**
+ * ONE OF THOSE RECORDS, READ AND WRITTEN IN ONE TRANSACTION, as `update` does it for a vault's: for a writer whose
+ * write depends on what is under the id. `change` is handed the record AS IT IS NOW (none: nothing is kept under the
+ * id) and answers what becomes of it: `put`, the record to keep in its place; `remove`; or nothing, and nothing is
+ * written. Answers whether it wrote or removed.
+ *
+ * `change` RUNS INSIDE THE TRANSACTION AND WAITS FOR NOTHING, as `update`'s does: a writer that needs WebCrypto (a
+ * sealing) does that work BEFORE it calls this, for the record it read then, and its `change` looks whether the
+ * record now under the id is still that one. A `change` that throws writes nothing, and its error is this call's.
+ */
+export const changeRecord = async <T extends { id: string }>(id: string, change: (now: T | undefined) => { put: T } | { remove: true } | undefined): Promise<boolean> => {
+    const db = await open();
+    try {
+        return await new Promise<boolean>((resolve, reject) => {
+            const tx = db.transaction(STORE, "readwrite");
+            const s = tx.objectStore(STORE);
+            const read = s.get(id) as IDBRequest<T | undefined>;
+            let ended: { changed: boolean } | { failed: unknown } | undefined;
+            read.onsuccess = () => {
+                try {
+                    const to = change(read.result);
+                    if (to && "put" in to) s.put(to.put);
+                    else if (to) s.delete(id);
+                    ended = { changed: to !== undefined };
+                } catch (failed) {
+                    ended = { failed };
+                }
+            };
+            tx.oncomplete = () => (ended && "failed" in ended ? reject(ended.failed) : resolve(ended?.changed ?? false));
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally {
+        db.close();
+    }
+};
 /** The ids of everything kept whose id starts with `prefix`. */
 export const idsWith = async (prefix: string) =>
     (await run<IDBValidKey[]>("readonly", (s) => s.getAllKeys())).map(String).filter((id) => id.startsWith(prefix));

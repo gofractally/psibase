@@ -1,8 +1,9 @@
 //! What a description comes to, in words: every part, what it is written
 //! in, where its source is and which file of the folder it becomes; the
-//! libraries; where the pages come from; what is carried as it is; what a
-//! build refuses that the reader, which is given names and no bytes,
-//! cannot; and the `psibase.json` the build writes.
+//! libraries; where the pages come from; what is carried as it is; what
+//! the app needs on the chain; its install steps; what a build refuses
+//! that the reader, which is given names and no bytes, cannot; and the
+//! `psibase.json` the build writes.
 
 use crate::{manifest, App, Language, Made, Origin, Role};
 use alloc::format;
@@ -194,6 +195,22 @@ pub fn plan(app: &App) -> String {
         say(
             "needs",
             format!("{}: {}{by}", dependency.account, dependency.reason),
+        );
+    }
+    for step in &app.install {
+        let with = if step.arguments.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = step
+                .arguments
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            format!(", with {}", names.join(", "))
+        };
+        say(
+            "install",
+            format!("sends {} to {}{with}", step.method, step.service),
         );
     }
 

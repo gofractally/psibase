@@ -118,6 +118,12 @@ export type RootsDoors = {
     hold(account: string, app: string): Promise<void>;
     release(account: string, app: string): Promise<void>;
     held(account: string): Promise<string[]>;
+    /**
+     * THE MARK OF ONE NAMED APP, READ BY THE APP'S OWN KEY: `removed` (the person's hold), `other` (the host marked its
+     * row as holding a key this device's passkey does not make), or neither. ONE ROW, whatever the two lists show: they
+     * are one page, and an app they do not reach is answered here as any other.
+     */
+    markFor(account: string, app: string): Promise<"removed" | "other" | undefined>;
     /** Milliseconds. */
     now(): number;
 };
@@ -208,7 +214,9 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
     // A MARK IS THIS DEVICE'S MEMORY AND CAN BE STALE (the wrong key was removed elsewhere and this device's
     // published since). So "it is a wrong key" is the mark AND what the chain and the vault say NOW: only a row
     // known not to hold this device's key is removed as one. Where that cannot be told, it is not.
-    const wrongNow = async (app: string) => (await others()).includes(app) && (await doors.mine(account, app).catch(() => undefined)) === false;
+    // THE MARK OF AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor`), here and at the press on a removed app
+    // below, never looked up in a list: the lists are one page, and what a press does to an app does not turn on them.
+    const wrongNow = async (app: string) => (await doors.markFor(account, app).catch(() => undefined)) === "other" && (await doors.mine(account, app).catch(() => undefined)) === false;
     if (remove === ACCOUNT_ROW && press === true) {
         // THE ACCOUNT'S OWN ROW goes only where it holds a key this device's passkey does not make, and it is there.
         // NO HOLD: the person removed a WRONG key, and this device's goes with the next thing they do.
@@ -247,7 +255,7 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
                     throw unsigned();
                 }
             }
-        } else if ((await doors.held(account)).includes(remove)) {
+        } else if ((await doors.markFor(account, remove)) === "removed") {
             // THE PRESS ON A REMOVED APP ("Publish again"): the hold is lifted and nothing is sent. The app's next
             // `app_publish` queues its row, and it rides the person's next transaction there.
             await doors.release(account, remove);

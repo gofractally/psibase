@@ -86,7 +86,7 @@ export const HOST_TABLES_ROWS = "rows";
  * name, and an app's name is an account's (a plugin of another name is never started), so the host's own rows are
  * kept under a name no account can have, and no app's table call names them. Everything that keeps a row of the
  * host's own in the table store reads this constant, and nothing writes its text a second time.
- * (table-json.test.ts holds it to "no account's text" with the reader of an account's text, not with a pattern.)
+ * (table-wire.test.ts holds it to "no account's text" with the reader of an account's text, not with a pattern.)
  */
 export const HOST_OWN_APP = "(host)";
 export const HOST_HABITS_DB = "psibase-client-host-habits";

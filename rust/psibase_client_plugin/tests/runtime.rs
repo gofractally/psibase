@@ -627,6 +627,21 @@ fn a_keys_use_that_a_host_refuses_is_a_failure_of_a_kind_and_a_host_without_a_va
     }
 }
 
+/// A command ended at a hold has a kind of its own, so whoever ran it tells
+/// it from another failure without reading the sentence. Red where the kind
+/// is not in `kind::ALL`: the message is then read as a plugin's own words.
+#[test]
+fn a_command_ended_at_a_hold_is_a_failure_of_its_own_kind() {
+    let said = "updates of chat are on hold since a subscription came to nothing";
+    let error = pcp::Error::of(pcp::kind::NOT_LIVE, said);
+    assert_eq!((error.kind(), error.text()), ("not-live", said));
+    let read = pcp::Error::new(format!("not-live: {said}"));
+    assert_eq!((read.kind(), read.text()), (pcp::kind::NOT_LIVE, said));
+    // Words that only look like the kind are a plugin's own.
+    let other = pcp::Error::new(format!("not live: {said}"));
+    assert_eq!(other.kind(), pcp::kind::PLUGIN);
+}
+
 #[test]
 fn the_bounds_of_a_keys_use_are_one_function_every_host_holds_a_request_to() {
     use pcp::host::{app_request_fault, MAX_APP_CONTEXT, MAX_APP_ITEMS};

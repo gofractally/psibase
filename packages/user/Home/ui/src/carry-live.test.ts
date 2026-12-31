@@ -53,7 +53,8 @@ describe("a page's live query through the dock", () => {
         expect(told[0].page).toBe(1);
         expect(told[0].message).toEqual({ type: MESSAGE, channel: "c1", payload: { kind: "live", id: 4, block: 7, pending: true, followed: false, answer } });
         expect(told[0].message.payload.answer).toBe(answer);
-        expect(told[0].transfer).toEqual([answer.buffer]);
+        // (THAT buffer and no other: `toEqual` finds any two ArrayBuffers equal.)
+        expect(told[0].transfer?.map((handed) => handed === answer.buffer)).toEqual([true]);
         carry.back(back("tokens:1:c1", { kind: "live-end", id: 4, message: "timed out" }));
         expect(told[1].message.payload).toEqual({ kind: "live-end", id: 4, message: "timed out" });
         // On a channel no page of the dock's opened: nobody is told.

@@ -34,7 +34,7 @@ A file named `psibase.json` at its top (`ipfs_core::APP_MANIFEST`).
 
 ```
 todo-1/
-  psibase.json              the manifest: account, code, site, dependencies
+  psibase.json              the manifest: account, code, site, dependencies, install
   server/                   RUNS ON THE CHAIN (or a node)
     todo.wasm               the account's service          todo.schema.json
     todo-query.wasm         its query service, +1          todo-query.schema.json
@@ -119,16 +119,20 @@ used here: a file named `<name>.br` is stored as the Brotli form of
   },
   "dependencies": {
     "tokens": { "reason": "it moves tokens", "schema": "5b1f…" }
-  }
+  },
+  "install": [
+    { "service": "todo", "method": "init" },
+    { "service": "todo", "method": "setTitle", "arguments": { "title": "To do" } }
+  ]
 }
 ```
 
 Every member may be left out (`{}` is an app of pages). A member that is
-not named here is refused, in the file, in `site` and in a dependency, so
-a mistyped one is not passed over. The app's name is not in this file
-(`{"name": …}` is refused): it is in `profile.json`. The plugin's and the
-terminal view's places are fixed by the layout, so the manifest names
-neither.
+not named here is refused, in the file, in `site`, in a dependency and in
+an install step, so a mistyped one is not passed over. The app's name is
+not in this file (`{"name": …}` is refused): it is in `profile.json`. The
+plugin's and the terminal view's places are fixed by the layout, so the
+manifest names neither.
 
 - **`account`**: the account the app was built for, a primary account.
   Needed with `code`: a service reads and writes its tables under the
@@ -147,6 +151,17 @@ neither.
   nothing checks a dependency**: a deploy prints how many are listed and
   that nothing checks them yet. A store may show them: the App Store's
   "Works with" is the accounts and their reasons.
+- **`install`**: the install steps, a list in the order they are done.
+  A step is an action that the app's account sends each time the app is
+  installed, after its code is set: `service`, the account it is sent
+  to; `method`, the action's name; and `arguments`, the action's
+  arguments by name, left out where it has none. No step names a sender:
+  it is the app's account in every step, so the member needs `account`.
+  **The rule for whoever writes a step: it is done again at every
+  install, so it is written so that doing it again changes nothing**
+  (an `init` that makes what is missing and leaves what is there).
+  **A deploy does not run the steps yet**: it prints how many are listed
+  and that it does not run them.
 
 **What the tool refuses, in its words.** A refusal of the file's own
 reading (`AppManifest::parse`) begins with `psibase.json: ` and the
@@ -189,6 +204,17 @@ member; the examples are filled in.
   dependencies: "My App" is not an account name". A `schema` is not 64
   hex digits: "psibase.json: dependencies: the schema of tokens is a
   sha-256 in hex".
+- There is `install` and no `account`: "psibase.json: an app with install
+  steps says which account sends them ("account")".
+- A step's `service` is no account's name, by the rule `account` is held
+  to: "psibase.json: install: step 2 is sent to "My App", which is not an
+  account name". Its `method` is empty or is no method's name, by the
+  rule an action's name is read by everywhere (`MethodNumber`'s reading
+  of a text): "psibase.json: install: step 1 sends "bad name", which is
+  not a method's name". The steps are counted from 1.
+- A step has a member other than `service`, `method` and `arguments`
+  (`sender` among them), or lacks one of the first two: `psibase.json: `
+  and the JSON reader's own words.
 
 And of the file held to the folder and to the account that deploys
 (`AppManifest::check_folder`):
@@ -608,8 +634,9 @@ never read two ways. What a build then WRITES is held to this list:
    `[pages.scripts]` is `site/<the name its line gives it>`.
 2. **`psibase.json`, byte for byte.** It is the text the reader gives
    (`app_reader::manifest`: four spaces a level; `account`, `code`,
-   `site`, `dependencies` in that order; one line break at the end). A
-   build writes that text and makes none of its own.
+   `site`, `dependencies`, `install` in that order, each only where the
+   app has what it says; one line break at the end). A build writes that
+   text and makes none of its own.
 3. **Each schema in the one fixed layout** (`schema_layout`,
    `rust/app-build/src/layout.rs`), beside its code file.
 4. **The plugin and the terminal view compressed by the file store's
@@ -647,6 +674,22 @@ never read two ways. What a build then WRITES is held to this list:
 10. **C++**: the compiler's words are the constants of
     `rust/app-build/src/cpp.rs`, and a module is what the optimiser
     leaves, not what the link leaves.
+11. **The install steps as the description says them.** A step is one
+    `[[install]]` table of `app.toml`: `method`, `service` where it is
+    not the app's own account, and `arguments`. The reader gives them in
+    the order written (`App::install`) and writes them into
+    `psibase.json`; a build adds none and leaves none out. The reader
+    refuses, where it reads the description: a step in an app with no
+    account; the key `sender`, and any key it does not know; more than
+    16 steps (`MOST_STEPS`); a step of more than 4,096 bytes as
+    `psibase.json` says it, from its opening brace to its closing one
+    (`MOST_STEP_BYTES`); lists and tables more than 8 deep among the
+    arguments (`MOST_NESTING`); and an argument that is a number with a
+    fraction or a date, which is said as a text. The reader links
+    nothing of the chain, so of `service` and `method` it asks only a
+    text that is not empty: that one is an account's name and the other
+    a method's is the tool's refusal, where `psibase.json` is read
+    ("What the tool refuses", above).
 
 What a compiler makes of the source is not on the list: the bytes of a
 wasm are the compiler's.
@@ -679,6 +722,8 @@ before the folder is made; the reader's plan says them for each app:
   refuses a member it does not know; `profile.json` passes it over.
 - **What is in a schema file.** It must be there, and nothing reads it.
 - **A check of `dependencies`.** Nothing makes one.
+- **Running the install steps.** No deploy does yet. The tool reads
+  them, holds them to their form, and says how many there are.
 - **The words a store lists an app under.** They are the arguments of
   the store's `list` and are kept in the store's record: a `list` sent
   by hand can say other words than the folder's `profile.json`.

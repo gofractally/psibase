@@ -2494,6 +2494,9 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
             manifest.dependencies.len()
         );
     }
+    if let Some(note) = manifest.install_note() {
+        println!("  note   {note}");
+    }
     Ok(())
 }
 

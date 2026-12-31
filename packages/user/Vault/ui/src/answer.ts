@@ -76,10 +76,12 @@ const hasMembers = (value: unknown): boolean => typeof value === "object" && val
 /**
  * The key a request names. ITS BYTES ARE READ AS BYTES, by the key store's one reader (keystore.ts `bytesOf`): text
  * is refused in words and never converted, each is held to its size, and each is a new array of its own. A REQUEST
- * THAT NAMES NO KEY (none, or what has no members) IS REFUSED HERE, in these words.
+ * THAT NAMES NO KEY IS REFUSED HERE, in these words: none, what has no members, or a key whose sub-seed's name is no
+ * text (so `{}` and `[]`). A key is named by its sub-seed first: where that name is no text, no grant is opened and
+ * the vault's keys are not made.
  */
 const refOf = (wire: WireRef): KeyRef => {
-    if (!hasMembers(wire)) throw new VaultError("invalid-input", "the key is not named");
+    if (!hasMembers(wire) || typeof wire.seed !== "string") throw new VaultError("invalid-input", "the key is not named");
     return {
         seed: wire.seed,
         suite: wire.suite,
