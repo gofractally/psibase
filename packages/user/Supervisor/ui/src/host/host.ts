@@ -2287,7 +2287,7 @@ export class ClientHost {
                             const read = (text: string) => this.deps.query(KEY_DIRECTORY, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()).then((body) => new TextDecoder().decode(body));
                             given.firstContact = await firstContactOf(read, names.other);
                             if (given.firstContact === undefined) throw refuse("host", `${names.other} has published no key`);
-                            if (method === "key_ask") given.nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+                            if (method === "key_ask") given.nonce = crypto.getRandomValues(new Uint8Array(16));
                         }
                         const request = keyAskRequest(method, args, given);
                         if (typeof request === "string") throw refuse("host", request);

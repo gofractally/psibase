@@ -10,6 +10,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { recordRequest } from "../auth-record";
+import type { AppKeySaid } from "./app-keys";
 import { rootsDoors } from "./publish-roots-doors";
 
 type Key = { checker: string; key: string };
@@ -74,5 +75,90 @@ describe("the key an account signs with, as its record has it (`activeKey`)", ()
         for (const [answer, status] of cases) await expect(withAnswer(answer, status).doors.activeKey("erin"), `${status} ${answer.slice(0, 16)}`).rejects.toThrow(/the account's key could not be read/);
         // (The same door, the same account, the whole answer: read.)
         expect((await handed(withAnswer(whole), "erin")).der).toBe(the("erin").record!.active.key);
+    });
+});
+
+/**
+ * The doors with a key directory that takes text and answers `data` to every query, and a vault that says `vault`.
+ * `asked`: what the vault was asked, as it was asked.
+ */
+const withDirectory = (data: unknown, vault: () => AppKeySaid) => {
+    const asked: unknown[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => (new URL(String(input)).pathname === "/graphql" ? new Response(JSON.stringify({ data })) : new Response("", { status: 404 })));
+    const doors = rootsDoors(
+        "c0ffee",
+        async () => "a-token",
+        async (request) => (asked.push(request), vault()),
+        async () => ({ ok: false, code: "invalid-input", message: "not asked here" }),
+    );
+    return { doors, asked };
+};
+const says = (value: unknown) => (): AppKeySaid => ({ ok: true, value });
+
+// Keys made up here (the doors compare bytes and never ask whether they are points).
+const PLAIN = "02" + "5a".repeat(32);
+const EXTENDED = "03" + "6b".repeat(64);
+const FIRST = "03" + "7c".repeat(64);
+const [ENC, SIG] = ["02" + "1d".repeat(64), "03" + "2e".repeat(64)];
+/** `key` with its last byte another. */
+const another = (key: string) => bytesOf(key).map((byte, at, all) => (at === all.length - 1 ? byte ^ 1 : byte));
+
+describe("whether the directory's row holds THIS vault's key (`mine`, `rootsMine`): THE VAULT'S BYTES against the chain's hex", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("an app's row: the vault is asked for the key of the row's kind, and its bytes are the row's hex (of either case) or they are not", async () => {
+        const rows = { myAppKeys: [{ app: "shop", kind: 1, key: PLAIN.toUpperCase() }, { app: "chat", kind: 2, key: EXTENDED }] };
+        const plain = withDirectory(rows, says({ key: bytesOf(PLAIN) }));
+        expect(await plain.doors.mine("erin", "shop")).toBe(true);
+        expect(plain.asked).toEqual([{ op: "ks/app-pub", account: "erin", app: "shop", label: "enc" }]);
+        const extended = withDirectory(rows, says({ key: bytesOf(EXTENDED) }));
+        expect(await extended.doors.mine("erin", "chat")).toBe(true);
+        expect(extended.asked).toEqual([{ op: "ks/app-xpub", account: "erin", app: "chat", label: "enc" }]);
+        expect(await withDirectory(rows, says({ key: another(PLAIN) })).doors.mine("erin", "shop")).toBe(false);
+        expect(await withDirectory(rows, says({ key: bytesOf(PLAIN).slice(0, -1) })).doors.mine("erin", "shop")).toBe(false);
+        expect(await withDirectory({ myAppKeys: [{ app: "shop", kind: 1, key: "zz" }] }, says({ key: bytesOf(PLAIN) })).doors.mine("erin", "shop")).toBe(false);
+    });
+
+    it("the account's own row: the vault's first-contact key against the row's", async () => {
+        const row = { account: { account: "erin", state: "first-contact", firstContact: FIRST } };
+        const w = withDirectory(row, says({ firstContact: bytesOf(FIRST) }));
+        expect(await w.doors.mine("erin", "")).toBe(true);
+        expect(w.asked).toEqual([{ op: "ks/account-keys", account: "erin" }]);
+        expect(await withDirectory(row, says({ firstContact: another(FIRST) })).doors.mine("erin", "")).toBe(false);
+    });
+
+    it("the older key roots: both of the vault's two against the pair the chain holds, each in its place", async () => {
+        const pair = { roots: { account: "erin", state: "roots", roots: { encRoot: ENC.toUpperCase(), sigRoot: SIG } } };
+        const w = withDirectory(pair, says({ enc: bytesOf(ENC), sig: bytesOf(SIG) }));
+        expect(await w.doors.rootsMine("erin")).toBe(true);
+        expect(w.asked).toEqual([{ op: "ks/roots", account: "erin" }]);
+        expect(await withDirectory(pair, says({ enc: bytesOf(SIG), sig: bytesOf(ENC) })).doors.rootsMine("erin")).toBe(false);
+        expect(await withDirectory(pair, says({ enc: bytesOf(ENC), sig: another(SIG) })).doors.rootsMine("erin")).toBe(false);
+        expect(await withDirectory(pair, says({ enc: another(ENC), sig: bytesOf(SIG) })).doors.rootsMine("erin")).toBe(false);
+    });
+
+    const ROWS = { myAppKeys: [{ app: "shop", kind: 1, key: PLAIN }] };
+    const ROW = { account: { account: "erin", state: "first-contact", firstContact: FIRST } };
+    const PAIR = { roots: { account: "erin", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } };
+    type Doors = ReturnType<typeof rootsDoors>;
+    // FAULT CAUGHT, each row by its name: the vault's text is made bytes (the very hex of the row then is "the
+    // vault's key"), or an answer that says no key is taken for one that says another.
+    it.each([
+        ["an app's key said as the hex of the row", ROWS, says({ key: PLAIN }), (doors) => doors.mine("erin", "shop")],
+        ["an answer with no key in it", ROWS, says({}), (doors) => doors.mine("erin", "shop")],
+        ["a locked vault", ROWS, () => ({ ok: false, code: "locked" }), (doors) => doors.mine("erin", "shop")],
+        ["the first-contact key said as the hex of the row", ROW, says({ firstContact: FIRST }), (doors) => doors.mine("erin", "")],
+        ["both roots said as the hex of the pair", PAIR, says({ enc: ENC, sig: SIG }), (doors) => doors.rootsMine("erin")],
+        ["one of the two roots said as hex", PAIR, says({ enc: bytesOf(ENC), sig: SIG }), (doors) => doors.rootsMine("erin")],
+        ["a vault that is not here, asked for the roots", PAIR, () => ({ ok: false, code: "not-here" }), (doors) => doors.rootsMine("erin")],
+    ] as [string, unknown, () => AppKeySaid, (doors: Doors) => Promise<boolean | undefined>][])("IT CANNOT BE TOLD for %s: text is no key of the vault's, and no answer is no key", async (_what, data, vault, asks) => {
+        expect(await asks(withDirectory(data, vault).doors)).toBeUndefined();
+    });
+
+    it("the vault is not asked where the directory has no row for the app, or no pair for the account", async () => {
+        const absent = withDirectory(ROWS, says({ key: bytesOf(PLAIN) }));
+        expect([await absent.doors.mine("erin", "notes"), absent.asked]).toEqual([undefined, []]);
+        const none = withDirectory({ roots: { account: "erin", state: "no-roots", roots: null } }, says({ enc: bytesOf(ENC), sig: bytesOf(SIG) }));
+        expect([await none.doors.rootsMine("erin"), none.asked]).toEqual([undefined, []]);
     });
 });

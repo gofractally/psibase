@@ -485,7 +485,7 @@ export type ConsentStores = {
      */
     verifiers?(app: string): Promise<string[] | undefined>;
     /**
-     * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (hex): the account's first-contact key, and its plain
+     * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (bytes): the account's first-contact key, and its plain
      * and extended keys in `app` under the label the published key is made with (./app-keys.ts `ownKeysOf`). undefined: the
      * vault could not be asked (locked, not on this device). Asked only for a transaction that ends in a publication
      * (the suffix, below); a place that has no such reader refuses every publication.
@@ -680,9 +680,8 @@ const no = (why: string, notEntered?: NotEntered): CheckResult => ({ ok: false, 
 // Refused with a suffix: nothing else in the transaction; `confirm` (refused for everything).
 // A page of `key-roots` itself has no suffix: its own actions are its own (OWN), whole.
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
-const KEY_HEX = /^(?:[0-9a-f]{2})+$/;
-const keyBytes = (hex: string | undefined, length: number): Uint8Array | undefined =>
-    typeof hex === "string" && hex.length === length * 2 && KEY_HEX.test(hex) ? Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16)) : undefined;
+/** A key of the vault's answer (./app-keys.ts `OwnKeys`: bytes), of exactly its size; undefined: it is not that. */
+const keyBytes = (key: unknown, length: number): Uint8Array | undefined => (key instanceof Uint8Array && key.length === length ? key : undefined);
 /** The methods a publication suffix has, by their numbers, IN THE ORDER THEY COME; each at most once. Nothing is added here without the rule above being written again. */
 const SUFFIX_ORDER: readonly bigint[] = [SET_ROOTS_METHOD, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD];
 /**

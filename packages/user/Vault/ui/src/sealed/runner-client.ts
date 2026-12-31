@@ -84,32 +84,37 @@ const tookTooLong = () => new VaultError("invalid-input", `the module did not an
  * larger one. So every array of the message leaves as a new one of exactly its own size, and no transfer list is
  * passed: nothing but the message's own bytes can cross. THE OPENED RECORDS (`input`) THEN STAY NOWHERE IN THIS
  * WORKER: the browser has made its copy by the time the post returns, and the walked copy and the array it was made
- * from are wiped at once (nothing here reads `input` after the post). A module's bytes are code, not a secret: they
- * are left whole.
+ * from are wiped at once (nothing here reads `input` after the post). ON EVERY WAY OUT: where no runner can be
+ * made, where it does not start or was stopped before this request's turn, and where the message is not posted,
+ * the array is wiped the same, and nobody is handed it back. A module's bytes are code, not a secret: they are left
+ * whole.
  */
 const ask = (message: Asked): Promise<Answered> => {
     const answered = turn.then(async () => {
-        const using = (runner ??= make());
-        await using.ready;
-        if (runner !== using) throw stopped();
-        return new Promise<Answered>((resolve, reject) => {
+        let walked: (Asked & { n: number }) | undefined;
+        try {
+            const using = (runner ??= make());
+            await using.ready;
+            if (runner !== using) throw stopped();
             const n = ++asked;
-            const walked = forPost({ ...message, n });
-            const timer = setTimeout(() => {
-                using.waiting.delete(n);
-                if (runner === using) dropRunner();
-                reject(tookTooLong());
-            }, ANSWER_MS);
-            using.waiting.set(n, {
-                answered: (said) => (clearTimeout(timer), resolve(said)),
-                gone: (why) => (clearTimeout(timer), reject(why)),
+            const posting = (walked = forPost({ ...message, n }));
+            // (The wipe below runs once this has posted and before anything is answered: the promise is not waited for here.)
+            return new Promise<Answered>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    using.waiting.delete(n);
+                    if (runner === using) dropRunner();
+                    reject(tookTooLong());
+                }, ANSWER_MS);
+                using.waiting.set(n, {
+                    answered: (said) => (clearTimeout(timer), resolve(said)),
+                    gone: (why) => (clearTimeout(timer), reject(why)),
+                });
+                using.port.postMessage(posting);
             });
-            using.port.postMessage(walked);
-            if (walked.op === "run" && message.op === "run") {
-                walked.input.fill(0);
-                message.input.fill(0);
-            }
-        });
+        } finally {
+            if (message.op === "run") message.input.fill(0);
+            if (walked?.op === "run") walked.input.fill(0);
+        }
     });
     turn = answered.catch(() => undefined);
     return answered;
