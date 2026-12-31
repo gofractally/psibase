@@ -2034,6 +2034,88 @@ TEST_CASE("An answer says that the sign-in token the request carried was passed 
    }
 }
 
+// THE SAME AT A CHANGE OF THE CODE THE ACCOUNT RUNS. alice is signed in
+// and is given code, her first: `setcode` tells the accounts service of every
+// change of an account's code, and the number of her row moves by one. Her
+// token from before is no session: the read only a signed-in account may
+// make is refused, and the answer to the read anybody may make says that
+// a token was passed over. bob's sign-in goes on. A sign-in made now is a
+// session, and stays one when alice sends the code she runs already,
+// which is no change. Other code ends that one, and the removal of her
+// code ends the one made after it.
+//
+// Fails where a change of code does not move the number (a form of the
+// accounts service or of `setcode` that does not have the rule): the
+// token from before is a session after it.
+//
+// WRITTEN, NOT BUILT OR RUN. For both testers: the accounts sign in
+// without a key.
+TEST_CASE("A sign-in ends when the code the account runs is changed, and the answer says so")
+{
+   SignIns f;
+   auto&   t    = f.t;
+   const auto kept = t.login(f.alice, f.getUser);
+   const auto bobs = t.login(f.bob, f.getUser);
+   REQUIRE(f.who({bearer(kept)}) == "200 \"alice\"");
+   REQUIRE(privateRead(t, {bearer(kept)}) == "200");
+   REQUIRE(f.who({bearer(bobs)}) == "200 \"bob\"");
+
+   // (two modules of the tests: other bytes, and so other code)
+   const auto first = notCompressed(readWholeFile("GetUser.wasm"));
+   const auto other = notCompressed(readWholeFile("CheckerStub.wasm"));
+   REQUIRE(first.code != other.code);
+   auto setCode = [&](std::uint32_t inflatedSize, const std::vector<char>& code)
+   {
+      return t.from(f.alice)
+          .to<SetCode>()
+          .setCode(f.alice, 0, 0, inflatedSize, code)
+          .succeeded();
+   };
+   const auto before = storedAuthSequence(t, f.alice);
+   REQUIRE(before.has_value());
+
+   // Her first code
+   REQUIRE(setCode(first.inflatedSize, first.code));
+   REQUIRE(storedAuthSequence(t, f.alice) == std::optional{*before + 1});
+   // The token from before is no session ...
+   CHECK(f.who({bearer(kept)}) == "200 null");
+   CHECK(privateRead(t, {bearer(kept)}) == "401 Not authorized");
+   // ... and whoever carries it is told, as the bearer and in the cookie
+   for (const auto& carried : {bearer(kept), sessionCookie(kept)})
+   {
+      INFO("ended, carried as " << carried.name);
+      const auto reply = fetch(t, whoHost, "/", {carried});
+      CHECK(statusAndText(reply) == "200 null");
+      CHECK(signOf(reply) == passedOver);
+   }
+   // No other account's sign-in ends
+   CHECK(f.who({bearer(bobs)}) == "200 \"bob\"");
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(bobs)})) == "");
+
+   // A sign-in made now is a session. The code alice runs already, sent
+   // again, is no change: the number stays, and so does the session.
+   const auto fresh = t.login(f.alice, f.getUser);
+   CHECK(f.who({bearer(fresh)}) == "200 \"alice\"");
+   REQUIRE(setCode(first.inflatedSize, first.code));
+   CHECK(storedAuthSequence(t, f.alice) == std::optional{*before + 1});
+   CHECK(f.who({bearer(fresh)}) == "200 \"alice\"");
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(fresh)})) == "");
+
+   // Other code ends it
+   REQUIRE(setCode(other.inflatedSize, other.code));
+   CHECK(storedAuthSequence(t, f.alice) == std::optional{*before + 2});
+   CHECK(f.who({bearer(fresh)}) == "200 null");
+   CHECK(signOf(fetch(t, whoHost, "/", {bearer(fresh)})) == passedOver);
+
+   // ... and so does the removal of her code, for the one made after
+   const auto last = t.login(f.alice, f.getUser);
+   REQUIRE(f.who({bearer(last)}) == "200 \"alice\"");
+   REQUIRE(setCode(0, std::vector<char>{}));
+   CHECK(storedAuthSequence(t, f.alice) == std::optional{*before + 3});
+   CHECK(f.who({bearer(last)}) == "200 null");
+   CHECK(privateRead(t, {bearer(last)}) == "401 Not authorized");
+}
+
 // (b) NOTHING IS SAID WHERE NOTHING WAS PASSED OVER: to a request with no
 // token; to one with a good token, an account's or a guest's; to a
 // browser nobody is signed in on, whose cookie (`__Secure-ANON`) is no
