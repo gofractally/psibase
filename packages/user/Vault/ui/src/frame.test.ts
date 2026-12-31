@@ -545,11 +545,33 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         ],
         ["the script loads and leaves no operations", () => ({})],
     ];
-    /** The frame's page, loaded where the passkey operations are not there yet and their script is `script` (which may take its time to load). */
-    const loadWithout = async (script: () => Record<string, unknown> | Promise<Record<string, unknown>>) => {
+    /**
+     * How often the script's stand-in was asked for (`loadWithout`). NOT EVERY REQUEST OF THE FRAME'S PAGE FOR THE
+     * SCRIPT IS COUNTED: the test runner hands a stand-in to one request at a time, and a second one made while the
+     * first is open is answered without the stand-in being asked, or is not answered by it at all. So that the page
+     * made no second request while one was open is not read from this number alone: it is read from whose failure a
+     * sign-out that waited warns of (the case of the load that is open and does not load, below).
+     */
+    let scriptAsked = 0;
+    /**
+     * The frame's page, loaded where the passkey operations are not there yet and their script is `script` (which may
+     * take its time to load). `under`: what the browser lists above the frame; none, and the window above is the page
+     * at the top, where it is not given.
+     */
+    const loadWithout = async (script: () => Record<string, unknown> | Promise<Record<string, unknown>>, under?: string[]) => {
         delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
-        vi.doMock("/passkey-ops.js", script);
-        await load();
+        scriptAsked = 0;
+        vi.doMock("/passkey-ops.js", () => {
+            scriptAsked += 1;
+            return script();
+        });
+        await load(under ? { top: false, ancestors: under } : {});
+    };
+    /** How often the frame's page looked for the passkey operations in the page while `run` ran. */
+    const looksIn = (run: () => void): number => {
+        const before = sought;
+        run();
+        return sought - before;
     };
 
     it.each(NOT_LOADING)("THE PASSKEY OPERATIONS, %s: the two requests that wait for them are each answered, in words that repeat nothing of a request or of what the browser said", async (_what, script) => {
@@ -596,7 +618,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
         });
 
-        it("THE SCRIPT IS NOT IN THE PAGE YET: THE REQUEST IS ANSWERED AT ONCE, while the script's load is still open and nobody is signed out here yet; the account's epoch is raised by then. ONCE THE LOAD HAS ENDED the page has the account signed out, and the request still has its one answer", async () => {
+        it("THE SCRIPT IS NOT IN THE PAGE YET, AND ITS LOAD, BEGUN AS THE WORKER FAILED, IS STILL OPEN: THE REQUEST IS ANSWERED AT ONCE, while nobody is signed out here yet; the account's epoch is raised by then. ONCE THAT LOAD HAS ENDED the page has the account signed out, and the request still has its one answer", async () => {
             jar.rewrite("__Host-VE-bob", "3");
             let loads: () => void = () => undefined;
             const open = new Promise<void>((done) => (loads = done));
@@ -613,6 +635,70 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
         });
 
+        it("THE SCRIPT IS NOT IN THE PAGE YET, ITS LOAD, BEGUN AS THE WORKER FAILED, IS STILL OPEN, AND IT DOES NOT LOAD, where a second request for the script would load it: the sign-out that came meanwhile FOLLOWS THAT ONE LOAD and asks for no other. What is warned of, once, is that load's own failure; the script's stand-in was asked once, and nobody is signed out here", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            const SAID = "what the browser said of the first request for the script";
+            /** Whether `e` is what the stand-in threw at the first request, or was caused by it. */
+            const ofFirst = (e: unknown): boolean => e instanceof Error && (e.message === SAID || ofFirst(e.cause));
+            await loadWithout(() => {
+                if (scriptAsked === 1) throw new Error(SAID);
+                leaveOps();
+                return {};
+            });
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect({ scriptAsked, signedOut, warned: warned.mock.calls.map((call) => [call[0], ofFirst(call[1])]) }).toEqual({ scriptAsked: 1, signedOut: [], warned: [[NOT_TAKEN_AWAY, true]] }));
+        });
+
+        it("THE SIGN-OUT WAS HANDED TO THE WORKER BEFORE IT FAILED, AND THE SCRIPT IS NOT IN THE PAGE: the sign-out is answered at the failure, at once, while the script's load is open and nobody is signed out here yet. ONCE THE LOAD HAS ENDED the page has the account signed out, and the sign-out still has its one answer", async () => {
+            let loads: () => void = () => undefined;
+            const open = new Promise<void>((done) => (loads = done));
+            await loadWithout(async () => {
+                await open;
+                leaveOps();
+                return {};
+            }, [SUPERVISOR, HOME]);
+            hand("1", "host", LEFT);
+            workerFails(FAILURE);
+            expect({ handed: forwarded().map((t) => t.message.id), replies: repliesTo("1"), signedOut }).toEqual({ handed: ["1"], replies: [failed("1", WORKER_FAILED)], signedOut: [] });
+            loads();
+            await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
+            expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
+        });
+
+        it("THE WORKER FAILS WITH THE SCRIPT NOT IN THE PAGE, and no sign-out waits: the script is asked for at the failure. A sign-out that comes ONCE IT HAS LOADED is taken away first, with no answer while that runs, and is answered once that has ended", async () => {
+            let loaded = false;
+            await loadWithout(async () => {
+                leaveOps();
+                loaded = true;
+                return {};
+            }, [SUPERVISOR, HOME]);
+            workerFails(FAILURE);
+            await vi.waitFor(() => expect({ scriptAsked, loaded }).toEqual({ scriptAsked: 1, loaded: true }));
+            let ends: () => void = () => undefined;
+            signsOut = () => new Promise<void>((done) => (ends = done));
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
+            expect(repliesTo("1")).toEqual([]);
+            ends();
+            await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+        });
+
+        it("THE WORKER FAILS AND THE SCRIPT DOES NOT LOAD, and no sign-out waits: nothing is warned of and nothing is thrown at nobody. A sign-out that comes after that load has ended is answered at once, THE SCRIPT IS ASKED FOR AGAIN, and that it did not load is warned of once, by the account's name", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            await loadWithout(() => {
+                throw new Error("what the browser said of the script");
+            }, [SUPERVISOR, HOME]);
+            workerFails(FAILURE);
+            await vi.waitFor(() => expect(scriptAsked).toBe(1));
+            // (The load's end reaches the page some turns after the script was asked for.)
+            await new Promise((turn) => setImmediate(turn));
+            expect(warned.mock.calls).toEqual([]);
+            hand("1", "host", LEFT);
+            expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
+            await vi.waitFor(() => expect({ scriptAsked, warned: warned.mock.calls.map((call) => call[0]) }).toEqual({ scriptAsked: 2, warned: [NOT_TAKEN_AWAY] }));
+        });
+
         it.each(NOT_LOADING)("THE SCRIPT IS NOT IN THE PAGE YET, AND %s: the request is answered at once, in the same words; that nothing was taken away is warned of once, by the account's name, and thrown at nobody", async (_what, script) => {
             const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
             await loadWithout(script);
@@ -623,15 +709,17 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
         });
 
-        it("FOR NO OTHER REQUEST: another app's Log out that names an account, the dock's that names nobody and a request to sign are each answered at once, and the passkey operations are not looked for", async () => {
+        it("FOR NO OTHER REQUEST: another app's Log out that names an account, the dock's that names nobody and a request to sign are each answered at once, and the passkey operations are not looked for as any of them comes", async () => {
             await load({ top: false, ancestors: [SUPERVISOR, NOTES] });
             workerFails(FAILURE);
-            hand("1", "host", { op: "ks/left", app: "notes", account: "bob" });
+            const underNotes = looksIn(() => hand("1", "host", { op: "ks/left", app: "notes", account: "bob" }));
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             workerFails(FAILURE);
-            hand("2", "host", { op: "ks/left", app: "home" });
-            hand("3", "host", sign);
-            expect({ replies: repliesTo("1", "2", "3"), sought }).toEqual({ replies: [failed("1", WORKER_FAILED), failed("2", WORKER_FAILED), failed("3", WORKER_FAILED)], sought: 0 });
+            const underDock = looksIn(() => {
+                hand("2", "host", { op: "ks/left", app: "home" });
+                hand("3", "host", sign);
+            });
+            expect({ replies: repliesTo("1", "2", "3"), looks: [underNotes, underDock] }).toEqual({ replies: [failed("1", WORKER_FAILED), failed("2", WORKER_FAILED), failed("3", WORKER_FAILED)], looks: [0, 0] });
         });
 
         it("WHILE THE WORKER ANSWERS, the dock's sign-out is the worker's alone: it is handed the request, and the passkey operations are not looked for", async () => {
@@ -654,12 +742,12 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
         });
 
-        it("IN ANOTHER SERVICE'S NAME THAN `host` it is no sign-out to the page: with the worker failed it is answered at once as any request is, the passkey operations are not looked for, nobody is signed out, and the account's epoch is as it was", async () => {
+        it("IN ANOTHER SERVICE'S NAME THAN `host` it is no sign-out to the page: with the worker failed it is answered at once as any request is, the passkey operations are not looked for as it comes, nobody is signed out, and the account's epoch is as it was", async () => {
             jar.rewrite("__Host-VE-bob", "3");
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             workerFails(FAILURE);
-            hand("1", "notes", LEFT);
-            expect({ replies: repliesTo("1"), sought, signedOut, epoch: jar.value("__Host-VE-bob") }).toEqual({ replies: [failed("1", WORKER_FAILED)], sought: 0, signedOut: [], epoch: "3" });
+            const looks = looksIn(() => hand("1", "notes", LEFT));
+            expect({ replies: repliesTo("1"), looks, signedOut, epoch: jar.value("__Host-VE-bob") }).toEqual({ replies: [failed("1", WORKER_FAILED)], looks: 0, signedOut: [], epoch: "3" });
         });
 
         const CHAIN = new Uint8Array(32).fill(7);
