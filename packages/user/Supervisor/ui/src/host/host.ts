@@ -581,6 +581,22 @@ export const sameAs = (request: { content_type: string; body: string }): string 
  */
 export const HELD_REASON = "updates are on hold: act here after a short wait";
 /**
+ * THE MOST SUBSCRIBE QUERIES OF ONE APP'S THAT THIS HOST HANDS TO ITS SOCKET WITH NO MOMENT OF THE PERSON'S FOR THAT
+ * APP IN BETWEEN (`unattended`, `due`). With the count at this figure one more is not handed on: the app is held as
+ * after a refusal, for the person's next moment after the wait. Every way a plugin can have the node asked again and
+ * again with nobody acting ends here, whatever became of each subscription (kept, refused, let go of, replaced, lost
+ * with the connection). THE FIGURE IS WRITTEN ONCE, for this host and the terminal's, in
+ * rust/psicl/tests/data/hold-figures.json (`mostUnattended`): a test holds this constant to it. It stands far above
+ * what a plugin asks for as its views open (one subscribe each, and a few more as a page widens its one query).
+ */
+export const MOST_UNATTENDED = 256;
+/**
+ * WHY a page is told "not live" while its app is held AT `MOST_UNATTENDED` (`saysHeld`), in the place of
+ * `HELD_REASON`: nothing came to nothing there, so that one's words would say too little. It does not say who asked:
+ * the count is also reached by a plugin that only subscribes again after each lost connection.
+ */
+const UNATTENDED_REASON ="updates are on hold: they were asked for again and again with no action here in between; act here after a short wait";
+/**
  * Whether a subscription was answered and has been kept for `KEPT_MS` SINCE ITS FIRST ANSWER. THE ONE MEASURE OF
  * "KEPT": of one that is let go of (`letGo`: it is no short-lived one) and of one that may end a record
  * (`endsRecord`). An answer the node gives it again starts no new count: one that stood long, was answered again a
@@ -771,8 +787,18 @@ export class ClientHost {
      * (each a request the plugin let go of as soon as it was answered: `letGo`, `sameAs`). `short`: how many of the
      * row were answered and let go of at once (`SHORT_ROW`). WHAT ENDS IT, count and row together: a subscription of
      * the app's answered after `at` and kept, while no call of the app's is held (`recordEnds`); and the instance's end.
+     * `unattended`: it was made at `MOST_UNATTENDED` (`due`), where nothing came to nothing: what a page is told of
+     * the hold says so (`UNATTENDED_REASON`).
      */
-    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string> }>();
+    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string>; unattended?: true }>();
+    /**
+     * HOW MANY SUBSCRIBE QUERIES OF EACH APP'S THIS HOST HANDED TO ITS SOCKET SINCE THE LAST MOMENT OF THE PERSON'S FOR
+     * THAT APP (`subscribeWith`, where one is handed on; `moment`, which sets it to nought; `MOST_UNATTENDED`, where
+     * `due` holds the next). Whatever the socket does with one counts (sent at once, sent when a connection opens,
+     * replaced or let go of before one opened), and whatever becomes of it. NOTHING BUT A MOMENT SETS IT TO NOUGHT:
+     * not a clock, not an answer, not the end of the plugin's instance. It lives and ends with this host.
+     */
+    private unattended = new Map<string, number>();
     /**
      * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
      * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
@@ -877,6 +903,8 @@ export class ClientHost {
      *   - THE APP'S SUBSCRIPTIONS THAT ARE HELD since one of its came to nothing (`passOn`): a moment of THAT app,
      *     not sooner than the wait, passes them on. A moment of another app's page does nothing for them; but see
      *     `momentFor`, for an app that has no channel here.
+     *   - THE APP'S COUNT OF SUBSCRIBES HANDED ON WITH NO MOMENT IN BETWEEN (`unattended`, `MOST_UNATTENDED`): every
+     *     moment of the app sets it to nought, inside a wait or not, and for the same apps (`momentFor`).
      *   - THE EVENT SOCKET, for every app together: where the node said it has no place for this host (1013), it
      *     is asked its queries again THEN (events.ts `moment`), and no timer asks them (the socket's one timer
      *     there makes a bare probe, which asks no query until the node keeps it): at once for a page that connected,
@@ -886,13 +914,18 @@ export class ClientHost {
      * floor bound what that can cause.
      */
     private moment(app: string, page = false) {
-        for (const one of this.momentFor(app)) this.passOn(one);
+        for (const one of this.momentFor(app)) {
+            // (Inside a wait or not: a person acted. What this moment passes on counts from nought.)
+            this.unattended.delete(one);
+            this.passOn(one);
+        }
         this.socket?.moment(page);
     }
 
     /**
      * THE APPS A MOMENT OF `app`'s PAGE IS ONE FOR: `app`, and EVERY APP THAT HAS NO CHANNEL OF ITS OWN IN THIS HOST
-     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment.
+     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment: a record, a
+     * held call, or a count above nought (`unattended`).
      *
      * Such an app's plugin runs here because ANOTHER app's plugin addressed it (`load_plugin`: the names another
      * app's plugin asks it for, the balances an exchange reads): a person uses it through the pages of the apps
@@ -905,7 +938,7 @@ export class ClientHost {
      * by a moment on a channel of its own and by no other.
      */
     private momentFor(app: string): string[] {
-        const waiting = new Set([...this.failedSubs.keys(), ...Array.from(this.held.values(), (held) => held.app)]);
+        const waiting = new Set([...this.failedSubs.keys(), ...Array.from(this.held.values(), (held) => held.app), ...this.unattended.keys()]);
         waiting.delete(app);
         for (const channel of this.channels) waiting.delete(channel.app);
         return [app, ...waiting];
@@ -1606,11 +1639,14 @@ export class ClientHost {
 
     /**
      * WHAT A CHANNEL WHOSE APP'S PLUGIN RUNS IS TOLD: the socket's word; and A PAGE of an app of which a subscription
-     * is held, where the socket's word is "live", that what it shows is NOT LIVE (`saysHeld`).
+     * is held, where the socket's word is "live", that what it shows is NOT LIVE (`saysHeld`). WHY, in words: of a
+     * hold after one that came to nothing, `HELD_REASON`; of a hold made at `MOST_UNATTENDED`, where nothing came to
+     * nothing, `UNATTENDED_REASON` (the record says which it is, at the time the page is told).
      */
     private stateTo(channel: Channel): HostState {
         const state = this.stateFor(channel.app, true);
-        return state.status === "live" && channel.page === true && this.quiet().has(channel.app) ? { ...state, status: "not live", reason: HELD_REASON } : state;
+        if (state.status !== "live" || channel.page !== true || !this.quiet().has(channel.app)) return state;
+        return { ...state, status: "not live", reason: this.failedSubs.get(channel.app)?.unattended ? UNATTENDED_REASON : HELD_REASON };
     }
 
     /** The apps of which a subscription is held, or was held and is not answered yet (`saysHeld`). None for a guest. */
@@ -1623,7 +1659,8 @@ export class ClientHost {
      * app is followed: what its plugin holds is as of its last answer, and nobody asks for more until a person's
      * moment. The plugin is told nothing new (its call stays open), so a page that shows what its plugin says went
      * on saying that it is live (seen on a node, 2026-12-21: an exchange's page, for a minute, while nothing was
-     * asked for it). So THE HOST SAYS IT, in the state it tells the app's PAGES: "not live", with `HELD_REASON`,
+     * asked for it). So THE HOST SAYS IT, in the state it tells the app's PAGES: "not live", with `HELD_REASON` (of
+     * a hold made at `MOST_UNATTENDED`: `UNATTENDED_REASON`, `stateTo`),
      * from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer nothing is
      * followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
      *   - A page is told when that CHANGED for its app, once: this is called wherever it may have, and tells at the
@@ -3366,11 +3403,12 @@ export class ClientHost {
     /**
      * A subscription of `app`'s came to nothing that its plugin did not let go of itself (the node refused it; its
      * query could not be made ready; nobody is signed in): counted, and from now EVERY subscription of the app's is
-     * held (`due`), whatever it asks.
+     * held (`due`), whatever it asks. `unattended`: nothing came to nothing; the app is at `MOST_UNATTENDED` and is
+     * held in the same way, and the record says that it was made so.
      */
-    private subFailed(app: string) {
+    private subFailed(app: string, unattended = false) {
         const before = this.failedSubs.get(app);
-        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now(), short: before?.short ?? 0 });
+        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now(), short: before?.short ?? 0, ...(unattended ? { unattended: true as const } : {}) });
     }
     /**
      * THE WAIT of an app whose subscriptions keep coming to nothing: how long from now before a moment of the app
@@ -3407,13 +3445,24 @@ export class ClientHost {
      * subscription that fails before it reaches the socket (the query could not be made ready: seen 2026-12-10,
      * pql.ts `ask`, a request in every turn, as fast as the browser could turn), and one that is answered and let go
      * of at once (`letGo`). Each is failed, its plugin subscribes again at once, and that one is held: one turn.
+     *
+     * AND AT `MOST_UNATTENDED`, WHERE NOTHING CAME TO NOTHING: with that many of the app's handed to the socket since
+     * the person's last moment for it (`unattended`), one more that the record would let through is not handed on.
+     * THE APP IS HELD AS AFTER A REFUSAL, by the same record (`subFailed`: its count, its wait, its moment), which
+     * carries that it was made here; this call and the app's next are held, whatever they ask. A moment after the
+     * wait passes them on, and the count is at nought then (`moment`).
+     *
+     * THIS IS THE ONE GATE: what a moment passes on comes here again (the `pass` that is kept), so of more held calls
+     * than the figure the first `MOST_UNATTENDED` are handed on and the rest are held again, under a record made at
+     * the figure.
      */
     private due(call: HostCall, request: string, pass: () => void) {
         const failed = this.failedSubs.get(call.app);
-        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) {
-            this.held.set(call.id, { app: call.app, pass });
-            this.saysHeld();
-        } else pass();
+        const holds = failed !== undefined && !failed.passed && (failed.same === undefined || failed.same.has(request));
+        if (!holds && (this.unattended.get(call.app) ?? 0) < MOST_UNATTENDED) return pass();
+        if (!holds) this.subFailed(call.app, true);
+        this.held.set(call.id, { app: call.app, pass: () => this.due(call, request, pass) });
+        this.saysHeld();
     }
 
     /**
@@ -3422,7 +3471,9 @@ export class ClientHost {
      * nothing holds them again): so what this moment causes is asked for too (a plugin that subscribes when its page
      * calls, or when a live query is opened on it). A MOMENT INSIDE THE WAIT does nothing, and schedules nothing: the
      * next moment after the wait does. (With no record nothing is held, for a record stays while a call of its app's
-     * is held, `recordEnds`: were one held all the same, it is passed on.)
+     * is held, `recordEnds`: were one held all the same, it is passed on.) EACH IS PASSED ON THROUGH THE GATE (`due`,
+     * which is what a held call keeps): the app's count is at nought at a moment, so of more calls than
+     * `MOST_UNATTENDED` that many are handed on and the rest are held again.
      */
     private passOn(app: string) {
         const failed = this.failedSubs.get(app);
@@ -3521,6 +3572,9 @@ export class ClientHost {
         const send = () => {
             if (this.ended) return;
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, request: asks, ...(compiled ? { compiled } : {}) });
+            // (COUNTED HERE, where it is handed on, and BEFORE the socket has it: the socket tells of a replacement in
+            // this very call, and what a plugin asks on hearing of that comes to the gate with this one counted.)
+            this.unattended.set(call.app, (this.unattended.get(call.app) ?? 0) + 1);
             if (queryDoor) this.events().subscribe(sub, call.app, query, queryDoor);
             else this.events().subscribe(sub, call.app, query as string);
         };

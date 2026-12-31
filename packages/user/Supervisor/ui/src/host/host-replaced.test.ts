@@ -15,12 +15,14 @@
 // was answered after the row's last and kept ends the row, while no call of the app's is held (host.ts
 // `recordEnds`). One the node refused, and one whose query could not be made ready, hold the app's next ones
 // whatever they ask, as before. No timer asks for anything.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
 import { BLOCK_EVENT_BIT, KIND_UI, eventOf } from "./codec";
 import { NO_LIVE_UPDATES, SIGN_IN_REFUSED } from "./failure";
-import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, KEPT_MS, MOST_UNATTENDED, type Payload, fromHex, toHex } from "./host";
 import { CLOSE_BETWEEN_HOSTS, CLOSE_BRANCH_SWITCHED } from "../socket-closes";
 import { CLOSE_TOKEN_ENDED } from "../token-ended";
 import * as psio from "../../../../../../external/psio/js/src/index";
@@ -108,6 +110,8 @@ const made = ({ compiler = false, pql = undefined as HostDeps["pql"] | undefined
         query: async () => {
             throw new Error("nothing is read in this test");
         },
+        // (Asked when a connection that was lost speaks again: the chain's id is not said, and the head is 0.)
+        headStamp: async () => 0,
         ...(compiler
             ? {
                   pql: {
@@ -219,12 +223,14 @@ const made = ({ compiler = false, pql = undefined as HostDeps["pql"] | undefined
         const channel: Channel = channelOf({ app, page: true, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
-        return { channel, got, lives: () => got.filter((p) => p.kind === "live") };
+        /** Each state the page was told, with its reason where it has one. */
+        const states = () => got.flatMap((p) => (p.kind === "state" ? [p.state.reason ? `${p.state.status}: ${p.state.reason}` : p.state.status] : []));
+        return { channel, got, lives: () => got.filter((p) => p.kind === "live"), states };
     };
-    /** The socket is open and the node has said it is subscribed (after the plugin's first subscription asked for it). */
+    /** The socket's connection (the last that was made) is open and the node has said it is subscribed (after the plugin's first subscription asked for it). */
     const up = async () => {
         await turns();
-        sockets[0].onopen!({});
+        sockets[sockets.length - 1].onopen!({});
         said({ type: "subscribed", block: 10 });
     };
     return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), readings: () => readings, compiled, page, up, plugin, sockets, timers, replies, opened };
@@ -235,6 +241,11 @@ type Made = ReturnType<typeof made>;
 const ask = (text: string) => ({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(text)) } });
 const LIST = ask("{ markets }");
 const WIDER = ask("{ markets mine: orders }");
+/**
+ * WHAT A PAGE IS TOLD WHILE ITS APP IS HELD AT THE MOST OF ITS OWN (host.ts `UNATTENDED_REASON`), as `page().states`
+ * gives it: the state, and the words a person reads.
+ */
+const ON_HOLD = "not live: updates are on hold: they were asked for again and again with no action here in between; act here after a short wait";
 /** What a page was shown by a live query's answer, as text. */
 const text = (payload: Payload | undefined) => (payload?.kind === "live" ? new TextDecoder().decode(payload.answer) : undefined);
 
@@ -282,6 +293,8 @@ const record = (h: Made, since: number, app = APP) => {
 };
 /** The calls that are held now (host.ts `held`), by their numbers. */
 const held = (h: Made) => [...(h.host as unknown as { held: Map<number, unknown> }).held.keys()];
+/** The subscriptions the host follows now (host.ts `subs`), by their numbers. */
+const followed = (h: Made) => [...(h.host as unknown as { subs: Map<number, unknown> }).subs.keys()];
 /**
  * What the plugin's call `id` was told so far, in order: the text of each answer; of A NOTICE, WHICH HAS NO
  * ANSWER (a head told to one that is followed), the block it is of, as `{ notice }`; and the words of a failure.
@@ -1059,8 +1072,6 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
 // to the node and nothing is followed (it would be followed with nobody to hear it, and nothing would stop it). One
 // whose plugin still waits is failed and counted, or sent and followed, as ever.
 describe("a subscribe whose query is being made ready when its plugin lets go of it", () => {
-    /** The subscriptions the host follows now (host.ts `subs`), by their numbers. */
-    const followed = (h: Made) => [...(h.host as unknown as { subs: Map<number, unknown> }).subs.keys()];
     /** The subscribe calls whose query is being made ready now (host.ts `readying`). */
     const readying = (h: Made) => [...(h.host as unknown as { readying: Set<number> }).readying];
     /** A page of the app is open and its plugin follows the head (subscription 1): the socket is up, so what is sent is sent at once. */
@@ -1204,5 +1215,307 @@ describe("an answer the compiled query cannot read", () => {
         // (The node answers the one that stands again, and this time it cannot be read.)
         await answered(h, 2, 12, OTHER_DEFINITIONS);
         expect([record(h, 0), held(h), h.asked(), site.fetched, answersOf(h, again[0]), again.length]).toEqual(["none", [], [1, 2, 3], 3, [upgraded.json, UNREAD], 2]);
+    });
+
+    it("ONE THAT IS READ, ONE THAT CANNOT BE READ, AGAIN AND AGAIN, with no moment of the person's: no two are in a row, so none is counted like a refusal; BUT EACH SUBSCRIBE AGAIN IS ONE MORE HANDED ON, and with `MOST_UNATTENDED` of them handed on the next is held: neither is the schema asked for nor the node, and the page is told why", async () => {
+        const { h, site, again } = served([THING]);
+        site.publishes = "upgraded";
+        const view = await h.page();
+        h.call("subscribe", ask(THING));
+        await h.up();
+        const at = h.clock();
+        // A round: the node answers the newest subscription, which is read; it answers it again, and that cannot be
+        // read; the plugin subscribes again. (EIGHT ROUNDS MORE THAN THE FIGURE ARE ALLOWED: a host that holds
+        // nothing ends there, red, and not never. A round is made if the node was asked since the round before.)
+        for (let round = 1; round <= MOST_UNATTENDED + 8 && h.asked().length === round; ++round) {
+            await answered(h, round, 10, fromHex(upgraded.answer));
+            await answered(h, round, 11, OTHER_DEFINITIONS);
+        }
+        expect([h.asked().length, site.fetched, record(h, at), held(h), view.states().at(-1)]).toEqual([
+            MOST_UNATTENDED,
+            MOST_UNATTENDED,
+            { count: 1, short: 0, at: 0, passed: false },
+            [again[MOST_UNATTENDED - 1]],
+            ON_HOLD,
+        ]);
+    }, 60_000);
+});
+
+// A MOST OF ITS OWN FOR AN APP'S SUBSCRIBES THAT NOBODY ACTED FOR (host.ts `MOST_UNATTENDED`, `unattended`, `due`).
+//
+// The host counts, for each app, the subscribe queries it hands to its socket since the person's last moment for
+// that app. EACH HANDING COUNTS ONE, whatever becomes of it (kept, refused, let go of, replaced, lost with the
+// connection) and whatever the socket does with it (sent at once, sent when a connection opens, replaced or let go
+// of before one opened). One that is held counts nothing, and a subscription to the head counts nothing. WITH THE
+// COUNT AT THE FIGURE ONE MORE IS NOT HANDED ON: the app is held as after a refusal, by the same record, the same
+// wait and the same moment, whatever its next ones ask, and its pages are told so in words of their own. A MOMENT OF
+// THE APP SETS THE COUNT TO NOUGHT, inside a wait or not, and NOTHING ELSE DOES: not a clock, not a head, not an
+// answer, not the end of the plugin's instance. What a moment passes on is counted from nought.
+//
+// So every way a plugin has of having the node asked again and again with nobody acting ends at the figure; and a
+// plugin that opens its one subscription anew a few times as its page opens is nowhere near it.
+//
+// EVERY TEST NAMES THE FIGURE BY THE CONSTANT. One test holds the constant to the file the figure is written in.
+describe("an app's subscribes that are handed to the socket with no moment of the person's in between", () => {
+    const DAY = 24 * 60 * 60_000;
+    const REPLACED = "host: replaced by a newer subscription";
+    /** The plugin of `app` opens its one subscription anew, wider: its `n`th query. (Each takes the place of the one before at the socket.) */
+    const widens = (h: Made, n: number, app = APP) => h.call("subscribe", ask(`{ markets part${n} }`), app);
+    /** It does so `times` times IN ONE TURN, from its `from`th query on: those calls. */
+    const widened = (h: Made, from: number, times: number, app = APP) => Array.from({ length: times }, (_, i) => widens(h, from + i, app));
+
+    it("THE FIGURE IS THE ONE WRITTEN FOR BOTH HOSTS: `MOST_UNATTENDED` is `mostUnattended` of rust/psicl/tests/data/hold-figures.json, a number as text", () => {
+        const figures = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../rust/psicl/tests/data/hold-figures.json"), "utf8")) as { mostUnattended: string };
+        expect(String(MOST_UNATTENDED)).toBe(figures.mostUnattended);
+    });
+
+    it("A NEWER SUBSCRIPTION HAS TAKEN THE OLDER ONE'S PLACE BEFORE THE OLDER ONE'S PLUGIN HEARS OF IT: a plugin that subscribes again, ONCE, on hearing that its subscription was replaced: the node is asked for the three in the order they were made, only the last is followed, each of the two before it was told that a newer one took its place, and the node's answer goes to the last", async () => {
+        const h = made();
+        await h.page();
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        const again: number[] = [];
+        h.plugin.heard = (reply) => {
+            if (reply.method !== "error" || again.length > 0) return;
+            // (Noted before the call is made: this one is replaced in its turn, and the plugin asks no third time.)
+            again.push(0);
+            again[0] = h.call("subscribe", ask("{ markets third }"));
+        };
+        const second = h.call("subscribe", WIDER);
+        h.answers(3, 10, "the third");
+        expect([h.asked(), followed(h), answersOf(h, first), answersOf(h, second), answersOf(h, again[0])]).toEqual([[1, 2, 3], [3], [REPLACED], [REPLACED], ["the third"]]);
+    });
+
+    it.each([
+        ["THE CONNECTION IS OPEN: each one is asked of the node", true],
+        ["NO CONNECTION IS OPEN YET: none of them reaches the node, and each counts all the same; the one that is listed last is asked when the connection opens", false],
+    ] as const)(
+        "TWO SUBSCRIPTIONS OF ONE APP, EACH ASKED AGAIN AT ONCE WHEN ITS PLUGIN HEARS THAT IT WAS REPLACED, END AT THE FIGURE. %s. With `MOST_UNATTENDED` handed on the next is held, no record but the one made there, and the page is told why in words of its own. A moment inside the wait passes nothing on; one after it does, and the road ends at the figure again (count 2); a day and a head pass nothing on",
+        async (_what, open) => {
+            const h = made();
+            const view = await h.page();
+            // THE PLUGIN keeps two subscriptions up, the list and the wider one in turn: told that one was replaced,
+            // it asks for the other again at once. (`allowed`: A HOST THAT HOLDS NOTHING ENDS THERE, red, and not
+            // never. `calls`: its calls in the order they were made; a call is answered before `h.call` returns, so
+            // its place is taken first.)
+            const calls: number[] = [];
+            let allowed = MOST_UNATTENDED + 8;
+            const next = () => {
+                const mine = calls.push(0) - 1;
+                calls[mine] = h.call("subscribe", mine % 2 ? WIDER : LIST);
+            };
+            h.plugin.heard = (reply) => {
+                if (reply.method === "error" && reply.value === REPLACED && calls.length < allowed) next();
+            };
+            next();
+            if (open) await h.up();
+            const at = h.clock();
+            next();
+            const atTheFigure = [h.asked().length, calls.length, held(h), followed(h), record(h, at)];
+            if (!open) await h.up();
+            const told = view.states().at(-1);
+            await h.pass(1999);
+            h.host.pageFront(view.channel);
+            const inside = [h.asked().length, calls.length];
+            await h.pass(1);
+            allowed = 2 * MOST_UNATTENDED + 8;
+            h.host.pageFront(view.channel);
+            const again = [h.asked().length, calls.length, held(h), followed(h), record(h, at)];
+            await h.pass(DAY);
+            h.head(11);
+            // (Where no connection was open, the node was asked for one of the first `MOST_UNATTENDED`: the last listed.)
+            const reached = open ? MOST_UNATTENDED : 1;
+            expect({ atTheFigure, told, inside, again, later: [h.asked().length, calls.length] }).toEqual({
+                atTheFigure: [open ? MOST_UNATTENDED : 0, MOST_UNATTENDED + 1, [calls[MOST_UNATTENDED]], [MOST_UNATTENDED], { count: 1, short: 0, at: 0, passed: false }],
+                told: ON_HOLD,
+                inside: [reached, MOST_UNATTENDED + 1],
+                again: [reached + MOST_UNATTENDED, 2 * MOST_UNATTENDED + 1, [calls[2 * MOST_UNATTENDED]], [2 * MOST_UNATTENDED], { count: 2, short: 0, at: 2000, passed: false }],
+                later: [reached + MOST_UNATTENDED, 2 * MOST_UNATTENDED + 1],
+            });
+        },
+    );
+
+    it("A PLUGIN THAT SUBSCRIBES AND LETS GO OF IT BEFORE ANY ANSWER, AGAIN AND AGAIN, ENDS AT THE FIGURE: `MOST_UNATTENDED` are asked of the node, the next is held and the page is told why. It goes on so, letting go of the one that is held and subscribing again: nothing more is asked of the node, and the one record is not made anew", async () => {
+        const h = made();
+        const view = await h.page();
+        let last = h.call("subscribe", LIST);
+        await h.up();
+        const at = h.clock();
+        // (EIGHT MORE THAN THE FIGURE ARE ALLOWED: a host that holds nothing ends there, red, and not never.)
+        for (let n = 2; n <= MOST_UNATTENDED + 8 && held(h).length === 0; ++n) {
+            h.dropped(last);
+            last = h.call("subscribe", LIST);
+        }
+        const atTheFigure = [h.asked().length, h.stops(), held(h), record(h, at), view.states().at(-1)];
+        for (let n = 0; n < 8; ++n) {
+            h.dropped(last);
+            last = h.call("subscribe", LIST);
+        }
+        expect([atTheFigure, h.asked().length, held(h), record(h, at)]).toEqual([
+            [MOST_UNATTENDED, MOST_UNATTENDED, [last - 8], { count: 1, short: 0, at: 0, passed: false }, ON_HOLD],
+            MOST_UNATTENDED,
+            [last],
+            { count: 1, short: 0, at: 0, passed: false },
+        ]);
+    });
+
+    it("THE HONEST WIDENING PLUGIN IS NOT HELD: its one subscription opened anew and wider, AS OFTEN AS THE FIGURE in one turn, with no moment in between: every one is asked of the node, nothing is held, no record is made, the page is told nothing, and the last is answered", async () => {
+        const h = made();
+        const view = await h.page();
+        const first = widens(h, 1);
+        await h.up();
+        const told = view.states().length;
+        const calls = [first, ...widened(h, 2, MOST_UNATTENDED - 1)];
+        h.answers(MOST_UNATTENDED, 10, "all of it");
+        expect([h.asked().length, held(h), record(h, 0), view.states().slice(told), followed(h), answersOf(h, calls[MOST_UNATTENDED - 1])]).toEqual([MOST_UNATTENDED, [], "none", [], [MOST_UNATTENDED], ["all of it"]]);
+    });
+
+    it.each([
+        ["with no record of the app's", false],
+        ["INSIDE A WAIT (the last of them was answered and let go of at once: the same query asked again is held, and the moment passes nothing on)", true],
+    ] as const)("A MOMENT OF THE PERSON'S SETS THE COUNT TO NOUGHT, %s: the figure less one are handed on, a moment, the figure less one again: every one is asked of the node and nothing is held", async (_what, inside) => {
+        const h = made();
+        const view = await h.page();
+        const first = widens(h, 1);
+        await h.up();
+        const at = h.clock();
+        const calls = [first, ...widened(h, 2, MOST_UNATTENDED - 2)];
+        if (inside) {
+            h.answers(MOST_UNATTENDED - 1, 10, "so far");
+            h.dropped(calls[MOST_UNATTENDED - 2]);
+        }
+        h.host.pageFront(view.channel);
+        widened(h, MOST_UNATTENDED, MOST_UNATTENDED - 1);
+        expect([h.asked().length, held(h), record(h, at)]).toEqual([2 * (MOST_UNATTENDED - 1), [], inside ? { count: 1, short: 1, at: 0, passed: false } : "none"]);
+    });
+
+    it.each([
+        ["a day passes on the host's clock, and every timer due by then runs", (h: Made) => h.pass(DAY)],
+        ["the node tells of a head", (h: Made) => h.head(11)],
+        ["the node answers the one that is followed", (h: Made) => h.answers(MOST_UNATTENDED - 1, 10, "so far")],
+        // (As the host does where the app's plugin is started anew: what it held for the instance is dropped.)
+        ["the plugin's instance ends", (h: Made) => (h.host as unknown as { instanceOver(app: string): void }).instanceOver(APP)],
+    ] as const)("NOTHING BUT A MOMENT SETS THE COUNT TO NOUGHT: the figure less one are handed on, then %s: one more is handed on, the next is held, and the page is told why", async (_what, between) => {
+        const h = made();
+        const view = await h.page();
+        widens(h, 1);
+        await h.up();
+        widened(h, 2, MOST_UNATTENDED - 2);
+        await between(h);
+        const more = widened(h, MOST_UNATTENDED, 2);
+        expect([h.asked().length, held(h), view.states().at(-1)]).toEqual([MOST_UNATTENDED, [more[1]], ON_HOLD]);
+    });
+
+    it("WHAT A MOMENT PASSES ON COUNTS ONE, FROM NOUGHT: an app is held at the figure; a moment inside the wait passes nothing on; one after it has the held one asked of the node, and that is the first of the next count: the figure less one go on after it, and the next is held (count 2, the doubled wait from there)", async () => {
+        const h = made();
+        const view = await h.page();
+        const first = widens(h, 1);
+        await h.up();
+        const at = h.clock();
+        const calls = [first, ...widened(h, 2, MOST_UNATTENDED)];
+        const atTheFigure = [h.asked().length, held(h)];
+        await h.pass(1999);
+        h.host.pageFront(view.channel);
+        const inside = [h.asked().length, held(h)];
+        await h.pass(1);
+        h.host.pageFront(view.channel);
+        const after = [h.asked().length, held(h), record(h, at)];
+        const more = widened(h, MOST_UNATTENDED + 2, MOST_UNATTENDED);
+        expect({ atTheFigure, inside, after, then: [h.asked().length, held(h), record(h, at)] }).toEqual({
+            atTheFigure: [MOST_UNATTENDED, [calls[MOST_UNATTENDED]]],
+            inside: [MOST_UNATTENDED, [calls[MOST_UNATTENDED]]],
+            after: [MOST_UNATTENDED + 1, [], { count: 1, short: 0, at: 0, passed: true }],
+            then: [2 * MOST_UNATTENDED, [more[MOST_UNATTENDED - 1]], { count: 2, short: 0, at: 2000, passed: false }],
+        });
+    });
+
+    it("MORE CALLS ARE HELD THAN THE FIGURE (after a refusal the plugin went on subscribing: two more than the figure), and a moment comes after the wait: THE PASSING ON IS UNDER THE FIGURE TOO. `MOST_UNATTENDED` are handed on, in the order they were made; the last two are held again, under a record made at the figure (count 2), and a page of the app that connects then is told that reason", async () => {
+        const h = made();
+        const view = await h.page();
+        h.call("subscribe", LIST);
+        await h.up();
+        h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+        const at = h.clock();
+        const waiting = widened(h, 2, MOST_UNATTENDED + 2);
+        const before = [h.asked().length, held(h).length];
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        const late = await h.page();
+        expect([before, h.asked(), followed(h), held(h), record(h, at), late.states().at(-1)]).toEqual([
+            [1, MOST_UNATTENDED + 2],
+            Array.from({ length: 1 + MOST_UNATTENDED }, (_, n) => n + 1),
+            [1 + MOST_UNATTENDED],
+            waiting.slice(-2),
+            { count: 2, short: 0, at: 2000, passed: false },
+            ON_HOLD,
+        ]);
+    });
+
+    it("ONE THAT IS HELD COUNTS NOTHING: after one that was answered and let go of at once the same query is held; the plugin asks it and lets go of it more often than the figure, then opens its subscription anew with other queries, the figure less one: every one of those is asked of the node, and nothing is held", async () => {
+        const h = made();
+        await h.page();
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(1, 10, "the list");
+        h.dropped(first);
+        for (let n = 0; n < MOST_UNATTENDED + 8; ++n) h.dropped(h.call("subscribe", LIST));
+        const same = h.asked().length;
+        widened(h, 2, MOST_UNATTENDED - 1);
+        expect([same, h.asked().length, held(h)]).toEqual([1, MOST_UNATTENDED, []]);
+    });
+
+    it("A SUBSCRIPTION TO THE HEAD COUNTS NOTHING (the node is asked nothing for it): more of them than the figure, then the plugin's one subscription opened anew as often as the figure: every one of those is asked of the node, and nothing is held", async () => {
+        const h = made();
+        await h.page();
+        for (let n = 0; n < MOST_UNATTENDED + 8; ++n) h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        widens(h, 1);
+        await h.up();
+        widened(h, 2, MOST_UNATTENDED - 1);
+        expect([h.asked().length, held(h)]).toEqual([MOST_UNATTENDED, []]);
+    });
+
+    it("LOST CONNECTIONS COUNT: a page left alone, whose plugin subscribes again each time its subscription ends with the connection. Each one is handed on and asked of the node on the next connection, up to the figure; at the next lost connection its subscribe is held, the connection that follows is asked nothing, and the page is told why", async () => {
+        const h = made();
+        const view = await h.page();
+        const calls = [h.call("subscribe", LIST)];
+        // (EIGHT LOST CONNECTIONS MORE THAN THE FIGURE ARE ALLOWED: a host that holds nothing ends there, red, and not never.)
+        h.plugin.heard = (reply) => {
+            if (reply.method === "error" && calls.length < MOST_UNATTENDED + 8) calls.push(h.call("subscribe", LIST));
+        };
+        await h.up();
+        const at = h.clock();
+        for (let lost = 1; lost <= MOST_UNATTENDED + 8 && held(h).length === 0; ++lost) {
+            h.sockets.at(-1)!.onclose!({ code: 1006, reason: "gone" });
+            // (The longest pause before the socket connects again.)
+            await h.pass(10_000);
+            await h.up();
+        }
+        expect([h.asked().length, held(h), record(h, at), h.sockets.length, h.sockets.at(-1)!.sent.filter((m) => m.query).length, view.states().at(-1)]).toEqual([
+            MOST_UNATTENDED,
+            [calls[MOST_UNATTENDED]],
+            { count: 1, short: 0, at: (MOST_UNATTENDED - 1) * 10_000, passed: false },
+            MOST_UNATTENDED + 1,
+            0,
+            ON_HOLD,
+        ]);
+    }, 60_000);
+
+    it.each([
+        ["IT HAS NO CHANNEL OF ITS OWN IN THIS HOST, and no moment comes: its handings add up, and after one more the next is held", false, false],
+        ["IT HAS NO CHANNEL OF ITS OWN IN THIS HOST, and a moment of the other app's page comes: that is a moment for it too. Its count is at nought: the figure less one go on, and nothing is held", false, true],
+        ["it has a page of its own, and a moment of the other app's page comes: that is no moment of its own. Its count stands: after one more the next is held", true, true],
+    ] as const)("AN APP WHOSE PLUGIN RUNS BESIDE ANOTHER APP'S PAGE has the figure less one handed on. %s", async (_what, own, moment) => {
+        const h = made();
+        const view = await h.page();
+        if (own) await h.page(OTHER);
+        widens(h, 1, OTHER);
+        await h.up();
+        const at = h.clock();
+        widened(h, 2, MOST_UNATTENDED - 2, OTHER);
+        if (moment) h.host.pageFront(view.channel);
+        const more = widened(h, MOST_UNATTENDED, MOST_UNATTENDED - 1, OTHER);
+        expect([h.asked().length, held(h), record(h, at, OTHER)]).toEqual(
+            moment && !own ? [2 * (MOST_UNATTENDED - 1), [], "none"] : [MOST_UNATTENDED, more.slice(1), { count: 1, short: 0, at: 0, passed: false }],
+        );
     });
 });

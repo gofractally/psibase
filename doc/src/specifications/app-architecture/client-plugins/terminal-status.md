@@ -120,21 +120,43 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   held: UNLESS a subscription of its own was answered after them and kept in between, and
   the host looked at it in one of those three ways once it was kept, while no call of the
   app's was held. Then the row and the count ended, and whatever the plugin subscribes to
-  next is passed on at once, however often, until one of the app's comes to nothing
-  again; a query that cannot be made ready, or that the node refuses, does so in a later
+  next is passed on at once, until one of the app's comes to nothing again or the app is
+  at the most of its own (below); a query that cannot be made ready, or that the node
+  refuses, does so in a later
   turn of the host, so every one asked for in the turn before was passed on. So a query
   that keeps coming to nothing beside others that are answered and kept is let through,
   without a person's moment, in at most one such stretch in a kept time (a second): what
-  is bounded is how often the row and the count end, not how often the plugin asks in
-  between. One that was kept (a second since its first answer, however lately the node
+  is bounded there is how often the row and the count end; how often the plugin asks in
+  between is bounded by the most of its own. One that was kept (a second since its first
+  answer, however lately the node
   answered it again) and does not end them changes nothing when it is let go of: it is not
   counted as short-lived either. One that ends at the socket is never counted as
   short-lived, however soon after its answer.
+  A MOST OF ITS OWN bounds what an app's plugin has asked of the node with nobody acting,
+  whatever becomes of each subscription. The browser host counts, for each app, the
+  subscribe queries it hands to its socket since the person's last moment for that app.
+  Each handing counts one: whether the socket sends it at once, sends it when a
+  connection opens, or never sends it (it was replaced or let go of before one opened),
+  and whether it is then kept, refused, let go of, replaced or lost with the connection.
+  One that is held counts nothing, and a subscription to the head counts nothing. With
+  this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once for both
+  hosts, in `rust/psicl/tests/data/hold-figures.json`) one more is not handed on: the app
+  is held as after a refusal (it is counted as one more that came to nothing: the same
+  wait, the same moment), whatever its next subscriptions ask. Every moment of the app
+  sets the count of handings to nought, inside a wait or not, and nothing else does: not
+  a clock, not a head, not an answer, not the end of the plugin's instance. For an app with no page and no dock channel of its own in
+  that host, a moment of any page there does so. What a moment passes on goes through the
+  same gate and counts from nought: of more held calls than the figure that many are
+  handed on and the rest stay held. The event socket follows ONE query of an app: a newer
+  one is listed, and sent where a connection is open, BEFORE the older one's plugin is
+  told that it was replaced, so what that plugin asks on hearing it takes the newer
+  one's place in its turn, and no two of an app are followed.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
   nothing new and its page would go on saying it is live: it tells that app's pages the
-  state "not live", with the reason in words, from the hold until the subscription is passed
+  state "not live", with the reason in words (a hold made at the most of its own has words
+  of its own: nothing came to nothing there), from the hold until the subscription is passed
   on AND answered, then "live" again; each change once. Not the dock's own channel to the
   app's plugin (there "not live" is a host that lost the network), and not a guest's page;
   and while the socket's own word is not "live", that word is what a page is told.

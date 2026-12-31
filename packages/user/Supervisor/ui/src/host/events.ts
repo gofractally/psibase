@@ -754,11 +754,13 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
          * for another of its doors (a pql request for `/pql`). Replaces the service's earlier one.
          */
         subscribe(sub: number, service: string, query: string | Uint8Array, door?: QueryDoor) {
-            for (const [old, want] of [...wanted])
-                if (want.service === service) {
-                    wanted.delete(old);
-                    on.ended(old, failure("host", "replaced by a newer subscription"));
-                }
+            // THE NEW ONE IS LISTED, AND SENT WHERE IT CAN BE, BEFORE ANYBODY IS TOLD THAT IT TOOK ANOTHER'S PLACE:
+            // whoever is told may subscribe again in the same turn (a plugin may ask again at once), and what it asks
+            // then takes THIS one's place in its turn. (Told first, that newer call was listed and sent first and
+            // this one after it: two of one service followed, the older asked last. `endAll` empties its list first
+            // for the same reason.)
+            const replaced = [...wanted].filter(([, want]) => want.service === service).map(([old]) => old);
+            for (const old of replaced) wanted.delete(old);
             const want: Wanted = { service, query, ...(door ? { door } : {}), sent: false };
             wanted.set(sub, want);
             if (!started) {
@@ -771,10 +773,12 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
             // connection that asks is under way and not open yet, there is nothing to take over: it goes at the opening.)
             else if (noPlace) {
                 const before = asked.get(service);
-                if (before && sameQuery(before, want)) return;
-                if (socket) takeOver();
-                else connect();
+                if (!before || !sameQuery(before, want)) {
+                    if (socket) takeOver();
+                    else connect();
+                }
             }
+            for (const old of replaced) on.ended(old, failure("host", "replaced by a newer subscription"));
         },
         unsubscribe(sub: number) {
             const want = wanted.get(sub);
