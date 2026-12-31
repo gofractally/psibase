@@ -736,6 +736,130 @@ fn the_owner_replaces_the_manager(chain: psibase::Chain) -> Result<(), psibase::
     Ok(())
 }
 
+/// What a call of an account that runs no code is refused with.
+const NO_CODE: &str = "service account";
+
+/// What anybody sends to take alice by her code: its `relay`, which sends
+/// as alice, makes bob who decides for her under `auth-delg`.
+fn alice_is_taken_by_her_code() -> Vec<Action> {
+    let relayed =
+        |action: Action| t_definer::Wrapper::pack_from_to(ASKER, ALICE).relay(action, false);
+    vec![
+        relayed(auth_delegate::Wrapper::pack_from(ALICE).setOwner(BOB)),
+        relayed(accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_delegate::SERVICE)),
+    ]
+}
+
+/// Alice, with an owner, taken by her code. Her manager's key gave her
+/// account the test service's module, and code an account runs acts as
+/// the account with no manager asked: somebody called it, and she is
+/// under bob. Returns her key, bob's key and the hash of the code.
+fn alice_taken_by_her_code(chain: &Chain) -> (SigningKey, SigningKey, Checksum256) {
+    let [a, b, ..] = four_keyed(chain);
+    take_owner(chain, ALICE, &a, &owner_key());
+    let module = module_of(chain, DEFINER);
+    let code = psibase::compress_code_quick(&module);
+    let hash = psibase::sha256(&code);
+    ok(push(
+        chain,
+        vec![setcode::Wrapper::pack_from(ALICE).setCode(
+            ALICE,
+            0,
+            0,
+            module.len() as u32,
+            code.into(),
+        )],
+        &[&a],
+    ));
+    assert_eq!(chain.code_hash_of(ALICE), Some(hash.clone()));
+
+    ok(push(chain, alice_is_taken_by_her_code(), &[]));
+    assert_eq!(auth_service_of(chain, ALICE), auth_delegate::SERVICE);
+    refused(
+        push(chain, vec![mint(ALICE, 780)], &[&a]),
+        &no_authority(ALICE),
+    );
+    ok(push(chain, vec![mint(ALICE, 780)], &[&b]));
+    (a, b, hash)
+}
+
+// THE OWNER TAKES THE ACCOUNT BACK FROM ITS CODE. Alice runs code that
+// made bob her manager for whoever called it. Her owner, with its key
+// alone and in one transaction, removes the code and puts her manager
+// back, both through the owner's entry, and no auth service is asked.
+// After it the code is gone: the call that made bob her manager finds
+// nothing to run, bob's key sends nothing as her, and hers does. No
+// rule of a service is new here, so no fault is named: the test below
+// holds what a take-back without the code's removal comes to.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_owner_takes_the_account_back_from_its_code(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, b, _) = alice_taken_by_her_code(&chain);
+    let owner = owner_key();
+    let no = no_authority(ALICE);
+
+    let trace = push(
+        &chain,
+        vec![
+            as_owner(psibase::remove_code_action(ALICE)),
+            as_owner(accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_sig::SERVICE)),
+        ],
+        &[&owner],
+    );
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(asked(&trace), 0);
+    assert_eq!(chain.code_hash_of(ALICE), None);
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+
+    refused(push(&chain, alice_is_taken_by_her_code(), &[]), NO_CODE);
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+    refused(push(&chain, vec![mint(ALICE, 781)], &[&b]), &no);
+    ok(push(&chain, vec![mint(ALICE, 781)], &[&a]));
+    assert_eq!(owner_of(&chain, ALICE), owned_by(&chain, &owner, 1));
+    Ok(())
+}
+
+// A TAKE-BACK THAT LEAVES THE CODE DOES NOT HOLD. The same account, and
+// the owner only puts her manager back. The code is still alice's and
+// acts as her with no manager asked: anybody calls it again, and bob is
+// her manager as before. So the owner of an account that runs code
+// replaces or removes the code in the transaction that puts the manager
+// back, as the test above does; done so afterwards, it holds. (What
+// happens on a chain, held as it is: no fault of an implementation is
+// behind it.)
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_take_back_that_leaves_the_code_does_not_hold(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, b, code) = alice_taken_by_her_code(&chain);
+    let owner = owner_key();
+    let no = no_authority(ALICE);
+    let manager_back =
+        || as_owner(accounts::Wrapper::pack_from(ALICE).setAuthServ(auth_sig::SERVICE));
+
+    ok(push(&chain, vec![manager_back()], &[&owner]));
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+    assert_eq!(chain.code_hash_of(ALICE), Some(code));
+    ok(push(&chain, vec![mint(ALICE, 791)], &[&a]));
+    refused(push(&chain, vec![mint(ALICE, 792)], &[&b]), &no);
+
+    ok(push(&chain, alice_is_taken_by_her_code(), &[]));
+    assert_eq!(auth_service_of(&chain, ALICE), auth_delegate::SERVICE);
+    refused(push(&chain, vec![mint(ALICE, 792)], &[&a]), &no);
+    ok(push(&chain, vec![mint(ALICE, 792)], &[&b]));
+
+    ok(push(
+        &chain,
+        vec![as_owner(psibase::remove_code_action(ALICE)), manager_back()],
+        &[&owner],
+    ));
+    refused(push(&chain, alice_is_taken_by_her_code(), &[]), NO_CODE);
+    assert_eq!(auth_service_of(&chain, ALICE), auth_sig::SERVICE);
+    ok(push(&chain, vec![mint(ALICE, 793)], &[&a]));
+    Ok(())
+}
+
 // A SERVICE IS TOLD WHAT RUNS IN IT (`transact::callFrame`): that the
 // action is one of the transaction's own, or the action of an owner's
 // entry and whose, or neither. The test service asks in an action
