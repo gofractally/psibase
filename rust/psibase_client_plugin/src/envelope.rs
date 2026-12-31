@@ -1,5 +1,6 @@
 //! The one message that crosses a module's boundary, in either direction.
 
+use crate::names::AccountNumber;
 use psio::{PsszPack, PsszUnpack};
 
 /// Every message between a client plugin, a view and the broker.
@@ -14,8 +15,8 @@ use psio::{PsszPack, PsszUnpack};
 /// service name (that app's client plugin), [`HOST`] (the broker's own
 /// services) or [`VIEWS`] (the sending plugin's own views).
 ///
-/// The last two members are additions to the seven of the design: optional,
-/// at the end, so an older reader skips them.
+/// The last three members are additions to the seven of the design:
+/// optional, at the end, so an older reader skips them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Envelope {
     /// Which start of which module this message is for (in) or from (out).
@@ -32,6 +33,18 @@ pub struct Envelope {
     /// In, written by the broker: the app whose view started the chain of
     /// requests this one belongs to.
     pub origin: Option<String>,
+    /// Out, on a request from a plugin to another app's plugin: the
+    /// accounts whose standing the sender lends the plugin it asks, for
+    /// this one request and nothing after it. None lends nothing. Some
+    /// holds 1 to [`crate::host::MAX_LENT`] different numbers, none of them
+    /// 0 ([`crate::host::lent_out_of_bounds`]); Some of an empty list is
+    /// refused, it is not "none".
+    ///
+    /// THE SHAPE ONLY, so far: nothing in this crate writes it, and a
+    /// client refuses, in words, an envelope that has it, until the client
+    /// carries the rule it stands for. It is never delivered: the broker
+    /// builds the envelope a module is handed, and that one has none.
+    pub lends: Option<Vec<AccountNumber>>,
 }
 
 /// The broker's own services.

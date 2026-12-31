@@ -10,7 +10,7 @@ the same bytes under any client. A view draws. Both are plain wasm modules:
 imports (module "psi"):  send(ptr, len)   log(ptr, len)   now_ms() -> u64
 exports:                 alloc(len) -> ptr   deliver(ptr, len)   schema(out) -> len   memory
 envelope (pssz):         { instance, request, in_reply_to?, from, to, method, body,
-                           on_behalf_of?, origin? }
+                           on_behalf_of?, origin?, lends? }
 ```
 
 | Module | What it is |

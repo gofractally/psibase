@@ -152,6 +152,30 @@ pub struct Action {
     pub service: Option<AccountNumber>,
 }
 
+/// AN ACTION AS NUMBERS AND BYTES, wherever one crosses a module's boundary
+/// that is not being added to a transaction: one an app stored and its
+/// owning app is to show, one of a transaction a sign-in service is asked
+/// about ([`crate::signin::Sending`]). All four members are said: an
+/// [`Action`] leaves its service and its sender to the broker, and a
+/// stored one has nobody to fill them in.
+///
+/// NO NAME TRAVELS, and no address: the service and the sender are their
+/// accounts' numbers, the method the 8 bytes the chain calls it by, the
+/// data the arguments as the service packs them. Whoever is handed one
+/// reads `data` by its own service's types and by nothing else.
+///
+/// The shape, and no more: no call of this crate carries one yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Stored {
+    /// The service the action is of.
+    pub service: AccountNumber,
+    pub method: MethodNumber,
+    /// The method's packed arguments.
+    pub data: Vec<u8>,
+    /// The account the action is sent as.
+    pub sender: AccountNumber,
+}
+
 /// What became of a transaction that was applied.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Applied {
@@ -285,6 +309,34 @@ pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
         return Some(format!(
             "the proofs of one transaction are at most {MAX_PROOFS_TOTAL} bytes together"
         ));
+    }
+    None
+}
+
+/// The most accounts one request lends ([`crate::Envelope::lends`]).
+pub const MAX_LENT: usize = 8;
+
+/// Why a list of lent accounts is out of bounds, in words; `None`: within
+/// them. A list is 1 to [`MAX_LENT`] different numbers, none of them 0: an
+/// empty list is not "nothing lent" (that is said by saying no list), and
+/// no account has the number 0. The one statement of the rule, for a
+/// module before it sends and for the broker when it takes the envelope.
+pub fn lent_out_of_bounds(accounts: &[AccountNumber]) -> Option<&'static str> {
+    if accounts.is_empty() {
+        return Some("a request that lends names at least one account: nothing lent is said by saying no list");
+    }
+    if accounts.len() > MAX_LENT {
+        return Some("a request lends at most 8 accounts");
+    }
+    if accounts.iter().any(|account| account.value == 0) {
+        return Some("a lent account is an account's number: 0 is no account's");
+    }
+    if accounts
+        .iter()
+        .enumerate()
+        .any(|(at, account)| accounts[..at].contains(account))
+    {
+        return Some("a request lends an account once: the list names one twice");
     }
     None
 }
