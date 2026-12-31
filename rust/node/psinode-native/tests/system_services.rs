@@ -2084,6 +2084,21 @@ fn put_account_row(chain: &mut Chain, row: &Account) {
     put_raw(chain, &key, Some(&psio::to_pssz(row)));
 }
 
+/// [`put_account_row`] on a chain every block of which `transact` begins:
+/// the row is put in a block begun so, and `now` is the time of that block
+fn put_account_row_started(chain: &mut Chain, now: &mut i64, row: &Account) {
+    let key = psio::to_key(&(account("accounts"), 1u16, 0u8, row.accountNum));
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    bc.db
+        .kv_put_raw(DbId::Service, &key, &psio::to_pssz(row))
+        .unwrap();
+    session.commit().unwrap();
+    chain.finish(bc);
+    *now = seconds(status(chain).head.unwrap().header.time);
+}
+
 /// The table of the index of labels: table 4 of `accounts`
 fn label_table() -> Vec<u8> {
     psio::to_key(&(account("accounts"), 4u16, 0u8))
@@ -5398,6 +5413,13 @@ fn the_small_services_answer() {
 /// `auth-sig` is asked both questions of that road here, and answers yes
 /// to both. The transaction is refused in the words of the floor, and the
 /// primary has no code after it.
+///
+/// NO CODE FOR THE PRIMARY (Q15, Q16): `setcode::setCode` for the primary
+/// itself, and `setcode::authCode`, the primary's consent to code. Each is
+/// refused in the words of the floor, and `auth-sig` says of each that
+/// the primary's own word would be enough for it. The same two with a
+/// sub-account that has a key of its own, which signs:
+/// `a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code`.
 #[test]
 fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_word_do() {
     let file = sub_account_vectors();
@@ -5410,7 +5432,7 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
             .collect::<Vec<_>>(),
         [
             "Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12",
-            "Q13", "Q14"
+            "Q13", "Q14", "Q15", "Q16"
         ],
         "the cases this test is known to run"
     );
@@ -5627,6 +5649,16 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
                     true,
                 )),
             ),
+            ("setcode", Some("setCode")) => (
+                "setcode",
+                "setCode",
+                psio::to_pssz(&(primary, 0u8, 0u8, code.len() as u32, sent_code.to_vec())),
+            ),
+            ("setcode", Some("authCode")) => (
+                "setcode",
+                "authCode",
+                psio::to_pssz(&(primary, psibase::sha256(&sent_code), 0u8, 0u8)),
+            ),
             other => panic!("{id}: an action this test does not know: {other:?}"),
         };
         // (an action of the primary's own auth service, of a service that
@@ -5750,7 +5782,188 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         unders.len(),
         "every primary is the primary of some case"
     );
-    assert_eq!((run, refused), (4, 10));
+    assert_eq!((run, refused), (4, 12));
+}
+
+/// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY CAN NEVER GIVE THE PRIMARY CODE:
+/// every action of a service that holds the privilege is refused, and
+/// `setcode` holds it. No list of an auth service stands behind this
+/// (`auth-sig` keeps `setcode`'s actions for no key): the floor alone does.
+/// So it is held here WITH KEYS ON BOTH SIDES, on the stored modules of
+/// `auth-sig`, `accounts`, `setcode` and `transact`: the cases Q15 and Q16
+/// of the vector file's `byAuthService`, each on a chain of its own.
+///
+/// The primary `keyholder` is under `auth-sig` with a key. Its sub-account
+/// `keyholder+2` is under `auth-sig` too, with a key of its own, and that
+/// key signs each transaction. THE BIT IS PUT INTO THE ROW AS IT LIES: no
+/// auth service of the tree takes it that a sub-account acts as its
+/// primary (`canActAsSys`), `auth-sig` neither, so `setActAs` cannot set
+/// it for this sub-account. That the row so put is one `transact` goes by
+/// is seen first: an ordinary action the sub-account's key signs is run as
+/// the primary.
+///
+/// Q15: the sub-account sends `setcode::setCode` for the PRIMARY, which
+/// `setcode` takes from an account for its own code. Q16: it sends
+/// `setcode::authCode` for the primary, the consent by which another
+/// sender gives an account code in the same transaction, and the next
+/// action of the transaction, another account's `setCode` for the
+/// primary, would use it. Each is refused in the words of the floor (not
+/// in words of `setcode`: the action never reaches it), and the primary
+/// has no code after it and the rows it had.
+#[test]
+fn a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code() {
+    let file = sub_account_vectors();
+    let floor = file["texts"]["notForOneThatActs"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    const NAME: &str = "keyholder";
+    const SUB: &str = "keyholder+2";
+    const OTHER: &str = "mallory";
+    let (primary, sub) = (account(NAME), account(SUB));
+    let code = module(1);
+    let sent_code = psibase::compress_code(&code);
+    let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+
+    for (id, method) in [("Q15", "setCode"), ("Q16", "authCode")] {
+        let case = file["byAuthService"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["case"] == id)
+            .unwrap();
+        assert_eq!(
+            (
+                &case["sender"],
+                &case["under"],
+                &case["to"],
+                &case["action"]
+            ),
+            (
+                &serde_json::json!(SUB),
+                &serde_json::json!("auth-sig"),
+                &serde_json::json!("setcode"),
+                &serde_json::json!(method)
+            ),
+            "{id}"
+        );
+        assert_eq!(case["refused"], floor.as_str(), "{id}");
+
+        let (mut chain, mut now) = multi_chain(
+            &format!("no-code-for-the-primary-{id}"),
+            vec![("who", 0, tells_its_sender())],
+        );
+        let mut nonce = 0u32;
+        assert_ne!(
+            code_of(&chain, "setcode").unwrap().flags & CodeRow::IS_PRIVILEGED,
+            0,
+            "{id}: setcode holds the privilege"
+        );
+        let (key, own_key) = (k1_key(91), k1_key(92));
+        sig_account(&mut chain, &mut now, NAME, &key.spki);
+        plain_account(&mut chain, &mut now, OTHER);
+        // The sub-account, under `auth-sig` with a key of its own
+        let steps = [
+            (
+                action(
+                    NAME,
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(sub, account("auth-any"), NewAccountMode::RequireNew)),
+                ),
+                psio::to_pssz(&true),
+            ),
+            (
+                action(
+                    SUB,
+                    "auth-sig",
+                    "setKeys",
+                    psio::to_pssz(&(own_key.spec(), own_key.spec())),
+                ),
+                Vec::new(),
+            ),
+            (
+                action(
+                    SUB,
+                    "accounts",
+                    "setAuthServ",
+                    psio::to_pssz(&(account("auth-sig"),)),
+                ),
+                Vec::new(),
+            ),
+        ];
+        for (step, answer) in steps {
+            assert_eq!(by_itself(&mut chain, &mut now, step), Ok(answer), "{id}");
+        }
+        // ... and the bit, as the row lies
+        let mut row = stored_account_row(&chain, sub).unwrap();
+        assert_eq!(
+            (row.authService, row.state),
+            (account("auth-sig"), 0),
+            "{id}"
+        );
+        row.state = 2;
+        put_account_row_started(&mut chain, &mut now, &row);
+
+        // The row is one `transact` goes by, and the key is the
+        // sub-account's: an ordinary action it signs is run as the primary
+        let tell = |sender: &str| action(sender, "who", "tell", Vec::new());
+        assert_eq!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(SUB), &[&own_key]),
+            (Ok(()), Ok(seen(primary))),
+            "{id}"
+        );
+        assert!(
+            run_naming(&mut chain, &mut now, &mut nonce, k1, tell(SUB), &[&key])
+                .1
+                .is_err(),
+            "{id}: the primary's key is not the sub-account's"
+        );
+
+        let rows = |chain: &Chain| {
+            (
+                psio::to_pssz(&stored_account_row(chain, sub).unwrap()),
+                psio::to_pssz(&stored_account_row(chain, primary).unwrap()),
+                code_tuple(chain, primary),
+            )
+        };
+        let before = rows(&chain);
+        assert_eq!(before.2, None, "{id}: the primary has no code");
+        let gives = |sender: &str| {
+            action(
+                sender,
+                "setcode",
+                "setCode",
+                psio::to_pssz(&(primary, 0u8, 0u8, code.len() as u32, sent_code.to_vec())),
+            )
+        };
+        let actions = match method {
+            "setCode" => vec![gives(SUB)],
+            "authCode" => vec![
+                action(
+                    SUB,
+                    "setcode",
+                    "authCode",
+                    psio::to_pssz(&(primary, psibase::sha256(&sent_code), 0u8, 0u8)),
+                ),
+                gives(OTHER),
+            ],
+            other => panic!("{id}: an action this test does not know: {other}"),
+        };
+        let (proofs, answer, _) =
+            run_all_emitting(&mut chain, &mut now, &mut nonce, k1, actions, &[&own_key]);
+        assert_eq!(proofs, Ok(()), "{id}");
+        assert_eq!(
+            answer,
+            Err(floor.clone()),
+            "{id}: refused, and in the words of the floor"
+        );
+        assert!(
+            rows(&chain) == before,
+            "{id}: a row is another, or the primary has code"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -15106,6 +15319,25 @@ fn run_emitting(
     Result<Vec<u8>, String>,
     Vec<psinode_native::block_context::EmittedEvent>,
 ) {
+    let (proofs, answers, events) = run_all_emitting(chain, now, nonce, named, vec![act], keys);
+    let answer = answers.map(|answers| answers.into_iter().next().unwrap_or_default());
+    (proofs, answer, events)
+}
+
+/// [`run_emitting`] for a transaction of these actions: what each
+/// returned, or the refusal of the transaction.
+fn run_all_emitting(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    named: psibase::Checksum256,
+    actions: Vec<Action>,
+    keys: &[&Key],
+) -> (
+    Result<(), String>,
+    Result<Vec<Vec<u8>>, String>,
+    Vec<psinode_native::block_context::EmittedEvent>,
+) {
     *now += 1;
     *nonce += 1;
     let bc = chain.block_at(*now);
@@ -15117,22 +15349,21 @@ fn run_emitting(
         refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
         claimBudget: budget_for(keys.len()),
     };
-    let trx = Rc::new(signed_naming(named, &head.blockId, tapos, vec![act], keys));
+    let trx = Rc::new(signed_naming(named, &head.blockId, tapos, actions, keys));
     let checked = proofs_checked(&bc, &trx);
     let proofs = checked.as_ref().map(|_| ()).map_err(String::clone);
     let (trace, result, _) = bc.push_shared(trx, checked.ok(), true, true);
-    let answer = result.map_err(|e| e.what()).map(|_| {
+    let answers = result.map_err(|e| e.what()).map(|_| {
         let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
-        let results: Vec<Vec<u8>> = if answer.is_empty() {
+        if answer.is_empty() {
             Vec::new()
         } else {
             psio::from_pssz(&answer).unwrap()
-        };
-        results.into_iter().next().unwrap_or_default()
+        }
     });
     let events = bc.events.borrow().clone();
     chain.finish(bc);
-    (proofs, answer, events)
+    (proofs, answers, events)
 }
 
 // A KEY IS STORED WITH THE ID OF ITS CHECKER'S CODE, and a claim counts for

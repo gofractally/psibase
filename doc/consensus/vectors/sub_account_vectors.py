@@ -554,6 +554,19 @@ BY_AUTH_SERVICE = [
      "keeps for the owner key; and code that runs as the primary names another auth service "
      "for it with nobody asked. So the action is refused before anybody is asked: the code "
      "of staged-tx holds the privilege."),
+    ("Q15", U_SIG, "setcode", "setCode", ENOUGH,
+     "NO CODE FOR THE PRIMARY. A sub-account that acts as its primary can never give the "
+     "primary code: every action of a service that holds the privilege is refused, and "
+     "setcode holds it. The action is setCode for the primary itself, which setcode takes "
+     "from an account for its own code; auth-sig keeps it for no key, and says that the "
+     "primary's own word is enough for it. The refusal is this one, before anybody is asked, "
+     "and not one of setcode's own: nothing else stands in the way."),
+    ("Q16", U_SIG, "setcode", "authCode", ENOUGH,
+     "NOR THE PRIMARY'S CONSENT TO CODE. authCode is an account's consent that another "
+     "sender gives it the code of one hash in the same transaction (a deploy through the "
+     "file store asks for it). Sent by the sub-account it would be the primary's consent, "
+     "and the next action of the transaction, of any sender, would give the primary that "
+     "code. Refused the same way, and the transaction with it."),
 ]
 
 
@@ -973,8 +986,9 @@ NOTE = [
     "for the primary answers to the question of `sends`: stated here for each service, since "
     "what an account's own word is enough for is that service's rule. The action is then "
     "run as `runsAs`, or `refused` with these words and nothing is changed. `note` says why "
-    "the service answers so, and what else would refuse the action. One case is of a service "
-    "that holds the privilege (`staged-tx`): it is refused whatever the answer.",
+    "the service answers so, and what else would refuse the action. Three cases are of a "
+    "service that holds the privilege (`staged-tx`, and `setcode` twice): each is refused "
+    "whatever the answer.",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
