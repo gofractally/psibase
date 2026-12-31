@@ -10,9 +10,10 @@
 //! host (`rt::testing`).
 //!
 //! The packed forms are also in ONE FILE that every side reads
-//! (`tests/data/packed-scan.json`). WITH `UPDATE_VECTORS` SET the test of
-//! that file writes it and then compares it with what it wrote: it cannot
-//! fail then. Run it once more without the variable.
+//! (`tests/data/packed-scan.json`). THE FILE IS COMPARED BEFORE IT IS
+//! WRITTEN (`data_file::held_to`): with `UPDATE_VECTORS` set a file that
+//! differs is written, and the run that wrote it fails all the same. Run
+//! it once more without the variable.
 
 use pcp::envelope::{Envelope, ERROR, HOST, OK};
 use pcp::page::{
@@ -25,6 +26,8 @@ use pcp::table::Row;
 use pcp::{host as broker, interface, table, Batch, Connection, Page, Result, Table};
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+mod data_file;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -1827,12 +1830,5 @@ fn the_scan_vectors_every_side_reads_are_these_bytes() {
 
     let now = file();
     assert!(now.contains(&format!("\"body\": \"{}\"", hex(&bytes(TABLE_SCAN_ARGS)))));
-    if std::env::var("UPDATE_VECTORS").is_ok() {
-        std::fs::write(PATH, &now).unwrap();
-    }
-    assert_eq!(
-        std::fs::read_to_string(PATH).unwrap_or_default(),
-        now,
-        "run once with UPDATE_VECTORS=1 if the change is meant"
-    );
+    data_file::held_to(PATH, &now);
 }
