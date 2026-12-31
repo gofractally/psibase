@@ -579,11 +579,11 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT IS UNDER WAY IN A FRAME THAT SHARES THE VA
 });
 
 describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT WHILE IT WAS BEING KEPT (passkey/ops.ts `pk/keep-brought`). No unlock is behind that keep: it reads her epoch, keeps the key, and ASKS HER EPOCH AGAIN RIGHT AFTER ITS WRITE", () => {
-    /** What a keep ends with where what is kept for its key changed while it was being kept (keystore.ts `KEPT_MEANWHILE`). */
-    const KEPT_MEANWHILE = "What is kept for this key changed while the key was being kept, so the key was not kept this time. Try again.";
+    /** What a keep ends with where what this browser keeps changed while the key was being kept, and nothing of that keep's is left (keystore.ts `KEPT_MEANWHILE`). */
+    const KEPT_MEANWHILE = "What this browser keeps changed while the key was being kept, and the key was not kept this time. Try again.";
     /** The same state, where the key that was written is read to be there still; and where that could not be read. */
-    const KEPT_MEANWHILE_STILL = "What is kept for this key changed while the key was being kept, and the key could not be taken out of this browser again: it is still kept here. Try again.";
-    const KEPT_MEANWHILE_MAYBE = "What is kept for this key changed while the key was being kept, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.";
+    const KEPT_MEANWHILE_STILL = "What this browser keeps changed while the key was being kept, and the key could not be taken out of this browser again: it is still kept here. Try again.";
+    const KEPT_MEANWHILE_MAYBE = "What this browser keeps changed while the key was being kept, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.";
     /** What a keep ends with where her epoch cannot be read; and the same two for that state. */
     const NOT_KEPT = "This browser did not keep what the vault has to remember about alice, so the key was not kept here.";
     const NOT_KEPT_STILL = "This browser did not keep what the vault has to remember about alice, and the key could not be taken out of this browser again: it is still kept here.";
@@ -716,6 +716,16 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         const key = brought();
         const { landed, ended, then, lay } = await broughtWith(signIn, key, () => signOut(elsewhere));
         expect({ landed, then, lay, epochNow: jar.value(EPOCH), keys: keysIn(signIn), ended }).toEqual({ landed: true, then: 1, lay: { stamp: 1, stood: false }, epochNow: "2", keys: 0, ended: KEPT_MEANWHILE });
+    });
+
+    it("WHAT LIES UNDER THE KEY'S ID CHANGED WHILE THE KEY WAS BEING SEALED: the same key was kept for bob, to its end, after this keep had read that nothing lay under the key's id and before it wrote. THIS KEEP WRITES NOTHING: the record under the key's id is the one bob's keep wrote and names bob alone, her epoch is as it was, and the keep ends with the sentence it has where the key was written and taken out again (the case above). What changed here is a record that another account's keep wrote, and there it was her own epoch: the sentence's opening says WHAT THIS BROWSER KEEPS, and names neither a key nor an account", async () => {
+        const key = brought();
+        let bobs: unknown;
+        const { landed, ended, then } = await broughtWith(signIn, key, async () => {
+            bobs = await keeps(signIn, key, "bob");
+        });
+        const names = [...signIn.rows].filter(([id]) => id.startsWith("key:")).map(([, row]) => (row as { broughtFor?: unknown }).broughtFor);
+        expect({ landed, then, bobs, names, epochNow: jar.value(EPOCH), ended }).toEqual({ landed: true, then: 1, bobs: "kept", names: [[{ account: "bob", epoch: 1 }]], epochNow: "1", ended: KEPT_MEANWHILE });
     });
 
     it("HER EPOCH WAS READ BEFORE THE KEEP AND CANNOT BE READ RIGHT AFTER ITS WRITE (its cookie is gone): missing counts as behind, as it does for a kept key. NO RECORD IS UNDER THE KEY'S ID, the key store signs nothing with the key, and the keep fails with THE SENTENCE IT HAS WHERE HER EPOCH CANNOT BE READ AS IT BEGINS (asked here too, of a browser that keeps no cookie of the vault's): one sentence for that state", async () => {
