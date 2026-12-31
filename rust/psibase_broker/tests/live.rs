@@ -666,3 +666,85 @@ fn when_the_plugin_stops_the_pages_live_query_ends_in_words() {
     );
     assert!(!live.has(request));
 }
+
+// ---------------------------------------------------------------------
+// The board a host that is not Rust runs as a module (`tests/live-plugin`)
+
+/// That plugin's own source, on the real runtime here: what a wasm host is
+/// handed for one of its calls is what the broker hands out for it here.
+#[allow(dead_code, unexpected_cfgs)]
+#[path = "live-plugin/src/lib.rs"]
+mod live_board;
+
+/// THE LIVE PLUGIN'S SEND WITH EVIDENCE (`proved`), asked by its own page:
+/// the broker asks the host, once, which verify services the board's
+/// plugin may name; handed the packed list, it hands out the transaction,
+/// and the packed record of it carries the one piece as the page gave it
+/// and says the board attached it.
+#[test]
+fn the_live_plugins_send_with_evidence_is_handed_out_with_its_piece_and_who_attached_it() {
+    let mut broker = Broker::new("alice", "c0ffee");
+    broker.set_host_lists_verifiers(true);
+    assert!(broker.add_plugin(
+        "board",
+        module(live_board::__dispatcher, live_board::__CONTRACT)
+    ));
+    assert!(broker.pump().is_empty());
+    let (board, verify) = (pcp::account!("board"), pcp::account!("verify-brd"));
+    let (claim, proof) = (vec![0xaa_u8; 4], vec![0xbb_u8, 0xcc]);
+    page_asks(
+        &mut broker,
+        "board",
+        "proved",
+        &(verify.value, claim.clone(), proof.clone()),
+    );
+    let asked: Vec<(String, String)> = broker
+        .pump()
+        .into_iter()
+        .map(|call| (call.method, call.app))
+        .collect();
+    broker.verifiers_said(
+        "board",
+        &psio::to_pssz(&psibase_broker::Verifiers {
+            list: Some(vec![verify]),
+        }),
+    );
+    let handed_out: Vec<(String, Option<psibase_broker::SubmitCall>)> = broker
+        .pump()
+        .into_iter()
+        .map(|call| (call.method, psio::from_pssz(&call.body).ok()))
+        .collect();
+    let said: Vec<_> = handed_out
+        .iter()
+        .map(|(method, record)| {
+            (
+                method.as_str(),
+                record.as_ref().map(|record| {
+                    (
+                        record.app,
+                        record.submit.evidence.clone(),
+                        record.submit.evidence_by.clone(),
+                    )
+                }),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (asked, said),
+        (
+            vec![("verifiers".to_string(), "board".to_string())],
+            vec![(
+                "submit",
+                Some((
+                    board,
+                    Some(vec![pcp::host::Evidence {
+                        verify_service: verify,
+                        claim,
+                        proof,
+                    }]),
+                    Some(vec![board]),
+                ))
+            )]
+        )
+    );
+}

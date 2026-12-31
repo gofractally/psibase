@@ -23,6 +23,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What the library hands the board at `place` of a transaction that was
+/// applied: the number the action there answered, `none` where no answers
+/// were handed, or `error: ` and the library's words.
+fn handed(applied: &host::Applied, place: usize) -> String {
+    match applied.answer::<u32>(place) {
+        Ok(Some(number)) => number.to_string(),
+        Ok(None) => "none".to_string(),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 fn sealed_said(said: host::SealedAnswer) -> Vec<String> {
     [
         format!("declined {}", said.declined),
@@ -78,6 +89,16 @@ interface! {
         /// that action answered (`answer::<u32>`), `none` where no answers
         /// were handed, or `error: ` and the library's words.
         fn answered(actions: u32, places: u32) -> Vec<String>;
+        // ---- a send that carries evidence, as a plugin makes it
+        // (`Transaction::evidence`) ----
+        /// Sends ONE action `stamp` of the board's own (its data the one
+        /// byte 0) in one transaction that carries ONE piece of evidence,
+        /// for the page that asks (`submit`): the claim `claim`, which the
+        /// account whose number is `verify` checks against `proof`. Says
+        /// what the library hands the board at the action's place, as
+        /// `answered` says it for each of its places. A send that is
+        /// refused is this call's failure, in the refusal's words.
+        fn proved(verify: u64, claim: Vec<u8>, proof: Vec<u8>) -> Vec<String>;
         // ---- a sealed module of the board's own, as a plugin has it run
         // (`host::sealed_run`) ----
         /// Has `method` of the board's sealed module `amounts` run on
@@ -228,12 +249,15 @@ impl ApiHandler for Board {
         }
         let applied = tx.submit().await?;
         Ok((0..places as usize)
-            .map(|place| match applied.answer::<u32>(place) {
-                Ok(Some(number)) => number.to_string(),
-                Ok(None) => "none".to_string(),
-                Err(error) => format!("error: {error}"),
-            })
+            .map(|place| handed(&applied, place))
             .collect())
+    }
+    async fn proved(&self, verify: u64, claim: Vec<u8>, proof: Vec<u8>) -> Result<Vec<String>> {
+        let mut tx = host::transaction();
+        tx.add(STAMP, vec![0]);
+        tx.evidence(pcp::AccountNumber::new(verify), claim, proof);
+        let applied = tx.submit().await?;
+        Ok(vec![handed(&applied, 0)])
     }
     async fn sealed(&self, method: String, count: u32, args: Vec<u8>) -> Result<Vec<String>> {
         let records = (0..count).map(|n| vec![n as u8, 0, 255]).collect();
