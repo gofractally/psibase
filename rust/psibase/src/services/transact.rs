@@ -96,8 +96,11 @@ pub struct Gateway {
 ///    do in their control actions, refuses such a call in any case: the
 ///    claims are those of the sub-account's transaction. An action that
 ///    takes its sender's word, as `auth-delg`'s `setOwner` does, and the
-///    stop of a paused or frozen account have this question alone
-///    between them and the sub-account.) The call has three members, as
+///    stop of an owner that is paused or frozen, for an account it owns,
+///    have this question alone between them and the sub-account. A
+///    pause of the primary itself moves its number, which takes the bit
+///    from its sub-accounts: `accounts::ACTS_AS_PRIMARY`.) The call has
+///    three members, as
 ///    the other callers
 ///    of `isAuthSys` make it; a service that declares two reads the
 ///    first two and is asked about every action alike;

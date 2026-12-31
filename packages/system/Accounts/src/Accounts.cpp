@@ -30,7 +30,14 @@
 //   its sub-accounts act as it, or no more: it sets and clears bit 1 of
 //   `state`, with the number, for the account whose auth service and
 //   `authSequence` the primary names, and to set it asks the
-//   sub-account's auth service (`canActAsSys`). Nothing sets the bit here.
+//   sub-account's auth service (`canActAsSys`). Nothing sets the bit here;
+// - the end of that bit with the primary that gave it
+//   (gofractally/psibase#3612): wherever a PRIMARY account's own
+//   `authSequence` moves (`setAuthServ`, `incAuthSeq`, `signOut`,
+//   `codeChanged`), the Rust form clears bit 1 of every sub-account of
+//   that primary that has it, in the same action, and moves each such
+//   sub-account's number by one, telling it (`end_acting_as`: one pass
+//   over the rows of the primary's sub-accounts, 255 at most).
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

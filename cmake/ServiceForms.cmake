@@ -145,7 +145,9 @@ psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE Accoun
             "it adds to authSequence without a check where the Rust form refuses to wrap the"
             "number, and it has no action codeChanged, by which the Rust form of SetCode"
             "tells it of every change of the code of an account, and it has no action"
-            "setActAs, by which a primary account lets a sub-account act as it")
+            "setActAs, by which a primary account lets a sub-account act as it, and a move"
+            "of the number of a primary account takes that leave from none of its"
+            "sub-accounts, where the Rust form takes it from each that has it")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 

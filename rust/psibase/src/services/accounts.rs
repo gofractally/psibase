@@ -39,11 +39,20 @@ pub const HELD: u8 = 1;
 /// primary account: an action of a transaction that the sub-account
 /// sends is run with the primary account as its sender (`transact`).
 /// Only the primary sets it and clears it (`setActAs`). A hold and its
-/// release leave it as it is, as naming the sub-account, `signOut` and
-/// `incAuthSeq` do; a new auth service (`setAuthServ`) and a change of
-/// the account's own code (`codeChanged`) clear it, in the write that
-/// moves `authSequence`, so that the primary has to set it again for
-/// what the account then is.
+/// release leave it as it is, as naming the sub-account and the
+/// sub-account's own `signOut` and `incAuthSeq` do; a new auth service
+/// of the sub-account (`setAuthServ`) and a change of its own code
+/// (`codeChanged`) clear it, in the write that moves `authSequence`, so
+/// that the primary has to set it again for what the account then is.
+///
+/// IT DOES NOT OUTLIVE THE PRIMARY THAT GAVE IT: every move of the
+/// PRIMARY account's own `authSequence` (its `setAuthServ`, `incAuthSeq`
+/// by its auth service, a change of its code, its `signOut`) clears the
+/// bit of every sub-account of that primary that has it, in the same
+/// action, and moves each such sub-account's own `authSequence` by one,
+/// as `setActAs` with `false` does. So after new keys, another auth
+/// service or a recovery of the primary, nobody acts as it by a word it
+/// gave before.
 pub const ACTS_AS_PRIMARY: u8 = 2;
 
 impl Account {
@@ -170,6 +179,11 @@ mod service {
     /// refuses `accounts` as the auth service; then refuses an auth
     /// service that has no row ("unknown auth service"), before that
     /// service is asked anything; then asks it (`canAuthUserSys`).
+    ///
+    /// The sender's `authSequence` moves by one. A sub-account that
+    /// acted as its primary does so no more; and where the sender is a
+    /// primary account, none of its sub-accounts does
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)).
     #[action]
     fn setAuthServ(authService: AccountNumber) {
         unimplemented!()
@@ -220,6 +234,13 @@ mod service {
     /// nothing is done. Aborts (`auth sequence exhausted`) where the
     /// number is at its end: it is never wrapped, here or at any other
     /// move of it.
+    ///
+    /// Where `name` is a primary account, each of its sub-accounts that
+    /// acts as it does so no more, and the number of each such
+    /// sub-account moves by one too
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)): at most 255 rows
+    /// more are read and written. The same abort where one of those
+    /// numbers is at its end.
     #[action]
     fn incAuthSeq(name: AccountNumber) {
         unimplemented!()
@@ -231,6 +252,10 @@ mod service {
     /// account (the UI event every write of the number emits). A
     /// sign-in's token is held to the number, so every sign-in of the
     /// account made before this ends, on every node that has the block.
+    /// So does what a primary account's sub-accounts did as it: each
+    /// that had the bit loses it
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)), and the primary
+    /// gives it again if it wants (`setActAs`).
     /// Aborts if the sender is not an account.
     #[action]
     fn signOut() {
@@ -345,6 +370,12 @@ mod service {
     /// interface answers `true`; a service that does not have the action
     /// fails the call). To clear it needs neither.
     ///
+    /// The bit lasts while the sender is the account it is now: every
+    /// move of the PRIMARY's own `authSequence` (another auth service,
+    /// new keys or whatever else its auth service moves the number for,
+    /// other code, `signOut`) clears it for every sub-account of the
+    /// primary, and the primary sets it again if it wants.
+    ///
     /// Aborts, in this order: `expected subaccount`; `only primary may
     /// manage subaccount`; `unknown primary account`; `unknown
     /// subaccount`; `stale subaccount authority` (the row has another
@@ -367,8 +398,11 @@ mod service {
     /// its first, or none any more. The account's `authSequence` moves by
     /// one, as at every change of who the account is, and its
     /// `ACTS_AS_PRIMARY` bit is cleared; the account is told (the UI
-    /// event of every move of the number). Only that account's row is
-    /// written: no account that names it as its auth service is
+    /// event of every move of the number). That account's row is
+    /// written, and, where it is a primary account, the row of each of
+    /// its sub-accounts that acted as it, which does so no more
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)): no account that
+    /// names it as its auth service is
     /// touched. An account that has no row (a service of a chain's
     /// first block, before `init`) has no number to move, and nothing is
     /// done.

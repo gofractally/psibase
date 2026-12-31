@@ -1016,9 +1016,13 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    everything while the account is paused or frozen; `auth-delg` asks
 ///    who decides for the owner; `auth-none` says no to everything. No
 ///    list of such actions is kept here. (What the question alone stops:
-///    `auth-delg`'s `setOwner`, which takes its sender's word, and every
-///    action of a primary that its auth service holds paused or frozen.
-///    The control actions of `auth-sig` and of `auth-multi` are refused
+///    `auth-delg`'s `setOwner`, which takes its sender's word; every
+///    action of a primary under `auth-delg` whose owner is paused or
+///    frozen; and every action of a primary under `auth-none`. A pause
+///    or a freeze of the primary itself moves its number, and `accounts`
+///    then takes the bit from its sub-accounts: the question stands
+///    behind that. The control actions of `auth-sig` and of `auth-multi`
+///    are refused
 ///    by those services too, when they run: each looks for its sender's
 ///    keys among the claims of the transaction, and a sub-account's
 ///    transaction has none of the primary's.);

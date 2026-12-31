@@ -450,6 +450,7 @@ pub mod service {
         account.state &= !ACTS_AS_PRIMARY;
         account_table.put(&account).unwrap();
         auth_seq_moved(name);
+        end_acting_as(&account_table, name);
     }
 
     // THE ONE ADDITION TO `authSequence`: by one, and checked. A number
@@ -467,6 +468,51 @@ pub mod service {
     /// moves it, and nowhere else.
     fn auth_seq_moved(account: AccountNumber) {
         crate::ui::AccountsUi::AuthSeqMoved { account }.emit(&[account]);
+    }
+
+    // THE BIT DOES NOT OUTLIVE THE PRIMARY THAT GAVE IT. A primary account
+    // lets a sub-account act as it (`setActAs`) while it is the account it
+    // is: with the auth service, the keys and the code it has. Wherever
+    // the primary's OWN number moves (another auth service, `incAuthSeq`
+    // by its auth service, other code, `signOut`), the primary is another
+    // account than the one that said so, and every sub-account of it that
+    // has bit 1 loses the bit here, in the same action, as `setActAs` with
+    // `false` takes it: the bit and the sub-account's number in one write,
+    // by one, and the sub-account is told. A sub-account that has not the
+    // bit is read and not written. So whoever comes to control the primary
+    // by new keys, by another auth service or by a recovery finds nobody
+    // acting as it by an older word, and gives the bit again if it wants.
+    //
+    // Called after the primary's own row is written, by every write that
+    // moves a number; a sub-account's own move ends nothing of its
+    // siblings and is not looked at further. A sub-account's number at
+    // its end refuses the primary's move whole, as every addition to a
+    // number is refused there.
+    //
+    // THE COST: the sub-accounts' rows lie behind their primary's in the
+    // order of the keys (the low byte of the number, 1 to 255), so they
+    // are read in one pass over that range, which touches no other
+    // account: at most 256 reads (255 rows and the one that finds the
+    // end; one read for a primary that has no sub-account), and at most
+    // 255 rows written and 255 accounts told, one for each that had the
+    // bit.
+    fn end_acting_as(rows: &AccountTable, primary: AccountNumber) {
+        if primary.is_subaccount() {
+            return;
+        }
+        let first = primary.with_subaccount(Subaccount(1));
+        let last = primary.with_subaccount(Subaccount(255));
+        let acting: Vec<Account> = rows
+            .get_index_pk()
+            .range(first..=last)
+            .filter(|row| row.state & ACTS_AS_PRIMARY != 0)
+            .collect();
+        for mut row in acting {
+            row.state &= !ACTS_AS_PRIMARY;
+            advance_auth_seq(&mut row);
+            rows.put(&row).unwrap();
+            auth_seq_moved(row.accountNum);
+        }
     }
 
     #[action]
@@ -524,14 +570,16 @@ pub mod service {
                 advance_auth_seq(&mut row);
                 account_table.put(&row).unwrap();
                 auth_seq_moved(name);
+                end_acting_as(&account_table, name);
             }
         }
     }
 
     // SIGNING OUT EVERYWHERE: the sender's own number, by one. A sign-in's
     // token is held to the number, so every sign-in of the account made
-    // before this ends. No argument: nobody moves another account's
-    // number by it.
+    // before this ends, and so does what a primary account's sub-accounts
+    // did as it (`end_acting_as`). No argument: nobody moves another
+    // account's number by it.
     #[action]
     fn signOut() {
         let name = get_sender();
@@ -542,6 +590,7 @@ pub mod service {
         advance_auth_seq(&mut row);
         account_table.put(&row).unwrap();
         auth_seq_moved(name);
+        end_acting_as(&account_table, name);
     }
 
     #[action]
@@ -723,6 +772,10 @@ pub mod service {
     // The bit and the number move in one write, by one, and the
     // sub-account is told: what was signed for it before was signed for
     // the other account it then was.
+    //
+    // The bit lasts while the primary is the account that gave it: a move
+    // of the primary's own number takes it from every sub-account that
+    // has it (`end_acting_as`).
     #[action]
     fn setActAs(
         child: AccountNumber,
@@ -771,8 +824,10 @@ pub mod service {
     // it was. The account is another program than the one statements were
     // signed for, so its number moves, by one, and it is told. The bit
     // that lets a sub-account act as its primary was given to the program
-    // it was: it is cleared in the same write. Only this account's row:
-    // an account that names this one as its auth service keeps its number.
+    // it was: it is cleared in the same write. Only this account's row,
+    // and, where it is a primary account, the rows of its sub-accounts
+    // that acted as it (`end_acting_as`): an account that names this one
+    // as its auth service keeps its number, and its bit.
     //
     // An account with no row has no number: the services of a chain's
     // first block get their code, and code again, before `init` gives
@@ -788,6 +843,7 @@ pub mod service {
         row.state &= !ACTS_AS_PRIMARY;
         rows.put(&row).unwrap();
         auth_seq_moved(account);
+        end_acting_as(&rows, account);
     }
 
     #[event(history)]

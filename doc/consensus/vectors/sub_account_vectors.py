@@ -232,6 +232,35 @@ def moved(auth_sequence, state, move):
     return ("moved", auth_sequence + 1, after, 1)
 
 
+# THE BIT DOES NOT OUTLIVE THE PRIMARY THAT GAVE IT. A primary account lets a sub-account act
+# as it (bit 1 of the sub-account's `state`) while it is the account it is. Every move that
+# adds one to the PRIMARY's own number takes the bit from every sub-account of that primary
+# that has it, in the same action, the way setActAs(.., false, ..) takes it: the bit and the
+# sub-account's number, by one, in one write, and the sub-account is told. A sub-account that
+# has not the bit is not written. A move that leaves the primary's number leaves its
+# sub-accounts, and so does a move of a sub-account's own number: the other sub-accounts are
+# not its to end. A number at its end refuses the move whole, the primary's and that of a
+# sub-account that has the bit alike.
+def family_moved(rows, who, move):
+    """What a move of one account comes to for it, its primary and the primary's other
+    sub-accounts. `rows`: the low byte of each account's number (0: the primary) to its
+    (authSequence, state) before the move; `who`: the low byte of the account that moves.
+    ("refused", words), or ("moved", the same of every row after it, with how often the
+    account is told: (authSequence, state, told))."""
+    answer = moved(rows[who][0], rows[who][1], move)
+    if answer[0] == "refused":
+        return answer
+    after = {low: row + (0,) for low, row in rows.items()}
+    after[who] = answer[1:]
+    if who == 0 and answer[3]:
+        for low, (auth_sequence, state) in rows.items():
+            if low and state & ACTS_AS_PRIMARY:
+                if auth_sequence == END:
+                    return ("refused", EXHAUSTED)
+                after[low] = (auth_sequence + 1, state & ~ACTS_AS_PRIMARY, 1)
+    return ("moved", after)
+
+
 # ---------------------------------------------------------------------------------------------
 # The rule of `setActAs`
 # ---------------------------------------------------------------------------------------------
@@ -440,7 +469,9 @@ def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE, own=ENOUG
     if decider == YES_MOVED_PRIMARY and acts:
         return ("refused", CHANGED)
     if acts and own in (ENOUGH_MOVED, ENOUGH_MOVED_PRIMARY):
-        # Either row, whichever of the two services changed it
+        # Either row, whichever of the two services changed it. (A move of the primary's
+        # number is a change of both: it takes the bit from the sub-account, whose number
+        # moves with it: `family_moved`.)
         return ("refused", CHANGED)
     return ("runs", sender.split("+")[0] if acts else sender)
 
@@ -483,7 +514,11 @@ BY_AUTH_SERVICE = [
      + "this action requires the owner key)."),
     ("Q05", U_SIG_PAUSED, ELSEWHERE, None, NOT_ENOUGH,
      "The account's owner key paused it: nothing is done as it while the pause lasts, an "
-     "action that changes nothing of who controls it either." + BY_THIS_ALONE),
+     "action that changes nothing of who controls it either. A pause moves the account's "
+     "number, and so takes the bit from every sub-account that has it (`familyMoves`); and "
+     "while it lasts auth-sig lets no key send setActAs for the account. The bit of this "
+     "case is set during the pause by an action that no key sent: where the two stand "
+     "together all the same, this question alone refuses."),
     ("Q06", U_DELG, ELSEWHERE, None, ENOUGH,
      "auth-delg has who decides for the owner say what the owner's own word is enough for: "
      "auth-sig, of an owner that is not paused."),
@@ -493,7 +528,8 @@ BY_AUTH_SERVICE = [
      + BY_THIS_ALONE),
     ("Q08", U_DELG_PAUSED, ELSEWHERE, None, NOT_ENOUGH,
      "The owner's owner key paused the owner: nothing is done as the owner while the pause "
-     "lasts, and so nothing as an account it owns." + BY_THIS_ALONE),
+     "lasts, and so nothing as an account it owns. The pause moves the owner's number, not "
+     "that of the account it owns, whose sub-account keeps the bit." + BY_THIS_ALONE),
     ("Q09", U_NONE, ELSEWHERE, None, NOT_ENOUGH,
      "auth-none says no to everything: nobody acts for an account under it."
      + BY_THIS_ALONE),
@@ -610,6 +646,42 @@ MOVES = [
     ("E10", END, 0, "actAsPrimary"),
     ("E11", END, ACTS_AS_PRIMARY, "actAsItself"),
     ("E12", END, ACTS_AS_PRIMARY, "actAsPrimary"),
+]
+
+# (case, the low byte of the account that moves (0: the primary), the move, and the rows
+# before it: the low byte of each account's number to its `authSequence` and `state`)
+SOME = {0: (7, 0), 1: (3, ACTS_AS_PRIMARY), 2: (4, 0), 255: (5, ACTS_AS_PRIMARY | HELD)}
+TWO = {0: (7, 0), 1: (3, ACTS_AS_PRIMARY), 2: (4, ACTS_AS_PRIMARY)}
+FAMILY_MOVES = [
+    # Every move of the primary's own number takes the bit from each sub-account that has it:
+    # the first and the last of them by number, a held one too; one that has not the bit is
+    # not written
+    ("V01", 0, "setAuthServ", SOME),
+    ("V02", 0, "incAuthSeq", SOME),
+    ("V03", 0, "signOut", SOME),
+    ("V04", 0, "firstCode", SOME),
+    ("V05", 0, "otherCode", SOME),
+    # ... of a primary that is held too (its auth service moves its number all the same)
+    ("V06", 0, "incAuthSeq", {0: (7, HELD), 1: (3, ACTS_AS_PRIMARY)}),
+    # A move that leaves the primary's number leaves its sub-accounts
+    ("V07", 0, "sameCode", SOME),
+    ("V08", 0, "incAuthSeqOther", SOME),
+    ("V09", 0, "freeze", SOME),
+    ("V10", 0, "setAuthServNoRow", SOME),
+    # No sub-account has the bit, and none is written; a primary that has no sub-account
+    ("V11", 0, "setAuthServ", {0: (7, 0), 1: (3, 0), 2: (4, HELD)}),
+    ("V12", 0, "signOut", {0: (7, 0)}),
+    # At the end of a number the move is refused whole: the primary's, and that of a
+    # sub-account that has the bit (the bit of the other stays, as the primary's number does)
+    ("V13", 0, "setAuthServ", {0: (END, 0), 1: (3, ACTS_AS_PRIMARY)}),
+    ("V14", 0, "incAuthSeq", {0: (7, 0), 1: (3, ACTS_AS_PRIMARY), 2: (END, ACTS_AS_PRIMARY)}),
+    # ... and not that of a sub-account that has not the bit: it is not written
+    ("V15", 0, "incAuthSeq", {0: (7, 0), 1: (END, 0), 2: (3, ACTS_AS_PRIMARY)}),
+    # A sub-account's own move ends nothing of the others: one that keeps its bit, one that
+    # loses it, and the primary's taking of one sub-account's bit
+    ("V16", 1, "signOut", TWO),
+    ("V17", 1, "setAuthServ", TWO),
+    ("V18", 1, "actAsItself", TWO),
 ]
 
 # (case, who sends, the account named, whether it is to act as its primary, the auth service
@@ -784,7 +856,8 @@ DEFINITION = (
     "(`authSequence`): which moves of an account add one to it, which leave it, and what "
     "becomes of the byte `state` of the row with each. And accounts.setActAs(child, enabled, "
     "expectedAuth, expectedSeq), by which a primary account lets one of its sub-accounts act "
-    "as it, or no more. And an action sent as a sub-account: the account transact runs it as, "
+    "as it, or no more; and what a move of the primary's own number takes from its "
+    "sub-accounts. And an action sent as a sub-account: the account transact runs it as, "
     "or the words it is refused with, for a primary account under each auth service too.")
 
 NOTE = [
@@ -826,6 +899,22 @@ NOTE = [
     "is taken the row has `after.authSequence` and `after.state`, and the account was told "
     "`after.told` times. After a move that is `refused` nothing is changed: not the row, and "
     "not what the action was to change (the code the account runs, its auth service).",
+    "A case of `familyMoves` is one move of an account that has sub-accounts, or of one of "
+    "them, on a chain of its own. `rows` are the rows before it: `sub` is the low byte of the "
+    "account's number (0: the primary account, which is registered; 1 to 255: a sub-account "
+    "of it, whose row is put as it lies), with its `authSequence` and `state`. `account` is "
+    "the low byte of the account that moves and `move` the move, as in `moveSteps`. A move "
+    "that adds one to the PRIMARY's own number takes bit 1 of `state` from every sub-account "
+    "of that primary that has it, in the same action: the sub-account's number moves by one "
+    "with it, and the sub-account is told. A sub-account that has not the bit is not written. "
+    "After a move that is taken, `after` has every row again, with `told`: how often the "
+    "account was told that its number moved. The accounts are told in this order: the account "
+    "that moved, then the sub-accounts in the order of their numbers. After a move that is "
+    "`refused` nothing is changed, in any row. On every chain two more rows are put as they "
+    "lie, each with the `authSequence` 9 and the bit: the account whose number is the "
+    "primary's less 1 (the sub-account 255 of the number before it) and the one whose number "
+    "is the primary's and 257 (the sub-account 1 of the number after it), the nearest rows of "
+    "other accounts on either side. No case changes either.",
     "A case of `actsAs` is one call of setActAs, on a chain of its own. `sender` is who sends "
     "it and `child` the account it names; `enabled` is 1 to have the account act as its "
     "primary and 0 to have it act as itself; `named` says whether `expectedAuth` and "
@@ -875,7 +964,7 @@ NOTE = [
     "chain of its own that runs the auth services of the tree. `under` is the auth service "
     "of the primary account and how the account stands with it, one of `under`: a primary "
     "under auth-sig has a key; one that is paused was paused by its owner key (auth-sig's "
-    "`pause`); one under auth-delg has an owner that is under auth-sig, and not paused "
+    "`pause`), before the bit was set; one under auth-delg has an owner that is under auth-sig, and not paused "
     "unless `under` says that it is; one under auth-multi has two keys as its members and "
     "needs one of them. `to` and `action` "
     "are the service and the action that is sent (\"another service\": any action of a "
@@ -952,6 +1041,28 @@ def file_bytes():
             step.update((who, str(value)) for who, value in sorted(numbers.items()))
             said.append(step)
         links.append({"case": name, "steps": said})
+    families = []
+    for name, who, move, rows in FAMILY_MOVES:
+        assert 0 in rows and who in rows and all(0 <= low <= 255 for low in rows)
+        # (the bit is a sub-account's)
+        assert rows[0][1] & ACTS_AS_PRIMARY == 0
+        # (a move of the primary is one that the primary, its auth service, another account
+        # or the accounts service sends; a sub-account's may be any)
+        assert who or RULE[move][0] != WITH_THE_BIT and move != "setSubName"
+        said = lambda family: [dict([("sub", low), ("authSequence", str(row[0])),
+                                     ("state", row[1])]
+                                    + ([("told", row[2])] if len(row) > 2 else []))
+                               for low, row in sorted(family.items())]
+        case = {"case": name, "account": who, "move": move, "rows": said(rows)}
+        answer = family_moved(rows, who, move)
+        if answer[0] == "refused":
+            case["refused"] = answer[1]
+        else:
+            # A sub-account's move is the move of `moves`, and of no other row
+            assert who == 0 or all(answer[1][low] == rows[low] + (0,)
+                                   for low in rows if low != who)
+            case["after"] = said(answer[1])
+        families.append(case)
     acts = []
     for name, sender, child, enabled, named, state, primary_state, policy in ACTS:
         case = {"case": name, "sender": sender, "child": child, "enabled": enabled,
@@ -1015,8 +1126,9 @@ def file_bytes():
     assert {case["under"] for case in by_service} == set(UNDER)
     assert len({case["case"] for case in sends} | {case["case"] for case in moves}
                | {case["case"] for case in cases} | {case["case"] for case in acts}
-               | {case["case"] for case in by_service}) \
-        == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service)
+               | {case["case"] for case in by_service}
+               | {case["case"] for case in families}) \
+        == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service) + len(families)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -1035,6 +1147,7 @@ def file_bytes():
         ("labels", cases),
         ("moveSteps", steps),
         ("moves", moves),
+        ("familyMoves", families),
         ("links", links),
         ("actsAs", acts),
         ("ways", WAYS),
