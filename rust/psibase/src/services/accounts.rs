@@ -55,8 +55,14 @@ impl Account {
     /// registered name, and for a sub-account its primary's name and `+N`.
     /// Read back as an account it is this account's number, whatever label
     /// a sub-account has. `primary` is the row of the account's primary
-    /// account; for a primary account that is the row itself.
+    /// account; for a primary account that is the row itself. Any other
+    /// row is refused (a panic, which ends a service's action with these
+    /// words): the name of another account is never given in silence.
     pub fn numbered_name(&self, primary: &Account) -> String {
+        assert!(
+            primary.accountNum == self.accountNum.base(),
+            "not the row of the account's primary account"
+        );
         let mut name = crate::unpack_account_name(primary.fullName);
         if self.accountNum.is_subaccount() {
             name.push('+');
@@ -71,13 +77,15 @@ impl Account {
     /// this text is for reading only: it is no account's number, and
     /// nothing is authorised by it. `primary`: as there.
     pub fn display_name(&self, primary: &Account) -> String {
+        // (the row is held to the account by this, with or without a label)
+        let numbered = self.numbered_name(primary);
         if self.accountNum.is_subaccount() && self.fullName != 0 {
             let mut name = crate::unpack_account_name(primary.fullName);
             name.push('/');
             name.push_str(&self.own_name());
             name
         } else {
-            self.numbered_name(primary)
+            numbered
         }
     }
 }
@@ -340,4 +348,61 @@ mod service {
 #[test]
 fn verify_schema() {
     crate::assert_schema_matches_package::<Wrapper>();
+}
+
+/// THE NAMES OF AN ACCOUNT TAKE THE ROW OF ITS PRIMARY ACCOUNT AND NO
+/// OTHER. With the right row they are what they are; with the row of
+/// another primary account, with the sub-account's own row, or with a
+/// sub-account's row for a primary account, each of the two is refused,
+/// whether or not the sub-account has a label: no text is made of a name
+/// that is not the account's.
+#[test]
+fn a_name_is_made_from_the_row_of_the_accounts_primary_alone() {
+    const REFUSED: &str = "not the row of the account's primary account";
+    let row = |number: &str, name: &str| Account {
+        accountNum: number.parse().unwrap(),
+        authService: "auth-any".parse().unwrap(),
+        authSequence: 0,
+        txSequence: 0,
+        fullName: crate::pack_account_name(name),
+        state: 0,
+    };
+    let (alice, bob) = (row("alice", "alice"), row("bob", "bob"));
+    let (plain, named) = (row("bob+2", ""), row("bob+2", "pit"));
+    let other = row("bob+3", "alice");
+
+    // The right row
+    assert_eq!(bob.numbered_name(&bob), "bob");
+    assert_eq!(bob.display_name(&bob), "bob");
+    assert_eq!(plain.numbered_name(&bob), "bob+2");
+    assert_eq!(plain.display_name(&bob), "bob+2");
+    assert_eq!(named.numbered_name(&bob), "bob+2");
+    assert_eq!(named.display_name(&bob), "bob/pit");
+    // (a label that is another account's name is no part of the number)
+    assert_eq!(other.numbered_name(&bob), "bob+3");
+    assert_eq!(other.display_name(&bob), "bob/alice");
+
+    // Any other row
+    let refused = |of: &Account, with: &Account| {
+        for shown in [false, true] {
+            let made = std::panic::catch_unwind(|| {
+                if shown {
+                    of.display_name(with)
+                } else {
+                    of.numbered_name(with)
+                }
+            });
+            let words = made.expect_err("a name was made from a wrong row");
+            assert_eq!(words.downcast_ref::<&str>(), Some(&REFUSED));
+        }
+    };
+    for sub in [&plain, &named, &other] {
+        // another primary account's row, and a sub-account's own
+        refused(sub, &alice);
+        refused(sub, sub);
+        refused(sub, &plain);
+    }
+    // a primary account: another's row, and the row of its sub-account
+    refused(&bob, &alice);
+    refused(&bob, &named);
 }
