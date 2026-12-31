@@ -759,5 +759,30 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_TAKEN_AWAY]));
             expect({ replies: repliesTo("1"), grants: grantsIn(kept) }).toEqual({ replies: [failed("1", WORKER_FAILED)], grants: ["bob"] });
         });
+
+        it("WITH THE OPERATIONS' OWN SCRIPT, and the account's signed sign-in waits with the node for an app: the script has the node end what is in transit at this host, and the key store then answers that app's arriving frame (`ks/arrived`) that nothing waits", async () => {
+            const kept: Stored = new Map();
+            const ended = ownScriptOver(kept);
+            /** What the node keeps in transit for this host, by slot (transit.ts): taken once, and all of it ended where the node ends the host's session. */
+            const transit = new Map([["login/notes", "bob.dGhlIHNpZ24taW4"]]);
+            vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+                if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(CHAIN)));
+                if (url === "/common/end-session" && init.method === "POST") {
+                    transit.clear();
+                    return new Response("");
+                }
+                const slot = init.method === "POST" ? /^\/common\/transit\/(.+)\/take$/.exec(url)?.[1] : undefined;
+                const waiting = slot === undefined ? undefined : transit.get(slot);
+                if (slot === undefined || waiting === undefined) return new Response("", { status: 404 });
+                transit.delete(slot);
+                return new Response(waiting);
+            });
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            const { answer } = await import("./answer");
+            workerFails(FAILURE);
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(ended()).toBe(true));
+            expect({ replies: repliesTo("1"), arrived: await answer("host", "host", { op: "ks/arrived", app: "notes" } as never, {}) }).toEqual({ replies: [failed("1", WORKER_FAILED)], arrived: {} });
+        });
     });
 });

@@ -78,8 +78,8 @@ core.postMessage({ place: here(), epochs: epochs() });
  * as an account, which this page then does itself, and answers in the same words (`signedOutByPage`). So each request
  * is kept WITH THE ACCOUNT IT SIGNS OUT OF THE DOCK, where it is such a sign-out: nothing says how far the worker came
  * with one it held (a worker whose script does not load did nothing for it), and what that sign-out takes away from
- * this place is safe to take away twice (keystore.ts `leftDockHere`: what is gone is not deleted again, and a locked
- * vault stays locked).
+ * this place is safe to take away twice (keystore.ts `leftDockHere`: what is gone is not deleted again, a locked
+ * vault stays locked, and the node is asked once more to end what is in transit at this host).
  */
 const held = new Map<string, string | undefined>();
 let workerFailed = false;
@@ -90,7 +90,8 @@ const WORKER_FAILED = "the vault's worker failed and answers nothing: load the p
  * WORKER TAKES AWAY FROM THIS PLACE'S STORAGE FOR THAT SIGN-OUT, THIS PAGE TAKES AWAY (keystore.ts `leftDockHere`): the
  * account's signing key kept here and its grants, and its vault here is locked (`signedOutHere`, the one place either
  * sign-out does it; nothing else takes these away before a page of the vault next starts: `forgetStaleKeys`); and the
- * dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts `dropSecretGrants`). By the passkey
+ * dock's grants kept here that carry a vault secret, whoever's (enter/kept.ts `dropSecretGrants`). AND THE NODE IS
+ * ASKED TO END WHAT IS IN TRANSIT AT THIS HOST, as the worker asks it (transit.ts `endInTransit`). By the passkey
  * operations' script, as the sign-in page's sign-out runs the same in a page (`pk/forget-account`): this script holds
  * none of it.
  *
@@ -100,13 +101,15 @@ const WORKER_FAILED = "the vault's worker failed and answers nothing: load the p
  * WHEN THE ANSWER IS POSTED. Supervisor goes on with its sign-out at the answer, and that may be what takes this page
  * away; and Supervisor's own part of the sign-out is done only once it has the answer.
  * - THE OPERATIONS' SCRIPT IS IN THIS PAGE ALREADY (an earlier request loaded it): the taking away is done first, and
- *   the answer is posted once it has ended, also where it failed. What is waited for is this page's own store.
+ *   the answer is posted once it has ended, also where it failed. What is waited for is this page's own store: the
+ *   node is asked, and its answer is not waited for.
  * - IT IS NOT IN THE PAGE YET: THE ANSWER IS POSTED AT ONCE, and the taking away follows once the script has loaded.
  *   The script comes from the network, and nothing but the browser ends a load that does not end: an answer that
  *   waited for it would hold up Supervisor's part for as long, and the dock's page waits less long than Supervisor
  *   does. Where the page is taken away before the script has loaded, or the script does not load, nothing is taken
- *   away, as where the taking away failed; the account's epoch is raised by then (the listener below), and what is
- *   kept for the account and judged by that epoch does not stand. Another account's grant is judged by its own.
+ *   away, as where the taking away failed, and the node is not asked; the account's epoch is raised by then (the
+ *   listener below), and what is kept for the account and judged by that epoch does not stand. Another account's
+ *   grant is judged by its own, and what is in transit ends when its time is up.
  */
 const signedOutByPage = (id: string, account: string): void => {
     const answered = () => failed(id, WORKER_FAILED);

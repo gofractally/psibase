@@ -33,7 +33,7 @@
 // Both sit in this origin's IndexedDB. Only requests the Supervisor's own
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
-import { isAppName, takeFor, takeOwnLogin } from "./transit";
+import { endInTransit, isAppName, takeFor, takeOwnLogin } from "./transit";
 import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
@@ -368,8 +368,13 @@ export const signedOutHere = async (account: string): Promise<void> => {
  * page's answer, and that may take the page away before both are done.
  *
  * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried.
+ *
+ * AND THE NODE IS ASKED TO END WHAT IS IN TRANSIT AT THIS HOST, as the worker's `ks/left` asks it (`endInTransit`):
+ * asked first and not waited for, so this ends once the store's two parts have, whatever the node answers and
+ * whether it answers.
  */
 export const leftDockHere = async (account: string): Promise<void> => {
+    void endInTransit();
     const failures: unknown[] = [];
     const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
     await tried(() => signedOutHere(account));
@@ -1077,6 +1082,13 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
             // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
             if (!isAccountName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
+            // AND WHAT IS IN TRANSIT AT THIS HOST ENDS, as at the sign-in page's sign-out (transit.ts `endInTransit`,
+            // the one request both make): a signed sign-in that waits with the node for an app is handed to no
+            // arriving frame once the node has answered it (`ks/arrived`; gofractally/psibase#3641). Every app's and
+            // every account's: the node cannot tell whose a value is. ASKED NOW AND NOT WAITED FOR: the answer to
+            // this sign-out waits for this place's store and for nothing on the network, and it is the same
+            // whatever the node answers.
+            void endInTransit();
             await signedOutHere(request.account);
             return { dropped, forgot: request.account };
         }

@@ -36,7 +36,7 @@ import {
 } from "../enter/transport";
 import { type ChainRecord, type Failed, readEnded } from "../cli-login/chain-record";
 import { type Begun, LockedMeanwhile, type TerminalRecord, type VaultRecord, deleteRecord, getRecord, holdsRestore, load, locksOf, putRecord, recall, seesOwnPage, terminalNoteId } from "../store";
-import { peekOtk, put as put_, take as take_ } from "../transit";
+import { endInTransit, peekOtk, put as put_, take as take_ } from "../transit";
 import { noteIntent } from "./intent";
 
 /** Leaves the passkey page its note; says `not-kept`, as the sign-in page reads it, where the note is not there afterwards. */
@@ -859,12 +859,12 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             });
             // (The raise, made first above: where the browser did not keep it, that is said here.)
             if (!raised) failures.push(new Error(notKept(account, ": copies of its keys under other pages still stand.")));
-            // And whatever is in transit for this host (transit.ts) goes
-            // now, not when its two minutes are up: the node clears a
-            // host's transit values where that host's session is ended.
+            // And whatever is in transit for this host goes now, not when each value's time is up (two minutes; five,
+            // ten or thirty for the kinds kept one per app): the node clears a host's transit values where that
+            // host's session is ended (../transit.ts `endInTransit`, the one request the dock's sign-out makes too).
             // (A node that cannot be reached fails nothing here, as before: an account is signed out of a browser
-            // that is off-line too, and what is in transit ends when its two minutes are up.)
-            await fetch("/common/end-session", { method: "POST", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
+            // that is off-line too, and what is in transit then ends when its time is up.)
+            await endInTransit();
             if (failures.length) throw failures[0];
             return {};
         }

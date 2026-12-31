@@ -26,6 +26,9 @@
 // epoch, the browser can be made not to keep a cookie a script writes, or to refuse the write with an error (`jar`).
 // (Why the epoch is raised first: unlock-apart.test.ts, its last section.)
 //
+// THE NODE, as the host's documents reach it, is a stand-in that notes what it is asked and keeps what is in transit
+// for the host (`transit`): either sign-out has it end that (the section "EITHER SIGN-OUT ENDS WHAT IS IN TRANSIT").
+//
 // HELD ELSEWHERE, and not said twice here: an open vault takes a new passkey at that passkey's first use, and a locked
 // one refuses it (portable.test.ts, "more than one passkey"); the holder's own Lock (own-keys.test.ts, "use nothing of
 // a vault that is locked").
@@ -90,6 +93,15 @@ let node: Uint8Array;
 let offline: boolean;
 /** Everything that was asked of the node, reached or not. */
 let asked: string[];
+/**
+ * What the node keeps in transit for the vault's host, by slot (transit.ts: `login/notes`). A slot is taken once, and
+ * ALL OF THEM END where the node ends the host's session (`POST /common/end-session`), as the node's own route has it.
+ */
+let transit: Map<string, string>;
+/** The node takes a request to end the host's session and DOES NOT ANSWER IT: nothing in transit ends. */
+let silent: boolean;
+/** Of each request to end the host's session: whether the browser was asked to let it outlive the document that made it (`keepalive`). */
+let outlives: boolean[];
 
 /** Everything that follows runs in `place`: its window and its databases are the ones found. */
 const at = (place: Place): Place => {
@@ -126,6 +138,9 @@ beforeEach(() => {
     node = CHAIN;
     offline = false;
     asked = [];
+    transit = new Map();
+    silent = false;
+    outlives = [];
     failing = [];
     jar = fakeJar();
     vi.stubGlobal("document", jar.document());
@@ -133,7 +148,17 @@ beforeEach(() => {
         asked.push(`${init?.method ?? "GET"} ${url}`);
         if (offline) throw new TypeError("Failed to fetch");
         if (url === "/common/chainid") return new Response(JSON.stringify(bytesToHex(node)));
-        return new Response("", { status: 404 });
+        if (url === "/common/end-session" && init?.method === "POST") {
+            outlives.push(init.keepalive === true);
+            if (silent) return new Promise<Response>(() => undefined);
+            transit.clear();
+            return new Response("");
+        }
+        const slot = init?.method === "POST" ? /^\/common\/transit\/(.+)\/take$/.exec(url)?.[1] : undefined;
+        const waiting = slot === undefined ? undefined : transit.get(slot);
+        if (slot === undefined || waiting === undefined) return new Response("", { status: 404 });
+        transit.delete(slot);
+        return new Response(waiting);
     });
 });
 afterEach(() => {
@@ -242,11 +267,13 @@ const dockSignOut = (told: Place) => {
 };
 /** "Sign out of this browser" on the sign-in page, told to the frame of the vault's under it (`pk/forget-account`). */
 const pageSignOut = (told: Place) => at(told).ops.passkeyOp({ op: "pk/forget-account", account: ACCOUNT });
-/** The two sign-outs, each with what it asks of the node for itself: the sign-in page's has the node end the host's session. */
+/** The two sign-outs. */
 const SIGN_OUTS = [
-    ['"Sign out" IN THE DOCK (`ks/left` with the account)', dockSignOut, []],
-    ['"Sign out of this browser" ON THE SIGN-IN PAGE (`pk/forget-account`)', pageSignOut, ["POST /common/end-session"]],
+    ['"Sign out" IN THE DOCK (`ks/left` with the account)', dockSignOut],
+    ['"Sign out of this browser" ON THE SIGN-IN PAGE (`pk/forget-account`)', pageSignOut],
 ] as const;
+/** What each of the two asks of the node for itself, once: to end the host's session, which ends what is in transit at the host (transit.ts `endInTransit`). */
+const ENDS_SESSION = ["POST /common/end-session"];
 
 describe("STORAGE SHARED (the vault's frames see the vault's own storage): the frame that is told of a sign-out LOCKS THE ACCOUNT'S VAULT, at once", () => {
     /**
@@ -264,7 +291,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
         return { own, notes };
     };
 
-    for (const [name, out, toldNode] of SIGN_OUTS) {
+    for (const [name, out] of SIGN_OUTS) {
         it(`${name}: the account's vault is NOT open`, async () => {
             const { own } = await signedOut(out);
             expect(await vault(own)).toBe("locked");
@@ -320,7 +347,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
             expect({ signs: await signs(under, key), vault: await vault(own), opened: await notes.opened() }).toEqual({ signs: true, vault: "locked", opened: "locked" });
         });
 
-        it(`${name}, WITH NO NETWORK AT ALL, told to a frame that was loaded without it: the account's vault is locked, and so is one kept under the account's name for ANOTHER CHAIN (the host was moved to a new one). The node is not asked which chain this is`, async () => {
+        it(`${name}, WITH NO NETWORK AT ALL, told to a frame that was loaded without it: the account's vault is locked, and so is one kept under the account's name for ANOTHER CHAIN (the host was moved to a new one). The node is not asked which chain this is: it is asked the one thing the sign-out asks of it, once, and that it is not reached fails nothing`, async () => {
             const own = await open("own");
             await signIn(await open("frame", own.kept), PASSKEY);
             const moved = await vaultOfOtherChain(own);
@@ -328,7 +355,7 @@ describe("STORAGE SHARED (the vault's frames see the vault's own storage): the f
             offline = true;
             asked = [];
             await out(await open("frame", own.kept));
-            expect(asked).toEqual(toldNode);
+            expect(asked).toEqual(ENDS_SESSION);
             offline = false;
             expect([await vault(own), await vault(moved)]).toEqual(["locked", "locked"]);
         });
@@ -465,7 +492,6 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
         jar.refuses = "nothing";
         return { ended, ...holds(), asked };
     };
-    const ENDS_SESSION = ["POST /common/end-session"];
 
     it("ONE OF THE THREE FAILS (the key's deletion): the waiting request is dropped, the account's epoch is raised and the node is asked to end the host's session all the same, and the sign-out fails with that failure", async () => {
         expect(await signedOutWhile([KEY])).toEqual({ ended: storeFailed(KEY), key: true, request: false, epoch: 2, asked: ENDS_SESSION });
@@ -494,6 +520,55 @@ describe("THE SIGN-IN PAGE'S SIGN-OUT GOES ON AFTER A STEP THAT FAILS (passkey/o
     it("NOTHING FAILS: the key and the request are gone, the epoch is raised by one, the node is asked once, and the sign-out is answered", async () => {
         expect(await signedOutWhile([])).toEqual({ ended: "answered", key: false, request: false, epoch: 2, asked: ENDS_SESSION });
     });
+});
+
+describe("EITHER SIGN-OUT ENDS WHAT IS IN TRANSIT AT THE VAULT'S HOST (transit.ts `endInTransit`; gofractally/psibase#3641): an account's signed sign-in that waits with the node for an app is handed to that app's arriving frame (`ks/arrived`) before the sign-out, and to nobody after it", () => {
+    /** An account's signed sign-in for an app, as the vault's page leaves it with the node: the account, a dot, and the text (made up here). */
+    const LOGIN = "dGhlIHNpZ24taW4";
+    const WAITING = `${ACCOUNT}.${LOGIN}`;
+    /** What the key store answers the arriving frame of `app`, asked of a frame of the vault's (`ks/arrived`). */
+    const arrived = (place: Place, app: string) => host(place, { op: "ks/arrived", app });
+
+    for (const [name, out] of SIGN_OUTS) {
+        it(`${name}: the sign-in that waits for one app is handed to its arriving frame before the sign-out; after it the one that waits for another app is handed to nobody, and nothing is left in transit at the host, of whatever kind`, async () => {
+            const own = await open("own");
+            const under = await open("frame", own.kept);
+            await signIn(under, PASSKEY);
+            transit = new Map([
+                ["login/shop", WAITING],
+                ["login/notes", WAITING],
+                ["keys/notes", "c2VhbGVk"],
+            ]);
+            expect(await arrived(under, "shop"), "before the sign-out").toEqual({ account: ACCOUNT, login: LOGIN });
+            await out(await open("frame", own.kept));
+            expect({ arrived: await arrived(under, "notes"), inTransit: [...transit.keys()] }).toEqual({ arrived: {}, inTransit: [] });
+        });
+    }
+
+    /** The dock's sign-out as the frame's page does it itself where its worker failed (frame.ts): the account's epoch is raised, then the passkey operations' script takes away what the worker would (keystore.ts `leftDockHere`). */
+    const dockSignOutByPage = (told: Place) => {
+        at(told);
+        told.epoch.raiseEpoch(ACCOUNT);
+        return told.keystore.leftDockHere(ACCOUNT);
+    };
+    /** The dock's sign-out on each of its two roads, with what it is answered where nothing fails. */
+    const DOCK_ROADS = [
+        ["the worker's (`ks/left`)", dockSignOut, { dropped: 0, forgot: ACCOUNT }],
+        ["the page's own, its worker having failed (`leftDockHere`)", dockSignOutByPage, undefined],
+    ] as const;
+
+    for (const [road, out, said] of DOCK_ROADS) {
+        it(`THE DOCK'S SIGN-OUT DOES NOT WAIT FOR THE NODE, on ${road}: the node takes the request and does not answer it, and the sign-out is answered all the same, as where the node answers. The request is made to outlive the frame that made it`, async () => {
+            const own = await open("own");
+            await signIn(await open("frame", own.kept), PASSKEY);
+            const told = await open("frame", own.kept);
+            silent = true;
+            asked = [];
+            let ended: unknown = "not answered";
+            void out(told).then((answer) => (ended = answer));
+            await vi.waitFor(() => expect({ ended, asked, outlives }).toEqual({ ended: said, asked: ENDS_SESSION, outlives: [true] }));
+        });
+    }
 });
 
 // WHAT IS SO TODAY, AND NO RULE (gofractally/psibase#3454). A frame whose storage the browser keeps apart cannot reach
