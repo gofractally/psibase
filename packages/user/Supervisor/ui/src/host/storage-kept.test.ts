@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDb } from "./idb-fake";
-import { HOST_TABLES_DB, type HostKept, eraseHostKept, forgetHostSession } from "./storage-keys";
+import { HOST_TABLES_DB, HOST_TABLES_VERSION, type HostKept, eraseHostKept, forgetHostSession } from "./storage-keys";
 
 /** Each part of what the host keeps, noting that it was removed. */
 const parts = () => {
@@ -48,24 +48,25 @@ describe("signing out of the browser, and erasing what it kept, are two acts", (
 // (The same on this browser's own stores: the tests' in-memory IndexedDB, idb-fake.ts.)
 describe("erasing the plugins' tables, on this browser's own stores", () => {
     afterEach(() => vi.unstubAllGlobals());
-    /** A browser whose tables' database holds one row of each of two apps. */
+    /** A browser whose tables' database holds one row of each of two apps, as the host keeps them: at its version, a key's bytes, a row's bytes. */
     const browser = async () => {
         const fake = fakeIndexedDb();
         vi.stubGlobal("indexedDB", fake.idb);
         await new Promise<void>((resolve) => {
-            const open = fake.idb.open(HOST_TABLES_DB, 1);
+            const open = fake.idb.open(HOST_TABLES_DB, HOST_TABLES_VERSION);
             open.onupgradeneeded = () => open.result.createObjectStore("rows");
             open.onsuccess = () => {
                 const tx = open.result.transaction("rows", "readwrite");
-                tx.objectStore("rows").put("a", ["c", "alice1", "contacts", "t", "k"]);
-                tx.objectStore("rows").put("b", ["c", "alice1", "tokens", "t", "k"]);
+                tx.objectStore("rows").put(new Uint8Array([0x61]), ["c", "alice1", "contacts", "t", new Uint8Array([0x6b]).buffer]);
+                tx.objectStore("rows").put(new Uint8Array([0x62]), ["c", "alice1", "tokens", "t", new Uint8Array([0x6b]).buffer]);
                 tx.oncomplete = () => resolve();
             };
         });
         return fake;
     };
-    it("the rows go, then the database itself, and nothing is said to be left", async () => {
+    it("the rows go, then the database itself, and nothing is said to be left: the eraser opens a database that is at the host's version", async () => {
         const fake = await browser();
+        expect([HOST_TABLES_VERSION, fake.version(HOST_TABLES_DB), fake.keys(HOST_TABLES_DB, "rows")?.length]).toEqual([2, 2, 2]);
         expect(await eraseHostKept()).toEqual([]);
         expect(fake.keys(HOST_TABLES_DB, "rows")).toBeUndefined();
     });
@@ -73,7 +74,7 @@ describe("erasing the plugins' tables, on this browser's own stores", () => {
         const fake = fakeIndexedDb();
         // (A database of this name and version that some other code made, without the store: `transaction` throws inside the browser's callback.)
         await new Promise<void>((resolve) => {
-            const open = fake.idb.open(HOST_TABLES_DB, 1);
+            const open = fake.idb.open(HOST_TABLES_DB, HOST_TABLES_VERSION);
             open.onsuccess = () => resolve();
         });
         vi.stubGlobal("indexedDB", fake.idb);
