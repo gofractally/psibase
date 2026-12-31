@@ -125,6 +125,7 @@ EXHAUSTED = "auth sequence exhausted"
 ONLY_SETCODE = "only setcode may report code changes"
 EMPTY_HASH = "empty code hash"
 NOT_STORED = "code is not stored"
+UNKNOWN_AUTH_SERVICE = "unknown auth service"
 
 ALWAYS, NEVER, WITH_THE_BIT = "always", "never", "with the bit"
 KEEP, CLEAR, SET = "keep", "clear", "set"
@@ -171,6 +172,11 @@ MOVE_STEPS = [
     # Who decides for the account
     ("setAuthServ", "the account", "accounts.setAuthServ", "another auth service",
      ALWAYS, CLEAR, KEEP),
+    # An auth service is an account that has a row. Code can run as an account that has none
+    # (a sub-account its primary set code for and never made): no account takes it.
+    ("setAuthServNoRow", "the account", "accounts.setAuthServ",
+     "an account that runs code which says yes to every account, and has no row",
+     NEVER, KEEP, KEEP),
     ("signOut", "the account", "accounts.signOut", "", ALWAYS, KEEP, KEEP),
     ("incAuthSeq", "the account's auth service", "accounts.incAuthSeq", "the account",
      ALWAYS, KEEP, KEEP),
@@ -190,6 +196,11 @@ MOVE_STEPS = [
 RULE = {step[0]: step[4:] for step in MOVE_STEPS}
 assert len(RULE) == len(MOVE_STEPS)
 
+# A move that is refused for every row, and the words: nothing of the row changes, whatever
+# number and `state` it has (the number at its end too: this refusal comes first).
+REFUSED = {"setAuthServNoRow": UNKNOWN_AUTH_SERVICE}
+assert all(RULE[move] == (NEVER, KEEP, KEEP) for move in REFUSED)
+
 # An action the services do not have yet: a case of its moves is stated, and marked as waiting
 # for it (`waits`).
 NOT_YET = {"accounts.setActAs": "setActAs"}
@@ -202,6 +213,8 @@ def bit(state, mask, what):
 def moved(auth_sequence, state, move):
     """What a move comes to for a row with this number and this `state`: ("refused", words),
     or ("moved", authSequence, state, how often the account is told that its number moved)."""
+    if move in REFUSED:
+        return ("refused", REFUSED[move])
     number, acts, held = RULE[move]
     after = bit(bit(state, ACTS_AS_PRIMARY, acts), HELD, held)
     moves = number == ALWAYS or (number == WITH_THE_BIT
@@ -272,6 +285,9 @@ MOVES = [
     ("S24", 7, ACTS_AS_PRIMARY, "undone"),
     ("S25", END, 0, "setAuthServ"),
     ("S26", END, 0, "sameCode"),
+    # An auth service that has no row is refused, and the bit and the number stay
+    ("A01", 7, ACTS_AS_PRIMARY, "setAuthServNoRow"),
+    ("A02", END, 0, "setAuthServNoRow"),
     # Code taken by its hash moves the number as code that is sent does
     ("H01", 0, 0, "firstCodeByHash"),
     ("H02", 7, ACTS_AS_PRIMARY, "otherCodeByHash"),
@@ -360,7 +376,8 @@ NOTE = [
     "bit 1 of `state` changes), `actsAsPrimary` what becomes of bit 1 of `state` and `held` "
     "what becomes of bit 0. Where the number moves, the row is written once and the account "
     "is told once (the event of `accounts` that says an account's number moved, for that "
-    "account alone); where it does not, the account is not told.",
+    "account alone); where it does not, the account is not told. A move that has `refused` "
+    "is refused for every row, with those words.",
     "A case of `moves` is one move of an account whose row has `authSequence` and `state` "
     "before it, on a chain of its own; the number is written in decimal. After a move that "
     "is taken the row has `after.authSequence` and `after.state`, and the account was told "
@@ -400,6 +417,9 @@ def file_bytes():
     steps = [{"move": name, "sender": sender, "action": action, "with": sent, "number": moves,
               "actsAsPrimary": acts, "held": held}
              for name, sender, action, sent, moves, acts, held in MOVE_STEPS]
+    for step in steps:
+        if step["move"] in REFUSED:
+            step["refused"] = REFUSED[step["move"]]
     moves = []
     for name, auth_sequence, state, move in MOVES:
         case = {"case": name, "authSequence": str(auth_sequence), "state": state, "move": move}
@@ -436,7 +456,8 @@ def file_bytes():
         ("labelTable", index_key(0, "")[:11].hex()),
         ("texts", {"notASubAccount": NOT_A_SUB_ACCOUNT, "notALabel": NOT_A_LABEL,
                    "exhausted": EXHAUSTED, "onlySetcode": ONLY_SETCODE,
-                   "emptyHash": EMPTY_HASH, "notStored": NOT_STORED}),
+                   "emptyHash": EMPTY_HASH, "notStored": NOT_STORED,
+                   "unknownAuthService": UNKNOWN_AUTH_SERVICE}),
         ("calls", [{"action": name, "method": number(method), "arguments": arguments}
                    for name, method, arguments in CALLS]),
         ("labels", cases),

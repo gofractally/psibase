@@ -9,6 +9,10 @@
 //   `isAuthSys`, `isRejectSys`), by which `accounts` says no for a held
 //   account;
 // - the refusal of `accounts` as an account's auth service;
+// - the refusal, at `setAuthServ`, of an auth service that has no row
+//   (`unknown auth service`), which `newAccount` refuses here too: code
+//   can run as an account that has no row, and no account takes such a
+//   one as its auth service;
 // - a sub-account's own name (gofractally/psibase#3612): the actions
 //   `setSubName` and `getSub`, the index of labels (table 4), a
 //   sub-account's `fullName` as its own label and 0 at first (this form
@@ -235,7 +239,8 @@ namespace SystemService
       auto account      = accountTable.getIndex<0>().get(name);
       check(account.has_value(), "account " + name.str() + " does not exist");
 
-      // TODO(cpp-catch-up): `accounts` itself is refused as the auth service
+      // TODO(cpp-catch-up): `accounts` itself is refused as the auth service,
+      // and so is an account that has no row (`unknown auth service`)
       to<AuthInterface>(authService).canAuthUserSys(name);
 
       account->authService = authService;

@@ -2756,6 +2756,12 @@ fn trx(chain: &mut Chain, actions: Vec<Action>) -> Result<Vec<Vec<u8>>, String> 
 /// code the account runs; or the refusal, and nothing changed, the code
 /// neither.
 ///
+/// The move `setAuthServNoRow` names, as the new auth service, an account
+/// that runs code and has no row: `alice+3`, which nobody made, is given
+/// the code of `auth-any` by its hash before the move (setcode asks for no
+/// row), so its code would say yes to the account. The file says the move
+/// is refused, and the row is as it was.
+///
 /// The four cases of the action that lets a sub-account act as its primary
 /// (`setActAs`) are in the file and wait: the service does not have the
 /// action. They are exactly the cases the file marks as waiting, and each
@@ -2778,8 +2784,8 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
         [
             "S00", "S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08", "S09", "S10", "S11",
             "S12", "S13", "S14", "S15", "S16", "S17", "S18", "S19", "S20", "S21", "S22", "S23",
-            "S24", "S25", "S26", "H01", "H02", "H03", "H04", "H05", "E01", "E02", "E03", "E04",
-            "E05", "E06", "E07", "E08", "E09"
+            "S24", "S25", "S26", "A01", "A02", "H01", "H02", "H03", "H04", "H05", "E01", "E02",
+            "E03", "E04", "E05", "E06", "E07", "E08", "E09"
         ],
         "the cases this test is known to run"
     );
@@ -2803,6 +2809,8 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
     let others = genesis_hash(AUTH_ANY_WASM);
     let (alice, subject) = (account("alice"), account("alice+2"));
     let (any, none) = (account("auth-any"), account("auth-none"));
+    // An account nobody made, which runs code before the move that names it
+    let bare = account("alice+3");
     let set = |service: AccountNumber, size: u32, code: &[u8]| {
         psio::to_pssz(&(service, 0u8, 0u8, size, code.to_vec()))
     };
@@ -2852,6 +2860,18 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
                 sc(&mut chain, "alice", "stageCode", stage(size1, &one)),
                 nothing
             ),
+            // The account that is named as the auth service runs the code
+            // of `auth-any`, which says yes to every account, and has no
+            // row: setcode gave it the code without one.
+            "setAuthServNoRow" => {
+                assert_eq!(
+                    chain.act(DbMode::transaction(), by_hash(bare, bare, others, 0, 1)),
+                    nothing,
+                    "{id}"
+                );
+                assert_eq!(code_tuple(&chain, bare), Some((others, 0, 1, 0)), "{id}");
+                assert!(account_row(&mut chain, bare).is_none(), "{id}");
+            }
             _ => {}
         }
         // The row as the case has it before the move
@@ -2940,6 +2960,9 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
                 Ok(Vec::new())
             }
             "setAuthServ" => acc_as(&mut chain, subject, "setAuthServ", psio::to_pssz(&(none,))),
+            "setAuthServNoRow" => {
+                acc_as(&mut chain, subject, "setAuthServ", psio::to_pssz(&(bare,)))
+            }
             "signOut" => acc_as(&mut chain, subject, "signOut", Vec::new()),
             "incAuthSeq" => acc(
                 &mut chain,
@@ -3032,7 +3055,7 @@ fn an_accounts_auth_sequence_moves_as_the_vectors_say() {
         taken += 1;
     }
     assert_eq!(waiting, ["S11", "S12", "S13", "S14"]);
-    assert_eq!((taken, refused), (29, 8));
+    assert_eq!((taken, refused), (29, 10));
 }
 
 /// THE CASES OF THE VECTOR FILE'S `links`: a sub-account from its making

@@ -96,6 +96,7 @@ pub mod service {
     const ONLY_SETCODE: &str = "only setcode may report code changes";
     const SEQ_EXHAUSTED: &str = "auth sequence exhausted";
     const NOT_AN_AUTH_SERVICE: &str = "accounts cannot be an account's auth service";
+    const UNKNOWN_AUTH_SERVICE: &str = "unknown auth service";
     // A sub-account and its label (`setSubName`, `getSub`)
     const EXPECTED_SUB: &str = "expected subaccount";
     const EXPECTED_PRIMARY: &str = "expected primary account";
@@ -398,7 +399,7 @@ pub mod service {
         check(authService != SERVICE, NOT_AN_AUTH_SERVICE);
         check(
             account_index.get(&authService).is_some(),
-            "unknown auth service",
+            UNKNOWN_AUTH_SERVICE,
         );
         reserve_name(&names, &key);
 
@@ -426,6 +427,16 @@ pub mod service {
         };
 
         check(auth_service != SERVICE, NOT_AN_AUTH_SERVICE);
+        // AN AUTH SERVICE IS AN ACCOUNT THAT HAS A ROW, for an account that
+        // takes another as for a new account (`create_account`). Code can
+        // run as an account that has none (setcode asks for no row: a
+        // primary may set code for a sub-account it never made), and it
+        // would answer the question below. Such an account is refused
+        // here, before it is asked anything.
+        check(
+            account_table.get_index_pk().get(&auth_service).is_some(),
+            UNKNOWN_AUTH_SERVICE,
+        );
         AuthWrapper::call_to(auth_service).canAuthUserSys(name);
 
         account.authService = auth_service;
