@@ -235,10 +235,18 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
  * moved between the keep's look at it and its write: this place is left as that sign-out leaves a place it reaches
  * (keystore.ts `signedOutHere`), each part tried whatever became of the others. The caller then answers as that keep
  * answers a key that was not kept: a store that fails here does not put its own words in that answer's place, and what
- * is warned of names the account and no key. A key that could not be taken away then still lies here with the stamp
- * it was written with (a brought key's: the epoch read before its keep; a carried key's: the epoch it was kept at in
- * the vault's own storage), and does not stand where the account's epoch was raised past that or cannot be read
- * (keystore.ts `keptStands`).
+ * is warned of names the account and no key.
+ *
+ * A KEY THAT COULD NOT BE TAKEN AWAY THEN STILL LIES HERE with the stamp it was written with (a brought key's: the
+ * epoch read before its keep; a carried key's: the epoch it was kept at in the vault's own storage). WHAT THE KEY
+ * STORE DOES WITH IT AT A REQUEST TO SIGN DEPENDS ON WHOSE STORAGE THIS IS (keystore.ts `ks/sign`, `signWithKept`):
+ * - IN A FRAME WHOSE STORAGE IS KEPT APART the key store is handed the accounts' epochs with the request and asks
+ *   the record's stamp of them: where the account's epoch was raised past the stamp or cannot be read, the record
+ *   is deleted and nothing is signed with it.
+ * - IN THE VAULT'S OWN STORAGE (a frame that shares it) no stamp is asked at a request to sign: THE RECORD SIGNS BY
+ *   ITS PUBLIC KEY UNTIL A PAGE OF THE VAULT STARTS, which takes away each record whose stamp no longer stands
+ *   (keystore.ts `forgetStaleKeys`). An account's own key signs nothing there meanwhile where a vault of the account
+ *   lies beside it and is locked; that lock is tried here whatever became of the key (`signedOutHere`).
  */
 const closedAsSignedOut = (account: string): Promise<void> =>
     signedOutHere(account).catch((e: unknown) => console.warn(`vault: ${account} was signed out while a key was being kept for it, and not all of it could be closed here:`, e));
