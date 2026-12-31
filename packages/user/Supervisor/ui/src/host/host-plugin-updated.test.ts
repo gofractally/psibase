@@ -245,7 +245,7 @@ const made = (user = "alice") => {
     const socket = {
         /** A plugin follows the chain's head: the host opens its one connection, and the node says from which block on it is told. */
         open: (block = node.head, app = "shop") => {
-            inner.hostCall({ id: 900 + connections.length, from: app, app, origin: app, root: 0, own: false, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/x-psibase-head", body: "" } }) });
+            inner.hostCall({ id: 900 + connections.length, from: app, app, origin: app, root: 0, own: false, notification: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/x-psibase-head", body: "" } }) });
             connections.at(-1)!.onopen({});
             tell("EventsSubscribed", { block });
         },
@@ -264,12 +264,12 @@ const made = (user = "alice") => {
 
     /** A module makes a host call (as the broker hands it out). */
     const hostCall = (app: string, id: number, method: string, args: unknown, from = app) =>
-        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, json: JSON.stringify(args) });
+        inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", method, json: JSON.stringify(args) });
     /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
     const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
     /** A TURN OF `app`'s PLUGIN in which it lets go of the stream of its call `id` (the broker's word for it): one outcome, as the broker hands it over. */
     const letsGo = (app: string, id: number) =>
-        inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, confirm: false, method: "cancelled", json: "{}" }] }));
+        inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, method: "cancelled", json: "{}" }] }));
     /** What was sent on the connection now, each request as it was asked. */
     const sent = () => connections.at(-1)!.sent;
     return { host, inner, node, broker, runs, starts, page, told, socket, connections, logs, timers, clock, hostCall, subscribes, letsGo, sent };

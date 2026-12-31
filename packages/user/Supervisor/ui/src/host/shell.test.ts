@@ -128,7 +128,7 @@ const made = () => {
     let last = 100;
     const call = (method: string, stamps: { app: string; origin: string; root: number }, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ from: stamps.app, notification: false, confirm: false, method, json: JSON.stringify(args), under: null, ...stamps, id } as HostCall);
+        inner.hostCall({ from: stamps.app, own: stamps.origin === stamps.app && stamps.root !== 0, notification: false, method, json: JSON.stringify(args), ...stamps, id });
         return id;
     };
     const answerTo = (id: number) => answers.filter((a) => a.id === id).map((a) => ({ method: a.method, value: JSON.parse(a.json) }));

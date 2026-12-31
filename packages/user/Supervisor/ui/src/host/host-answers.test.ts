@@ -3,14 +3,16 @@
 // the real host, THE REAL CHECK (consent.ts) and the real publication suffix (publications.ts). Whoever signs and
 // pushes is stood in for: it records the transaction it was handed and says what each action of it answered.
 //
-// THE BROKER'S SUBMIT IS MADE BY HAND HERE (the JSON the broker's wasm side writes of `Submit`,
-// rust/psibase_broker): `own`, the places of the actions the submitting plugin itself added, is written as the
-// member is specified; no broker that says it was run.
+// THE BROKER'S SUBMIT IS MADE BY HAND HERE (the one packed record the broker hands out for it, rust/psibase_broker;
+// ../test/handed-out.ts writes it): `own`, the places of the actions the submitting plugin itself added, is written
+// as the member is specified; no broker that says it was run. WHAT THE HOST ANSWERS is the packed `Applied`, read
+// strictly: the members the record has, each answer's bytes as hex text.
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
+import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
 import { writtenWith } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -27,10 +29,10 @@ const answerOf = (action: { service: bigint; method: bigint }, i: number) => new
 const said = (i: number, name: string) => hexOf(new TextEncoder().encode(`${i} ${name}`));
 /**
  * What the host tells the broker where it hands NO answers: the block as ever, and no member `answers` at all (what
- * the broker reads as none), which is the answer as it was before the member existed. (The answer is parsed JSON:
- * a member that is null is not one that is absent, and this is not equal to it.)
+ * the broker reads as none). (A record that has the member with an empty list is not this one: `appliedOf` writes
+ * only the members the record has.)
  */
-const NONE = { id: "", block: { number: 101, id: "" } };
+const NONE = { block: { number: 101, id: "" } };
 
 /** `vault`: this browser's vault says the account's keys, so the account's row rides the transaction as the host's own last action. */
 const made = (options: { vault?: boolean } = {}) => {
@@ -86,9 +88,15 @@ const made = (options: { vault?: boolean } = {}) => {
         clearTimeout: () => undefined,
         log: () => undefined,
     } as unknown as HostDeps);
-    const inner = host as unknown as { open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    const inner = host as unknown as {
+        open: Map<number, { channel: Channel; id: number }>;
+        hostCall(call: HostCall): void;
+        answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
+    };
     // (No broker runs here: everything the host would answer it is recorded.)
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    inner.applied = (id, packed) => void answers.push({ id, method: "applied", json: JSON.stringify(appliedOf(packed)) });
     let last = 100;
     let roots = 0;
     /**
@@ -96,7 +104,7 @@ const made = (options: { vault?: boolean } = {}) => {
      * and its record `own` of which of them that plugin added (absent: it does not say). Answers what the host told
      * the broker for that call, and the transaction that was handed on to be signed.
      */
-    const submit = async (app: string, actions: string[], own: unknown, extra: Partial<HostCall> = {}) => {
+    const submit = async (app: string, actions: string[], own: unknown, extra: Partial<WrittenHostCall> = {}) => {
         const root = ++roots;
         inner.open.set(root, { channel: { app, send: () => undefined }, id: 1 });
         const id = ++last;
@@ -105,7 +113,7 @@ const made = (options: { vault?: boolean } = {}) => {
             ...(own === undefined ? {} : { own }),
         });
         const before = submitted.length;
-        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", json, ...extra } as HostCall);
+        inner.hostCall(handedOut({ id, from: app, app, origin: app, root, own: true, notification: false, confirm: false, method: "submit", json, ...extra }));
         await turns();
         const answer = answers.find((a) => a.id === id);
         const sent = submitted[before];
@@ -118,26 +126,26 @@ describe("the answers a plugin is handed with `Applied` are those of the actions
     it("every action of its own transaction, in order, with the block they are of", async () => {
         const h = made();
         const sent = await h.submit("shop", ["shop.buy", "shop.pay"], [0, 1]);
-        expect([sent.pushed, sent.value]).toEqual([["shop.buy", "shop.pay"], { id: "", block: { number: 101, id: "" }, answers: [said(0, "shop.buy"), said(1, "shop.pay")] }]);
+        expect([sent.pushed, sent.method, sent.value]).toEqual([["shop.buy", "shop.pay"], "applied", { block: { number: 101, id: "" }, answers: [said(0, "shop.buy"), said(1, "shop.pay")] }]);
     });
 
     it("THE OPENER OF A SHARED TRANSACTION is handed its own adds only, in its order, with another app's action standing between them in the pushed transaction", async () => {
         const h = made();
-        const sent = await h.submit("bridge", ["bridge.receive", "tokens.transfer", "bridge.settle"], [0, 2], { joined: [{ service: "tokens", how: "once" }] } as Partial<HostCall>);
+        const sent = await h.submit("bridge", ["bridge.receive", "tokens.transfer", "bridge.settle"], [0, 2], { joined: [{ service: "tokens", how: "once" }] });
         expect([sent.pushed, sent.value.answers]).toEqual([["bridge.receive", "tokens.transfer", "bridge.settle"], [said(0, "bridge.receive"), said(2, "bridge.settle")]]);
     });
 
     it("A PLUGIN THAT ONLY JOINED IS TOLD NOTHING: the host answers the opener's call and no other, and what the joined action answered is in nothing the host says to anybody", async () => {
         const h = made();
-        const sent = await h.submit("bridge", ["bridge.receive", "tokens.transfer", "bridge.settle"], [0, 2], { joined: [{ service: "tokens", how: "once" }] } as Partial<HostCall>);
+        const sent = await h.submit("bridge", ["bridge.receive", "tokens.transfer", "bridge.settle"], [0, 2], { joined: [{ service: "tokens", how: "once" }] });
         // (Everything the host told the broker in this session, for whichever call: the one answer, and the joined action's bytes nowhere in it.)
         expect([h.answers.map((a) => a.id), JSON.stringify(h.answers).includes(said(1, "tokens.transfer"))]).toEqual([[sent.id], false]);
     });
 
     it("AN OPENER THAT ADDED NOTHING ITSELF is handed an empty list, and nothing of the action that is there", async () => {
         const h = made();
-        const sent = await h.submit("bridge", ["tokens.transfer"], [], { joined: [{ service: "tokens", how: "once" }] } as Partial<HostCall>);
-        expect([sent.pushed, sent.value]).toEqual([["tokens.transfer"], { id: "", block: { number: 101, id: "" }, answers: [] }]);
+        const sent = await h.submit("bridge", ["tokens.transfer"], [], { joined: [{ service: "tokens", how: "once" }] });
+        expect([sent.pushed, sent.value]).toEqual([["tokens.transfer"], { block: { number: 101, id: "" }, answers: [] }]);
     });
 
     it("THE HOST'S OWN ACTION SHIFTS NOTHING: the account's row rides the transaction as its last action, and the plugin's entries are its own two", async () => {

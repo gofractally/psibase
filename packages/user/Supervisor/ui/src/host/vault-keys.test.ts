@@ -66,7 +66,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     /** `from` asks, in the chain that `origin`'s page began with its call `root` (0: no page's). */
     const ask = async (who: { from: string; app: string; origin: string; root: number; own: boolean }, method: string, args: object = {}) => {
         const id = ++last;
-        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), ...who } as unknown as HostCall);
+        inner.hostCall({ id, notification: false,method, json: JSON.stringify(args), ...who } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

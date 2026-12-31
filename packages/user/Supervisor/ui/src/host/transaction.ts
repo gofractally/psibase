@@ -13,7 +13,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { actionMethod, methodNumber } from "../method-number";
 
 const { record, list, optional, nested, variant } = psio;
-const { bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
+const { bool, bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
 const account = u64;
@@ -238,16 +238,37 @@ export const pushedOf = (packed: Uint8Array): { ok: Uint8Array } | { refused: st
     return said.type === "Refused" ? { refused: said.value } : { ok: said.value };
 };
 
-// WHAT A PLUGIN SENDS, AS THE BROKER HANDS IT ON TO BE SIGNED: the records of rust/psibase_broker/src/broker.rs
-// (`TxAction`, `Submit`) and of rust/psibase_client_plugin/src/host.rs (`Evidence`), member for member in those
-// crates' order, held to the broker's own cases (rust/psibase_broker/tests/data/packed-submits.json, `submits`;
-// submit-record.test.ts). An action's service and method, a piece's verify service and the app whose plugin attached
-// it are NUMBERS, the eight bytes the chain reads each by: no name stands in the record, and none is turned into one
-// here. The three members after `actions` are trailing optionals, and ABSENT IS NOT EMPTY: `own` absent is a broker
-// that does not say which actions are the submitting plugin's own, `own` empty is its word that none is.
+// WHAT THE BROKER HANDS THIS HOST FOR A TRANSACTION, AND WHAT THIS HOST HANDS THE BROKER BACK, PACKED: the records of
+// rust/psibase_broker/src/broker.rs (`TxAction`, `Joined`, `Submit`, `SubmitCall`, `Verifiers`) and of
+// rust/psibase_client_plugin (`Evidence` and `Applied` of src/host.rs, `Stamp` of src/stamp.rs), member for member in
+// those crates' order, held to the crates' own cases (rust/psibase_broker/tests/data/packed-submits.json, `calls`,
+// `submits` and `verifiers`; rust/psibase_client_plugin/tests/data/packed-actions.json, `applied`;
+// submit-record.test.ts). Every account and every method in them is a NUMBER, the eight bytes the chain reads it by:
+// no name stands in a record, and none is turned into one here.
+// ABSENT IS NOT EMPTY: the three members after a send's `actions`, a call's `permission` and `under`, a list of verify
+// services and each member of a result are optionals. `own` absent is a broker that does not say which actions are
+// the submitting plugin's own, `own` empty is its word that none is; a list of verify services that is absent could
+// not be read, and an empty one says the app has none.
 const SubmitAction = record("TxAction", { service: account, method, data: bytes });
 const SubmitEvidence = record("Evidence", { verifyService: account, claim: bytes, proof: bytes });
 const Submit = record("Submit", { actions: list(SubmitAction), evidence: optional(list(SubmitEvidence)), evidenceBy: optional(list(account)), own: optional(list(u32)) });
+const Joined = record("Joined", { service: account, how: u8 });
+const SubmitCall = record("SubmitCall", {
+    from: account,
+    app: account,
+    origin: account,
+    root: u64,
+    fuel: u32,
+    ownView: bool,
+    confirm: bool,
+    joined: list(Joined),
+    submit: Submit,
+    permission: optional(utf8),
+    under: optional(account),
+});
+const Verifiers = record("Verifiers", { list: optional(list(account)) });
+const Stamp = record("Stamp", { number: u32, id: utf8 });
+const Applied = record("Applied", { id: optional(hash), block: optional(Stamp), answers: optional(list(bytes)) });
 
 /** One send as the broker packed it. `null`: the record has no such member (which is not the member, empty). */
 export type Submit = {
@@ -260,22 +281,91 @@ export type Submit = {
     /** The places in `actions` of the submitting plugin's own actions. */
     own: number[] | null;
 };
+/**
+ * ONE TRANSACTION AS THE BROKER HANDS IT OUT (the host call `submit`): all a host decides a transaction by, each
+ * member the broker's own word. `null`: the record has no such member.
+ */
+export type SubmitCall = {
+    /** The app whose module asked the host, the app whose plugin submitted, and the app whose view started the chain of requests: each by its number. */
+    from: bigint;
+    app: bigint;
+    origin: bigint;
+    /** The view's request at the root of that chain; 0: none. ALL ITS 64 BITS: it is compared whole, never as a number of less. */
+    root: bigint;
+    /** How many of the send's actions lead, added for fuel. */
+    fuel: number;
+    /** The submitting plugin's own app's view asked it for the transaction, directly. */
+    ownView: boolean;
+    /** The user is asked before it is signed. */
+    confirm: boolean;
+    /** The services whose plugins added actions with their word that the user allowed them, each by its number, and how (the library's number for it: 1 once, 2 standing). Empty: nobody joined. */
+    joined: { service: bigint; how: number }[];
+    /** The transaction. */
+    submit: Submit;
+    /** The words of a `submit_under`: the plugin's text. */
+    permission: string | null;
+    /** The service whose plugin submitted under a standing permission it keeps, by its number. */
+    under: bigint | null;
+};
 type ReadSubmit = {
     actions: { service: bigint; method: bigint; data: Uint8Array }[];
     evidence?: { verifyService: bigint; claim: Uint8Array; proof: Uint8Array }[] | null;
     evidenceBy?: bigint[] | null;
     own?: number[] | null;
 };
-/** The broker's packed `Submit`, read strictly. Throws on bytes that are not exactly one (`exactly`). */
-export const submitOf = (packed: Uint8Array): Submit => {
-    const read = exactly(Submit, packed, "a send as the broker packs it") as ReadSubmit;
+type ReadSubmitCall = Omit<SubmitCall, "submit" | "permission" | "under"> & { submit: ReadSubmit; permission?: string | null; under?: bigint | null };
+/**
+ * THE ONE READER OF WHAT THE BROKER HANDS THIS HOST FOR A TRANSACTION: its packed `SubmitCall`, read strictly. Throws
+ * on bytes that are not exactly one (`exactly`), in words that begin `not a transaction as the broker hands it out`.
+ * Nothing is judged here: which numbers may stand where is the check's (./consent.ts).
+ */
+export const callOf = (packed: Uint8Array): SubmitCall => {
+    const read = exactly(SubmitCall, packed, "a transaction as the broker hands it out") as ReadSubmitCall;
+    const sent = read.submit;
     return {
-        actions: read.actions.map((a) => ({ service: a.service, method: a.method, data: a.data })),
-        evidence: read.evidence?.map((piece) => ({ verifyService: piece.verifyService, claim: piece.claim, proof: piece.proof })) ?? null,
-        evidenceBy: read.evidenceBy ? [...read.evidenceBy] : null,
-        own: read.own ? [...read.own] : null,
+        from: read.from,
+        app: read.app,
+        origin: read.origin,
+        root: read.root,
+        fuel: read.fuel,
+        ownView: read.ownView,
+        confirm: read.confirm,
+        joined: read.joined.map((j) => ({ service: j.service, how: j.how })),
+        submit: {
+            actions: sent.actions.map((a) => ({ service: a.service, method: a.method, data: a.data })),
+            evidence: sent.evidence?.map((piece) => ({ verifyService: piece.verifyService, claim: piece.claim, proof: piece.proof })) ?? null,
+            evidenceBy: sent.evidenceBy ? [...sent.evidenceBy] : null,
+            own: sent.own ? [...sent.own] : null,
+        },
+        permission: read.permission ?? null,
+        under: read.under ?? null,
     };
 };
+
+/**
+ * WHAT BECAME OF A TRANSACTION THAT WAS APPLIED, as this host says it to the plugin that submitted (the broker's
+ * `host_applied`). Each member is there or not: `id`, the transaction's id (32 bytes; none: this host was not told
+ * it, and it makes none up); `block`, the block it was applied in where the node said, by its number and its id as
+ * text (64 hex digits, or "" where only the number is known); `answers`, what the submitting plugin's own actions
+ * answered, in the order it added them.
+ */
+export type Applied = { id?: Uint8Array; block?: { number: number; id: string }; answers?: readonly Uint8Array[] };
+/** The packed `Applied`. Throws on an id that is not 32 bytes. */
+export const packApplied = (applied: Applied): Uint8Array => {
+    if (applied.id !== undefined && (!(applied.id instanceof Uint8Array) || applied.id.length !== HASH_BYTES)) throw new Error("a transaction's id is 32 bytes");
+    return Applied.encodeChecked({
+        id: applied.id ?? null,
+        block: applied.block ? { number: applied.block.number, id: applied.block.id } : null,
+        answers: applied.answers ? [...applied.answers] : null,
+    });
+};
+
+/**
+ * The packed `Verifiers`: the verify services an app's plugin may name in evidence, each by its account's number
+ * (the broker's `set_verifiers`). `undefined`: the list could not be read, which is another answer than the empty
+ * list (the app has none).
+ */
+export const packVerifiers = (services: readonly bigint[] | undefined): Uint8Array => Verifiers.encodeChecked({ list: services ? [...services] : null });
 
 /**
  * The file store's `setAppPath(app, path, id)` (packages/user/Ipfs/service/src/lib.rs): a write into the folder

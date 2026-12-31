@@ -11,6 +11,7 @@ import type { HostCall } from "./broker";
 import { ASK_AGAIN as READ_AGAIN } from "./floor";
 import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, type Stamped, type SubmitRequest, type Submitted, UNKNOWN_METHOD, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { appliedOf, handedOut } from "../test/handed-out";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const text = (s: string) => new TextEncoder().encode(s);
@@ -48,12 +49,16 @@ const made = (answers: Stamped[], submitted: Submitted = { id: "", block: 0 }) =
         open: Map<number, { channel: Channel; id: number }>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
     };
     inner.answer = (id, method, json) => void replies.push({ id, method, json });
+    // (A transaction that was applied is answered by one packed `Applied`, the receipt: noted as `applied`, with the members the record has.)
+    inner.applied = (id, packed) => void replies.push({ id, method: "applied", json: JSON.stringify(appliedOf(packed)) });
     let last = 100;
+    // (A transaction is handed over as the broker hands one out, one packed record: ../test/handed-out.ts writes it from the arguments.)
     const call = (method: string, args: unknown, from = { app: "tokens", origin: "tokens", root: 7 }) => {
         const id = ++last;
-        inner.hostCall({ id, from: from.app, notification: false, confirm: false, method, json: JSON.stringify(args), ...from } as HostCall);
+        inner.hostCall(handedOut({ id, from: from.app, own: from.origin === from.app && from.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...from }));
         return id;
     };
     const answerTo = async (id: number) => {
@@ -96,7 +101,7 @@ describe("a plugin's read says its block", () => {
         } as unknown as HostDeps);
         const replies: { method: string; json: string }[] = [];
         (refused as unknown as { answer(id: number, method: string, json: string): void }).answer = (_id, method, json) => void replies.push({ method, json });
-        (refused as unknown as { hostCall(call: HostCall): void }).hostCall({ id: 1, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: false, confirm: false, method: "read", json: JSON.stringify({ request }) } as HostCall);
+        (refused as unknown as { hostCall(call: HostCall): void }).hostCall({ id: 1, from: "tokens", app: "tokens", origin: "tokens", root: 0, own: false, notification: false, method: "read", json: JSON.stringify({ request }) });
         await turns();
         expect(replies).toEqual([{ method: "error", json: JSON.stringify("refused: the node refused the query (400): bad") }]);
     });
@@ -143,12 +148,13 @@ describe("the session's floor: nothing is read below the block of its own last a
     };
     it("a receipt names the block the transaction is in", async () => {
         const h = made([], { id: "", block: 60 });
-        expect(await h.answerTo(send(h))).toEqual({ method: "ok", value: { id: "", block: { number: 60, id: "" } } });
+        expect(await h.answerTo(send(h))).toEqual({ method: "applied", value: { block: { number: 60, id: "" } } });
     });
     it("a receipt of a node that did not say the block names none", async () => {
         for (const block of [0, undefined, NaN, -1]) {
             const h = made([], { id: "", block: block as number });
-            expect((await h.answerTo(send(h))).value).toEqual({ id: "", block: null });
+            // (The record has no block: not one numbered 0.)
+            expect(await h.answerTo(send(h)), String(block)).toEqual({ method: "applied", value: {} });
         }
     });
     it("after it, `read` and `query` are asked again while the node answers below that block; `read_at` of an earlier block too", async () => {
@@ -168,7 +174,7 @@ describe("the session's floor: nothing is read below the block of its own last a
     });
     it("a receipt that names no block but says where to read from (the node named none: the reply's stamp): no block in the receipt, and reads are not below that block", async () => {
         const h = made([{ body: text("before"), block: 59, id: ID }, { body: text("after"), block: 60, id: ID }], { id: "", block: 0, floor: 60 });
-        expect((await h.answerTo(send(h))).value).toEqual({ id: "", block: null });
+        expect((await h.answerTo(send(h))).value).toEqual({});
         const got = await h.answerTo(h.call("read", { request }));
         expect(h.reads).toHaveLength(2);
         expect(got.value.block.number).toBe(60);
@@ -211,7 +217,7 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
     };
     it("the first transaction of a session asks nothing", async () => {
         const h = made([], { id: "", block: 60 });
-        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect((await h.answerTo(send(h))).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 0, submits: 1 });
     });
     it("the next one right after the receipt: the head is asked for until it is at that block, and only then is it sent", async () => {
@@ -221,7 +227,7 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
         const second = send(h);
         // (While the head is asked for, nothing more has been sent.)
         expect(h.extra.submits).toBe(1);
-        expect((await h.answerTo(second)).method).toBe("ok");
+        expect((await h.answerTo(second)).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
         expect(waitsToAskAgain(h.waits)).toBe(2);
     });
@@ -229,7 +235,7 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
         const h = made([], { id: "", block: 60 });
         h.extra.heads = [60];
         await h.answerTo(send(h));
-        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect((await h.answerTo(send(h))).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 1, submits: 2 });
         expect(waitsToAskAgain(h.waits)).toBe(0);
     });
@@ -237,13 +243,13 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
         const h = made([{ body: text("after"), block: 61, id: ID }], { id: "", block: 60 });
         await h.answerTo(send(h));
         await h.answerTo(h.call("read", { request }));
-        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect((await h.answerTo(send(h))).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
     });
     it("a receipt that named no block gave the reply's own stamp: the head was there, nothing is asked", async () => {
         const h = made([], { id: "", block: 0, floor: 60 });
         await h.answerTo(send(h));
-        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect((await h.answerTo(send(h))).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 0, submits: 2 });
     });
     it("at the bound it FAILS as the host's (the node has not reached the block), it was not sent, and nothing is re-sent", async () => {
@@ -260,7 +266,7 @@ describe("the floor holds for a WRITE: a transaction is not sent while the node'
         const h = made([], { id: "", block: 60 });
         h.extra.heads = [0, 0, 60];
         await h.answerTo(send(h));
-        expect((await h.answerTo(send(h))).method).toBe("ok");
+        expect((await h.answerTo(send(h))).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 3, submits: 2 });
     });
 });
@@ -300,7 +306,7 @@ describe("a host told the block of the user's transaction of a moment ago (a fra
         h.host.notBelow(60);
         const first = send(h);
         expect(h.extra.submits).toBe(0);
-        expect((await h.answerTo(first)).method).toBe("ok");
+        expect((await h.answerTo(first)).method).toBe("applied");
         expect(h.extra).toMatchObject({ stamps: 2, submits: 1 });
     });
     it("is BOUNDED as the session's own floor is: a node that never reaches it is answered from as it is, its stamp saying so", async () => {

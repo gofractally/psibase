@@ -17,6 +17,7 @@ import { type ConsentStores, type HostTransaction, checkSubmit } from "./consent
 import { type NotEntered, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { handedOut } from "../test/handed-out";
 import { byNumber } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). What each end posts is also kept. */
@@ -174,7 +175,8 @@ describe("THE WHOLE WAY, as near to a browser as this folder's tests get", () =>
         // plugin joined: shop's own action and the wallet's, with the wallet's word that the person allowed it.
         inner.open.set(7, { channel: at, id: 7 });
         const args = { actions: [{ service: "shop", method: "buy", data: "010203" }, { service: "tokens", method: "transfer", data: "0405" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id: 107, from: "shop", app: "shop", origin: "shop", root: 7, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, joined: [{ service: "tokens", how: "once" }] } as unknown as HostCall);
+        // (Handed over as the broker hands a transaction out, one packed record: ../test/handed-out.ts writes it.)
+        inner.hostCall(handedOut({ id: 107, from: "shop", app: "shop", origin: "shop", root: 7, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, joined: [{ service: "tokens", how: "once" }] }));
         // The plugin is told the check's sentence, as it always was.
         expect(await until(() => answers.get(107))).toEqual({ method: "error", value: JOINED });
         // (The host's own check let it through: it was handed to the frame, which refused it and posted the mark.)

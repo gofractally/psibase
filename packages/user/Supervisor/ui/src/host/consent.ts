@@ -252,9 +252,10 @@ import { isShell } from "./shell";
 import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, packPublishAccount, packPublishAppKey, packSetRoots, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, sentBy, setAppPathIfOf, setAppPathOf, signedOf } from "./transaction";
 
 /**
- * One piece of evidence as the broker hands it on (`Submit.evidence`,
- * psibase_client_plugin::host::Evidence): the verify service by its name,
- * the claim, the proof; and `by`, the app whose plugin attached the piece
+ * One piece of evidence as the host hands it on from the broker's record (`Submit.evidence`,
+ * psibase_client_plugin::host::Evidence): the verify service by its name (the text of the
+ * record's number, as host.ts writes it for this check), the claim, the proof; and `by`,
+ * the app whose plugin attached the piece, written the same way
  * (`Submit.evidence_by`: the submitting plugin's own app for `submit_with`,
  * the attaching plugin's for `tx_prove`). `by` is the broker's word, as
  * `under` and `opener` are.

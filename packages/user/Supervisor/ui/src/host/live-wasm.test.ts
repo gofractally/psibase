@@ -14,7 +14,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { writtenWith } from "../test/named";
+import { byNumber, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
 import type { HostCall } from "./broker";
@@ -23,6 +23,7 @@ import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import type { SealedRunRequest } from "./sealed-run";
 import { memorySubscribed } from "./subscribed";
+import { callOf } from "./transaction";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
 // A build names its own files (the ctest entry `Supervisor-live-wasm-test` of rust/CMakeLists.txt: the
@@ -358,15 +359,17 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         const second = h.timers[before];
         h.clock.now = AT * 1000;
         second.run();
-        expect(await h.call("sent", { count: 1 })).toEqual(["applied tx1"]);
+        // (The plugin is handed the packed `Applied` through the broker's `host_applied`. This host is not told the id of what was pushed: `applied` alone.)
+        expect(await h.call("sent", { count: 1 })).toEqual(["applied"]);
         // THE DOCK IS TOLD, on the board's page's channel: the board, when, applied, no fuel figure, and the board's words as the board gave them.
         const told = [{ kind: "dock-background-acted", session: 1, app: "board", at: AT * 1000, fuel: "", applied: true, words: WORDS }];
         expect(h.of("dock-background-acted")).toEqual(told);
         // What was signed: the board's own action, as the board's own (nobody's call at its root, nothing to
         // confirm, no other app's part), through the board's open page, marked with the words it was sent under.
+        // (The action is its two numbers, as the broker's packed record holds it and as the host hands it on.)
         expect(h.submitted).toEqual([
             {
-                actions: [{ service: "board", method: "stamp", data: new Uint8Array([1, 2, 3]) }],
+                actions: [byNumber({ service: "board", method: "stamp", data: new Uint8Array([1, 2, 3]) })],
                 confirm: false,
                 app: "board",
                 origin: "board",
@@ -379,7 +382,7 @@ describe.skipIf(!built)("sending in the background through the real supervisor.w
         await h.store.set("c0ffee", "alice", "board", false);
         expect(await h.call("may")).toBe(false);
         await h.call("arm", { at: AT - 60, words: WORDS });
-        expect(await h.call("sent", { count: 2 })).toEqual(["applied tx1", OFF]);
+        expect(await h.call("sent", { count: 2 })).toEqual(["applied", OFF]);
         expect(h.submitted).toHaveLength(1);
         // (Nothing was sent for it, and nothing more is told.)
         expect(h.of("dock-background-acted")).toEqual(told);
@@ -623,12 +626,12 @@ describe.skipIf(!built)("what a plugin's own actions answered, through the real 
                 return text({ data: { keysOf: [{ account: "alice", state: "no-account", kind: 0, key: "", firstContact: "" }] } });
             },
         } as unknown as Partial<HostDeps>);
-        /** THE REAL BROKER'S RECORD `own` in each `submit` it handed this host, as its JSON says it: read here on the way to the host, which reads the same text. */
+        /** THE REAL BROKER'S RECORD `own` in each `submit` it handed this host, as its one packed record says it: read here on the way to the host, which reads the same bytes. */
         const owns: unknown[] = [];
         const inner = host as unknown as { hostCall(call: HostCall): void };
         const hostCall = inner.hostCall.bind(host);
         inner.hostCall = (call) => {
-            if (call.method === "submit") owns.push((JSON.parse(call.json) as { own?: unknown }).own);
+            if (call.method === "submit") owns.push(callOf(call.packed!).submit.own);
             hostCall(call);
         };
         const channel: Channel = { app: "board", send: (payload) => (got.push(payload), looks.splice(0).forEach((look) => look())) };

@@ -478,7 +478,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
         inner.answer = (id, method, json) => void replies.push({ id, method, json });
         const subscribe = async (query: string) => {
-            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes(query)) } }) } as unknown as HostCall);
+            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false,method: "subscribe", json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes(query)) } }) } as unknown as HostCall);
             for (let i = 0; i < 50 && sockets.length === 0 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 2));
             sockets[0]?.onopen!({});
             return sockets[0]?.sent.filter((m) => m.query).map((m) => m.query);
@@ -625,7 +625,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         let next = 100;
         const call = (method: string) => {
             const id = ++next;
-            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false, confirm: false, method, json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
+            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false,method, json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
             return id;
         };
         const settle = async () => {

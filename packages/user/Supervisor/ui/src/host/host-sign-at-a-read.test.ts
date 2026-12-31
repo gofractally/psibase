@@ -299,7 +299,7 @@ const tab = async (store: () => string | undefined, file: "made here" | "asked o
     frame.attach(wallet);
     await turns();
     const call = (method: string, id: number) =>
-        host.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: false, confirm: false, method, json: JSON.stringify({ request }) } as unknown as HostCall);
+        host.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: false,method, json: JSON.stringify({ request }) } as unknown as HostCall);
     let live = 0;
     if (file === "made here") {
         // The plugin follows its service, and the node says the socket is subscribed: the page is live.

@@ -23,6 +23,7 @@ import { memoryBackground } from "./background-store";
 import type { HostCall, Outcome } from "./broker";
 import { asKeyNeeded, keyNeededOf, markKeyNeeded, markSent } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted, keyNeededWords } from "./host";
+import { appliedOf, handedOut } from "../test/handed-out";
 import { spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
@@ -77,15 +78,18 @@ const made = () => {
         channels: Set<Channel>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
         process(outcome: Outcome): void;
         gone(app: string, asOf: number): void;
         pendingKeys: unknown;
     };
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    const answered = (id: number, answer: Answer) => {
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
+    inner.answer = (id, method, json) => answered(id, { method, value: JSON.parse(json) as unknown });
+    // (A transaction that was applied is answered by one packed `Applied`, and by nothing written as JSON: noted as `applied`, with the members the record has.)
+    inner.applied = (id, packed) => answered(id, { method: "applied", value: appliedOf(packed) });
     inner.pendingKeys = { suffix: async () => ({ actions: [], account: false, carrier: "" }), applied: () => undefined, failed: async () => undefined };
     /** A page of `app` the host has attached: carried by Home, or at the app's own address. */
     const page = (app: string, at: "home" | "own address" = "home") => {
@@ -100,14 +104,14 @@ const made = () => {
         if (inner.open.get(root)?.channel !== channel) inner.open.set(root, { channel, id: root });
         const id = 100 + root;
         const args = { actions: [{ service: channel.app, method, data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: channel.app, app: channel.app, origin: channel.app, root, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false } as unknown as HostCall);
+        inner.hostCall(handedOut({ id, from: channel.app, app: channel.app, origin: channel.app, root, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false }));
         return answerTo(id);
     };
     /** `app`'s plugin sends a transaction of its own accord (no page's call at its root), as the broker stamps a `submit_under`. */
     const submitInBackground = (app: string) => {
         const id = 900;
         const args = { actions: [{ service: app, method: "cancel", data: "010203" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], permission: "cancel order 7 at its time" } as unknown as HostCall);
+        inner.hostCall(handedOut({ id, from: app, app, origin: app, root: 0, own: false, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, under: app, joined: [], permission: "cancel order 7 at its time" }));
         return answerTo(id);
     };
     /** The plugin ends the page's call `root`: with a failure's `text` (what the broker hands out when a plugin fails a request), or with `ok`. */
@@ -283,7 +287,7 @@ describe("A TRANSACTION SENT IN THE BACKGROUND that the vault refuses to sign", 
         const h = made();
         await h.store.set(CHAIN, "alice", "ex", true, "Cancel your orders when they expire");
         const ex = h.page("ex");
-        expect((await h.submitInBackground("ex")).method).toBe("ok");
+        expect((await h.submitInBackground("ex")).method).toBe("applied");
         await h.settled();
         // (The dock WAS told of the transaction itself, as of every one sent in the background.)
         expect(ex.sent.map((p) => p.kind)).toEqual(["dock-background-acted"]);
@@ -302,7 +306,7 @@ describe("NOTHING IS SENT AGAIN BY ITSELF", () => {
         h.ended(wallet.channel, 7, { error: NO_KEY });
         const timersAfterRefusal = h.timers.filter((t) => !t.cleared).length;
         // (The person has been through the passkey round: the vault signs.)
-        expect(await h.submitIn(wallet.channel, 8, "second")).toEqual({ method: "ok", value: { id: "tx", block: { number: 12, id: "" } } });
+        expect(await h.submitIn(wallet.channel, 8, "second")).toEqual({ method: "applied", value: { block: { number: 12, id: "" } } });
         h.ended(wallet.channel, 8, { ok: null });
         await h.settled();
         // (Every timer the host set is run: none of them sends anything.)
@@ -358,7 +362,7 @@ describe("A TRANSACTION OF THE ACCOUNT WAS SIGNED: what the dock's `once` is let
     it("NOT ON A CHANNEL THE DOCK DOES NOT CARRY: a page at its own address is told nothing of what was signed in it", async () => {
         const h = made();
         const page = h.page("tokens", "own address");
-        expect((await h.submitIn(page.channel, 2)).method).toBe("ok");
+        expect((await h.submitIn(page.channel, 2)).method).toBe("applied");
         expect(page.sent).toEqual([]);
     });
 });

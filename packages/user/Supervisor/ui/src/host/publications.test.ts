@@ -9,6 +9,7 @@ import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, methodNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
+import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
 import { byNumber, writtenWith } from "../test/named";
 
 /** The directory and its three methods as a transaction the host holds names them: by number. */
@@ -116,8 +117,16 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         clearTimeout: () => undefined,
         log: (line: string) => void logged.push(line),
     } as unknown as HostDeps);
-    const inner = host as unknown as { channels: Set<Channel>; open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    const inner = host as unknown as {
+        channels: Set<Channel>;
+        open: Map<number, { channel: Channel; id: number }>;
+        hostCall(call: HostCall): void;
+        answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
+    };
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    // (A transaction that was applied is answered by one packed `Applied`, and by nothing written as JSON: noted as `applied`.)
+    inner.applied = (id, packed) => void answers.push({ id, method: "applied", json: JSON.stringify(appliedOf(packed)) });
     let last = 100;
     let roots = 0;
     const pages = new Map<string, Channel>();
@@ -132,15 +141,18 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
     };
-    /** `app`'s plugin submits `count` actions of its own from `app`'s page; answers what left for the key store (or the refusal). */
-    const submit = async (app: string, count = 1, extra: Partial<HostCall> = {}, change: Partial<Channel> = {}) => {
+    /**
+     * `app`'s plugin submits `count` actions of its own from `app`'s page; answers what left for the key store (or the
+     * refusal). The transaction is handed over as the broker hands one out, one packed record (../test/handed-out.ts).
+     */
+    const submit = async (app: string, count = 1, extra: Partial<WrittenHostCall> = {}, change: Partial<Channel> = {}) => {
         const channel = page(app, change);
         const root = ++roots;
         inner.open.set(root, { channel, id: 1 });
         const id = ++last;
         const before = submitted.length;
         const actions = Array.from({ length: count }, (_, i) => ({ service: app, method: "act", data: hexOf(Uint8Array.of(1, 2, i)) }));
-        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions }), ...extra } as HostCall);
+        inner.hostCall(handedOut({ id, from: app, app, origin: app, root, own: true, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions }), ...extra }));
         const answer = await answerOf(id);
         const sent = submitted[before];
         return { answer, sent, methods: sent?.actions.map((a) => written(a)) ?? [], suffix: sent?.actions.slice(count) ?? [], channel };
@@ -148,7 +160,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     /** `app`'s plugin calls `app_publish(kind)`. */
     const publish = async (app: string, kind: number, origin = app) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin, root: 0, notification: false, confirm: false, method: "app_publish", json: JSON.stringify({ kind }) } as HostCall);
+        inner.hostCall({ id, from: app, app, origin, root: 0, own: false, notification: false, method: "app_publish", json: JSON.stringify({ kind }) });
         return (await answerOf(id))?.value;
     };
     /** A page of `app` IN THE DOCK (attached to this host), and what the dock was told on its channel about publications. */
@@ -156,7 +168,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         const told: string[] = [];
         const channel = page(app, { shell: "home", send: (payload) => void (payload.kind === "dock-unpublished" && told.push(payload.why)) });
         inner.channels.add(channel);
-        return { told, submit: (count = 1, extra: Partial<HostCall> = {}) => submit(app, count, extra, { shell: "home", send: channel.send }) };
+        return { told, submit: (count = 1, extra: Partial<WrittenHostCall> = {}) => submit(app, count, extra, { shell: "home", send: channel.send }) };
     };
     return { chain, world, submitted, queries, asked, vaultAsked, logged, rows, submit, publish, passkey, docked };
 };
@@ -169,7 +181,7 @@ describe("the account's row rides the account's next transaction of any kind", (
     it("an ordinary transaction carries `publishAccount` last, passes the check, and the row is there; the next carries nothing and asks nothing", async () => {
         const h = made();
         const first = await h.submit("shop", 2);
-        expect(first.answer?.method).toBe("ok");
+        expect(first.answer?.method).toBe("applied");
         expect(first.methods).toEqual(["shop.act", "shop.act", "key-roots.publishAccount"]);
         expect(first.suffix).toEqual([accountAction()]);
         // THE FAULT: the line that says what was added names the method by the text of its number (small letters), or by nothing.
@@ -226,7 +238,7 @@ describe("an app's row rides the next transaction of THAT APP'S page, once its o
         expect((await h.submit("chat")).suffix).toEqual([accountAction()]);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
         const sent = await h.submit("shop");
-        expect(sent.answer?.method).toBe("ok");
+        expect(sent.answer?.method).toBe("applied");
         expect(sent.suffix).toEqual([keyAction("shop")]);
         expect(h.chain.keys.get("shop")).toEqual({ kind: KEY_PLAIN, key: plainOf("this", "shop") });
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
@@ -236,7 +248,7 @@ describe("an app's row rides the next transaction of THAT APP'S page, once its o
         const h = made();
         expect(await h.publish("shop", KEY_EXTENDED)).toBe(PENDING);
         const sent = await h.submit("shop");
-        expect(sent.answer?.method).toBe("ok");
+        expect(sent.answer?.method).toBe("applied");
         expect(sent.suffix).toEqual([accountAction(), keyAction("shop", KEY_EXTENDED)]);
         expect(h.chain.keys.get("shop")).toEqual({ kind: KEY_EXTENDED, key: extendedOf("this", "shop") });
     });
@@ -276,7 +288,7 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         for (const code of ["not-here", "locked", "unavailable"]) {
             const h = made({ vault: code });
             const sent = await h.submit("shop", 2);
-            expect(sent.answer?.method).toBe("ok");
+            expect(sent.answer?.method).toBe("applied");
             expect(sent.methods).toEqual(["shop.act", "shop.act"]);
             // Nothing is remembered of it: the next transaction asks again, and with a vault that answers it rides.
             h.world.vault = undefined;
@@ -284,7 +296,7 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         }
         const bare = made({ vault: "none" });
         const sent = await bare.submit("shop");
-        expect([sent.answer?.method, sent.methods]).toEqual(["ok", ["shop.act"]]);
+        expect([sent.answer?.method, sent.methods]).toEqual(["applied", ["shop.act"]]);
         expect(bare.queries).toEqual([]);
     });
     it("AN OLDER DIRECTORY, or a node that does not answer: no suffix, the transaction succeeds, and the directory is left alone for a while", async () => {
@@ -292,7 +304,7 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         h.chain.answers = false;
         await h.publish("shop", KEY_PLAIN);
         const sent = await h.submit("shop");
-        expect([sent.answer?.method, sent.methods]).toEqual(["ok", ["shop.act"]]);
+        expect([sent.answer?.method, sent.methods]).toEqual(["applied", ["shop.act"]]);
         const queries = h.queries.length;
         await h.submit("shop");
         expect(h.queries.length).toBe(queries);
@@ -306,14 +318,14 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         h.chain.gone = true;
         await h.publish("shop", KEY_PLAIN);
         const sent = await h.submit("shop");
-        expect([sent.answer?.method, sent.methods]).toEqual(["ok", ["shop.act"]]);
+        expect([sent.answer?.method, sent.methods]).toEqual(["applied", ["shop.act"]]);
         expect(h.queries.length).toBe(1);
         const vault = h.vaultAsked.length;
         // Past the minute an unread directory is left alone for, past a day, and from another app's page: no read, no vault, the transaction as it was.
         for (const [later, app] of [[UNREAD_FOR_MS + 1, "shop"], [MARK_FOR_MS + 1, "shop"], [1, "chat"]] as const) {
             h.world.now += later;
             const next = await h.submit(app);
-            expect([next.answer?.method, next.methods]).toEqual(["ok", [`${app}.act`]]);
+            expect([next.answer?.method, next.methods]).toEqual(["applied", [`${app}.act`]]);
         }
         expect([h.queries.length, h.vaultAsked.length]).toEqual([1, vault]);
     });
@@ -335,7 +347,7 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         const h = made();
         await h.publish("shop", KEY_PLAIN);
         const full = await h.submit("shop", MAX_ACTIONS);
-        expect([full.answer?.method, full.sent.actions.length]).toEqual(["ok", MAX_ACTIONS]);
+        expect([full.answer?.method, full.sent.actions.length]).toEqual(["applied", MAX_ACTIONS]);
         const one = await h.submit("shop", MAX_ACTIONS - 1);
         expect(one.sent.actions.length).toBe(MAX_ACTIONS);
         expect(one.suffix).toEqual([keyAction("shop")]);
@@ -370,7 +382,7 @@ describe("the row holds ANOTHER KEY than this device's passkey makes", () => {
         h.chain.firstContact = firstOf("another");
         h.chain.keys.set("shop", { kind: KEY_PLAIN, key: plainOf("another", "shop") });
         h.world.now += UNREAD_FOR_MS + 1;
-        expect(sent.answer?.method).toBe("ok");
+        expect(sent.answer?.method).toBe("applied");
         // Nothing was read after the receipt and nothing was marked: the next transaction's read finds them, and adds nothing over them.
         expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         expect(h.logged.some((l) => l.includes("that this device's passkey does not make"))).toBe(true);
@@ -388,11 +400,11 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
         expect(failed.suffix).toEqual([accountAction(), keyAction("shop")]);
         h.world.submitFails = undefined;
         const retry = await h.submit("shop");
-        expect([retry.answer?.method, retry.methods]).toEqual(["ok", ["shop.act"]]);
+        expect([retry.answer?.method, retry.methods]).toEqual(["applied", ["shop.act"]]);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
         // No day is waited: the next one carries both, and they are there.
         const after = await h.submit("shop");
-        expect([after.answer?.method, after.suffix]).toEqual(["ok", [accountAction(), keyAction("shop")]]);
+        expect([after.answer?.method, after.suffix]).toEqual(["applied", [accountAction(), keyAction("shop")]]);
         expect(h.chain.keys.get("shop")?.key).toBe(plainOf("this", "shop"));
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
     });
@@ -479,7 +491,7 @@ describe("THE PUBLICATION WAITS ON NO OTHER SERVICE: only the key directory is a
         const h = made();
         await h.publish("shop", KEY_PLAIN);
         const sent = await h.submit("shop");
-        expect([sent.answer?.method, sent.suffix]).toEqual(["ok", [accountAction(), keyAction("shop")]]);
+        expect([sent.answer?.method, sent.suffix]).toEqual(["applied", [accountAction(), keyAction("shop")]]);
         expect([...new Set(h.asked)]).toEqual(["key-roots"]);
     });
 });
@@ -581,7 +593,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
     it("unpublished: an ordinary transaction carries `set` FIRST in the suffix, with the vault's two roots, passes the real check, and the pair is there; then nothing is added and nobody is asked", async () => {
         const h = made({ roots: true });
         const first = await h.submit("shop", 2);
-        expect(first.answer?.method).toBe("ok");
+        expect(first.answer?.method).toBe("applied");
         expect(first.methods).toEqual(["shop.act", "shop.act", "key-roots.set", "key-roots.publishAccount"]);
         expect(first.suffix).toEqual([rootsAction(), accountAction()]);
         expect(h.chain.roots).toEqual(rootsOf("this"));
@@ -601,7 +613,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         const h = made({ roots: true });
         h.chain.roots = rootsOf("this");
         const first = await h.submit("shop");
-        expect(first.answer?.method).toBe("ok");
+        expect(first.answer?.method).toBe("applied");
         expect(first.methods).toEqual(["shop.act", "key-roots.publishAccount"]);
         expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         const queries = rootQueries(h).length;
@@ -676,7 +688,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
             h.chain.firstContact = firstOf("this");
             h.chain.rootsSaid = said;
             const sent = await h.submit("shop");
-            expect(sent.answer?.method, JSON.stringify(said)).toBe("ok");
+            expect(sent.answer?.method, JSON.stringify(said)).toBe("applied");
             expect(sent.methods, JSON.stringify(said)).toEqual(["shop.act"]);
             const queries = h.queries.length;
             expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
@@ -698,7 +710,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         h.chain.rootsSaid = { data: { roots: { account: "alice", state: "no-roots", roots: null } } };
         h.chain.roots = rootsOf("this");
         const first = await h.submit("shop");
-        expect([first.answer?.method, first.methods]).toEqual(["ok", ["shop.act", "key-roots.set"]]);
+        expect([first.answer?.method, first.methods]).toEqual(["applied", ["shop.act", "key-roots.set"]]);
         expect(h.submitted.length).toBe(1);
         expect(h.chain.roots).toEqual(rootsOf("this"));
         // The read before the next append finds the pair: nothing is added again, and it is read once.
@@ -714,7 +726,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         h.chain.rootsSaid = { data: { roots: { account: "alice", state: "no-roots", roots: null } } };
         h.chain.roots = rootsOf("another");
         const first = await h.submit("shop");
-        expect([first.answer?.method, first.methods]).toEqual(["ok", ["shop.act", "key-roots.set"]]);
+        expect([first.answer?.method, first.methods]).toEqual(["applied", ["shop.act", "key-roots.set"]]);
         expect(h.chain.roots).toEqual(rootsOf("another"));
         expect(h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null).toBeNull();
         h.chain.rootsSaid = undefined;
@@ -742,7 +754,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         expect(h.vaultAsked).toEqual([]);
         h.world.vault = "locked";
         const locked = await h.submit("shop");
-        expect([locked.answer?.method, locked.methods]).toEqual(["ok", ["shop.act"]]);
+        expect([locked.answer?.method, locked.methods]).toEqual(["applied", ["shop.act"]]);
         h.world.vault = undefined;
         expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.set", "key-roots.publishAccount"]);
     });
@@ -751,7 +763,7 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         h.chain.firstContact = firstOf("this");
         const [a, b] = await Promise.all([h.submit("shop"), h.submit("chat")]);
         expect(h.submitted.filter((sent) => sent.actions.some((x) => x.method === SET)).length).toBe(1);
-        expect([a.answer?.method, b.answer?.method]).toEqual(["ok", "ok"]);
+        expect([a.answer?.method, b.answer?.method]).toEqual(["applied", "applied"]);
         const full = made({ roots: true });
         expect(await full.publish("shop", KEY_PLAIN)).toBe(PENDING);
         const edge = await full.submit("shop", MAX_ACTIONS - 1);
@@ -767,7 +779,7 @@ describe("A PUBLICATION THAT IS DUE AND CANNOT BE MADE IS SAID, never passed ove
         const shop = h.docked("shop");
         h.world.vault = "not-here";
         const first = await shop.submit();
-        expect([first.answer?.method, first.methods]).toEqual(["ok", ["shop.act"]]);
+        expect([first.answer?.method, first.methods]).toEqual(["applied", ["shop.act"]]);
         expect(shop.told).toEqual(["vault-not-here"]);
         // THE NEXT TRANSACTION TRIES AGAIN (nothing was marked, nothing is left alone): the vault is asked anew.
         const asked = h.vaultAsked.length;

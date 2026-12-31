@@ -96,7 +96,7 @@ const made = (user: string) => {
     /** The plugin of `app` makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
     const call = (method: string, args: unknown, app = "tokens") => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false,method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /**
@@ -104,7 +104,7 @@ const made = (user: string) => {
      * notification with the call's own id, whose empty body the broker has no shape for and calls unreadable.
      */
     const dropped = (id: number) =>
-        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: true, confirm: false, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 0, notification: true,method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
     /** What the socket was told to stop. */
     const stopped = () => sockets.flatMap((s) => s.sent.filter((m) => m.unsubscribe).flatMap((m) => m.unsubscribe as number[]));
     /** The subscriptions the node was asked for so far, by their numbers. */

@@ -111,7 +111,6 @@ const made = () => {
             origin: app,
             root: 0,
             notification: false,
-            confirm: false,
             method: "subscribe",
             json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(query)) } }),
         } as unknown as HostCall);

@@ -42,7 +42,7 @@ const made = () => {
     let last = 100;
     const call = (method: string, stamps: { app: string; origin: string; root: number }, args: unknown, extra: Partial<HostCall> = {}) => {
         const id = extra.notification ? 0 : ++last;
-        inner.hostCall({ from: stamps.app, own: stamps.origin === stamps.app && stamps.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
+        inner.hostCall({ from: stamps.app, own: stamps.origin === stamps.app && stamps.root !== 0, notification: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
         return id;
     };
     const answerTo = (id: number) => answers.filter((a) => a.id === id);
@@ -264,7 +264,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         const both = {
             log: [],
             outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }],
-            hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false }],
+            hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true }],
             error: null,
             request: 0,
         } as unknown as Outcome;
@@ -285,7 +285,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         const shop = h.page("shop");
         h.inner.open.set(5, { channel: shop.channel, id: 1 });
         const outcome = (call: object) =>
-            ({ log: [], outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }], hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false, ...call }], error: null, request: 0 }) as unknown as Outcome;
+            ({ log: [], outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }], hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, ...call }], error: null, request: 0 }) as unknown as Outcome;
         for (const call of [{ origin: "tokens" }, { root: 99 }, { method: "dismiss" }, { json: "not json" }, { json: JSON.stringify(presentation("a b")) }]) {
             h.inner.open.set(5, { channel: shop.channel, id: 1 });
             shop.got.length = 0;

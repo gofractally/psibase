@@ -74,7 +74,7 @@ const made = (vault: Vault = runs, how: { user?: string; told?: string; door?: b
     const ask = async (app: string, args: object, call: Partial<HostCall> = {}) => {
         const id = ++last;
         const answered = new Promise<void>((resolve) => waiting.set(id, resolve));
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, confirm: false, method: "sealed_run", json: JSON.stringify(args), ...call } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false,method: "sealed_run", json: JSON.stringify(args), ...call } as unknown as HostCall);
         await (call.notification ? turns() : answered);
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

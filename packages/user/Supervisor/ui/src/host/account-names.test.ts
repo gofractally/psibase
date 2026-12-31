@@ -78,7 +78,7 @@ const made = (names = true) => {
     /** `app`'s plugin asks the host, as the broker hands the call on; its answer. */
     const call = async (app: string, method: string, args: unknown, notification = false) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, confirm: false, method, json: JSON.stringify(args) } as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification,method, json: JSON.stringify(args) } as HostCall);
         for (let i = 0; i < 50 && !replies.some((reply) => reply.id === id); ++i) await turns();
         const reply = replies.find((one) => one.id === id);
         return reply && { method: reply.method, value: JSON.parse(reply.json) as unknown };

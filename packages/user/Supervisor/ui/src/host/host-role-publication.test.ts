@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
+import { handedOut } from "../test/handed-out";
 import { byNumber } from "../test/named";
 
 // (The check of the bytes is consent.ts's own and has its own tests: here it lets the transaction through.)
@@ -40,9 +41,12 @@ const made = (told: string | undefined) => {
         reachedFloor(): Promise<void>;
         hostCall(call: HostCall): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
         fail(id: number, failure: unknown): void;
     };
+    // (No broker runs here, and nothing the host would answer it is looked at.)
     inner.answer = () => undefined;
+    inner.applied = () => undefined;
     inner.fail = () => undefined;
     inner.reachedFloor = async () => undefined;
     // The publications, as ./publications.ts behaves at this seam: what is due rides a transaction it is ALLOWED on,
@@ -61,8 +65,9 @@ const made = (told: string | undefined) => {
     inner.channels.add(channel);
     inner.open.set(7, { channel, id: 1 });
     let last = 100;
+    // (The transaction as the broker hands one out, one packed record: ../test/handed-out.ts writes it.)
     const submit = async () => {
-        inner.hostCall({ id: ++last, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions: [{ service: "shop", method: "act", data: "00" }] }), from: "shop", app: "shop", origin: "shop", root: 7 } as unknown as HostCall);
+        inner.hostCall(handedOut({ id: ++last, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions: [{ service: "shop", method: "act", data: "00" }] }), from: "shop", app: "shop", origin: "shop", root: 7, own: true }));
         await turns();
     };
     return { sent, due, submit, host };

@@ -126,7 +126,7 @@ describe("a plugin that another plugin addressed and that is not started", () =>
         const empty = { error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0 };
         (h.host as unknown as { broker: unknown }).broker = { pluginLoaded: (app: string, added: boolean) => (told.push([app, added]), empty) };
         const call = (from: string, app: string, notification: boolean) =>
-            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens" }), notification, confirm: false });
+            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens" }), notification });
         return { told, call };
     };
     it("is asked for at the app's own site, as for a page of the app, and the broker is told what came of it", async () => {
