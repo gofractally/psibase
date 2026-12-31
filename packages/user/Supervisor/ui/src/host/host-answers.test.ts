@@ -12,6 +12,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import { createTableStore, memoryBackend } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
@@ -19,11 +20,11 @@ import { channelOf, writtenWith } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-/** The account's first-contact key as this vault makes it (made up; the check compares bytes). */
-const FIRST = "03" + hexOf(new TextEncoder().encode("first this".padEnd(64, ".")));
+/** The account's first-contact key as this vault makes it (made up; the check compares bytes): bytes, as the vault answers. */
+const FIRST = Uint8Array.of(3, ...new TextEncoder().encode("first this".padEnd(64, ".")));
 /** The user's keys in an app as this vault makes them (made up, as above). */
-const PLAIN = "02" + hexOf(new TextEncoder().encode("plain this".padEnd(32, ".")));
-const EXTENDED = "03" + hexOf(new TextEncoder().encode("extended this".padEnd(64, ".")));
+const PLAIN = Uint8Array.of(2, ...new TextEncoder().encode("plain this".padEnd(32, ".")));
+const EXTENDED = Uint8Array.of(3, ...new TextEncoder().encode("extended this".padEnd(64, ".")));
 /** An action of the pushed transaction, read by its numbers: `service.method`, the host's own written as this file writes it. */
 const written = writtenWith("publishAccount");
 /** What the action at place `i` of the pushed transaction answered: its place, and what it was. */
@@ -47,20 +48,10 @@ const made = (options: { vault?: boolean } = {}) => {
     };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
-    const rows = new Map<string, string>();
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
-        tables: {
-            get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
-            apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
-                for (const w of writes) {
-                    if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
-                    else rows.set(`${app}/${w.table}/${w.key}`, w.value);
-                }
-                return true;
-            },
-        },
+        tables: createTableStore("alice", memoryBackend()),
         ...(options.vault
             ? {
                   appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {

@@ -1,5 +1,5 @@
 // HOW THE KEY STORE'S MESSAGES CARRY BYTES (the `ks/...` messages between Supervisor's frame and the vault's frame;
-// keystore.ts `KeyStoreOp`).
+// keystore.ts `KeyStoreOp`), and an app's requests about the keys under its own sub-seeds (answer.ts `Op`).
 //
 // A digest, a public key, a signature, a sealed block: each travels as BYTES, a Uint8Array, as a browser hands one
 // from window to window. The number of a child key travels as a number (a bigint: it goes up to 2^64 - 1). Four
@@ -9,9 +9,9 @@
 //   THE READER      bytes are taken as bytes and held to their size. TEXT WHERE BYTES BELONG IS REFUSED IN WORDS,
 //                   NEVER CONVERTED: no hex is read at this door.
 //   THE TABLE       which member of which message is bytes, and of which sizes.
-//   THE DOOR'S TEXT `toWire` and `fromWire`, for the one who makes a `ks/` request out of ANOTHER protocol's text (a
-//                   plugin's arguments, a page's request, a key read from the chain as hex): turned once, there, and
-//                   text that is not that protocol's is refused there, before anything is posted.
+//   THE DOOR'S TEXT `toWire` and `fromWire`, for the one who makes a request out of ANOTHER protocol's text (a
+//                   page's request, the older plugin interface's JSON): turned once, there, and text that is not
+//                   that protocol's is refused there, before anything is posted.
 //   THE WAY OUT     `forPost`: what a frame posts to the other origin holds no typed array that is a window onto a
 //                   larger buffer.
 
@@ -122,6 +122,36 @@ export const KS_FIELDS = {
     "ks/delete": { request: { publicKey: key } },
 } satisfies Record<string, { request?: Record<string, Field>; answer?: Record<string, Field> }>;
 
+/** A key under one of an app's own sub-seeds, as a wallet's request names it (answer.ts `WireRef`): its two byte members. */
+const walletKey = members({ tweak: bytes("a tweak", 32), expected });
+/**
+ * THE SAME FOR WHAT AN APP ASKS ABOUT THE KEYS UNDER ITS OWN SUB-SEEDS (answer.ts `Op`: a wallet's public key, its
+ * extended key, its signatures). They are no `ks/` messages and cross between the same two frames, so their bytes
+ * cross as every other: a tweak, the expected key, what is signed, a public key and a signature, each of its one
+ * size. The extended key is answered to the app as its standard text, which carries its own check: no row here.
+ */
+export const WALLET_FIELDS = {
+    "public-key": { request: { key: walletKey }, answer: { publicKey: bytes("a public key", 33) } },
+    "extended-public": { request: { key: walletKey } },
+    sign: {
+        request: { items: list(members({ key: walletKey, digest: bytes("a digest", 32), message: bytes("a message", 32) })) },
+        answer: { signatures: list(bytes("a signature", 64)) },
+    },
+} satisfies Record<string, Row>;
+
+type Row = { request?: Record<string, Field>; answer?: Record<string, Field> };
+const named = (table: Record<string, Row>, op: unknown): Row | undefined => (typeof op === "string" && Object.prototype.hasOwnProperty.call(table, op) ? table[op] : undefined);
+/** Whether `request` is one of a wallet's that the table names: the ones that hold bytes. */
+export const isWalletRequest = (request: unknown): boolean => named(WALLET_FIELDS, (request as { op?: unknown } | null | undefined)?.op) !== undefined;
+/**
+ * THE ROW OF A REQUEST: its own operation's, in either table. (`ks/own`, which carries a wallet's request for the
+ * app's client plugin, has no row: Supervisor's host asks it with its bytes as bytes, and no door writes it as text.)
+ */
+export const rowOf = (request: unknown): Row | undefined => {
+    const { op } = (typeof request === "object" && request !== null ? request : {}) as { op?: unknown };
+    return named(KS_FIELDS, op) ?? named(WALLET_FIELDS, op);
+};
+
 /** The bytes of a member the table names, read as the table says. */
 export const bytesAs = (field: BytesField, value: unknown): Uint8Array => read(value, field.what, field.lengths);
 
@@ -147,27 +177,37 @@ export class TextRefusal extends WireRefusal {
     }
 }
 
-const HEX = /^(?:[0-9a-f]{2})*$/;
+/**
+ * HOW A DOOR'S PROTOCOL WRITES HEX. `SMALL_LETTERS` is the one strict reading above. `EITHER_CASE` is for the older
+ * plugin interface alone (`host:vault`), whose JSON is written by apps' plugins outside this tree, in either case:
+ * that door reads capitals too, and is as strict in everything else.
+ */
+export type HexText = { is: RegExp; said: string };
+export const SMALL_LETTERS: HexText = { is: /^(?:[0-9a-f]{2})*$/, said: "two small letters a byte" };
+export const EITHER_CASE: HexText = { is: /^(?:[0-9a-fA-F]{2})*$/, said: "two digits a byte" };
 const DECIMAL = /^[1-9][0-9]{0,19}$/;
 const bytesOfHex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
 const hexOfBytes = (value: Uint8Array): string => Array.from(value, (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** A text member as the message carries it, or the door's refusal. `where`: the member's place in the request. */
-const sent = (field: Field, value: unknown, where: string): unknown => {
-    switch (field.is) {
-        case "bytes":
-            if (typeof value !== "string" || !HEX.test(value) || (field.lengths && !field.lengths.includes(value.length / 2)))
-                throw new TextRefusal(`${where}: ${field.what} is hex text, two small letters a byte${field.lengths ? `, of ${sizes(field.lengths)} bytes` : ""}`);
-            return bytesOfHex(value);
-        case "child":
-            if (typeof value !== "string" || !DECIMAL.test(value) || BigInt(value) > MOST_CHILD) throw new TextRefusal(`${where}: a child is a decimal number from 1 to 2^64 - 1`);
-            return BigInt(value);
-        case "list":
-            // (What is no list is the vault's to refuse: how many items a request holds is its rule.)
-            return Array.isArray(value) ? value.map((item, at) => sent(field.of, item, `${where}[${at}]`)) : value;
-        case "members":
-            return each(field.of, value, (inner, member, name) => sent(inner, member, `${where}.${name}`));
-    }
+const sent = (hex: HexText) => {
+    const turn = (field: Field, value: unknown, where: string): unknown => {
+        switch (field.is) {
+            case "bytes":
+                if (typeof value !== "string" || !hex.is.test(value) || (field.lengths && !field.lengths.includes(value.length / 2)))
+                    throw new TextRefusal(`${where}: ${field.what} is hex text, ${hex.said}${field.lengths ? `, of ${sizes(field.lengths)} bytes` : ""}`);
+                return bytesOfHex(value);
+            case "child":
+                if (typeof value !== "string" || !DECIMAL.test(value) || BigInt(value) > MOST_CHILD) throw new TextRefusal(`${where}: a child is a decimal number from 1 to 2^64 - 1`);
+                return BigInt(value);
+            case "list":
+                // (What is no list is the vault's to refuse: how many items a request holds is its rule.)
+                return Array.isArray(value) ? value.map((item, at) => turn(field.of, item, `${where}[${at}]`)) : value;
+            case "members":
+                return each(field.of, value, (inner, member, name) => turn(inner, member, `${where}.${name}`));
+        }
+    };
+    return turn;
 };
 /** (A member that is not there, undefined or null, is passed by: which members a request must have is the vault's rule.) */
 const each = (fields: Record<string, Field>, value: unknown, turn: (field: Field, value: unknown, name: string) => unknown): unknown => {
@@ -176,17 +216,15 @@ const each = (fields: Record<string, Field>, value: unknown, turn: (field: Field
     for (const [name, field] of Object.entries(fields)) if (out[name] !== undefined && out[name] !== null) out[name] = turn(field, out[name], name);
     return out;
 };
-const fieldsOf = (op: unknown): { request?: Record<string, Field>; answer?: Record<string, Field> } | undefined =>
-    typeof op === "string" && Object.prototype.hasOwnProperty.call(KS_FIELDS, op) ? (KS_FIELDS as Record<string, { request?: Record<string, Field>; answer?: Record<string, Field> }>)[op] : undefined;
 
 /**
  * The request as the message carries it: every member the table names, from its hex or its decimal. A new object;
  * the one handed in is not changed. THROWS A `TextRefusal` where a member the table names is not that member's
- * text: the door answers its caller with it and posts nothing.
+ * text: the door answers its caller with it and posts nothing. `hex`: how the door's protocol writes hex.
  */
-export const toWire = (request: Record<string, unknown>): Record<string, unknown> => {
-    const fields = fieldsOf(request.op)?.request;
-    return fields ? (each(fields, request, sent) as Record<string, unknown>) : { ...request };
+export const toWire = (request: Record<string, unknown>, hex: HexText = SMALL_LETTERS): Record<string, unknown> => {
+    const fields = rowOf(request)?.request;
+    return fields ? (each(fields, request, sent(hex)) as Record<string, unknown>) : { ...request };
 };
 
 /** A byte member of an answer as text, read as strictly as the vault reads a request; undefined: it is not what the table says. */
@@ -207,12 +245,12 @@ const said = (field: Field, value: unknown): unknown => {
 };
 
 /**
- * An answer as the door's protocol has it: every member the table names, as hex. A MEMBER THAT SHOULD BE BYTES AND
- * IS NOT (text; bytes of another size) IS LEFT OUT, never converted: whoever reads the answer then says it was not
- * understood, in its own words.
+ * The answer to `request` as the door's protocol has it: every member the table names, as hex in small letters. A
+ * MEMBER THAT SHOULD BE BYTES AND IS NOT (text; bytes of another size) IS LEFT OUT, never converted: whoever reads
+ * the answer then says it was not understood, in its own words.
  */
-export const fromWire = (op: string, value: unknown): unknown => {
-    const fields = fieldsOf(op)?.answer;
+export const fromWire = (request: unknown, value: unknown): unknown => {
+    const fields = rowOf(request)?.answer;
     if (!fields || typeof value !== "object" || value === null || Array.isArray(value)) return value;
     const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
     for (const [name, field] of Object.entries(fields)) {
@@ -257,3 +295,11 @@ const walk = (value: unknown, where: string, above: object[]): unknown => {
  * own size. Throws a refusal in words where the message holds what cannot be made so; then nothing of it is posted.
  */
 export const forPost = <T>(message: T): T => walk(message, "the message", []) as T;
+
+/**
+ * THE WORDS FOR A MESSAGE THAT WAS NOT POSTED, for the one who asked. The walk's own refusal is said as it is: it
+ * names the member and never repeats a value. WHERE THE BROWSER REFUSED THE POST the words are this file's: the walk
+ * lets a plain value through, and a function or a symbol is one that no browser copies to another window; what the
+ * browser says of it may repeat the value, and is not passed on.
+ */
+export const notPosted = (refusal: unknown): string => (refusal instanceof WireRefusal ? refusal.message : "the message cannot be copied to another window, and nothing was posted");

@@ -170,8 +170,8 @@ const SIGNED_ELSEWHERE = "signed-elsewhere";
 const ERASE_KEPT = "erase-kept";
 /** What a page is told of its reading of the record under a supervisor that has no such call (the page library's own words for it). */
 export const NO_SIGNED_CALL = "this supervisor has no call that reads the log of what was sent";
-/** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
-const SEAL_HEX = 2 * (2 * 262_144 + 256);
+/** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`: a sealed block of the most bytes), as hex. */
+const SEAL_HEX = 2 * 262_181;
 /** Not done by the vault: `code` is the supervisor's word for why ("locked", "another-account", "refused", "unavailable"). */
 export class SealError extends Error {
     constructor(readonly code: string, message: string) {

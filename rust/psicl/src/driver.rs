@@ -912,6 +912,9 @@ impl OwnActions {
 pub struct Signed {
     /// The broker's number of the plugin's call it answers.
     id: u64,
+    /// The terminal it was signed for, where there is one: whose bar marks
+    /// that it was sent ([`Terminal::sent`]).
+    seat: Option<SeatId>,
     /// The signed transaction, packed: what is pushed, byte for byte.
     bytes: Vec<u8>,
     /// The block it is to be tried at or after ([`Driver::push_after`]),
@@ -1588,6 +1591,12 @@ pub struct Terminal {
     /// until the terminal's screen takes them for its bars. (A terminal
     /// with no screen has each written to its error stream at once.)
     pub acted: VecDeque<crate::background::Told>,
+    /// A TRANSACTION SIGNED FOR THIS TERMINAL WAS SENT, and what the node
+    /// made of it is known ([`Driver::push_ended`]: applied, or sent and
+    /// refused): until the terminal's screen takes it for the mark on its
+    /// bar. One that was refused before it was sent never sets it. It says
+    /// that one was sent and not how many: a notice, not a record.
+    pub sent: bool,
     /// The one pending wake of each view here ([`Driver::wake`]): which it
     /// is, and its timer.
     wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
@@ -6085,6 +6094,7 @@ impl Driver {
         });
         self.push_signed(Signed {
             id,
+            seat,
             bytes: signed,
             after,
             txid,
@@ -6119,16 +6129,25 @@ impl Driver {
     /// a refusal, "not tried" is said as that, and neither is sent again
     /// (see `NOT_TRIED`). One sent in the background has its person told
     /// here, as every end of one is told ([`Driver::transaction_ended`]).
+    ///
+    /// IT WAS SENT, WHATEVER THE NODE MADE OF IT: the terminal it was
+    /// signed for is left the mark for its bar ([`Terminal::sent`]). Every
+    /// transaction that was sent ends here and nowhere else, and one that
+    /// was refused before it was sent never comes here.
     fn push_ended(&mut self, signed: Signed, answer: Result<crate::node::PushAnswer>) {
         use crate::node::PushAnswer;
         let Signed {
             id,
+            seat,
             txid,
             refused_key,
             whose,
             first,
             ..
         } = signed;
+        if let Some(terminal) = seat.and_then(|seat| self.terminals.get_mut(&seat)) {
+            terminal.sent = true;
+        }
         if let Ok(PushAnswer::NotTried(words) | PushAnswer::NoSession(words)) = &answer {
             crate::dev_log(&format!(
                 "transaction {}: NOT TRIED by the node, and not sent again: {words}",
@@ -8190,6 +8209,112 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    /// A TRANSACTION THAT WAS SENT MARKS THE BAR OF THE TERMINAL IT WAS
+    /// SIGNED FOR, AND OF NO OTHER; ONE THAT WAS NOT SENT MARKS NONE. Alice
+    /// signs two at terminal 2, one after the other:
+    ///
+    /// 1. her record holds nothing beside her key: the plugin is told so,
+    ///    nothing is pushed, and no terminal has a mark;
+    /// 2. the next is signed and pushed, and the node refuses it. It was
+    ///    SENT all the same (sent and refused is sent): terminal 2 has the
+    ///    mark, and terminal 1, where a view of the same app is open, has
+    ///    none.
+    ///
+    /// What each terminal's screen makes of it is on its bar: the up arrow
+    /// before the account at terminal 2, the bar's line at terminal 1.
+    ///
+    /// THE FAULTS: the mark never left at a push's end; the mark left where
+    /// a transaction comes to be signed, sent or not; the mark left for
+    /// every terminal there is; a mark that is not the line's one cell.
+    #[tokio::test]
+    async fn a_sent_transaction_marks_the_bar_of_the_terminal_it_was_signed_for_and_one_not_sent_marks_none(
+    ) {
+        let (mut driver, shop, _one, _two, home) = two_terminals("sent-mark");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let key = driver.vault.public_key("alice").unwrap();
+        let story = Story::default();
+        let another = crate::checker::tests::pem(&crate::checker::tests::r1(0x22));
+        let (node, requests) = a_node_that_tells(
+            &story,
+            crate::node::tests::a_signing_head(),
+            vec![
+                // (The first: her key is the owner key, with nothing beside
+                // it; the active key is another, with its checker.)
+                crate::checker::tests::record(
+                    crate::checker::tests::pair_hash(&key, [0; 32]),
+                    crate::checker::tests::pair(&another, "code A"),
+                    Vec::new(),
+                ),
+                crate::checker::tests::record_holding(&key, "code B"),
+            ],
+            vec![crate::checkers::tests::no_such_path()],
+            psibase::NAMES_NO_BLOCK.to_string(),
+        )
+        .await;
+        driver.node = node;
+        let pushes = |requests: &std::sync::Mutex<Vec<Vec<u8>>>| {
+            let all = requests.lock().unwrap();
+            all.iter()
+                .filter(|request| request.starts_with(b"POST /push_transaction"))
+                .count()
+        };
+        // (Which terminals have the mark: 1, 2.)
+        let marks = |driver: &Driver| (driver.term(1).sent, driver.term(2).sent);
+
+        // 1. REFUSED BEFORE IT WAS SENT: no mark.
+        let first = alice_signs_one(&mut driver, &mall, &shop, 12, 52).await;
+        assert_eq!(
+            (pushes(&requests), first.as_str(), marks(&driver)),
+            (
+                0,
+                "the network holds no checker beside alice's owner key: nothing was signed",
+                (false, false)
+            )
+        );
+        // 2. SENT, AND REFUSED BY THE NODE: the mark, for the terminal it
+        // was signed for.
+        let second = alice_signs_one(&mut driver, &mall, &shop, 13, 53).await;
+        assert_eq!(
+            (pushes(&requests), second, marks(&driver)),
+            (
+                1,
+                failure(kind::CHAIN, psibase::NAMES_NO_BLOCK),
+                (false, true)
+            )
+        );
+        // ON THE BARS, as each terminal's screen takes it at its next turn.
+        // (No app is in front: the bar says `home`. The trial of the key is
+        // none of this test's.)
+        let bar = |driver: &mut Driver, seat: SeatId| {
+            let answered = renewal::KeyTrial::Answered;
+            let mut screen = crate::tui::App::new(
+                driver,
+                seat,
+                false,
+                Vec::new(),
+                answered,
+                "psibase.test",
+                (100, 20),
+            );
+            screen.settle(driver);
+            let text = screen.grid(driver).to_text();
+            let first = text.lines().next().unwrap_or_default().trim();
+            first
+                .split(" @ psibase.test")
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert_eq!(
+            (bar(&mut driver, 1), bar(&mut driver, 2)),
+            (
+                "psicl  home │ alice".to_string(),
+                "psicl  home ↑ alice".to_string()
+            )
+        );
     }
 
     /// AFTER A PUSH REFUSED FOR ITS SEQUENCE, THE NEXT TRANSACTION IS SIGNED

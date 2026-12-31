@@ -170,7 +170,7 @@ fi
 export PSIBASE_CA
 echo "tools:   $TOOLS   node: $PSINODE_BIN"
 
-# psicl, the vault's module and the modules `--dev` names: one build.
+# psicl, the vault's module and this tree's modules that `--dev` names: one build.
 TARGET=${PSICL_TARGET:-$WORK/target}
 APPS="$WORK/apps"
 echo "build:   rust/psicl/dev-build.sh into $APPS (cargo in $TARGET), log $WORK/logs/dev-build.log"

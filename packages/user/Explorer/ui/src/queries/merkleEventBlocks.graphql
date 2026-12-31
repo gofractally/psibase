@@ -1,0 +1,3 @@
+query($before: Int, $maxBlocks: Int) {
+  merkleEventBlocks(before: $before, maxBlocks: $maxBlocks) { blocks { blockNum id time producer eventMerkleRoot } scanned { first last hasOlder } }
+}

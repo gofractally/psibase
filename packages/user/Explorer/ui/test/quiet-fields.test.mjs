@@ -1,5 +1,5 @@
-// Explorer's search is nobody's sign-in to a browser: what the page's source says of it. (This package has no unit
-// test setup: Node's own runner reads the sources.)
+// Explorer's search is nobody's sign-in to a browser: what the page's source says of it. (Node's own runner reads
+// the sources.)
 //   node --test packages/user/Explorer/ui/test/quiet-fields.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

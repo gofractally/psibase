@@ -96,7 +96,7 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   page or view there is taken for it. One let go of before any answer, and one the node
   ended, count nothing. WHICH of the app's next subscriptions a host holds:
   after one the node refused, one whose query could not be made ready, and a guest's, every
-  one, whatever it asks. After one its plugin let go of within a second of its answer, only
+  one, whatever it asks. After one its plugin let go of within a second of its FIRST answer, only
   THE SAME QUERY asked again (the request as the plugin made it, content type and body,
   compared exactly): that answer was of no use to the plugin, and the same question would
   get the same. A DIFFERENT query is passed on at once and is no failure: a plugin that
@@ -104,7 +104,30 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   one more part, and lets go of the one before, answered a moment ago and of use. So that a
   plugin which changes its query in every turn does not ask the node in every turn, the
   eighth short-lived one in a row (`SHORT_ROW`) holds the app's next ones whatever they
-  ask; one that was kept for a second ends the row. A replacement by a query not yet let go
+  ask. WHAT ENDS the row, and with it the count of those that came to nothing (the two end
+  together): the end of the plugin's instance, and otherwise only a subscription of the
+  app's that was ANSWERED AFTER the last of them (its first answer, strictly later by the
+  host's clock) and kept for a second since that answer, and only while no subscription
+  call of the app's is held. The browser host looks at each head (at each one that is
+  still followed when its turn comes), when such a one is let go of, and when one ends at
+  the socket (the app's newer subscription took its place, or the socket ended it). One
+  that stood before says nothing of what came to nothing after it, neither by an update
+  nor by an answer the node gives it again. So the wait is a least time, the count grows
+  where the next one comes to nothing too, and a plugin that pauses and subscribes anew is
+  held: UNLESS a subscription of its own was answered after them and kept in between, and
+  the host looked at it in one of those three ways once it was kept, while no call of the
+  app's was held. Then the row and the count ended, and whatever the plugin subscribes to
+  next is passed on at once, however often, until one of the app's comes to nothing
+  again; a query that cannot be made ready, or that the node refuses, does so in a later
+  turn of the host, so every one asked for in the turn before was passed on. So a query
+  that keeps coming to nothing beside others that are answered and kept is let through,
+  without a person's moment, in at most one such stretch in a kept time (a second): what
+  is bounded is how often the row and the count end, not how often the plugin asks in
+  between. One that was kept (a second since its first answer, however lately the node
+  answered it again) and does not end them changes nothing when it is let go of: it is not
+  counted as short-lived either. One that ends at the socket is never counted as
+  short-lived, however soon after its answer.
+  A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
   nothing new and its page would go on saying it is live: it tells that app's pages the

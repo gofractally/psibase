@@ -44,7 +44,7 @@ import {
     publicPem,
     signDigest,
 } from "../../../Vault/ui/src/keystore-codec";
-import { bytesExactly } from "../../../Vault/ui/src/keystore-wire";
+import { EITHER_CASE, TextRefusal, bytesExactly, fromWire, isWalletRequest, toWire } from "../../../Vault/ui/src/keystore-wire";
 import { holdPluginClock } from "./component-loading/loader";
 import { guestBearerFor, requestSignIn } from "./guest-session";
 import {
@@ -910,6 +910,16 @@ export class Supervisor implements AppInterface {
      * writes: the frame below host:vault's own. It is the service whose
      * plugin, or whose page, called host:vault; nothing the caller passes
      * can name another. The account is the one that app is signed in as.
+     *
+     * THE JSON IS THIS INTERFACE'S, AND TEXT ENDS HERE. A request about the
+     * app's own keys (`public-key`, `extended-public`, `sign`) writes its
+     * bytes as hex, in either case: they are made bytes before the vault
+     * is asked (keystore-wire.ts `toWire`), and the public key and the
+     * signatures the vault answers as bytes are made hex before the JSON
+     * is written (`fromWire`). Hex that is not a member's is refused here
+     * as the vault refuses a request it cannot read, and nothing is
+     * asked. Only those three are turned: any other request goes as it
+     * came. (The extended key is answered as its standard text.)
      */
     vaultCall(request: string): string {
         assertTruthy(this.context, "Uninitialized call context");
@@ -927,7 +937,18 @@ export class Supervisor implements AppInterface {
 
         const key = `${service}\n${account}\n${request}`;
         const answer = this.vaultAnswers.get(key);
-        if (!answer) throw new VaultSignal(key, service, account, JSON.parse(request));
+        const asked = JSON.parse(request) as Record<string, unknown>;
+        const wallet = isWalletRequest(asked);
+        if (!answer) {
+            let message = asked;
+            try {
+                if (wallet) message = toWire(asked, EITHER_CASE);
+            } catch (e) {
+                if (!(e instanceof TextRefusal)) throw e;
+                return JSON.stringify({ ok: false, code: e.code, message: e.message });
+            }
+            throw new VaultSignal(key, service, account, message);
+        }
         // In a browser that keeps the vault's storage apart under each app,
         // the vault's frame here has the account's keys only once the
         // vault's own page placed them (gofractally/psibase#2334, "keys in
@@ -951,7 +972,8 @@ export class Supervisor implements AppInterface {
                 value: { ...(answer.value as object), account: named.account, page: named.page },
             });
         }
-        return JSON.stringify(answer);
+        // (The kept answer holds its bytes as bytes: a typed array written as JSON is no hex.)
+        return JSON.stringify(wallet && answer.ok ? { ...answer, value: fromWire(asked, answer.value) } : answer);
     }
 
     requestPrompt(): never {
@@ -1974,9 +1996,9 @@ export class Supervisor implements AppInterface {
         // (Found by the check's own walk, `publicationSuffix`, of the same numbers: the two never read a suffix differently.)
         const { publicationSuffix } = await import("./host/consent");
         if (publicationSuffix(transaction.actions, page.number) === 0) return undefined;
-        // (`ownKeysOf` reads the keys as hex, to be compared with what the transaction publishes: the door turns the answers' bytes, ./vault-door.ts.)
-        const [{ ownKeysOf }, { hostAsksInText }] = await Promise.all([import("./host/app-keys"), import("./vault-door")]);
-        return ownKeysOf((request) => hostAsksInText({ ...request, account: user }), page.name);
+        // (`ownKeysOf` reads the keys as the bytes the vault answers, to be compared with what the transaction publishes.)
+        const { ownKeysOf } = await import("./host/app-keys");
+        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), page.name);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as

@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { runInNewContext } from "node:vm";
+
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
-import { MAX_INPUT, MAX_RECORDS, pack, unpack } from "./sealed/module";
+import { MAX_INPUT, MAX_MODULE, MAX_RECORDS, pack, unpack } from "./sealed/module";
 import { fillRandom, serveRunner } from "./sealed/runner-core";
 import { CALLS, RUN, libraryName, sealedModule } from "./sealed/wasm.testkit";
 import { openVault } from "./vault.testkit";
@@ -211,6 +213,59 @@ describe("a sealed run", () => {
         await expect(ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: "00", method: "wrap", records: [], args: "" })).rejects.toMatchObject(atTheDoor);
         await expect(run("alice", "wrap", ["xyz"], "")).rejects.toMatchObject(atTheDoor);
         await expect(run("alice", "wrap", [], "0")).rejects.toMatchObject(atTheDoor);
+    });
+
+    describe("A MODULE'S BYTES, AND A LIBRARY'S, ARE READ AS EVERY OTHER BYTE MEMBER IS", () => {
+        /** How a request ended: `NOT REFUSED`, or the code and the words it was refused with. */
+        const words = (asked: Promise<unknown>) =>
+            asked.then(
+                () => "NOT REFUSED",
+                (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`,
+            );
+        const withModule = (module: unknown) => ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module, method: "wrap", records: [], args: text("x") });
+        const withModuleAnd = (libraries: unknown) => ks({ op: "ks/sealed-run", account: "alice", app: "notes", hash: HASH, module: MODULE.slice(), libraries, method: "wrap", records: [], args: text("x") });
+        const withLibrary = (library: unknown) => withModuleAnd([library]);
+        /** The module's bytes in an array made in another realm, as a message's is that another window heard: `instanceof` says no of it. */
+        const elsewhere = () => runInNewContext(`new Uint8Array(${JSON.stringify(Array.from(MODULE))})`) as Uint8Array;
+
+        it("a module as text (its own hex), as a list of numbers, as a bare buffer and as nothing is refused in the reader's words, and no bytes are made of it", async () => {
+            expect([await words(withModule(hex(MODULE))), await words(withModule(Array.from(MODULE))), await words(withModule(MODULE.slice().buffer)), await words(withModule(null))]).toEqual([
+                "invalid-input: a module is text: it is sent as bytes",
+                "invalid-input: a module is not bytes",
+                "invalid-input: a module is an ArrayBuffer: it is sent as a Uint8Array",
+                "invalid-input: a module is not bytes",
+            ]);
+        });
+
+        it("a library the same", async () => {
+            expect([await words(withLibrary(hex(MODULE))), await words(withLibrary(Array.from(MODULE))), await words(withLibrary(MODULE.slice().buffer)), await words(withLibrary(null))]).toEqual([
+                "invalid-input: a library is text: it is sent as bytes",
+                "invalid-input: a library is not bytes",
+                "invalid-input: a library is an ArrayBuffer: it is sent as a Uint8Array",
+                "invalid-input: a library is not bytes",
+            ]);
+        });
+
+        it("a module of no bytes, and of a byte more than the most, is refused by its bound", async () => {
+            const bound = `invalid-input: a module is 1 to ${MAX_MODULE} bytes`;
+            expect([await words(withModule(new Uint8Array(0))), await words(withModule(new Uint8Array(MAX_MODULE + 1)))]).toEqual([bound, bound]);
+        });
+
+        it("a library of no bytes, and of a byte more than the most, is refused by the libraries' bound, as what is no list of them is", async () => {
+            const bound = `invalid-input: the libraries are at most 4 modules of 1 to ${MAX_MODULE} bytes`;
+            expect([await words(withLibrary(new Uint8Array(0))), await words(withLibrary(new Uint8Array(MAX_MODULE + 1))), await words(withModuleAnd(MODULE.slice()))]).toEqual([bound, bound, bound]);
+        });
+
+        it("A MODULE IN AN ARRAY OF ANOTHER WINDOW IS THE BYTES IT IS: it is run", async () => {
+            const module = elsewhere();
+            // THE FAULT: a reader that asks `instanceof`.
+            expect([module instanceof Uint8Array, (await withModule(module)).sealed.length]).toEqual([false, 1]);
+        });
+
+        it("a library in an array of another window the same", async () => {
+            const library = elsewhere();
+            expect([library instanceof Uint8Array, (await withLibrary(library)).sealed.length]).toEqual([false, 1]);
+        });
     });
 
     it("takes the opened input up to its most, the count and each record's length counted in", async () => {

@@ -18,13 +18,18 @@
 // NOBODY IS ASKED ANYTHING: a vault that is locked answers so, and the page keeps its device's copy.
 // This file imports nothing of the browser: `sealWhose` and `sealAnswer` are pure.
 
+import { MAX_SEALED } from "../../../../Vault/ui/src/sealed-data";
 import { keysRefusal } from "./acting";
 import { DOCK_APP } from "./origin";
 
 /** The most data sealed in one call, in bytes: the vault's own (Vault session.ts). */
 export const SEAL_CAP = 262_144;
-/** The most a sealed thing is, in bytes: the vault writes the sealed bytes as hex in a small pjson wrapping (Vault session.ts `openBytes`). */
-export const SEALED_CAP = 2 * SEAL_CAP + 256;
+/**
+ * The most a sealed thing is, in bytes: the vault writes ONE PACKED RECORD, and this is the largest one. It comes
+ * from where the record is declared (Vault ui sealed-data.ts `MAX_SEALED`, which the format library works out of the
+ * record), so nothing is added by hand here.
+ */
+export const SEALED_CAP = MAX_SEALED;
 const NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const HEX = /^(?:[0-9a-f]{2})*$/;
 

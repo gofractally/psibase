@@ -417,6 +417,13 @@ psibase_page_queries(Producers_js
     QUERIES ${PRODUCERS_DIR}/ui/src/queries
     OUT ${PRODUCERS_DIR}/ui/src/generated
 )
+set(EXPLORER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer)
+psibase_page_queries(Explorer_js
+    SCHEMA ${EXPLORER_DIR}/client-plugin/api/schema.bin
+    SDL ${EXPLORER_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${EXPLORER_DIR}/ui/src/queries
+    OUT ${EXPLORER_DIR}/ui/generated
+)
 psibase_page_queries(Supervisor_js SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/schema.bin QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/queries OUT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/src/generated)
 
 # The example and test of the step above (tools/page-queries-example): a

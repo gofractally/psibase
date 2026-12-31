@@ -63,16 +63,16 @@ const vault = (request: AppKeyRequest): AppKeySaid => {
     if (request.op === "ks/own") {
         const inner = request.request;
         if (inner.op === "status") return { ok: true, value: { state: "unlocked" } };
-        if (inner.op === "extended-public") return { ok: true, value: { key: "0488b21e" + "55".repeat(74) } };
-        if (inner.op === "sign") return { ok: true, value: { signatures: inner.items.map(() => "cd".repeat(64)) } };
+        if (inner.op === "extended-public") return { ok: true, value: { key: new Uint8Array(78).fill(0x55) } };
+        if (inner.op === "sign") return { ok: true, value: { signatures: inner.items.map(() => new Uint8Array(64).fill(0xcd)) } };
         if (inner.op === "list-imported") return { ok: true, value: { names: ["imported/1"] } };
         return { ok: true, value: { ticket: "t1" } };
     }
-    if (request.op === "ks/app-pub") return { ok: true, value: { key: "02" + "11".repeat(32) } };
-    if (request.op === "ks/app-xpub") return { ok: true, value: { key: "02" + "11".repeat(64) } };
-    if (request.op === "ks/app-sign") return { ok: true, value: { signatures: request.items.map(() => "cd".repeat(64)) } };
-    if (request.op === "ks/app-decap") return { ok: true, value: { secrets: request.items.map(() => "ee".repeat(32)) } };
-    if (request.op === "ks/key-answer") return { ok: true, value: { answer: request.ask.slice(0, 32) + "ab".repeat(50) } };
+    if (request.op === "ks/app-pub") return { ok: true, value: { key: Uint8Array.of(2, ...new Uint8Array(32).fill(0x11)) } };
+    if (request.op === "ks/app-xpub") return { ok: true, value: { key: Uint8Array.of(2, ...new Uint8Array(64).fill(0x11)) } };
+    if (request.op === "ks/app-sign") return { ok: true, value: { signatures: request.items.map(() => new Uint8Array(64).fill(0xcd)) } };
+    if (request.op === "ks/app-decap") return { ok: true, value: { secrets: request.items.map(() => new Uint8Array(32).fill(0xee)) } };
+    if (request.op === "ks/key-answer") return { ok: true, value: { answer: Uint8Array.of(...request.ask.subarray(0, 16), ...new Uint8Array(50).fill(0xab)) } };
     return { ok: false, code: "invalid-input" };
 };
 
