@@ -222,7 +222,14 @@ namespace SystemService
       /// hashed ID. Numbered subaccounts inherit their parent's spelling.
       bool newNamed(std::string name, psibase::AccountNumber authService, NewAccountMode mode);
 
-      /// Used to update the auth service used by an account
+      /// Makes `authService` the auth service of the sender. In this
+      /// order: `setAuthServ` refuses a sender that has no row; then
+      /// refuses `accounts` as the auth service; then refuses an auth
+      /// service that has no row ("unknown auth service"), before that
+      /// service is asked anything; then asks it (`canAuthUserSys`).
+      ///
+      /// That is the service that is packed (service-rs). Accounts.cpp
+      /// lacks the second and the third refusal: TODO(cpp-catch-up) there.
       void setAuthServ(psibase::AccountNumber authService);
 
       /// Returns data about an account from the accounts table

@@ -163,6 +163,11 @@ mod service {
         unimplemented!()
     }
 
+    /// Makes `authService` the auth service of the sender. In this
+    /// order: `setAuthServ` refuses a sender that has no row; then
+    /// refuses `accounts` as the auth service; then refuses an auth
+    /// service that has no row ("unknown auth service"), before that
+    /// service is asked anything; then asks it (`canAuthUserSys`).
     #[action]
     fn setAuthServ(authService: AccountNumber) {
         unimplemented!()
