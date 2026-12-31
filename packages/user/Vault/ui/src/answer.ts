@@ -71,17 +71,23 @@ const OWN_OPS = ["status", "extended-public", "sign", "list-imported", "export-t
 
 /** The table of keystore-wire.ts: which member of a wallet's request is bytes, and of which size. */
 const ITEM = WALLET_FIELDS.sign.request.items.of.of;
+/** Whether `value` can have members at all: what a key and a signing item are read from. */
+const hasMembers = (value: unknown): boolean => typeof value === "object" && value !== null;
 /**
  * The key a request names. ITS BYTES ARE READ AS BYTES, by the key store's one reader (keystore.ts `bytesOf`): text
- * is refused in words and never converted, each is held to its size, and each is a new array of its own.
+ * is refused in words and never converted, each is held to its size, and each is a new array of its own. A REQUEST
+ * THAT NAMES NO KEY (none, or what has no members) IS REFUSED HERE, in these words.
  */
-const refOf = (wire: WireRef): KeyRef => ({
-    seed: wire.seed,
-    suite: wire.suite,
-    path: wire.path,
-    tweak: wire.tweak === undefined ? undefined : bytesOf(ITEM.key.of.tweak, wire.tweak),
-    expected: wire.expected === undefined ? undefined : bytesOf(ITEM.key.of.expected, wire.expected),
-});
+const refOf = (wire: WireRef): KeyRef => {
+    if (!hasMembers(wire)) throw new VaultError("invalid-input", "the key is not named");
+    return {
+        seed: wire.seed,
+        suite: wire.suite,
+        path: wire.path,
+        tweak: wire.tweak === undefined ? undefined : bytesOf(ITEM.key.of.tweak, wire.tweak),
+        expected: wire.expected === undefined ? undefined : bytesOf(ITEM.key.of.expected, wire.expected),
+    };
+};
 
 /**
  * A WALLET'S REQUEST WITH EVERY BYTE MEMBER READ: the key's, and what each item signs. `answer` does this BEFORE a
@@ -98,11 +104,12 @@ const readOf = (request: Op): Op => {
                 throw new VaultError("invalid-input", `at most ${MAX_ITEMS} signatures at once`);
             return {
                 ...request,
-                items: request.items.map((item) =>
-                    item.kind === "ecdsa"
+                items: request.items.map((item) => {
+                    if (!hasMembers(item)) throw new VaultError("invalid-input", "an item names its key and what it signs");
+                    return item.kind === "ecdsa"
                         ? { kind: "ecdsa" as const, key: refOf(item.key), digest: bytesOf(ITEM.digest, item.digest) }
-                        : { kind: "schnorr" as const, key: refOf(item.key), message: bytesOf(ITEM.message, item.message) },
-                ),
+                        : { kind: "schnorr" as const, key: refOf(item.key), message: bytesOf(ITEM.message, item.message) };
+                }),
             };
         default:
             return request;

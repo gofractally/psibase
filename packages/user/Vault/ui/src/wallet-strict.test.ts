@@ -2,7 +2,8 @@
 // A WALLET'S REQUESTS ARE READ AS BYTES (answer.ts `readOf`, by the table of keystore-wire.ts `WALLET_FIELDS`), ON
 // BOTH ROADS: asked by the app itself (what Supervisor posts for the older plugin interface, `host:vault`), and asked
 // by Supervisor's host for the app's client plugin (`ks/own`). For every member that is bytes, what is NOT that is
-// refused as `invalid-input`, in words that name the member, BEFORE a grant or the vault is opened.
+// refused as `invalid-input`, in words that name the member, BEFORE a grant or the vault is opened. So is a request
+// that names no key, and a signing item that has no members.
 //
 // The browser here keeps nothing: no vault was ever made in it. So a request that got as far as the vault's keys is
 // answered `locked`, which is what each request below is answered once it is well formed; and what is refused as
@@ -92,6 +93,29 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
         const bare = { seed: "bitcoin", suite: "bip39-bip32-k1-v1", path: [1, 2] };
         expect(await ending(ask({ op: "extended-public", key: bare }))).toBe("locked: the vault is locked");
         expect(await ending(ask({ op: "sign", items: [{ kind: "ecdsa", key: { ...bare, tweak: undefined, expected: undefined }, digest: B(32) }] }))).toBe("locked: the vault is locked");
+    });
+
+    const ITEM = SIGN.items[0];
+    /** Requests that name no key: none at all, or what has no members. */
+    const NO_KEY: [name: string, request: Record<string, unknown>][] = [
+        ["public-key with no key", { op: "public-key" }],
+        ["public-key whose key is null", { op: "public-key", key: null }],
+        ["extended-public with no key", { op: "extended-public" }],
+        ["extended-public whose key is text", { op: "extended-public", key: "bitcoin" }],
+        ["sign, the second item with no key", { op: "sign", items: [ITEM, { kind: "schnorr", message: B(32) }] }],
+        ["sign, the second item's key null", { op: "sign", items: [ITEM, { kind: "ecdsa", key: null, digest: B(32) }] }],
+    ];
+    it.each(NO_KEY.filter(([, request]) => has(String(request.op))))("%s: refused before the vault's keys, as `invalid-input` in the reader's own words", async (_name, request) => {
+        expect(await ending(ask(request))).toBe("invalid-input: the key is not named");
+    });
+
+    it.each([
+        ["null", null],
+        ["not there", undefined],
+        ["text", "sign"],
+        ["a number", 7],
+    ])("sign, an item that is %s beside one that is well formed: refused before the vault's keys, as `invalid-input` in the reader's own words", async (_what, item) => {
+        expect(await ending(ask({ op: "sign", items: [ITEM, item] }))).toBe("invalid-input: an item names its key and what it signs");
     });
 
     it("what is no list of at most 256 items is refused before that too; 256 are read", async () => {

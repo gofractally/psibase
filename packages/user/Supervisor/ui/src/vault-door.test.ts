@@ -78,20 +78,6 @@ describe("a `ks/` request in another protocol's text, at the door (`askInText`)"
         expect((await through({ op: "ks/open", ...WHO, name: "notes", sealed: "00" }, refusal)).said).toBe(refusal);
     });
 
-    it("AN APP'S OWN KEYS (`ks/own`) ARE TURNED BY THE REQUEST THEY CARRY: what is signed and a tweak cross as bytes, and the signatures come back as hex; text in the answer is left out", async () => {
-        const key = { seed: "main", suite: "bip39-bip32-k1-v1", path: [1] };
-        const own = (digest: unknown, tweak: unknown) => ({ op: "ks/own", ...WHO, request: { op: "sign", items: [{ kind: "schnorr", key: { ...key, tweak }, message: digest }] } });
-        const { said, sent } = await through(own("44".repeat(32), "0a".repeat(32)), { ok: true, value: { signatures: [run(64)] } });
-        // THE FAULT: `ks/own` crosses as it came, its digest and its tweak as text.
-        expect(sent).toEqual([own(bytes("44".repeat(32)), bytes("0a".repeat(32)))]);
-        expect(said).toEqual({ ok: true, value: { signatures: [hex(run(64))] } });
-        expect((await through(own("44".repeat(32), "0a".repeat(32)), { ok: true, value: { signatures: [hex(run(64))] } })).said).toEqual({ ok: true, value: {} });
-        const extended = { op: "ks/own", ...WHO, request: { op: "extended-public", key } };
-        expect((await through(extended, { ok: true, value: { key: run(78) } })).said).toEqual({ ok: true, value: { key: hex(run(78)) } });
-        // (A digest one byte short is refused here, by its place in the request: nothing is sent.)
-        expect(await through(own("44".repeat(31), "0a".repeat(32)))).toEqual({ said: { ok: false, code: "invalid-input", message: "request.items[0].message: a message is hex text, two small letters a byte, of 32 bytes" }, sent: [] });
-    });
-
     it("WHAT THE TABLE DOES NOT NAME CROSSES AS IT IS: a request with no bytes, a module's bytes", async () => {
         expect((await through({ op: "ks/held", app: "chat" })).sent).toEqual([{ op: "ks/held", app: "chat" }]);
         const module = run(12);

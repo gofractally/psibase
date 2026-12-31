@@ -363,7 +363,7 @@ describe("WHAT THE FRAME POSTS TO SUPERVISOR'S WINDOW: every typed array in it h
         expect(wrongWithTheLastPost(arraysIn(expected).length)).toEqual([]);
     });
 
-    it("the operations that answer bytes are these fifteen", () => {
+    it("the operations whose answers the case above runs over are these, by name: the ones the table says answer bytes", () => {
         expect(ANSWERS.map(([op]) => op).sort()).toEqual(["ks/account-keys", "ks/app-decap", "ks/app-pub", "ks/app-public", "ks/app-sign", "ks/app-xpub", "ks/child-public", "ks/key-answer", "ks/key-answer-open", "ks/key-ask", "ks/open", "ks/roots", "ks/seal", "ks/sealed-run", "ks/sign"]);
     });
 
