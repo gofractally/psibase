@@ -321,12 +321,13 @@ impl Query {
     /// An account a decision of the producers froze. None: no
     /// decision froze it (that nobody can act as an account is not
     /// this: an account may have been made so, and no decision
-    /// unfreezes it). The auth service the freeze took from it is
-    /// kept by the accounts service, whose own query lists the
-    /// frozen accounts with it, a page at a time
-    /// (`frozenAccounts(first: N)`: see `Frozen`); it has no read
-    /// by one account yet. Answered to any account that is signed
-    /// in.
+    /// unfreezes it). The hold is a mark in the account's own row,
+    /// which the accounts service keeps; the account's auth
+    /// service stays what it was. That service's own query lists
+    /// the frozen accounts, each with its auth service, a page at
+    /// a time (`frozenAccounts(first: N)`: see `Frozen`); it has
+    /// no read by one account yet. Answered to any account that
+    /// is signed in.
     ///
     /// - `account`: the account asked about.
     // (Never held: the service's to answer.)

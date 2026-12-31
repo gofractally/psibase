@@ -390,12 +390,13 @@ fn a_table_row() {
         authSequence: 3,
         txSequence: 5,
         fullName: psibase::pack_account_name("alice"),
+        state: psibase::services::accounts::HELD,
     };
-    let text = r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5,"fullName":"27293587024678689474868987983856402432"}"#;
+    let text = r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5,"fullName":"27293587024678689474868987983856402432","state":1}"#;
     pinned(&row, text);
     assert_eq!(
         reread::<Account>(
-            r#"{"accountNum":"alice","authService":"auth-sig","authSequence":"3","txSequence":5,"fullName":"27293587024678689474868987983856402432"}"#
+            r#"{"accountNum":"alice","authService":"auth-sig","authSequence":"3","txSequence":5,"fullName":"27293587024678689474868987983856402432","state":1}"#
         ),
         text
     );

@@ -324,6 +324,78 @@ fn what_a_former_auth_service_said_is_not_answered(
     Ok(())
 }
 
+// A HOLD STOPS ACTING, NOT READING, AND TAKES NOTHING OF THE ACCOUNT'S.
+// While the accounts service holds alice (`accounts::freeze`) her auth
+// service is still hers: nobody clears a role it told, and the roles are
+// answered as before. Alice sends nothing, and still reads: the sign-in
+// she made before the hold goes on, and she signs in anew.
+//
+// FAULT: an account held by giving it another auth service, or by moving
+// its `authSequence` (a stranger then clears every role the account's
+// auth service told, and the release finds none; her sign-ins end); or a
+// held account refused a sign-in.
+#[psibase::test_case(packages("Roles", "AuthDelegate"))]
+fn a_hold_leaves_the_accounts_roles_and_its_sign_ins(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    accounts_on_auth_any(&chain);
+    for (user, account) in [(BOB, ALICE), (CAROL, ALICE), (ALICE, ERIN)] {
+        Wrapper::push_from(&chain, ANY)
+            .tell(user, account, APPROVE)
+            .get()?;
+    }
+    let told_rows = rows(&chain);
+    assert_eq!(told_rows.len(), 3);
+    let hers = vec![role(ERIN, ANY, "approve")];
+    assert_eq!(roles(&chain, ALICE), hers);
+    // A sign-in of alice from before the hold, and what it reads.
+    let session = chain.login(ALICE, Wrapper::SERVICE).unwrap();
+    let read_as_before = || -> serde_json::Value {
+        chain.finish_block();
+        let query =
+            format!(r#"query {{ rolesOf(who: "{ALICE}") {{ account authService level owned }} }}"#);
+        chain
+            .graphql_auth(Wrapper::SERVICE, &query, &session)
+            .unwrap()
+    };
+    let before = read_as_before();
+    assert_eq!(before["data"]["rolesOf"].as_array().map(Vec::len), Some(1));
+
+    accounts::Wrapper::push(&chain)
+        .freeze(vec![ALICE], None)
+        .get()?;
+    // She sends nothing.
+    accounts::Wrapper::push_from(&chain, ALICE)
+        .setAuthServ(ANY)
+        .match_error("alice is held")?;
+    // Nobody clears what her auth service told, and it is answered.
+    for sender in [DAVE, ANY, accounts::SERVICE] {
+        Wrapper::push_from(&chain, sender)
+            .clear(ALICE, ANY, 10)
+            .match_error(STILL)?;
+    }
+    assert_eq!(rows(&chain), told_rows);
+    // (bob's own, and erin's through alice)
+    assert_eq!(
+        roles(&chain, BOB),
+        vec![role(ALICE, ANY, "approve"), role(ERIN, ANY, "approve")]
+    );
+    // She reads: by the sign-in she had, and by a new one.
+    assert_eq!(read_as_before(), before);
+    assert_eq!(roles(&chain, ALICE), hers);
+
+    accounts::Wrapper::push(&chain)
+        .unfreeze(vec![ALICE], None)
+        .get()?;
+    assert_eq!(rows(&chain), told_rows);
+    assert_eq!(read_as_before(), before);
+    assert_eq!(roles(&chain, ALICE), hers);
+    accounts::Wrapper::push_from(&chain, ALICE)
+        .setAuthServ(ANY)
+        .get()?;
+    Ok(())
+}
+
 /// What `user` is answered about itself, whole: each row as (account,
 /// auth service, level, owned, via), in the order answered, and whether
 /// the last row says that rows were left out.
