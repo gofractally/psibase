@@ -1040,6 +1040,93 @@ fn a_store_does_not_hand_out_a_row_whose_key_is_over_the_most() {
     assert!(two.page_info.has_next_page);
 }
 
+/// THE FAULT THIS CATCHES: a store that a host LOADED (a file another
+/// build wrote, or another program) taken as it is, with a table's name,
+/// a key or a row over its most in it. The calls hold what they are
+/// handed and do not look at what a store already has. And the rule for
+/// such a store answering in another rule's words, passing by a table
+/// that has a name and no rows, or refusing what is exactly at a most.
+#[test]
+fn a_store_that_is_loaded_is_held_to_the_mosts_of_what_it_holds() {
+    // Nothing held, and tables of no rows: within every most.
+    assert_eq!(Store::default().out_of_bounds(), None);
+    let mut no_rows = Store::default();
+    for name in [String::new(), "t".to_string(), "n".repeat(MAX_TABLE_NAME)] {
+        no_rows.tables.insert(name, Default::default());
+    }
+    assert_eq!(no_rows.len("t"), 0);
+    assert_eq!(no_rows.out_of_bounds(), None);
+    // A table of NO ROWS has a name too.
+    no_rows
+        .tables
+        .insert("n".repeat(MAX_TABLE_NAME + 1), Default::default());
+    assert_eq!(no_rows.out_of_bounds(), Some(NAME_TOO_LONG));
+
+    // A store as a file fills one: beside two rows that a call wrote, one
+    // row PUT IN PLACE, under a name, a key and a value of these lengths.
+    let holding = |name: usize, key: usize, value: usize| {
+        let mut store = store(&[b"a", b"b"]);
+        store
+            .tables
+            .entry("n".repeat(name))
+            .or_default()
+            .insert(vec![b'k'; key], vec![0x5a; value]);
+        store
+    };
+    // All three exactly AT their mosts: within them.
+    let at = holding(MAX_TABLE_NAME, MAX_KEY, MAX_VALUE);
+    assert_eq!(at.out_of_bounds(), None);
+    // ONE BYTE OVER one of them, the other two at theirs: refused, in
+    // that rule's own words.
+    for (name, key, value, words) in [
+        (MAX_TABLE_NAME + 1, MAX_KEY, MAX_VALUE, NAME_TOO_LONG),
+        (MAX_TABLE_NAME, MAX_KEY + 1, MAX_VALUE, KEY_TOO_LONG),
+        (MAX_TABLE_NAME, MAX_KEY, MAX_VALUE + 1, VALUE_TOO_LONG),
+    ] {
+        let over = holding(name, key, value);
+        assert_eq!(over.out_of_bounds(), Some(words), "{name} {key} {value}");
+    }
+    // The words are the rules' own: what a call is refused in.
+    assert_eq!(
+        name_out_of_bounds(&"n".repeat(MAX_TABLE_NAME + 1)),
+        Some(NAME_TOO_LONG)
+    );
+    assert_eq!(key_out_of_bounds(&[0; MAX_KEY + 1]), Some(KEY_TOO_LONG));
+
+    // AS A HOST LOADS ONE: packed and unpacked. The unpack takes the
+    // store as it is (its rows have no bound on the type); the rule
+    // refuses it.
+    let over = holding(MAX_TABLE_NAME, MAX_KEY, MAX_VALUE + 1);
+    let loaded: Store = psio::from_pssz(&psio::to_pssz(&over)).expect("a store unpacks");
+    assert!(loaded == over);
+    assert_eq!(loaded.out_of_bounds(), Some(VALUE_TOO_LONG));
+    let loaded: Store = psio::from_pssz(&psio::to_pssz(&at)).expect("a store unpacks");
+    assert_eq!(loaded.out_of_bounds(), None);
+
+    // THE FIRST OF a name, a key, a value, wherever in the store each
+    // is: here the long row comes first in the store's order, the long
+    // key after it and the long name last.
+    let mut all = Store::default();
+    let rows = |store: &mut Store, table: &str, key: Vec<u8>, value: Vec<u8>| {
+        store
+            .tables
+            .entry(table.to_string())
+            .or_default()
+            .insert(key, value);
+    };
+    rows(&mut all, "a", vec![0], vec![0x5a; MAX_VALUE + 1]);
+    rows(&mut all, "b", vec![b'k'; MAX_KEY + 1], vec![1]);
+    let long_name = "z".repeat(MAX_TABLE_NAME + 1);
+    all.tables.insert(long_name.clone(), Default::default());
+    assert_eq!(all.out_of_bounds(), Some(NAME_TOO_LONG));
+    all.tables.remove(&long_name);
+    assert_eq!(all.out_of_bounds(), Some(KEY_TOO_LONG));
+    all.tables.remove("b");
+    assert_eq!(all.out_of_bounds(), Some(VALUE_TOO_LONG));
+    all.tables.remove("a");
+    assert_eq!(all.out_of_bounds(), None);
+}
+
 /// THE FAULT THIS CATCHES: an answer of more rows than any page holds,
 /// unpacked whole by a module (or by a host that reads one) before
 /// anything looks at how many rows were asked for.

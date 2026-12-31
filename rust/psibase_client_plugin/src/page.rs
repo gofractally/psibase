@@ -3,9 +3,12 @@
 //!
 //! # Every most of a table call, in one list
 //!
-//! Nothing a module hands a host is without a bound, and nothing a host
-//! hands back. Each most is a constant of this module, with the function
-//! that says in fixed words when it is passed:
+//! Nothing a module hands a host is without a bound. Nothing a host
+//! hands back is either, FROM A STORE THAT IS WITHIN THE BOUNDS: one
+//! written only through this crate's calls, or one its host held to them
+//! when it loaded it (WHAT A HOST HOLDS FOR A STORE IT LOADS, below).
+//! Each most is a constant of this module, with the function that says
+//! in fixed words when it is passed:
 //!
 //! - A table's NAME: at most 64 bytes. [`MAX_TABLE_NAME`];
 //!   [`name_out_of_bounds`].
@@ -39,6 +42,14 @@
 //! WHAT ONLY A HOST CAN HOLD: the call's most BEFORE the arguments are
 //! unpacked. This crate does not see a body arrive at a host; the host
 //! calls [`table_call_too_long`] on the length that came, first.
+//!
+//! WHAT A HOST HOLDS FOR A STORE IT LOADS. The calls hold what they are
+//! handed; they do not look at the rows a store already has. A store
+//! written only through [`crate::store::Store::apply`] never holds a
+//! name, a key or a value over its most. A store that a host LOADS (from
+//! a file, or from anywhere it did not write in this run) may: the host
+//! calls [`crate::store::Store::out_of_bounds`] once, at the load, and
+//! refuses the store in the words it is answered.
 
 use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -112,14 +123,19 @@ pub const MAX_TABLE_CALL: usize = 32 << 20;
 ///
 /// A PAGE IS NOT REFUSED FOR IT: IT ENDS EARLY. [`crate::store::Store::scan`]
 /// ends the page before the row that would pass the most, hands at least
-/// one row where the scan selects one (a row is at most [`MAX_VALUE`], so
-/// one row is always within it; a store that came to hold a longer row
-/// still hands it out, alone), and says truly that rows lie beyond: a next
-/// page going forward, a previous one going backward, with the two ends of
-/// what it handed. SO A PAGE OF FEWER ROWS THAN WERE ASKED FOR IS NOT THE
-/// END OF THE LIST: whether more rows lie beyond is what `has_next_page`
-/// and `has_previous_page` say, and nothing else. A host that keeps its
-/// rows otherwise ends its pages by the same rule.
+/// one row where the scan selects one, and says truly that rows lie
+/// beyond: a next page going forward, a previous one going backward, with
+/// the two ends of what it handed. SO A PAGE OF FEWER ROWS THAN WERE
+/// ASKED FOR IS NOT THE END OF THE LIST: whether more rows lie beyond is
+/// what `has_next_page` and `has_previous_page` say, and nothing else. A
+/// host that keeps its rows otherwise ends its pages by the same rule.
+///
+/// ONE ROW IS ALWAYS WITHIN THE MOST in a store written through `apply`,
+/// which takes no row over [`MAX_VALUE`], and in a store its host held to
+/// [`crate::store::Store::out_of_bounds`] when it loaded it. A store that
+/// was loaded and NOT held to it may hold a longer row, and the scan
+/// hands that row out, alone: a scan looks at a row's length only to end
+/// a page.
 pub const MAX_PAGE_BYTES: usize = 32 << 20;
 
 /// Why a table call whose arguments are `packed` bytes is too long, in

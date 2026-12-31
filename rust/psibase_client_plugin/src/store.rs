@@ -3,7 +3,8 @@
 //!
 //! One implementation serves both kinds of table: a module keeps its
 //! transient tables in one of these in linear memory, and a host keeps the
-//! persistent ones in one of these that it loads from and saves to a file.
+//! persistent ones in one of these that it loads from and saves to a file
+//! (and holds to the mosts once, as it is loaded: [`Store::out_of_bounds`]).
 
 use crate::page::{
     key_out_of_bounds, name_out_of_bounds, table_call_too_long, value_out_of_bounds, window,
@@ -97,6 +98,12 @@ pub fn writes_out_of_bounds(writes: &[Write]) -> Option<&'static str> {
 /// `table_apply` from one of these refuses without a check of its own to
 /// remember. A refusal is an `Err` and never "no row" or "the condition
 /// failed": a caller cannot take it for an answer.
+///
+/// WHAT THE CALLS DO NOT HOLD: THE ROWS ALREADY IN A STORE. A store that
+/// was only ever written through [`Store::apply`] holds no name, key or
+/// value over its most. One that was unpacked, or whose `tables` were
+/// filled by hand, may: see [`Store::out_of_bounds`], which a host calls
+/// once on a store it loads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Store {
     pub tables: BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -108,6 +115,44 @@ fn held(words: Option<&'static str>) -> Result<()> {
 }
 
 impl Store {
+    /// THE RULE FOR A STORE A HOST LOADS. Why the rows this store HOLDS
+    /// are out of bounds, in fixed words; `None`: all are within them. The
+    /// first of: a table's name over [`crate::page::MAX_TABLE_NAME`] (a
+    /// table of no rows has a name too), a key over
+    /// [`crate::page::MAX_KEY`], a value over [`crate::page::MAX_VALUE`];
+    /// each in that rule's own words ([`name_out_of_bounds`],
+    /// [`key_out_of_bounds`], [`value_out_of_bounds`]).
+    ///
+    /// WHY IT IS NEEDED. The calls hold what they are HANDED, not what is
+    /// already there. A store unpacks with no bound and its `tables` are
+    /// open to whoever holds it, so a file that another build wrote, or
+    /// another program, may hold a row that no call would have written.
+    /// Nothing holds such a row afterwards: [`Self::get`] hands a longer
+    /// value out, [`Self::scan`] hands it out alone, a page that selects
+    /// a row under a longer key is refused every time, and no write can
+    /// name that key to erase it.
+    ///
+    /// SO A HOST THAT LOADS A STORE, from a file or from any other place
+    /// it did not write in this run, CALLS THIS ONCE, AT THE LOAD, and
+    /// refuses the whole store in the words it is answered. It removes
+    /// nothing by itself, and nothing moves older rows into the bounds: no
+    /// chain's and no device's data is carried over from a build without
+    /// these mosts, so a store that is refused is the person's to remove.
+    /// A store that passes and is then written only through
+    /// [`Self::apply`] stays within them.
+    ///
+    /// (It looks at every name, key and value's LENGTH once: no row is
+    /// copied or unpacked. Neither the number of rows nor what a store
+    /// holds altogether has a most.)
+    pub fn out_of_bounds(&self) -> Option<&'static str> {
+        let rows = || self.tables.values().flatten();
+        self.tables
+            .keys()
+            .find_map(|name| name_out_of_bounds(name))
+            .or_else(|| rows().find_map(|(key, _)| key_out_of_bounds(key)))
+            .or_else(|| rows().find_map(|(_, value)| value_out_of_bounds(value)))
+    }
+
     /// The row under `key`; `None`: there is none. A name or a key over
     /// its bound is refused: it is not "no row".
     pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {

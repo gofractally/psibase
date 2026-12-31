@@ -143,7 +143,10 @@ impl<R: Row> Table<R> {
     /// a persistent table: bytes to the host and bytes back). A name or a
     /// bound over its most fails before anything is sent, and an answer of
     /// more rows than were asked for is refused: a host does not decide
-    /// how much a module holds.
+    /// HOW MANY ROWS a module is handed. (How many BYTES they are is the
+    /// host's to hold, and is not counted here: a store ends a page by
+    /// [`crate::page::MAX_PAGE_BYTES`], and no row of a store that is
+    /// within its bounds is over [`crate::page::MAX_VALUE`].)
     ///
     /// FEWER ROWS THAN WERE ASKED FOR IS NOT THE END OF THE TABLE: a page
     /// ends early where its rows together would pass
