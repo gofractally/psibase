@@ -92,7 +92,7 @@ fn genesis(modules: &[(&str, &[u8])]) -> SignedTransaction {
         transaction: psio::pssz::Nested::new(&Transaction {
             tapos: Default::default(),
             actions: vec![Action {
-                rawData: psio::to_pssz(&data).into(),
+                rawData: psio::to_pssz(&data),
                 ..Default::default()
             }],
             claims: Vec::new(),
@@ -110,7 +110,7 @@ fn asks_account(name: &str) -> Action {
         sender: AccountNumber::default(),
         service: account(name),
         method: MethodNumber::from("verifySys"),
-        rawData: Vec::<u8>::new().into(),
+        rawData: Vec::<u8>::new(),
     }
 }
 
@@ -435,7 +435,7 @@ fn holds_pushed(budget: u16, checkers: &[&[u8]]) -> Action {
                 .iter()
                 .map(|module| Claim {
                     verifier: CodeByHashRow::of_module(module, 0, 1).codeHash,
-                    rawData: Vec::<u8>::new().into(),
+                    rawData: Vec::<u8>::new(),
                 })
                 .collect(),
         })
@@ -444,7 +444,7 @@ fn holds_pushed(budget: u16, checkers: &[&[u8]]) -> Action {
         subjectiveData: None,
     };
     Action {
-        rawData: psio::to_pssz(&pushed).into(),
+        rawData: psio::to_pssz(&pushed),
         ..Default::default()
     }
 }

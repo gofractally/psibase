@@ -10,6 +10,10 @@
 //   - ASKED WITH BYTES, the vault signs the recorded digest to THE RECORDED SIGNATURE (signing is by rule, RFC 6979:
 //     one key and one digest have one signature), opens the recorded block to the recorded data, and answers each
 //     recorded public key;
+//   - THE SEALED BLOCK IS RECORDED AS JSON TEXT (a nonce and a ciphertext in hex), and a sealed block is ONE PACKED
+//     RECORD (sealed-data.ts) and nothing else. So the recorded text itself is refused, as anything is that is not
+//     the record; and THE RECORDED NONCE AND CIPHERTEXT, PACKED AS THE RECORD, open to the recorded data: the key,
+//     the cipher and what a block is bound to are the ones the record was sealed with;
 //   - THE ROAD OF A DOOR that makes a request out of another protocol's text (`toWire`, the vault, `fromWire`)
 //     answers the record's own text, member for member;
 //   - a public key is taken in every form the tree writes one.
@@ -18,13 +22,14 @@ import { readFileSync } from "node:fs";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
 import { type PrivateKey, publicSpki, signedBy, toPkcs8 } from "./keystore-codec";
 import { KEY_LENGTHS, MOST_CHILD, fromWire, toWire } from "./keystore-wire";
 import { rootFrom, vaultSecretOf, vaultWrapKey } from "./passkey/account-keys";
+import { VaultEnvelope } from "./sealed-data";
 import { openVault } from "./vault.testkit";
 
 type Signed = { publicKey: string; digest: string; signature: string };
@@ -69,7 +74,7 @@ beforeAll(async () => {
     const w: Record<string, unknown> = {};
     w.top = w;
     vi.stubGlobal("window", w);
-    (globalThis as { indexedDB?: unknown }).indexedDB = fakeIndexedDBOver(new Map());
+    vi.stubGlobal("indexedDB", fakeIndexedDBOver(new Map()));
     const session = await import("./session");
     const store = await import("./store");
     const { answer } = await import("./answer");
@@ -79,8 +84,14 @@ beforeAll(async () => {
     ask = (request) => answer("host", "host", request as never);
     for (const key of Object.values(KEYS)) await ask({ op: "ks/import", privateKey: pemOf(key) });
 });
+afterAll(() => vi.unstubAllGlobals());
 
 const SEALED = { account: "bob", app: "notes", name: "settings" };
+/** The recorded block's nonce and ciphertext (it is JSON text, each in hex), packed as the one record a sealed block is. */
+const packed = (recorded: string): Uint8Array => {
+    const said = JSON.parse(new TextDecoder().decode(bytes(recorded))) as { nonce: string; data: string };
+    return VaultEnvelope.encodeChecked({ version: 1, nonce: bytes(said.nonce), ciphertext: bytes(said.data) });
+};
 
 describe("ASKED WITH BYTES, the key store answers the bytes of the record", () => {
     it.each(["k1", "r1"] as const)("`ks/sign`, %s: the recorded digest is signed to THE RECORDED SIGNATURE; that signature and the one answered are the key's over the digest", async (curve) => {
@@ -94,12 +105,17 @@ describe("ASKED WITH BYTES, the key store answers the bytes of the record", () =
         expect(said).toEqual({ signature: bytes(recorded.signature) });
     });
 
-    it("`ks/open`: the recorded sealed block opens to the recorded data; `ks/seal`: what is sealed now opens again", async () => {
+    it("`ks/open`: the recorded nonce and ciphertext, packed as the record, open to the recorded data; `ks/seal`: what is sealed now opens again", async () => {
         const data = bytes(record.seal.data);
-        expect(await ask({ op: "ks/open", ...SEALED, sealed: bytes(record.seal.sealed) })).toEqual({ data });
+        expect(await ask({ op: "ks/open", ...SEALED, sealed: packed(record.seal.sealed) })).toEqual({ data });
         const again = (await ask({ op: "ks/seal", ...SEALED, data })) as { sealed: Uint8Array };
-        expect(hex(again.sealed)).not.toBe(record.seal.sealed);
+        expect(hex(again.sealed)).not.toBe(hex(packed(record.seal.sealed)));
         expect(await ask({ op: "ks/open", ...SEALED, sealed: again.sealed })).toEqual({ data });
+    });
+
+    it("`ks/open`: THE RECORDED BLOCK AS IT IS, JSON text, is refused as no sealed data, and the vault goes on answering", async () => {
+        await expect(ask({ op: "ks/open", ...SEALED, sealed: bytes(record.seal.sealed) })).rejects.toMatchObject({ code: "invalid-input", message: "That is not sealed data of this vault's." });
+        expect(await ask({ op: "ks/open", ...SEALED, sealed: packed(record.seal.sealed) })).toEqual({ data: bytes(record.seal.data) });
     });
 
     it("the account's roots and first-contact key, the app's keys, anybody's keys in an app, a child's key (7, and 2^64 - 1), the app's signature", async () => {
@@ -118,12 +134,12 @@ describe("ASKED WITH BYTES, the key store answers the bytes of the record", () =
     it("AN ARRAY THAT IS A WINDOW ONTO A LARGER BUFFER is read by its own bytes: the digest, the key and the sealed block, each cut out of a buffer that holds other bytes, are answered the same", async () => {
         const recorded = record.sign.k1;
         expect(await ask({ op: "ks/sign", digest: cutOut(bytes(recorded.digest)), publicKey: cutOut(publicSpki(KEYS.k1)) })).toEqual({ signature: bytes(recorded.signature) });
-        expect(await ask({ op: "ks/open", ...SEALED, sealed: cutOut(bytes(record.seal.sealed)) })).toEqual({ data: bytes(record.seal.data) });
+        expect(await ask({ op: "ks/open", ...SEALED, sealed: cutOut(packed(record.seal.sealed)) })).toEqual({ data: bytes(record.seal.data) });
     });
 });
 
 describe("THE ROAD OF A DOOR THAT HAS ANOTHER PROTOCOL'S TEXT (`toWire`, the vault, `fromWire`): the record's own text, member for member", () => {
-    const road = async (request: Record<string, unknown>) => fromWire(String(request.op), await ask(toWire(request)));
+    const road = async (request: Record<string, unknown>) => fromWire(request, await ask(toWire(request)));
 
     it("each recorded request, written as the text it was, is answered the text that was recorded", async () => {
         for (const curve of ["k1", "r1"] as const) {
@@ -138,7 +154,8 @@ describe("THE ROAD OF A DOOR THAT HAS ANOTHER PROTOCOL'S TEXT (`toWire`, the vau
         expect(await road({ op: "ks/child-public", xpub: record.appXpub.key, child: "7" })).toEqual({ key: record.childPublic.child7 });
         expect(await road({ op: "ks/child-public", xpub: record.appXpub.key, child: "18446744073709551615" })).toEqual({ key: record.childPublic.childMost });
         expect(await road({ op: "ks/app-sign", account: "bob", app: "notes", items: [{ digest: record.appSign.digest, context: CONTEXT }] })).toEqual({ signatures: [record.appSign.signature] });
-        expect(await road({ op: "ks/open", ...SEALED, sealed: record.seal.sealed })).toEqual({ data: record.seal.data });
+        // (The sealed block goes in as the record packs the recorded nonce and ciphertext, in hex; the answer is the recorded text.)
+        expect(await road({ op: "ks/open", ...SEALED, sealed: hex(packed(record.seal.sealed)) })).toEqual({ data: record.seal.data });
     });
 });
 

@@ -1,9 +1,9 @@
 //! What a person is told when an app has sent a transaction in the
 //! background: what became of it ([`Acted`]) and the two parts it is told in
-//! ([`Told`]). A file of its own, with nothing but these words in it, because
-//! the screen draws it (`screen.rs`) and the web terminal's shell is built
-//! from that same `screen.rs` (packages/user/Cli/host takes both files by
-//! path): the sentences are written once, here. In psicl it is reached as
+//! ([`Told`]). A file of its own, with nothing but these words in it: the
+//! screen draws them (`screen.rs`), and the sentences are written once, here.
+//! Nothing outside this crate is built from this file or from `screen.rs`
+//! (no other package takes either by path). In psicl it is reached as
 //! [`crate::background`], where the rest of the rule is.
 
 /// What became of a transaction an app SENT IN THE BACKGROUND (one that was

@@ -29,6 +29,9 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use zip::ZipArchive;
 
+mod code_store;
+use code_store::CodeStore;
+
 #[cfg(not(target_family = "wasm"))]
 use crate::services::{x_admin, x_http, x_packages};
 #[cfg(not(target_family = "wasm"))]
@@ -443,12 +446,16 @@ pub struct PackagedService<R: Read + Seek> {
 /// where this library runs as wasm (a boot from a browser): no step pays
 /// it a second time for the same module, and two accounts that are given
 /// the same module pay it once. The copies are kept by the package's
-/// object and go with it: nothing is shared between packages, kept
-/// between runs or written anywhere.
+/// object and go with it, and nothing is shared between packages. A
+/// package that was handed a folder
+/// ([`PackagedService::keep_code_in`]) takes a module's code from a store
+/// there ([`CodeStore`]) and leaves there what it makes; no other package
+/// keeps anything between runs or writes anywhere.
 struct CodeOfModules {
     /// What makes code of a module: [`crate::compress_code`]. (A field, so
     /// that a test can count the calls.)
     compress: fn(&[u8]) -> Vec<u8>,
+    store: Option<CodeStore>,
     /// By the SHA-256 of the module.
     made: HashMap<[u8; 32], Vec<u8>>,
 }
@@ -457,17 +464,20 @@ impl CodeOfModules {
     fn new() -> Self {
         Self {
             compress: crate::compress_code,
+            store: None,
             made: HashMap::new(),
         }
     }
 
     /// The code of `module`, compressed now if no step asked for it
-    /// before.
+    /// before and the store does not hold it.
     fn of(&mut self, module: &[u8]) -> &Vec<u8> {
-        let compress = self.compress;
-        self.made
-            .entry(Sha256::digest(module).into())
-            .or_insert_with(|| compress(module))
+        let hash: [u8; 32] = Sha256::digest(module).into();
+        let (compress, store) = (self.compress, &self.store);
+        self.made.entry(hash).or_insert_with(|| match store {
+            Some(store) => store.code_of(module, &hash, compress),
+            None => compress(module),
+        })
     }
 }
 
@@ -693,6 +703,14 @@ fn read<T: Read>(reader: &mut T) -> Result<Vec<u8>, anyhow::Error> {
 }
 
 impl<R: Read + Seek> PackagedService<R> {
+    /// This package takes its modules' code from the store in `folder` and
+    /// leaves there what it makes. Only a test's chain names one.
+    #[cfg(any(target_family = "wasm", test))]
+    pub(crate) fn keep_code_in(&mut self, folder: &Path) {
+        assert!(self.code.made.is_empty(), "code was made already");
+        self.code.store = Some(CodeStore::new(folder.to_path_buf()));
+    }
+
     /// For a test: `compress` makes this package's code in place of
     /// [`crate::compress_code`], so that the test can count its calls and
     /// know code that did not come from the package's one copy.

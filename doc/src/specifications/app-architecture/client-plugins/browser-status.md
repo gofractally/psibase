@@ -145,3 +145,34 @@ and `packages/user/Chat/ui/src/identity.ts`.
 for the owning plugin. A `vouch` or `unvouch` name in the Tokens test stub
 (`client-plugin/tests/callers.rs`) does not describe a host service.
 `Broker::presentation_undecided` is exported by `rust/psibase_broker/src/wasm.rs`.
+
+## Plugin tables
+
+`host/tables.ts` keeps the plugins' tables in one IndexedDB store. A row's key is
+`[chain id, user, app, table, key bytes]` and its value is the row's bytes. Keys order as
+unsigned bytes, a key before every longer key that begins with it. The key of no bytes is a
+key, and a row of no bytes is a row. A page holds at most 100 rows. A `table_apply` reads
+its checks and makes its writes in one IndexedDB transaction, and is applied whole or not
+at all.
+
+A plugin's `table_get`, `table_range` and `table_apply` reach the host as JSON in which a
+key, a row and a cursor are hex text. `host/table-json.ts` turns that text into bytes for
+the store and the store's bytes into text for the answer: hex of either case is read, lower
+case is answered, and what is not hex is refused before the store is called. A cursor that
+is null or the empty text is no cursor.
+
+The database is at version 2. Version 1 kept keys and rows as hex text. A database of
+version 1 is emptied when it is first opened, and is at version 2 after.
+
+Reads of one app that are started in the same turn share one read-only IndexedDB
+transaction, point reads and pages alike, up to 64 of them; the 65th starts another, and so
+does a read of another app. A write is a transaction of its own: a read started before it
+and a read started after it are not in one transaction. If a shared transaction aborts,
+every read in it fails, and the next read opens a new one.
+
+In such a transaction the pages of one table share one probe of the table's first key and
+one of its last key, for the flag of the side a page does not read. Point reads and bounded
+forward pages of one table that do not overlap are combined: one scan of their keys, then
+the values of the rows asked for and of no row between them. Where the scan finds more keys
+than were asked for, each read is made by itself. Each read keeps its own bounds, cursors
+and bytes.

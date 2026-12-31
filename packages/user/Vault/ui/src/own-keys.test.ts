@@ -7,7 +7,7 @@
 // from a passkey's secret, as passkey/ops.ts makes them.
 import { schnorr, secp256k1 } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { bytesToHex } from "@noble/hashes/utils";
 import { createBase58check } from "@scure/base";
 import { HDKey } from "@scure/bip32";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +23,8 @@ const H = 0x80000000;
 const ACCOUNT = [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0];
 const CHILD = [...ACCOUNT, 0, 5];
 const ref = (path: number[], seed = "bitcoin") => ({ seed, suite: "bip39-bip32-k1-v1", path });
-const DIGEST = bytesToHex(sha256(new TextEncoder().encode("a Bitcoin input's digest")));
+/** (As a request carries it: 32 bytes.) */
+const DIGEST = sha256(new TextEncoder().encode("a Bitcoin input's digest"));
 
 const browser = () => {
     const rows = new Map<string, unknown>();
@@ -59,44 +60,48 @@ const asApp = <T>(app: string, request: Record<string, unknown>) => answer(app, 
 /** What it answers Supervisor's host about an app's own keys. `as`: who Supervisor says is calling. */
 const own = <T>(app: unknown, request: Record<string, unknown>, as = "host", account = "bob") =>
     answer(as, "host", { op: "ks/own", account, app, request } as never) as Promise<T>;
-const xpubText = (key: string) => createBase58check(sha256).encode(hexToBytes(key));
+/** The extended key's 78 bytes as its standard text. */
+const xpubText = (key: Uint8Array) => createBase58check(sha256).encode(key);
 
 describe("an app's own sub-seed keys, asked by the host for the app's client plugin (`ks/own`)", () => {
     // FAULT CAUGHT: the new way derives from anything but the app's sub-seed as before (the app-keys extension, a
     // seed of the host's, another suite): every address of a wallet moves.
     it("are the keys the vault answers that app itself: the same extended public key, as its 78 bytes, and the same signature", async () => {
         const before = (await asApp<{ extendedPublic: string }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).extendedPublic;
-        const now = (await own<{ key: string }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).key;
-        expect(now).toMatch(/^[0-9a-f]{156}$/);
+        const now = (await own<{ key: Uint8Array }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).key;
+        // FAULT CAUGHT: the key crosses as text (its hex, or the standard text itself).
+        expect([now instanceof Uint8Array, now.length]).toEqual([true, 78]);
         expect(xpubText(now)).toBe(before);
         const item = { kind: "ecdsa", key: ref(CHILD), digest: DIGEST };
-        const signedBefore = (await asApp<{ signatures: string[] }>("btc", { op: "sign", items: [item] })).signatures;
-        expect((await own<{ signatures: string[] }>("btc", { op: "sign", items: [item] })).signatures).toEqual(signedBefore);
+        const signedBefore = (await asApp<{ signatures: Uint8Array[] }>("btc", { op: "sign", items: [item] })).signatures;
+        expect(signedBefore.map((s) => [s instanceof Uint8Array, s.length])).toEqual([[true, 64]]);
+        expect((await own<{ signatures: Uint8Array[] }>("btc", { op: "sign", items: [item] })).signatures).toEqual(signedBefore);
     });
 
     // FAULT CAUGHT: the signature is made with the account path's key (not the child asked for), with a high s
     // (Bitcoin refuses it), or with a random nonce (two signatures of one digest give the key away to nobody, but a
     // repeated nonce over two digests does: the nonce must be the digest's own).
     it("sign with the key AT THE PATH ASKED: the signature verifies under the child public key anybody derives from the extended key; low s; the same twice", async () => {
-        const account = HDKey.fromExtendedKey(xpubText((await own<{ key: string }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).key));
+        const account = HDKey.fromExtendedKey(xpubText((await own<{ key: Uint8Array }>("btc", { op: "extended-public", key: ref(ACCOUNT) })).key));
         const child = account.deriveChild(0).deriveChild(5).publicKey!;
-        const sign = async () => (await own<{ signatures: string[] }>("btc", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] })).signatures[0];
+        const sign = async () => (await own<{ signatures: Uint8Array[] }>("btc", { op: "sign", items: [{ kind: "ecdsa", key: ref(CHILD), digest: DIGEST }] })).signatures[0];
         const signature = await sign();
-        expect(signature).toMatch(/^[0-9a-f]{128}$/);
-        expect(secp256k1.verify(hexToBytes(signature), hexToBytes(DIGEST), child, { lowS: true })).toBe(true);
-        expect(secp256k1.verify(hexToBytes(signature), hexToBytes(DIGEST), account.publicKey!, { lowS: true })).toBe(false);
+        expect(signature.length).toBe(64);
+        expect(secp256k1.verify(signature, DIGEST, child, { lowS: true })).toBe(true);
+        expect(secp256k1.verify(signature, DIGEST, account.publicKey!, { lowS: true })).toBe(false);
         expect(secp256k1.Signature.fromCompact(signature).hasHighS()).toBe(false);
-        expect(await sign()).toBe(signature);
+        expect(await sign()).toEqual(signature);
         // (Taproot's: BIP340 under the same child, x-only.)
-        const schnorrSig = (await own<{ signatures: string[] }>("btc", { op: "sign", items: [{ kind: "schnorr", key: ref(CHILD), message: DIGEST }] })).signatures[0];
-        expect(schnorr.verify(hexToBytes(schnorrSig), hexToBytes(DIGEST), child.slice(1))).toBe(true);
+        const schnorrSig = (await own<{ signatures: Uint8Array[] }>("btc", { op: "sign", items: [{ kind: "schnorr", key: ref(CHILD), message: DIGEST }] })).signatures[0];
+        expect(schnorr.verify(schnorrSig, DIGEST, child.slice(1))).toBe(true);
     });
 
     // FAULT CAUGHT: the app is not an input of the key (one hierarchy for every app: an app that leaks a child
     // key gives away every app's), or the account is not.
     it("another app, and another seed of the same app, have other keys", async () => {
-        const key = async (app: string, seed = "bitcoin") => (await own<{ key: string }>(app, { op: "extended-public", key: ref(ACCOUNT, seed) })).key;
+        const key = async (app: string, seed = "bitcoin") => bytesToHex((await own<{ key: Uint8Array }>(app, { op: "extended-public", key: ref(ACCOUNT, seed) })).key);
         const mine = await key("btc");
+        expect(mine).toHaveLength(156);
         expect([await key("evil"), await key("btcwallet"), await key("btc", "other")].filter((k) => k === mine)).toEqual([]);
     });
 

@@ -5,9 +5,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import { BytesMap } from "./tables";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
-import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
+import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isOtherMark, isRemovedMark, markBytes, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, methodNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
 import { byNumber, channelOf, writtenWith } from "../test/named";
@@ -43,16 +44,17 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     const asked: string[] = [];
     const vaultAsked: { op: string; page?: Channel }[] = [];
     const logged: string[] = [];
-    const rows = new Map<string, string>();
+    const rows = new BytesMap<Uint8Array>();
     const host = new ClientHost({
         user: "alice",
         chain: "c0ffee",
         tables: {
-            get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
-            apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
+            get: async (app: string, table: string, key: Uint8Array) => app === "key-roots" && table === MARKS_TABLE ? rows.get(key) ?? null : null,
+            apply: async (app: string, writes: { table: string; key: Uint8Array; value: Uint8Array | null }[]) => {
                 for (const w of writes) {
-                    if (w.value === null) rows.delete(`${app}/${w.table}/${w.key}`);
-                    else rows.set(`${app}/${w.table}/${w.key}`, w.value);
+                    expect([app, w.table]).toEqual(["key-roots", MARKS_TABLE]);
+                    if (w.value === null) rows.delete(w.key);
+                    else rows.set(w.key, w.value);
                 }
                 return true;
             },
@@ -63,10 +65,11 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
                   appKeys: async (request: AppKeyRequest, page?: Channel): Promise<AppKeySaid> => {
                       vaultAsked.push({ op: request.op, ...(page ? { page } : {}) });
                       if (world.vault) return { ok: false, code: world.vault };
-                      if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: firstOf(passkey) } };
-                      if (request.op === "ks/app-pub") return { ok: true, value: { key: plainOf(passkey, request.app) } };
-                      if (request.op === "ks/app-xpub") return { ok: true, value: { key: extendedOf(passkey, request.app) } };
-                      if (request.op === "ks/roots" && world.roots) return { ok: true, value: rootsOf(passkey) };
+                      // (The vault answers BYTES; the directory's rows below are the chain's hex.)
+                      if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: bytesOf(firstOf(passkey)) } };
+                      if (request.op === "ks/app-pub") return { ok: true, value: { key: bytesOf(plainOf(passkey, request.app)) } };
+                      if (request.op === "ks/app-xpub") return { ok: true, value: { key: bytesOf(extendedOf(passkey, request.app)) } };
+                      if (request.op === "ks/roots" && world.roots) return { ok: true, value: { enc: bytesOf(rootsOf(passkey).enc), sig: bytesOf(rootsOf(passkey).sig) } };
                       return { ok: false, code: "invalid-input" };
                   },
               }),
@@ -459,7 +462,7 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
             expect(refused.sent).toBeUndefined();
         }
         expect(h.submitted).toEqual([]);
-        expect([...h.rows.keys()]).toEqual([]);
+        expect(h.rows.size).toBe(0);
         expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
         expect((await made().submit("chat")).suffix).toEqual([accountAction()]);
     });
@@ -468,7 +471,7 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
             const h = made();
             h.world.submitFails = why;
             expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
-            expect([...h.rows.keys()]).toEqual([]);
+            expect(h.rows.size).toBe(0);
             h.world.submitFails = undefined;
             expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
         }
@@ -528,7 +531,7 @@ describe("TWO TRANSACTIONS ASKED FOR TOGETHER: a row rides ONE of them", () => {
 });
 
 describe("THE PERSON'S REMOVE HOLDS (the mark the dock's door writes when their press removed the row)", () => {
-    const MARK = `key-roots/${MARKS_TABLE}/${markKey("shop")}`;
+    const MARK = markKey("shop");
     it("after it the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, however long; 'Publish again' and it rides the next transaction", async () => {
         const h = made();
         await h.publish("shop", KEY_PLAIN);
@@ -571,7 +574,9 @@ describe("THE PERSON'S REMOVE HOLDS (the mark the dock's door writes when their 
     it("the mark is told apart from every other, and names its app", () => {
         expect(isRemovedMark(removedMark(5))).toBe(true);
         expect(isRemovedMark(null)).toBe(false);
-        expect(isRemovedMark(Buffer.from("same:1:5").toString("hex"))).toBe(false);
+        expect(isRemovedMark(markBytes({ what: "same", kind: 1, at: 5 }))).toBe(false);
+        // (What is no mark's bytes: a mark cut short, and the text an earlier form kept.)
+        expect([removedMark(5).subarray(1), new TextEncoder().encode("removed:5")].map(isRemovedMark)).toEqual([false, false]);
         expect(appOfMarkKey(markKey("shop"))).toBe("shop");
         expect(appOfMarkKey(markKey(""))).toBeUndefined();
     });
@@ -633,10 +638,10 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         expect(h.logged.filter((l) => l.includes("older key roots this device's passkey does not make")).length).toBe(1);
         expect(rootQueries(h).length).toBe(1);
         // (The mark is one the dock's list of other-passkey rows does not read as an app's or the account's row.)
-        const kept = h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null;
+        const kept = h.rows.get(ROOTS_MARK_KEY) ?? null;
         expect(isOtherMark(kept)).toBe(true);
         expect(appOfMarkKey(ROOTS_MARK_KEY)).toBeUndefined();
-        expect(ROOTS_MARK_KEY).not.toBe(markKey(""));
+        expect(ROOTS_MARK_KEY).not.toEqual(markKey(""));
     });
     it("THE VAULT SAYS THE KEYS AND NO ROOTS, TWICE RUNNING: the directory is never asked about roots, nothing is added for them, the one transaction between goes without asking, and after the second the vault is not asked again for a day", async () => {
         const h = made();
@@ -728,11 +733,11 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         const first = await h.submit("shop");
         expect([first.answer?.method, first.methods]).toEqual(["applied", ["shop.act", "key-roots.set"]]);
         expect(h.chain.roots).toEqual(rootsOf("another"));
-        expect(h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null).toBeNull();
+        expect(h.rows.get(ROOTS_MARK_KEY) ?? null).toBeNull();
         h.chain.rootsSaid = undefined;
         expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         expect(h.logged.filter((l) => l.includes("older key roots this device's passkey does not make")).length).toBe(1);
-        expect(isOtherMark(h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null)).toBe(true);
+        expect(isOtherMark(h.rows.get(ROOTS_MARK_KEY) ?? null)).toBe(true);
         expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
     });
     it("TWO IN A ROW refused by the chain with it: kept off that app's transactions for a day, and another app's still carries it", async () => {

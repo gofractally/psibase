@@ -588,6 +588,19 @@ describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked
             carry.from(1, "tokens", ask("seal", more));
         expect(posted.map((m) => m.action)).toEqual(["open"]);
     });
+    it("THE MOST A `seal` OR AN `unseal` CARRIES is a sealed block of the most bytes, as hex (2 x 262,181 characters): that much goes on, and two characters more is dropped", () => {
+        const { carry, posted } = made();
+        carry.from(1, "tokens", ask("open"));
+        const most = "ab".repeat(262_181);
+        for (const action of ["seal", "unseal"]) {
+            carry.from(1, "tokens", ask(action, { id: 4, name: "settings", data: most, as: "alice" }));
+            carry.from(1, "tokens", ask(action, { id: 5, name: "settings", data: `${most}ab`, as: "alice" }));
+        }
+        expect(posted.slice(1).map((m) => [m.action, m.id, String(m.data).length])).toEqual([
+            ["seal", 4, 524_362],
+            ["unseal", 4, 524_362],
+        ]);
+    });
     it("the dock's own: on its own channel, which names no app; the vault's refusal is told with its code", async () => {
         const { carry, posted } = made();
         const sealed = carry.seal("seal", "preferences", "00ff", "alice");
@@ -805,6 +818,26 @@ describe("the supervisor says this device could not sign for the account (`dock-
         carry.from(1, "tokens", ask("open"));
         carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "", enter: "rq.A_b~c-9" }));
         expect(keyNeeded).toEqual([{ why: "", app: "tokens" }]);
+    });
+    it("THE WORD THAT THIS DEVICE SIGNED IS THE KEY ROUND'S ALONE: it reaches `keyNeeded` once, and the carrier does nothing else with the dock for it (the pulse on the account button has a word of its own, sent-heard.ts: one send, one source)", () => {
+        // (Whatever the carrier is handed, and whatever it might be handed besides: each thing it does with the dock is
+        // kept, by name. `answers`: what only asks the dock something, and does nothing.)
+        const done: string[] = [];
+        const answers: Record<string, () => unknown> = { who: () => "alice", parted: () => false, serves: () => true, asks: () => true };
+        const dock = new Proxy(
+            {},
+            {
+                get:
+                    (_, name) =>
+                    () => (done.push(String(name)), answers[String(name)]?.()),
+            },
+        ) as Parameters<typeof carrier>[0];
+        const carry = carrier(dock);
+        carry.from(1, "tokens", ask("open"));
+        expect(done).toContain("post");
+        done.length = 0;
+        carry.back(back("tokens:1:c1", { kind: "dock-key-needed", session: 1, why: "" }));
+        expect(done.filter((name) => !(name in answers))).toEqual(["keyNeeded"]);
     });
     it("on a channel no page opened it is dropped", () => {
         const { carry, keyNeeded, told } = made();

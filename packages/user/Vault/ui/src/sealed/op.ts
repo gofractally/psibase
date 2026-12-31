@@ -1,7 +1,7 @@
 import { bytesToHex } from "@noble/hashes/utils";
 
 import { VaultError } from "../core";
-import { type BytesField, KS_FIELDS, WireRefusal, bytesAs } from "../keystore-wire";
+import { type BytesField, KS_FIELDS, WireRefusal, bytesAs, isBytes } from "../keystore-wire";
 import { MAX_INPUT, MAX_LIBRARIES, MAX_MODULE, MAX_RECORDS, isMethod, pack, unpack } from "./module";
 import { RECORD_OVERHEAD, openRecord, recordKey, sealRecord } from "./records";
 import { runModule } from "./runner-client";
@@ -28,15 +28,25 @@ const bytesOf = (field: BytesField, value: unknown): Uint8Array => {
     }
 };
 
-const isModule = (value: unknown): value is Uint8Array => value instanceof Uint8Array && value.length > 0 && value.length <= MAX_MODULE;
+/**
+ * A MODULE'S BYTES ARE READ BY THE READER OF EVERY OTHER BYTE MEMBER (`bytesOf`): by what the value is, into a new
+ * array of its own, and text or a bare buffer is refused in the reader's words. (The table has no row for them: it
+ * names what another protocol writes as text, and a module is bytes on every road.) Its bound, 1 to `MAX_MODULE`, is
+ * held first: bytes beyond it are not copied to be refused.
+ */
+const moduleOf = (what: string, value: unknown, bound: string): Uint8Array => {
+    if (isBytes(value) && (value.length === 0 || value.length > MAX_MODULE)) throw refused(bound);
+    return bytesOf({ is: "bytes", what }, value);
+};
 
 export const sealedRunAsked = (request: { hash?: unknown; module?: unknown; libraries?: unknown; method?: unknown; records?: unknown; args?: unknown }): SealedRunAsked => {
     // (32 bytes: the table says so, and the reader holds it.)
     const hash = bytesOf(FIELDS.hash, request.hash);
-    const module = request.module;
-    if (module !== undefined && !isModule(module)) throw refused(`a module is 1 to ${MAX_MODULE} bytes`);
-    const libraries = request.libraries ?? [];
-    if (!Array.isArray(libraries) || libraries.length > MAX_LIBRARIES || !libraries.every(isModule)) throw refused(`the libraries are at most ${MAX_LIBRARIES} modules of 1 to ${MAX_MODULE} bytes`);
+    const module = request.module === undefined ? undefined : moduleOf("a module", request.module, `a module is 1 to ${MAX_MODULE} bytes`);
+    const offered = request.libraries ?? [];
+    const manyLibraries = `the libraries are at most ${MAX_LIBRARIES} modules of 1 to ${MAX_MODULE} bytes`;
+    if (!Array.isArray(offered) || offered.length > MAX_LIBRARIES) throw refused(manyLibraries);
+    const libraries = offered.map((library) => moduleOf("a library", library, manyLibraries));
     if (!isMethod(request.method)) throw refused("a method is 1 to 64 of a-z, 0-9 and '_', and starts with a letter");
     if (!Array.isArray(request.records) || request.records.length > MAX_RECORDS) throw refused(`at most ${MAX_RECORDS} records a call`);
     const records = request.records.map((record) => bytesOf(FIELDS.records.of, record));

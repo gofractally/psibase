@@ -620,8 +620,13 @@ await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncover
 //
 // THE LAST STEP: after it nothing the walk's account saved on this device is left. It reads no request's headers, and
 // the step before it has taken its own answering of requests away.
-/** The tables' database of the supervisor's host (Supervisor host/storage-keys.ts `HOST_TABLES_DB`), and its one store. */
+/**
+ * The tables' database of the supervisor's host (Supervisor host/storage-keys.ts `HOST_TABLES_DB`), and its one store.
+ * Its version (`HOST_TABLES_VERSION`): every open below asks for it and, where the browser calls for an upgrade, does
+ * what the host does (`upgradeHostTables`: from nothing the store is made, from version 1 it is emptied).
+ */
 const TABLES = "psibase-client-plugin-tables";
+const TABLES_VERSION = 2;
 /** A host of files that is nobody's: the line the walk puts in the supervisor's list for the test app. */
 const WALK_HOST = `x-files.slot-walk-${A}.example`;
 /** The one frame of the supervisor's host that the dock's page holds (Home carry.ts `startCarrier`), by the element's own id, once it has said hello. */
@@ -638,12 +643,12 @@ const hostFrame = async () => {
  */
 const keptIn = (f) =>
     f.evaluate(
-        async ([who, tables]) => {
+        async ([who, tables, version]) => {
             const rows = !(await indexedDB.databases()).some((d) => d.name === tables)
                 ? 0
                 : await new Promise((resolve, reject) => {
-                      const open = indexedDB.open(tables, 1);
-                      open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                      const open = indexedDB.open(tables, version);
+                      open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
                       open.onerror = () => reject(open.error);
                       open.onsuccess = () => {
                           const db = open.result;
@@ -655,31 +660,31 @@ const keptIn = (f) =>
                   });
             return { rows, hosts: (await window.outsideHosts.list(who)).map((l) => `${l.app}: ${l.host}`), switches: (await window.backgroundSends.list(who)).map((s) => s.app) };
         },
-        [A, TABLES],
+        [A, TABLES, TABLES_VERSION],
     );
-/** The walk's own three things, put in the frame's storage by the frame's document: a line, a switch, and a row as a plugin's table holds one ([chain id, user, app, table, key]). */
+/** The walk's own three things, put in the frame's storage by the frame's document: a line, a switch, and a row as a plugin's table holds one ([chain id, user, app, table, the key's bytes]; the row's bytes). */
 const putIn = (f) =>
     f.evaluate(
-        async ([who, app, host, tables]) => {
+        async ([who, app, host, tables, version]) => {
             await window.outsideHosts.set(who, app, app, host, true);
             await window.backgroundSends.set(who, app, true);
             const chain = await fetch("/common/chainid", { credentials: "same-origin" }).then((r) => r.json());
             await new Promise((resolve, reject) => {
-                const open = indexedDB.open(tables, 1);
-                // (Never made: made as the host makes it, Supervisor host/tables.ts.)
-                open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                const open = indexedDB.open(tables, version);
+                // (Never made: made as the host makes it, Supervisor host/storage-keys.ts `upgradeHostTables`.)
+                open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
                     const db = open.result;
                     db.onversionchange = () => db.close();
                     const tx = db.transaction("rows", "readwrite");
-                    tx.objectStore("rows").put("put there by the slot walk", [chain, who, app, "slot-walk", "00"]);
+                    tx.objectStore("rows").put(new TextEncoder().encode("put there by the slot walk"), [chain, who, app, "slot-walk", new Uint8Array([0]).buffer]);
                     tx.oncomplete = () => (db.close(), resolve());
                     tx.onerror = tx.onabort = () => (db.close(), reject(tx.error));
                 };
             });
         },
-        [A, APP, WALK_HOST, TABLES],
+        [A, APP, WALK_HOST, TABLES, TABLES_VERSION],
     );
 /**
  * THE RIG THAT SHOWS "ERASED" COMES ONLY AFTER: the frame's tables are held in ONE TRANSACTION OF THE WALK'S, kept
@@ -689,10 +694,10 @@ const putIn = (f) =>
  */
 const holdTables = (f) =>
     f.evaluate(
-        (tables) =>
+        ([tables, version]) =>
             new Promise((resolve, reject) => {
-                const open = indexedDB.open(tables, 1);
-                open.onupgradeneeded = () => open.result.createObjectStore("rows");
+                const open = indexedDB.open(tables, version);
+                open.onupgradeneeded = (event) => (event.oldVersion < 1 ? open.result.createObjectStore("rows") : open.transaction.objectStore("rows").clear());
                 open.onerror = () => reject(open.error);
                 open.onsuccess = () => {
                     const db = open.result;
@@ -713,7 +718,7 @@ const holdTables = (f) =>
                     resolve();
                 };
             }),
-        TABLES,
+        [TABLES, TABLES_VERSION],
     );
 const heldNow = (f) => f.evaluate(() => ({ ...window.__slotHold }));
 

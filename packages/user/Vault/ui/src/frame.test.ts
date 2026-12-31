@@ -96,6 +96,8 @@ beforeEach(() => {
     posted = [];
     parent = {
         postMessage: (...handed) => {
+            // (As a browser: what cannot be copied to another window is refused, and nothing of it is posted.)
+            structuredClone(handed[0]);
             posted.push(handed);
             const [reply, to] = handed as [Reply, string];
             said.push({ reply, to });
@@ -391,5 +393,35 @@ describe("WHAT THE FRAME POSTS TO SUPERVISOR'S WINDOW: every typed array in it h
         // (A message that names no request: there is nobody to tell, and nothing is posted.)
         workerAnswers({ data: { ok: true, value: make() } as never });
         expect(posted.length).toBe(before + 1);
+    });
+
+    // (The walk looks into objects and lists and lets every plain value through; a function and a symbol are plain
+    // to it, and no browser copies either to another window: there the post itself is what refuses.)
+    const NOT_COPIED: [string, () => unknown][] = [
+        ["a function", () => () => "what a function holds"],
+        ["a symbol", () => Symbol("what a symbol is named")],
+    ];
+    const NOT_COPIED_WORDS = "the message cannot be copied to another window, and nothing was posted";
+    it.each(NOT_COPIED)("%s ANYWHERE IN THE WORKER'S ANSWER, which a browser refuses to copy: the one who asked is answered `failed` by the request's id, in words that repeat nothing of the message", async (_what, make) => {
+        await load();
+        const before = posted.length;
+        workerAnswers({ data: { id: "1", ok: true, value: { signature: alone(64, 1), later: [{ made: make() }] } } });
+        expect(posted.slice(before)).toEqual([[{ type: "vault-reply", id: "1", ok: false, code: "failed", message: NOT_COPIED_WORDS }, SUPERVISOR]]);
+    });
+
+    it.each(NOT_COPIED)("%s IN WHAT THE PASSKEY DOOR ANSWERS in the frame's own page: answered `failed` the same, by the same post", async (_what, make) => {
+        await load();
+        doorAnswers = async () => ({ made: make() });
+        hand("2", "supervisor", PASSKEY_DOOR[0][1]);
+        // (The stand-in door answers at once: after one turn of the loop the frame has posted, or will not.)
+        await new Promise((turn) => setImmediate(turn));
+        expect(said.map((s) => s.reply).filter((r) => r.id === "2")).toEqual([{ type: "vault-reply", id: "2", ok: false, code: "failed", message: NOT_COPIED_WORDS }]);
+    });
+
+    it.each(NOT_COPIED)("%s IN A MESSAGE THAT NAMES NO REQUEST: there is nobody to tell; nothing is thrown at the one who handed it in, and nothing is posted", async (_what, make) => {
+        await load();
+        const before = posted.length;
+        expect(() => workerAnswers({ data: { ok: true, value: make() } as never })).not.toThrow();
+        expect(posted.length).toBe(before);
     });
 });

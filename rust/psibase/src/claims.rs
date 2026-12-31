@@ -118,8 +118,8 @@ pub fn key_claim(checker: &Checksum256, key: &[u8]) -> crate::Claim {
 // same code through `psibase_code_c`, so that both nodes give one answer
 // for every stream (`doc/consensus/claims.md`, section 5).
 pub use psibase_code::{
-    code_not_compressed, compress_code, compress_code_quick, inflate_code, inflated_size,
-    stored_module, NotCode, MAX_INFLATED_CODE,
+    code_compressor, code_not_compressed, compress_code, compress_code_quick, inflate_code,
+    inflated_size, stored_module, NotCode, MAX_INFLATED_CODE,
 };
 
 /// The budget for a transaction's proofs: the 16 bits of the header's

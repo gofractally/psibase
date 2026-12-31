@@ -45,8 +45,11 @@
 //
 // AN OLDER DIRECTORY (one without the create-only actions) does not answer `keysOf` either: they are one package.
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
+import { record, u8, u64, variant } from "../../../../../../external/psio/js/src/index";
+import { BytesMap, type TableStore } from "./tables";
 import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
-import { ownKeysOf } from "./app-keys";
+import { ownKeysOf, sameBytes } from "./app-keys";
+import { bytesOfCall } from "./call-bytes";
 import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY, PUBLISH_APP_KEY_METHOD, SET_ROOTS, SET_ROOTS_METHOD, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 
 /** What `app_publish` answers (rust/psibase_client_plugin/src/host.rs `published`). */
@@ -75,13 +78,16 @@ export const NO_DIRECTORY_SAID = "refused: the node refused the query (404)";
 export const MARKS_TABLE = "published";
 export const ACCOUNT_MARK = "";
 
-const hex = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
-const unhex = (h: string) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16)));
-const bytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+const keyText = new TextEncoder();
+/** Whether a key THE CHAIN HOLDS (the directory's hex, made bytes here) is `own`, the bytes the vault answered. Text that is no hex is no key. */
+const heldIs = (held: string, own: Uint8Array | undefined): boolean => {
+    const key = bytesOfCall(held);
+    return own !== undefined && key !== undefined && sameBytes(key, own);
+};
 /** The key of the mark for THE ACCOUNT'S OLDER KEY ROOTS (no app's row and not the account's: `appOfMarkKey` reads neither from it). */
-export const ROOTS_MARK_KEY = hex("older-roots");
+export const ROOTS_MARK_KEY = keyText.encode("older-roots");
 /** As `accountFailedKey`, for the older roots: the carrying app whose transactions were refused with them. */
-export const rootsFailedKey = (app: string) => hex(`roots-failed:${app}`);
+export const rootsFailedKey = (app: string) => keyText.encode(`roots-failed:${app}`);
 /** What rides a transaction not yet settled, for the older roots (no app has this name: it is not an account's). */
 const ROOTS_FLYING = "older roots";
 /** The directory's query for an account's older roots, and its answer: the pair, null (it has none), or undefined (not an answer to it). */
@@ -98,14 +104,14 @@ export const rootsRowOf = (answer: string, user: string): { enc: string; sig: st
         return undefined;
     }
 };
-/** The key of an app's mark in the table (hex, as every key of the host's tables is); `ACCOUNT_MARK`: the account's row. */
-export const markKey = (app: string) => hex(`row:${app}`);
+/** The key of an app's mark in the table (the bytes of the text); `ACCOUNT_MARK`: the account's row. */
+export const markKey = (app: string) => keyText.encode(`row:${app}`);
 /**
  * The key of "a transaction of `app`'s page that carried THE ACCOUNT'S row was refused by the chain": kept an app,
  * so that one app's failing transactions keep the account's row off THAT app's transactions only, and every other
  * app's still carry it.
  */
-export const accountFailedKey = (app: string) => hex(`account-failed:${app}`);
+export const accountFailedKey = (app: string) => keyText.encode(`account-failed:${app}`);
 /**
  * Whether a failed submit's words say THE CHAIN refused a transaction that was pushed: the chain's own two kinds
  * (`chain`: it was applied and aborted; `out-of-fuel`). NOTHING ELSE marks anything: what is refused before
@@ -117,25 +123,44 @@ const CHAIN_KINDS = /^(?:chain|out-of-fuel): /;
 export const chainRefused = (why: string) => CHAIN_KINDS.test(why);
 
 type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number } | { what: "removed"; at: number };
-/** The mark the dock's door writes when the person's press removed an app's row (hex, as the table keeps it). */
-export const removedMark = (now: number) => hex(`removed:${now}`);
-/** Whether a kept mark is that one. It does not lapse. */
-export const isRemovedMark = (kept: string | null) => !!kept && /^removed:\d{1,16}$/.test(unhex(kept));
-/** Whether a kept mark says THE ROW HOLDS A KEY THIS DEVICE'S PASSKEY DOES NOT MAKE, whenever it was written: what the dock's panel lists (./publish-roots.ts). */
-export const isOtherMark = (kept: string | null) => !!kept && /^other:\d{1,16}$/.test(unhex(kept));
-/** The app a mark's key is for; undefined: the account's own row, or no mark's key. */
-export const appOfMarkKey = (key: string) => /^row:(.+)$/.exec(unhex(key))?.[1];
-const markText = (mark: Mark) => hex(mark.what === "same" ? `same:${mark.kind}:${mark.at}` : `${mark.what}:${mark.at}`);
-const markOf = (kept: string | null, now: number): Mark | undefined => {
+/** A mark as the table keeps it: packed by psio, read back by it. `same`: the kind of key that was read as published, and when; the others: when. */
+const PublicationMark = variant({
+    same: record("PublishedKey", { kind: u8, at: u64 }),
+    other: u64,
+    failed: u64,
+    removed: u64,
+});
+export const markBytes = (mark: Mark) => {
+    const at = BigInt(mark.at);
+    return PublicationMark.encodeChecked(mark.what === "same" ? { type: "same", value: { kind: mark.kind, at } } : { type: mark.what, value: at });
+};
+/** The mark in what the table kept; undefined: nothing was kept, or what was kept is no mark. */
+const readMark = (kept: Uint8Array | null): Mark | undefined => {
     if (!kept) return undefined;
-    const m = /^(?:same:([012])|(other|failed|removed)):(\d{1,16})$/.exec(unhex(kept));
-    if (!m) return undefined;
-    const at = Number(m[3]);
+    try {
+        const mark = PublicationMark.decode(kept, { rejectUnknown: true });
+        const at = Number(mark.type === "same" ? mark.value.at : mark.value);
+        if (!Number.isSafeInteger(at)) return undefined;
+        if (mark.type === "same") return mark.value.kind <= KEY_EXTENDED ? { what: "same", kind: mark.value.kind, at } : undefined;
+        return { what: mark.type, at };
+    } catch {
+        return undefined;
+    }
+};
+/** The mark the dock's door writes when the person's press removed an app's row. */
+export const removedMark = (now: number) => markBytes({ what: "removed", at: now });
+/** Whether a kept mark is that one. It does not lapse. */
+export const isRemovedMark = (kept: Uint8Array | null) => readMark(kept)?.what === "removed";
+/** Whether a kept mark says THE ROW HOLDS A KEY THIS DEVICE'S PASSKEY DOES NOT MAKE, whenever it was written: what the dock's panel lists (./publish-roots.ts). */
+export const isOtherMark = (kept: Uint8Array | null) => readMark(kept)?.what === "other";
+/** The app a mark's key is for; undefined: the account's own row, or no mark's key. */
+export const appOfMarkKey = (key: Uint8Array) => /^row:(.+)$/.exec(new TextDecoder().decode(key))?.[1];
+const markOf = (kept: Uint8Array | null, now: number): Mark | undefined => {
+    const mark = readMark(kept);
     // (The person's remove holds until they lift it.)
-    if (m[2] === "removed") return { what: "removed", at };
+    if (!mark || mark.what === "removed") return mark;
     // (A mark of the future is no mark: a clock that went back does not make one last.)
-    if (!(now - at < MARK_FOR_MS) || at > now) return undefined;
-    return m[1] !== undefined ? { what: "same", kind: Number(m[1]), at } : { what: m[2] as "other" | "failed", at };
+    return mark.at <= now && now - mark.at < MARK_FOR_MS ? mark : undefined;
 };
 
 /** The rows as the directory says them for the user and one app: "" where there is none. */
@@ -164,7 +189,7 @@ export type PublicationDeps<Page> = {
     /** One GraphQL query of a service as the user, at the host's floor or `atLeast`; rejects where it is not answered. */
     query(service: string, text: string, atLeast?: number): Promise<string>;
     /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched. */
-    tables: { get(app: string, table: string, key: string): Promise<string | null>; apply(app: string, writes: { table: string; key: string; value: string | null; check: boolean; expect: string | null }[]): Promise<unknown> };
+    tables: Pick<TableStore, "get" | "apply">;
     now(): number;
     /** The directory holds a key for the user (in `app`; "": the account's own) that this device's passkey does not make. */
     other?(app: string): void;
@@ -235,7 +260,7 @@ export class Publications<Page = unknown> {
      * THE ROWS WHOSE LAST CARRYING TRANSACTION THE CHAIN REFUSED (by the mark's key: an app's, or the account's row
      * for a carrying app). `skip`: the transaction that follows goes without the row. In memory only.
      */
-    private readonly refused = new Map<string, { skip: boolean }>();
+    private readonly refused = new BytesMap<{ skip: boolean }>();
 
     /**
      * WHAT WAS LAST SAID OF A PUBLICATION THAT DID NOT RIDE (`waits`), so that it is said ONCE: again only where the
@@ -258,16 +283,16 @@ export class Publications<Page = unknown> {
     private setMark(app: string, mark: Mark | undefined): Promise<void> {
         return this.setMarkAt(markKey(app), mark);
     }
-    private async markAt(key: string): Promise<Mark | undefined> {
+    private async markAt(key: Uint8Array): Promise<Mark | undefined> {
         try {
             return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, key), this.deps.now());
         } catch {
             return undefined;
         }
     }
-    private async setMarkAt(key: string, mark: Mark | undefined): Promise<void> {
+    private async setMarkAt(key: Uint8Array, mark: Mark | undefined): Promise<void> {
         try {
-            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key, value: mark ? markText(mark) : null, check: false, expect: null }]);
+            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key, value: mark ? markBytes(mark) : null, check: false, expect: null }]);
         } catch {
             // (Not kept: the next transaction reads the row again.)
         }
@@ -297,7 +322,7 @@ export class Publications<Page = unknown> {
      * (`same`); another pair (made with another passkey) is remembered for a day and nothing is ever added over it;
      * a directory that does not answer adds nothing and is left alone for a while.
      */
-    private async rootsAbsent(mine: { enc: string; sig: string }): Promise<boolean> {
+    private async rootsAbsent(mine: { enc: Uint8Array; sig: Uint8Array }): Promise<boolean> {
         if (this.deps.now() < this.unreadUntil) return false;
         let row: { enc: string; sig: string } | null | undefined;
         try {
@@ -309,7 +334,7 @@ export class Publications<Page = unknown> {
         if (row === undefined) return (this.unreadUntil = this.deps.now() + UNREAD_FOR_MS), false;
         if (row === null) return true;
         const at = this.deps.now();
-        if (row.enc === mine.enc && row.sig === mine.sig) {
+        if (heldIs(row.enc, mine.enc) && heldIs(row.sig, mine.sig)) {
             this.deps.log?.("publication: key-roots holds this device's older key roots for the account");
             await this.setMarkAt(ROOTS_MARK_KEY, { what: "same", kind: 0, at });
         } else {
@@ -342,7 +367,7 @@ export class Publications<Page = unknown> {
         const at = this.deps.now();
         let account = false;
         if (rows.firstContact === "") account = own.firstContact !== undefined;
-        else if (rows.firstContact === own.firstContact) await this.same(ACCOUNT_MARK, 0, at);
+        else if (heldIs(rows.firstContact, own.firstContact)) await this.same(ACCOUNT_MARK, 0, at);
         else if ((await this.mark(ACCOUNT_MARK))?.what !== "other") {
             await this.setMark(ACCOUNT_MARK, { what: "other", at });
             this.deps.other?.("");
@@ -350,12 +375,12 @@ export class Publications<Page = unknown> {
         if (kind === undefined) return { account, key: "unasked" };
         if (rows.key === "") return { account, key: "absent" };
         const [mine, theOther] = kind === KEY_PLAIN ? [own.plain, own.extended] : [own.extended, own.plain];
-        if (rows.kind === kind && rows.key === mine) {
+        if (rows.kind === kind && heldIs(rows.key, mine)) {
             await this.same(app, kind, at);
             this.pending.delete(app);
             return { account, key: "same" };
         }
-        if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && rows.key === theOther) {
+        if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && heldIs(rows.key, theOther)) {
             await this.same(app, rows.kind, at);
             this.pending.delete(app);
             return { account, key: "other-kind" };
@@ -480,13 +505,13 @@ export class Publications<Page = unknown> {
                 if (this.noRootsRunning < 2) this.noRootsSkip = true;
                 else [this.noRootsUntil, this.noRootsRunning] = [this.deps.now() + MARK_FOR_MS, 0];
             }
-            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_NUMBER, method: SET_ROOTS_METHOD, data: packSetRoots(bytes(own.roots.enc), bytes(own.roots.sig)) });
+            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_NUMBER, method: SET_ROOTS_METHOD, data: packSetRoots(own.roots.enc, own.roots.sig) });
             // (A row this device believes it knows is not written for: `same`, `other`, `failed`.)
             const account = found.account && !accountMark;
-            if (account) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_ACCOUNT_METHOD, data: packPublishAccount(bytes(own.firstContact!)) });
+            if (account) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_ACCOUNT_METHOD, data: packPublishAccount(own.firstContact!) });
             const mine = kind === KEY_PLAIN ? own.plain : own.extended;
             const key = found.key === "absent" && mine !== undefined;
-            if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, bytes(mine!)) });
+            if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, mine!) });
             // What does not fit is left for the next transaction: the app's row first (it is what the app asked for),
             // the older roots last.
             while (count + actions.length > MAX_ACTIONS) actions.shift();
@@ -548,7 +573,7 @@ export class Publications<Page = unknown> {
         this.landed(added);
         if (!chainRefused(why)) return;
         const at = this.deps.now();
-        const again = async (key: string, known: string, knownAt = markKey(known)) => {
+        const again = async (key: Uint8Array, known: string, knownAt = markKey(known)) => {
             if ((await this.markAt(knownAt))?.what === "same") return;
             const before = this.refused.get(key);
             if (before === undefined) return void this.refused.set(key, { skip: true });
@@ -561,7 +586,7 @@ export class Publications<Page = unknown> {
     }
 
     /** Whether the row of `key` is left off THIS transaction because the last one that carried it was refused by the chain: said once. */
-    private skipped(key: string): boolean {
+    private skipped(key: Uint8Array): boolean {
         const state = this.refused.get(key);
         if (!state?.skip) return false;
         state.skip = false;

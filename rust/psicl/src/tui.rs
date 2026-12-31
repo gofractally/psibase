@@ -178,6 +178,13 @@ pub struct App {
     /// that comes to the front, not a view a plugin has presented, not an
     /// app's `notice`.
     told: std::collections::VecDeque<crate::background::Told>,
+    /// A TRANSACTION SIGNED FOR THIS TERMINAL WAS SENT
+    /// ([`crate::driver::Terminal::sent`]): the mark on the bar, before the
+    /// account, from the end of its push UNTIL THE PERSON'S NEXT KEY OR
+    /// PRESS. Nothing else takes it down: no clock and no count of turns
+    /// (a person who looks up a minute later still finds it), and a later
+    /// send leaves it up.
+    sent: bool,
     /// A view that is in front because its plugin asked for it, for a
     /// decision about its app's data that another app's call needs; and
     /// what was in front before.
@@ -270,6 +277,7 @@ impl App {
             home_offset: 0,
             notice: String::new(),
             told: std::collections::VecDeque::new(),
+            sent: false,
             presenting: None,
             left: std::collections::HashSet::new(),
             network: network.to_string(),
@@ -640,6 +648,11 @@ impl App {
         // An app sent a transaction in the background: what psicl tells the
         // person of each, kept for the bars.
         self.told.extend(driver.terminal(self.seat).acted.drain(..));
+        // A transaction signed for this terminal was sent: the bar's mark,
+        // kept here until the person's next key or press.
+        if std::mem::take(&mut driver.terminal(self.seat).sent) {
+            self.sent = true;
+        }
         for message in driver.heard(self.seat) {
             if message.in_reply_to.is_some() || message.method != "notice" {
                 continue;
@@ -955,6 +968,8 @@ impl App {
     pub fn key(&mut self, driver: &mut Driver, key: Key) {
         // (Until this key is handed to a view, the person's last key went to none.)
         self.keyed = None;
+        // (The bar's mark of a transaction that was sent stands until the person's next key: this one.)
+        self.sent = false;
         // The home's session changed elsewhere: nothing typed here goes to
         // a view, a question or a command any more (it was meant for the
         // session that is over). Enter goes on, and not a key that was
@@ -1182,10 +1197,12 @@ impl App {
         if self.moved.is_some() {
             return;
         }
-        // (A press is the person's act as a key is: their last key is the last no more. A press
-        // on a region a view declared is handed on as that key, below.)
+        // (A press is the person's act as a key is: their last key is the last no more, and the
+        // bar's mark of a transaction that was sent comes down. A press on a region a view
+        // declared is handed on as that key, below.)
         if kind == "down" {
             self.keyed = None;
+            self.sent = false;
         }
         // The chooser of files declares its rows as a view does.
         if let Some((_, picker)) = self.chooser.as_ref().filter(|_| {
@@ -1530,6 +1547,7 @@ impl App {
             hint,
             notice: &self.notice,
             told: self.told_shown().map(|told| (told, self.told.len() - 1)),
+            sent: self.sent,
             presenting: self
                 .presenting
                 .as_ref()
@@ -2242,6 +2260,81 @@ mod tests {
             text.contains("exchange1 sent a background transaction. It was applied.")
                 && text.contains("exchange1 says: cancel order 7 at its time"),
             "{text}"
+        );
+    }
+
+    /// Terminal 1 with shop's view in front, and its bar as it is with
+    /// nothing sent. (With them, what the driver stands on: its home and
+    /// shop's plugin.)
+    fn at_shop(name: &str) -> (Driver, impl Sized, App) {
+        let (mut driver, plugin, home) = a_driver(name, true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = a_terminal(&mut driver, false, (100, 20));
+        driver.open_view(1, "shop", Box::new(Fake::default()));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        assert_eq!(bar(&app, &driver), SHOP);
+        (driver, (home, plugin), app)
+    }
+
+    /// A transaction signed for terminal 1 was sent, as the driver leaves
+    /// it at the end of its push (`Driver::push_ended`), and the terminal
+    /// has its next turn.
+    fn one_was_sent(app: &mut App, driver: &mut Driver) {
+        driver.terminal(1).sent = true;
+        app.settle(driver);
+    }
+
+    /// The bar with the mark of a transaction that was sent.
+    const SHOP_SENT: &str = "psicl  shop ↑ alice";
+
+    /// THE MARK OF A TRANSACTION THAT WAS SENT STAYS ON THE BAR UNTIL THE
+    /// PERSON DOES SOMETHING, however many turns the terminal has
+    /// meanwhile: the screen takes it from the driver once and keeps it,
+    /// and nothing counts the turns. A later send leaves it as it is.
+    /// THE FAULT: a mark that goes by itself after so many turns (a timer).
+    #[test]
+    fn the_mark_of_a_sent_transaction_stays_through_any_number_of_turns() {
+        let (mut driver, _home, mut app) = at_shop("tui-sent-stays");
+        one_was_sent(&mut app, &mut driver);
+        assert_eq!(
+            (bar(&app, &driver), driver.term(1).sent),
+            (SHOP_SENT.to_string(), false),
+            "the screen has taken it"
+        );
+        for _ in 0..1000 {
+            app.settle(&mut driver);
+        }
+        assert_eq!(bar(&app, &driver), SHOP_SENT);
+        // (Another is sent while it shows: the same one cell.)
+        one_was_sent(&mut app, &mut driver);
+        assert_eq!(bar(&app, &driver), SHOP_SENT);
+    }
+
+    /// THE PERSON'S NEXT KEY TAKES THE MARK DOWN, AND SO DOES THEIR NEXT
+    /// PRESS: whichever key it is and wherever the press is. THE FAULT:
+    /// nothing takes it down.
+    #[test]
+    fn a_key_or_a_press_takes_the_mark_of_a_sent_transaction_down() {
+        let (mut driver, _home, mut app) = at_shop("tui-sent-down");
+        one_was_sent(&mut app, &mut driver);
+        let before_the_key = bar(&app, &driver);
+        press(&mut app, &mut driver, &["x"]);
+        let after_the_key = bar(&app, &driver);
+        one_was_sent(&mut app, &mut driver);
+        let before_the_press = bar(&app, &driver);
+        // (In the view's region: no region of the bar's own.)
+        app.mouse(&mut driver, "down", 40, 5);
+        let after_the_press = bar(&app, &driver);
+        assert_eq!(
+            (
+                before_the_key.as_str(),
+                after_the_key.as_str(),
+                before_the_press.as_str(),
+                after_the_press.as_str()
+            ),
+            (SHOP_SENT, SHOP, SHOP_SENT, SHOP)
         );
     }
 
