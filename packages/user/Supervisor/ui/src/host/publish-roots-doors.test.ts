@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordRequest } from "../auth-record";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
-import { ACCOUNT_MARK, MARKS_TABLE, OTHER_PASSKEY, PENDING, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
+import { ACCOUNT_MARK, MARKS_TABLE, OTHER_PASSKEY, PENDING, PUBLISHED, Publications, REMOVED, ROOTS_MARK_KEY, accountFailedKey, markBytes, markKey, removedMark, rootsFailedKey } from "./publications";
 import { rootsDoors } from "./publish-roots-doors";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS } from "./storage-keys";
 import { MAX_PAGE, type TableStore, createTableStore, indexedDbBackend } from "./tables";
@@ -235,8 +235,9 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
 
     // A FAILED READ OF A MARK IS NOT "NO MARK" (publications.ts `markAt`). While the device's marks cannot be read, the
     // host cannot tell an app whose key the person removed from one that was never published: `app_publish` fails as
-    // the store's own failure and queues nothing, and a transaction goes as it was, with no row added AND WITH NOTHING
-    // SAID: whether a publication was due is not known then. The store's words go to the log.
+    // the store's own failure, and a transaction goes as it was, with no row added AND WITH NOTHING SAID: whether a
+    // publication was due is not known then. The store's words go to the log. THE APP'S WISH IS KEPT all the same,
+    // and meets its mark where that is next read (publications.ts `asked`, `unmet`).
     /**
      * The host's publications for alice over `tables`. The vault says its keys and roots. THE DIRECTORY HOLDS THIS
      * VAULT'S KEY for the account and its older roots, and NO ROW FOR AN APP: an app that asks is queued, and its row
@@ -280,13 +281,13 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
     /** How a call ended: its answer, or its failure's words. */
     const ended = (call: Promise<unknown>) => call.then((answer) => ["answered", answer], (e: Error) => ["failed", e.message]);
 
-    it("WHILE THE TABLES' OPEN IS HELD UP, `app_publish` fails as the store's own failure and queues nothing, nobody is asked, and a transaction carries no row and nothing is said of it (the store's words are logged); once the store opens, a removal holds as before", async () => {
+    /**
+     * A device whose HOST'S OPEN OF THE TABLES IS HELD UP: a database as version 1 had it, and a connection to it
+     * that has not closed. `h`: the host's publications over it. `words`: the store's own words for it (a read of
+     * the app's mark through another store of the device). `opens`: the other connection closes, and the store opens.
+     */
+    const heldUp = async () => {
         const d = device();
-        /** Turns of the microtask queue, which is all the fake answers on: no clock. */
-        const turns = async () => {
-            for (let i = 0; i < 100; ++i) await Promise.resolve();
-        };
-        // A database as version 1 had it, and a connection to it that has not closed: the host's open is held up.
         const old = await new Promise<IDBDatabase>((resolve, reject) => {
             const open = d.fake.idb.open(HOST_TABLES_DB, 1);
             open.onupgradeneeded = () => open.result.createObjectStore(HOST_TABLES_ROWS);
@@ -295,28 +296,69 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         });
         const letGo = d.fake.holdUp(HOST_TABLES_DB);
         const h = hostOver(d.store("alice"));
-        // (The store's own words for it: a read of the app's mark through another store of the device.)
         const words = await ended(d.store("alice").get(HOST_OWN_APP, MARKS_TABLE, markKey("shop")));
-        const heldUp = [await ended(h.publications.asked("shop", KEY_PLAIN)), await h.added("shop"), [...h.vault], [...h.waited], [...h.unadded]];
-        // The other connection closes, and the store opens. NOTHING WAS QUEUED MEANWHILE: the app's next transaction
-        // carries no row of its.
-        old.close();
-        letGo();
-        await turns();
-        const opened = await h.added("shop");
-        // THE PERSON'S REMOVE, as the door writes it, holds as before. Lifted, the app's ask queues its row, and it rides.
-        await d.doors.hold("alice", "shop");
-        const removed = [await h.publications.asked("shop", KEY_PLAIN), await h.added("shop")];
-        await d.doors.release("alice", "shop");
-        const lifted = [await h.publications.asked("shop", KEY_PLAIN), await h.added("shop")];
-        expect([words, heldUp, opened, removed, lifted]).toEqual([
+        const opens = async () => {
+            old.close();
+            letGo();
+            // (Turns of the microtask queue, which is all the fake answers on: no clock.)
+            for (let i = 0; i < 100; ++i) await Promise.resolve();
+        };
+        return { d, h, words, opens };
+    };
+
+    it("WHILE THE TABLES' OPEN IS HELD UP, `app_publish` fails as the store's own failure and nobody is asked; a transaction then carries no row and nothing is said of it (the store's words are logged). THE WISH IS KEPT: once the store opens, the app's row rides its next transaction, with no second ask", async () => {
+        const { h, words, opens } = await heldUp();
+        const asked = await ended(h.publications.asked("shop", KEY_PLAIN));
+        const meanwhile = [await h.added("shop"), [...h.vault], [...h.waited], [...h.unadded]];
+        await opens();
+        expect([words, asked, meanwhile, await h.added("shop")]).toEqual([
             ["failed", expect.stringMatching(/the plugins' tables could not be opened/)],
-            [words, [], [], [], [unreadLine(words[1])]],
-            [],
-            [REMOVED, []],
-            [PENDING, [PUBLISH_APP_KEY_METHOD]],
+            words,
+            [[], [], [], [unreadLine(words[1])]],
+            [PUBLISH_APP_KEY_METHOD],
         ]);
     });
+
+    it("THE KEPT WISH MEETS ITS MARK AT THE APP'S NEXT TRANSACTION, read then. The person removed the key once the store opened: no row rides, then and after, nor once the hold is lifted, as for an app whose ask was answered `removed`; asked again, the row is queued and rides", async () => {
+        const { d, h, words, opens } = await heldUp();
+        const asked = await ended(h.publications.asked("shop", KEY_PLAIN));
+        await opens();
+        await d.doors.hold("alice", "shop");
+        const removed = [await h.added("shop"), await h.added("shop")];
+        await d.doors.release("alice", "shop");
+        const lifted = [await h.added("shop"), await h.publications.asked("shop", KEY_PLAIN), await h.added("shop")];
+        expect([asked, removed, lifted]).toEqual([words, [[], []], [[], PENDING, [PUBLISH_APP_KEY_METHOD]]]);
+    });
+
+    // WHAT A KEPT WISH IS ONCE IT MEETS ITS MARK: what a wish is that `app_publish` met with that mark. Met at the
+    // app's next transaction or at its plugin's next ask, whichever reads the mark first. DROPPED where the person
+    // removed the key, where the row holds another passkey's key, and where it holds this device's own: once such a
+    // mark is gone, nothing rides until the app asks again. KEPT QUEUED, and not added, where two transactions
+    // running were refused with it: once that mark is gone, the row rides.
+    const KINDS: [string, Uint8Array, number, boolean][] = [
+        ["removed by the person", removedMark(1_000_000), REMOVED, false],
+        ["another passkey's key", markBytes({ what: "other", at: 1_000_000 }), OTHER_PASSKEY, false],
+        ["this device's own key, published", markBytes({ what: "same", kind: KEY_PLAIN, at: 1_000_000 }), PUBLISHED, false],
+        ["refused twice running, not yet due again", markBytes({ what: "failed", at: 1_000_000 }), PENDING, true],
+    ];
+    it.each(KINDS.flatMap(([mark, ...kind]): [string, string, boolean, Uint8Array, number, boolean][] => [[mark, "the app's next transaction", false, ...kind], [mark, "its plugin's next ask", true, ...kind]]))(
+        "A WISH KEPT WHILE THE APP'S MARK COULD NOT BE READ, and the mark says: %s. Met by %s: no row rides while the mark is there, and once it is gone what a wish met with that mark does",
+        async (_mark, _by, asks, kept, answer, stays) => {
+            const d = device();
+            const store = d.store("alice");
+            const WORDS = "the tables of this test could not be read";
+            let unread = true;
+            const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error(WORDS)) : store.get(...read)), apply: (...write) => store.apply(...write) });
+            const row = (value: Uint8Array | null) => store.apply(HOST_OWN_APP, [{ table: MARKS_TABLE, key: markKey("shop"), value, check: false, expect: null }]);
+            // The mark is there, and cannot be read: the ask fails. Then it can.
+            await row(kept);
+            const asked = await ended(h.publications.asked("shop", KEY_PLAIN));
+            unread = false;
+            const there = [asks ? await h.publications.asked("shop", KEY_PLAIN) : await h.added("shop"), await h.added("shop")];
+            await row(null);
+            expect([asked, there, await h.added("shop")]).toEqual([["failed", WORDS], [asks ? answer : [], []], stays ? [PUBLISH_APP_KEY_METHOD] : []]);
+        },
+    );
 
     it("A MARK THAT IS THERE AND CANNOT BE READ: the row of an app the person removed after it was queued does not ride and nothing is said of it, `app_publish` fails in the store's words, and nobody is asked, ALSO WHERE ONLY THE APP'S MARK CANNOT BE READ; read again, the removal holds; and a refusal of the chain's is still taken while the marks cannot be read", async () => {
         const d = device();
