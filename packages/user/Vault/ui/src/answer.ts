@@ -253,9 +253,11 @@ export const answer = async (service: string, account: string, request: Op, epoc
     }
 
     if (request.op === "create-erasable") {
-        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE) || request.seed.length > 32)
+        if (typeof request.seed !== "string" || !request.seed.startsWith(ERASABLE))
             throw new VaultError("invalid-input", `an erasable sub-seed's name starts with ${ERASABLE}`);
         try {
+            // (Its maker holds the name to a sub-seed name's one rule before it looks at the vault, and that rule's
+            // sentence is answered here as `invalid-input`: session.ts `createErasable`.)
             await createErasable(account, service, request.seed);
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);

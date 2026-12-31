@@ -14,7 +14,10 @@
 //      long before its own two minutes are up, which only the node's answer to a request that carried it does (no
 //      script reads or writes that cookie), so the request left with the browser's cookies and was answered,
 //      whatever became of the frame that made it; and the slot gives nothing. OF A COOKIE OF A SLOT THE WALK READS
-//      THE NAME AND NEVER THE VALUE, there and in the request's own record.
+//      THE NAME AND NEVER THE VALUE, there and in the request's own record. A RUN SO SLOW THAT 3b LOOKS 90 s OR MORE
+//      AFTER THE NOTE WAS LEFT cannot tell the node's answer from the cookie's own end: where nothing it looked at
+//      failed, 3b then says NOT JUDGED, in a line that is neither ok nor FAIL, and the walk's last line says that a
+//      step was not judged.
 //   4. THE DECIDING STEP, for every host written down in 2, before any other page is opened:
 //        - the browser holds no session cookie for the host any more;
 //        - `GET /common/whoami` with the browser's cookies answers {"account":null};
@@ -42,6 +45,8 @@
 // scrolling, or has something else drawn over it, is a RED (said, and the walk fails). Each step says how many
 // presses it took (a click on a field to type in it is one), what was asked of the passkey, and how many
 // transactions the browser pushed. A step of 4 or 5 that fails does not stop the walk: every host is said.
+// THE WALK ENDS WITH STATUS 0 where every step passed, 1 where a step failed or a press was a RED, and 3 where
+// nothing failed and a step could not judge what it holds (NOT JUDGED): such a run is run again.
 //
 // THE OTHER WALK, REFUSE=<app>: A HOST THAT WILL NOT END ITS SESSION. Steps 1 and 2 as above, then, instead of 3 to 6:
 //   R1. The refusal is PLANTED BY THIS PROGRAM, in the browser: the one request that tells that app's host to drop
@@ -126,8 +131,14 @@ console.log(`names: ONE = ${kindOf(ONE)}; TWO = ${kindOf(TWO)}`);
 const tag = `[${ENGINE} ${W}x${H}]`;
 
 // ------------------------------------------------------------------ the count
-let passed = 0, failed = 0, presses = 0;
+let passed = 0, failed = 0, notJudged = 0, presses = 0;
 // (The reds are kept in the walks' library's `reds`: what its press says of a row of Home's menus is among this walk's.)
+/**
+ * What a step throws where IT COULD NOT JUDGE what it holds, for a reason that is this run's and not the product's
+ * (the run was too slow for what the step reads). The step is then neither passed nor failed: it is said in a line
+ * of its own, counted apart, and the walk's last line says that a step was not judged.
+ */
+class NotJudged extends Error {}
 /** Every request made of the passkey, in order: { op, at, immediate, ok }. */
 const asked = [];
 /** Every transaction the browser pushed: the node's answer. */
@@ -143,7 +154,10 @@ const red = (what) => {
 };
 let context, browser, page;
 const promptsSince = (from) => asked.slice(from).filter((a) => a.ok || !a.immediate).map((a) => `${a.op}@${a.at.split(".")[0]}${a.ok ? "" : "(refused)"}`);
-/** A step. `fatal`: the walk cannot go on without it. Otherwise the walk goes on, and fails at its end. */
+/**
+ * A step. `fatal`: the walk cannot go on without it. Otherwise the walk goes on, and fails at its end. A step that
+ * could not judge (`NotJudged`) is neither `ok` nor `FAIL`, whatever `fatal` says: the walk goes on.
+ */
 const step = async (label, fn, { fatal = true } = {}) => {
     const from = { presses, asked: asked.length, pushes: pushes.length, said: said.length, at: Date.now() };
     const took = () => `${presses - from.presses} presses, passkey [${promptsSince(from.asked).join(", ")}], ${pushes.length - from.pushes} transactions, ${((Date.now() - from.at) / 1000).toFixed(1)} s`;
@@ -153,6 +167,11 @@ const step = async (label, fn, { fatal = true } = {}) => {
         console.log(`ok   ${tag} ${label}${out ? ` — ${out}` : ""} (${took()})`);
         return true;
     } catch (e) {
+        if (e instanceof NotJudged) {
+            notJudged += 1;
+            console.log(`NOT JUDGED ${tag} ${label} — ${e.message.slice(0, 3000)} (${took()})`);
+            return false;
+        }
         failed += 1;
         console.log(`FAIL ${tag} ${label} — ${String(e?.message ?? e).slice(0, 3000)} (${took()})`);
         let n = 0;
@@ -165,10 +184,13 @@ const step = async (label, fn, { fatal = true } = {}) => {
         return false;
     }
 };
+// (THE LAST LINE. Where a step could not judge what it holds, it says so: such a run has not shown what that step is
+// for, whatever else passed. It then ends with a status of its own, 3, where nothing failed: neither 0 nor 1.)
 const finish = async () => {
-    console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED; ${presses} presses, ${pushes.length} transactions, the passkey asked: ${promptsSince(0).join(", ") || "never"}`);
+    const unjudged = notJudged ? `, ${notJudged} NOT JUDGED (a step could not judge what it holds: this run does not say it, run the walk again)` : "";
+    console.log(`${tag} ${passed} ok, ${failed} FAIL, ${reds.length} RED${unjudged}; ${presses} presses, ${pushes.length} transactions, the passkey asked: ${promptsSince(0).join(", ") || "never"}`);
     await browser?.close().catch(() => {});
-    process.exit(failed || reds.length ? 1 : 0);
+    process.exit(failed || reds.length ? 1 : notJudged ? 3 : 0);
 };
 
 // ------------------------------------------------------------------ the browser
@@ -301,11 +323,21 @@ context.on("request", (r) => {
     void r.response().then((reply) => void (noted.answered = reply ? reply.status() : null), () => {});
 });
 let opened;
+/** Where each tab's own document went, in order, of EVERY tab; and beside each the tab it was (`navTabs`, as long). */
 const navs = [];
+const navTabs = [];
+/** The tabs THIS PROGRAM opens to ask the vault's host as a script of its own (`asVault`): no window of the person's. */
+const ownTabs = new Set();
+/** `navs` from the `from`th on, WITHOUT what this program's own tabs did: where the person's windows went. */
+const wentSince = (from) => navs.slice(from).filter((_, i) => !ownTabs.has(navTabs[from + i]));
 const listen = (p) => {
     p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && said.push(`${at()} [console.${m.type()} at ${short(p.url())}] ${m.text().slice(0, 300)}`));
     p.on("pageerror", (e) => said.push(`${at()} [page error at ${short(p.url())}] ${String(e?.message ?? e).slice(0, 300)}`));
-    p.on("framenavigated", (f) => f === p.mainFrame() && navs.push(short(f.url())));
+    p.on("framenavigated", (f) => {
+        if (f !== p.mainFrame()) return;
+        navs.push(short(f.url()));
+        navTabs.push(p);
+    });
 };
 context.on("page", (p) => {
     listen(p);
@@ -446,6 +478,8 @@ const record = async () => {
 /** Something asked of the vault's host as a script of its own asks: from a tab at an address of that host where it has no file. */
 const asVault = async (fn, arg) => {
     const tab = await context.newPage();
+    // (This program's own: what it does is not told as where a window of the person's went. `wentSince`.)
+    ownTabs.add(tab);
     try {
         await tab.goto(`${origin("vault")}/assets/nothing-here`);
         return await tab.evaluate(fn, arg);
@@ -716,12 +750,18 @@ await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => 
 // asked, the status of each answer and the names of the slots' cookies each request left with, where the browser's
 // record has them (the frame that asked may be gone before its answer came, and not every browser's record names a
 // request's cookies); and the slots in transit afterwards (a page that starts after the sign-out may leave its own).
+// NOT JUDGED, where the look came 90 s or more after the note was left and the cookie is gone, the host was asked and
+// the slot gives nothing: the cookie's own time is then too near for its absence to say what took it. The step says
+// so in a line of its own (`NotJudged`), which is neither `ok` nor `FAIL`. A slot that still gives something FAILS
+// whenever it is looked at.
 await step(`3b. the vault's host was asked to end its session and the note in transit there is gone: the request left with the browser's cookies and was answered`, async () => {
     check(noteLeft !== null, "no note was in transit before the sign-out (3a): nothing is held here");
     const ends = () => endsAsked.slice(noteLeft.ends);
     const slotsOf = (end) => (end.names ?? []).filter((name) => name.startsWith(TRANSIT));
+    // (WHERE THE WINDOW WENT is told of the person's windows alone: the tab this step itself opens at the vault's
+    // host, to ask the note's slot, is not among them. `wentSince`.)
     const told = () =>
-        `asked ${ends().length} time(s)${ends().map((end) => `; by ${end.by ?? "a document the browser's record does not name"}, answered ${end.answered ?? "nothing the browser's record has"}, ${end.names === null ? "no headers in the browser's record" : `left with ${slotsOf(end).join(", ") || "no cookie of a slot the browser's record names"}`}`).join("")}; the window went ${navs.slice(noteLeft.navs).join(" > ") || "nowhere"}`;
+        `asked ${ends().length} time(s)${ends().map((end) => `; by ${end.by ?? "a document the browser's record does not name"}, answered ${end.answered ?? "nothing the browser's record has"}, ${end.names === null ? "no headers in the browser's record" : `left with ${slotsOf(end).join(", ") || "no cookie of a slot the browser's record names"}`}`).join("")}; the window went ${wentSince(noteLeft.navs).join(" > ") || "nowhere"}`;
     let slots = await inTransit();
     const gone = await until("the cookie of the note's slot gone", async () => !(slots = await inTransit()).includes(NOTE), 20000).catch(() => false);
     const after = Date.now() - noteLeft.since;
@@ -729,9 +769,15 @@ await step(`3b. the vault's host was asked to end its session and the note in tr
     // taken by this, so none is left for the steps that follow.)
     const left = await asVault(async () => (await fetch("/common/transit/chosen/take", { method: "POST" })).status);
     check(gone, `the note is still in transit ${Math.round(after / 1000)} s after it was left (the browser holds: ${slots.join(", ")}; asked then, its slot answered ${left}); ${told()}`);
-    check(after < NOTE_LASTS - 30000, `the note's slot was looked at ${Math.round(after / 1000)} s after the note was left, and a slot's cookie ends by itself after ${NOTE_LASTS / 1000} s: that it is gone says nothing here; ${told()}`);
     check(ends().length > 0, `the cookie of the note's slot is gone, and nothing asked the vault's host to end its session: ${told()}`);
     check(left === 404, `the note's slot still gives something after the sign-out: the vault's host answered ${left}; ${told()}`);
+    // TOO LATE TO JUDGE. A slot's cookie ends by itself, so a cookie that is gone this long after the note was left
+    // says nothing of what took it, and neither does a slot that gives nothing. That is this run's slowness and not
+    // the product's: the step says that it could not judge, and is neither passed nor failed. (The three lines above
+    // are judged whenever they are looked at: a note that is still there was ended by nothing, a host that was never
+    // asked was not asked, and a slot that still gives something was not emptied.)
+    if (after >= NOTE_LASTS - 30000)
+        throw new NotJudged(`the note's slot was looked at ${Math.round(after / 1000)} s after the note was left, and a slot's cookie ends by itself after ${NOTE_LASTS / 1000} s: that it is gone, and that its slot answers ${left}, says nothing here; ${told()}`);
     return `gone ${Math.round(after / 1000)} s after the note was left; the note's slot answers ${left}; in transit now: ${slots.join(", ") || "nothing"}; ${told()}`;
 }, { fatal: false });
 
