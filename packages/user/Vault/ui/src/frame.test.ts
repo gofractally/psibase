@@ -49,6 +49,8 @@ let jar: Jar;
 let workerAnswers: (event: { data: Record<string, unknown> }) => void;
 /** The frame's worker fails: what the browser says of it is handed to the frame's page as the browser hands it. */
 let workerFails: (event: Record<string, unknown>) => void;
+/** How often the frame's page ended its worker (`terminate`). */
+let workerEnded: number;
 let parent: { postMessage: (...handed: unknown[]) => void };
 /** Everything `postMessage` of the window above was handed, each time: the message, the origin, and whatever else. */
 let posted: unknown[][];
@@ -131,6 +133,7 @@ beforeEach(() => {
     doorAnswers = async (request) => ({ answered: (request as { op: string }).op });
     signedOut = [];
     signsOut = async () => undefined;
+    workerEnded = 0;
     jar = fakeJar();
     posted = [];
     parent = {
@@ -158,6 +161,9 @@ beforeEach(() => {
             }
             postMessage(message: Record<string, unknown>) {
                 told.push({ message, cookies: document.cookie });
+            }
+            terminate() {
+                workerEnded += 1;
             }
         },
     );
@@ -502,6 +508,25 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
     });
 
+    it("THE WORKER THAT FAILED IS ENDED, AND THE WALLED FRAME OF A SEALED MODULE LEAVES THE PAGE at that moment; and where the worker still asks for such a frame afterwards, none is made", async () => {
+        /** The frames in the page, as the page's script puts them there and has them leave. */
+        const inPage: unknown[] = [];
+        Object.assign(document, {
+            createElement: () => {
+                const made = { setAttribute: () => undefined, addEventListener: () => undefined, remove: () => void inPage.splice(inPage.indexOf(made), 1) };
+                return made;
+            },
+            body: { append: (made: unknown) => void inPage.push(made) },
+        });
+        await load();
+        workerAnswers({ data: { runner: "make", port: {} } });
+        expect({ frames: inPage.length, ended: workerEnded }, "before the failure").toEqual({ frames: 1, ended: 0 });
+        workerFails(FAILURE);
+        expect({ frames: inPage.length, ended: workerEnded }).toEqual({ frames: 0, ended: 1 });
+        workerAnswers({ data: { runner: "make", port: {} } });
+        expect(inPage.length).toBe(0);
+    });
+
     it("WHAT BEGINS `pk/` IS THE PAGE'S OWN: with the worker failed, the passkey door is asked and its answer goes back", async () => {
         await load();
         workerFails(FAILURE);
@@ -612,6 +637,28 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             hand("1", "host", LEFT);
             expect({ handed: forwarded().map((t) => t.message.id), sought }).toEqual({ handed: ["1"], sought: 0 });
+        });
+
+        it("THE SIGN-OUT WAS HANDED TO THE WORKER BEFORE IT FAILED, a request to sign with it: at the failure the request to sign is answered, and THE PAGE HAS THE ACCOUNT SIGNED OUT ITSELF, with no answer to the sign-out while that runs; once it has ended the sign-out is answered `failed` in the worker's words, once", async () => {
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            let ends: () => void = () => undefined;
+            signsOut = () => new Promise<void>((done) => (ends = done));
+            hand("1", "host", LEFT);
+            hand("2", "host", sign);
+            expect({ handed: forwarded().map((t) => t.message.id), signedOut }, "before the failure").toEqual({ handed: ["1", "2"], signedOut: [] });
+            workerFails(FAILURE);
+            await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
+            expect(repliesTo("1", "2")).toEqual([failed("2", WORKER_FAILED)]);
+            ends();
+            await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+        });
+
+        it("IN ANOTHER SERVICE'S NAME THAN `host` it is no sign-out to the page: with the worker failed it is answered at once as any request is, the passkey operations are not looked for, nobody is signed out, and the account's epoch is as it was", async () => {
+            jar.rewrite("__Host-VE-bob", "3");
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            workerFails(FAILURE);
+            hand("1", "notes", LEFT);
+            expect({ replies: repliesTo("1"), sought, signedOut, epoch: jar.value("__Host-VE-bob") }).toEqual({ replies: [failed("1", WORKER_FAILED)], sought: 0, signedOut: [], epoch: "3" });
         });
 
         it("WITH THE OPERATIONS' OWN SCRIPT, which the page loads for this sign-out, over a store that keeps the account's signing key: the request is answered at once, and once the script has run the key's record is in the store no longer, and the key store answers a request to sign with that key as it does where no key is kept", async () => {

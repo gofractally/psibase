@@ -74,17 +74,16 @@ core.postMessage({ place: here(), epochs: epochs() });
  * MOMENT, and each that comes after is answered so at once and is not handed to it: none is left for Supervisor to
  * wait out. What the worker says after that is for a request that has its answer, and is not passed on.
  *
- * ONE REQUEST THAT COMES AFTER HAS MORE DONE FOR IT: the dock's sign-out as an account, which this page then does
- * itself, and answers in the same words (`signedOutByPage`).
+ * ONE REQUEST HAS MORE DONE FOR IT, WHETHER THE WORKER HELD IT AT THAT MOMENT OR IT COMES AFTER: the dock's sign-out
+ * as an account, which this page then does itself, and answers in the same words (`signedOutByPage`). So each request
+ * is kept WITH THE ACCOUNT IT SIGNS OUT OF THE DOCK, where it is such a sign-out: nothing says how far the worker came
+ * with one it held (a worker whose script does not load did nothing for it), and what signs an account out of this
+ * place is safe to do twice (keystore.ts `signedOutHere`: what is gone is not deleted again, and a locked vault stays
+ * locked).
  */
-const held = new Set<string>();
+const held = new Map<string, string | undefined>();
 let workerFailed = false;
 const WORKER_FAILED = "the vault's worker failed and answers nothing: load the page again";
-core.onerror = () => {
-    workerFailed = true;
-    for (const id of held) failed(id, WORKER_FAILED);
-    held.clear();
-};
 
 /**
  * THE DOCK'S SIGN-OUT AS `account`, DONE BY THIS PAGE ITSELF for the request `id`, the worker having failed. WHAT THE
@@ -126,6 +125,25 @@ const signedOutByPage = (id: string, account: string): void => {
 let runner: HTMLIFrameElement | undefined;
 
 /**
+ * THE WORKER FAILED. It is ended at that moment (`terminate`): its requests are answered by this page from here on,
+ * and it is not left to go on with what it held. THE WALLED FRAME OF A SEALED MODULE LEAVES THE PAGE with it, as the
+ * worker's own sign-out has it leave (sealed/runner-client.ts `dropRunner`): the frame works for the worker alone.
+ * Then each request the worker held is answered, and the dock's sign-out as an account among them is done by this
+ * page.
+ */
+core.onerror = () => {
+    workerFailed = true;
+    core.terminate();
+    runner?.remove();
+    runner = undefined;
+    for (const [id, account] of held) {
+        if (account === undefined) failed(id, WORKER_FAILED);
+        else signedOutByPage(id, account);
+    }
+    held.clear();
+};
+
+/**
  * Safety: sealed modules run in a walled frame that has no origin, storage or network of the vault's, and this page
  * hands it the worker's port without reading what crosses it.
  */
@@ -143,8 +161,9 @@ const sealedRunner = (asked: RunnerAsked) => {
 };
 
 core.onmessage = (event: MessageEvent<{ id: string } | RunnerAsked>) => {
-    if ("runner" in event.data) return sealedRunner(event.data);
+    // (Nothing a worker that failed still says is acted on: no answer of its is passed on, and no frame is made for it.)
     if (workerFailed) return;
+    if ("runner" in event.data) return sealedRunner(event.data);
     held.delete(event.data.id);
     post({ type: "vault-reply", ...event.data });
 };
@@ -199,7 +218,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     // THE PERSON SIGNED OUT OF THE DOCK as an account (keystore.ts `ks/left` with `account`; the check above held it
     // to the app at the top): every copy of that account's keys kept anywhere in this browser stops standing
     // (enter/epoch.ts), before the worker is told, so that what it drops here is judged by the new number too.
-    const signedOut = leftDockAs(message.request) ? String(message.request.account) : undefined;
+    // TAKEN FROM `host` ALONE, the service of Supervisor's own plugins, as the worker's door takes what begins `ks/`
+    // (answer.ts): in another service's name it is no sign-out to this page either, on the worker's road or its own.
+    const signedOut = message.service === "host" && leftDockAs(message.request) ? String(message.request.account) : undefined;
     if (signedOut !== undefined) raiseEpoch(signedOut);
     if (workerFailed) {
         // (A worker that failed is handed nothing more: see `held`. The epoch above is raised all the same, and the
@@ -207,7 +228,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         if (signedOut === undefined) return failed(message.id, WORKER_FAILED);
         return signedOutByPage(message.id, signedOut);
     }
-    held.add(message.id);
+    held.set(message.id, signedOut);
     core.postMessage({
         id: message.id,
         service: message.service,
