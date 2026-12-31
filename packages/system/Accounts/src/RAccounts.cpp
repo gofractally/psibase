@@ -51,14 +51,71 @@ namespace SystemService
          return {row.displayName(), spelling(rows, row.authService), row.authSequence, row.txSequence};
       }
 
-      struct FrozenIndex : IndexView<FrozenAccount, AccountNumber>
+      class HeldAccounts
       {
-         AccountTable rows;
+         using Index = TableIndex<Account, AccountNumber>;
+         AccountTable        rows;
+         Index               index;
+         KvIterator<Account> at;
 
-         FrozenView row(const iterator& it) const
+         bool on() const { return at != index.end(); }
+         bool held() const { return ((*at).state & Account::held) != 0; }
+         bool forward()
          {
-            auto saved = *it;
-            return {spelling(rows, saved.account), spelling(rows, saved.authService)};
+            while (on() && !held())
+               ++at;
+            return on();
+         }
+
+        public:
+         explicit HeldAccounts(AccountTable table)
+             : rows(std::move(table)), index(rows.getIndex<0>()), at(index.end())
+         {
+         }
+
+         bool seek_first()
+         {
+            at = index.begin();
+            return forward();
+         }
+         bool seek_last()
+         {
+            at = index.end();
+            return prev();
+         }
+         bool seek_after(std::span<const char> key)
+         {
+            std::vector<char> next(key.begin(), key.end());
+            next.push_back(0);
+            at = index.lower_bound(KeyView{next});
+            return forward();
+         }
+         bool seek_before(std::span<const char> key)
+         {
+            at = index.lower_bound(KeyView{key});
+            return prev();
+         }
+         bool next()
+         {
+            ++at;
+            return forward();
+         }
+         bool prev()
+         {
+            while (at != index.begin())
+            {
+               --at;
+               if (held())
+                  return true;
+            }
+            at = index.end();
+            return false;
+         }
+         std::span<const char> key() const { return at.keyWithoutPrefix(); }
+         FrozenView            row() const
+         {
+            auto account = *at;
+            return {account.displayName(), spelling(rows, account.authService)};
          }
       };
 
@@ -147,9 +204,8 @@ namespace SystemService
 
       auto frozenAccounts(psio::graphql::page_args page) const
       {
-         auto tables = Accounts::Tables{Accounts::service};
-         FrozenIndex index{{tables.open<FrozenTable>().getIndex<0>()}, tables.open<AccountTable>()};
-         return psio::graphql::paginate(index, page, allRows);
+         return psio::graphql::paginate(
+             HeldAccounts{Accounts::Tables{Accounts::service}.open<AccountTable>()}, page, allRows);
       }
    };
    PSIO_REFLECT(AccountsQuery,

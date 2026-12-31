@@ -905,7 +905,7 @@ pub fn check_auth(
     known_auth_service: Option<AccountNumber>,
     gateway: Option<&Gateway>,
 ) {
-    let auth_service = known_auth_service.unwrap_or_else(|| accounts().getAuthOf(act.sender));
+    let auth_service = known_auth_service.unwrap_or_else(|| accounts().decider(act.sender));
     let mut flags = 0;
     if first && !read_only {
         flags |= FIRST_AUTH_FLAG;

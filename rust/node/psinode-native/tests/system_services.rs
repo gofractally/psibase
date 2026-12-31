@@ -1014,6 +1014,19 @@ fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountN
     })
 }
 
+/// Whether the accounts service holds `name`: the bit of its row.
+fn account_held(chain: &mut Chain, name: &str) -> bool {
+    let answer = acc(
+        chain,
+        "alice",
+        "getAccount",
+        psio::to_pssz(&(account(name),)),
+    )
+    .unwrap();
+    let row: Option<Account> = psio::from_pssz(&answer).unwrap();
+    row.unwrap().state & psibase::services::accounts::HELD != 0
+}
+
 // Seed each side independently to model a pre-existing reservation, a
 // colliding ID, or a damaged index. No real colliding pair is necessary.
 fn check_unique_registration(chain: &mut Chain, name: &str, spelling: &[u8]) {
@@ -1050,6 +1063,7 @@ fn check_unique_registration(chain: &mut Chain, name: &str, spelling: &[u8]) {
         authSequence: 0,
         txSequence: 0,
         fullName: psibase::pack_account_name("someotherreservedname"),
+        state: 0,
     };
     change(chain, &primary, Some(&psio::to_pssz(&existing)));
     reject(chain, "account number collision");
@@ -1253,6 +1267,8 @@ fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
         serde_json::json!([name, child, null])
     );
     assert_eq!(result["getAccount"]["accountNum"], name);
+    // TODO(cpp-catch-up): the C++ form of accounts does not set the bit
+    // of the row that RAccounts lists the frozen accounts by.
     let frozen = query(r#"{frozenAccounts(first:1){edges{node{account authService}}}}"#);
     assert_eq!(
         frozen["frozenAccounts"]["edges"][0]["node"],
@@ -1353,7 +1369,8 @@ fn accounts_its_rows_checks_and_texts() {
                 account("auth-delg"),
                 0u64,
                 0u32,
-                psibase::pack_account_name("db")
+                psibase::pack_account_name("db"),
+                0u8
             ))[..]
         )
     );
@@ -1612,7 +1629,51 @@ fn accounts_its_rows_checks_and_texts() {
         Some((account("alice"), account("auth-none"), 2, 5))
     );
 
-    // freeze and unfreeze
+    // The accounts service is no account's auth service: not chosen, not
+    // given to a new account, and it says so to whoever asks
+    const NOT_AN_AUTH_SERVICE: &str = "accounts cannot be an account's auth service";
+    no_refusal(
+        acc(
+            &mut chain,
+            "alice",
+            "setAuthServ",
+            psio::to_pssz(&(account("accounts"),)),
+        ),
+        NOT_AN_AUTH_SERVICE,
+    );
+    no_refusal(
+        new_account(&mut chain, "bob", "longname2", "accounts", RequireNew),
+        NOT_AN_AUTH_SERVICE,
+    );
+    no_refusal(
+        acc(
+            &mut chain,
+            "bob",
+            "canAuthUserSys",
+            psio::to_pssz(&(account("alice"),)),
+        ),
+        NOT_AN_AUTH_SERVICE,
+    );
+    assert_eq!(
+        get_account(&mut chain, "alice"),
+        Some((account("alice"), account("auth-none"), 2, 5))
+    );
+    assert_eq!(get_account(&mut chain, "longname2"), None);
+
+    // decider: the auth service of an account that is not held
+    let who = |name: &str| psio::to_pssz(&(account(name),));
+    let is = |name: &str| -> Result<Vec<u8>, String> { Ok(psio::to_pssz(&account(name))) };
+    assert_eq!(
+        acc(&mut chain, "bob", "decider", who("longname1")),
+        is("auth-any")
+    );
+    no_refusal(
+        acc(&mut chain, "bob", "decider", who("zed")),
+        "account zed does not exist",
+    );
+
+    // freeze and unfreeze: a bit of the account's row. The auth service
+    // stays, the number does not move and nothing is said of it.
     let both = psio::to_pssz(&(vec![account("longname1")], Some("why".to_string())));
     no_refusal(
         acc(&mut chain, "bob", "freeze", both.clone()),
@@ -1631,32 +1692,113 @@ fn accounts_its_rows_checks_and_texts() {
         ),
         "account zed does not exist",
     );
-    assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
-    // (frozen: its auth service is set, so its number moves)
-    assert_eq!(auth_seq_moved(&chain), [account("longname1")]);
+    let unchanged = Some((account("longname1"), account("auth-any"), 0, 0));
+    assert!(!account_held(&mut chain, "longname1"));
+    for _again in 0..2 {
+        assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
+        assert_eq!(auth_seq_moved(&chain), []);
+        assert_eq!(get_account(&mut chain, "longname1"), unchanged);
+        assert!(account_held(&mut chain, "longname1"));
+    }
+    // (the row as it lies: the bit is its last byte)
+    let bc = chain.block();
+    let mut key = account("accounts").value.to_be_bytes().to_vec();
+    key.extend_from_slice(&[0, 1, 0]);
+    key.extend_from_slice(&account("longname1").value.to_be_bytes());
     assert_eq!(
-        get_account(&mut chain, "longname1"),
-        Some((account("longname1"), account("auth-none"), 1, 0))
+        bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
+        Some(
+            &psio::to_pssz(&(
+                account("longname1"),
+                account("auth-any"),
+                0u64,
+                0u32,
+                psibase::pack_account_name("longname1"),
+                1u8
+            ))[..]
+        )
     );
-    assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
-    // (frozen already: nothing moves)
-    assert_eq!(auth_seq_moved(&chain), []);
+    drop(bc);
+
+    // While it is held the accounts service decides for it: `decider`
+    // and `useTxSeq` answer `accounts`, `getAuthOf` the auth service
+    // still. Its sub-account is not held.
     assert_eq!(
-        get_account(&mut chain, "longname1"),
-        Some((account("longname1"), account("auth-none"), 1, 0))
+        acc(&mut chain, "bob", "decider", who("longname1")),
+        is("accounts")
     );
     assert_eq!(
-        acc(&mut chain, "accounts", "unfreeze", both.clone()),
+        acc(&mut chain, "bob", "getAuthOf", who("longname1")),
+        is("auth-any")
+    );
+    assert_eq!(
+        acc(&mut chain, "bob", "decider", who("longname1+1")),
+        is("auth-any")
+    );
+    let sequence = |name: &str, n: u32| psio::to_pssz(&(account(name), n));
+    assert_eq!(
+        acc(&mut chain, "transact", "useTxSeq", sequence("longname1", 1)),
+        is("accounts")
+    );
+
+    // ... and answers no to everything: to Transact in words a person
+    // reads, to any other asker with a plain no
+    const HELD_WORDS: &str =
+        "longname1 is held: nothing can be done as it until the hold is released";
+    let question = || auth_question(0, "longname1", NO_ACTION, &[], None);
+    no_refusal(
+        acc(&mut chain, "transact", "checkAuthSys", question()),
+        HELD_WORDS,
+    );
+    assert_eq!(acc(&mut chain, "bob", "checkAuthSys", question()), no);
+    let backers = psio::to_pssz(&(account("longname1"), vec![account("longname1")]));
+    for method in ["isAuthSys", "isRejectSys"] {
+        assert_eq!(
+            acc(&mut chain, "bob", method, backers.clone()),
+            no,
+            "{method}"
+        );
+    }
+    assert_eq!(
+        acc(&mut chain, "bob", "getDlgsSys", who("longname1")),
+        Ok(psio::to_pssz(&Vec::<AccountNumber>::new()))
+    );
+
+    // Its auth service can be set while it is held: the hold stays
+    assert_eq!(
+        acc(
+            &mut chain,
+            "longname1",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-none"),))
+        ),
         nothing
     );
+    assert!(account_held(&mut chain, "longname1"));
     assert_eq!(
-        get_account(&mut chain, "longname1"),
-        Some((account("longname1"), account("auth-any"), 2, 0))
+        acc(&mut chain, "bob", "decider", who("longname1")),
+        is("accounts")
     );
-    assert_eq!(acc(&mut chain, "accounts", "unfreeze", both), nothing);
+    let set = Some((account("longname1"), account("auth-none"), 1, 1));
+    assert_eq!(get_account(&mut chain, "longname1"), set);
+
+    // Released, and released again: the auth service decides, as it is now
+    for _again in 0..2 {
+        assert_eq!(
+            acc(&mut chain, "accounts", "unfreeze", both.clone()),
+            nothing
+        );
+        assert_eq!(auth_seq_moved(&chain), []);
+        assert_eq!(get_account(&mut chain, "longname1"), set);
+        assert!(!account_held(&mut chain, "longname1"));
+    }
     assert_eq!(
-        get_account(&mut chain, "longname1"),
-        Some((account("longname1"), account("auth-any"), 2, 0))
+        acc(&mut chain, "bob", "decider", who("longname1")),
+        is("auth-none")
+    );
+    assert_eq!(
+        acc(&mut chain, "transact", "useTxSeq", sequence("longname1", 2)),
+        is("auth-none")
     );
 }
 

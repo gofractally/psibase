@@ -1,9 +1,10 @@
-//! The `accounts` service: the accounts of the chain, their auth services
-//! and their transaction sequences. The Rust form of
-//! `../../src/Accounts.cpp`: the same tables, rows, order of checks and
-//! texts.
+//! The `accounts` service: the accounts of the chain, their auth services,
+//! their transaction sequences, and who decides for each. The C++ form is
+//! `../../src/Accounts.cpp`; what it lacks of this one is listed at its top
+//! (`TODO(cpp-catch-up)`).
 
 #[psibase::service_tables]
+#[allow(non_snake_case)]
 pub mod tables {
     use psibase::*;
 
@@ -43,33 +44,12 @@ pub mod tables {
         pub authSequence: u64,
         pub txSequence: u32,
         pub fullName: u128,
+        pub state: u8,
     }
     impl Account {
         #[primary_key]
         fn pk(&self) -> AccountNumber {
             self.accountNum
-        }
-    }
-
-    #[table(name = "FrozenTable", index = 2)]
-    #[derive(
-        Debug,
-        Clone,
-        psio::PsszPack,
-        psio::PsszUnpack,
-        psio::PsszView,
-        psio::ToPsszSchema,
-        psio::JsonText,
-        psio::Serde,
-    )]
-    pub struct FrozenAccount {
-        pub account: AccountNumber,
-        pub authService: AccountNumber,
-    }
-    impl FrozenAccount {
-        #[primary_key]
-        fn pk(&self) -> AccountNumber {
-            self.account
         }
     }
 }
@@ -92,7 +72,7 @@ pub mod ui {
     }
 }
 
-#[allow(non_snake_case)]
+#[allow(non_snake_case, unused_variables)]
 #[psibase::service(
     name = "accounts",
     tables = "tables",
@@ -100,14 +80,15 @@ pub mod ui {
 )]
 pub mod service {
     use crate::tables::*;
-    use psibase::services::accounts::NewAccountMode;
+    use psibase::services::accounts::{NewAccountMode, HELD};
     use psibase::services::transact::auth_interface::AuthWrapper;
+    use psibase::services::transact::ServiceMethod;
     use psibase::*;
 
     const MIN_ALLOWED_ACCOUNT_LENGTH: usize = 8;
-    const AUTH_NONE: AccountNumber = account!("auth-none");
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const TRANSACT: AccountNumber = account!("transact");
+    const NOT_AN_AUTH_SERVICE: &str = "accounts cannot be an account's auth service";
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -117,6 +98,14 @@ pub mod service {
 
     fn does_not_exist(account: AccountNumber) -> ! {
         abort_message(&format!("account {} does not exist", account))
+    }
+
+    fn decider_of(row: &Account) -> AccountNumber {
+        if row.state & HELD != 0 {
+            SERVICE
+        } else {
+            row.authService
+        }
     }
 
     // Names approved by preapproveAcc. Never cleared: a name stays approved
@@ -210,6 +199,7 @@ pub mod service {
                         authSequence: 0,
                         txSequence: 0,
                         fullName: pack_account_name(&base),
+                        state: 0,
                     })
                     .unwrap();
                 total += 1;
@@ -330,6 +320,7 @@ pub mod service {
             }
             return false;
         }
+        check(authService != SERVICE, NOT_AN_AUTH_SERVICE);
         check(
             account_index.get(&authService).is_some(),
             "unknown auth service",
@@ -343,6 +334,7 @@ pub mod service {
                 authSequence: 0,
                 txSequence: 0,
                 fullName: full_name,
+                state: 0,
             })
             .unwrap();
 
@@ -357,6 +349,7 @@ pub mod service {
             does_not_exist(name)
         };
 
+        check(auth_service != SERVICE, NOT_AN_AUTH_SERVICE);
         AuthWrapper::call_to(auth_service).canAuthUserSys(name);
 
         account.authService = auth_service;
@@ -390,6 +383,14 @@ pub mod service {
     }
 
     #[action]
+    fn decider(account: AccountNumber) -> AccountNumber {
+        match AccountTable::read().get_index_pk().get(&account) {
+            Some(row) => decider_of(&row),
+            None => does_not_exist(account),
+        }
+    }
+
+    #[action]
     fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
         check(
             get_sender() == TRANSACT,
@@ -407,7 +408,7 @@ pub mod service {
         }
         row.txSequence = sequence;
         account_table.put(&row).unwrap();
-        row.authService
+        decider_of(&row)
     }
 
     #[action]
@@ -446,21 +447,14 @@ pub mod service {
     #[action]
     fn freeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         check(get_sender() == SERVICE, "unauthorized");
-        let frozen = FrozenTable::read_write();
         let rows = AccountTable::read_write();
         for account in accounts {
-            let previous = match rows.get_index_pk().get(&account) {
-                Some(row) => row.authService,
-                None => does_not_exist(account),
+            let Some(mut row) = rows.get_index_pk().get(&account) else {
+                does_not_exist(account)
             };
-            if frozen.get_index_pk().get(&account).is_none() {
-                frozen
-                    .put(&FrozenAccount {
-                        account,
-                        authService: previous,
-                    })
-                    .unwrap();
-                assign_auth(account, AUTH_NONE);
+            if row.state & HELD == 0 {
+                row.state |= HELD;
+                rows.put(&row).unwrap();
                 Wrapper::emit().history().froze(account, memo.clone());
             }
         }
@@ -469,14 +463,52 @@ pub mod service {
     #[action]
     fn unfreeze(accounts: Vec<AccountNumber>, memo: Option<String>) {
         check(get_sender() == SERVICE, "unauthorized");
-        let frozen = FrozenTable::read_write();
+        let rows = AccountTable::read_write();
         for account in accounts {
-            if let Some(saved) = frozen.get_index_pk().get(&account) {
-                assign_auth(account, saved.authService);
-                frozen.remove(&saved);
-                Wrapper::emit().history().unfroze(account, memo.clone());
+            if let Some(mut row) = rows.get_index_pk().get(&account) {
+                if row.state & HELD != 0 {
+                    row.state &= !HELD;
+                    rows.put(&row).unwrap();
+                    Wrapper::emit().history().unfroze(account, memo.clone());
+                }
             }
         }
+    }
+
+    #[action]
+    fn checkAuthSys(
+        flags: u32,
+        sender: AccountNumber,
+        action: ServiceMethod,
+        claims: Vec<Claim>,
+    ) -> bool {
+        if get_sender() == TRANSACT {
+            abort_message(&format!(
+                "{} is held: nothing can be done as it until the hold is released",
+                sender
+            ));
+        }
+        false
+    }
+
+    #[action]
+    fn canAuthUserSys(user: AccountNumber) {
+        abort_message(NOT_AN_AUTH_SERVICE);
+    }
+
+    #[action]
+    fn getDlgsSys(sender: AccountNumber) -> Vec<AccountNumber> {
+        Vec::new()
+    }
+
+    #[action]
+    fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
+        false
+    }
+
+    #[action]
+    fn isRejectSys(sender: AccountNumber, rejecters: Vec<AccountNumber>) -> bool {
+        false
     }
 
     #[event(history)]

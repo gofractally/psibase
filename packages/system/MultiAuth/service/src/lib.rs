@@ -409,6 +409,14 @@ pub struct MemberSet {
     pub control: u8,
 }
 
+/// Whether the accounts service holds `account`: it decides for the
+/// account itself then, and says no.
+fn is_held(account: AccountNumber) -> bool {
+    use psibase::services::accounts;
+    use psibase::ServiceWrapper;
+    accounts::Wrapper::call().decider(account) == accounts::SERVICE
+}
+
 impl MemberSet {
     /// The level of `who` (an account) in this set.
     pub fn level_of(&self, who: AccountNumber) -> u8 {
@@ -458,12 +466,18 @@ impl MemberSet {
     /// How many approvals `proposal` has that count now: BY SEAT, the
     /// Approve members that are accounts and have approved, each once.
     /// Whatever key stood behind an approval is not looked at: one key
-    /// behind two seats is two.
+    /// behind two seats is two. THE APPROVAL OF A MEMBER THE ACCOUNTS
+    /// SERVICE HOLDS (`accounts::freeze`) DOES NOT COUNT WHILE THE HOLD
+    /// LASTS, whenever it was given: it stays in the proposal, and
+    /// counts again once the member is released.
     pub fn approvals_of(&self, proposal: &tables::Proposal) -> usize {
         let approvers = self.approvers();
         let mut seats: Vec<AccountNumber> = Vec::new();
         for approval in &proposal.approvals {
-            if approvers.contains(&approval.member) && !seats.contains(&approval.member) {
+            if approvers.contains(&approval.member)
+                && !seats.contains(&approval.member)
+                && !is_held(approval.member)
+            {
                 seats.push(approval.member);
             }
         }
@@ -1358,7 +1372,7 @@ pub mod service {
                 if !accounts::Wrapper::call().exists(member) {
                     return false;
                 }
-                let auth = accounts::Wrapper::call().getAuthOf(member);
+                let auth = accounts::Wrapper::call().decider(member);
                 AuthWrapper::call_to(auth).checkAuthSys(
                     flags,
                     member,
