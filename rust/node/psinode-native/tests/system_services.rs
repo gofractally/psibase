@@ -3874,6 +3874,122 @@ fn policy(asked: &str, answer: u8, call: Option<(&str, &str, &[u8])>) -> Vec<u8>
     .unwrap()
 }
 
+/// The arguments of `checkAuthSys` as `transact` packs them, for this
+/// account, this action and these further members
+fn check_auth_args(
+    sender: AccountNumber,
+    service: AccountNumber,
+    method: MethodNumber,
+    more: bool,
+) -> Vec<u8> {
+    let claims = if more {
+        vec![Claim {
+            verifier: [7u8; 32],
+            rawData: vec![1, 2, 3].into(),
+        }]
+    } else {
+        Vec::new()
+    };
+    psio::to_pssz(&(
+        if more { 0x8000_0001u32 } else { 0u32 },
+        sender,
+        psibase::ServiceMethod { service, method },
+        claims,
+        more.then_some(sender),
+    ))
+}
+
+/// AN AUTH SERVICE THAT LOOKS AT WHAT IT IS ASKED: it answers `checkAuthSys`
+/// with yes (the one byte 01) only where the account it is asked about is
+/// `sender` and the action is `method` of `service`, and with no (00) for
+/// any other account and any other action. Every other action it is sent
+/// it answers yes. So a caller that asks it about another account than
+/// the one that sent, or about another action than the one sent, is told
+/// no.
+///
+/// Where the three lie in the packed arguments is found here, by packing
+/// the arguments with three marks and looking for them: the account at a
+/// fixed place, and the action (its service and its method) behind the
+/// offset that the arguments hold for it, whatever the flags, the claims
+/// and the sign-in are.
+fn strict(sender: AccountNumber, service: AccountNumber, method: MethodNumber) -> Vec<u8> {
+    let marks = [
+        0xa1a2_a3a4_a5a6_a7a8u64,
+        0xb1b2_b3b4_b5b6_b7b8,
+        0xc1c2_c3c4_c5c6_c7c8,
+    ];
+    // (the place of the account; of the offset to the action; where that
+    // offset counts from; and what lies between the place it names and
+    // the service)
+    const AT_SENDER: usize = 8;
+    const AT_OFFSET: usize = 16;
+    const BASE: usize = 4;
+    const SKIP: usize = 1;
+    for more in [false, true] {
+        let packed = check_auth_args(
+            AccountNumber::new(marks[0]),
+            AccountNumber::new(marks[1]),
+            MethodNumber::new(marks[2]),
+            more,
+        );
+        let place = |mark: u64| {
+            let mark = mark.to_le_bytes();
+            (0..packed.len() - 7)
+                .find(|at| packed[*at..*at + 8] == mark)
+                .unwrap()
+        };
+        let offset =
+            u32::from_le_bytes(packed[AT_OFFSET..AT_OFFSET + 4].try_into().unwrap()) as usize;
+        assert_eq!(
+            (place(marks[0]), place(marks[1]), place(marks[2])),
+            (AT_SENDER, BASE + offset + SKIP, BASE + offset + SKIP + 8),
+            "where `checkAuthSys` holds what it is asked about"
+        );
+    }
+    wat::parse_str(format!(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 8192) "\00\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 16384))
+  (func $is (param $at i32) (param $value i64) (result i32)
+    (i64.eq (i64.load align=1 (local.get $at)) (local.get $value)))
+  (func $no (call $setRetval (i32.const 8192) (i32.const 1)))
+  (func $yes (call $setRetval (i32.const 8193) (i32.const 1)))
+  (func (export "called")
+    (param i64 i64) (param $method i64) (param $args i32) (param $len i32)
+    (local $action i32)
+    (if (i64.ne (local.get $method) (i64.const {asked}))
+      (then (call $yes) (return)))
+    (if (i32.lt_u (local.get $len) (i32.const {fixed}))
+      (then (call $no) (return)))
+    (local.set $action
+      (i32.add
+        (i32.add (local.get $args) (i32.const {skipped}))
+        (i32.load align=1 (i32.add (local.get $args) (i32.const {at_offset})))))
+    (if (i32.gt_u
+          (i32.add (local.get $action) (i32.const 16))
+          (i32.add (local.get $args) (local.get $len)))
+      (then (call $no) (return)))
+    (if (i32.and
+          (call $is (i32.add (local.get $args) (i32.const {at_sender})) (i64.const {sender}))
+          (i32.and
+            (call $is (local.get $action) (i64.const {service}))
+            (call $is (i32.add (local.get $action) (i32.const 8)) (i64.const {method}))))
+      (then (call $yes))
+      (else (call $no)))))"#,
+        asked = MethodNumber::from("checkAuthSys").value as i64,
+        fixed = AT_OFFSET + 4,
+        skipped = BASE + SKIP,
+        at_offset = AT_OFFSET,
+        at_sender = AT_SENDER,
+        sender = sender.value as i64,
+        service = service.value as i64,
+        method = method.value as i64,
+    ))
+    .unwrap()
+}
+
 /// One transaction in a block of its own: its trace, and what its actions
 /// answered or the text it failed with.
 fn trx_traced(
@@ -3925,6 +4041,12 @@ fn trx_traced(
 /// action of `accounts` is `signOut`, which adds one to the number of the
 /// account it is run as; one of `setcode` and one of `transact` are sent
 /// only where they are refused.
+///
+/// WHOM THE SENDER'S AUTH SERVICE IS ASKED ABOUT is held by a service that
+/// looks ([`strict`]): it says yes for the sub-account that sent and the
+/// action that was sent, and no for every other account and action. The
+/// test asks it itself first, about the sub-account, about its primary
+/// and about another action, and it answers yes, no and no.
 ///
 /// THE SERVICES NO ACTION OF WHICH IS RUN AS THE PRIMARY are `accounts`
 /// and every service whose code holds the privilege (`privileged`): each
@@ -3982,7 +4104,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             "F01", "F02", "F03", "C01", "C02", "P01", "P02", "P03", "P04", "P05", "P06", "P07",
             "P08", "P09", "P10", "P11", "P12", "P13", "P14", "X01", "X02", "X03", "X04", "X05",
             "X06", "X07", "X08", "X09", "X10", "X11", "X12", "X13", "W01", "W02", "W03", "W04",
-            "W05", "W06", "W07", "W08", "W09", "W10", "W11"
+            "W05", "W06", "W07", "W08", "W09", "W10", "W11", "D01", "D02"
         ],
         "the cases this test is known to run"
     );
@@ -4055,11 +4177,36 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
                 ("nayown", 0, policy(own_word, 0, None)),
                 ("ownmover", 0, mover(own_word, sender)),
                 ("ownmoverp", 0, mover(own_word, primary)),
+                ("strict", 0, strict(sender, account("who"), tell)),
             ],
         );
 
         // The sender, and its primary, as the case says they are
+        let looks = "says yes where it is asked about the sender and the action sent, and no else";
         let auth = match does.as_str() {
+            does if does == looks => {
+                // (it does look: asked about the sender and the action,
+                // about the primary, and about another action)
+                for (about, method, yes) in [
+                    (sender, "tell", true),
+                    (primary, "tell", false),
+                    (sender, "told", false),
+                ] {
+                    for more in [false, true] {
+                        let method = MethodNumber::from(method);
+                        let asked = check_auth_args(about, account("who"), method, more);
+                        assert_eq!(
+                            chain.act(
+                                DbMode::transaction(),
+                                action("bob", "strict", "checkAuthSys", asked)
+                            ),
+                            Ok(vec![u8::from(yes)]),
+                            "{id}: {about} {method}"
+                        );
+                    }
+                }
+                "strict"
+            }
             "says yes" if own == own_moves => "ownmover",
             "says yes" if acts => "yea",
             "says yes" => "auth-any",
@@ -4369,7 +4516,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         own_words.len(),
         "every answer is the answer of some case"
     );
-    assert_eq!((run, refused, asked), (14, 38, 3));
+    assert_eq!((run, refused, asked), (16, 38, 3));
 }
 
 /// EVERY CASE OF `actsAs` OF THE VECTOR FILE

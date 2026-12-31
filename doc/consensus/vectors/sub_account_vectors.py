@@ -366,6 +366,10 @@ NO_CALLBACK_AS = {"objective": "Objective callbacks must have 'transact' as send
 
 # What the sender's auth service does when it is asked
 YES, NO, YES_MOVED = "says yes", "says no", "says yes, having moved the number of the account"
+# (who it is asked about is the account that sent, and the action is the one that was sent,
+# whatever account the action is then run as: an auth service that looks says yes to that
+# alone)
+YES_TO_THIS = "says yes where it is asked about the sender and the action sent, and no else"
 # (an auth service moves the number of an account it is the auth service of: here it is the
 # primary's too)
 YES_MOVED_PRIMARY = "says yes, having moved the number of the primary account"
@@ -423,6 +427,7 @@ def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE, own=ENOUG
         return ("refused", HELD_NO)
     if decider == NO:
         return ("refused", NOT_AUTHORIZED)
+    # (YES_TO_THIS is a yes: the sender and the action sent are what it is asked about)
     if way == ASKED_FIRST:
         # A question, and of the sub-account: nothing is run, as anybody
         assert decider == YES
@@ -745,6 +750,10 @@ SENDS = [
     ("W09", IN_A_TRANSACTION, SUB, 1, 0, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
     ("W10", BY_ITS_PRIMARY, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
     ("W11", ASKED_FIRST, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
+    # Who decides for the sender is asked about the sender and the action that was sent: for
+    # a sub-account's own action, and for one that is then run as its primary
+    ("D01", IN_A_TRANSACTION, SUB, 1, 0, YES_TO_THIS),
+    ("D02", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES_TO_THIS),
 ]
 
 # The actions as a caller packs them: the action's number, and its arguments (for
@@ -834,8 +843,11 @@ NOTE = [
     "`ways`. `row` says whether the sender has a row (1) or none (0: nobody made the "
     "account), `state` is the byte of that row, and `authService` is what the sender's auth "
     "service does when it is asked whether the action may be sent: it says yes, it says no, "
-    "or it says yes having first had the accounts service add one to the sender's "
-    "`authSequence` (incAuthSeq, which an account's auth service may send). The action is "
+    "it says yes having first had the accounts service add one to the sender's "
+    "`authSequence` (incAuthSeq, which an account's auth service may send), or it says yes "
+    "only where the account it is asked about is `sender` and the action is the one that was "
+    "sent, which is what it is asked about whatever account the action is then run as. The "
+    "action is "
     "then run as `runsAs`; or it is `refused`, with these words, and nothing is changed; or "
     "`asked` is 1: the question is all there is, its answer is yes, and no action is run. "
     "`primary` says what the sender's primary account is: it has a row, it has a row and is "
@@ -961,7 +973,7 @@ def file_bytes():
         own = more[2] if len(more) > 2 else ENOUGH
         assert len(more) <= 3 and own in OWN_WORDS
         assert way in WAYS and sender in (SUB, PRIMARY, ORPHAN)
-        assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY)
+        assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY, YES_TO_THIS)
         assert primary in (LIVE, PRIMARY_HELD, PRIMARY_NO_ROW)
         assert (primary == PRIMARY_NO_ROW) == (sender == ORPHAN)
         assert to == ELSEWHERE or (under_the_floor(to) and to != "staged-tx")
