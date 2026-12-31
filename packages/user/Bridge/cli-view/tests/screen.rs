@@ -2136,8 +2136,18 @@ fn listed(screen: &str, what: &str) -> Vec<String> {
 const TAKE: &str = "Enter take into balance";
 const SEND_BACK: &str = "b send back";
 
+/// The headings of the two lists that are read by pages.
+const RECEIVED: &str = "Received, not yet in your balance";
+const TOKENS: &str = "Tokens from other networks";
+/// The client's line of keys on their two screens: as it is, and while
+/// the screen's list goes on (`m` is named then, and only then).
+const RECEIVED_KEYS: &str = "Enter take or receive   l open a link   p address   v cancel   f forget   r read again   Esc back";
+const RECEIVED_KEYS_MORE: &str = "Enter take or receive   m more   l open a link   p address   v cancel   f forget   r read again   Esc back";
+const TOKENS_KEYS: &str = "↑↓ a token   b send it back   r read again   Esc back";
+const TOKENS_KEYS_MORE: &str = "↑↓ a token   b send it back   m more   r read again   Esc back";
+
 #[test]
-fn a_list_that_goes_on_says_so_in_its_count_and_under_its_rows() {
+fn a_list_that_goes_on_says_so_in_its_count_and_under_its_heading() {
     // More of each list than one page holds. (A screen tall enough to
     // show a whole page: the view does not scroll.)
     let mut played = Played {
@@ -2146,18 +2156,32 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_rows() {
         ..Default::default()
     }
     .open_at(120, 300);
-    // It opens on what was received: the first page, and one line under it.
+    // It opens on what was received: the first page, and one line that
+    // says the list goes on, UNDER THE HEADING, before the rows.
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
     assert_eq!(
-        played.row_with("More follow"),
+        played.row_below(RECEIVED),
         "More follow; this view shows the first 100. m more"
     );
     assert_eq!(
-        played.rows_below(TAKE, 100),
-        "More follow; this view shows the first 100. m more",
-        "under the last row"
+        played.rows_below(RECEIVED, 2),
+        "▸ 1.00 #1 Enter take into balance",
+        "the rows come after it"
     );
-    // The menu counts the rows shown, and says there are more.
+    assert_eq!(played.screen.matches("More follow").count(), 1);
+    // The client's line of keys names m while the list goes on.
+    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    // ON AN ORDINARY SCREEN, 30 rows, where the hundred rows do not fit
+    // (the view does not scroll), the line is seen: it is not under them.
+    played.resize(120, 30);
+    assert!(listed(&played.screen, TAKE).len() < 30);
+    assert_eq!(
+        played.row_below(RECEIVED),
+        "More follow; this view shows the first 100. m more"
+    );
+    played.resize(120, 300);
+    // The menu counts the rows shown, and says there are more. Its keys
+    // name no m.
     played.key("Esc");
     assert_eq!(
         played.row_with("Received, not yet"),
@@ -2167,12 +2191,14 @@ fn a_list_that_goes_on_says_so_in_its_count_and_under_its_rows() {
         played.row_with("Tokens from other networks"),
         "h Tokens from other networks, and what is held here 100 or more tokens"
     );
+    assert!(!played.hint.contains("m more"), "{}", played.hint);
     played.key("h");
     assert_eq!(listed(&played.screen, SEND_BACK).len(), 100);
     assert_eq!(
-        played.row_with("More follow"),
+        played.row_below(TOKENS),
         "More follow; this view shows the first 100. m more"
     );
+    assert_eq!(played.hint, TOKENS_KEYS_MORE);
     assert!(played.asked().is_empty(), "no further page was asked for");
 }
 
@@ -2201,7 +2227,7 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
     assert!(!played.screen.contains("0 or more"), "{}", played.screen);
     played.key("w");
     assert_eq!(
-        played.row_below("Received, not yet in your balance"),
+        played.row_below(RECEIVED),
         "None among the tokens looked at so far; more follow. m more"
     );
     assert!(!played.screen.contains("Nothing."), "{}", played.screen);
@@ -2209,7 +2235,7 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C-1x")]);
     assert_eq!(
-        played.row_below("Received, not yet in your balance"),
+        played.row_below(RECEIVED),
         "▸ 10.00 #12 Enter take into balance"
     );
     assert!(
@@ -2223,7 +2249,7 @@ fn where_no_row_came_and_more_may_follow_it_never_says_nothing() {
     // The wrapped tokens the same.
     played.key("h");
     assert_eq!(
-        played.row_below("Tokens from other networks"),
+        played.row_below(TOKENS),
         "None among the tokens looked at so far; more follow. m more"
     );
     assert!(
@@ -2262,6 +2288,7 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
         played.row_with("More follow"),
         "More follow; this view shows the first 200. m more"
     );
+    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
     assert!(
         played.row_with("number 4").starts_with('▸'),
         "the same transfer is still selected"
@@ -2275,6 +2302,8 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
     );
     assert!(!played.screen.contains("More follow"));
     assert!(played.row_with("number 4").starts_with('▸'));
+    // (The list has ended: the keys name m no longer.)
+    assert_eq!(played.hint, RECEIVED_KEYS);
     played.key("Esc");
     assert_eq!(
         played.row_with("Received, not yet"),
@@ -2282,6 +2311,7 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
     );
     // The wrapped tokens the same.
     played.key("h");
+    assert_eq!(played.hint, TOKENS_KEYS_MORE);
     played.key("m");
     assert_eq!(played.asked(), [said("holdings", "after C99")]);
     assert_eq!(
@@ -2289,6 +2319,7 @@ fn m_brings_the_next_rows_under_those_shown_and_a_selected_transfer_stays_select
         (1..=120).map(|n| format!("#{n}")).collect::<Vec<_>>()
     );
     assert!(!played.screen.contains("More follow"));
+    assert_eq!(played.hint, TOKENS_KEYS);
     played.key("Esc");
     assert_eq!(
         played.row_with("Tokens from other networks"),
@@ -2313,11 +2344,11 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
         ..Default::default()
     }
     .open_at(120, 400);
-    // The call is out: the line under the rows says so, in the place of
-    // the line that said more follow, and names no key.
+    // The call is out: the list's line says so, in the place of what
+    // said more follow, and names no key.
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
-    assert_eq!(played.rows_below(TAKE, 100), "Loading…");
+    assert_eq!(played.row_below(RECEIVED), "Loading…");
     assert!(
         !played.screen.contains("ore follow") && !played.screen.contains("m more"),
         "{}",
@@ -2327,7 +2358,7 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
     // A SECOND PRESS MEANWHILE makes no second call.
     played.key("m");
     assert!(played.asked().is_empty(), "one call at a time");
-    assert_eq!(played.rows_below(TAKE, 100), "Loading…");
+    assert_eq!(played.row_below(RECEIVED), "Loading…");
     // The answer comes: its rows under those shown, each deposit once;
     // the list has ended, and its line is gone.
     played.let_go();
@@ -2357,7 +2388,7 @@ fn while_m_fetches_the_lists_line_says_loading_and_a_second_m_asks_nothing() {
 }
 
 #[test]
-fn a_press_of_m_that_brought_no_row_says_so_under_the_rows_shown() {
+fn a_press_of_m_that_brought_no_row_says_so_where_rows_are_shown() {
     // After the first hundred of each list the chain looked at tokens
     // with nothing and stopped: an answer with no row that says more
     // follow.
@@ -2372,7 +2403,7 @@ fn a_press_of_m_that_brought_no_row_says_so_under_the_rows_shown() {
     const NO_MORE_JUST_NOW: &str = "No more among the tokens looked at just now. More follow; this view shows the first 100. m more";
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);
-    assert_eq!(played.rows_below(TAKE, 100), NO_MORE_JUST_NOW);
+    assert_eq!(played.row_below(RECEIVED), NO_MORE_JUST_NOW);
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
     // On an ordinary terminal, 80 wide, none of the sentence is cut off:
     // it is laid out by the screen's width.
@@ -2423,16 +2454,10 @@ fn where_no_row_is_shown_and_m_again_brought_none_the_line_stays_as_it_was() {
     }
     .open();
     played.key("w");
-    assert_eq!(
-        played.row_below("Received, not yet in your balance"),
-        NONE_SO_FAR
-    );
+    assert_eq!(played.row_below(RECEIVED), NONE_SO_FAR);
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C-1x")]);
-    assert_eq!(
-        played.row_below("Received, not yet in your balance"),
-        NONE_SO_FAR
-    );
+    assert_eq!(played.row_below(RECEIVED), NONE_SO_FAR);
     assert!(
         !played.screen.contains("Nothing.") && !played.screen.contains("just now"),
         "{}",
@@ -2441,17 +2466,17 @@ fn where_no_row_is_shown_and_m_again_brought_none_the_line_stays_as_it_was() {
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C-1xx")]);
     assert_eq!(
-        played.row_below("Received, not yet in your balance"),
+        played.row_below(RECEIVED),
         "▸ 10.00 #12 Enter take into balance"
     );
     assert!(!played.screen.contains("ore follow"), "{}", played.screen);
     // The wrapped tokens the same.
     played.key("Esc");
     played.key("h");
-    assert_eq!(played.row_below("Tokens from other networks"), NONE_SO_FAR);
+    assert_eq!(played.row_below(TOKENS), NONE_SO_FAR);
     played.key("m");
     assert_eq!(played.asked(), [said("holdings", "after C-1x")]);
-    assert_eq!(played.row_below("Tokens from other networks"), NONE_SO_FAR);
+    assert_eq!(played.row_below(TOKENS), NONE_SO_FAR);
     assert!(
         !played.screen.contains("None: no token") && !played.screen.contains("just now"),
         "{}",
@@ -2478,7 +2503,7 @@ fn a_press_of_m_that_failed_says_why_on_the_lists_line_and_m_works_again() {
     // was given and one full stop; the rows as they were. It is said
     // there only: not in the view's line of messages besides.
     const FAILED: &str = "Could not load more: the node did not answer. m more";
-    assert_eq!(played.rows_below(TAKE, 100), FAILED);
+    assert_eq!(played.row_below(RECEIVED), FAILED);
     assert_eq!(played.red, FAILED);
     assert_eq!(listed(&played.screen, TAKE).len(), 100);
     assert!(!played.screen.contains("ore follow"), "{}", played.screen);
@@ -2538,7 +2563,7 @@ fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
     // The list from its start. Its line says more follow, and no longer
     // that a call is out.
     assert_eq!(listed(&played.screen, TAKE), numbered(2, 101));
-    assert_eq!(played.rows_below(TAKE, 100), MORE_FOLLOW_100);
+    assert_eq!(played.row_below(RECEIVED), MORE_FOLLOW_100);
     // THE LATE ANSWER (what followed the hundredth row of the list as it
     // was) is dropped: its rows are not put under those of the list as
     // it is, and the line stays.
@@ -2548,7 +2573,7 @@ fn an_answer_that_comes_after_the_list_was_read_again_is_dropped() {
         numbered(2, 101),
         "the late answer's rows are not shown"
     );
-    assert_eq!(played.rows_below(TAKE, 100), MORE_FOLLOW_100);
+    assert_eq!(played.row_below(RECEIVED), MORE_FOLLOW_100);
     // m then asks for what follows the list as it is: every deposit once.
     played.key("m");
     assert_eq!(played.asked(), [said("deposits", "after C99")]);

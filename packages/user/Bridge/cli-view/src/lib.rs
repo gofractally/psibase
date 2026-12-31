@@ -79,8 +79,9 @@ enum Press {
     Failed(String),
 }
 
-/// THE LINE THAT SAYS A LIST GOES ON: under its rows, or in the place of
-/// its "nothing" where no row is shown (`shown`: 0). It says what became
+/// THE LINE THAT SAYS A LIST GOES ON: under the list's heading, before
+/// its rows, and so in the place of its "nothing" where no row is shown
+/// (`shown`: 0). It says what became
 /// of the last press for more, and names the key that brings the next
 /// rows wherever that key does something: not while the call is out.
 /// Laid out by the screen's width, as every sentence of the view's.
@@ -193,6 +194,8 @@ struct Ui {
     holdings: Held,
     message: String,
     failed: bool,
+    /// The keys the client's line was last told ([`show_hint`]).
+    hint: &'static str,
 }
 
 /// What is here for anybody, as the screen holds it: the wrapped tokens
@@ -285,22 +288,46 @@ const PROVIDER_HINT: &str =
     "type that network's address (example.org:8443)   Enter keep   Esc cancel";
 const LINK_HINT: &str = "paste the link the sender gave you   Enter open   Esc cancel";
 const HOLDINGS_HINT: &str = "↑↓ a token   b send it back   r read again   Esc back";
+/// The two screens with a list that goes on: the same keys, and `m`,
+/// which brings the list's next rows.
+const WAITING_MORE_HINT: &str = "Enter take or receive   m more   l open a link   p address   v cancel   f forget   r read again   Esc back";
+const HOLDINGS_MORE_HINT: &str = "↑↓ a token   b send it back   m more   r read again   Esc back";
 
-fn hint_of(mode: &Mode) -> &'static str {
-    match mode {
+/// The keys of the screen as it is now. `m` is named while the screen's
+/// list goes on, and only then: it does nothing else.
+fn hint_of(ui: &Ui) -> &'static str {
+    match &ui.mode {
         Mode::Menu => MENU_HINT,
         Mode::Send { .. } => SEND_HINT,
         Mode::Sent(_) => SENT_HINT,
+        Mode::Waiting(_) if ui.more_deposits.is_some() => WAITING_MORE_HINT,
         Mode::Waiting(_) => WAITING_HINT,
         Mode::Link(_) => LINK_HINT,
         Mode::Provider { .. } => PROVIDER_HINT,
+        Mode::Holdings(_) if ui.holdings.more.is_some() => HOLDINGS_MORE_HINT,
         Mode::Holdings(_) => HOLDINGS_HINT,
     }
 }
 
+/// THE CLIENT'S LINE OF KEYS says the keys of the screen as it is now.
+/// It is sent when a screen is entered (`always`), and again whenever
+/// what it should say has changed without that: a list of the screen
+/// goes on, or no longer does.
+fn show_hint(always: bool) {
+    let hint = with(|ui| {
+        let hint = hint_of(ui);
+        let changed = ui.hint != hint;
+        ui.hint = hint;
+        (always || changed).then_some(hint)
+    });
+    if let Some(hint) = hint {
+        term::client().hint(hint.to_string());
+    }
+}
+
 fn enter(mode: Mode) {
-    term::client().hint(hint_of(&mode).to_string());
     with(|ui| ui.mode = mode);
+    show_hint(true);
 }
 
 fn new_form() -> Mode {
@@ -675,23 +702,18 @@ fn redraw() {
                     };
                     // FIRST what arrived: it is here, and one press takes it.
                     lines.push(Line::styled("Received, not yet in your balance", head));
-                    // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: under the rows
-                    // shown, or in the place of "Nothing." where no row came (never "Nothing." while more may follow).
-                    // The same line says what became of the last press for more.
-                    let goes_on = ui.more_deposits.is_some();
-                    if ui.deposits.is_empty() {
-                        if goes_on {
-                            goes_on_line(&mut lines, &mut hits, 0, &ui.press_deposits, selected.is_some(), width);
-                        } else {
-                            lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
-                        }
+                    // WHERE THE LIST GOES ON it says so, and names the key that brings the next rows: UNDER THE HEADING,
+                    // BEFORE THE ROWS (the view does not scroll: under a page of rows nobody would see it), and so in
+                    // the place of "Nothing." where no row came (never "Nothing." while more may follow). The same
+                    // line says what became of the last press for more.
+                    if ui.more_deposits.is_some() {
+                        goes_on_line(&mut lines, &mut hits, ui.deposits.len(), &ui.press_deposits, selected.is_some(), width);
+                    } else if ui.deposits.is_empty() {
+                        lines.push(Line::styled(if ui.loaded { "  Nothing." } else { "  …" }, dim));
                     }
                     for (i, deposit) in ui.deposits.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
                         lines.push(Line::styled(format!("{} {} {}   Enter take into balance", mark(selected == Some(i)), deposit.amount, deposit.token_name), row_style(selected == Some(i))));
-                    }
-                    if goes_on && !ui.deposits.is_empty() {
-                        goes_on_line(&mut lines, &mut hits, ui.deposits.len(), &ui.press_deposits, selected.is_some(), width);
                     }
                     lines.push(Line::from(""));
                     // Then the transfers the person was given: what the
@@ -736,13 +758,10 @@ fn redraw() {
                 Mode::Holdings(selected) => {
                     lines.push(Line::styled("Tokens from other networks", head));
                     // (Where the list goes on: as on the first screen.)
-                    let goes_on = ui.holdings.more.is_some();
-                    if ui.holdings.wrapped.is_empty() {
-                        if goes_on {
-                            goes_on_line(&mut lines, &mut hits, 0, &ui.holdings.press, true, width);
-                        } else {
-                            lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
-                        }
+                    if ui.holdings.more.is_some() {
+                        goes_on_line(&mut lines, &mut hits, ui.holdings.wrapped.len(), &ui.holdings.press, true, width);
+                    } else if ui.holdings.wrapped.is_empty() {
+                        lines.push(Line::styled(if ui.loaded { "  None: no token of another network has arrived here." } else { "  …" }, dim));
                     }
                     for (i, token) in ui.holdings.wrapped.iter().enumerate() {
                         hits.push((lines.len(), format!("row:{i}")));
@@ -753,9 +772,6 @@ fn redraw() {
                         for line in wrapped(&format!("Home: {}", chain_of_ui(ui, &token.home_chain)), width.saturating_sub(2)) {
                             lines.push(Line::styled(format!("    {line}"), dim));
                         }
-                    }
-                    if goes_on && !ui.holdings.wrapped.is_empty() {
-                        goes_on_line(&mut lines, &mut hits, ui.holdings.wrapped.len(), &ui.holdings.press, true, width);
                     }
                     lines.push(Line::from(""));
                     lines.push(Line::styled("Held here for other networks", head));
@@ -789,6 +805,7 @@ fn redraw() {
         });
         ui.screen = Some(screen);
     });
+    show_hint(false);
 }
 
 fn say(result: Result<String>) {
@@ -1046,7 +1063,7 @@ impl ViewHandler for View {
         });
         redraw();
         if first {
-            term::client().hint(MENU_HINT.to_string());
+            // (The first drawing told the client the menu's keys.)
             reload().await;
             // What arrived for the signed-in account is what they came for.
             if with(|ui| ui.signed_in && before_links(ui) > 0) {
