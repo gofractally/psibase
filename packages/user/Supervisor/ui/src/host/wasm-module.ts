@@ -35,11 +35,11 @@ export class ModuleRefused extends Error {}
  * and its `CONTRACT_STREAMS` the newest. rust/psicl/src/wasm.rs (`CONTRACTS`)
  * runs the same two. A module says the one it was built for with its export
  * `contract() -> u32`; a module without one is of version 1, which is older
- * than any run here.
+ * than any run here. Which module answers a request more than once (one of
+ * the newest) is the broker's to decide, from the number this host hands it
+ * for each module (broker.ts `addPlugin`): nothing here reads it.
  */
 export const CONTRACT = 6;
-/** The contract from which a module answers a request more than once (`psibase_client_plugin::CONTRACT_STREAMS`): a live query is opened only on such a one. */
-export const CONTRACT_STREAMS = 6;
 /** The oldest contract this host still runs (`psibase_client_plugin::CONTRACT`). */
 const OLDEST_CONTRACT = 5;
 // The words of rust/psicl/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
