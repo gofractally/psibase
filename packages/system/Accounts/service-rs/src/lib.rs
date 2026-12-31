@@ -549,7 +549,12 @@ pub mod service {
     // as it had that number. Nothing is made good by leaving the number:
     // what was signed for the sub-account at its last number was signed
     // for it already, and whether its action is run as the primary is
-    // read from the bit (`transact`), which is gone.
+    // read from the bit (`transact`), which is gone. What is NOT ENDED
+    // there, as it is below the end: the sub-account's own sign-ins and
+    // its own answers to staged transactions made at that number go on
+    // (both rest on the number, both are the sub-account's and carry
+    // nothing of the primary), and nothing tells its clients that the bit
+    // went (the caller sends no `AuthSeqMoved` for a number that is left).
     fn stop_acting(row: &mut Account) -> bool {
         row.state &= !ACTS_AS_PRIMARY;
         match row.authSequence.checked_add(1) {

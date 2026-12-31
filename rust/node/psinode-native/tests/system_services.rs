@@ -4362,7 +4362,12 @@ fn trx_traced(
 /// for after that and is `accounts` itself, which says no: the refusal is
 /// the question's, and the primary's auth service (`auth-any`, which would
 /// say yes) is not asked. After each the test asks the service itself, and
-/// the primary is then held: the service does do it.
+/// the primary is then held: the service does do it. THE TWO CASES HOLD THE
+/// TWO LINES AS A PAIR, neither alone: were who decides for the primary not
+/// asked for (its row's auth service asked instead), W13's action would be
+/// refused all the same, by the second reading, and W13 tells the two apart
+/// by the words of its refusal alone; that the second reading is there is
+/// W12's, where nothing else refuses.
 #[test]
 fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     let file = sub_account_vectors();

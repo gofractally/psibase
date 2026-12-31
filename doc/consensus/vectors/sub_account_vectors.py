@@ -969,7 +969,11 @@ SENDS = [
     # and the second reading of the PRIMARY's row is all that refuses. While the
     # sub-account's decider is asked: who decides for the primary is asked for after that,
     # and is the accounts service, which says no; the primary's auth service, which would
-    # say yes, is not asked
+    # say yes, is not asked. THE TWO CASES HOLD THE TWO LINES AS A PAIR, neither alone:
+    # were who decides for the primary not asked for (its row's auth service asked
+    # instead), W13's action would be refused all the same, by the second reading, and W13
+    # tells the two apart by the words of its refusal alone; that the second reading is
+    # there is W12's, where nothing else refuses
     ("W12", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE,
      ENOUGH_HELD_PRIMARY),
     ("W13", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES_HELD_PRIMARY, LIVE, ELSEWHERE,

@@ -412,9 +412,15 @@ mod service {
     /// primary could not take the bit back, nor change its keys, its
     /// auth service or its code, nor sign out. Nothing signed for the
     /// sub-account's last number is made good by it: whether an action
-    /// is run as the primary is read from the bit, which is gone. One
-    /// sub-account's bit is taken back by this action; every
-    /// sub-account's at once by the primary's `signOut`.
+    /// is run as the primary is read from the bit, which is gone. WHAT
+    /// THE SUB-ACCOUNT ITSELF MADE AT THAT NUMBER IS NOT ENDED THERE,
+    /// as it is below the end: its own sign-ins stay good and its own
+    /// answers to staged transactions still count (both are the
+    /// sub-account's and carry nothing of the primary), and nothing
+    /// tells its clients that the bit went (no `AuthSeqMoved` is sent
+    /// for a number that is left). One sub-account's bit is taken back
+    /// by this action; every sub-account's at once by the primary's
+    /// `signOut`.
     ///
     /// The bit lasts while the sender is the account it is now: every
     /// move of the PRIMARY's own `authSequence` (another auth service,
@@ -426,9 +432,10 @@ mod service {
     /// (`auth-sig`), SEND `auth-sig`'s `refresh` FOR THE PRIMARY FIRST:
     /// such a change is in force before it is written, and the first
     /// action of `auth-sig` that loads the account's record after it
-    /// (one of the account's own, or anybody's `refresh`) writes it and
-    /// moves the primary's number, once, which ends every bit, one the
-    /// new owner key gave in between too.
+    /// (one of the account's own, one its recovery partner sends for
+    /// the account, or anybody's `refresh`) writes it and moves the
+    /// primary's number, once, which ends every bit, one the new owner
+    /// key gave in between too.
     ///
     /// WHAT THE PRIMARY GIVES BY IT. A SUB-ACCOUNT YOU LET ACT AS YOU
     /// CAN DO EVERYTHING YOUR ACTIVE KEY CAN: take that as the bound.
@@ -465,7 +472,10 @@ mod service {
     /// for any account, by anybody's `tokens` transfer into its fuel
     /// escrow; disk is reserved for it by its primary, which has
     /// `transact` run `buy_disk` as the sub-account (`runAs`), or by
-    /// itself once the bit is taken back.
+    /// itself once the bit is taken back. THE PRIMARY'S `runAs` IS NO
+    /// EVERYDAY ROAD: the auth services that keep a list of control
+    /// actions keep it for control (`auth-sig` for the owner key,
+    /// `auth-multi` for the approvals of a change of control).
     ///
     /// THE SECOND RULE CAN LEAVE IT ABLE TO DO NOTHING. A primary whose
     /// auth service has no `isAuthSys`, or answers it no for everything
