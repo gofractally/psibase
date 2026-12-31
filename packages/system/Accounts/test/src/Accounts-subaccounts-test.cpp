@@ -40,6 +40,7 @@
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/AuthNone.hpp>
+#include <services/system/HttpServer.hpp>
 
 #include <charconv>
 #include <cstdint>
@@ -756,4 +757,67 @@ TEST_CASE("http-server: a signed-in sub-account whose primary has no row is told
    INFO(farOrphan.str() << ": " << static_cast<int>(reply.status) << " " << body);
    REQUIRE(reply.status == HttpStatus::ok);
    CHECK(body == "{\"account\":" + quoted(farOrphan.str()) + "}");
+}
+
+// A HOST IS REDIRECTED TO A HOST (HttpServer.cpp, setRedirect). A
+// sub-account has none: `+` is in no host's label, so the name of its
+// number before the network's name is taken for the network's bare name,
+// which is answered with a redirect to the front page.
+//
+// FAULT: a sub-account was taken as the destination. Every request to the
+// sender's host was then sent on to a host that led to the front page, so
+// the sender's own pages were out of reach through its host; and where the
+// sender was the front page itself, the two answers sent a browser from
+// one to the other without end.
+//
+// Fails where `setRedirect` takes a sub-account as its destination, and
+// where it no longer takes a primary account (a request to the sender's
+// host is then not sent on to that account's host).
+TEST_CASE("http-server: a host is not redirected to a sub-account, which has no host")
+{
+   DefaultTestChain t;
+   const auto       app   = t.addAccount(shortName);
+   const auto       other = t.addAccount(otherName);
+   const auto       child = makeSub(t, other, 7);
+
+   // What a request to the app's host is answered: the status, and where
+   // it is sent on to. (A visitor nobody signed in as may be sent to the
+   // sign-in page, with another status: that is no redirect of the host.)
+   const std::string othersHost = "://" + std::string{otherName} + ".";
+   auto sentOn = [&]()
+   {
+      auto        reply = t.get(app, "/");
+      std::string out   = std::to_string(static_cast<int>(reply.status));
+      if (auto where = HttpHeader::get(reply.headers, "Location"))
+         out += " " + std::string{*where};
+      return out;
+   };
+
+   CHECK(t.from(app)
+             .to<HttpServer>()
+             .setRedirect(child)
+             .failed("Subaccounts do not have domain names"));
+   // Nothing is kept of it: the app's host is not redirected
+   {
+      const auto now = sentOn();
+      INFO(now);
+      CHECK(!now.starts_with("307"));
+      CHECK(now.find(othersHost) == std::string::npos);
+   }
+   // To a primary account's host it is
+   REQUIRE(t.from(app).to<HttpServer>().setRedirect(other).succeeded());
+   {
+      const auto now = sentOn();
+      INFO(now);
+      CHECK(now.starts_with("307 "));
+      CHECK(now.find(othersHost) != std::string::npos);
+      CHECK(now.find('+') == std::string::npos);
+   }
+   // ... and a sub-account in its place is refused again, and the
+   // redirect that was there stays
+   CHECK(t.from(app)
+             .to<HttpServer>()
+             .setRedirect(child)
+             .failed("Subaccounts do not have domain names"));
+   CHECK(sentOn().find(othersHost) != std::string::npos);
 }

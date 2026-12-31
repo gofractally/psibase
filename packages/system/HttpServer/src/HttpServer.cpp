@@ -1745,6 +1745,13 @@ namespace SystemService
       auto sender = getSender();
       check(!sender.subaccount(), "Subaccounts do not have domain names");
       check(destination != sender, "redirect destination must not be the sender");
+      // A redirect leads to a host, and a sub-account has none: `+` is in
+      // no host's label, so `<primary>+N.<root>` is taken for the bare
+      // root and answered with a redirect to the front page. The sender's
+      // own pages were then out of reach through its host, and where the
+      // sender was the front page itself the two answers sent a browser
+      // from one to the other without end.
+      check(!destination.subaccount(), "Subaccounts do not have domain names");
       Tables{getReceiver()}.open<RedirectTable>().put(RedirectRow{
           .account     = sender,
           .destination = destination,
