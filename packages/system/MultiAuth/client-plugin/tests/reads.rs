@@ -5,7 +5,8 @@
 
 use auth_multi_client_plugin::api::{Act, Invite, InvitedPerson, Member, WrapAsk};
 use auth_multi_client_plugin::*;
-use psibase::{AccountNumber, Action, MethodNumber};
+use psibase::{AccountNumber, Action};
+use psibase_client_plugin::method;
 use serde_json::json;
 
 fn act(sender: &str, service: &str, method: &str, data: &[u8]) -> Act {
@@ -709,14 +710,10 @@ fn a_proposal_holds_only_the_accounts_own_actions() {
     assert_eq!(list.len(), 2);
     assert_eq!(
         (list[0].sender, list[0].service, list[0].method),
-        (
-            name("larimerllc"),
-            name("tokens"),
-            MethodNumber::from("credit")
-        )
+        (name("larimerllc"), name("tokens"), method!("credit"))
     );
     assert_eq!(list[0].rawData, vec![9, 8, 7]);
-    assert_eq!(list[1].method, MethodNumber::from("setProfile"));
+    assert_eq!(list[1].method, method!("setProfile"));
 
     let foreign = [actions[0].clone(), act("alice", "tokens", "credit", &[])];
     let error = propose_args("larimerllc", &foreign, "", None).unwrap_err();
@@ -966,7 +963,7 @@ fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_appro
     value["actions"] = json!([{ "sender": "larimerllc", "service": "auth-multi", "method": "setrecord", "rawData": hex(&public.data) }]);
     assert_eq!(read_proposal(&value).unwrap().cautions.len(), 1);
     let id = psio::to_pssz(&(7u64,));
-    let long = psibase::MethodNumber::from("sendPreApproved").to_string();
+    let long = method!("sendPreApproved").to_string();
     assert_ne!(long, "sendPreApproved");
     assert_eq!(
         headline(&act("bob", "auth-multi", &long, &id)),

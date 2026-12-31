@@ -48,6 +48,7 @@ use common::{
 };
 use psibase_client_plugin::envelope::{HOST, OK};
 use psibase_client_plugin::host::Action;
+use psibase_client_plugin::method;
 use serde_json::{json, Value};
 
 /// The arguments of the call, as a view packs them.
@@ -234,7 +235,7 @@ fn the_call_is_one_action_new_account_on_the_two_keys_with_the_maker_as_recovery
         }
     );
     let action = sent(&mut host);
-    assert_eq!(action.method, "newAccount");
+    assert_eq!(action.method, method!("newAccount"));
     assert_eq!(
         made(&action.data),
         Made {
@@ -712,7 +713,7 @@ fn an_account_is_made_for_auth_sigs_own_view_and_for_nobody_else() {
 
     // The view it is for has the action sent.
     host.view("new_account", body()).unwrap();
-    assert_eq!(sent(&mut host).method, "newAccount");
+    assert_eq!(sent(&mut host).method, method!("newAccount"));
 }
 
 /// THE FAULT THIS CATCHES: an action handed to the host with nobody signed

@@ -26,7 +26,8 @@ use psibase::AccountNumber;
 /// one kind this plugin asks about. The chain's own constant.
 pub use psibase::SITE_KIND;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, table, Error, Page, Result, Signal, Table,
+    self as pcp, envelope, host, kind, live::Live, table, Error, MethodNumber, Page, Result,
+    Signal, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::Decisions;
@@ -580,7 +581,7 @@ async fn add_entry_for_app(
     account: &str,
     entry_kind: u8,
     hash: &[u8; 32],
-    method: String,
+    method: MethodNumber,
     data: Vec<u8>,
 ) -> Result<()> {
     // Its transaction, before an approval is used up for it.
@@ -614,7 +615,9 @@ async fn add_entry_for_app(
                 if erase_asked_entry_if(row).await? {
                     // ACCOUNTS' WORD: the person approved exactly this (this app, this account, this kind, this
                     // hash) in accounts' own view, and that approval is now used up. The host signs on it, unasked.
-                    return tx.add_allowed(method, data, host::Allowed::Once).await;
+                    return tx
+                        .add_allowed_for(api::SETCODE, method, data, host::Allowed::Once)
+                        .await;
                 }
             }
             decision::DECLINED => {
@@ -643,7 +646,9 @@ async fn add_entry_for_app(
             erase_asked_entry(&id).await?;
         }
         // ACCOUNTS' WORD: a standing trust of the person's, for this app, this account and this kind, is on record.
-        return tx.add_allowed(method, data, host::Allowed::Standing).await;
+        return tx
+            .add_allowed_for(api::SETCODE, method, data, host::Allowed::Standing)
+            .await;
     }
     // 3. The person decides, in accounts' own view.
     let id = match waiting {
@@ -685,7 +690,7 @@ async fn add_for_app(
     account: &str,
     code: &[u8],
     inflated_size: u32,
-    method: String,
+    method: MethodNumber,
     data: Vec<u8>,
 ) -> Result<()> {
     // Its transaction, before an approval is used up for it.
@@ -719,7 +724,9 @@ async fn add_for_app(
                 if erase_asked_if(row).await? {
                     // ACCOUNTS' WORD: the person approved exactly this (this app, this account, these bytes) in
                     // accounts' own view, and that approval is now used up. The host signs on it, unasked.
-                    return tx.add_allowed(method, data, host::Allowed::Once).await;
+                    return tx
+                        .add_allowed_for(api::SETCODE, method, data, host::Allowed::Once)
+                        .await;
                 }
             }
             decision::DECLINED => {
@@ -745,7 +752,9 @@ async fn add_for_app(
         // ACCOUNTS' WORD: a standing trust of the person's, for this app and this account, is on record.
         // (That row is the whole permission: the decision is this plugin's, read from its own table each
         // time, and no host keeps a record of it.)
-        return tx.add_allowed(method, data, host::Allowed::Standing).await;
+        return tx
+            .add_allowed_for(api::SETCODE, method, data, host::Allowed::Standing)
+            .await;
     }
     // 3. The person decides, in accounts' own view.
     let id = match waiting {
@@ -850,14 +859,14 @@ pub fn check_given(inflated_size: u32, code: &[u8]) -> std::result::Result<(), S
     Ok(())
 }
 
-/// `setcode::setCode`: its method's name and its packed arguments. `code`
+/// `setcode::setCode`: its method's number and its packed arguments. `code`
 /// is the code as the chain stores it (one Brotli stream) and
 /// `inflated_size` what it is stated to inflate to: both go in as given.
 fn set_code_action(
     service: AccountNumber,
     inflated_size: u32,
     code: &[u8],
-) -> (&'static str, Vec<u8>) {
+) -> (MethodNumber, Vec<u8>) {
     let data = psio::to_pssz(&setCode {
         service,
         vmType: 0,
@@ -865,30 +874,38 @@ fn set_code_action(
         inflatedSize: inflated_size,
         code: code.to_vec().into(),
     });
-    (<setCode as psio::interface::Method>::NAME, data)
+    (
+        const { MethodNumber::from_name(<setCode as psio::interface::Method>::NAME) },
+        data,
+    )
 }
 
-/// `setcode::setEntry`: its method's name and its packed arguments, the
+/// `setcode::setEntry`: its method's number and its packed arguments, the
 /// chain's own struct.
 fn set_entry_action(
     account: AccountNumber,
     entry_kind: u8,
     hash: [u8; 32],
-) -> (&'static str, Vec<u8>) {
+) -> (MethodNumber, Vec<u8>) {
     let data = psio::to_pssz(&setEntry {
         account,
         kind: entry_kind,
         hash,
     });
-    (<setEntry as psio::interface::Method>::NAME, data)
+    (
+        const { MethodNumber::from_name(<setEntry as psio::interface::Method>::NAME) },
+        data,
+    )
 }
 
-/// Accounts' own transaction with the one action; its id.
+/// Accounts' own transaction with the one action; its id, as the view
+/// reads it: the 32 bytes in hex, and no text where the host was told no id.
 async fn send_own(service: AccountNumber, inflated_size: u32, code: Vec<u8>) -> Result<String> {
-    let (name, data) = set_code_action(service, inflated_size, &code);
+    let (method, data) = set_code_action(service, inflated_size, &code);
     let mut transaction = host::transaction();
-    transaction.add_for(api::SETCODE, name, data);
-    Ok(transaction.submit().await?.id)
+    transaction.add_for(api::SETCODE, method, data);
+    let applied = transaction.submit().await?;
+    Ok(applied.id.map(|id| hex(&id)).unwrap_or_default())
 }
 
 /// The file of `handle` (a plain module), whole, read in the host's pieces;
@@ -944,8 +961,7 @@ impl ApiHandler for Accounts {
         if own {
             return Ok(Some(send_own(service, inflated_size, code).await?));
         }
-        let (name, data) = set_code_action(service, inflated_size, &code);
-        let method = host::fronted_method(api::SETCODE, name);
+        let (method, data) = set_code_action(service, inflated_size, &code);
         add_for_app(&sender, &account, &code, inflated_size, method, data).await?;
         Ok(None)
     }
@@ -1115,8 +1131,7 @@ impl ApiHandler for Accounts {
                 "An account's pages are published by an app's own plugin while you are on that app's page.",
             ));
         }
-        let (name, data) = set_entry_action(service, entry_kind, hash);
-        let method = host::fronted_method(api::SETCODE, name);
+        let (method, data) = set_entry_action(service, entry_kind, hash);
         add_entry_for_app(&sender, &account, entry_kind, &hash, method, data).await?;
         Ok(None)
     }
@@ -1171,7 +1186,7 @@ async fn answer_entry(row: AskedEntry, allow: bool, always: bool) -> Result<()> 
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [Asked, Trusted, AskedEntry, TrustedEntry],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

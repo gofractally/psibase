@@ -406,7 +406,7 @@ fn keys_submitted(seen: &Seen) -> Vec<([u8; 32], Vec<u8>)> {
         .as_ref()
         .expect("a transaction was handed over");
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "propose");
+    assert_eq!(actions[0].method, psibase_client_plugin::method!("propose"));
     let (_, held, ..) = psio::from_pssz::<Propose>(&actions[0].data).unwrap();
     assert_eq!(held.len(), 1);
     claimed(&held[0].rawData)

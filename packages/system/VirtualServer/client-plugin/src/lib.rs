@@ -46,7 +46,7 @@
 //! read or afforded adds nothing.
 
 use psibase_client_plugin::{
-    self as pcp, envelope, host, interface, table, Error, Page, Remote, Result, Table,
+    self as pcp, envelope, host, interface, method, table, Error, Page, Remote, Result, Table,
 };
 use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -531,6 +531,13 @@ fn written(units: u64, decimals: usize) -> String {
     let digits = format!("{units:0>width$}", width = decimals + 1);
     let (whole, fraction) = digits.split_at(digits.len() - decimals);
     format!("{whole}.{fraction}")
+}
+
+/// A transaction's id as the view reads it: the 32 bytes in hex, and no
+/// text where the host was told no id.
+fn id_text(id: Option<[u8; 32]>) -> String {
+    id.map(|id| id.iter().map(|b| format!("{b:02x}")).collect())
+        .unwrap_or_default()
 }
 
 /// The plugin's own write was applied: what it holds changes from what it
@@ -1343,11 +1350,11 @@ impl ApiHandler for Vserver {
         // The service's `set_billing_events(events: u8)`: 1, the record of
         // each transaction is kept in the history as well; 0, it is not.
         let mut transaction = host::transaction();
-        transaction.add("set_billing_events", psio::to_pssz(&(on as u8,)));
+        transaction.add(method!("set_billing_events"), psio::to_pssz(&(on as u8,)));
         let applied = transaction.submit().await?;
         live::own_changed();
         emit().disk_changed();
-        Ok(applied.id)
+        Ok(id_text(applied.id))
     }
 
     async fn reserve(&self, bytes: u64) -> Result<String> {
@@ -1367,7 +1374,7 @@ impl ApiHandler for Vserver {
         let missing = (estimate.saturating_add(estimate / 50)).saturating_sub(fuel);
         let applied = if missing == 0 {
             let mut transaction = host::transaction();
-            transaction.add("buy_disk", psio::to_pssz(&(bytes,)));
+            transaction.add(method!("buy_disk"), psio::to_pssz(&(bytes,)));
             transaction.submit().await?
         } else {
             // One transaction, opened here: the wallet's plugin adds the
@@ -1391,15 +1398,16 @@ impl ApiHandler for Vserver {
                     "Your fuel and your balance together do not cover this reservation.",
                 ));
             }
-            tx.add("refresh_res", psio::to_pssz(&())).await?;
-            tx.add("buy_disk", psio::to_pssz(&(bytes,))).await?;
+            tx.add(method!("refresh_res"), psio::to_pssz(&())).await?;
+            tx.add(method!("buy_disk"), psio::to_pssz(&(bytes,)))
+                .await?;
             tx.submit().await?
         };
         // What was read of the fuel is no longer what is there.
         HELD.with(|h| h.borrow_mut().resources = None);
         live::all_changed();
         emit().disk_changed();
-        Ok(applied.id)
+        Ok(id_text(applied.id))
     }
 
     async fn give_back(&self, bytes: u64) -> Result<String> {
@@ -1408,12 +1416,12 @@ impl ApiHandler for Vserver {
             return Err(Error::new("say how much disk to give back"));
         }
         let mut transaction = host::transaction();
-        transaction.add("sell_disk", psio::to_pssz(&(bytes,)));
+        transaction.add(method!("sell_disk"), psio::to_pssz(&(bytes,)));
         let applied = transaction.submit().await?;
         HELD.with(|h| h.borrow_mut().resources = None);
         live::all_changed();
         emit().disk_changed();
-        Ok(applied.id)
+        Ok(id_text(applied.id))
     }
 
     async fn fill(&self) -> Result<String> {
@@ -1449,7 +1457,7 @@ impl ApiHandler for Vserver {
         if added == "0" {
             return Ok(String::new());
         }
-        tx.add("refresh_res", psio::to_pssz(&())).await?;
+        tx.add(method!("refresh_res"), psio::to_pssz(&())).await?;
         let applied = tx.submit().await?;
         let added: u64 = added.parse().unwrap_or(0);
         // (`refresh_res` took what was bought, and all that waited, into
@@ -1459,7 +1467,7 @@ impl ApiHandler for Vserver {
             (balance.saturating_add(added), capacity, threshold)
         });
         live::own_changed();
-        Ok(applied.id)
+        Ok(id_text(applied.id))
     }
 
     async fn auto_fill(&self) -> Result<Setting> {
@@ -1564,7 +1572,7 @@ impl ApiHandler for Vserver {
         // travels in becomes what the fuel then affords. It has no arguments.
         host::join_callers_transaction()
             .await?
-            .add("refresh_res", psio::to_pssz(&()))
+            .add(method!("refresh_res"), psio::to_pssz(&()))
             .await?;
         // What was read is no longer what is there.
         HELD.with(|h| h.borrow_mut().resources = None);
@@ -1574,7 +1582,7 @@ impl ApiHandler for Vserver {
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
-    contract: 2,
+    contract: 4,
     interfaces: [api::Tag, events::api::Tag],
     tables: [Charge, AutoFill],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },

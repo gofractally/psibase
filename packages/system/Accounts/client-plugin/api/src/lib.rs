@@ -88,13 +88,14 @@
 pub mod live;
 
 pub use live::{Asking, AskingPages, TrustedApp, TrustedPages};
-use psibase_client_plugin::interface;
+use psibase_client_plugin::{account, interface, AccountNumber};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "accounts";
 
-/// The service accounts is the front of, whose `setCode` this plugin builds.
-pub const SETCODE: &str = "setcode";
+/// The service accounts is the front of, whose `setCode` this plugin builds:
+/// its account's number, as an action names its service.
+pub const SETCODE: AccountNumber = account!("setcode");
 
 /// The most bytes of a module chosen from a file, and the most a code
 /// passed on as given may be or be stated to inflate to: the chain's default

@@ -44,19 +44,19 @@ use common::{
 use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::host::Action;
 use psibase_client_plugin::kind;
-use psibase_client_plugin::AccountNumber;
+use psibase_client_plugin::{method, AccountNumber, MethodNumber};
 use serde_json::{json, Value};
 
 const ACTIONS: &str = include_str!("../../test/vectors/partner-actions.json");
 
 /// The five calls: the plugin's call, the service's action it sends, and
 /// whether it names a set of new keys.
-const CALLS: [(&str, &str, bool); 5] = [
-    ("confirm", "confirm", false),
-    ("reject", "reject", false),
-    ("end_pause", "endPause", false),
-    ("unfreeze", "unfreeze", true),
-    ("reject_recovery", "rejectRecovery", true),
+const CALLS: [(&str, MethodNumber, bool); 5] = [
+    ("confirm", method!("confirm"), false),
+    ("reject", method!("reject"), false),
+    ("end_pause", method!("endPause"), false),
+    ("unfreeze", method!("unfreeze"), true),
+    ("reject_recovery", method!("rejectRecovery"), true),
 ];
 
 /// The arguments of `call`, as a view packs them: the account, and the id
@@ -79,13 +79,13 @@ fn asked(call: &str, account: &str, set: u32) -> Vec<u8> {
     }
 }
 
-/// What an action is: its name, the number of the account it is about, and
+/// What an action is: its number, the number of the account it is about, and
 /// the id of the set of new keys where it names one. READ BY THE LAYOUT OF
 /// ITS PACKED ARGUMENTS, written out here and taken from nothing of the
 /// plugin: the size of the fixed part (8; 12 with an id) in ONE byte, as
 /// of every record that is never longer than 255 bytes; the account's
 /// number; the id; each least significant byte first, and nothing else.
-fn about(action: &Action) -> (String, u64, Option<u32>) {
+fn about(action: &Action) -> (MethodNumber, u64, Option<u32>) {
     let data = &action.data;
     let set = match data.len() {
         9 => {
@@ -99,7 +99,7 @@ fn about(action: &Action) -> (String, u64, Option<u32>) {
         _ => panic!("no arguments of a partner's action: {data:02x?}"),
     };
     let account = u64::from_le_bytes(data[1..9].try_into().unwrap());
-    (action.method.clone(), account, set)
+    (action.method, account, set)
 }
 
 /// The one transaction that was submitted since last asked: its one action.
@@ -185,14 +185,19 @@ fn each_call_is_one_action_about_the_account_and_the_set_the_call_names() {
 
     for (nth, (call, action, account, set)) in [
         // (an account that waits for nothing)
-        ("confirm", "confirm", "heidi", None),
-        ("reject", "reject", "frank", None),
+        ("confirm", method!("confirm"), "heidi", None),
+        ("reject", method!("reject"), "frank", None),
         // (an account of no list that is held)
-        ("end_pause", "endPause", "olive", None),
+        ("end_pause", method!("endPause"), "olive", None),
         // (the second of frank's sets)
-        ("unfreeze", "unfreeze", "frank", Some(3)),
+        ("unfreeze", method!("unfreeze"), "frank", Some(3)),
         // (a set nothing that is held has)
-        ("reject_recovery", "rejectRecovery", "grace", Some(7)),
+        (
+            "reject_recovery",
+            method!("rejectRecovery"),
+            "grace",
+            Some(7),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -209,7 +214,7 @@ fn each_call_is_one_action_about_the_account_and_the_set_the_call_names() {
         );
         assert_eq!(
             about(&sent(&mut host)),
-            (action.to_string(), number(account), set),
+            (action, number(account), set),
             "{call}"
         );
         // Nothing else was asked of the host: no transaction another way,
@@ -242,7 +247,7 @@ fn the_account_is_the_calls_by_its_number_and_a_call_that_names_none_sends_nothi
         applied(&mut host, "end_pause", spelled, 0);
         assert_eq!(
             about(&sent(&mut host)),
-            ("endPause".to_string(), hashed.value, None),
+            (method!("endPause"), hashed.value, None),
             "{spelled}"
         );
     }
@@ -300,7 +305,7 @@ fn an_applied_action_has_what_it_changed_read_at_its_block_and_a_refused_one_not
     );
     assert_eq!(
         about(&sent(&mut host)),
-        ("confirm".to_string(), number("frank"), None)
+        (method!("confirm"), number("frank"), None)
     );
     assert!(host.read_since().is_empty());
     assert!(host.items(list).is_empty() && host.items(one).is_empty());
@@ -409,7 +414,7 @@ const NOT_THE_OWN_VIEW: [(&str, &str, &str); 6] = [
 /// `call` from every caller it is not for: each is told the rule's
 /// sentence, nothing is handed to the host for it, and nothing is asked.
 /// The view it is for has the action sent.
-fn only_the_own_view(call: &str, action: &str) {
+fn only_the_own_view(call: &str, action: MethodNumber) {
     let (mut host, _) = pat();
     for (from, origin, who) in NOT_THE_OWN_VIEW {
         assert_eq!(
@@ -434,27 +439,27 @@ fn only_the_own_view(call: &str, action: &str) {
 /// another app's page; the plugin does not get that far.
 #[test]
 fn confirm_is_sent_for_auth_sigs_own_view_and_for_nobody_else() {
-    only_the_own_view("confirm", "confirm");
+    only_the_own_view("confirm", method!("confirm"));
 }
 
 #[test]
 fn reject_is_sent_for_auth_sigs_own_view_and_for_nobody_else() {
-    only_the_own_view("reject", "reject");
+    only_the_own_view("reject", method!("reject"));
 }
 
 #[test]
 fn end_pause_is_sent_for_auth_sigs_own_view_and_for_nobody_else() {
-    only_the_own_view("end_pause", "endPause");
+    only_the_own_view("end_pause", method!("endPause"));
 }
 
 #[test]
 fn unfreeze_is_sent_for_auth_sigs_own_view_and_for_nobody_else() {
-    only_the_own_view("unfreeze", "unfreeze");
+    only_the_own_view("unfreeze", method!("unfreeze"));
 }
 
 #[test]
 fn reject_recovery_is_sent_for_auth_sigs_own_view_and_for_nobody_else() {
-    only_the_own_view("reject_recovery", "rejectRecovery");
+    only_the_own_view("reject_recovery", method!("rejectRecovery"));
 }
 
 /// THE FAULT THIS CATCHES: an action handed to the host with nobody signed
@@ -480,11 +485,19 @@ fn with_nobody_signed_in_nothing_is_sent() {
 /// another account.
 #[test]
 fn each_action_is_the_bytes_of_auth_sigs_own_vector() {
+    // The file states an action by its name: the number of that name is
+    // what is held against the number sent.
+    let stated = |case: &Value| {
+        let name = text(case, "method");
+        let number = MethodNumber::from_name(name);
+        assert_ne!(number.value, 0, "{name:?} is no method's name");
+        number
+    };
     let file: Value = serde_json::from_str(ACTIONS).expect("the vector file is JSON");
     let cases = member(&file, "cases").as_array().expect("`cases`");
     // Each of the five actions has its case.
-    let mut in_file: Vec<&str> = cases.iter().map(|case| text(case, "method")).collect();
-    let mut sends: Vec<&str> = CALLS.iter().map(|(_, action, _)| *action).collect();
+    let mut in_file: Vec<MethodNumber> = cases.iter().map(stated).collect();
+    let mut sends: Vec<MethodNumber> = CALLS.iter().map(|(_, action, _)| *action).collect();
     in_file.sort();
     sends.sort();
     assert_eq!(in_file, sends, "the cases of the file");
@@ -492,7 +505,7 @@ fn each_action_is_the_bytes_of_auth_sigs_own_vector() {
     let (mut host, _) = pat();
     for case in cases {
         let said = text(case, "name");
-        let action = text(case, "method");
+        let action = stated(case);
         let (call, _, names_a_set) = CALLS
             .into_iter()
             .find(|(_, of, _)| *of == action)
