@@ -17,7 +17,6 @@ data = [
 # When the site moves to Files: `{ src = "../listing", dst = "/" }` above, and `profiles` beside `tokens` in the
 # AppStore package's scripts (AppStore depends on this package, so this one cannot name the store).
 server = "r-profiles"
-plugins = ["profiles-plugin"]
 postinstall = [
     # The dock (`home`, gofractally/psibase#2444, an experiment) may frame this
     # app's pages: the default policy (Sites) with `home.{{root}}` beside
