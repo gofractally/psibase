@@ -1,6 +1,7 @@
 // @vitest-environment node
 // THE MESSAGE DOOR OF THE VAULT'S FRAME (frame.ts), RUN: who is answered, which requests the frame's page answers
-// itself, which it refuses, and what it does before its worker is told.
+// itself, which it refuses, what it does before its worker is told, and that no request is left without an answer
+// where the worker fails or the passkey operations do not load.
 //
 // frame.ts is the page's own script: loading it makes the worker and takes up the window's messages. Here it is loaded
 // with stand-ins for what a browser gives a frame (its window and the windows above it, where it is, the cookies, a
@@ -38,6 +39,8 @@ let doorAnswers: (request: unknown) => Promise<unknown>;
 let jar: Jar;
 /** The frame's worker answers: what it says is handed to the frame's page as the browser hands it. */
 let workerAnswers: (event: { data: Record<string, unknown> }) => void;
+/** The frame's worker fails: what the browser says of it is handed to the frame's page as the browser hands it. */
+let workerFails: (event: Record<string, unknown>) => void;
 let parent: { postMessage: (...handed: unknown[]) => void };
 /** Everything `postMessage` of the window above was handed, each time: the message, the origin, and whatever else. */
 let posted: unknown[][];
@@ -113,6 +116,10 @@ beforeEach(() => {
             set onmessage(taken: (event: { data: Record<string, unknown> }) => void) {
                 workerAnswers = taken;
             }
+            // (And what it takes the worker's failure with.)
+            set onerror(taken: (event: Record<string, unknown>) => void) {
+                workerFails = taken;
+            }
             postMessage(message: Record<string, unknown>) {
                 told.push({ message, cookies: document.cookie });
             }
@@ -137,6 +144,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
+    vi.doUnmock("/passkey-ops.js");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -423,5 +431,100 @@ describe("WHAT THE FRAME POSTS TO SUPERVISOR'S WINDOW: every typed array in it h
         const before = posted.length;
         expect(() => workerAnswers({ data: { ok: true, value: make() } as never })).not.toThrow();
         expect(posted.length).toBe(before);
+    });
+});
+
+describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the passkey operations do not load: each is answered `failed` at once, by its id, in fixed words", () => {
+    const WORKER_FAILED = "the vault's worker failed and answers nothing: load the page again";
+    const OPS_FAILED = "the vault's passkey operations did not load, and nothing was done: load the page again";
+    const failed = (id: string, message: string): Reply => ({ type: "vault-reply", id, ok: false, code: "failed", message });
+    /** Every reply to one of the requests `ids`, in the order they were said. */
+    const repliesTo = (...ids: string[]) => said.map((s) => s.reply).filter((r) => ids.includes(String(r.id)));
+    /** What a browser tells the frame's page of a worker that failed: it may quote what was thrown, and name a file. */
+    const FAILURE = { message: "Uncaught Error: what was thrown in the worker", filename: "https://vault.net.test/assets/worker.js" };
+    const sign = { op: "ks/sign", digest: new Uint8Array(32).fill(0x11), publicKey: new Uint8Array(56).fill(0x22) };
+
+    it("THE WORKER FAILS while it holds two requests: each is answered at that moment, to the supervisor's origin, in words that repeat nothing of a request or of what the browser said", async () => {
+        await load();
+        hand("1", "host", sign);
+        hand("2", "host", { op: "ks/held", app: "home" });
+        workerFails(FAILURE);
+        expect(said.filter((s) => s.reply.id === "1" || s.reply.id === "2")).toEqual([
+            { reply: failed("1", WORKER_FAILED), to: SUPERVISOR },
+            { reply: failed("2", WORKER_FAILED), to: SUPERVISOR },
+        ]);
+    });
+
+    it("a request the worker answered before it failed has that answer and no other", async () => {
+        await load();
+        hand("1", "host", sign);
+        hand("2", "host", sign);
+        workerAnswers({ data: { id: "1", ok: true, value: {} } });
+        workerFails(FAILURE);
+        expect(repliesTo("1", "2")).toEqual([{ type: "vault-reply", id: "1", ok: true, value: {} }, failed("2", WORKER_FAILED)]);
+    });
+
+    it("a request that comes after the worker failed is answered at once, and the worker is not handed it", async () => {
+        await load();
+        workerFails(FAILURE);
+        hand("3", "host", sign);
+        expect({ replies: repliesTo("3"), handed: forwarded().map((t) => t.message.id) }).toEqual({ replies: [failed("3", WORKER_FAILED)], handed: [] });
+    });
+
+    it("what the worker says after it failed is not passed on: the request has one answer", async () => {
+        await load();
+        hand("1", "host", sign);
+        workerFails(FAILURE);
+        workerAnswers({ data: { id: "1", ok: true, value: {} } });
+        expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
+    });
+
+    it("THE DOCK'S SIGN-OUT as an account, with the worker failed: the account's epoch is raised all the same, and the request is answered", async () => {
+        jar.rewrite("__Host-VE-bob", "3");
+        await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+        workerFails(FAILURE);
+        hand("1", "host", { op: "ks/left", app: "home", account: "bob" });
+        expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1") }).toEqual({ epoch: "4", replies: [failed("1", WORKER_FAILED)] });
+    });
+
+    it("WHAT BEGINS `pk/` IS THE PAGE'S OWN: with the worker failed, the passkey door is asked and its answer goes back", async () => {
+        await load();
+        workerFails(FAILURE);
+        hand("1", "supervisor", PASSKEY_DOOR[0][1]);
+        expect(await replyTo("1")).toEqual({ type: "vault-reply", id: "1", ok: true, value: { answered: "pk/keeps-account-key" } });
+    });
+
+    /** What the passkey operations' script does as the frame's page loads it by its address, where it leaves no operations. */
+    const NOT_LOADING: [string, () => Record<string, unknown>][] = [
+        [
+            "the script does not load",
+            () => {
+                throw new Error("what the browser said of the script");
+            },
+        ],
+        ["the script loads and leaves no operations", () => ({})],
+    ];
+    /** The frame's page, loaded where the passkey operations are not there yet and their script is `script`. */
+    const loadWithout = async (script: () => Record<string, unknown>) => {
+        delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
+        vi.doMock("/passkey-ops.js", script);
+        await load();
+    };
+
+    it.each(NOT_LOADING)("THE PASSKEY OPERATIONS, %s: the two requests that wait for them are each answered, in words that repeat nothing of a request or of what the browser said", async (_what, script) => {
+        await loadWithout(script);
+        hand("1", "supervisor", PASSKEY_DOOR[0][1]);
+        hand("2", "supervisor", PASSKEY_DOOR[1][1]);
+        await vi.waitFor(() => expect(repliesTo("1", "2")).toEqual([failed("1", OPS_FAILED), failed("2", OPS_FAILED)]));
+    });
+
+    it.each(NOT_LOADING)("THE PASSKEY OPERATIONS, %s: a request that comes after one that was answered so is answered the same", async (_what, script) => {
+        await loadWithout(script);
+        hand("1", "supervisor", PASSKEY_DOOR[0][1]);
+        await vi.waitFor(() => {
+            if (!repliesTo("1").length) throw new Error("the first request is not answered yet");
+        });
+        hand("2", "supervisor", PASSKEY_DOOR[2][1]);
+        await vi.waitFor(() => expect(repliesTo("2")).toEqual([failed("2", OPS_FAILED)]));
     });
 });
