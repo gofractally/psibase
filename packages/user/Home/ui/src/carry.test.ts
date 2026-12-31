@@ -2,7 +2,7 @@
 // the app, and what the supervisor tells the dock itself.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ASK_WAIT_MS, type Asked, MESSAGE, NOT_CARRIED, REQUEST, carrier, userOfState } from "./carry";
+import { ASK_WAIT_MS, type Asked, KeyRowsUnanswered, MESSAGE, NOT_CARRIED, REQUEST, ROOTS_WAIT_MS, carrier, userOfState } from "./carry";
 
 const made = (who: string | null = "alice", more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     const posted: Record<string, unknown>[] = [];
@@ -716,6 +716,37 @@ describe("the account's published keys, an app each", () => {
         expect(told).toEqual([]);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 1 }] }));
         expect(await looked).toEqual([{ app: "chat", kind: 1 }]);
+    });
+    describe("the wait for the frame's answer about them ends with none", () => {
+        afterEach(() => void vi.useRealTimers());
+        /** How a request ended, as the panel can tell it: whether the failure is of the wait's own kind, and its words. */
+        const ending = (asked: Promise<unknown>) => {
+            const ended: [boolean, string][] = [];
+            void asked.catch((e: unknown) => void ended.push([e instanceof KeyRowsUnanswered, (e as Error).message]));
+            return ended;
+        };
+        it("A PRESS: not before its own long wait is over, then a failure of a kind of its own; a failure the frame ANSWERED is not of that kind, even in the same words", async () => {
+            vi.useFakeTimers();
+            const { carry, posted } = made();
+            const ended = ending(carry.keyRows("alice", "chat", true));
+            await vi.advanceTimersByTimeAsync(ROOTS_WAIT_MS - 1);
+            expect(ended).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(ended).toEqual([[true, "no answer"]]);
+            const answered = ending(carry.keyRows("alice", "chat", true));
+            carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: false, code: "unavailable", message: "no answer" }));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(answered).toEqual([[false, "no answer"]]);
+        });
+        it("A READ: when it ends and in what words are as for every question of the dock's (the shorter wait, \"no answer\")", async () => {
+            vi.useFakeTimers();
+            const { carry } = made();
+            const ended = ending(carry.keyRows("alice", undefined, false));
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+            expect(ended).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(ended.map(([, words]) => words)).toEqual(["no answer"]);
+        });
     });
 });
 
