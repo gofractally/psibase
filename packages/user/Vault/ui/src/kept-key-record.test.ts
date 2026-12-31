@@ -19,7 +19,9 @@
 //     browser's `decrypt`, another error of the format's reader, a store that cannot be reached;
 //   - WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET (`keepGivenKey`,
 //     `keepBroughtKey`): kept over a record, whether or not that record opens, the key signs at once, and the record
-//     keeps what else it says;
+//     keeps what else it says. An account's own record is SEALED ANEW also where it opens (another nonce, other
+//     sealed data), UNDER THE KEY IT HAD: what was sealed before opens under the record's key afterwards, and the
+//     record does not open under this origin's key;
 //   - A KEEP WRITES A RECORD ONLY WHERE THE ONE UNDER THE KEY'S ID IS STILL THE ONE IT READ (`keepSealed`,
 //     `keepAccountKey`, `dropBroughtKey`): the record is removed, written or sealed anew while the keep is at work,
 //     and what is under the id afterwards is what that other left.
@@ -344,53 +346,86 @@ describe("WHATEVER ELSE IS THROWN AT THE OPENING IS THE CALL'S OWN FAILURE: it g
 describe("WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET: the next `ks/sign` signs, and the record keeps what else it says", () => {
     const pem = pemOf(keyOf("k1"));
     const SIGNS = { answered: { signature: signatureOf("k1") } };
-    /** What the k1 key's record says now besides its sealed data, and what `ks/sign` is answered next. */
-    const afterwards = async () => {
-        const { iv: _iv, data: _data, ...members } = rows.get(id) as Record<string, unknown>;
-        return { members, signed: await signed("k1") };
+    /** A record's sealing: the key of the record's own, its nonce and its sealed data. */
+    type Sealed = { key?: CryptoKey; iv: Uint8Array; data: Uint8Array };
+    /** A record as it was before a keep: its sealing, the label that names its form, and the plain data it holds. */
+    type Before = { sealed: Sealed; label: string; plain: Uint8Array };
+    /** Whether `sealed` opens under `key`, bound to `label` and the k1 key's id, TO `plain`: it does, it opens to other data (`false`), or the name of the browser's refusal. */
+    const opensTo = (plain: Uint8Array, key: CryptoKey, sealed: Sealed, label: string) =>
+        crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv as BufferSource, additionalData: new TextEncoder().encode(`${label}\n${id}`) }, key, sealed.data as BufferSource).then(
+            (opened) => hex(new Uint8Array(opened)) === hex(plain),
+            (e: { name?: unknown }) => e.name,
+        );
+    /** This origin's own key, in the storage before each case: no record below is sealed under it. */
+    let origin: CryptoKey;
+    beforeEach(async () => void (origin = await originKey()));
+    /**
+     * THE K1 KEY'S RECORD AFTER A KEEP, against the record as it was before (`was`): what it says besides its sealed
+     * data; HOW IT IS SEALED; and what `ks/sign` is answered next. How it is sealed: whether its nonce and its sealed
+     * data are others than before; whether it opens to the packed record under ITS OWN KEY; whether the sealed data of
+     * before opens under that key to what it held (it does: the record's key is the one the record had); and whether
+     * the record opens under this origin's key.
+     */
+    const afterwards = async (was: Before) => {
+        const { iv, data, ...members } = rows.get(id) as Sealed & Record<string, unknown>;
+        const packed = packedForm(1, secret);
+        const sealing = {
+            nonceAnew: hex(iv) !== hex(was.sealed.iv),
+            dataAnew: hex(data) !== hex(was.sealed.data),
+            underItsOwnKey: await opensTo(packed, members.key!, { iv, data }, V2),
+            beforeUnderItsOwnKey: await opensTo(was.plain, members.key!, was.sealed, was.label),
+            underTheOriginsKey: await opensTo(packed, origin, { iv, data }, V2),
+        };
+        return { members, sealing, signed: await signed("k1") };
     };
+    /** SEALED ANEW, the packed record, UNDER THE KEY THE RECORD HAD and not under this origin's. */
+    const SEALED = { nonceAnew: true, dataAnew: true, underItsOwnKey: true, beforeUnderItsOwnKey: true, underTheOriginsKey: "OperationError" };
 
     describe("OVER AN ACCOUNT'S OWN RECORD THAT DOES NOT OPEN: bob's, kept at epoch 3 under a key of the record's own, in the form the label `v1` names", () => {
         const OWN = { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 3 };
-        beforeEach(async () => void (await ownRecord(V1, textForm(keyOf("k1")))));
+        let was: Before;
+        beforeEach(async () => void (was = { sealed: await ownRecord(V1, textForm(keyOf("k1"))), label: V1, plain: textForm(keyOf("k1")) }));
 
-        it("the same key handed in (`keepGivenKey`): it signs, and the record is bob's own as before, with its own key", async () => {
+        it("the same key handed in (`keepGivenKey`): it signs, and the record is bob's own as before, sealed under THE KEY IT HAD and not under this origin's", async () => {
             await keystore.keepGivenKey(pem);
-            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+            expect(await afterwards(was)).toEqual({ members: OWN, sealing: SEALED, signed: SIGNS });
         });
 
-        it("the same key brought in for that account (`keepBroughtKey`): it signs, and the record is bob's own as before, nobody added", async () => {
+        it("the same key brought in for that account (`keepBroughtKey`): it signs, and the record is bob's own as before, nobody added, sealed under the key it had", async () => {
             await keystore.keepBroughtKey("bob", pem, 5);
-            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+            expect(await afterwards(was)).toEqual({ members: OWN, sealing: SEALED, signed: SIGNS });
         });
 
-        it("the same key brought in for another account (`keepBroughtKey`): it signs, and the record is bob's own as before and names the other", async () => {
+        it("the same key brought in for another account (`keepBroughtKey`): it signs, and the record is bob's own as before and names the other, sealed under the key it had", async () => {
             await keystore.keepBroughtKey("carol", pem, 5);
-            expect(await afterwards()).toEqual({ members: { ...OWN, broughtFor: [{ account: "carol", epoch: 5 }] }, signed: SIGNS });
+            expect(await afterwards(was)).toEqual({ members: { ...OWN, broughtFor: [{ account: "carol", epoch: 5 }] }, sealing: SEALED, signed: SIGNS });
         });
     });
 
-    describe("OVER AN ACCOUNT'S OWN RECORD THAT OPENS: bob's, kept at epoch 3 apart from its vault, and brought in for carol at epoch 4", () => {
+    describe("OVER AN ACCOUNT'S OWN RECORD THAT OPENS: bob's, kept at epoch 3 apart from its vault, and brought in for carol at epoch 4. IT IS SEALED ANEW ALL THE SAME: another nonce and other sealed data, under the key it had", () => {
         const OWN = { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 3, apart: true, broughtFor: [{ account: "carol", epoch: 4 }] };
+        let was: Before;
         beforeEach(async () => {
             await keystore.keepAccountKey("bob", keyOf("k1"), 3, true);
             await keystore.keepBroughtKey("carol", pem, 4);
+            was = { sealed: rows.get(id) as Sealed, label: V2, plain: packedForm(1, secret) };
         });
 
-        it("the same key handed in (`keepGivenKey`): every other member is the one it had, and it signs", async () => {
+        it("the same key handed in (`keepGivenKey`): sealed anew, every other member is the one it had, and it signs", async () => {
             await keystore.keepGivenKey(pem);
-            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+            expect(await afterwards(was)).toEqual({ members: OWN, sealing: SEALED, signed: SIGNS });
         });
 
-        it("the same key brought in for that account (`keepBroughtKey`): every other member is the one it had, its epoch too, and it signs", async () => {
+        it("the same key brought in for that account (`keepBroughtKey`): sealed anew, every other member is the one it had, its epoch too, and it signs", async () => {
             await keystore.keepBroughtKey("bob", pem, 9);
-            expect(await afterwards()).toEqual({ members: OWN, signed: SIGNS });
+            expect(await afterwards(was)).toEqual({ members: OWN, sealing: SEALED, signed: SIGNS });
         });
 
-        it("the same key brought in for a third account (`keepBroughtKey`): every other member is the one it had, the third is named too, and it signs", async () => {
+        it("the same key brought in for a third account (`keepBroughtKey`): sealed anew, every other member is the one it had, the third is named too, and it signs", async () => {
             await keystore.keepBroughtKey("dave", pem, 6);
-            expect(await afterwards()).toEqual({
+            expect(await afterwards(was)).toEqual({
                 members: { ...OWN, broughtFor: [...OWN.broughtFor, { account: "dave", epoch: 6 }] },
+                sealing: SEALED,
                 signed: SIGNS,
             });
         });
