@@ -17,6 +17,7 @@ import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
 import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { tableWire } from "./table-wire";
 import { channelOf } from "../test/named";
 
 const { record, field, list, nested, variant, bytes, fixedBytes, utf8, u8, u16, u32, u64, i64 } = psio;
@@ -163,6 +164,9 @@ const made = (user = "alice") => {
         /** What the host answered a module's host call with. */
         answered: [] as string[],
         hostReply: (id: number, method: string, json: string) => (broker.answered.push(`${id} ${method} ${json}`), outcome()),
+        /** (A table call is answered by its own way, packed: its failure's words are read here as the broker reads them.) */
+        tableReply: (id: number, failed: boolean, body: Uint8Array) =>
+            (broker.answered.push(`${id} table ${failed ? `error ${JSON.stringify(tableWire.words.decode(body))}` : `ok ${toHex(body)}`}`), outcome()),
         loaded: [] as string[],
         pluginLoaded: (app: string, added: boolean) => (broker.loaded.push(`${app} ${added}`), outcome()),
         tick: () => outcome(),
@@ -266,6 +270,9 @@ const made = (user = "alice") => {
     /** A module makes a host call (as the broker hands it out). */
     const hostCall = (app: string, id: number, method: string, args: unknown, from = app) =>
         inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", method, json: JSON.stringify(args) });
+    /** `app`'s plugin reads a row of its tables (as the broker hands a table call out: one packed record and no JSON). */
+    const reads = (app: string, id: number) =>
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification: false, method: "table_get", json: "", packed: tableWire.get.encode({ table: "t", key: Uint8Array.of(0x6b) }) });
     /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
     const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
     /** A TURN OF `app`'s PLUGIN in which it lets go of the stream of its call `id` (the broker's word for it): one outcome, as the broker hands it over. */
@@ -273,7 +280,7 @@ const made = (user = "alice") => {
         inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, method: "cancelled", json: "{}" }] }));
     /** What was sent on the connection now, each request as it was asked. */
     const sent = () => connections.at(-1)!.sent;
-    return { host, inner, node, broker, runs, starts, page, told, socket, connections, logs, timers, clock, hostCall, subscribes, letsGo, sent };
+    return { host, inner, node, broker, runs, starts, page, told, socket, connections, logs, timers, clock, hostCall, reads, subscribes, letsGo, sent };
 };
 
 /** The app's page is open and answered by version 1; the host hears the node from block 10 on. */
@@ -1045,10 +1052,10 @@ describe("an app that had no client plugin has one now; an app whose plugin runs
         expect(h.sent().at(-1)).toEqual({ unsubscribe: [accountNumber("shop")] });
         // The module is still in the broker (which cannot end one): whatever it asks of the host is refused.
         const answered = h.broker.answered.length;
-        h.hostCall("shop", 55, "table_get", { table: "t", key: "k" });
+        h.reads("shop", 55);
         h.subscribes("shop", 56);
         expect(h.broker.answered.slice(answered)).toEqual([
-            '55 error "host: shop has no client plugin on the network any more"',
+            '55 table error "host: shop has no client plugin on the network any more"',
             '56 error "host: shop has no client plugin on the network any more"',
         ]);
         expect(h.starts).toEqual(["shop v1"]);
@@ -1068,7 +1075,7 @@ describe("an app that had no client plugin has one now; an app whose plugin runs
         await next.connect();
         expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
         // A LATER TURN OF THE HOST'S (the module, still in the broker, asks the host for something and is refused).
-        h.hostCall("shop", 55, "table_get", { table: "t", key: "k" });
+        h.reads("shop", 55);
         await idle();
         expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
         expect(open.states()).toEqual([`not live: ${HELD_REASON}`, `stale: ${reloadWords("shop")}`]);

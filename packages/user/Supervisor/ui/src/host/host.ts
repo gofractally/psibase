@@ -13,7 +13,8 @@
 //   submit           a transaction, handed to whoever holds the user's key
 //                    (`deps.submit`): the host never sees a key. Before
 //                    that, THE CHECK (consent.ts) on its packed bytes.
-//   table_*          the plugin's persistent tables (tables.ts)
+//   table_*          the plugin's persistent tables (tables.ts), each call
+//                    and its answer one packed record (table-wire.ts)
 //   sleep, present, dismiss, ask
 //   background, background_ask, wake_at   sending with no press, for an
 //                    app the person switched on (../../../BACKGROUND-SEND.md)
@@ -49,7 +50,7 @@ import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { TableStore } from "./tables";
-import { tableApply, tableGet, tableRange } from "./table-json";
+import { type TableMethod, isTableMethod, tableRequest, tableWire } from "./table-wire";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
@@ -1898,6 +1899,26 @@ export class ClientHost {
         return record;
     }
 
+    /**
+     * A PLUGIN'S TABLE CALL (`table_get`, `table_range`, `table_apply`), answered by the store through the one reader
+     * of its packed record (./table-wire.ts `tableRequest`), and answered to the broker AS ONE PACKED RECORD by the
+     * one way a table call is (broker.ts `tableReply`): its result, or the packed words of why it failed. The broker
+     * takes no JSON for a table call, so a refusal goes this way too: `gone` (the app has no client plugin any more),
+     * a call that cannot be read, and what the store refused. The tables are those of `call.app`, the broker's stamp.
+     * A notification is answered nothing; its write is counted the same (`kept`).
+     */
+    private tableCall(call: HostCall, method: TableMethod, gone: string | undefined) {
+        const id = call.id;
+        const said = (failed: boolean, body: Uint8Array) => {
+            if (!call.notification) this.answered(id, (broker) => broker.tableReply(id, failed, body, this.deps.now()));
+        };
+        if (gone !== undefined) return said(true, tableWire.words.encode(gone));
+        void tableRequest(this.deps.tables, call.app, method, call.packed, (write) => this.kept(write)).then(
+            (body) => said(false, body),
+            (e) => said(true, tableWire.words.encode(String((e as Error)?.message ?? e))),
+        );
+    }
+
     private hostCall(call: HostCall) {
         const id = call.id;
         if ((globalThis as any).HOST_TRACE) this.deps.log(`host call ${id} ${call.app} ${call.method} ${call.json.slice(0, 200)}`);
@@ -1924,8 +1945,11 @@ export class ClientHost {
         const transaction = call.method === "submit" ? this.handedOut(call) : undefined;
         if (typeof transaction === "string") return this.fail(id, failure("host", transaction));
         // A MODULE WHOSE APP HAS NO CLIENT PLUGIN ANY MORE (`gone`; the broker cannot end it): it is given nothing here.
-        if (call.from !== "host" && this.files.get(call.app)?.runs === false)
-            return call.notification || this.fail(id, failure("host", `${call.app} has no client plugin on the network any more`));
+        const gone = call.from !== "host" && this.files.get(call.app)?.runs === false ? failure("host", `${call.app} has no client plugin on the network any more`) : undefined;
+        // A PLUGIN'S TABLE CALL IS ONE PACKED RECORD AND NO JSON, and so is its answer, a refusal too (`tableCall`):
+        // taken here, before any JSON of the call is looked at, since it has none.
+        if (isTableMethod(call.method)) return this.tableCall(call, call.method, gone);
+        if (gone !== undefined) return call.notification || this.fail(id, gone);
         // WHICH CODE CHECKS A KEY (`keyCheckers`) HAS NO ARGUMENTS, AND NOTHING OF THE CALL'S BODY IS READ: so it is
         // answered here, before the arguments are looked at. A body the broker has no shape for, or one that cannot
         // be read at all, changes neither what is asked of the node nor what is answered.
@@ -2391,14 +2415,7 @@ export class ClientHost {
             // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
-            // A PLUGIN'S TABLES. The call's JSON holds a key, a row and a cursor as hex text; the store holds bytes.
-            // table-json.ts turns the one into the other, here and nowhere else.
-            case "table_get":
-                return void settle(tableGet(this.deps.tables, call.app, args));
-            case "table_range":
-                return void settle(tableRange(this.deps.tables, call.app, args));
-            case "table_apply":
-                return void settle(this.kept(tableApply(this.deps.tables, call.app, args)));
+            // (A PLUGIN'S TABLES, `table_get`, `table_range` and `table_apply`, are answered above, before any JSON is read: `tableCall`.)
             case "present": {
                 // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
                 // is put on top, no page of the app is told to show its request or that one waits, and no way to

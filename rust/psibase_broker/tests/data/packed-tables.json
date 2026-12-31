@@ -1,0 +1,24 @@
+{
+ "about": "A client plugin's table calls as the broker hands them to a host that is not Rust, and that host's answers, packed (rust/psibase_broker/src/table_wire.rs). Every byte string is lower-case hex; a number is a number of 32 bits. calls: what a host is handed for one host call, in packed. table_get: table and key, as the plugin packed them (psibase_client_plugin host::api). table_apply: writes, as the plugin packed them; a value of null removes the row, and with check the group is applied only where the row is now expect (null: no row there, which is not a row of no bytes). table_range: table and page; a cursor (after, before) is the bytes of a row's key, where the plugin holds it as text; null: no cursor, which a cursor of no text is too. answers: what a host hands back for one table call, in packed. failed false: the result. table_get: row (null: no row, which is not a row of no bytes). table_apply: applied. table_range: connection, each cursor the bytes of a row's key and none for a page of no rows. failed true: words, the packed text of why the call failed, for any of the three. WRITTEN BY the tests of rust/psibase_broker/src/table_wire.rs (UPDATE_VECTORS=1), which hold this file to the records there; read by the browser's host.",
+ "calls": [
+  {"name": "a-row-by-a-key-that-is-no-text", "method": "table_get", "table": "T", "key": "ff0080", "packed": "08000000080000000900000054ff0080"},
+  {"name": "a-row-by-the-key-of-no-bytes", "method": "table_get", "table": "T", "key": "", "packed": "08000000080000000900000054"},
+  {"name": "a-group-of-writes", "method": "table_apply", "writes": [{"table": "T", "key": "01", "value": "c328", "check": false, "expect": null}, {"table": "T", "key": "", "value": "", "check": true, "expect": null}, {"table": "U", "key": "ff00", "value": null, "check": true, "expect": ""}], "packed": "04000000040000000c00000022000000350000000d0000000d0000000e0000000f00000000540101c3280d0000000d0000000e0000000e00000001540111000000110000001200000014000000011500000055ff000001"},
+  {"name": "a-group-of-no-writes", "method": "table_apply", "writes": [], "packed": "0400000004000000"},
+  {"name": "the-first-page", "method": "table_range", "table": "T", "page": {"first": 2, "after": null, "last": null, "before": null}, "packed": "08000000080000000900000054040000000400000002000000"},
+  {"name": "a-page-after-a-cursor", "method": "table_range", "table": "T", "page": {"first": 2, "after": "0b80", "last": null, "before": null}, "packed": "0800000008000000090000005408000000080000000c00000002000000010b80"},
+  {"name": "a-page-before-a-cursor", "method": "table_range", "table": "T", "page": {"first": null, "after": null, "last": 3, "before": "af00"}, "packed": "080000000800000009000000541000000010000000100000001100000015000000000300000001af00"},
+  {"name": "cursors-of-no-text", "method": "table_range", "table": "T", "page": {"first": 5, "after": null, "last": null, "before": null}, "packed": "08000000080000000900000054040000000400000005000000"},
+  {"name": "a-page-of-no-size", "method": "table_range", "table": "T", "page": {"first": null, "after": null, "last": null, "before": null}, "packed": "0800000008000000090000005400000000"}
+ ],
+ "answers": [
+  {"name": "a-row", "method": "table_get", "failed": false, "row": "c328", "packed": "01c328"},
+  {"name": "no-row", "method": "table_get", "failed": false, "row": null, "packed": "00"},
+  {"name": "a-row-of-no-bytes", "method": "table_get", "failed": false, "row": "", "packed": "01"},
+  {"name": "a-group-applied", "method": "table_apply", "failed": false, "applied": true, "packed": "01"},
+  {"name": "a-group-its-check-refused", "method": "table_apply", "failed": false, "applied": false, "packed": "00"},
+  {"name": "a-page", "method": "table_range", "failed": false, "connection": {"edges": [{"node": "ff00ee", "cursor": "abcd"}, {"node": "", "cursor": "abce"}], "pageInfo": {"hasNextPage": true, "hasPreviousPage": false, "startCursor": "abcd", "endCursor": "abce"}, "block": 3}, "packed": "0c0000000c0000003300000003000000080000001900000008000000080000000b000000ff00eeabcd080000000800000008000000abce0a00000001000a0000000c000000abcdabce"},
+  {"name": "a-page-of-no-rows", "method": "table_range", "failed": false, "connection": {"edges": [], "pageInfo": {"hasNextPage": false, "hasPreviousPage": false, "startCursor": "", "endCursor": ""}, "block": 0}, "packed": "0c0000000c0000000c000000000000000a00000000000a0000000a000000"},
+  {"name": "a-failure", "method": "table_apply", "failed": true, "words": "storage unavailable — 無", "packed": "73746f7261676520756e617661696c61626c6520e2809420e784a1"}
+ ]
+}
