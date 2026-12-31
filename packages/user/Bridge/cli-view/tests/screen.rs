@@ -2744,6 +2744,63 @@ fn the_transfer_whose_address_is_typed_is_marked_again_after_a_read_meanwhile() 
 }
 
 #[test]
+fn while_a_link_or_an_address_is_typed_m_is_a_letter_and_no_key_is_named() {
+    let mut played = Played {
+        deposits: deposits_of(150),
+        waiting: vec![waiting(4, state::READY)],
+        ..Default::default()
+    }
+    .open_at(120, 300);
+    assert_eq!(played.row_below(RECEIVED), MAY_BE_MORE_100);
+    // l opens the field a link is typed in. The list still says that it
+    // may go on, and names no key: here m is a letter of the link.
+    played.key("l");
+    assert_eq!(
+        played.row_below(RECEIVED),
+        "There may be more than these 100."
+    );
+    assert!(!played.screen.contains("m more"), "{}", played.screen);
+    assert!(!played.hint.contains("m more"), "{}", played.hint);
+    played.asked();
+    played.keys("mm");
+    assert!(
+        played.screen.contains("\n  Link   mm\n"),
+        "{}",
+        played.screen
+    );
+    assert!(played.asked().is_empty(), "m asked for nothing");
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+    // Esc: back on the list, and the key is named again.
+    played.key("Esc");
+    assert_eq!(played.row_below(RECEIVED), MAY_BE_MORE_100);
+    assert_eq!(played.hint, RECEIVED_KEYS_MORE);
+    // The same where the address of a network is typed (p on the
+    // transfer given, the row under the hundred deposits).
+    played.key("row:100");
+    played.key("p");
+    assert!(
+        played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    assert_eq!(
+        played.row_below(RECEIVED),
+        "There may be more than these 100."
+    );
+    assert!(!played.screen.contains("m more"), "{}", played.screen);
+    assert!(!played.hint.contains("m more"), "{}", played.hint);
+    played.asked();
+    played.key("m");
+    assert!(
+        played.screen.contains("\n  Root host   m\n"),
+        "{}",
+        played.screen
+    );
+    assert!(played.asked().is_empty(), "m asked for nothing");
+    assert_eq!(listed(&played.screen, TAKE).len(), 100);
+}
+
+#[test]
 fn a_list_emptied_leaves_nothing_marked_and_enter_does_nothing() {
     let mut played = Played {
         deposits: vec![deposit()],

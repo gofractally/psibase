@@ -91,10 +91,11 @@ enum Press {
 /// its rows, and so in the place of its "nothing" where no row is shown
 /// (`shown`: 0). It says what became
 /// of the last press for more, and names the key that brings the next
-/// rows wherever that key does something: not while the call is out.
+/// rows wherever that key does something: not while the call is out,
+/// and not while a text is typed on the screen (`key` false: there the
+/// letter is a letter of the text, so neither the key's name is shown
+/// nor is a click on the line that key).
 /// Laid out by the screen's width, as every sentence of the view's.
-/// `key`: a click on the line is that key (not while a text is typed on
-/// the screen: there the letter would be typed).
 fn goes_on_line(
     lines: &mut Vec<Line<'static>>,
     hits: &mut Vec<(usize, String)>,
@@ -114,6 +115,7 @@ fn goes_on_line(
         Press::Failed(_) => Color::LightRed,
         _ => Color::DarkGray,
     });
+    let works = works && key;
     let mut rows = wrapped(&text, width);
     if works {
         // (The key after the sentence, on its last line where it fits.)
@@ -126,7 +128,7 @@ fn goes_on_line(
         }
     }
     for row in rows {
-        if works && key {
+        if works {
             hits.push((lines.len(), "m".to_string()));
         }
         lines.push(Line::styled(format!("  {row}"), style));
