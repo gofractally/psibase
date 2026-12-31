@@ -56,7 +56,7 @@ interface Place {
 /**
  * The steps of the store that wait for `meanwhile` before they are taken: every one an unlock takes to open or make a
  * vault, the four that read a row beside the vaults, write one, read and write one in one transaction, or take one
- * out (a signing key is such a row, and its keep writes it by `changeRecord`), and the three more that a sign-out
+ * out (a signing key is such a row: its keep writes it by `changeRecord`, and by that step it is taken out), and the three more that a sign-out
  * takes: what is kept under a kind's word, the vaults under a name, a vault's lock.
  */
 const STEPS = ["load", "takeRestore", "create", "recall", "addWrapper", "markRooted", "keepPortable", "confirm", "noteOpenedBy", "remember", "getRecord", "putRecord", "changeRecord", "deleteRecord", "idsWith", "vaultIdsOf", "lock"] as const;
@@ -425,16 +425,17 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
             const row = place.rows.get(id) as { epoch?: number } | undefined;
             if (row) lay = { stamp: row.epoch, stood: place.keystore.keptStands(row.epoch, place.epoch.epochs().alice) };
         };
+        // (The key's row is read and written, and read and taken out again, by the same step of the store: the first
+        // is the keep's write, and the next is where the key is taken out.)
         meanwhile = async (who, step, id) => {
-            if (who !== place || !id.startsWith("key:")) return;
-            if (step === "changeRecord" && !landed) {
+            if (who !== place || step !== "changeRecord" || !id.startsWith("key:")) return;
+            if (!landed) {
                 landed = true;
                 await signOut(where);
+                return;
             }
-            if (step === "deleteRecord") {
-                look(id);
-                if (fails !== undefined) throw new Error(fails);
-            }
+            look(id);
+            if (fails !== undefined) throw new Error(fails);
         };
         const ended = await ending(place.ops.adopt(kept, "alice", 0n, 0n, begun, true));
         meanwhile = undefined;
@@ -618,16 +619,17 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
             const named = row?.broughtFor?.find((b) => b.account === "alice");
             if (named) lay = { stamp: named.epoch, stood: place.keystore.keptStands(named.epoch, place.epoch.epochs().alice) };
         };
+        // (The key's row is read and written, and read and taken out again, by the same step of the store: the first
+        // is the keep's write, and the next is where the key is taken out.)
         meanwhile = async (who, step, id) => {
-            if (who !== place || !id.startsWith("key:")) return;
-            if (step === "changeRecord" && !landed) {
+            if (who !== place || step !== "changeRecord" || !id.startsWith("key:")) return;
+            if (!landed) {
                 landed = true;
                 await between();
+                return;
             }
-            if (step === "deleteRecord") {
-                look(id);
-                if (fails !== undefined) throw new Error(fails);
-            }
+            look(id);
+            if (fails !== undefined) throw new Error(fails);
         };
         const ended = await ending(inPlace(place, () => place.ops.passkeyOp({ op: "pk/keep-brought", account: "alice", privateKey: exportedKeyPem(key.secret) })));
         meanwhile = undefined;
