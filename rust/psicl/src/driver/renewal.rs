@@ -1,13 +1,13 @@
 //! THE QUIET RENEWAL OF THE HOME'S OWN SIGN-IN.
 //!
 //! A node gives a token at sign-in and takes it for a while: until the
-//! account's key is replaced, or until the token's time is over. Then it
-//! passes the token over, and SAYS SO ON THE ANSWER to a request that
-//! carried it, WITH ITS SIGN (gofractally/psibase#3440; `node.rs`,
-//! [`QueryRefused::of_the_sign_in`]), whatever that answer's status: the
-//! 401 of a node that answers only the signed-in, the 200 of one that
-//! serves everybody. ONLY THE SIGN IS THE SIGN-IN'S: a status is a
-//! service's to write, and its own 401 or 403 is its word about that
+//! account's key or its program is replaced, or until the token's time is
+//! over. Then it passes the token over, and SAYS SO ON THE ANSWER to a
+//! request that carried it, WITH ITS SIGN (gofractally/psibase#3440;
+//! `node.rs`, [`QueryRefused::of_the_sign_in`]), whatever that answer's
+//! status: the 401 of a node that answers only the signed-in, the 200 of
+//! one that serves everybody. ONLY THE SIGN IS THE SIGN-IN'S: a status is
+//! a service's to write, and its own 401 or 403 is its word about that
 //! read, told the plugin as that read's refusal. (A request that carried
 //! NO token can get no sign: there the node's 401 says "sign in", as it
 //! always did, and a 403 is the answerer's word there too.) The sign is

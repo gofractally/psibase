@@ -214,8 +214,10 @@ account's token. The holder is told in one of three ways, with the same word, `i
   (https://github.com/gofractally/psibase/issues/3381):
   - the token is given up (`POST /logout`, from anywhere): every socket held to it is closed
     then, whether it is subscribed to anything or not;
-  - the account's number moves (its keys are replaced, it is paused or frozen, its auth
-    service is set, the code it runs is changed): a socket that is subscribed to something
+  - the account's number moves (its keys are replaced, its auth service pauses or freezes
+    it as `auth-sig` does, its auth service is set, the code it runs is changed; a hold by
+    the accounts service, `accounts::freeze`, and its release do not move it, see "What
+    does not end a sign-in"): a socket that is subscribed to something
     and was bound under the number
     as it was before is closed when the block that moves the number becomes the head. Of that
     block it is sent nothing more from the transaction that moves the number on, whatever it
@@ -299,7 +301,9 @@ refused also ends the sign-ins made before.
 
 | The account's auth service  | What ends the account's sign-ins                                |
 | --------------------------- | --------------------------------------------------------------- |
-| any                         | `accounts::setAuthServ`, also to the same service               |
+| any                         | `accounts::setAuthServ`, also to the same service; a change of  |
+|                             | the code the account itself runs (other code, its first, none   |
+|                             | any more), by whichever action of `setcode`; `accounts::signOut`|
 | `auth-sig`                  | a replaced key (`setActive`; a change of the owner key, when it |
 |                             | is requested; the keys a recovery partner installs); `freeze`;  |
 |                             | a pause, by `pause` or by the request of any change             |
@@ -318,7 +322,9 @@ sign-in made under the new keys in between ends at the second count. Known, and 
 the cost is one more sign-in.
 
 An acceptance of a staged transaction rests on the same number (`staged-tx`), so a freeze or a
-pause of an `auth-sig` account also ends the acceptances that account gave before it.
+pause of an `auth-sig` account also ends the acceptances that account gave before it, and so
+does every other move of the number: a change of the code the account runs ends its sign-ins
+and every answer it gave to a staged transaction before.
 
 **What does not end a sign-in.** A token rests on the number of the account it names and on no
 other account's:
