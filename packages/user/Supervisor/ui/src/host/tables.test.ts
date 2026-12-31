@@ -169,6 +169,12 @@ describe("IndexedDB binary tables", () => {
         const backend = indexedDbBackend("chain", "alice", fake.idb);
         return { backend, fake, store: createTableStore("alice", backend) };
     };
+    /**
+     * The keys the store's rows have, each binary part as THE BYTES IT HOLDS: `toEqual` finds any two ArrayBuffers
+     * equal, whatever their bytes and their length, and compares a Uint8Array byte for byte.
+     */
+    const stored = (fake: ReturnType<typeof fakeIndexedDb>) =>
+        fake.keys(HOST_TABLES_DB, "rows")?.map((key) => (key as unknown[]).map((part) => (part instanceof ArrayBuffer ? new Uint8Array(part) : part)));
 
     /** A device whose table `T` of `app` holds `data`, and every transaction its database is asked for after that. */
     const observeReads = async (data = rows(3)) => {
@@ -368,7 +374,7 @@ describe("IndexedDB binary tables", () => {
         const pending = t.put([[row.subarray(1, 2), row.subarray(2, 3)]]);
         row.fill(0);
         await pending;
-        expect(fake.keys(HOST_TABLES_DB, "rows")).toEqual([["chain", "alice", "app", "T", bytes(8).buffer]]);
+        expect(stored(fake)).toEqual([["chain", "alice", "app", "T", bytes(8)]]);
         const result = await t.get(bytes(8));
         expect(result).toEqual(bytes(9));
         expect(result!.buffer.byteLength).toBe(1);
@@ -443,8 +449,25 @@ describe("IndexedDB binary tables", () => {
         const t = backend("app", "T");
         const opened = [await t.get(bytes(1)), fake.version(HOST_TABLES_DB), fake.keys(HOST_TABLES_DB, "rows")];
         await t.put([[bytes(1), bytes(2)]]);
-        expect([opened, await t.get(bytes(1)), fake.keys(HOST_TABLES_DB, "rows")]).toEqual([
-            [null, 2, []], bytes(2), [["chain", "alice", "app", "T", bytes(1).buffer]],
+        expect([opened, await t.get(bytes(1)), stored(fake)]).toEqual([
+            [null, 2, []], bytes(2), [["chain", "alice", "app", "T", bytes(1)]],
+        ]);
+    });
+
+    // THE SAME STEP WHERE THE STORE LACKS: a version-1 database with no store at all, which is what an open by the
+    // name alone makes of a database that was not there. The step makes the store, and the database opens.
+    it("makes the store in a version-1 database that has none, and the database opens", async () => {
+        const { backend, fake } = device();
+        await new Promise<void>((resolve, reject) => {
+            const open = fake.idb.open(HOST_TABLES_DB);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => (open.result.close(), resolve());
+        });
+        const before = [fake.version(HOST_TABLES_DB), fake.keys(HOST_TABLES_DB, "rows")];
+        const t = backend("app", "T");
+        const kept = await t.put([[bytes(1), bytes(2)]]).then(() => t.get(bytes(1))).catch(() => "not opened");
+        expect([before, kept, fake.version(HOST_TABLES_DB), stored(fake)]).toEqual([
+            [1, undefined], bytes(2), 2, [["chain", "alice", "app", "T", bytes(1)]],
         ]);
     });
 });

@@ -23,8 +23,11 @@
 // has runs `onupgradeneeded` with the old version and a transaction on every
 // store, and succeeds when that transaction is done; an open at a lower one
 // fails with a VersionError; an open that names none takes the database as it
-// is. Everything answers a turn later, as the real one does, and a value is
-// copied when it is put and when it is read.
+// is, and makes one of version 1 with no store where there was none. A
+// connection says whether its database has a store of a name
+// (`objectStoreNames.contains`, and no more of that list). Everything answers
+// a turn later, as the real one does, and a value is copied when it is put
+// and when it is read.
 //
 // WHAT IT DOES NOT. No `getAllRecords` (the tables' pages run on their cursor
 // here), no indexes, no rollback, no keeping of one transaction's writes from
@@ -194,6 +197,7 @@ export const fakeIndexedDb = () => {
                 request.result = {
                     version: to,
                     onversionchange: null,
+                    objectStoreNames: { contains: (store: string) => held.has(store) },
                     createObjectStore: (store: string) => void held.set(store, []),
                     transaction: (on: string | string[], mode = "readonly") => transaction(held, on, mode),
                     close: () => undefined,

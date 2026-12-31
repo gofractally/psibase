@@ -111,13 +111,14 @@ const DELETE_WAIT_MS = 2000;
 
 /**
  * WHAT EVERY OPENER OF `HOST_TABLES_DB` RUNS IN ITS `onupgradeneeded`, with the version the database had (`from`;
- * 0: there was none). From nothing it makes the store. From version 1 it EMPTIES it, with one request and nothing
- * else: that version's rows are hex text, which nothing reads any more (see WHAT IS KEPT above for what a device
- * loses with them, once). It runs inside the open of a database every plugin's tables need, so it reads nothing
- * and turns nothing.
+ * 0: there was none). WHERE THE STORE LACKS it makes it: from nothing, and in a database of an older version that
+ * was made with no store (an open by the name alone, of a database that was not there, makes one). From version 1
+ * with its store it EMPTIES it, with one request and nothing else: that version's rows are hex text, which nothing
+ * reads any more (see WHAT IS KEPT above for what a device loses with them, once). It runs inside the open of a
+ * database every plugin's tables need, so it reads nothing and turns nothing.
  */
 export const upgradeHostTables = (open: IDBOpenDBRequest, from: number) => {
-    if (from < 1) open.result.createObjectStore(ROWS);
+    if (!open.result.objectStoreNames.contains(ROWS)) open.result.createObjectStore(ROWS);
     else if (from < 2) open.transaction!.objectStore(ROWS).clear();
 };
 

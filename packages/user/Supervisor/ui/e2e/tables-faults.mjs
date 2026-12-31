@@ -83,6 +83,11 @@ const FAULTS = {
         plant: { file: "tables", from: "IDBKeyRange.bound(start, end, !!lower, !!upper)", to: "IDBKeyRange.bound(start, end, false, !!upper)" },
         fails: [BOUNDED, ORDER],
     },
+    "range-before-no-bytes": {
+        what: "a page before the key of no bytes asks IndexedDB for a range, which has equal bounds and an open end",
+        plant: { file: "tables", from: "const bounds = upper?.length === 0 ? undefined : IDBKeyRange.bound(start, end, !!lower, !!upper);", to: "const bounds = IDBKeyRange.bound(start, end, !!lower, !!upper);" },
+        fails: [ORDER],
+    },
     "copy-is-no-copy": {
         what: "a key or a row that is a slice of a larger buffer is stored as that slice",
         plant: { file: "tables", from: "return new Uint8Array(a);", to: "return a;" },

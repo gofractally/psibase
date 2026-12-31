@@ -390,12 +390,14 @@ for (const name of chosen) {
                     for (const [chain, user, app, table] of [["other", "alice", "app", "T"], ["chain", "bob", "app", "T"], ["chain", "alice", "other", "T"], ["chain", "alice", "app", "TT"]])
                         await indexedDbBackend(chain, user)(app, table).put([[b(2), b(0xbb)]]);
                     const wrong: string[] = [];
+                    // (`before` the key of no bytes: nothing is before it, and a browser REFUSES a range of equal bounds
+                    // with an open end, so the store asks for none. A page that is refused is said here as one that is wrong.)
                     for (const after of [null, b(), b(0), b(2), b(255, 255)])
-                        for (const before of [null, b(0), b(1), b(4), b(255, 255, 255)])
+                        for (const before of [null, b(), b(0), b(1), b(4), b(255, 255, 255)])
                             for (const size of [0, 2, 101])
                                 for (const reverse of [true, false]) {
                                     const asked = { after, before, first: reverse ? null : size, last: reverse ? size : null };
-                                    const got = said(await store.range("app", "T", asked));
+                                    const got = await store.range("app", "T", asked).then(said, (e: Error) => "was refused: " + e.name);
                                     if (got !== said(pageOf(rows, asked))) wrong.push(JSON.stringify([after && Array.from(after), before && Array.from(before), size, reverse]) + " gave " + got);
                                 }
                     return wrong;
