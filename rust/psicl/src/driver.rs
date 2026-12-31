@@ -4160,16 +4160,17 @@ impl Driver {
                 });
             }
             "table_get" => {
+                // The broker read and bounded it before handing it out: no bound is repeated here.
                 let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
                 let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
                 self.broker.host_reply(id, OK, psio::to_pssz(&row));
             }
-            "table_range" => {
-                let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
+            "table_scan" => {
+                let a: args::table_scan = psio::from_pssz(&call.body).map_err(bad)?;
                 let page = self
                     .tables_of(&call.app)
                     .store
-                    .range(&a.table, &a.page)
+                    .scan(&a.table, &a.page)
                     .map_err(|e| anyhow!("{e}"))?;
                 self.broker.host_reply(id, OK, psio::to_pssz(&page));
             }
