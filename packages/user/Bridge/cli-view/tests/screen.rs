@@ -886,7 +886,7 @@ fn what_is_said_of_a_send_names_the_token_by_the_plugins_label_not_by_what_was_t
         played.asked()[0],
         said("send_to", "Open-Gold|10|bob@chain-b.example|7")
     );
-    assert_eq!(played.green, "Sent 10 bridge.open-gold to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://bridge.chain-a.example/");
+    assert_eq!(played.green, "Sent 10 bridge.open-gold to bob@chain-b.example. It is on its way. Finish it on the bridge's page: https://home.chain-a.example/@bridge/");
 }
 
 #[test]
