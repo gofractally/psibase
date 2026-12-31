@@ -32,11 +32,36 @@ use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::Applied;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{account, method, Connection, MethodNumber, Page};
 use relay_client_api::{Carried, Described};
 use relay_core::{CheckpointClaim, EventsClaim, Record};
 use std::collections::BTreeMap;
 use tokens_client_api::TokenInfo;
+
+/// What an action is called: its service's number and its method's.
+type Called = (AccountNumber, MethodNumber);
+
+// The bridge's own methods, and the two of the token service the wallet adds.
+const OPEN: MethodNumber = method!("open");
+const SEND: MethodNumber = method!("send");
+const RECEIVE: MethodNumber = method!("receive");
+const REFUND: MethodNumber = method!("refund");
+const LISTEN: MethodNumber = method!("listen");
+const BRIDGE_OPEN: Called = (logic::BRIDGE_ACCOUNT, OPEN);
+const BRIDGE_SEND: Called = (logic::BRIDGE_ACCOUNT, SEND);
+const BRIDGE_RECEIVE: Called = (logic::BRIDGE_ACCOUNT, RECEIVE);
+const BRIDGE_REFUND: Called = (logic::BRIDGE_ACCOUNT, REFUND);
+const TOKENS: AccountNumber = account!("tokens");
+const TOKENS_TRANSFER: Called = (TOKENS, method!("transfer"));
+const TOKENS_ACCEPT: Called = (TOKENS, method!("accept"));
+
+/// The id the host states of its `n`-th transaction: the number, in the
+/// id's last bytes.
+fn tx_id(n: usize) -> [u8; 32] {
+    let mut id = [0; 32];
+    id[24..].copy_from_slice(&(n as u64).to_be_bytes());
+    id
+}
 
 const VIEW: &str = "bridge/view";
 
@@ -870,8 +895,8 @@ impl Host {
                                 psibase::services::tokens::Terms::NONE,
                             );
                             self.open.get_mut(&tx).unwrap().push(Act {
-                                service: "tokens".to_string(),
-                                method: action.method.to_string(),
+                                service: TOKENS,
+                                method: action.method,
                                 data: action.rawData,
                             });
                             (OK, psio::to_pssz(&true))
@@ -924,8 +949,8 @@ impl Host {
                             psibase::services::tokens::Terms::NONE,
                         );
                         self.open.get_mut(&tx).unwrap().push(Act {
-                            service: "tokens".to_string(),
-                            method: action.method.to_string(),
+                            service: TOKENS,
+                            method: action.method,
                             data: action.rawData,
                         });
                         (OK, psio::to_pssz(&true))
@@ -1024,8 +1049,8 @@ impl Host {
                     Accepts::Added => {
                         let action = Tokens::pack().accept(a.token);
                         self.open.get_mut(&tx).unwrap().push(Act {
-                            service: "tokens".to_string(),
-                            method: action.method.to_string(),
+                            service: TOKENS,
+                            method: action.method,
                             data: action.rawData,
                         });
                         // (Held from then on.)
@@ -1395,12 +1420,12 @@ impl Host {
         // actions are all the app's own. And relay's own actions are
         // never in a transaction of this plugin's.
         assert!(
-            actions.iter().all(|a| a.service != "relay"),
+            actions.iter().all(|a| a.service != account!("relay")),
             "nothing of relay's is in a transaction of this plugin's"
         );
         if proven.is_some() {
             assert!(
-                actions.iter().all(|a| a.service == "bridge"),
+                actions.iter().all(|a| a.service == logic::BRIDGE_ACCOUNT),
                 "a transaction that carries a proof has only the bridge's own actions: {:?}",
                 actions
                     .iter()
@@ -1410,7 +1435,7 @@ impl Host {
         }
         for action in actions
             .iter()
-            .filter(|a| a.service == "bridge" && a.method == "receive")
+            .filter(|a| (a.service, a.method) == BRIDGE_RECEIVE)
         {
             // What the chain reads: the typed arguments, which must be
             // the channel, the claims and the record relay answered for
@@ -1447,9 +1472,12 @@ impl Host {
             }
         }
         // What the chain does with it, as far as the plugin reads it back.
-        for action in actions.iter().filter(|a| a.service == "bridge") {
-            match action.method.as_str() {
-                "receive" => {
+        for action in actions
+            .iter()
+            .filter(|a| a.service == logic::BRIDGE_ACCOUNT)
+        {
+            match action.method {
+                RECEIVE => {
                     let (_, _, _, record, body): (
                         Checksum256,
                         Option<CheckpointClaim>,
@@ -1489,7 +1517,7 @@ impl Host {
                         self.arrives(&body);
                     }
                 }
-                "refund" => {
+                REFUND => {
                     let (channel, seq, body): (Checksum256, u64, Vec<u8>) =
                         psio::from_pssz(&action.data).expect("bridge.refund's arguments");
                     let at = self
@@ -1508,8 +1536,8 @@ impl Host {
                 }
                 // (The plugin has no need of `bridge.listen`: the bridge's
                 // `receive` declares its channel itself.)
-                "listen" => panic!("the plugin added bridge.listen"),
-                "open" | "send" => {}
+                LISTEN => panic!("the plugin added bridge.listen"),
+                OPEN | SEND => {}
                 other => panic!("the plugin added bridge.{other}"),
             }
         }
@@ -1517,8 +1545,8 @@ impl Host {
         // (A TAKE: the wallet's transfer alone, out of what the bridge holds. A send's transfer comes with the bridge's `send`.)
         if actions
             .iter()
-            .any(|a| a.service == "tokens" && a.method == "transfer")
-            && !actions.iter().any(|a| a.service == "bridge")
+            .any(|a| (a.service, a.method) == TOKENS_TRANSFER)
+            && !actions.iter().any(|a| a.service == logic::BRIDGE_ACCOUNT)
         {
             self.deposits.clear();
         }
@@ -1527,7 +1555,7 @@ impl Host {
         (
             OK,
             psio::to_pssz(&Applied {
-                id: format!("{:064x}", self.applied.len()),
+                id: Some(tx_id(self.applied.len())),
                 block: None,
                 answers: None,
             }),
@@ -1596,10 +1624,11 @@ impl Host {
                             (OK, psio::to_pssz(&self.next))
                         }
                         "tx_add" => {
-                            // The broker's rule: a plugin adds its own service's actions.
+                            // The broker's rule: a plugin adds its own service's actions
+                            // (an action that names a service is that service's).
                             let a: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
                             let ours = a.actions.into_iter().map(|action| Act {
-                                service: "bridge".to_string(),
+                                service: action.service.unwrap_or(logic::BRIDGE_ACCOUNT),
                                 method: action.method,
                                 data: action.data,
                             });
@@ -1881,7 +1910,15 @@ impl Host {
         self.send(token, amount, to, receiver, days).unwrap()
     }
 
-    /// The names of the actions of each transaction applied.
+    /// What the actions of each transaction applied are called.
+    fn called(&self) -> Vec<Vec<Called>> {
+        self.applied
+            .iter()
+            .map(|actions| actions.iter().map(|a| (a.service, a.method)).collect())
+            .collect()
+    }
+
+    /// The same by their names, for a person who reads a failure.
     fn names(&self) -> Vec<Vec<String>> {
         self.applied
             .iter()
@@ -1949,10 +1986,7 @@ fn a_token_never_sent_before_is_opened_deposited_and_sent_in_one_transaction_and
         false,
     );
     assert_eq!(host.applied, vec![expected]);
-    assert_eq!(
-        host.names(),
-        [["bridge.open", "tokens.transfer", "bridge.send"]]
-    );
+    assert_eq!(host.called(), [[BRIDGE_OPEN, TOKENS_TRANSFER, BRIDGE_SEND]]);
     assert_eq!(receipt.seq, Some(0));
     assert_eq!(
         receipt.text,
@@ -2038,10 +2072,10 @@ fn a_token_sent_before_is_not_opened_again_and_a_second_send_gets_the_next_numbe
         ]
     );
     assert_eq!(
-        host.names(),
+        host.called(),
         [
-            ["tokens.transfer", "bridge.send"],
-            ["tokens.transfer", "bridge.send"]
+            [TOKENS_TRANSFER, BRIDGE_SEND],
+            [TOKENS_TRANSFER, BRIDGE_SEND]
         ]
     );
     // The same token, amount, chain and receiver twice: each is its own transfer.
@@ -2636,7 +2670,7 @@ fn the_transfers_a_user_was_given_are_kept_with_their_bodies_until_received_or_f
     // RECEIVED, with the body kept with the link: it is off the list.
     host.receive(&there(), 0, "").unwrap();
     assert!(host.waiting().is_empty());
-    assert_eq!(host.names(), [vec!["bridge.receive"]]);
+    assert_eq!(host.called(), [vec![BRIDGE_RECEIVE]]);
 }
 
 #[test]
@@ -2698,7 +2732,7 @@ fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and
     // the record relay proved into that very transaction, and the body.
     // It is then held for him by the bridge: the wallet is not asked here.
     assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)]]);
-    assert_eq!(host.names(), [vec!["bridge.receive"]]);
+    assert_eq!(host.called(), [vec![BRIDGE_RECEIVE]]);
     assert_eq!(host.carried_proof, [true]);
     assert_eq!(
         host.proofs_asked
@@ -2805,7 +2839,7 @@ fn receiving_for_somebody_else_is_one_transaction_and_says_who_it_waits_for() {
         received.text,
         "Received: 7.00 tea is waiting for bob, who takes it into their balance."
     );
-    assert_eq!(host.names(), [["bridge.receive"], ["bridge.receive"]]);
+    assert_eq!(host.called(), [[BRIDGE_RECEIVE], [BRIDGE_RECEIVE]]);
 }
 
 #[test]
@@ -3069,7 +3103,7 @@ fn the_first_transfer_from_a_chain_is_the_same_one_transaction_as_any_other() {
     // `listen` ANYWHERE (the played chain refuses one).
     let proof = host.proof_of(&there(), 0);
     assert_eq!(host.applied, vec![vec![logic::receive(&proof, &body)]]);
-    assert_eq!(host.names(), [vec!["bridge.receive"]]);
+    assert_eq!(host.called(), [vec![BRIDGE_RECEIVE]]);
     assert_eq!(host.carried_proof, [true]);
     assert_eq!(proof.record, record);
     // Relay was asked once, with no channel named, and nothing was dropped.
@@ -3112,7 +3146,7 @@ fn a_transfer_from_a_chain_with_neither_a_declared_nor_an_endorsed_channel_is_re
     // Endorsed since: received, with no more ado.
     host.endorsed.push(there());
     host.receive(&there(), 0, &text(&body)).unwrap();
-    assert_eq!(host.names(), [vec!["bridge.receive"]]);
+    assert_eq!(host.called(), [vec![BRIDGE_RECEIVE]]);
 }
 
 #[test]
@@ -3224,7 +3258,7 @@ fn a_notice_is_received_by_its_number_and_the_transfer_is_then_taken_back_once()
     // BODY, and nothing of the wallet's. It is then held for her by the bridge.
     let taken = host.take_back(&there(), 0).unwrap();
     assert_eq!(host.applied[2], vec![logic::refund(&on_there, 0, &body)]);
-    assert_eq!(host.names()[2], ["bridge.refund"]);
+    assert_eq!(host.called()[2], [BRIDGE_REFUND]);
     assert_eq!(host.carried_proof, [false, true, false]);
     let (channel, seq, bytes): (Checksum256, u64, Vec<u8>) =
         psio::from_pssz(&host.applied[2][0].data).unwrap();
@@ -3969,10 +4003,7 @@ fn send_asks_the_wallet_and_with_its_yes_it_is_one_transaction_of_both_apps() {
         (host.payments_asked[0].0, host.payments_asked[0].1.as_str()),
         (7, "10.00")
     );
-    assert_eq!(
-        host.names(),
-        [["bridge.open", "tokens.transfer", "bridge.send"]]
-    );
+    assert_eq!(host.called(), [[BRIDGE_OPEN, TOKENS_TRANSFER, BRIDGE_SEND]]);
     assert_eq!(
         host.applied,
         vec![logic::send_actions(
@@ -3990,7 +4021,7 @@ fn send_asks_the_wallet_and_with_its_yes_it_is_one_transaction_of_both_apps() {
     // Open already: the wallet is asked all the same, and `open` is not in it.
     host.opened.push(7);
     host.sends("7", 7, "2.5", 250, &there(), "bob", 3);
-    assert_eq!(host.names()[1], ["tokens.transfer", "bridge.send"]);
+    assert_eq!(host.called()[1], [TOKENS_TRANSFER, BRIDGE_SEND]);
     assert_eq!(
         host.payments_asked[1].1, "2.50",
         "the amount goes to the wallet with the token's places"
@@ -4046,10 +4077,7 @@ fn where_the_wallet_needs_the_person_nothing_is_signed_and_its_failure_is_passed
         (host.payments_asked[1].0, &host.payments_asked[1].1),
         "the same request, asked again"
     );
-    assert_eq!(
-        host.names(),
-        [["bridge.open", "tokens.transfer", "bridge.send"]]
-    );
+    assert_eq!(host.called(), [[BRIDGE_OPEN, TOKENS_TRANSFER, BRIDGE_SEND]]);
     assert_eq!(receipt.seq, Some(0));
     assert_eq!(host.sent().len(), 1);
     assert_eq!(host.dropped, 1);
@@ -4107,7 +4135,7 @@ fn take_back_gives_a_voided_transfer_back_into_what_the_bridge_holds_with_the_br
         host.applied[1],
         vec![logic::refund(&channel_bytes(&there()), 0, &body)]
     );
-    assert_eq!(host.names()[1], ["bridge.refund"]);
+    assert_eq!(host.called()[1], [BRIDGE_REFUND]);
     assert_eq!(given.text, "Given back: 10.00 cfe is held for you by the bridge. Take it into your balance under “Received, not yet in your balance”.");
     // IT IS IN THE DEPOSIT, where the person sees it and takes it out.
     assert_eq!(
@@ -4271,11 +4299,7 @@ fn a_network_is_seen_by_its_address_and_sent_to_only_once_it_is_kept() {
     host.use_provider("closed.localhost", &there()).unwrap();
     send_to(&mut host, " Bob@closed.localhost ").unwrap();
     assert!(
-        host.names()
-            .last()
-            .unwrap()
-            .iter()
-            .any(|name| name == "bridge.send"),
+        host.called().last().unwrap().contains(&BRIDGE_SEND),
         "{:?}",
         host.names()
     );
@@ -4445,7 +4469,7 @@ fn a_take_of_a_token_not_held_yet_asks_the_wallet_for_the_acceptance_first_and_p
     host.accepts = Accepts::Added;
     host.takes = Pays::NeedsUser(HOME_NEEDS.to_string());
     assert_eq!(host.take(12), Err(HOME_NEEDS.to_string()));
-    assert_eq!(host.names(), [["tokens.accept"]]);
+    assert_eq!(host.called(), [[TOKENS_ACCEPT]]);
     assert_eq!(
         host.applied[0],
         logic::take_actions(account("bob"), 12, 250)[..1]
@@ -4454,7 +4478,7 @@ fn a_take_of_a_token_not_held_yet_asks_the_wallet_for_the_acceptance_first_and_p
     // APPROVED TOO: held by now, so nothing more is accepted; the wallet's transfer out of what the bridge holds.
     host.takes = Pays::Covered;
     let taken = host.take(12).unwrap();
-    assert_eq!(host.names(), [["tokens.accept"], ["tokens.transfer"]]);
+    assert_eq!(host.called(), [[TOKENS_ACCEPT], [TOKENS_TRANSFER]]);
     assert_eq!(
         host.applied[1],
         logic::take_actions(account("bob"), 12, 250)[1..]
@@ -4609,7 +4633,7 @@ fn a_send_is_paid_from_the_place_named_and_what_the_bridge_already_holds_is_sent
     );
     let last = host.applied.last().unwrap();
     assert!(
-        last.iter().all(|act| act.service == "bridge"),
+        last.iter().all(|act| act.service == logic::BRIDGE_ACCOUNT),
         "only the bridge's own actions: {:?}",
         last.iter()
             .map(|act| format!("{}.{}", act.service, act.method))
@@ -4636,7 +4660,7 @@ fn a_transfer_is_received_with_the_proof_it_was_given_and_nobody_outside_is_aske
         .receive_given(&there(), 0, &text(&body), &proof)
         .unwrap();
     // ONE TRANSACTION, the bridge's `receive`; the bytes went to relay's plugin as they were given.
-    assert_eq!(host.names(), [["bridge.receive"]]);
+    assert_eq!(host.called(), [[BRIDGE_RECEIVE]]);
     assert_eq!(host.proofs_given.len(), 1);
     assert_eq!(host.proofs_given[0].1, proof);
     assert_eq!(
@@ -4757,7 +4781,7 @@ fn take_moves_all_that_is_in_the_deposit_and_refuses_an_empty_one() {
         host.applied,
         vec![logic::take_actions(account("bob"), 12, 250)[1..].to_vec()]
     );
-    assert_eq!(host.names(), [["tokens.transfer"]]);
+    assert_eq!(host.called(), [[TOKENS_TRANSFER]]);
     assert_eq!(taken.text, "2.50 #12 is in your balance.");
     host.refusals = vec![Some("chain: the receiver rejects this token".to_string())];
     host.deposits.insert(12, 1);

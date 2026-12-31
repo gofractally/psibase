@@ -1,19 +1,20 @@
-//! What the bridge's client plugin decides and builds, with nothing of the
-//! client in it: which actions a command is (service, method, packed
+//! What the bridge's client plugin decides and builds: which actions a
+//! command is (the service's number, the method's number, packed
 //! arguments), in which order, and what is refused before anything is
 //! signed.
-//!
-//! The service's chain tests include this file by its path
-//! (`service/src/tests.rs`) and push exactly these lists, so what the
-//! plugin sends is what was tested against the real token service.
 
 use bridge_core::{Error, KIND_DEPOSIT};
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
-use psibase::{AccountNumber, Checksum256, Memo, ServiceWrapper};
+use psibase::{AccountNumber, Checksum256, Memo, MethodNumber, ServiceWrapper};
+use psibase_client_plugin::method;
 
+/// The bridge's account, as the texts that carry it name it.
 pub const BRIDGE: &str = "bridge";
-pub const TOKENS: &str = "tokens";
+/// The bridge's account: its number, made from that name when this is
+/// compiled.
+pub const BRIDGE_ACCOUNT: AccountNumber = AccountNumber::from_name(BRIDGE);
+const _: () = assert!(BRIDGE_ACCOUNT.value != 0, "BRIDGE is an account's name");
 
 /// The memos of the user's own transfers into and out of the deposit.
 pub mod memo {
@@ -24,23 +25,25 @@ pub mod memo {
 /// An action of a transaction: the sender is the signed-in account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Act {
-    pub service: String,
-    pub method: String,
+    pub service: AccountNumber,
+    pub method: MethodNumber,
     pub data: Vec<u8>,
 }
 
+/// An action the token service's wrapper packed: its service and its
+/// method are the numbers the wrapper holds.
 fn of_tokens(action: psibase::Action) -> Act {
     Act {
-        service: TOKENS.to_string(),
-        method: action.method.to_string(),
+        service: action.service,
+        method: action.method,
         data: action.rawData,
     }
 }
 
-fn of_bridge(method: &str, data: Vec<u8>) -> Act {
+fn of_bridge(method: MethodNumber, data: Vec<u8>) -> Act {
     Act {
-        service: BRIDGE.to_string(),
-        method: method.to_string(),
+        service: BRIDGE_ACCOUNT,
+        method,
         data,
     }
 }
@@ -51,16 +54,12 @@ fn memo_of(text: &str) -> Memo {
 
 /// `{bridge, user, 16}`: what the bridge holds for an account.
 pub fn deposit(user: AccountNumber) -> Address {
-    Address::held(
-        AccountNumber::from_exact(BRIDGE).expect("bridge is an account's name"),
-        user,
-        KIND_DEPOSIT,
-    )
+    Address::held(BRIDGE_ACCOUNT, user, KIND_DEPOSIT)
 }
 
 /// `bridge.open(token)`: once for a token of this chain, before its first deposit.
 pub fn open(token: u32) -> Act {
-    of_bridge("open", psio::to_pssz(&(token,)))
+    of_bridge(method!("open"), psio::to_pssz(&(token,)))
 }
 
 /// `tokens.transfer`: out of the user's balance into their deposit.
@@ -87,7 +86,7 @@ pub fn bridge_send(
 ) -> Act {
     let to_chain: Checksum256 = *to_chain;
     of_bridge(
-        "send",
+        method!("send"),
         psio::to_pssz(&(token, Quantity::new(units), to_chain, receiver, days)),
     )
 }
@@ -145,7 +144,7 @@ pub fn proven(
 /// its transaction, which carries the proof. Anyone's to send.
 pub fn receive(proven: &Proven, body: &[u8]) -> Act {
     of_bridge(
-        "receive",
+        method!("receive"),
         psio::to_pssz(&(
             proven.channel,
             proven.checkpoint.clone(),
@@ -160,14 +159,17 @@ pub fn receive(proven: &Proven, body: &[u8]) -> Act {
 /// listens on for a chain, the endorsed one. Anyone's to send.
 pub fn listen(chain: &[u8; 32]) -> Act {
     let chain: Checksum256 = *chain;
-    of_bridge("listen", psio::to_pssz(&(chain,)))
+    of_bridge(method!("listen"), psio::to_pssz(&(chain,)))
 }
 
 /// `bridge.refund(channel, seq, body)`: a voided transfer, back into its
 /// sender's deposit. Anyone's to send.
 pub fn refund(channel: &[u8; 32], seq: u64, body: &[u8]) -> Act {
     let channel: Checksum256 = *channel;
-    of_bridge("refund", psio::to_pssz(&(channel, seq, body.to_vec())))
+    of_bridge(
+        method!("refund"),
+        psio::to_pssz(&(channel, seq, body.to_vec())),
+    )
 }
 
 /// The body of the notice that says transfer `seq`, whose body is

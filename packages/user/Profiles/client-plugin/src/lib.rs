@@ -40,7 +40,7 @@ use api::{ApiHandler, Profile, Words};
 use picture::{Change, PictureChange, Reads};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Page, Result, Table,
+    self as pcp, envelope, host, kind, live::Live, method, table, Batch, Error, Page, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::{Caller, Decisions};
@@ -530,6 +530,12 @@ async fn allowed(app: &str, origin: &str, account: &str, why: Option<&str>) -> R
     ))
 }
 
+/// A transaction's id as a view shows it: hex, and nothing where the host
+/// states none.
+fn id_text(applied: &host::Applied) -> String {
+    applied.id.map(psio::to_hex_lower).unwrap_or_default()
+}
+
 /// The user's own picture, set: one transaction of the service's
 /// `uploadAvatar`. Its id. What is not one of the four kinds of picture, is
 /// empty or is over the size is refused before anything is sent.
@@ -542,7 +548,10 @@ async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result
     }
     let mut transaction = host::transaction();
     // The service's `uploadAvatar(image, contentType)`.
-    transaction.add("uploadAvatar", psio::to_pssz(&(image.clone(), kind)));
+    transaction.add(
+        method!("uploadAvatar"),
+        psio::to_pssz(&(image.clone(), kind)),
+    );
     let change = picture::begin(Change {
         picture: Some(PictureChange::Set {
             content_type,
@@ -560,7 +569,7 @@ async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result
     // What is held of the user now has a picture, at the one address
     // the service serves it from; the rest is as it was.
     picture::confirm(change, user, applied.block.clone());
-    Ok(applied.id)
+    Ok(id_text(&applied))
 }
 
 impl ApiHandler for Profiles {
@@ -717,13 +726,13 @@ impl ApiHandler for Profiles {
         if let Some(words) = &profile {
             // The service's `setProfile(display_name, bio)`.
             transaction.add(
-                "setProfile",
+                method!("setProfile"),
                 psio::to_pssz(&(words.display_name.clone(), words.bio.clone())),
             );
         }
         if let Some(origin) = &provider {
             // The service's `setProvider(origin)`.
-            transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
+            transaction.add(method!("setProvider"), psio::to_pssz(&(origin.clone(),)));
         }
         // It shows at once, as not yet confirmed; then as the chain says.
         let change = picture::begin(Change {
@@ -743,7 +752,7 @@ impl ApiHandler for Profiles {
         // what it said, and nothing is read again to learn of it. (The
         // service's event of it says the same, and changes nothing.)
         picture::confirm(change, &user, applied.block.clone());
-        Ok(applied.id)
+        Ok(id_text(&applied))
     }
 
     async fn set_picture(&self, image: Vec<u8>, content_type: String) -> Result<String> {
@@ -799,7 +808,7 @@ impl ApiHandler for Profiles {
         let user = signed_in()?;
         let mut transaction = host::transaction();
         // The service's `removeAvatar()`.
-        transaction.add("removeAvatar", psio::to_pssz(&()));
+        transaction.add(method!("removeAvatar"), psio::to_pssz(&()));
         let change = picture::begin(Change {
             picture: Some(PictureChange::Removed),
             ..Change::default()
@@ -812,7 +821,7 @@ impl ApiHandler for Profiles {
             }
         };
         picture::confirm(change, &user, applied.block.clone());
-        Ok(applied.id)
+        Ok(id_text(&applied))
     }
 
     async fn provider(&self, account: String) -> Result<String> {
@@ -962,7 +971,7 @@ async fn evaluate(query: &[u8], caller: &Caller, reader: &picture::Reader) -> Re
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [Permission, Asked, Declined, Raised],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

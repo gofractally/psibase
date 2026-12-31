@@ -58,7 +58,7 @@ impl ApiHandler for Sites {
         let action = Service::pack().storeSys(path.into(), mime, None, content);
         host::join_callers_transaction()
             .await?
-            .add(action.method.to_string(), action.rawData.to_vec())
+            .add(action.method, action.rawData.to_vec())
             .await
     }
 
@@ -67,7 +67,7 @@ impl ApiHandler for Sites {
         let action = Service::pack().remove(path.into());
         host::join_callers_transaction()
             .await?
-            .add(action.method.to_string(), action.rawData.to_vec())
+            .add(action.method, action.rawData.to_vec())
             .await
     }
 }

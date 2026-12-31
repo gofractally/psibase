@@ -11,6 +11,7 @@ use common::Host;
 use profiles_client_plugin::api::Words;
 use psibase_client_plugin::envelope::{Envelope, ERROR, OK};
 use psibase_client_plugin::rt::testing as broker;
+use psibase_client_plugin::{method, MethodNumber};
 
 trait Providers {
     fn provider(&mut self, account: &str) -> String;
@@ -92,11 +93,8 @@ fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
     let reply = host.save(Some(("Alice", "Hello")), Some("https://node.example"));
     assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
     assert_eq!(host.submitted.len(), 1, "one Save is one transaction");
-    let methods: Vec<&str> = host.submitted[0]
-        .iter()
-        .map(|a| a.method.as_str())
-        .collect();
-    assert_eq!(methods, ["setProfile", "setProvider"]);
+    let methods: Vec<MethodNumber> = host.submitted[0].iter().map(|a| a.method).collect();
+    assert_eq!(methods, [method!("setProfile"), method!("setProvider")]);
     assert_eq!(
         host.submitted[0][0].data,
         psio::to_pssz(&("Alice".to_string(), "Hello".to_string()))
@@ -112,7 +110,7 @@ fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
     // The words alone: one action. Nothing changed: a failure, and nothing is sent.
     assert_eq!(host.save(Some(("Alice A.", "Hello")), None).method, OK);
     assert_eq!(host.submitted[1].len(), 1);
-    assert_eq!(host.submitted[1][0].method, "setProfile");
+    assert_eq!(host.submitted[1][0].method, method!("setProfile"));
     assert_eq!(host.save(None, None).method, ERROR);
     // A provider that is not one refuses THE WHOLE save: the words do not go out without it.
     assert_eq!(
@@ -135,7 +133,7 @@ fn the_provider_alone_is_one_transaction_of_set_provider_and_is_then_what_is_hel
     );
     assert_eq!(host.submitted.len(), 1);
     assert_eq!(host.submitted[0].len(), 1);
-    assert_eq!(host.submitted[0][0].method, "setProvider");
+    assert_eq!(host.submitted[0][0].method, method!("setProvider"));
     assert_eq!(
         host.submitted[0][0].data,
         psio::to_pssz(&("http://psichat.localhost:8380".to_string(),))

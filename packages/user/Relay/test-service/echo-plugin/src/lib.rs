@@ -8,7 +8,7 @@
 //! and the body, and submits. Every action of the transaction is
 //! rly-echo's; the evidence is relay's.
 
-use psibase_client_plugin::{host, interface, Error, Remote, Result};
+use psibase_client_plugin::{host, interface, method, Error, Remote, Result};
 use relay_client_api as carrier;
 use relay_core::{CheckpointClaim, EventsClaim, Record};
 
@@ -58,7 +58,7 @@ impl ApiHandler for Echo {
             psio::from_pssz(&proven.events).map_err(|_| read("events claim"))?;
         let record: Record = psio::from_pssz(&proven.record).map_err(|_| read("record"))?;
         tx.add(
-            "receive",
+            method!("receive"),
             psio::to_pssz(&(channel, checkpoint, events, record, body)),
         )
         .await?;
