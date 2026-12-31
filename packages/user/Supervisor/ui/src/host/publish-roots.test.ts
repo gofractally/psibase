@@ -107,8 +107,9 @@ const made = (
 /**
  * THE ROW A PRESS NAMES, WITH WHAT IT SHOWED: the row's own kind as the dock's panel was given it (0: a removed app,
  * held; 1 or 2: an app's row with a key; 3: the account's own row). `shown` left out: the press says nothing of it.
+ * `other`: the row was shown as holding a key that is not this device's.
  */
-const on = (app: string, shown?: number): PressedRow => ({ app, shown });
+const on = (app: string, shown?: number, other = false): PressedRow => ({ app, shown, other });
 
 describe("the door: whose keys the dock's request is about (`rootsWhose`)", () => {
     const dock = { app: "home" };
@@ -144,6 +145,15 @@ describe("the door: whose keys the dock's request is about (`rootsWhose`)", () =
         for (const shown of [undefined, "0", "2", true, false, null, {}, [0]]) expect(row({ remove: "chat", shown }), JSON.stringify(shown)).toStrictEqual(on("chat"));
         for (const remove of [undefined, 7, null, true, {}]) expect(row({ remove, shown: 2 }), JSON.stringify(remove)).toBeUndefined();
     });
+
+    it("THAT THE ROW WAS SHOWN AS HOLDING ANOTHER PASSKEY'S KEY (`other`) is the boolean true and nothing else", () => {
+        const other = (said: unknown) => {
+            const whose = rootsWhose("home", dock, "alice", { as: "alice", press: true, remove: "chat", shown: 2, other: said });
+            return whose.ok ? whose.row?.other : "not taken";
+        };
+        expect(other(true)).toBe(true);
+        for (const said of [undefined, false, "true", 1, {}, null]) expect(other(said), JSON.stringify(said)).toBe(false);
+    });
 });
 
 describe("the account's own published keys, for the dock's panel (`key-rows`)", () => {
@@ -167,13 +177,14 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         return () => void (fails = false);
     };
     /**
-     * ONE PRESS on the row of `app`, which showed `shown`, and what came of it: what it failed with (the rows, where
-     * it answered), whether the failure carries `STORE` itself as its cause, and HOW MANY transactions were pushed and
-     * how many signatures the vault was asked for since `h` was made.
+     * ONE PRESS on the row of `app`, which showed `shown` (and, with `other`, a key that is not this device's), and
+     * what came of it: what it failed with (the rows, where it answered), whether the failure carries `STORE` itself
+     * as its cause, and HOW MANY transactions were pushed and how many signatures the vault was asked for since `h`
+     * was made.
      */
-    const pressed = async (h: ReturnType<typeof made>, app: string, shown: number) => {
+    const pressed = async (h: ReturnType<typeof made>, app: string, shown: number, other = false) => {
         let cause: unknown;
-        const said = await keyRowsAsked("bob", on(app, shown), true, h.doors).catch((e: Error) => ((cause = e.cause), e.message));
+        const said = await keyRowsAsked("bob", on(app, shown, other), true, h.doors).catch((e: Error) => ((cause = e.cause), e.message));
         return [said, cause === STORE, h.pushed.length, h.asked.filter((a) => a.startsWith("sign")).length];
     };
 
@@ -307,20 +318,13 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const h = made({ rows: ROWS, others: ["chat"] });
         expect(await keyRowsAsked("bob", undefined, false, h.doors)).toEqual([{ app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 1 }]);
         expect(h.pushed).toEqual([]);
-        expect(await keyRowsAsked("bob", on("chat", 2), true, h.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
+        // (The press says what the row showed: a key that is not this device's.)
+        expect(await keyRowsAsked("bob", on("chat", 2, true), true, h.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
         expect(h.pushed.length).toBe(1);
         expect(actionsOf(signedOf(h.pushed[0]).transaction).map((a) => [a.method, hex(a.data)])).toEqual([[methodNumber("removeAppKey"), hex(packRemove("chat")!)]]);
         expect(h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"))).toEqual(["release bob chat"]);
         expect([...h.held]).toEqual([]);
         expect([...h.others]).toEqual([]);
-        // A STALE MARK (the wrong key was removed elsewhere and this device's published since): what the chain and
-        // the vault say NOW decides. The row is this device's own, so ITS REMOVE HOLDS, as any own key's does.
-        for (const mine of [true, "untold"] as const) {
-            const stale = made({ rows: ROWS, others: ["chat"], mine });
-            expect(await keyRowsAsked("bob", on("chat", 2), true, stale.doors)).toEqual([{ app: "notes-x", kind: 1 }, { app: "chat", kind: 0 }]);
-            expect(stale.pushed.length).toBe(1);
-            expect([...stale.held]).toEqual(["chat"]);
-        }
         // (A mark of a row that is gone lists nothing.)
         const gone = made({ rows: [{ app: "notes-x", kind: 1 }], others: ["chat"] });
         expect(await keyRowsAsked("bob", undefined, false, gone.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
@@ -330,13 +334,14 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const h = made({ rows: ROWS, others: ["chat"] });
         // The door that reads a named app's mark fails (a store that cannot be read just now), then does not.
         const mend = failing(h, "markFor");
-        const marks = () => h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release"));
-        const failed = [await pressed(h, "chat", 2), marks(), [...h.held], [...h.others]];
+        // (What is written, and the signature, IN THE ORDER THEY ARE ASKED: the mark goes only after the Remove was signed and sent.)
+        const marks = () => h.asked.filter((a) => a.startsWith("hold") || a.startsWith("release") || a.startsWith("sign")).map((a) => a.split(" ")[0]);
+        const failed = [await pressed(h, "chat", 2, true), marks(), [...h.held], [...h.others]];
         mend();
-        const read = [await pressed(h, "chat", 2), marks(), [...h.held], [...h.others]];
+        const read = [await pressed(h, "chat", 2, true), marks(), [...h.held], [...h.others]];
         expect([failed, read]).toEqual([
             [[UNKEPT, true, 0, 0], [], [], ["chat"]],
-            [[[{ app: "notes-x", kind: 1 }], false, 1, 1], ["release bob chat"], [], []],
+            [[[{ app: "notes-x", kind: 1 }], false, 1, 1], ["sign", "release"], [], []],
         ]);
     });
 
@@ -398,7 +403,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         const h = made({ rows: ROWS, ...world });
         failing(h, "release");
         // (One transaction and one signature: the Remove's. The mark stays on the device.)
-        expect([await pressed(h, app, shown), [...h.others]]).toEqual([[rows, false, 1, 1], [app]]);
+        expect([await pressed(h, app, shown, true), [...h.others]]).toEqual([[rows, false, 1, 1], [app]]);
         expect(debug.mock.calls.map((call) => call[1] === STORE)).toEqual([true]);
     });
 
@@ -557,6 +562,8 @@ describe("a press on an app's row is done only while the row is as the press say
     ];
     /** The chain has no row of `chat`. */
     const GONE: KeyRow[] = [{ app: "notes-x", kind: 1 }];
+    // (A case below listens to the console in place of it.)
+    afterEach(() => vi.restoreAllMocks());
     /** WHAT THE DOCK IS TOLD of a press refused because the list changed, whole: the code, and the one sentence with no kind word before it. */
     const CHANGED = { code: "changed", message: "The list changed; look again." };
     /** ONE PRESS, and what came of it: the rows it answered, or what the dock is told of its failure (`keyRowsFailed`). */
@@ -612,13 +619,65 @@ describe("a press on an app's row is done only while the row is as the press say
 
     it.each([
         ["this device's own key: the Remove holds", [] as string[], ["rows bob", "hold bob chat", "head", "sign", "rows bob"], ["chat"], [...GONE, { app: "chat", kind: 0 }]],
-        ["another passkey's key: the Remove does not hold, and the mark goes", ["chat"], ["rows bob", "mine bob chat", "head", "sign", "release bob chat", "rows bob"], [] as string[], GONE],
+        ["another passkey's key, shown as such: the Remove does not hold, and the mark goes", ["chat"], ["rows bob", "mine bob chat", "head", "sign", "release bob chat", "rows bob"], [] as string[], GONE],
     ])("SHOWN WITH A KEY, AND THE CHAIN HAS A ROW FOR THE APP (%s): ONE removeAppKey, whichever kind of key the row showed", async (_which, others, doors, held, rows) => {
         // (The chain's row is of kind 2: a row that showed kind 1 showed a key all the same.)
         for (const shown of [1, 2]) {
             const h = made({ rows: ROWS, others });
-            expect([await press(h, on("chat", shown)), asked(h), sent(h), [...h.held], [...h.others]], String(shown)).toEqual([rows, doors, [[[methodNumber("removeAppKey"), hex(packRemove("chat")!)]]], held, []]);
+            expect([await press(h, on("chat", shown, others.length > 0)), asked(h), sent(h), [...h.held], [...h.others]], String(shown)).toEqual([rows, doors, [[[methodNumber("removeAppKey"), hex(packRemove("chat")!)]]], held, []]);
         }
+    });
+
+    /** WHOSE KEY THE ROW HOLDS COULD NOT BE TOLD at the press, on a row shown as another passkey's: what the dock is told, whole. */
+    const UNTOLD = { code: "unavailable", message: "host: whether that key is this device's could not be told just now: nothing was removed" };
+    it("SHOWN AS ANOTHER PASSKEY'S KEY, AND NO MARK SAYS SO BY NOW (the list shows an ordinary row): REFUSED. Whose key it is is not asked, nothing is written and nothing is sent", async () => {
+        const h = made({ rows: ROWS });
+        expect([await press(h, on("chat", 2, true)), asked(h), h.pushed.length, [...h.held]]).toEqual([CHANGED, ["rows bob"], 0, []]);
+    });
+
+    it("SHOWN AS ANOTHER PASSKEY'S KEY, AND THE ROW HOLDS THIS DEVICE'S KEY (the mark is stale): THE MARK IS TAKEN AWAY and the press is REFUSED; nothing is signed or sent and no hold is written; the rows read afterwards show an ordinary row, whose Remove then removes and holds", async () => {
+        const h = made({ rows: ROWS, others: ["chat"], mine: true });
+        expect([await press(h, on("chat", 2, true)), asked(h), h.pushed.length, [...h.held], [...h.others]]).toEqual([CHANGED, ["rows bob", "mine bob chat", "release bob chat"], 0, [], []]);
+        // LOOKING AGAIN SHOWS SOMETHING ELSE: the row is no longer listed as another passkey's.
+        expect(await keyRowsAsked("bob", undefined, false, h.doors)).toEqual(ROWS);
+        expect([await press(h, on("chat", 2)), h.pushed.length, [...h.held]]).toEqual([[...GONE, { app: "chat", kind: 0 }], 1, ["chat"]]);
+    });
+
+    it("SHOWN AS ANOTHER PASSKEY'S KEY, AND WHOSE KEY IT IS CANNOT BE TOLD at the press: the press fails in the one sentence for that; nothing is removed, nothing is held and the mark stays", async () => {
+        const h = made({ rows: ROWS, others: ["chat"], mine: "untold" });
+        expect([await press(h, on("chat", 2, true)), asked(h), h.pushed.length, [...h.held], [...h.others]]).toEqual([UNTOLD, ["rows bob", "mine bob chat"], 0, [], ["chat"]]);
+        // (The account's own row fails in the same sentence where it cannot be told.)
+        expect(await press(made({ rows: ROWS, accountRow: true, others: [""], mine: "untold" }), on("", 3, true))).toEqual(UNTOLD);
+    });
+
+    it("THE STALE MARK THAT CANNOT BE TAKEN AWAY fails that press in the host's sentence for a mark that could not be changed: nothing is sent, and the mark and the row are as they were", async () => {
+        // (What the press failed with goes to the console: not into this run's output.)
+        vi.spyOn(console, "debug").mockImplementation(() => undefined);
+        const h = made({ rows: ROWS, others: ["chat"], mine: true });
+        h.doors.release = () => Promise.reject(new Error("the tables of this test could not be read"));
+        const said = (await press(h, on("chat", 2, true))) as { code: string; message: string };
+        expect([said.code, said.message.startsWith("host: what this device remembers of that key could not be read or changed just now: nothing was sent."), h.pushed.length, [...h.others]]).toEqual(["unavailable", true, 0, ["chat"]]);
+    });
+
+    it("SHOWN AS THIS DEVICE'S OWN, AND THE ROW HOLDS ANOTHER PASSKEY'S KEY, WHICH THE LIST NOW SHOWS: REFUSED. Nothing is written, signed or sent; the rows read afterwards list it as another passkey's", async () => {
+        const h = made({ rows: ROWS, others: ["chat"] });
+        expect([await press(h, on("chat", 2)), asked(h), h.pushed.length, [...h.held], [...h.others]]).toEqual([CHANGED, ["rows bob", "mine bob chat"], 0, [], ["chat"]]);
+        expect(await keyRowsAsked("bob", undefined, false, h.doors)).toEqual([{ app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 1 }]);
+    });
+
+    it("SHOWN AS THIS DEVICE'S OWN, AND THE ROW HOLDS ANOTHER PASSKEY'S KEY THAT THE LIST DOES NOT SHOW (its mark is past the lists' one page): looking again would show the same, so the Remove goes on as a wrong key's: one removeAppKey, not held, and the mark goes", async () => {
+        const h = made({ rows: ROWS, others: ["chat"] });
+        // (The app's own mark says "other"; the page of marks the lists are made of does not have it.)
+        h.doors.others = async () => [];
+        expect([await press(h, on("chat", 2)), sent(h), [...h.held], [...h.others]]).toEqual([GONE, [[[methodNumber("removeAppKey"), hex(packRemove("chat")!)]]], [], []]);
+    });
+
+    it.each([
+        ["the row holds this device's key", true as const],
+        ["whose key it is cannot be told", "untold" as const],
+    ])("SHOWN AS THIS DEVICE'S OWN, AND A MARK SAYS ANOTHER PASSKEY'S WHILE %s: nothing found says the row is another's, so the Remove removes and holds, as the row showed", async (_which, mine) => {
+        const h = made({ rows: ROWS, others: ["chat"], mine });
+        expect([await press(h, on("chat", 2)), h.pushed.length, [...h.held]]).toEqual([[...GONE, { app: "chat", kind: 0 }], 1, ["chat"]]);
     });
 
     const NOTHING_SHOWN: [string, string, { rows: KeyRow[]; accountRow?: boolean; others?: string[] }, boolean][] = [
@@ -677,7 +736,10 @@ describe("a press that names an app the lists do not reach (more marks than thei
         const before = [await d.kind(inside), await d.kind(past)];
         // (The answers: of a look without a press, then of each press.)
         const shown = [shownFor(await keyRowsAsked("bob", undefined, false, h.doors), inside, past)];
-        shown.push(shownFor(await keyRowsAsked("bob", on(inside, 1), true, h.doors), inside, past));
+        // (Each press says what its row showed: the one inside the page a key that is not this device's, the one
+        // past it an ordinary row. The list as it would be answered at the second press does not show that row as
+        // another's either, so its Remove is not refused.)
+        shown.push(shownFor(await keyRowsAsked("bob", on(inside, 1, true), true, h.doors), inside, past));
         shown.push(shownFor(await keyRowsAsked("bob", on(past, 1), true, h.doors), inside, past));
         const sent = h.pushed.map((signed) => actionsOf(signedOf(signed).transaction).map((a) => [a.method, hex(a.data)]));
         expect([before, sent, await d.kind(inside), await d.kind(past)]).toEqual([

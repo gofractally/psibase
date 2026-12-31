@@ -135,8 +135,9 @@ export type RootsDoors = {
  * THE ROW A `key-rows` REQUEST NAMES, AND WHAT IT SHOWED when the person pressed it: `app` (`ACCOUNT_ROW`: the
  * account's own) and `shown`, THE ROW'S OWN `kind` AS THE DOCK'S PANEL WAS GIVEN IT (0: no row, held; any other: a
  * row with a key). `shown` undefined: the request said nothing of it, or what is no number.
+ * `other`: THE ROW WAS SHOWN AS HOLDING A KEY THIS DEVICE'S PASSKEY DOES NOT MAKE (the row's own `other`).
  */
-export type PressedRow = { app: string; shown: number | undefined };
+export type PressedRow = { app: string; shown: number | undefined; other: boolean };
 export type RootsWhose = { ok: true; account: string; press: boolean; row: PressedRow | undefined } | { ok: false; code: "refused" | "another-account"; message: string };
 /**
  * Whose keys a `key-rows` request is about, whether it carries the person's press and which row it names, or why it
@@ -144,13 +145,14 @@ export type RootsWhose = { ok: true; account: string; press: boolean; row: Press
  * `user`: whom the channel's host runs as. ONLY THE DOCK'S OWN CHANNEL (not an app's page at its own address, not an
  * app's page the dock shows), only for the account it runs as; and a `press` that is not the boolean `true`
  * is no press. THE ROW: `remove` where it is text (else none is named), with `shown` where it is a number (else
- * nothing is said of what the row showed: no text and no truth value is read as a kind).
+ * nothing is said of what the row showed: no text and no truth value is read as a kind), and `other` only where it
+ * is the boolean `true`.
  */
-export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string }, user: string | undefined, request: { as: unknown; press?: unknown; remove?: unknown; shown?: unknown }): RootsWhose => {
+export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string }, user: string | undefined, request: { as: unknown; press?: unknown; remove?: unknown; shown?: unknown; other?: unknown }): RootsWhose => {
     if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined)
         return { ok: false, code: "refused", message: "only the dock's own panel asks about an account's published keys" };
     if (!user || typeof request.as !== "string" || request.as !== user) return { ok: false, code: "another-account", message: "this page is not signed in as that account" };
-    const row = typeof request.remove === "string" ? { app: request.remove, shown: typeof request.shown === "number" ? request.shown : undefined } : undefined;
+    const row = typeof request.remove === "string" ? { app: request.remove, shown: typeof request.shown === "number" ? request.shown : undefined, other: request.other === true } : undefined;
     return { ok: true, account: user, press: request.press === true, row };
 };
 
@@ -261,8 +263,14 @@ export const keyRowsFailed = (e: unknown): { code: "changed" | "unavailable"; me
  * then do the other thing. A row shown with a key (`shown` not 0) is removed only while the chain has a row for the
  * app; a hold is lifted (`shown` 0) only while the chain has no row and this device holds. IN EVERY OTHER STATE, and
  * for A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED, nothing is done and it throws `ListChanged`. That is
- * settled by ONE look at the rows, and at the app's mark where there is no row, BEFORE a mark is written, the vault
- * is asked or anything is sent; and what is then done goes by that same look.
+ * settled by ONE look at the rows, and at the app's mark, BEFORE a hold is written, anything is signed or anything
+ * is sent; and what is then done goes by that same look.
+ * WHOSE KEY THE ROW WAS SHOWN AS HOLDING (`row.other`) IS COMPARED AS WELL. A row shown as another passkey's key is
+ * removed (and not held) only while it holds one: where no mark says so any more the press is refused; where the
+ * mark is stale (the row holds this device's key) THE MARK IS TAKEN AWAY and the press is refused; where it cannot
+ * be told whose key it is, the press fails in a sentence of its own and nothing is removed. A row shown as this
+ * device's own that holds another passkey's key is refused where the list would now show it so (a row past the
+ * lists' one page of marks is never shown so, and its Remove is a wrong key's: removed, not held).
  * THE ACCOUNT'S OWN ROW is not compared: its one button removes a key that is not this device's or removes nothing,
  * whatever the list was when it was pressed. (A press on it that says nothing of what was shown is refused as any.)
  *
@@ -285,8 +293,9 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
     // A MARK IS THIS DEVICE'S MEMORY AND CAN BE STALE (the wrong key was removed elsewhere and this device's
     // published since). So "it is a wrong key" is the mark AND what the chain and the vault say NOW: only a row
     // known not to hold this device's key is removed as one. Where that cannot be told, it is not.
-    // THE MARK OF AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor`), here and at the press on a removed app
-    // below, never looked up in a list: the lists are one page, and what a press does to an app does not turn on them.
+    // THE MARK OF AN APP THAT IS NAMED IS READ BY ITS OWN KEY (`markFor`), at the press on its row and at the press
+    // on a removed app below, never looked up in a list: the lists are one page, and what a Remove does to an app
+    // does not turn on them. (The list is asked on one road only, and only for whether the press is refused: below.)
     // AN APP'S MARK THAT CANNOT BE READ IS NOT "NO MARK": THE PRESS ON AN APP'S ROW FAILS THEN (`unkept`), before
     // anything is written or sent. (Taken for none, the Remove of a row that holds another passkey's key was
     // made as that of this device's own key, and held.) What the chain and the vault say now is another matter:
@@ -294,7 +303,8 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
     // The press on THE ACCOUNT'S OWN ROW, below, does not read its mark so: it looks for it in the list (`others`),
     // where a read that fails is an empty list, so at an unread mark that press removes nothing, sends nothing and
     // does not fail for it, and the rows answered show the account's own row only where the list could be read by then.
-    const wrongNow = async (app: string) => (await beforeSending(() => doors.markFor(account, app))) === "other" && (await doors.mine(account, app).catch(() => undefined)) === false;
+    /** WHOSE KEY A ROW HOLDS COULD NOT BE TOLD AT THE PRESS (the vault or the chain did not say), on a row shown as holding another passkey's key: nothing is removed, and this is the one sentence for it. */
+    const untold = () => new Error(failure("host", "whether that key is this device's could not be told just now: nothing was removed"));
     // A PRESS THAT SAYS NOTHING OF WHAT ITS ROW SHOWED is refused, whichever row it names and whatever the state is:
     // there is one convention, and no second road for a page that says none.
     if (pressed && pressed.shown === undefined) throw new ListChanged();
@@ -310,7 +320,7 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
             } else if (mine === true) {
                 // (The mark was stale: the row holds this device's key. Nothing is removed; the mark goes.)
                 await beforeSending(() => doors.release(account, ACCOUNT_ROW));
-            } else throw new Error(failure("host", "whether that key is this device's could not be told just now: nothing was removed"));
+            } else throw untold();
         }
     } else if (pressed) {
         const remove = pressed.app;
@@ -322,7 +332,35 @@ export const keyRowsAsked = async (account: string, row: PressedRow | undefined,
         const there = (await doors.rows(account)).some((listed) => listed.app === remove);
         if (there !== (pressed.shown !== 0)) throw new ListChanged();
         if (there) {
-            if (await wrongNow(remove)) {
+            // THE APP'S MARK, BY ITS OWN KEY; and, where it says the row holds another passkey's key, WHAT THE CHAIN
+            // AND THE VAULT SAY NOW (the vault is asked for the key it makes; it is asked to sign nothing).
+            const mark = await beforeSending(() => doors.markFor(account, remove));
+            const mine = mark === "other" ? await doors.mine(account, remove).catch(() => undefined) : undefined;
+            const wrong = mark === "other" && mine === false;
+            // WHOSE KEY THE ROW WAS SHOWN AS HOLDING IS COMPARED TOO, and THE PRESS IS REFUSED WHERE THE LIST WOULD
+            // NOW SHOW THE ROW AS THE OTHER THING. The sentence says "look again", so it is said only where looking
+            // again shows something else; and the list says "another passkey's key" by the mark alone, for the
+            // marks of its one page (`others`).
+            if (pressed.other) {
+                // SHOWN AS ANOTHER PASSKEY'S KEY, and no mark says so by now: the list shows an ordinary row.
+                if (mark !== "other") throw new ListChanged();
+                // WHOSE KEY IT IS CANNOT BE TOLD: nothing is removed. (Removed then, it would be removed as this
+                // device's own and held, under a row that said the app may publish this device's key.)
+                if (mine === undefined) throw untold();
+                // THE MARK IS STALE (the row holds this device's key): IT IS TAKEN AWAY, and the press is refused.
+                // With the mark left, the list read again is the same and the sentence untrue. Nothing is sent and
+                // no hold is written; the rows answered after it show an ordinary row. (The account's own row's
+                // stale mark goes the same way, above.)
+                if (mine) {
+                    await beforeSending(() => doors.release(account, remove));
+                    throw new ListChanged();
+                }
+            } else if (wrong && (await beforeSending(() => doors.others(account))).includes(remove)) {
+                // SHOWN AS THIS DEVICE'S OWN, AND IT HOLDS ANOTHER PASSKEY'S KEY, which the list now shows: refused.
+                // (A row past the lists' one page of marks is never shown so: its Remove goes on, as a wrong key's.)
+                throw new ListChanged();
+            }
+            if (wrong) {
                 // A WRONG KEY REMOVED DOES NOT HOLD: the mark is taken away, and the app may then publish this
                 // device's key: its plugin asks, and the row may ride a transaction the person makes there
                 // (./publications.ts says which).

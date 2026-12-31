@@ -295,13 +295,14 @@ export interface Carrier {
      * THAT ROW'S BUTTON in the dock's panel ("Remove"; "Publish again" on a row of `kind` 0); the supervisor's frame
      * does it (a Remove is one transaction of the account's) and answers the rows as they are then. THE PRESS
      * CARRIES WHAT ITS ROW SHOWED: the request names the row's app and says its `kind` as the panel was given it
-     * (`shown`), never a number of the carrier's own. The caller says `true` only for a press the browser says
+     * (`shown`), never a number of the carrier's own, and that it was shown as holding a key that is not this
+     * device's where it was (`other`, the row's own). The caller says `true` only for a press the browser says
      * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done;
      * with `KeyRowsUnanswered` where the wait ended with no answer: whether it was done is not known then; and with
      * `KeyRowsChanged` where the answer's code says that the list changed: nothing was done.
      */
     /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
-    keyRows(as: string, row: Pick<KeyRow, "app" | "kind"> | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
+    keyRows(as: string, row: KeyRow | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
     /**
      * BACKGROUND TRANSACTIONS: WHAT THE SUPERVISOR'S FRAME TELLS THE DOCK OF THEM BY ITSELF (Supervisor
      * BACKGROUND-SEND.md, "For Home"; what each message is held to: background-wire.ts). `onEvent` is handed each;
@@ -910,8 +911,9 @@ export const carrier = (deps: {
                     removing ? ROOTS_WAIT_MS : ASK_WAIT_MS,
                 );
                 rowing.set(id, { resolve, reject, timer });
-                // (WHAT THE ROW SHOWED goes with the press: the row's own kind, as the panel was given it.)
-                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove: row.app, shown: row.kind } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
+                // (WHAT THE ROW SHOWED goes with the press, as the panel was given it: the row's own kind, and that it
+                // holds a key that is not this device's where the row says so.)
+                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove: row.app, shown: row.kind, ...(row.other === true ? { other: true as const } : {}) } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
             });
         },
         ticket(as, provider) {

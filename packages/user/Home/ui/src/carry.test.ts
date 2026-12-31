@@ -719,14 +719,16 @@ describe("the account's published keys, an app each", () => {
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 1 }] }));
         expect(await looked).toEqual([{ app: "chat", kind: 1 }]);
     });
-    it.each([
-        ["a row with a key: Remove", { app: "chat", kind: 2 }],
-        ['a removed app\'s row: "Publish again"', { app: "notes-x", kind: 0 }],
-        ["the account's own row", { app: "", kind: 3, other: true as const }],
-    ])("A PRESS CARRIES WHAT ITS ROW SHOWED (%s): the request names the row's app and says the row's own kind, as the number it is", (_which, row) => {
+    const SHOWN: [string, { app: string; kind: number; other?: true }, object][] = [
+        ["a row with a key: Remove", { app: "chat", kind: 2 }, { remove: "chat", shown: 2 }],
+        ['a removed app\'s row: "Publish again"', { app: "notes-x", kind: 0 }, { remove: "notes-x", shown: 0 }],
+        ["a row shown as holding another passkey's key", { app: "chat", kind: 1, other: true }, { remove: "chat", shown: 1, other: true }],
+        ["the account's own row", { app: "", kind: 3, other: true }, { remove: "", shown: 3, other: true }],
+    ];
+    it.each(SHOWN)("A PRESS CARRIES WHAT ITS ROW SHOWED (%s): the request names the row's app, says the row's own kind as the number it is, and says `other` only where the row was shown as holding a key that is not this device's", (_which, row, said) => {
         const { carry, posted } = made();
         void carry.keyRows("alice", row, true).catch(() => undefined);
-        expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", remove: row.app, shown: row.kind, press: true });
+        expect(posted.at(-1)).toStrictEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", ...said, press: true });
     });
     it("WITHOUT THE PRESS NOTHING OF A ROW IS SENT: neither its app nor what it showed", () => {
         const { carry, posted } = made();

@@ -2387,7 +2387,8 @@ const readKeyRows = (atStart = false, then?: () => void) => {
 /**
  * THE PERSON'S PRESS on the button of `app`'s row ("Remove"; "Publish again" on a removed app's). `pressed`: the
  * browser's word that a person made the press (`isTrusted`); anything else sends nothing. THE PRESS CARRIES THE ROW
- * AS THE PANEL SHOWS IT (carry.ts `pressedRow`, `keyRows`): the frame is told the kind the row showed.
+ * AS THE PANEL SHOWS IT (carry.ts `pressedRow`, `keyRows`): the frame is told the kind the row showed, and whether
+ * it showed a key that is not this device's.
  */
 const removeKeyRow = (app: string, pressed: boolean) => {
     const as = who;

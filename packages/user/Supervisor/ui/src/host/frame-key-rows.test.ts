@@ -78,9 +78,10 @@ beforeEach(() => {
 
 describe("the dock's `key-rows` at the supervisor's frame", () => {
     const REQUESTS: [string, object, PressedRow | undefined, boolean][] = [
-        ["a press on a row that showed a key", { remove: "chat", shown: 2, press: true }, { app: "chat", shown: 2 }, true],
-        ["a press on a removed app's row", { remove: "chat", shown: 0, press: true }, { app: "chat", shown: 0 }, true],
-        ["a press that says nothing of what its row showed", { remove: "chat", press: true }, { app: "chat", shown: undefined }, true],
+        ["a press on a row that showed a key", { remove: "chat", shown: 2, press: true }, { app: "chat", shown: 2, other: false }, true],
+        ["a press on a removed app's row", { remove: "chat", shown: 0, press: true }, { app: "chat", shown: 0, other: false }, true],
+        ["a press on a row shown as holding another passkey's key", { remove: "chat", shown: 1, other: true, press: true }, { app: "chat", shown: 1, other: true }, true],
+        ["a press that says nothing of what its row showed", { remove: "chat", press: true }, { app: "chat", shown: undefined, other: false }, true],
         ["the panel's read, which names no row", { press: false }, undefined, false],
     ];
     it.each(REQUESTS)("THE ROW A REQUEST NAMES IS HANDED ON WITH WHAT IT SHOWED (%s), and the rows answered go to the dock", async (_which, more, row, press) => {

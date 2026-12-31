@@ -736,6 +736,15 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   (`changed`). Home shows that sentence as it is, with no words of its own before it, and reads the list once
   more. The account's own row is not compared: its one button removes a key that is not this device's or
   removes nothing. The older roots' row has no button.
+  WHOSE KEY THE ROW WAS SHOWN AS HOLDING is said too (`other`: a key that is not this device's) and compared the
+  same way, and the press is refused in that sentence only where looking again shows something else. A row
+  shown as another passkey's key is removed, and not held, only while it holds one. Where no mark says so any
+  more, the press is refused. Where the mark is stale (the row holds this device's key), the frame takes the
+  mark away and refuses: the list says "another passkey's key" by the mark alone, so with the mark left it
+  would read the same again. Where it cannot be told whose key the row holds, the press fails with "whether
+  that key is this device's could not be told just now: nothing was removed". A row shown as this device's
+  own that holds another passkey's key is refused where the list would now show it so; a row whose mark is
+  past the lists' one page is never shown so, and its Remove is a wrong key's (removed, not held).
 - What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`
   and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
   on another device is found again within a day (until then `app_publish` may answer `published` of a row that
