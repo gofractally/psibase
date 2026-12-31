@@ -174,17 +174,19 @@ table calls of that tab's plugins fail until the tab is loaded again.
 
 The tab that takes the step: its open cannot run the step while another connection to the
 database has not closed yet, and the browser tells it so (`blocked`) and goes on waiting.
-That is all the browser says: the connection is usually another tab's, and a frame or a
+That is all the browser says: the connection may be another tab's, and a frame or a
 worker of the same tab that still runs the older host holds one too. Whether that
 connection will close is not known then: one that closes is closed only when its own
 transactions have ended, and one that does not listen stays. The host does not wait. The
 table call that made the open fails at once, and so does each table call that comes while
 the open is held up, in words a person can read: what the apps saved on this device could
-not be opened, it is still open elsewhere in this browser, usually in another tab, and the
-person can close the other tabs and then try again. Both steps are needed where the other
-connection does not close by itself: closing the other tabs answers no call. So a call can
-be refused that a moment's wait would have answered. Once the other connection has closed
-the step runs, and the tab's next table call opens the database anew and is answered.
+not be opened, it is still open elsewhere in this browser, and the person can close the
+other tabs of this network and load the page again, and then try again. The words do not
+say where it is open: the browser does not say it. The steps are for a connection that does
+not close by itself, another tab's or this tab's own, and neither answers a call: the call
+is made again after them. So a call can be refused that a moment's wait would have
+answered. Once the other connection has closed the step runs, and the tab's next table call
+opens the database anew and is answered.
 
 Reads of one app that are started in the same turn share one read-only IndexedDB
 transaction, point reads and pages alike, up to 64 of them; the 65th starts another, and so
