@@ -593,6 +593,11 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
     const READ_FAILED = "the store failed again";
     /** What is warned of where not all of the place could be closed: the account, the first failure, and no key. */
     const WARNED = ["vault: alice was signed out while a key was being kept for it, and not all of it could be closed here:", new Error(STORE_FAILED)];
+    /** And what is warned of after that where the key's row could not be read then: the account, that failure, and no key. */
+    const READ_WARNED = ["vault: it could not be read whether the key that was being kept for alice is still kept here:", new Error(READ_FAILED)];
+    /** What one keep warns of, in its order: where a part of the close failed; and where the read after it failed too. */
+    const CLOSE = [WARNED];
+    const CLOSE_AND_READ = [WARNED, READ_WARNED];
     const DIGEST = hexToBytes("11".repeat(32));
     /** A signing key as a person holds it in a key file: made up here. */
     const brought = (): PrivateKey => ({ curve: "k1", secret: randomBytes(32) });
@@ -771,7 +776,7 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
         return { frame, key, said: { landed, ended, keys: keysIn(frame) } };
     };
 
-    it('WHERE THE KEY\'S OWN REMOVAL FAILED, WHAT THE KEEP SAYS OF THE KEY IS WHAT THE STORE ANSWERED ONCE THE PLACE WAS CLOSED, in each of its two states (she was signed out meanwhile; her epoch cannot be read any more). ITS RECORD IS READ TO BE THERE: "it is still kept here". THAT READ FAILED TOO: "it may still be kept here", and the read\'s failure is in no sentence. In a frame whose storage is kept apart; AND, WHERE HER EPOCH CANNOT BE READ, IN A FRAME THAT SHARES THE VAULT\'S OWN STORAGE TOO: the record that still lies there signs, and the first page of the vault that starts takes it away (an epoch that cannot be read counts as behind: keystore.ts `forgetStaleKeys`), after which nothing is signed with the key', async () => {
+    it('WHERE THE KEY\'S OWN REMOVAL FAILED, WHAT THE KEEP SAYS OF THE KEY IS WHAT THE STORE ANSWERED ONCE THE PLACE WAS CLOSED, in each of its two states (she was signed out meanwhile; her epoch cannot be read any more). ITS RECORD IS READ TO BE THERE: "it is still kept here". THAT READ FAILED TOO: "it may still be kept here"; the read\'s failure is in no sentence, AND IS WARNED OF after the close\'s, naming the account and no key. In a frame whose storage is kept apart; AND, WHERE HER EPOCH CANNOT BE READ, IN A FRAME THAT SHARES THE VAULT\'S OWN STORAGE TOO: the record that still lies there signs, and the first page of the vault that starts takes it away (an epoch that cannot be read counts as behind: keystore.ts `forgetStaleKeys`), after which nothing is signed with the key', async () => {
         const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
         const said: Record<string, unknown> = {};
         for (const [state, between] of STATES) {
@@ -805,10 +810,10 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
                 removalAndTheRead: { landed: true, ended: NOT_KEPT_MAYBE, keys: 1 },
             },
         });
-        expect(warned.mock.calls).toEqual(Array(6).fill(WARNED));
+        expect(warned.mock.calls).toEqual([CLOSE, CLOSE_AND_READ, CLOSE, CLOSE_AND_READ, CLOSE, CLOSE_AND_READ].flat());
     });
 
-    it('WHERE ANOTHER PART OF THE CLOSE FAILED, THE KEEP GOES BY WHAT IS READ UNDER THE KEY\'S ID ONCE THE PLACE WAS CLOSED, NOT BY WHICH PART FAILED, in each of its two states. THE KEY\'S RECORD IS GONE: the words the keep has where all of it was closed. THE SAME WHERE THE PART THAT FAILED WAS ANOTHER KEY RECORD OF HERS, tried before this one: this key\'s record is taken out all the same (keystore.ts `forgetAccountKey`), and the other stays. THE SAME WHERE THE RECORD UNDER THE KEY\'S ID IS ANOTHER ACCOUNT\'S BY THEN (the same key was kept for bob while the place was being closed): it is not hers, and the keep says of her key what it says of one that was taken out. AND WHERE THAT READ FAILED: "it may still be kept here", the record being gone', async () => {
+    it('WHERE ANOTHER PART OF THE CLOSE FAILED, THE KEEP GOES BY WHAT IS READ UNDER THE KEY\'S ID ONCE THE PLACE WAS CLOSED, NOT BY WHICH PART FAILED, in each of its two states. THE KEY\'S RECORD IS GONE: the words the keep has where all of it was closed. THE SAME WHERE THE PART THAT FAILED WAS ANOTHER KEY RECORD OF HERS, tried before this one: this key\'s record is taken out all the same (keystore.ts `forgetAccountKey`), and the other stays. THE SAME WHERE THE RECORD UNDER THE KEY\'S ID IS ANOTHER ACCOUNT\'S BY THEN (the same key was kept for bob while the place was being closed): it is not hers, and the keep says of her key what it says of one that was taken out. AND WHERE THAT READ FAILED: "it may still be kept here", the record being gone, and the read\'s failure is warned of after the close\'s', async () => {
         const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
         /**
          * ANOTHER KEY FILE'S KEY WAS KEPT FOR HER BEFORE, in a frame of its own, kept apart, in a browser nobody used
@@ -862,7 +867,7 @@ describe("A KEY FILE'S KEY IS KEPT FOR ALICE ONLY WHERE SHE WAS NOT SIGNED OUT W
                 anotherPartAndTheRead: { landed: true, ended: NOT_KEPT_MAYBE, keys: 0 },
             },
         });
-        expect(warned.mock.calls).toEqual(Array(8).fill(WARNED));
+        expect(warned.mock.calls).toEqual([CLOSE, CLOSE, CLOSE, CLOSE_AND_READ, CLOSE, CLOSE, CLOSE, CLOSE_AND_READ].flat());
     });
 
     it('"Try again." WHERE SHE WAS SIGNED OUT MEANWHILE AND THE KEY WAS NOT TAKEN OUT: THE SAME KEY FILE BROUGHT IN AGAIN IS KEPT. The record that lay there named her at her epoch as it read before the first keep, which did not stand; the record under the key\'s id then NAMES HER ONCE, AT HER EPOCH AS IT READS NOW, and the key store signs with the key. After the keep that said the key is still kept here, and after the one that could not read whether it is; in a frame whose storage is kept apart, and in a frame that shares the vault\'s own storage', async () => {

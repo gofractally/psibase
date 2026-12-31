@@ -243,6 +243,9 @@ const givesUpSignedOut = async (account: string): Promise<never> => {
  * - `not-known`: a part failed, and that read failed too; or a part failed and no key was named (`publicId`: the
  *   key that was brought in; a carried key's keep names none and tells nobody a sentence of the vault's).
  *
+ * THE READ'S FAILURE IS WARNED OF TOO, after the close's and as the close's is: it is in no sentence, and the console
+ * is where `not-known` has its reason. It names the account and no key.
+ *
  * A KEY THAT COULD NOT BE TAKEN AWAY THEN STILL LIES HERE with the stamp it was written with (a brought key's: the
  * epoch read before its keep; a carried key's: the epoch it was kept at in the vault's own storage). WHAT THE KEY
  * STORE DOES WITH IT AT A REQUEST TO SIGN DEPENDS ON WHOSE STORAGE THIS IS (keystore.ts `ks/sign`, `signWithKept`):
@@ -266,7 +269,10 @@ const closedAsSignedOut = async (account: string, publicId?: string): Promise<Ke
     if (publicId === undefined) return "not-known";
     return stillKeptFor(account, publicId).then(
         (still) => (still ? "still-kept" : "taken-out"),
-        () => "not-known",
+        (e: unknown) => {
+            console.warn(`vault: it could not be read whether the key that was being kept for ${account} is still kept here:`, e);
+            return "not-known";
+        },
     );
 };
 /** What became of a key's record where its keep was closed as a sign-out closes a place (`closedAsSignedOut`). */
