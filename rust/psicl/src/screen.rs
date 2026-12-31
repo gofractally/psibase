@@ -320,6 +320,10 @@ pub struct Chrome<'a> {
     /// sentence, the status bar the app's words, apart from it. None:
     /// nothing to tell, or something else has the bars now.
     pub told: Option<(&'a crate::background::Told, usize)>,
+    /// A transaction signed for this terminal was sent, and its person has
+    /// pressed nothing since (`tui.rs` keeps it): the line before the
+    /// account is drawn as [`SENT_MARK`].
+    pub sent: bool,
     /// The view in front is there because its own plugin asked, for a
     /// decision that another app's call needs: (the app that asked, the
     /// app whose view this is). psicl says so on its title bar, in its
@@ -367,6 +371,13 @@ pub fn view_region(cols: u16, rows: u16) -> (u16, u16, u16, u16) {
 
 const BAR_FG: Color = 16;
 const BAR_BG: Color = term::indexed(236);
+/// The line the title bar draws before the account.
+const BAR_LINE: &str = "│";
+/// THE MARK OF A TRANSACTION THAT WAS SENT (`Chrome::sent`): an up arrow,
+/// bold, IN THE CELL OF THE LINE BEFORE THE ACCOUNT. One cell, as the line
+/// is, so that nothing on the bar moves and [`bar_regions`] is the same with
+/// it and without. Not a sentence and not a count; nothing on the status bar.
+const SENT_MARK: &str = "↑";
 
 pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> Grid {
     let mut grid = Grid::new(cols, rows);
@@ -413,11 +424,18 @@ pub fn compose(cols: u16, rows: u16, chrome: &Chrome, view: Option<&Frame>) -> G
     } else {
         chrome.user.to_string()
     };
+    // The line before the account, or in its cell the mark of a transaction
+    // that was sent.
+    let (line, style) = match chrome.sent {
+        true => (SENT_MARK, term::style::BOLD),
+        false => (BAR_LINE, 0),
+    };
+    let x = grid.text(x + 1, 0, cols, line, BAR_FG, BAR_BG, style);
     let x = grid.text(
-        x + 1,
+        x,
         0,
         cols,
-        &format!("│ {who} @ {}", chrome.network),
+        &format!(" {who} @ {}", chrome.network),
         BAR_FG,
         BAR_BG,
         0,
@@ -751,6 +769,7 @@ mod tests {
             connection,
             notice: "",
             told: None,
+            sent: false,
             presenting: None,
             leave: "Ctrl-C leaves",
             block: Some(42),
@@ -939,6 +958,43 @@ mod tests {
         );
         // (The row's 60 cells less one at each end: nothing is drawn past the row.)
         assert_eq!(last.chars().count(), 59);
+    }
+
+    /// THE MARK OF A TRANSACTION THAT WAS SENT IS THE BAR'S LINE BEFORE THE
+    /// ACCOUNT, DRAWN AS AN UP ARROW IN THAT ONE CELL. Nothing else on the
+    /// screen differs with it, so what a press on the bar means
+    /// ([`bar_regions`]) is the same with it and without. THE FAULT: a mark
+    /// of two cells, which moves the account under the pointer.
+    #[test]
+    fn the_mark_of_a_sent_transaction_is_one_cell_and_moves_nothing_on_the_bar() {
+        let live = Connection::Live;
+        let plain = compose(80, 10, &chrome(&live, None), None);
+        let marked = Chrome {
+            sent: true,
+            ..chrome(&live, None)
+        };
+        let marked = compose(80, 10, &marked, None);
+        // The cells that differ: one, the first of the account's region.
+        let (_, _, account) = bar_regions("tokens", "alice", "psibase.example");
+        let differ: Vec<usize> = (0..plain.cells.len())
+            .filter(|at| plain.cells[*at] != marked.cells[*at])
+            .collect();
+        assert_eq!(differ, [account.start as usize]);
+        // What is in it: the line, plain; the arrow, bold, in the bar's own colours.
+        let (line, mark) = (plain.at(account.start, 0), marked.at(account.start, 0));
+        assert_eq!(
+            (line.ch, line.style, mark.ch, mark.style, (mark.fg, mark.bg)),
+            ('│', 0, '↑', term::style::BOLD, (line.fg, line.bg))
+        );
+        // The account's region holds the account, as it did.
+        let held = |grid: &Grid| -> String { account.clone().map(|x| grid.at(x, 0).ch).collect() };
+        assert_eq!(
+            (held(&plain), held(&marked)),
+            (
+                "│ alice @ psibase.example".to_string(),
+                "↑ alice @ psibase.example".to_string()
+            )
+        );
     }
 
     #[test]

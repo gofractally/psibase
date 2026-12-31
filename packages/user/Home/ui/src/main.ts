@@ -93,6 +93,8 @@ import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnS
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { stageUnderPanel } from "./panel-stage";
+import { sentListener } from "./sent-heard";
+import { sentPulse } from "./sent-pulse";
 import { seeded, withoutStars } from "./starred";
 import { submitAsked } from "./submit-asked";
 import { NOT_READ, sendRead } from "./submit-read";
@@ -198,6 +200,19 @@ const keys = keyRound({
 // (THE PAGE IS SHOWN AGAIN AS IT WAS WHILE IT WAS LEAVING for that round: Back, in a browser that kept this page. What fails next is heard again.)
 window.addEventListener("pageshow", (event) => {
     if (event.persisted) keys.shown();
+});
+/**
+ * A TRANSACTION WENT OUT AS THE ACCOUNT IN USE (sent-pulse.ts): the account's button pulses for a second, and one
+ * line that is not drawn says it to a person who cannot see the bar. On the button ITSELF: the bar's draw makes its
+ * children anew (`fillTop`) and never the button. Only while somebody is signed in and this device's supervisor is
+ * entered as that account. What starts it is the supervisor's frames' own word and nothing else: the listener is
+ * below, beside the dock's others.
+ */
+const sentSignal = sentPulse({
+    on: $("me"),
+    who: () => knownWho(answered, who),
+    apart: () => apart !== undefined,
+    say: (words) => void ($("sent-said").textContent = words),
 });
 let desk: Desk = emptyDesk();
 /**
@@ -4896,6 +4911,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     askRole(app, read.actions, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
     });
 });
+// A FRAME OF THE SUPERVISOR'S SAYS THAT A TRANSACTION IS HANDED TO THE NETWORK: the account's button pulses
+// (`sentSignal`). Heard only from the supervisor's own origin; nothing of the window it came from is read, and
+// NOTHING IS ANSWERED (sent-heard.ts, which says why). It is said for every send under the dock: a page's own, one
+// made as an account the person acts as, a background send, the dock's own. The key round's word (`keyNeeded`) is
+// another, and starts no pulse.
+window.addEventListener("message", sentListener(() => originOf("supervisor", here), sentSignal));
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
 const backRole = () => {
     const mine = asking;
@@ -5663,6 +5684,8 @@ const start = (account_: string | null) => {
     drawUnpublished();
     // (The note that this device cannot sign was the account's before: it is not this one's.)
     keys.forget();
+    // (Nor is a pulse for a transaction that went out as the account before.)
+    sentSignal.clear();
     desk = who ? deskFor(stored, who, rolePath) : emptyDesk();
     // (Somebody is signed in: what was kept of a visitor taken to sign in from a place is let go. arrive.ts `visitorRound`.)
     if (who) forgetSent(tabKeeper());
