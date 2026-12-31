@@ -587,9 +587,11 @@ export const HELD_REASON = "updates are on hold: act here after a short wait";
  * again with nobody acting ends here, whatever became of each subscription (kept, refused, let go of, replaced, lost
  * with a connection that carried it). ONE THAT NO CONNECTION CARRIED, and that ended with a connection or with an
  * attempt at one, IS NOT IN THE COUNT (the socket's `ended`): the node was asked nothing for it, and a node that
- * cannot be reached holds nobody. THE FIGURE IS WRITTEN ONCE, for this host and the terminal's, in
- * rust/psicl/tests/data/hold-figures.json (`mostUnattended`): a test holds this constant to it. It stands far above
- * what a plugin asks for as its views open (one subscribe each, and a few more as a page widens its one query).
+ * cannot be reached holds nobody. THE FIGURE IS WRITTEN ONCE, in rust/psicl/tests/data/hold-figures.json
+ * (`mostUnattended`), for every host that keeps such a count: this host keeps it, and a test holds this constant to
+ * the file; the terminal host keeps none. It stands far above what a plugin asks for as its views open (one
+ * subscribe each, and a few more as a page widens its one query), and above the row of the floor's wait
+ * (`ASK_AGAIN.times` and one more), which the same test holds.
  */
 export const MOST_UNATTENDED = 256;
 /**

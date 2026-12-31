@@ -1388,9 +1388,10 @@ describe("an app's subscribes that are handed to the socket with no moment of th
     /** It does so `times` times IN ONE TURN, from its `from`th query on: those calls. */
     const widened = (h: Made, from: number, times: number, app = APP) => Array.from({ length: times }, (_, i) => widens(h, from + i, app));
 
-    it("THE FIGURE IS THE ONE WRITTEN FOR BOTH HOSTS: `MOST_UNATTENDED` is `mostUnattended` of rust/psicl/tests/data/hold-figures.json, a number as text", () => {
+    it("THE FIGURE IS THE ONE WRITTEN IN THE FILE, for every host that keeps such a count: `MOST_UNATTENDED` is `mostUnattended` of rust/psicl/tests/data/hold-figures.json, a number as text; and it stands above the row of the floor's wait, `ASK_AGAIN.times` and one more", () => {
         const figures = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../rust/psicl/tests/data/hold-figures.json"), "utf8")) as { mostUnattended: string };
         expect(String(MOST_UNATTENDED)).toBe(figures.mostUnattended);
+        expect(MOST_UNATTENDED).toBeGreaterThan(ASK_AGAIN.times + 1);
     });
 
     it("A NEWER SUBSCRIPTION HAS TAKEN THE OLDER ONE'S PLACE BEFORE THE OLDER ONE'S PLUGIN HEARS OF IT: a plugin that subscribes again, ONCE, on hearing that its subscription was replaced: the node is asked for the three in the order they were made, only the last is followed, each of the two before it was told that a newer one took its place, and the node's answer goes to the last", async () => {

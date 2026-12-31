@@ -152,10 +152,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   the query and are lost count, and reach the figure. Nothing is taken off at a
   replacement or a let-go, sent or not, nor for one that was sent on any connection.
   One that is held counts nothing, and a subscription to the head counts nothing. With
-  this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once for both
-  hosts, in `rust/psicl/tests/data/hold-figures.json`) one more is not handed on: the app
-  is held as after a refusal (it is counted as one more that came to nothing: the same
-  wait, the same moment), whatever its next subscriptions ask. Every moment of the app
+  this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once, in
+  `rust/psicl/tests/data/hold-figures.json`, for every host that keeps such a count: the
+  browser host keeps it and holds its constant to the file by a test; the terminal host
+  keeps none) one more is not handed on: the app is held as after a refusal (it is
+  counted as one more that came to nothing: the same wait, the same moment), whatever
+  its next subscriptions ask. Every moment of the app
   sets the count of handings to nought, inside a wait or not, and nothing else does;
   nothing lowers it but that and the taking off above: not a clock, not a head, not an
   answer, not the end of the plugin's instance. For an app with no page and no dock
