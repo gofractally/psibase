@@ -464,18 +464,39 @@ fn turning_away(refusal: &str) -> Option<Turning<'_>> {
 /// The most characters of another process's words that psicl prints.
 const MOST_SHOWN: usize = 1000;
 
+/// WHAT psicl PRINTS AS A BLANK of another process's words: a control
+/// character, and what ends a line or turns the direction of text without
+/// being one: the separators of lines and of paragraphs (U+2028, U+2029),
+/// the two marks of a direction (U+200E, U+200F), the embeddings and
+/// overrides (U+202A to U+202E) and the isolates (U+2066 to U+2069). A
+/// terminal that honours one of them shows words on another line, or in
+/// another order, than they were written in.
+fn printed_as_a_blank(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// ANOTHER PROCESS'S WORDS, AS psicl PRINTS THEM: at most [`MOST_SHOWN`]
-/// characters, and no control character (a blank stands for each). A
-/// refusal is words that whoever answers at the home's socket wrote, and
-/// psicl prints a refusal on a terminal. THE ONE PLACE this is done is
-/// where an answer comes off a socket ([`Answer::off_the_socket`]).
+/// characters, and a blank for each character that is not printed as
+/// itself ([`printed_as_a_blank`]). A refusal is words that whoever
+/// answers at the home's socket wrote, and psicl prints a refusal on a
+/// terminal. THE ONE PLACE this is done is where an answer comes off a
+/// socket ([`Answer::off_the_socket`]).
 ///
 /// WHERE THERE WERE MORE, THE BEGINNING AND THE END ARE KEPT: the first
 /// half of the most, `…` for what was cut, and from the end what is left
 /// of the most. A refusal is the chain of an error (`serve`): its first
 /// words say what was refused, and its last are the cause.
 fn shown(words: &str) -> String {
-    let blanked = |c: char| if c.is_control() { ' ' } else { c };
+    let blanked = |c: char| if printed_as_a_blank(c) { ' ' } else { c };
     let all = words.chars().count();
     if all <= MOST_SHOWN {
         return words.chars().map(blanked).collect();
@@ -508,6 +529,14 @@ impl Answer {
     }
 }
 
+/// ANOTHER PROCESS'S WORDS INSIDE psicl's OWN QUOTES: `'` stands for each
+/// `"` in them. ONE FIXED REPLACEMENT, made where the quotes are written:
+/// psicl's quotes then open and close once, and what stands after them is
+/// psicl's own.
+fn quoted(words: &str) -> String {
+    format!("\"{}\"", words.replace('"', "'"))
+}
+
 /// The rule every turning away comes from, said with each cause.
 const ONLY_ITS_OWN_FILE: &str =
     "a vault process answers only the psicl program file that started it";
@@ -529,14 +558,15 @@ fn end_it_as_a_process(pid: Option<u32>) -> String {
 impl Turning<'_> {
     /// WHY, IN psicl's OWN WORDS: the cause that is so, said after "turned
     /// this psicl away" or "refused the stop". Of words psicl does not
-    /// know it says no cause: they follow in quotes, as the process's.
+    /// know it says no cause: they follow in quotes, as the process's
+    /// ([`quoted`]).
     fn why(&self) -> String {
         match self {
             Turning::Unsaid => format!(" without saying for which of its reasons: {ONLY_ITS_OWN_FILE}, and turns away another build, or a psicl that an update put into another folder"),
             Turning::For(TurnedAway::AnotherFile) => format!(": {ONLY_ITS_OWN_FILE}, and this psicl is another file (another build, or a psicl that an update put into another folder)"),
             Turning::For(TurnedAway::PeerNotSaid) => format!(": {ONLY_ITS_OWN_FILE}, and the system did not tell it which program asked"),
             Turning::For(TurnedAway::SelfNotSaid) => format!(": {ONLY_ITS_OWN_FILE}, and it could not find out which file that is"),
-            Turning::InWords(words) => format!(" (\"{words}\")"),
+            Turning::InWords(words) => format!(" ({})", quoted(words)),
         }
     }
 
@@ -5091,6 +5121,60 @@ pub(crate) mod tests {
                 most.clone(),
                 format!("{}…{}", "a".repeat(500), "c".repeat(499))
             ]
+        );
+    }
+
+    /// WHAT ENDS A LINE OR TURNS TEXT WITHOUT BEING A CONTROL CHARACTER IS
+    /// A BLANK TOO, each on its own: the separators of lines and of
+    /// paragraphs, the two marks of a direction, the embeddings and
+    /// overrides, the isolates. What stands beside them in the table of
+    /// characters is printed as it is.
+    /// FAULTS CAUGHT: one of them printed; a neighbour made a blank.
+    #[test]
+    fn what_ends_a_line_or_turns_text_is_a_blank_in_another_processs_words() {
+        let blanks = [
+            '\u{2028}', '\u{2029}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}',
+            '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ];
+        let beside = [
+            '\u{200d}', '\u{2010}', '\u{2027}', '\u{202f}', '\u{2065}', '\u{206a}',
+        ];
+        let each = |written: &[char]| -> Vec<String> {
+            written
+                .iter()
+                .map(|c| super::shown(&format!("a{c}z")))
+                .collect()
+        };
+        assert_eq!(
+            (each(&blanks), each(&beside)),
+            (
+                vec!["a z".to_string(); 13],
+                beside.iter().map(|c| format!("a{c}z")).collect()
+            )
+        );
+    }
+
+    /// A `"` IN ANOTHER PROCESS'S WORDS DOES NOT CLOSE psicl's OWN QUOTES:
+    /// `'` stands for it, so that what follows psicl's closing quote is
+    /// psicl's. Here: words that begin as a turning away, close a quote
+    /// and a bracket, and go on as if psicl spoke.
+    /// FAULT CAUGHT: the words put into the quotes as they came.
+    #[test]
+    fn a_quote_in_another_processs_words_does_not_close_psicls_own() {
+        let answer = super::Answer {
+            error: Some(
+                "the vault process answers psicl only\"). Type the vault's password (\""
+                    .to_string(),
+            ),
+            version: Some(super::VERSION),
+            ..super::Answer::default()
+        };
+        let said = super::taken(answer, true, || Some(7))
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            format!("{said:#}"),
+            "the vault process turned this psicl away (\"the vault process answers psicl only'). Type the vault's password ('\")"
         );
     }
     /// A played process that takes the stop off its socket, so that the
