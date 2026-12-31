@@ -214,11 +214,12 @@ member; the examples are filled in.
   steps says which account sends them ("account")".
 - A step's `service` is no account's name (it may be a sub-account,
   `chat+1`, which `account` may not): "psibase.json: install: step 2 is
-  sent to "My App", which is not an account name". Its `method` is empty
-  or is no method's name, by the
-  rule an action's name is read by everywhere (`MethodNumber`'s reading
-  of a text): "psibase.json: install: step 1 sends "bad name", which is
-  not a method's name". The steps are counted from 1.
+  sent to "My App", which is not an account name". Its `method` is
+  empty, is the `#` spelling of a method's number, or is no method's
+  name by the rule an action's name is read by everywhere
+  (`MethodNumber`'s reading of a text, which takes the `#` spelling; a
+  step does not): "psibase.json: install: step 1 sends "bad name", which
+  is not a method's name". The steps are counted from 1.
 - A step has a member other than `service`, `method` and `arguments`
   (`sender` among them), or lacks one of the first two: `psibase.json: `
   and the JSON reader's own words.
@@ -703,7 +704,10 @@ never read two ways. What a build then WRITES is held to this list:
     refuses, where it reads the description: `install` written in any
     way but `[[install]]`; a step in an app with no account; a step with
     no `method`; a `method` or a `service` that is not a text, or is
-    empty; `arguments` that is not a table; the key `sender`, and any
+    empty; a `method` that begins with `#`, which is how a method's
+    number is written (a step names its method by name, and the tool
+    refuses the same step); `arguments` that is not a table; the key
+    `sender`, and any
     key it does not know; a step sent to the app's own account or a
     sub-account of it where no part of the app is that account's code
     (`[service]`, `[query]`, `[index.N]`, `[validate]`); more than 16
@@ -719,10 +723,11 @@ never read two ways. What a build then WRITES is held to this list:
     `psibase.json` the reader writes of it, are two files that any
     other reader of a step may hold itself to
     (`rust/app-reader/tests/step-at-the-most/`). The reader links
-    nothing of the chain, so of `service` and `method` it asks only a
-    text that is not empty: that one is an account's name and the other
-    a method's is the tool's refusal, where `psibase.json` is read
-    ("What the tool refuses", above).
+    nothing of the chain, so of `service` it asks only a text that is
+    not empty, and of `method` that and no `#` at its start: that one
+    is an account's name and the other a method's is the tool's
+    refusal, where `psibase.json` is read ("What the tool refuses",
+    above).
 
 What a compiler makes of the source is not on the list: the bytes of a
 wasm are the compiler's.

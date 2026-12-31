@@ -208,6 +208,16 @@ fn a_step_that_is_not_written_as_one_is_refused() {
             "[[install]] method is a text in quotes",
         ),
         (
+            "[[install]]\nmethod = \"#kujd\"\n",
+            4,
+            "[[install]] method \"#kujd\" begins with `#`, which is how a method's number is written: a step names the action it sends by its name",
+        ),
+        (
+            "[[install]]\nservice = \"tokens\"\nmethod = \"#\"\n",
+            5,
+            "[[install]] method \"#\" begins with `#`, which is how a method's number is written: a step names the action it sends by its name",
+        ),
+        (
             "[[install]]\nmethod = \"init\"\nservice = \"\"\n",
             5,
             "[[install]] service is empty: name the account the step is sent to, or take the line out and it is the app's own",

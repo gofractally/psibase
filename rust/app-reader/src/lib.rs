@@ -131,10 +131,12 @@
 //! app's own account, or to a sub-account of it, is sent to code the app
 //! has: it is refused where no part of the app is that account's code. A
 //! step is done again at the next install: it is written so that doing
-//! it twice changes nothing. The reader takes `service` and `method` as
-//! texts that are not empty; that one names an account and the other a
-//! method is held where `psibase.json` is read for a deploy, by the
-//! chain's own rules.
+//! it twice changes nothing. A step names its method by name: a `method`
+//! that begins with `#`, which is how a method's number is written, is
+//! refused. Beyond that the reader takes `service` and `method` as texts
+//! that are not empty; that one names an account and the other a method
+//! is held where `psibase.json` is read for a deploy, by the chain's own
+//! rules.
 //!
 //! HOW LONG. A description is at most [`MOST_DESCRIPTION_BYTES`] bytes,
 //! and the `psibase.json` it comes to at most [`MOST_MANIFEST_BYTES`],
@@ -1560,7 +1562,15 @@ impl Reader<'_> {
             for (key, value) in table.iter() {
                 let line = self.line_of(table, key).or(line);
                 match key {
-                    "method" => method = Some(step_text(value, line, "[[install]] method", "name the action the step sends")?),
+                    "method" => {
+                        let name = step_text(value, line, "[[install]] method", "name the action the step sends")?;
+                        // Mirror: `AppManifest::parse` refuses the same
+                        // step (rust/psibase/src/app_folder.rs).
+                        if name.starts_with('#') {
+                            return fault(line, format!("[[install]] method {name:?} begins with `#`, which is how a method's number is written: a step names the action it sends by its name"));
+                        }
+                        method = Some(name);
+                    }
                     "service" => service = Some(step_text(value, line, "[[install]] service", "name the account the step is sent to, or take the line out and it is the app's own")?),
                     "arguments" => {
                         let Some(members) = value.as_table_like() else {
