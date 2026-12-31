@@ -43,23 +43,31 @@ What has a most and what has none: what a module sends has these two, and a tabl
 has its own ([browser status](browser-status.md#plugin-tables)); a host's own answer to a
 module's `read` and `query` does not come by `send` and has none here.
 
-A module is handed at most 4096 messages in one pass. A pass is one call of the broker's
-`pump`: the messages modules send each other until every module waits for the client. The
-count is the broker's, by address (an app's plugin and its view each have their own), and
-begins again with each pass. One more message for a module that has had its most is not
-delivered. A request is refused to its sender in words
-(`host: <to> takes no more requests in this pass: 4096 messages were for it`); the module it
-was for lives and nothing it has open fails. A reply (an answer, a failure, an item of a
-stream, the host's `held`) ends the module it was for, as a failed delivery does: the log
-says `<address> stopped: more than 4096 messages were for it in one pass`, each call the
-module was to answer ends in words
+In one pass a module is handed at most 4096 messages of each of two kinds. A pass is one
+call of the broker's `pump`: the messages modules send each other until every module waits
+for the client. The broker keeps two counts by address (an app's plugin and its view each
+have their own), each from nothing at each pass and each with the one figure: what others
+BEGIN for the address (a request, a notification), and what ANSWERS a call of its own (an
+envelope with `in_reply_to`: an answer, a failure, an item of a stream, the host's `held`).
+One more than the figure of either is not delivered. Past the first count, a request is
+refused to its sender in words
+(`host: <to> takes no more requests in this pass: 4096 messages were for it`), and a
+notification is not delivered and the log says so with both addresses
+(`<from> to <to>: not delivered: 4096 messages were for <to> in this pass`). The module they
+were for goes on and nothing it has open fails: a module is never ended for what others
+send it, and it is still handed the answers to its own calls. A module that sent the
+notification to itself is ended: that is its own doing. Past the second count the module is
+ended, as a failed delivery ends it, for the calls were its own: the log says
+`<address> stopped: more than 4096 messages were for it in one pass`, each call the module
+was to answer ends in words
 (`instance-ended: the module was stopped: more than 4096 messages were for it in one pass`),
-and what it asked is withdrawn. A notification is not delivered and the log says so with
-both addresses (`<from> to <to>: not delivered: 4096 messages were for <to> in this pass`);
-where the module sent it to itself, the module is ended as for a reply. A module that was
-stopped for a pass is not started again in that pass: a request for it is refused in the
-words above, a notification for it is not delivered and the log says so, and nothing is
-loaded. The other modules go on, and the pass ends. The figure is declared once, in the
+and what it asked is withdrawn. The refusal a sender is handed is an answer to its own call
+and is counted as one, so a module that asks without end is ended by its own count. A
+module that was ended so is not started again in that pass, and none is started at an
+address that had its most of what others begin for it (its login could not be handed): a
+request for it is refused in the words above, a notification for it is not delivered and
+the log says so, and nothing is loaded. The other modules go on, and the pass ends: each
+message handed in it is of one of an address's two counts. The figure is declared once, in the
 broker (`MAX_IN_A_PASS`, `rust/psibase_broker/src/broker.rs`), which is the pump on both
 hosts. What the figure does not bound: the time of one delivery (a module that never returns
 from `deliver`); how many envelopes one delivery leaves (their bytes have the two mosts

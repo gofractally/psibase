@@ -1,13 +1,16 @@
-//! THE MOST MESSAGES A MODULE IS HANDED IN ONE PASS
+//! THE MOST MESSAGES OF A KIND A MODULE IS HANDED IN ONE PASS
 //! (`broker::MAX_IN_A_PASS`), on the real broker with played modules.
 //!
 //! A pass is one call of `Broker::pump`: the messages modules send each
-//! other until every module waits for the client. One more message for a
-//! module that had its most is not delivered: a request is refused to its
-//! sender in words, and the module it was for lives; a reply ends the
-//! module it was for; a notification is not delivered and the log says so,
-//! and a module that sent it to itself is ended. So a pass ends, whatever
-//! modules send each other.
+//! other until every module waits for the client. The broker keeps two
+//! counts an address, each with the one figure: what others BEGIN for it
+//! (requests, notifications), and what ANSWERS its own calls (replies).
+//! One more of what others begin is not delivered, and the module it was
+//! for goes on: a request is refused to its sender in words, a
+//! notification is named in the log (a module that sent it to itself is
+//! ended). One more answer ends the module it was for: the calls were its
+//! own. So a module is never ended for what others send it, and a pass
+//! ends, whatever modules send each other.
 
 use psibase_broker::broker::MAX_IN_A_PASS;
 use psibase_broker::{Broker, ModuleIo};
@@ -239,28 +242,37 @@ fn asked_at_once(n: usize) -> (usize, bool, Vec<String>, usize, bool, Vec<String
 
 /// MORE REQUESTS THAN THE MOST, SENT A MODULE IN ONE DELIVERY: the module
 /// is handed its most and lives, and each request over is refused to its
-/// sender in words. THE SENDER'S OWN COUNT is the message that started it,
-/// the refusals and the answers: one under its most and at its most it
-/// lives; the answer that would be one more ends it.
+/// sender in words. THE SENDER'S OWN COUNT is the answers to its calls,
+/// the refusals among them; the message that started it is another's and
+/// is not of that count. With as many calls as the most it is handed every
+/// answer and lives; with more, the answer that would be one more ends it.
 #[test]
 fn of_more_requests_than_the_most_in_one_delivery_those_over_are_refused_to_their_sender_and_the_callee_lives(
 ) {
     assert_eq!(
-        [MOST - 2, MOST - 1, MOST, MOST + 3].map(asked_at_once),
+        [MOST - 1, MOST, MOST + 1, MOST + 3].map(asked_at_once),
         [
-            // The caller is handed one under its most, and its most.
-            (MOST - 2, true, vec![], MOST - 2, true, vec![]),
+            // One call under the most, and the most: every one is handed
+            // on and answered, and the caller is handed every answer.
             (MOST - 1, true, vec![], MOST - 1, true, vec![]),
-            // The callee has its most exactly. The last answer is one more
-            // for the caller.
-            (MOST, true, vec![], MOST - 1, false, vec![stopped("shop")]),
-            // Three over the callee's most: three refusals, then answers
-            // up to the caller's most, and the next answer ends it.
+            (MOST, true, vec![], MOST, true, vec![]),
+            // One over the callee's most: one refusal, then answers up to
+            // the caller's most, and the last answer is one more for it.
+            (
+                MOST,
+                true,
+                vec![no_more("tools")],
+                MOST - 1,
+                false,
+                vec![stopped("shop")]
+            ),
+            // Three over: three refusals, then answers up to the caller's
+            // most, and the next answer ends it.
             (
                 MOST,
                 true,
                 vec![no_more("tools"); 3],
-                MOST - 4,
+                MOST - 3,
                 false,
                 vec![stopped("shop")]
             ),
@@ -302,8 +314,8 @@ fn asked_in_turn(n: u64) -> (usize, bool, usize, Vec<String>, bool, Vec<String>)
 
 /// A CALLER THAT AWAITS EACH CALL makes the most of them in one pass,
 /// exactly: each is answered. One more call is refused, and that refusal
-/// is one more message for the caller: THE CALLER is ended, and the callee
-/// lives.
+/// is one more answer to a call of the caller's own: THE CALLER is ended,
+/// and the callee lives.
 #[test]
 fn a_caller_that_awaits_each_call_makes_its_most_in_one_pass_and_one_more_ends_the_caller_not_the_callee(
 ) {
@@ -316,20 +328,35 @@ fn a_caller_that_awaits_each_call_makes_its_most_in_one_pass_and_one_more_ends_t
     );
 }
 
-/// TWO MODULES THAT ASK EACH OTHER AT EACH DELIVERY: the pass ends, and
-/// both are ended. The one that is handed first has its most first; the
-/// other's next request is refused, and that refusal is one more for the
-/// other: IT is ended first. The failure of what the first asked of it is
-/// then one more for the first, which is ended too and is handed no words.
-/// Whoever waited for either is told, in that order.
-#[test]
-fn two_modules_that_ask_each_other_at_each_delivery_are_both_ended_the_one_whose_request_was_over_first(
-) {
+/// What became of two plugins that ask each other, `ping` and `pong`, each
+/// in that order of the two: the requests it was handed, the failures it
+/// was handed, whether it lives; then the log's lines, what came out for
+/// the views that waited for them (whose, whether it answers what that
+/// view asked, the words), and the requests left open.
+type AskedEachOther = (
+    (usize, usize),
+    (Vec<String>, Vec<String>),
+    (bool, bool),
+    Vec<String>,
+    Vec<(String, bool, String)>,
+    usize,
+);
+
+/// Two plugins, each with a view outside the broker that waits for an
+/// answer of its. Each asks the other when the host hands it a message
+/// and at each request of the other's; where `at_each_failure` holds, at
+/// each failure it is handed too. The host starts `ping`, and one pass
+/// runs.
+fn asked_each_other(at_each_failure: bool) -> AskedEachOther {
     let mut broker = Broker::new("alice", "c");
     let asks = |other: &'static str| {
         let mut number = 0;
         each(move |e| match (e.method.as_str(), e.in_reply_to) {
             ("poke", None) | ("ask", None) => {
+                number += 1;
+                vec![message(other, "ask", number)]
+            }
+            (ERROR, Some(_)) if at_each_failure => {
                 number += 1;
                 vec![message(other, "ask", number)]
             }
@@ -340,30 +367,74 @@ fn two_modules_that_ask_each_other_at_each_delivery_are_both_ended_the_one_whose
     assert!(broker.add_plugin("ping", ping));
     assert!(broker.add_plugin("pong", pong));
     let waits = [
-        broker.request_as("ping/view", "ping", "wait", vec![]),
-        broker.request_as("pong/view", "pong", "wait", vec![]),
-    ];
-    poke(&mut broker, "ping");
-    assert_eq!(
         (
-            (handed(&ping_seen, "ask"), handed(&pong_seen, "ask")),
-            (failures(&ping_seen), failures(&pong_seen)),
-            (broker.has("ping"), broker.has("pong")),
-            of_a_pass(&broker),
-            outside(&mut broker),
-            broker.open_requests(),
+            "ping/view",
+            broker.request_as("ping/view", "ping", "wait", vec![]),
         ),
         (
-            (MOST, MOST),
-            (vec![], vec![]),
-            (false, false),
-            vec![stopped("ping"), stopped("pong")],
-            vec![
-                ("ping/view".to_string(), Some(waits[0]), ENDED.to_string()),
-                ("pong/view".to_string(), Some(waits[1]), ENDED.to_string()),
-            ],
-            0,
-        )
+            "pong/view",
+            broker.request_as("pong/view", "pong", "wait", vec![]),
+        ),
+    ];
+    poke(&mut broker, "ping");
+    (
+        (handed(&ping_seen, "ask"), handed(&pong_seen, "ask")),
+        (failures(&ping_seen), failures(&pong_seen)),
+        (broker.has("ping"), broker.has("pong")),
+        of_a_pass(&broker),
+        outside(&mut broker)
+            .into_iter()
+            .map(|(to, answers, words)| {
+                let its_own = waits
+                    .iter()
+                    .any(|(view, asked)| *view == to && answers == Some(*asked));
+                (to, its_own, words)
+            })
+            .collect(),
+        broker.open_requests(),
+    )
+}
+
+/// TWO MODULES THAT ASK EACH OTHER AT EACH REQUEST: the pass ends, and
+/// NOBODY IS ENDED. Each is handed its most of the other's requests; the
+/// next request is refused to its sender in words, which asks no more.
+/// What each asked the other stays open, and so does what their views
+/// asked them.
+///
+/// WHERE EACH ASKS AGAIN AT EVERY FAILURE TOO, both are ended, each by the
+/// answers to its own calls. The one whose request was refused first is
+/// handed its most of refusals, and the next ends it. The failure of each
+/// thing the other had asked it is an answer for the other, which asks
+/// again at each: the first of those is refused (a module ended for the
+/// pass is not started again in it), and that refusal is one more for the
+/// other, which is ended too. Whoever waited for either is told, in that
+/// order, and nothing is left open.
+#[test]
+fn two_modules_that_ask_each_other_are_cut_at_the_most_and_live_and_asking_again_at_each_refusal_ends_both(
+) {
+    assert_eq!(
+        [false, true].map(asked_each_other),
+        [
+            (
+                (MOST, MOST),
+                (vec![no_more("pong")], vec![]),
+                (true, true),
+                vec![],
+                vec![],
+                2 * MOST + 2,
+            ),
+            (
+                (MOST, MOST),
+                (vec![no_more("pong"); MOST], vec![ENDED.to_string(); MOST]),
+                (false, false),
+                vec![stopped("ping"), stopped("pong")],
+                vec![
+                    ("ping/view".to_string(), true, ENDED.to_string()),
+                    ("pong/view".to_string(), true, ENDED.to_string()),
+                ],
+                0,
+            ),
+        ]
     );
 }
 
@@ -545,12 +616,13 @@ fn fed(asker: Option<&'static str>, n: usize) -> (usize, Option<bool>, Vec<bool>
     (items, lives, told, of_a_pass(&broker))
 }
 
-/// AN ITEM OF A STREAM IS A REPLY: one more for a module that had its most
-/// ends that module, be it another app's plugin or the app's own view. The
-/// plugin that served the stream is told that the request is nobody's any
-/// more, and the log has the line. At its most the module lives and was
-/// handed every item. AN ASKER OUTSIDE THE BROKER IS NO MEMBER and is
-/// counted nowhere: every item comes out for it, and nobody is ended.
+/// AN ITEM OF A STREAM IS AN ANSWER TO THE ASKER'S OWN CALL: one more for
+/// a module that had its most of answers ends that module, be it another
+/// app's plugin or the app's own view. The plugin that served the stream
+/// is told that the request is nobody's any more, and the log has the
+/// line. At its most the module lives and was handed every item. AN ASKER
+/// OUTSIDE THE BROKER IS NO MEMBER and is counted nowhere: every item
+/// comes out for it, and nobody is ended.
 #[test]
 fn an_item_of_a_stream_that_is_one_more_ends_the_member_it_is_for_and_an_asker_outside_is_handed_every_item(
 ) {
@@ -571,12 +643,13 @@ fn an_item_of_a_stream_that_is_one_more_ends_the_member_it_is_for_and_an_asker_o
 }
 
 /// A MODULE THAT WAS STOPPED FOR A PASS IS NOT STARTED AGAIN IN THAT PASS,
-/// where the host starts a plugin when it is first addressed: its login
-/// would be one more. In that pass a request for it is refused in the
-/// words of one more, a notification for it is not delivered and the log
-/// says so, and nothing is loaded. Its own view, which waited for an
-/// answer of its, is told that it was stopped. In the next pass a request
-/// for it starts it: it is handed its login and the request, and answers.
+/// where the host starts a plugin when it is addressed and none runs. It
+/// is ended by the answers to its own calls, while others began one thing
+/// for it. In that pass a request for it is refused in the words of one
+/// more, a notification for it is not delivered and the log says so, and
+/// nothing is loaded. Its own view, which waited for an answer of its, is
+/// told that it was stopped. In the next pass a request for it starts it:
+/// it is handed its login and the request, and answers.
 #[test]
 fn a_module_that_was_stopped_for_a_pass_is_not_started_again_in_that_pass() {
     let mut broker = Broker::new("alice", "c");
@@ -662,5 +735,241 @@ fn a_module_that_was_stopped_for_a_pass_is_not_started_again_in_that_pass() {
             vec![(OK.to_string(), String::new())],
             vec!["login".to_string(), "hello".to_string()],
         )
+    );
+}
+
+/// A plugin (`shop`) asks a third plugin (`bank`) one call. Before the
+/// answer comes, in the same pass, it is sent `n` messages: requests by
+/// another app's plugin (`tools`), each of which it answers; or
+/// notifications by its own app's view (a plugin's notification for
+/// another app's plugin is never delivered). What became of the plugin:
+/// how many of them it was handed, every answer it was handed to its own
+/// call, whether it lives. Of the sender: the failures it was handed, the
+/// answers `ok` it was handed, whether it lives. And the log's lines.
+fn sent_while_it_waits(
+    requests: bool,
+    n: usize,
+) -> (
+    usize,
+    Vec<(String, String)>,
+    bool,
+    Vec<String>,
+    usize,
+    bool,
+    Vec<String>,
+) {
+    let mut broker = Broker::new("alice", "c");
+    let (bank, _) = answers();
+    let (plugin, plugin_seen) = each(|e| match (e.method.as_str(), e.request, e.in_reply_to) {
+        ("poke", _, None) => vec![message("bank", "ask", 1)],
+        ("work", number, None) if number != 0 => vec![Envelope {
+            in_reply_to: Some(number),
+            method: OK.to_string(),
+            ..Envelope::default()
+        }],
+        _ => vec![],
+    });
+    let (sent, sender_address) = match requests {
+        true => ("work", "tools"),
+        false => ("note", "shop/view"),
+    };
+    let (sender, sender_seen) = each(move |e| match e.method.as_str() {
+        "poke" => (1..=n as u64)
+            .map(|number| message("shop", sent, if requests { number } else { 0 }))
+            .collect(),
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("bank", bank));
+    assert!(broker.add_plugin("shop", plugin));
+    assert!(match requests {
+        true => broker.add_plugin("tools", sender),
+        false => broker.add_view("shop", sender),
+    });
+    // One pass: the plugin's own call first, then what it is sent.
+    broker.notify("shop", "poke", vec![]);
+    broker.notify(sender_address, "poke", vec![]);
+    broker.pump();
+    (
+        handed(&plugin_seen, sent),
+        answered(&plugin_seen, 1),
+        broker.has("shop"),
+        failures(&sender_seen),
+        handed(&sender_seen, OK),
+        broker.has(sender_address),
+        of_a_pass(&broker),
+    )
+}
+
+/// A PLUGIN IS NEVER ENDED FOR WHAT OTHERS SEND IT. Its own app's view
+/// sends it its most of notifications in one pass while it waits for the
+/// answer to a call of its own: it is handed them all, it is handed the
+/// answer in the same pass, and it lives. One notification more is not
+/// delivered and the log says so; the plugin is handed its answer and
+/// lives all the same.
+#[test]
+fn a_plugin_sent_its_most_of_notifications_while_it_waits_is_handed_the_answer_it_is_owed_and_lives(
+) {
+    let answer = vec![(OK.to_string(), String::new())];
+    assert_eq!(
+        [MOST, MOST + 1].map(|n| sent_while_it_waits(false, n)),
+        [
+            (MOST, answer.clone(), true, vec![], 0, true, vec![]),
+            (
+                MOST,
+                answer,
+                true,
+                vec![],
+                0,
+                true,
+                vec![not_delivered("shop/view", "shop")]
+            ),
+        ]
+    );
+}
+
+/// THE SAME FOR REQUESTS BY ANOTHER APP'S PLUGIN: the plugin is handed its
+/// most of them and answers each, it is handed the answer it is owed in
+/// the same pass, and it lives. The sender's one request more is refused
+/// to the sender in words, and the plugin lives. THE SENDER'S OWN COUNT is
+/// the answers to its calls: at its most of answers it lives; the refusal
+/// and an answer to each of the others are one more than its most, and the
+/// last of them ends it.
+#[test]
+fn a_plugin_sent_its_most_of_requests_while_it_waits_is_handed_the_answer_it_is_owed_and_lives_and_one_more_is_refused_to_its_sender(
+) {
+    let answer = vec![(OK.to_string(), String::new())];
+    assert_eq!(
+        [MOST, MOST + 1].map(|n| sent_while_it_waits(true, n)),
+        [
+            (MOST, answer.clone(), true, vec![], MOST, true, vec![]),
+            (
+                MOST,
+                answer,
+                true,
+                vec![no_more("shop")],
+                MOST - 1,
+                false,
+                vec![stopped("tools")]
+            ),
+        ]
+    );
+}
+
+/// A module that says nothing and fails the delivery of the `at`th
+/// notification `note` it is handed.
+struct FailsAt {
+    at: usize,
+    notes: usize,
+}
+
+impl ModuleIo for FailsAt {
+    fn deliver(&mut self, envelope: &Envelope) -> anyhow::Result<Vec<Envelope>> {
+        if envelope.method == "note" {
+            self.notes += 1;
+            anyhow::ensure!(self.notes < self.at, "the module fails");
+        }
+        Ok(vec![])
+    }
+
+    fn contract(&self) -> u32 {
+        CONTRACT
+    }
+}
+
+/// How often a plugin was loaded, whether one runs at the address, every
+/// answer to the request made in the pass, what the new start was handed,
+/// and the log's lines.
+type InThePass = (usize, bool, Vec<(String, String)>, Vec<String>, Vec<String>);
+
+/// A plugin (`shop`) fails the delivery of the `n`th notification of its
+/// own app's view, all sent in one delivery: it stops with `n` things
+/// begun for it in the pass. In the same pass another app's plugin
+/// (`bank`) asks it, where the host starts a plugin when it is addressed
+/// and none runs; and `bank` asks it again in the next pass. What became
+/// of it in the first pass; and after the next, how often a plugin was
+/// loaded, every answer to the second request, and what the new start was
+/// handed.
+fn addressed_after_it_failed(n: usize) -> (InThePass, (usize, Vec<(String, String)>, Vec<String>)) {
+    let mut broker = Broker::new("alice", "c");
+    let (view, _) = each(move |e| match e.method.as_str() {
+        "poke" => (0..n).map(|_| message("shop", "note", 0)).collect(),
+        _ => vec![],
+    });
+    let mut number = 0;
+    let (bank, bank_seen) = each(move |e| match e.method.as_str() {
+        "poke" => {
+            number += 1;
+            vec![message("shop", "hello", number)]
+        }
+        _ => vec![],
+    });
+    assert!(broker.add_plugin("shop", Box::new(FailsAt { at: n, notes: 0 })));
+    assert!(broker.add_view("shop", view));
+    assert!(broker.add_plugin("bank", bank));
+    let (loads, started_seen) = (Rc::new(RefCell::new(0)), Seen::default());
+    let (count, seen) = (loads.clone(), started_seen.clone());
+    broker.set_loader(Box::new(move |app| {
+        anyhow::ensure!(app == "shop", "{app} has no client plugin");
+        *count.borrow_mut() += 1;
+        Ok(answering(seen.clone()))
+    }));
+    let started = || {
+        started_seen
+            .borrow()
+            .iter()
+            .map(|e| e.method.clone())
+            .collect::<Vec<_>>()
+    };
+    // One pass: the view's notifications, then the other plugin's request.
+    broker.notify("shop/view", "poke", vec![]);
+    broker.notify("bank", "poke", vec![]);
+    broker.pump();
+    let in_the_pass = (
+        *loads.borrow(),
+        broker.has("shop"),
+        answered(&bank_seen, 1),
+        started(),
+        of_a_pass(&broker),
+    );
+    poke(&mut broker, "bank");
+    let after_the_next = (*loads.borrow(), answered(&bank_seen, 2), started());
+    (in_the_pass, after_the_next)
+}
+
+/// NO MODULE IS STARTED IN A PASS AT AN ADDRESS THAT HAD ITS MOST OF WHAT
+/// OTHERS BEGIN FOR IT: its login could not be handed. A plugin that
+/// failed a delivery with two under its most begun for it is started
+/// again when it is addressed in that pass, and is handed its login and
+/// the request. With one under, it is started and handed its login, which
+/// is its most, and the request is refused in words. AT ITS MOST nothing
+/// is loaded, and the request is refused in words. In the next pass the
+/// request is answered in each case, by a start that was handed its
+/// login.
+#[test]
+fn no_module_is_started_in_a_pass_at_an_address_that_had_its_most_of_what_others_begin_for_it() {
+    let ok = vec![(OK.to_string(), String::new())];
+    let refused = vec![(ERROR.to_string(), no_more("shop"))];
+    let methods = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [MOST - 2, MOST - 1, MOST].map(addressed_after_it_failed),
+        [
+            (
+                (1, true, ok.clone(), methods(&["login", "hello"]), vec![]),
+                (1, ok.clone(), methods(&["login", "hello", "hello"])),
+            ),
+            (
+                (1, true, refused.clone(), methods(&["login"]), vec![]),
+                (1, ok.clone(), methods(&["login", "hello"])),
+            ),
+            (
+                (0, false, refused, vec![], vec![]),
+                (1, ok, methods(&["login", "hello"])),
+            ),
+        ]
     );
 }

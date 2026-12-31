@@ -348,26 +348,49 @@ pub const LOAD_PLUGIN: &str = "load_plugin";
 /// One more is refused: a module cannot have the broker keep without end
 /// what it sends to names that are being looked for.
 pub const MAX_LOAD_WAITS: usize = 64;
-/// THE MOST MESSAGES A MODULE IS HANDED IN ONE PASS. A pass is one call of
-/// [`Broker::pump`]: the messages modules send each other until every
-/// module waits for the client. The count is the broker's, by address (an
-/// app's plugin and its view each have their own), and begins again with
-/// each pass; what the host hands a module between two passes is not
-/// counted. One more message for a module that had its most is not
-/// delivered:
-///   - a REQUEST is refused to its sender in words; the module it was for
-///     lives and nothing it has open fails;
-///   - a REPLY (an answer, a failure, an item of a stream, the host's
-///     `held`) ends the module it was for, as a failed delivery does;
-///   - a NOTIFICATION is not delivered and the log says so with both
-///     addresses; a module that sent it to itself is ended, as for a reply.
-/// A module that was ended so is not started again in that pass. So a pass
-/// ends whatever modules send each other. A module need not be built on
-/// the library, so the broker's check is the check.
+/// THE MOST MESSAGES OF A KIND A MODULE IS HANDED IN ONE PASS. A pass is
+/// one call of [`Broker::pump`]: the messages modules send each other
+/// until every module waits for the client. The broker keeps TWO COUNTS an
+/// address (an app's plugin and its view each have their own), each from
+/// nothing at each pass, each with this one figure:
+///   - BEGUN: what others begin for it, a request or a notification;
+///   - ANSWERED: what answers a call of its own, an envelope with
+///     `in_reply_to` (an answer, a failure, an item of a stream, the
+///     host's `held`).
+/// What the host hands a module between two passes is in neither. One more
+/// than the figure of either is not delivered:
+///   - past BEGUN, a REQUEST is refused to its sender in words, and a
+///     NOTIFICATION is not delivered, which the log says with both
+///     addresses. The module they were for goes on and nothing it has open
+///     fails: A MODULE IS NEVER ENDED FOR WHAT OTHERS SEND IT. A module
+///     that sent the notification to itself is ended: that is its own
+///     doing;
+///   - past ANSWERED, the module is ended, as a failed delivery ends it:
+///     the answers are to its own calls. The refusal a sender is handed is
+///     an answer to its own call, and is counted as one.
+/// A module that was ended so is not started again in that pass, and none
+/// is started at an address whose BEGUN is at the figure: its login could
+/// not be handed. So a pass ends whatever modules send each other. A
+/// module need not be built on the library, so the broker's check is the
+/// check.
 pub const MAX_IN_A_PASS: u32 = 4096;
 
+/// What the broker counts while a pass runs, by address
+/// ([`MAX_IN_A_PASS`]).
+#[derive(Default)]
+struct Pass {
+    /// What others began for the address: requests and notifications.
+    begun: HashMap<String, u32>,
+    /// What answered the address's own calls: envelopes with
+    /// `in_reply_to`.
+    answered: HashMap<String, u32>,
+    /// The addresses whose module was ended for this pass.
+    stopped: std::collections::HashSet<String>,
+}
+
 /// What the sender of a request for `to` is told where `to` had its most
-/// in this pass ([`MAX_IN_A_PASS`]).
+/// of what others begin for it in this pass, or was ended for the pass
+/// ([`MAX_IN_A_PASS`]).
 fn no_more_requests(to: &str) -> String {
     failure(
         kind::HOST,
@@ -376,7 +399,8 @@ fn no_more_requests(to: &str) -> String {
 }
 
 /// The log's line for a notification of `from`'s that was not delivered:
-/// `to` had its most in this pass ([`MAX_IN_A_PASS`]).
+/// `to` had its most of what others begin for it in this pass, or was
+/// ended for the pass ([`MAX_IN_A_PASS`]).
 fn not_delivered(from: &str, to: &str) -> String {
     format!("{from} to {to}: not delivered: {MAX_IN_A_PASS} messages were for {to} in this pass")
 }
@@ -838,10 +862,10 @@ pub struct Broker {
     next_instance: u64,
     /// (sender's address, what it sent)
     queue: VecDeque<(String, Envelope)>,
-    /// While a pass runs ([`Broker::pump`]): how many messages each address
-    /// was handed in it ([`MAX_IN_A_PASS`]). None between passes: what the
-    /// host hands a module then is not counted.
-    pass: Option<HashMap<String, u32>>,
+    /// While a pass runs ([`Broker::pump`]): what each address was handed
+    /// in it ([`MAX_IN_A_PASS`]). None between passes: what the host hands
+    /// a module then is not counted.
+    pass: Option<Pass>,
     host_calls: Vec<HostCall>,
     outside: Vec<Outside>,
     /// Apps for which events to views also go outside (`psicl call` is the view).
@@ -1605,59 +1629,74 @@ impl Broker {
     }
 
     /// Counts one more message for `address` in the pass that runs, where
-    /// one runs. False, and nothing is counted, where the address had its
-    /// most ([`MAX_IN_A_PASS`]).
-    fn counted(&mut self, address: &str) -> bool {
+    /// one runs: an answer to a call of its own (`answer`), or what another
+    /// begins for it. False, and nothing is counted, where the address had
+    /// its most of that kind ([`MAX_IN_A_PASS`]).
+    fn counted(&mut self, address: &str, answer: bool) -> bool {
         let Some(pass) = self.pass.as_mut() else {
             return true;
         };
-        match pass.get_mut(address) {
+        let count = match answer {
+            true => &mut pass.answered,
+            false => &mut pass.begun,
+        };
+        match count.get_mut(address) {
             Some(handed) if *handed >= MAX_IN_A_PASS => false,
             Some(handed) => {
                 *handed += 1;
                 true
             }
             None => {
-                pass.insert(address.to_string(), 1);
+                count.insert(address.to_string(), 1);
                 true
             }
         }
     }
 
-    /// Whether `address` had its most in the pass that runs.
-    fn full(&self, address: &str) -> bool {
-        self.pass
-            .as_ref()
-            .and_then(|pass| pass.get(address))
-            .map_or(false, |handed| *handed >= MAX_IN_A_PASS)
+    /// Whether no module is started at `address` in the pass that runs:
+    /// its module was ended for this pass, or the address had its most of
+    /// what others begin for it, so that a new start's login could not be
+    /// handed.
+    fn not_started_in_this_pass(&self, address: &str) -> bool {
+        self.pass.as_ref().map_or(false, |pass| {
+            pass.stopped.contains(address)
+                || pass
+                    .begun
+                    .get(address)
+                    .map_or(false, |handed| *handed >= MAX_IN_A_PASS)
+        })
     }
 
-    /// `envelope` is one more message for the module at `address`, which
-    /// had its most in this pass ([`MAX_IN_A_PASS`]): it is not delivered.
+    /// `envelope` is one more message of its kind for the module at
+    /// `address` in this pass ([`MAX_IN_A_PASS`]): it is not delivered.
     fn one_more(&mut self, address: &str, envelope: Envelope) {
-        // A reply: the module it is for is ended.
+        // An answer to a call of its own: the module is ended.
         if envelope.in_reply_to.is_some() {
             return self.stop_for_the_pass(address);
         }
-        // A request: refused to its sender in words. The module lives.
+        // A request: refused to its sender in words. The module goes on.
         if envelope.request != 0 {
             return self.fail(envelope.request, &no_more_requests(address));
         }
-        // A notification: the log says so. A module that sent it to
-        // itself is ended.
+        // A notification: the log says so, and the module goes on. One it
+        // sent to itself ends it.
         self.log.push(not_delivered(&envelope.from, address));
         if envelope.from == address {
             self.stop_for_the_pass(address);
         }
     }
 
-    /// Ends the module at `address`, as after a failed delivery: it was
-    /// sent more than a pass hands a module ([`MAX_IN_A_PASS`]).
+    /// Ends the module at `address` for this pass, as after a failed
+    /// delivery: more than a pass hands a module answered its own calls,
+    /// or it sent itself more than a pass hands it ([`MAX_IN_A_PASS`]).
     fn stop_for_the_pass(&mut self, address: &str) {
         let Some(member) = self.members.get_mut(address) else {
             return;
         };
         member.dead = true;
+        if let Some(pass) = self.pass.as_mut() {
+            pass.stopped.insert(address.to_string());
+        }
         self.log.push(format!(
             "{address} stopped: more than {MAX_IN_A_PASS} messages were for it in one pass"
         ));
@@ -1673,7 +1712,8 @@ impl Broker {
     }
 
     /// Delivers to a member and queues what it sends in turn. In a pass a
-    /// member is handed at most [`MAX_IN_A_PASS`] messages.
+    /// member is handed at most [`MAX_IN_A_PASS`] answers to its own calls
+    /// and, apart, as many of what others begin for it.
     fn hand(&mut self, address: &str, envelope: Envelope) {
         let Some(member) = self.members.get(address) else {
             return;
@@ -1681,7 +1721,7 @@ impl Broker {
         if member.dead || member.instance != envelope.instance {
             return;
         }
-        if !self.counted(address) {
+        if !self.counted(address, envelope.in_reply_to.is_some()) {
             return self.one_more(address, envelope);
         }
         let Some(member) = self.members.get_mut(address) else {
@@ -2417,10 +2457,11 @@ impl Broker {
                     &format!("{to:?} is not an account's name"),
                 );
             }
-            // A module that had its most in this pass and stopped is not
-            // started again in it ([`MAX_IN_A_PASS`]): what is for it is
-            // one more, and nothing is loaded.
-            if self.full(&to) {
+            // No module is started in this pass where one was ended for
+            // it, or where the address had its most of what others begin
+            // for it ([`MAX_IN_A_PASS`]): what is for it is one more, and
+            // nothing is loaded.
+            if self.not_started_in_this_pass(&to) {
                 if envelope.request == 0 {
                     self.log.push(not_delivered(sender, &to));
                     return;
@@ -3486,10 +3527,10 @@ impl Broker {
             return None;
         }
         if !self.has(&fuel) {
-            // Its plugin had its most in this pass and stopped: it is not
-            // started again in it ([`MAX_IN_A_PASS`]), and the transaction
-            // goes on as it was.
-            if self.full(&fuel) {
+            // Its plugin is not started in this pass where it was ended
+            // for it, or had its most of what others begin for it
+            // ([`MAX_IN_A_PASS`]): the transaction goes on as it was.
+            if self.not_started_in_this_pass(&fuel) {
                 return Some(wait);
             }
             let loaded = match self.loader.as_mut() {
@@ -4122,10 +4163,11 @@ impl Broker {
     /// host's services that came up.
     ///
     /// ONE CALL IS ONE PASS, and it ends whatever modules send each other:
-    /// in a pass a module is handed at most [`MAX_IN_A_PASS`] messages,
-    /// counted from nothing at each call.
+    /// in a pass a module is handed at most [`MAX_IN_A_PASS`] answers to
+    /// its own calls and as many of what others begin for it, each counted
+    /// from nothing at each call.
     pub fn pump(&mut self) -> Vec<HostCall> {
-        self.pass = Some(HashMap::new());
+        self.pass = Some(Pass::default());
         while let Some((sender, envelope)) = self.queue.pop_front() {
             let Some(member) = self.members.get(&sender) else {
                 continue;
