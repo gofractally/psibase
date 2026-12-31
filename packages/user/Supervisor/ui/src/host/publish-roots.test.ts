@@ -342,6 +342,16 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect([await pressed(h, "chat"), [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([[UNKEPT, true, 0, 0], [], ROWS]);
     });
 
+    it.each([
+        ["the vault did not sign", { signs: { ok: false, code: "locked", message: "locked" } as AppKeySaid }, "vault-locked: this device's vault could not sign for the account just now: nothing was sent"],
+        ["the chain refused", { push: new Error("chain: refused") }, "chain: refused"],
+    ])("A REMOVE WHOSE SEND FAILED (%s), AND THE LIFT OF ITS HOLD FAILS TOO: the press fails with what the send failed with, the store's failure is no part of it, and the hold stands with the row still there", async (_why, world, words) => {
+        const h = made({ rows: ROWS, ...world });
+        failing(h, "release");
+        // (The vault was asked to sign once; no transaction was taken by the chain.)
+        expect([await pressed(h, "chat"), [...h.held], await keyRowsAsked("bob", undefined, false, h.doors)]).toEqual([[words, false, 0, 1], ["chat"], ROWS]);
+    });
+
     it("THE HOLD THAT CANNOT BE LIFTED FAILS THE PRESS ON A REMOVED APP ('Publish again') IN THAT SENTENCE: nothing is sent and the app stays listed as removed; once the store answers, the same press lifts it", async () => {
         const h = made({ rows: [{ app: "notes-x", kind: 1 }] });
         h.held.add("chat");
