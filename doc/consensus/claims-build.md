@@ -2184,8 +2184,9 @@ the Ethereum relayer. What holds them is not the same for all:
 - held by tests: the library (its readers against bytes; reading, signing and sending
   together against a played node), the parsing of `psibase`'s signing options, and
   `cargo-psibase`'s handing of them on to `psibase`;
-- compiled, and held by no test of signing: `burst-transfer` (it has no test),
-  `psibase-load` and `psibase-bank` (one test each, of another thing);
+- compiled, and held by no test of signing: `burst-transfer` (one test, of what is
+  printed of a push that a node refuses), `psibase-load` and `psibase-bank` (one test
+  each, of another thing);
 - compiled only (`cargo check`), no test run: the mining proxy, the relay's carrier, the
   Ethereum relayer;
 - not compiled: the deprecated bridge's relayer, changed alike (its manifest names a
