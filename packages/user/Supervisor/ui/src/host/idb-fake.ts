@@ -1,18 +1,43 @@
 // A FAKE of IndexedDB, for tests only (nothing a page loads imports this): as
-// much of it as the host's own stores and removers use (background-store.ts,
-// outside-store.ts, storage-keys.ts). Databases of object stores with
-// out-of-line keys; `get`, `count`, `put`, `delete`, `clear`, a cursor over
-// the keys in order, all of them or those in a range (`fakeKeyRange`), either
-// way round; a transaction, on one store or on several, that
-// completes when what was asked of it is done; `deleteDatabase`. A database
-// has a VERSION: an open at a higher one than it has runs `onupgradeneeded`
-// with the old version and a transaction on every store, and succeeds when
-// that transaction is done; an open at a lower one fails with a VersionError;
-// an open that names none takes the database as it is. Everything
-// answers a turn later, as the real one does, and a value is copied when it
-// is put. It has no indexes, no rollback and no other errors of its
-// own: it is not evidence of how a browser's IndexedDB behaves, only a place
-// for the code to run.
+// much of it as the host's own stores and removers use.
+//
+// WHO RUNS ON IT, in their tests: the store of the plugins' tables (tables.ts
+// with idb-table-reads.ts, its largest user: binary keys, bounded pages either
+// way round, the grouped reads, the step of a version); the log of what this
+// browser sent (signed-rows.ts); the lists of outside hosts and of background
+// sending (outside-store.ts, background-store.ts); and the removers of all of
+// them (storage-keys.ts).
+//
+// WHAT IT OFFERS. Databases of object stores with out-of-line keys. A key is
+// a number, a text, an ArrayBuffer (a view is kept as its own bytes) or a
+// list of those, and keys order as IndexedDB orders them: numbers, then
+// texts, then binary keys by their unsigned bytes, then lists member by
+// member. On a store: `get`; `getKey`, `getAllKeys` and `getAll`, of every
+// row or of a range, the last two with a count; `count`; `put`; `delete` of
+// one key; `clear`; a cursor with values (`openCursor`) or without
+// (`openKeyCursor`) over the keys in order, all of them or those in a range,
+// either way round, whose `continue` goes to the next key or on to a named
+// one. A range is `fakeKeyRange.bound`, and no more. A transaction, on one
+// store or on several, that completes when what was asked of it is done;
+// `deleteDatabase`. A database has a VERSION: an open at a higher one than it
+// has runs `onupgradeneeded` with the old version and a transaction on every
+// store, and succeeds when that transaction is done; an open at a lower one
+// fails with a VersionError; an open that names none takes the database as it
+// is, and makes one of version 1 with no store where there was none. A
+// connection says whether its database has a store of a name
+// (`objectStoreNames.contains`, and no more of that list). Everything answers
+// a turn later, as the real one does, and a value is copied when it is put
+// and when it is read.
+//
+// WHAT IT DOES NOT. No `getAllRecords` (the tables' pages run on their cursor
+// here), no indexes, no rollback, no keeping of one transaction's writes from
+// another's reads, no `versionchange` and no `blocked`. No request of it
+// fails but an open at a lower version, and `bound` takes bounds a browser
+// refuses; it throws, in words of its own, only where a transaction names a
+// store that is not there or that it is not on, or writes while read-only.
+// It is not evidence of how a browser's IndexedDB behaves, only a place for
+// the code to run (the tables on a browser's own IndexedDB:
+// e2e/tables.test.mts).
 type Row = { key: unknown; value: unknown };
 type Stores = Map<string, Row[]>;
 type Database = { version: number; stores: Stores };
@@ -172,6 +197,7 @@ export const fakeIndexedDb = () => {
                 request.result = {
                     version: to,
                     onversionchange: null,
+                    objectStoreNames: { contains: (store: string) => held.has(store) },
                     createObjectStore: (store: string) => void held.set(store, []),
                     transaction: (on: string | string[], mode = "readonly") => transaction(held, on, mode),
                     close: () => undefined,

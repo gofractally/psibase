@@ -28,9 +28,10 @@ const BOUNDED = "a 50-row page reads at most 51 values even deep in 50,000 rows"
 const ORDER = "both directions match pageOf, with gaps, bounds, the empty key and the neighbouring tables";
 const OWN_BYTES = "a stored row holds its own bytes only, key and value";
 const ONE_TURN = "a read, a write and a read issued in one turn: the second read sees the write";
+const STORE_TURN = "a read, a write and a read asked of the store in one turn: both reads are answered from before the write, and a read asked once the write was answered sees it";
 const COMBINED = "point reads issued in one turn are combined and give each its own row";
 const UPGRADE = "a database of version 1 is emptied by the step to version 2, and what is written after is kept";
-const ALL = [LOADED, REFUSED, LATE_ABORT, THROWN, BEFORE, CONNECTIONS, TABS, BOUNDED, ORDER, OWN_BYTES, ONE_TURN, COMBINED, UPGRADE];
+const ALL = [LOADED, REFUSED, LATE_ABORT, THROWN, BEFORE, CONNECTIONS, TABS, BOUNDED, ORDER, OWN_BYTES, ONE_TURN, STORE_TURN, COMBINED, UPGRADE];
 
 const FAULTS = {
     "no-reads-module": {
@@ -42,7 +43,7 @@ const FAULTS = {
     },
     "writes-without-match": {
         what: "a batch's writes are made when its checks have been read, whether they held or not",
-        plant: { file: "tables", from: "if (--pending === 0 && matches) write();", to: "if (--pending === 0) write();" },
+        plant: { file: "tables", from: "if (--unchecked === 0 && matches) write();", to: "if (--unchecked === 0) write();" },
         fails: [REFUSED, BEFORE, CONNECTIONS, TABS],
     },
     "write-per-transaction": {
@@ -57,7 +58,7 @@ const FAULTS = {
     },
     "writes-at-first-check": {
         what: "a batch's writes are made from the first check that holds, before the others are read",
-        plant: { file: "tables", from: "if (--pending === 0 && matches) write();", to: "if (matches) write();" },
+        plant: { file: "tables", from: "if (--unchecked === 0 && matches) write();", to: "if (matches) write();" },
         fails: [BEFORE, CONNECTIONS],
     },
     "check-in-its-own-transaction": {
@@ -82,6 +83,11 @@ const FAULTS = {
         plant: { file: "tables", from: "IDBKeyRange.bound(start, end, !!lower, !!upper)", to: "IDBKeyRange.bound(start, end, false, !!upper)" },
         fails: [BOUNDED, ORDER],
     },
+    "range-before-no-bytes": {
+        what: "a page before the key of no bytes asks IndexedDB for a range, which has equal bounds and an open end",
+        plant: { file: "tables", from: "const bounds = upper?.length === 0 ? undefined : IDBKeyRange.bound(start, end, !!lower, !!upper);", to: "const bounds = IDBKeyRange.bound(start, end, !!lower, !!upper);" },
+        fails: [ORDER],
+    },
     "copy-is-no-copy": {
         what: "a key or a row that is a slice of a larger buffer is stored as that slice",
         plant: { file: "tables", from: "return new Uint8Array(a);", to: "return a;" },
@@ -91,6 +97,11 @@ const FAULTS = {
         what: "a write does not close the group of reads before it: a read after it joins their transaction",
         plant: { file: "tables", from: "pending = undefined;\n        const writes", to: "const writes" },
         fails: [ONE_TURN],
+    },
+    "write-without-the-lock": {
+        what: "the store makes a write at once, where it is called, and does not hand it to the lock",
+        plant: { file: "tables", from: "return lock(", to: "return ((_name, run) => run())(" },
+        fails: [STORE_TURN],
     },
     "run-not-split": {
         what: "the combined read takes the values of one unbroken run, also across a key nobody asked for",
@@ -105,6 +116,11 @@ const FAULTS = {
     "upgrade-without-clear": {
         what: "the step to version 2 does not empty the store",
         plant: { file: "storage-keys", from: "else if (from < 2) open.transaction!.objectStore(ROWS).clear();", to: "else if (from < 2) open.transaction!.objectStore(ROWS);" },
+        fails: [UPGRADE],
+    },
+    "version-not-raised": {
+        what: "the store asks for version 1, so there is no step",
+        plant: { file: "storage-keys", from: "export const HOST_TABLES_VERSION = 2;", to: "export const HOST_TABLES_VERSION = 1;" },
         fails: [UPGRADE],
     },
 };

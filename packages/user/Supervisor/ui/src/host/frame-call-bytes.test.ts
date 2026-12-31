@@ -75,7 +75,8 @@ describe("the byte values of a page's call at the supervisor's frame (frame.ts)"
         expect(told[0].to).toBe(`https://shop.${NETWORK}`);
         expect(told[0].message).toEqual({ type: CLIENT_PLUGIN_MESSAGE, channel: "c", payload: { kind: "reply", id: 5, ok: true, json: `"${back.marker}00000000"`, beside: back } });
         expect(told[0].message.payload.beside.bytes[0]).toBe(first);
-        expect(told[0].transfer).toEqual([first.buffer]);
+        // (THAT buffer and no other: `toEqual` finds any two ArrayBuffers equal.)
+        expect(told[0].transfer.map((handed) => handed === first.buffer)).toEqual([true]);
         // A reply with nothing beside it hands nothing over.
         call.channel.send({ kind: "reply", id: 6, ok: true, json: "1" });
         await turns();
