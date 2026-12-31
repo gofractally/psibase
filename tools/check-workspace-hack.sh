@@ -9,8 +9,9 @@
 # once per target and not once per package. A hack crate goes stale whenever a member's
 # dependencies change; run this with --write in the same commit.
 #
-# Workspaces that stand alone and depend on `psibase` by path have the hack crate's list in
-# their own Cargo.lock; some are built with --locked (rust/node), so they are refreshed too.
+# Workspaces that stand alone and depend on a crate of the tree by path have that crate's
+# dependency list in their own Cargo.lock (the hack crate's list, or a library's own); some are
+# built with --locked (rust/node), so every such lock file is checked and refreshed too.
 #
 # Needs cargo-hakari (cargo install cargo-hakari --locked). Works offline.
 set -u
@@ -30,7 +31,6 @@ for w in rust packages packages/system packages/user; do
 done
 for lock in $(git ls-files '*Cargo.lock' | grep -vxE '(rust|packages|packages/system|packages/user)/Cargo.lock' | grep -v '^external/'); do
     d=$(dirname "$lock")
-    grep -q 'workspace-hack' "$lock" || continue
     (cd "$d" && cargo metadata --locked --offline --format-version 1 >/dev/null 2>&1) && continue
     # A copy is tried first: a workspace that does not resolve at all (a dependency of its
     # own is missing) is another matter and is only named.

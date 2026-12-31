@@ -10,7 +10,7 @@ use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::Applied;
 use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{method, Connection, MethodNumber, Page};
 use todo_client_plugin::__dispatcher as plugin;
 use todo_client_plugin::api::Item;
 
@@ -24,12 +24,12 @@ struct Host {
     /// The queries the plugin sent.
     queries: Vec<String>,
     /// The actions the plugin had submitted as transactions of its own.
-    submitted: Vec<String>,
+    submitted: Vec<MethodNumber>,
     /// The transaction the app that asks has open, as the host knows it by
     /// who asked; None: it opened none.
     asker_opened: Option<u64>,
     /// The actions it added to a transaction another app opened: (handle, method).
-    joined: Vec<(u64, String)>,
+    joined: Vec<(u64, MethodNumber)>,
     /// The events it sent to its views.
     events: Vec<String>,
     next: u64,
@@ -96,7 +96,7 @@ impl Host {
                         self.submitted
                             .extend(asked.actions.into_iter().map(|action| action.method));
                         psio::to_pssz(&Applied {
-                            id: "ab".repeat(32),
+                            id: Some([0xab; 32]),
                             block: None,
                             answers: None,
                         })
@@ -245,7 +245,10 @@ fn each_command_sends_one_action_says_what_it_did_and_tells_the_views() {
         "Removed item 1 from your to-do list"
     );
 
-    assert_eq!(host.submitted, ["add", "done", "remove"]);
+    assert_eq!(
+        host.submitted,
+        [method!("add"), method!("done"), method!("remove")]
+    );
     assert_eq!(host.events, ["changed", "changed", "changed"]);
 }
 
@@ -300,7 +303,7 @@ fn another_app_adds_an_item_only_into_its_own_transaction_and_is_told_what_it_ad
         psio::to_pssz(&("Collect the parcel".to_string(),)),
     ));
     assert_eq!(says, "Add \"Collect the parcel\" to your to-do list");
-    assert_eq!(host.joined, [(7, "add".to_string())]);
+    assert_eq!(host.joined, [(7, method!("add"))]);
     // Nothing was sent by this plugin: the other app submits, and the host
     // asks the person before it signs.
     assert!(host.submitted.is_empty());
@@ -344,7 +347,7 @@ fn the_one_line_commands_print_the_list_and_what_was_done() {
         added.lines,
         ["Added \"Water the plants\" to your to-do list"]
     );
-    assert_eq!(host.submitted, ["add"]);
+    assert_eq!(host.submitted, [method!("add")]);
 
     // The help names the account the app is deployed on, whatever it is.
     let help: Progress =

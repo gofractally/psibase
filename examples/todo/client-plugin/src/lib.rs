@@ -129,10 +129,7 @@ fn removing(id: u32) -> Change {
 async fn send(change: Change) -> Result<String> {
     signed_in()?;
     let mut transaction = host::transaction();
-    transaction.add(
-        change.action.method.to_string(),
-        change.action.rawData.to_vec(),
-    );
+    transaction.add(change.action.method, change.action.rawData.to_vec());
     transaction.submit().await?;
 
     // Every view of this app that is open hears that the list changed and
@@ -332,10 +329,7 @@ impl ApiHandler for Todo {
         // item's number, and the numbers are part of the private list.
         host::join_callers_transaction()
             .await?
-            .add(
-                change.action.method.to_string(),
-                change.action.rawData.to_vec(),
-            )
+            .add(change.action.method, change.action.rawData.to_vec())
             .await?;
         Ok(change.says)
     }
@@ -394,6 +388,7 @@ psibase_client_plugin::export! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use psibase_client_plugin::method;
 
     #[test]
     fn each_change_is_described_in_plain_words() {
@@ -423,9 +418,9 @@ mod tests {
 
     #[test]
     fn each_change_is_the_action_it_describes() {
-        assert_eq!(adding("Buy milk").unwrap().action.method.to_string(), "add");
-        assert_eq!(finishing(3).action.method.to_string(), "done");
-        assert_eq!(removing(3).action.method.to_string(), "remove");
+        assert_eq!(adding("Buy milk").unwrap().action.method, method!("add"));
+        assert_eq!(finishing(3).action.method, method!("done"));
+        assert_eq!(removing(3).action.method, method!("remove"));
     }
 
     #[test]

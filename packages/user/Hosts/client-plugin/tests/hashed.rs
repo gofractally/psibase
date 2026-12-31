@@ -20,6 +20,7 @@ use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::{method, MethodNumber};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 
@@ -134,8 +135,8 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(10) };
     /// The queries the plugin had the host ask, in order.
     static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// The actions the plugin had the host submit: (method, packed arguments).
-    static SUBMITTED: RefCell<Vec<(String, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    /// The actions the plugin had the host submit: (the method's number, packed arguments).
+    static SUBMITTED: RefCell<Vec<(MethodNumber, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn sign_in(user: &str) {
@@ -154,7 +155,7 @@ fn asked() -> Vec<String> {
     ASKED.with(|a| std::mem::take(&mut *a.borrow_mut()))
 }
 
-fn submitted() -> Vec<(String, Vec<u8>)> {
+fn submitted() -> Vec<(MethodNumber, Vec<u8>)> {
     SUBMITTED.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
@@ -205,7 +206,7 @@ fn call(registry: &Registry, method: &str, body: Vec<u8>) -> Result<Vec<u8>, Str
                         s.borrow_mut().extend(
                             a.actions
                                 .iter()
-                                .map(|action| (action.method.clone(), action.data.clone())),
+                                .map(|action| (action.method, action.data.clone())),
                         )
                     });
                     broker::reply(
@@ -213,7 +214,7 @@ fn call(registry: &Registry, method: &str, body: Vec<u8>) -> Result<Vec<u8>, Str
                         envelope.request,
                         OK,
                         psio::to_pssz(&psibase_client_plugin::host::Applied {
-                            id: "tx1".into(),
+                            id: Some([0x71; 32]),
                             ..Default::default()
                         }),
                     );
@@ -387,8 +388,8 @@ fn the_text_the_registry_gave_for_a_host_is_taken_where_a_host_is_named() {
     assert_eq!(sent.len(), 1);
     let cap: hosts::action_structs::setCap = psio::from_pssz(&sent[0].1).unwrap();
     assert_eq!(
-        (sent[0].0.as_str(), cap.host, cap.cap),
-        ("setCap", account(OTHER_HASHED), 100)
+        (sent[0].0, cap.host, cap.cap),
+        (method!("setCap"), account(OTHER_HASHED), 100)
     );
     // An account's list is asked for by the text of its number too.
     assert_eq!(

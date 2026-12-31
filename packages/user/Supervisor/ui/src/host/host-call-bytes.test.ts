@@ -9,6 +9,7 @@ import { type Beside, CALL_BYTES_MAX, CALL_BYTES_MAX_VALUES, isBeside, transferO
 import type { Outcome, Outside } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import { DOCK_APP } from "./origin";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 0));
 const none = (more: Partial<Outcome> = {}): Outcome => ({ error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0, ...more });
@@ -36,7 +37,7 @@ const made = (docked = false) => {
     inner.broker = broker;
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload), ...(docked ? { shell: DOCK_APP } : {}) } as Channel;
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload), ...(docked ? { shell: DOCK_APP } : {}) });
         inner.plugins.set(app, Promise.resolve(true));
         inner.channels.add(channel);
         return { channel, got };

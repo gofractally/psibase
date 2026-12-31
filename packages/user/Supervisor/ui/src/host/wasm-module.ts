@@ -25,16 +25,20 @@ const REQUIRED_EXPORTS = ["memory", "alloc", "deliver", "schema"];
 export class ModuleRefused extends Error {}
 
 /**
- * The version of the contract between a module and its client that this host
- * runs: `psibase_client_plugin::CONTRACT` (rust/psibase_client_plugin/src/lib.rs,
- * which says what makes it change). A module says the one it was built for
- * with its export `contract() -> u32`; a module without one is of version 1.
+ * THE CONTRACTS THIS HOST RUNS, between a module and its client: from
+ * `OLDEST_CONTRACT` up to `CONTRACT`, the newest. They are the library's two
+ * (rust/psibase_client_plugin/src/lib.rs, which says what makes the number
+ * change and what changed at each): its `CONTRACT` is the oldest run here
+ * and its `CONTRACT_STREAMS` the newest. rust/psicl/src/wasm.rs (`CONTRACTS`)
+ * runs the same two. A module says the one it was built for with its export
+ * `contract() -> u32`; a module without one is of version 1, which is older
+ * than any run here.
  */
-export const CONTRACT = 2;
+export const CONTRACT = 4;
 /** The contract from which a module answers a request more than once (`psibase_client_plugin::CONTRACT_STREAMS`): a live query is opened only on such a one. */
-export const CONTRACT_STREAMS = 2;
-/** The oldest contract this host still runs. */
-const OLDEST_CONTRACT = 1;
+export const CONTRACT_STREAMS = 4;
+/** The oldest contract this host still runs (`psibase_client_plugin::CONTRACT`). */
+const OLDEST_CONTRACT = 3;
 // The words of rust/psicl/src/wasm.rs (`BUILT_FOR_NEWER`, `BUILT_FOR_OLDER`), for this host.
 export const BUILT_FOR_NEWER = "it was built for a newer supervisor than the network's supervisor: the network's supervisor must be updated";
 export const BUILT_FOR_OLDER = "it was built for an older contract than the network's supervisor runs: ask the app's author for a new build";

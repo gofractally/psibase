@@ -17,6 +17,8 @@ import { type ConsentStores, type HostTransaction, checkSubmit } from "./consent
 import { type NotEntered, keyNeededOf, markKeyNeeded, markNotEntered, markSent, notEnteredOf, wasSent } from "./failure";
 import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitRequest, type Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { handedOut } from "../test/handed-out";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). What each end posts is also kept. */
 const pair = () => {
@@ -55,7 +57,7 @@ const setup = (sign: (r: SubmitRequest) => Promise<Submitted>, host?: (attached:
     const frame = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "lock-a" }, sign, async () => undefined, () => undefined);
     const got = new Map<Channel, Payload[]>();
     const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
-        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        const made: Channel = channelOf({ app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest });
         got.set(made, []);
         return made;
     };
@@ -80,7 +82,7 @@ describe("a submit the check refused because an app is not entered as the accoun
         });
         s.frame.attach(s.channel("shop", { page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "shop", method: "buy", data: new Uint8Array([1]) })], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error) => [e.message, notEnteredOf(e), keyNeededOf(e), wasSent(e)]);
         // What the host's side hears of each, in turn: the text, this mark, the vault's mark, whether it was sent.
         expect([await failedWith(), await failedWith(), await failedWith(), await failedWith()]).toEqual([
@@ -98,7 +100,7 @@ describe("a submit the check refused because an app is not entered as the accoun
         const s = setup(() => new Promise(() => undefined));
         s.frame.attach(s.channel("shop", { page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "shop", method: "buy", data: new Uint8Array([1]) }], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "shop", method: "buy", data: new Uint8Array([1]) })], confirm: false, app: "shop", origin: "shop", under: undefined, channel: at };
         const said = async (notEntered: unknown) => {
             const before = s.toFrameSeen.length;
             const failed = s.services().submit(request).then(() => undefined, (e: Error) => [e.message, "notEntered" in e ? (e as { notEntered?: unknown }).notEntered : "none"]);
@@ -126,8 +128,8 @@ describe("THE WHOLE WAY, as near to a browser as this folder's tests get", () =>
         /** As frame.ts `sign` makes the check again, where the key is reached: the page's app from the page's channel, this side's own stores. */
         const sign = async (request: SubmitRequest): Promise<Submitted> => {
             const transaction: HostTransaction = { actions: request.actions, confirm: request.confirm, under: request.under, ...(request.joined?.length ? { joined: request.joined } : {}), opener: request.app };
-            await checkSubmit(transaction, request.channel.app, "alice", frameStores, request.channel.shell);
-            return { id: "", block: 12, floor: 12 };
+            await checkSubmit(transaction, { name: request.channel.app, number: request.channel.number }, "alice", frameStores, request.channel.shell);
+            return { block: 12, floor: 12 };
         };
         /** (The host is made after the two ends it signs through: where it is, once it is.) */
         const where: { host?: ClientHost } = {};
@@ -173,7 +175,8 @@ describe("THE WHOLE WAY, as near to a browser as this folder's tests get", () =>
         // plugin joined: shop's own action and the wallet's, with the wallet's word that the person allowed it.
         inner.open.set(7, { channel: at, id: 7 });
         const args = { actions: [{ service: "shop", method: "buy", data: "010203" }, { service: "tokens", method: "transfer", data: "0405" }], evidence: null, evidence_by: null };
-        inner.hostCall({ id: 107, from: "shop", app: "shop", origin: "shop", root: 7, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, joined: [{ service: "tokens", how: "once" }] } as unknown as HostCall);
+        // (Handed over as the broker hands a transaction out, one packed record: ../test/handed-out.ts writes it.)
+        inner.hostCall(handedOut({ id: 107, from: "shop", app: "shop", origin: "shop", root: 7, own: true, method: "submit", json: JSON.stringify(args), notification: false, confirm: false, joined: [{ service: "tokens", how: "once" }] }));
         // The plugin is told the check's sentence, as it always was.
         expect(await until(() => answers.get(107))).toEqual({ method: "error", value: JOINED });
         // (The host's own check let it through: it was handed to the frame, which refused it and posted the mark.)

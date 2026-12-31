@@ -336,7 +336,8 @@ pub fn pem(der: &[u8]) -> String {
 // ------------------------------------------------------------ the host
 
 /// The id the host answers for the `nth` transaction it was handed (from
-/// 1), in hex as a host says one: each another.
+/// 1), as the plugin answers it to a view: the hex of its 32 bytes, each of
+/// them `nth`. Each another.
 pub fn transaction_id(nth: usize) -> String {
     format!("{nth:02x}").repeat(32)
 }
@@ -618,7 +619,7 @@ impl Host {
         }
         self.block += 1;
         let applied = host::Applied {
-            id: transaction_id(nth),
+            id: Some([nth as u8; 32]),
             block: match self.says_no_block {
                 true => None,
                 false => Host::stamp(self.block),

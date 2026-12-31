@@ -46,7 +46,6 @@ const made = (user: string, known: string[], over: Partial<HostDeps> = {}) => {
             origin: app,
             root: 7,
             notification: false,
-            confirm: false,
             method: "subscribe",
             json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } }),
         } as unknown as HostCall);

@@ -8,8 +8,9 @@
 import { describe, expect, it } from "vitest";
 
 import { keyNeededOf, markKeyNeeded } from "./failure";
-import type { Channel, ClientHost, Payload, SubmitRequest } from "./host";
+import type { Channel, ClientHost, Payload, SubmitRequest, Submitted } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). What the host posts is also kept (`toFrameSeen`). */
 const pair = () => {
@@ -30,7 +31,7 @@ const until = async <T>(there: () => T | undefined): Promise<T> => {
     throw new Error("it did not come");
 };
 
-const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }>) => {
+const setup = (sign: (r: SubmitRequest) => Promise<Submitted>) => {
     const attached: Channel[] = [];
     let services!: Parameters<Parameters<typeof serveHost>[0]>[1];
     const connect = serveHost(
@@ -46,7 +47,7 @@ const setup = (sign: (r: SubmitRequest) => Promise<{ id: string }>) => {
     const host = remoteHost(ports.frame, { t: "hello", user: "alice", token: "t", chain: "c", siblingTemplate: "https://x-app-placeholder.example/", lock: "lock-a" }, sign, async () => undefined, () => undefined);
     const got = new Map<Channel, Payload[]>();
     const channel = (app: string, rest: Partial<Channel> = {}): Channel => {
-        const made: Channel = { app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest };
+        const made: Channel = channelOf({ app, send: (payload: Payload) => void got.get(made)!.push(payload), ...rest });
         got.set(made, []);
         return made;
     };
@@ -63,7 +64,7 @@ describe("a submit the vault refused to sign, across the port", () => {
         });
         s.host.attach(s.channel("tokens", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "tokens", method: "send", data: new Uint8Array([1]) }], confirm: false, app: "tokens", origin: "tokens", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "tokens", method: "send", data: new Uint8Array([1]) })], confirm: false, app: "tokens", origin: "tokens", under: undefined, channel: at };
         const failedWith = () => s.services().submit(request).then(() => undefined, (e: Error) => [e.message, keyNeededOf(e)]);
         expect(await failedWith()).toEqual([LOCKED, { why: "locked" }]);
         expect(await failedWith()).toEqual(["needs-user: no key", { why: "no-key", enter: "rq.A_b~c-9" }]);
@@ -76,7 +77,7 @@ describe("a submit the vault refused to sign, across the port", () => {
         const s = setup(() => new Promise(() => undefined));
         s.host.attach(s.channel("tokens", { shell: "home", page: true }));
         const at = await until(() => s.attached[0]);
-        const request: SubmitRequest = { actions: [{ service: "tokens", method: "send", data: new Uint8Array([1]) }], confirm: false, app: "tokens", origin: "tokens", under: undefined, channel: at };
+        const request: SubmitRequest = { actions: [byNumber({ service: "tokens", method: "send", data: new Uint8Array([1]) })], confirm: false, app: "tokens", origin: "tokens", under: undefined, channel: at };
         const said = async (keyNeeded: unknown) => {
             const before = s.toFrameSeen.length;
             const failed = s.services().submit(request).then(() => undefined, (e: Error) => keyNeededOf(e));

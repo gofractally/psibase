@@ -8,6 +8,7 @@ import { type AppKeyRequest as VaultKeyRequest, type AppKeySaid, MAX_APP_ITEMS, 
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { type FromHost, type Port, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const EPH = "02" + "11".repeat(32);
@@ -39,7 +40,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withD
     /** The plugin of `app` asks, in a chain no page started (a subscription's update): root 0. */
     const ask = async (app: string, method: string, args: object, notification = false) => {
         const id = ++last;
-        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification, method, json: JSON.stringify(args) } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };
@@ -206,14 +207,14 @@ describe("from a host in the worker to a frame's vault", () => {
         const host = remoteHost(
             ports.frame,
             { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" },
-            async () => ({ id: "tx" }),
+            async () => ({}),
             async () => "t",
             () => undefined,
             undefined,
             // (What a vault's frame may say beside its answer is not carried to the host: only the four members.)
             async (account, r) => (asked.push({ account, request: r }), { ok: true, value: { secrets: [SECRET] }, extra: "dropped" } as AppKeySaid),
         );
-        host.attach({ app: "notes", send: () => undefined } as Channel);
+        host.attach(channelOf({ app: "notes", send: () => undefined }));
         await turns();
         expect(await services.appKeys(request)).toEqual({ ok: true, value: { secrets: [SECRET] }, code: undefined });
         expect(asked).toEqual([{ account: "bob", request }]);
@@ -230,8 +231,8 @@ describe("from a host in the worker to a frame's vault", () => {
         );
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
-        const plain = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({ id: "tx" }), async () => "t", () => undefined);
-        plain.attach({ app: "notes", send: () => undefined } as Channel);
+        const plain = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "", lock: "" }, async () => ({}), async () => "t", () => undefined);
+        plain.attach(channelOf({ app: "notes", send: () => undefined }));
         await turns();
         const request = appKeyRequest("app_sign", "notes", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] }) as AppKeyRequest;
         expect(await services.appKeys(request)).toMatchObject({ ok: false, code: "unavailable" });
@@ -289,7 +290,7 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         const through: (Channel | undefined)[] = [];
         const v = says();
         const host = new ClientHost({ user: "bob", chain: "c0ffee", appKeys: async (request: VaultKeyRequest, channel?: Channel) => (through.push(channel), v.ask(request)), now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
-        const page = { app: "notes", send: () => undefined } as Channel;
+        const page = channelOf({ app: "notes", send: () => undefined });
         const stores = (host as unknown as { stores(channel: Channel): { ownKeys(user: string, app: string): Promise<unknown> } }).stores(page);
         expect(await stores.ownKeys("bob", "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB, roots: ROOTS });
         expect(through).toEqual([page, page, page, page]);
@@ -314,8 +315,8 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         const frame = async (name: string, app: string) => {
             const ports = memoryPorts();
             connect(ports.host as Port<ToHost, FromHost>);
-            const host = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" }, async () => ({ id: "tx" }), async () => "t", () => undefined, undefined, async (account, r) => (asked.push(`${name} ${account} ${r.op}`), { ok: true, value: { firstContact: FIRST } }));
-            host.attach({ app, send: () => undefined } as Channel);
+            const host = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" }, async () => ({}), async () => "t", () => undefined, undefined, async (account, r) => (asked.push(`${name} ${account} ${r.op}`), { ok: true, value: { firstContact: FIRST } }));
+            host.attach(channelOf({ app, send: () => undefined }));
             await turns();
         };
         await frame("first", "notes");
@@ -325,7 +326,7 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         expect(await services.appKeys({ op: "ks/account-keys" }, pages[0])).toMatchObject({ ok: true });
         expect(asked).toEqual(["second bob ks/account-keys", "first bob ks/account-keys"]);
         // A page no frame has (it went): not another frame's vault in its place.
-        expect(await services.appKeys({ op: "ks/account-keys" }, { app: "notes", send: () => undefined } as Channel)).toEqual({ ok: false, code: "unavailable" });
+        expect(await services.appKeys({ op: "ks/account-keys" }, channelOf({ app: "notes", send: () => undefined }))).toEqual({ ok: false, code: "unavailable" });
         expect(asked.length).toBe(2);
     });
 });

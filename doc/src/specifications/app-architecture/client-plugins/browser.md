@@ -118,9 +118,16 @@ already done so (`src/legacy-start.ts`).
 signs with one key its record holds (`auth-sig`) or with none (`auth-any`). How the
 account signs is read from the chain, with nothing a plugin said (`host/how-signed.ts`).
 
-1. The broker coordinates the actions and enforces permissions. It does not sign.
+1. The broker coordinates the actions and enforces permissions. It does not sign. It
+   hands the host the transaction as one packed record (`SubmitCall`,
+   `rust/psibase_broker/src/broker.rs`), and as nothing else: the actions, the evidence,
+   and every word of the broker's that a host decides by. Each account and each method in
+   it is a number. The host reads the record strictly, once (`host/transaction.ts`,
+   `callOf`); bytes that are not exactly that record are refused, in the host's words.
 2. `Supervisor.hostSubmit` applies the [signing checks](signing.md), which answer the
-   exact list of actions that may be signed.
+   exact list of actions that may be signed. The checks compare the record's numbers
+   (`host/consent.ts`): a name is made of a number only for a sentence, and to ask a
+   store that is kept by name.
 3. The host reads the chain's head, once, and has the `psibase` library's maker make
    the transaction of that list for it: the header with the account's next sequence,
    the budget its claims state, the id, and the 32 bytes a key signs. The maker is
@@ -136,7 +143,10 @@ account signs is read from the chain, with nothing a plugin said (`host/how-sign
 6. The maker packs the record that is pushed. The host holds it to what was checked,
    claim for claim and proof for proof, and pushes it, under the token the legacy
    plugin's push went out under (the user's for the app, or the guest's); the maker
-   reads the node's answer (the library's reader of a refusal).
+   reads the node's answer (the library's reader of a refusal). What became of the
+   transaction goes back to the broker as one packed record (`Applied`, by the module's
+   `host_applied`), each member there or not: the transaction's id, the number of the
+   block it was applied in, and what the submitting plugin's own actions answered.
 
 No function of the legacy `transact` plugin is called for such a transaction, and no
 plugin stands between the check and the signature. What the frame still asks the
@@ -162,7 +172,9 @@ requests a signature from the vault frame; it receives no private key.
 `host/session-reader.ts` and `host/token-reader.ts` read sessions, not signing keys.
 
 - _What stands between a page and the key_ (`host/frame.ts`, then `Supervisor.hostSubmit`):
-  the page's app is read from the origin of the window that posted, never from a message;
+  the page's app is read from the origin of the window that posted, never from a message,
+  and is numbered where it is read (`host/origin.ts`, `appOf`: the name with its account's
+  number, which is what the record's numbers are compared with);
   the broker writes each action's service as the plugin's own that added it, and marks a
   transaction that crosses apps as needing confirmation; the frame applies the
   [signing checks](signing.md) and refuses transactions needing confirmation
@@ -173,8 +185,9 @@ requests a signature from the vault frame; it receives no private key.
   only for a page that has a call of its own open, it goes to the frame that owns that
   page and to no other frame, and if that frame is gone it is refused, not sent elsewhere.
   The broker says which of the calls the host started a transaction answers
-  (`HostCall.root`), and the host knows which page made that call, so two tabs of one app
-  in the middle of a command each get their own. A transaction with no page's call at its
+  (`root` in the transaction's record, compared whole), and the host knows which page made
+  that call, so two tabs of one app in the middle of a command each get their own. A
+  transaction with no page's call at its
   root (one a plugin starts of its own accord, from an event or a timer) is refused,
   with one exception the user switches on for one app at a time, off by default: the
   app's own plugin's `submit_under` of the app's own service's actions, while a page of

@@ -372,9 +372,11 @@ async fn shown(token: u32, units: u64) -> Result<(String, String)> {
     })
 }
 
+/// The transaction's id as a receipt shows it (hex; nothing where the
+/// host states none) and the block it was applied in.
 fn receipt_of(applied: &host::Applied) -> (String, u32) {
     (
-        applied.id.clone(),
+        applied.id.map(|id| logic::hex(&id)).unwrap_or_default(),
         applied.block.as_ref().map_or(0, |block| block.number),
     )
 }
@@ -997,7 +999,7 @@ impl ApiHandler for Bridge {
             wrapped || facts.opened,
         );
         for action in ours {
-            if action.service == logic::BRIDGE {
+            if action.service == logic::BRIDGE_ACCOUNT {
                 tx.add(action.method, action.data).await?;
                 continue;
             }

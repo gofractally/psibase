@@ -53,7 +53,9 @@ pub mod query;
 
 use api::{ApiHandler, Applied, Created, KeyInfo, Pending, Status};
 use psibase_client_plugin::live::Live;
-use psibase_client_plugin::{envelope, host, kind, AccountNumber, Error, Result};
+use psibase_client_plugin::{
+    envelope, host, kind, method, AccountNumber, Error, MethodNumber, Result,
+};
 use std::cell::RefCell;
 
 struct AuthSig;
@@ -457,6 +459,13 @@ fn own_view_only() -> Result<()> {
 
 // ------------------------------------------------ what a partner answers
 
+/// A transaction's id as the view reads it: the 32 bytes in hex, and no
+/// text where the host was told no id.
+fn id_text(id: Option<[u8; 32]>) -> String {
+    id.map(|id| id.iter().map(|b| format!("{b:02x}")).collect())
+        .unwrap_or_default()
+}
+
 /// The packed arguments of one of the five actions of a recovery partner:
 /// the account's number, and the id of the set of new keys in the two
 /// actions that name one (`unfreeze`, `rejectRecovery`).
@@ -487,7 +496,7 @@ pub fn partner_arguments(account: u64, set: Option<u32>) -> Vec<u8> {
 /// WHO SENDS IT is not this function's to say. The transaction is handed
 /// to the host by `submit`, the call for an action of the plugin's own
 /// service as the signed-in account: an action as a plugin hands it over
-/// has a name and arguments, and the host names the sender. The chain
+/// has its method's number and arguments, and the host names the sender. The chain
 /// refuses a sender that is not the account's recovery partner; no list
 /// is read here to guess whether it will (an account cannot be its own
 /// recovery partner, so the signed-in account's own is always refused
@@ -509,7 +518,7 @@ pub fn partner_arguments(account: u64, set: Option<u32>) -> Vec<u8> {
 /// that block then finds them read. Nothing is put into what is held (no
 /// answer says `pending`), and a failure marks nothing: it is handed on as
 /// the host said it, with its kind (`chain`: the service's own sentence).
-async fn partner_action(action: &str, account: &str, set: Option<u32>) -> Result<Applied> {
+async fn partner_action(action: MethodNumber, account: &str, set: Option<u32>) -> Result<Applied> {
     own_view_only()?;
     signed_in()?;
     let number = AccountNumber::from_text(account)
@@ -530,7 +539,7 @@ async fn partner_action(action: &str, account: &str, set: Option<u32>) -> Result
         block,
     );
     Ok(Applied {
-        transaction: applied.id,
+        transaction: id_text(applied.id),
         block,
     })
 }
@@ -706,7 +715,7 @@ async fn new_account(name: String, owner_key: &str, active_key: &str) -> Result<
     };
     let mut transaction = host::transaction();
     transaction.add(
-        "newAccount",
+        method!("newAccount"),
         new_account_arguments(
             number,
             KeySpec::of(owner.into_spki()),
@@ -739,7 +748,7 @@ async fn new_account(name: String, owner_key: &str, active_key: &str) -> Result<
     );
     Ok(Created {
         account: name,
-        transaction: applied.id,
+        transaction: id_text(applied.id),
         block,
     })
 }
@@ -809,23 +818,23 @@ impl ApiHandler for AuthSig {
     }
 
     async fn confirm(&self, account: String) -> Result<Applied> {
-        partner_action("confirm", &account, None).await
+        partner_action(method!("confirm"), &account, None).await
     }
 
     async fn reject(&self, account: String) -> Result<Applied> {
-        partner_action("reject", &account, None).await
+        partner_action(method!("reject"), &account, None).await
     }
 
     async fn end_pause(&self, account: String) -> Result<Applied> {
-        partner_action("endPause", &account, None).await
+        partner_action(method!("endPause"), &account, None).await
     }
 
     async fn unfreeze(&self, account: String, request_id: u32) -> Result<Applied> {
-        partner_action("unfreeze", &account, Some(request_id)).await
+        partner_action(method!("unfreeze"), &account, Some(request_id)).await
     }
 
     async fn reject_recovery(&self, account: String, request_id: u32) -> Result<Applied> {
-        partner_action("rejectRecovery", &account, Some(request_id)).await
+        partner_action(method!("rejectRecovery"), &account, Some(request_id)).await
     }
 
     async fn new_account(
@@ -887,7 +896,7 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

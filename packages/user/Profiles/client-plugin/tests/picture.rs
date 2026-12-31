@@ -10,6 +10,7 @@ mod common;
 use common::Host;
 use profiles_client_plugin::api::Profile;
 use psibase_client_plugin::envelope::{Envelope, ERROR, OK};
+use psibase_client_plugin::method;
 
 trait Pictures {
     fn set_picture(&mut self, image: &[u8], content_type: &str) -> Envelope;
@@ -47,7 +48,7 @@ fn a_picture_is_one_transaction_of_upload_avatar_with_its_bytes() {
     assert_eq!(id, "cd".repeat(32));
     assert_eq!(host.submitted.len(), 1);
     assert_eq!(host.submitted[0].len(), 1);
-    assert_eq!(host.submitted[0][0].method, "uploadAvatar");
+    assert_eq!(host.submitted[0][0].method, method!("uploadAvatar"));
     // (PNG is 0 in the service's list of picture kinds.) The bytes are the
     // bytes handed over, every one: also those that are no text.
     assert_eq!(
@@ -113,7 +114,7 @@ fn taking_the_picture_away_is_one_transaction_of_remove_avatar_and_the_profile_h
     assert_eq!(id, "cd".repeat(32));
     assert_eq!(host.submitted.len(), 1);
     assert_eq!(host.submitted[0].len(), 1);
-    assert_eq!(host.submitted[0][0].method, "removeAvatar");
+    assert_eq!(host.submitted[0][0].method, method!("removeAvatar"));
     assert_eq!(host.submitted[0][0].data, psio::to_pssz(&()));
     // Held as of the block it was applied in (the node here still says there is one: it is not asked).
     assert_eq!(host.mine().avatar, "");
@@ -172,7 +173,7 @@ fn a_chosen_file_is_read_from_the_host_and_is_one_transaction_of_upload_avatar()
     assert_eq!(host.file_reads, vec![(100, 0, 5000)]);
     assert_eq!(host.submitted.len(), 1);
     assert_eq!(host.submitted[0].len(), 1);
-    assert_eq!(host.submitted[0][0].method, "uploadAvatar");
+    assert_eq!(host.submitted[0][0].method, method!("uploadAvatar"));
     assert_eq!(host.submitted[0][0].data, psio::to_pssz(&(file, 0u8)));
     // Held as the page's own picture is: the profile that is held has it.
     assert_eq!(host.mine().avatar, "/avatar/alice");

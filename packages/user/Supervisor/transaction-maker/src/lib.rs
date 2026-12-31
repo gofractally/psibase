@@ -6,23 +6,35 @@
 //! node's answer to a push. Nothing here holds a key or sees a signature
 //! made: the host hands the 32 bytes to the vault and brings the proof back.
 //!
-//! One function, [`call`], by name with JSON arguments and a JSON answer:
-//! `{"ok": ...}` or `{"error": "<why, in words>"}`. Bytes are lower-case
-//! hex; a number of 64 bits (an account, a method) is decimal text.
+//! What a transaction is made of crosses as PACKED RECORDS, the chain's own
+//! where the chain has one: an action is [`psibase::Action`] (three numbers
+//! and its bytes), a claim is [`psibase::Claim`]. No number is written as
+//! text and no bytes as hex.
 //!
 //! ```text
-//! toSign    { head, actions, claims, sequenced }  ->  { packed, id, signedHash, sequence }
-//!     head       the body of the node's answer to GET /common/tapos/head, as it came
-//!     actions    [{ sender, service, method, rawData }]
-//!     claims     [{ verifier, rawData }]   complete, in the order their proofs are given
-//!     sequenced  { kept }: a sequenced transaction of the first sender, `kept` the last
-//!                sequence this host signed for that account (null: none);
-//!                null: a hash-mode transaction
-//!     packed     the packed transaction;  id: its SHA-256
-//!     signedHash what a key signs: handed to a signer as it is
-//!     sequence   the sequence the header holds (null in hash mode): what the host remembers
-//! signed    { packed, proofs }  ->  { signed }
+//! to_sign   ToSign { head, actions, claims, sequenced }  ->  MadeOrNot
+//!     head        the body of the node's answer to GET /common/tapos/head, as it came
+//!     actions     the chain's actions
+//!     claims      the chain's claims: complete, in the order their proofs are given
+//!     sequenced   { kept }: a sequenced transaction of the first sender, `kept` the last
+//!                 sequence this host signed for that account (none: none);
+//!                 none: a hash-mode transaction
+//!     Made { packed, id, signed_hash, sequence }, or the words why nothing was made
+//!     packed      the packed transaction;  id: its SHA-256
+//!     signed_hash what a key signs: handed to a signer as it is
+//!     sequence    the sequence the header holds (none in hash mode): what the host remembers
+//! signed    ToPush { packed, proofs }  ->  SignedOrNot
 //!     the packed signed transaction as it is pushed: one proof for each claim, in order
+//! ```
+//!
+//! What is asked is read STRICTLY: bytes that are not exactly one such
+//! record in its one packed form make nothing.
+//!
+//! The node's answer to a push is JSON, so its reader is asked by name with
+//! JSON ([`call`]) and answers `{"ok": ...}` or `{"error": "<why, in
+//! words>"}`; bytes in that answer are lower-case hex.
+//!
+//! ```text
 //! answered  { status, body }    ->  { applied, words, step, refusal, sequenceLast }
 //!     the node's answer to a push that waits for its block (`wait_for=block`)
 //!     applied       it is in a block
@@ -35,9 +47,7 @@
 //! ```
 
 use psibase::refusal::{Cause, Refusal};
-use psibase::{
-    AccountNumber, Action, Claim, MethodNumber, SignFor, SigningHead, Tapos, Transaction,
-};
+use psibase::{Action, Checksum256, Claim, SignFor, SigningHead, Tapos, Transaction};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,93 +59,83 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn unhex(digits: &str, what: &str) -> Result<Vec<u8>, String> {
-    let not_hex = || format!("{what} is not hex");
-    if digits.len() % 2 != 0 || !digits.is_ascii() {
-        return Err(not_hex());
-    }
-    (0..digits.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).map_err(|_| not_hex()))
-        .collect()
-}
-
-fn number(text: &str, what: &str) -> Result<u64, String> {
-    text.parse()
-        .map_err(|_| format!("{what} is not a number of 64 bits in decimal"))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ActionAsked {
-    pub sender: String,
-    pub service: String,
-    pub method: String,
-    pub raw_data: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ClaimAsked {
-    pub verifier: String,
-    pub raw_data: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A sequenced transaction of the first sender. `kept`: the last sequence
+/// this host signed for that account; None: it signed none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct Sequenced {
     pub kept: Option<u32>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToSignAsked {
-    pub head: String,
-    pub actions: Vec<ActionAsked>,
-    pub claims: Vec<ClaimAsked>,
+/// What [`to_sign`] is asked.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct ToSign {
+    /// The body of the node's answer to GET /common/tapos/head, as it came.
+    pub head: Vec<u8>,
+    pub actions: Vec<Action>,
+    /// Complete, in the order their proofs are given.
+    pub claims: Vec<Claim>,
+    /// None: a hash-mode transaction.
     pub sequenced: Option<Sequenced>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// A transaction as it is signed.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
 pub struct Made {
-    pub packed: String,
-    pub id: String,
-    pub signed_hash: String,
+    /// The packed transaction: what is sent, and what the id is of.
+    pub packed: Vec<u8>,
+    pub id: Checksum256,
+    /// What a key signs: handed to a signer as it is.
+    pub signed_hash: Checksum256,
+    /// The sequence the header holds; None in hash mode.
     pub sequence: Option<u32>,
+}
+
+/// [`to_sign`]'s answer as it crosses: the transaction, or why none was
+/// made, in words.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub enum MadeOrNot {
+    Made(Made),
+    Refused(String),
+}
+
+/// What [`signed`] is asked: a packed transaction and one proof for each of
+/// its claims, in the claims' order.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub struct ToPush {
+    pub packed: Vec<u8>,
+    pub proofs: Vec<Vec<u8>>,
+}
+
+/// [`signed`]'s answer as it crosses: the record that is pushed, or why
+/// there is none, in words.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+pub enum SignedOrNot {
+    Signed(Vec<u8>),
+    Refused(String),
+}
+
+/// Exactly one packed `T`: bytes that read as one and pack again to
+/// themselves. A second way of writing a record is refused, so that what is
+/// signed was never read two ways.
+fn exactly<T>(bytes: &[u8]) -> Result<T, String>
+where
+    T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+{
+    let cannot = "the transaction maker cannot read what it was asked";
+    let value = psio::from_pssz::<T>(bytes).map_err(|why| format!("{cannot}: {why}"))?;
+    if psio::to_pssz(&value) != bytes {
+        return Err(format!("{cannot}: it is not in the one packed form"));
+    }
+    Ok(value)
 }
 
 /// The transaction of exactly these actions and claims, as it is signed for
 /// the head: a sequenced transaction's sequence is the library's next one
 /// after `kept` ([`Tapos::sequence_after_kept`]); the budget, the id and
 /// what the key signs are [`psibase::to_sign`]'s.
-pub fn to_sign(asked: ToSignAsked) -> Result<Made, String> {
-    let head = SigningHead::of_packed(&unhex(&asked.head, "the head")?)
+pub fn to_sign(asked: ToSign) -> Result<Made, String> {
+    let head = SigningHead::of_packed(&asked.head)
         .map_err(|why| format!("the node's answer is no head to sign for: {why}"))?;
-    let actions = asked
-        .actions
-        .iter()
-        .map(|action| {
-            Ok(Action {
-                sender: AccountNumber::new(number(&action.sender, "an action's sender")?),
-                service: AccountNumber::new(number(&action.service, "an action's service")?),
-                method: MethodNumber::new(number(&action.method, "an action's method")?),
-                rawData: unhex(&action.raw_data, "an action's data")?.into(),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let claims = asked
-        .claims
-        .iter()
-        .map(|claim| {
-            Ok(Claim {
-                verifier: unhex(&claim.verifier, "a claim's verifier")?
-                    .try_into()
-                    .map_err(|_| "a claim's verifier is not 32 bytes".to_string())?,
-                rawData: unhex(&claim.raw_data, "a claim's data")?.into(),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
     let sequence = asked
         .sequenced
         .map(|sequenced| Tapos::sequence_after_kept(head.headTime.ticks(), sequenced.kept));
@@ -145,41 +145,39 @@ pub fn to_sign(asked: ToSignAsked) -> Result<Made, String> {
     };
     let transaction = Transaction {
         tapos,
-        actions,
-        claims,
+        actions: asked.actions,
+        claims: asked.claims,
     };
     let made =
         psibase::to_sign(transaction, &SignFor::block(&head)).map_err(|why| why.to_string())?;
     Ok(Made {
-        packed: hex(&made.packed),
-        id: hex(&made.id),
-        signed_hash: hex(&made.signed_hash),
+        packed: made.packed,
+        id: made.id,
+        signed_hash: made.signed_hash,
         sequence,
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SignedAsked {
-    pub packed: String,
-    pub proofs: Vec<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Signed {
-    pub signed: String,
-}
-
 /// The record that is pushed ([`psibase::signed_transaction`]).
-pub fn signed(asked: SignedAsked) -> Result<Signed, String> {
-    let proofs = asked
-        .proofs
-        .iter()
-        .map(|proof| unhex(proof, "a proof"))
-        .collect::<Result<Vec<_>, String>>()?;
-    let packed = unhex(&asked.packed, "the packed transaction")?;
-    Ok(Signed {
-        signed: hex(&psibase::signed_transaction(packed, proofs)),
+pub fn signed(asked: ToPush) -> Vec<u8> {
+    psibase::signed_transaction(asked.packed, asked.proofs)
+}
+
+/// [`to_sign`] as it crosses: one packed [`ToSign`] in, one packed
+/// [`MadeOrNot`] out.
+pub fn to_sign_packed(asked: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&match exactly::<ToSign>(asked).and_then(to_sign) {
+        Ok(made) => MadeOrNot::Made(made),
+        Err(words) => MadeOrNot::Refused(words),
+    })
+}
+
+/// [`signed`] as it crosses: one packed [`ToPush`] in, one packed
+/// [`SignedOrNot`] out.
+pub fn signed_packed(asked: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&match exactly::<ToPush>(asked) {
+        Ok(asked) => SignedOrNot::Signed(signed(asked)),
+        Err(words) => SignedOrNot::Refused(words),
     })
 }
 
@@ -313,11 +311,10 @@ fn answer<A: DeserializeOwned, R: Serialize>(
     serde_json::to_value(function(asked)?).map_err(|e| e.to_string())
 }
 
-/// The function `name` of the list above with the JSON `asked`.
+/// The function `name` that is asked with JSON (`answered`) with the JSON
+/// `asked`. What makes a transaction is not asked this way.
 pub fn call(name: &str, asked: &str) -> String {
     let done = match name {
-        "toSign" => answer(asked, to_sign),
-        "signed" => answer(asked, signed),
         "answered" => answer(asked, answered),
         other => Err(format!("the transaction maker has no function `{other}`")),
     };

@@ -8,5 +8,15 @@ edition.workspace = true
 description = "Psibase name conversion functions"
 license.workspace = true
 
+# A LEAF ON PSIO ALONE, and outside the workspace-hack set
+# (.config/hakari.toml, final-excludes): a client plugin, the broker and the
+# vault link it for wasm, where the shared dependency set is refused.
 [dependencies]
-psibase-rust-workspace-hack.workspace = true
+psio.workspace = true
+# Only with the feature below: the scalar attribute names the crate itself.
+async-graphql = { workspace = true, optional = true }
+
+[features]
+default = []
+# AccountNumber and MethodNumber as async-graphql scalars (a query service).
+async-graphql = ["psio/async-graphql", "dep:async-graphql"]

@@ -11,6 +11,7 @@
 //! (as `verify-sig` was: no package holds code under it), or a verifier of
 //! the table missing from the list, so that evidence could name it.
 
+use psibase_client_plugin::account;
 use psibase_client_plugin::host::KEY_VERIFIERS;
 
 #[test]
@@ -34,7 +35,7 @@ fn the_runtimes_key_verifiers_are_the_tables_and_no_other() {
 
     // What checks sums of BLS keys is not a verifier of account keys, and
     // the name nothing holds code under is gone.
-    for not_one in ["verify-bls", "verify-sig"] {
+    for not_one in [account!("verify-bls"), account!("verify-sig")] {
         assert!(!KEY_VERIFIERS.contains(&not_one), "{not_one}");
     }
 }

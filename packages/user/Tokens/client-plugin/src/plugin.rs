@@ -680,7 +680,7 @@ async fn commands(did: Said, what: String, actions: Vec<psibase::Action>) -> Res
     let request = state::request_asked(what).await?;
     let mut transaction = host::transaction();
     for action in actions {
-        transaction.add(action.method.to_string(), action.rawData.to_vec());
+        transaction.add(action.method, action.rawData.to_vec());
     }
     let outcome = transaction.submit().await;
     finished(request, outcome, Some(did)).await
@@ -750,7 +750,7 @@ fn receipt(request: u64, applied: host::Applied, done: Option<Said>) -> Receipt 
     Receipt {
         request,
         block,
-        transaction: applied.id,
+        transaction: state::id_text(&applied),
         text: done
             .as_ref()
             .map(|said| show::receipt_text(&said.text, block)),
@@ -795,13 +795,12 @@ async fn add_allowed(
     action: psibase::Action,
     how: host::Allowed,
 ) -> Result<()> {
-    tx.add_allowed(action.method.to_string(), action.rawData.to_vec(), how)
+    tx.add_allowed(action.method, action.rawData.to_vec(), how)
         .await
 }
 
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
-    tx.add(action.method.to_string(), action.rawData.to_vec())
-        .await
+    tx.add(action.method, action.rawData.to_vec()).await
 }
 
 /// The other app whose plugin is calling, for its own page
@@ -3923,8 +3922,8 @@ impl ApiHandler for Tokens {
         ))
         .await?;
         let mut transaction = host::transaction();
-        transaction.add(offer.method.to_string(), offer.rawData.to_vec());
-        transaction.add(transfer.method.to_string(), transfer.rawData.to_vec());
+        transaction.add(offer.method, offer.rawData.to_vec());
+        transaction.add(transfer.method, transfer.rawData.to_vec());
         let outcome = transaction.submit().await;
         let did = Said::plain(format!(
             "The sub-account {name} holds {}{}",
@@ -4170,10 +4169,10 @@ impl ApiHandler for Tokens {
         ))
         .await?;
         let mut transaction = host::transaction();
-        transaction.add(open.method.to_string(), open.rawData.to_vec());
+        transaction.add(open.method, open.rawData.to_vec());
         if !order {
             let withdraw = Service::pack().setOrder(token, Address::of(&addr), false, None);
-            transaction.add(withdraw.method.to_string(), withdraw.rawData.to_vec());
+            transaction.add(withdraw.method, withdraw.rawData.to_vec());
         }
         let outcome = transaction.submit().await;
         let did = done(
@@ -5193,7 +5192,7 @@ impl ApiHandler for Tokens {
         );
         let request = state::request_asked(what.clone()).await?;
         let mut transaction = host::transaction();
-        transaction.add(action.method.to_string(), action.rawData.to_vec());
+        transaction.add(action.method, action.rawData.to_vec());
         // Nobody is asked: what the user allowed this app is the check.
         let outcome = transaction.submit_under(what).await;
         finished(request, outcome, None).await

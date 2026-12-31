@@ -26,8 +26,8 @@
 
 pub mod kept;
 
-use crate::account_number as codec;
 use crate::{failure, kind};
+use psibase_names as codec;
 use std::collections::{HashMap, VecDeque};
 
 /// The bit of a number that says its name is hashed.
@@ -36,79 +36,12 @@ const HASHED: u64 = 1 << 63;
 /// primary it is (`name+3`); 0: the primary itself.
 const SUB: u64 = 0xff;
 
-/// An account's number.
-///
-/// The same 8 bytes as `psibase::AccountNumber`, which this crate cannot
-/// name (it is built into the broker, for a target the `psibase` crate's
-/// dependencies refuse): a plugin that holds that type passes its `value`
-/// (`AccountNumber::new(account.value)`), and reads `value` back.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AccountNumber {
-    pub value: u64,
-}
-
-impl AccountNumber {
-    pub const fn new(value: u64) -> AccountNumber {
-        AccountNumber { value }
-    }
-
-    /// The number of `text`: a name, a name with `+N`, or the `#` text of a
-    /// number. None: text that is no account's (and the empty text).
-    /// NOTHING IS ASKED: the number of a name nobody registered is a number
-    /// all the same. For a name a person typed use
-    /// [`crate::host::account_of`], which says whether the account exists.
-    pub fn from_text(text: &str) -> Option<AccountNumber> {
-        match codec::account_number_from_str(text) {
-            0 => None,
-            value => Some(AccountNumber { value }),
-        }
-    }
-
-    /// Whether the number does not give its name back: its text is `#...`,
-    /// and its spelling is asked of the host ([`crate::host::account_names`]).
-    pub const fn is_hashed(self) -> bool {
-        self.value & HASHED != 0
-    }
-
-    /// The primary account this is a numbered account of (itself, for a primary).
-    pub const fn base(self) -> AccountNumber {
-        AccountNumber {
-            value: self.value & !SUB,
-        }
-    }
-
-    /// Which numbered account of its primary this is; 0: the primary.
-    pub const fn subaccount(self) -> u8 {
-        (self.value & SUB) as u8
-    }
-
-    /// The text of the number ALONE, with nothing asked: the name where the
-    /// number is readable, `#` and 13 characters where it is hashed, either
-    /// with `+N` for a numbered account; empty for the null account (0).
-    /// What a hashed account is CALLED is not this: ask the host.
-    pub fn text(self) -> String {
-        codec::account_number_to_string(self.value)
-    }
-}
-
-impl From<u64> for AccountNumber {
-    fn from(value: u64) -> AccountNumber {
-        AccountNumber { value }
-    }
-}
-
-impl From<AccountNumber> for u64 {
-    fn from(number: AccountNumber) -> u64 {
-        number.value
-    }
-}
-
-/// [`AccountNumber::text`].
-impl std::fmt::Display for AccountNumber {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text())
-    }
-}
+/// An account's number and a method's number: THE TYPES A SERVICE
+/// DISPATCHES ON (`psibase::AccountNumber`, `psibase::MethodNumber` are the
+/// same two, re-exported there). A plugin that holds one from its
+/// service's generated code hands it on as it is; nothing is copied and no
+/// name travels.
+pub use psibase_names::{AccountNumber, MethodNumber};
 
 // ---------------------------------------------------------------------
 // What every host does

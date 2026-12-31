@@ -57,7 +57,7 @@ use api::{
 };
 use auth_multi_core::Standing;
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
-use psibase_client_plugin::{envelope, host, kind, live::Live, names::kept, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, live::Live, method, names::kept, Error, Result};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1117,7 +1117,7 @@ fn signed_in() -> Result<String> {
     Ok(user)
 }
 
-async fn one(method: &str, data: Vec<u8>) -> Result<host::Applied> {
+async fn one(method: MethodNumber, data: Vec<u8>) -> Result<host::Applied> {
     let mut transaction = host::transaction();
     transaction.add(method, data);
     transaction.submit().await
@@ -1132,9 +1132,9 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
     let change = picture::begin_answer(role.value, accepted);
     match one(
         if accepted {
-            "acceptInvite"
+            method!("acceptInvite")
         } else {
-            "declineInvite"
+            method!("declineInvite")
         },
         data,
     )
@@ -1366,7 +1366,7 @@ impl ApiHandler for AuthMulti {
         // It shows at once, as not yet confirmed; the chain's word (the
         // service's event, the transaction's outcome) replaces that.
         let change = picture::begin_approve(id);
-        match one("approve", psio::to_pssz(&(id,))).await {
+        match one(method!("approve"), psio::to_pssz(&(id,))).await {
             Ok(applied) => picture::confirm(
                 change,
                 id,
@@ -1388,14 +1388,14 @@ impl ApiHandler for AuthMulti {
     async fn reject(&self, id: u64, reason: String) -> Result<()> {
         own_view_only()?;
         signed_in()?;
-        one("reject", psio::to_pssz(&(id, reason))).await?;
+        one(method!("reject"), psio::to_pssz(&(id, reason))).await?;
         Ok(())
     }
 
     async fn withdraw(&self, id: u64) -> Result<()> {
         own_view_only()?;
         signed_in()?;
-        one("withdraw", psio::to_pssz(&(id,))).await?;
+        one(method!("withdraw"), psio::to_pssz(&(id,))).await?;
         Ok(())
     }
 
@@ -1426,7 +1426,7 @@ impl ApiHandler for AuthMulti {
             data: set_record_args(&account, &members, needed, control, public, lifetime)?,
         };
         one(
-            "propose",
+            method!("propose"),
             propose_args(&account, std::slice::from_ref(&change), &reason, None)?,
         )
         .await?;
@@ -1458,7 +1458,7 @@ impl ApiHandler for AuthMulti {
             data: invite_members_args(&account, &invites)?,
         };
         one(
-            "propose",
+            method!("propose"),
             propose_args(&account, std::slice::from_ref(&change), &reason, None)?,
         )
         .await?;
@@ -1492,10 +1492,12 @@ impl ApiHandler for AuthMulti {
         let data = new_account_args(&user, &name, needed, control, &invited)?;
         // It shows at once, as being made; the chain's word replaces that.
         let change = picture::begin_making(&name);
-        match one("newAccount", data).await {
+        match one(method!("newAccount"), data).await {
             Ok(applied) => {
                 picture::confirm_making(change, kept::me());
-                Ok(applied.id)
+                // The page reads the id as text: its 32 bytes in hex, and
+                // no text where the host was told no id.
+                Ok(applied.id.map(|id| hex(&id)).unwrap_or_default())
             }
             Err(e) => {
                 picture::drop_pending(change);
@@ -1787,7 +1789,7 @@ async fn evaluate(query: &[u8]) -> Result<Live> {
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthMulti, &m.method, &m.body).await },

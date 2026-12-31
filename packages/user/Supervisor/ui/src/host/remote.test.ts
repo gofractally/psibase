@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type Channel, type ClientHost, type Payload, type SubmitRequest, type Submitted, pageThatAsked, validApp } from "./host";
 import { type FromHost, type Port, type ToHost, remoteHost, serveHost } from "./remote";
+import { byNumber, channelOf } from "../test/named";
 
 /** Two ends that deliver to each other in order, a turn later (as ports do). */
 const pair = () => {
@@ -21,6 +22,8 @@ const pair = () => {
     return { host, frame };
 };
 const turns = () => new Promise((r) => setTimeout(r, 5));
+/** A transaction's id as a frame that signed says it: 32 bytes (made up; each byte `fill`). */
+const idOf = (fill: number) => new Uint8Array(32).fill(fill);
 
 type Services = Parameters<Parameters<typeof serveHost>[0]>[1];
 
@@ -55,7 +58,7 @@ const hello = (user: string, lock: string, chain = "c", token = "t"): Extract<To
 });
 /** A transaction for the page the host knows as `channel`. */
 const request = (channel: Channel): SubmitRequest => ({
-    actions: [{ service: channel.app, method: "m", data: new Uint8Array([1]) }],
+    actions: [byNumber({ service: channel.app, method: "m", data: new Uint8Array([1]) })],
     confirm: false,
     app: channel.app,
     origin: channel.app,
@@ -81,7 +84,7 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     );
     const frame = (
         greeting: Extract<ToHost, { t: "hello" }>,
-        sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({ id: "tx" }),
+        sign: (r: SubmitRequest) => Promise<Submitted> = async () => ({}),
         renew: () => Promise<string | undefined> = async () => undefined,
     ) => {
         const ports = pair();
@@ -92,7 +95,7 @@ const setup = (stillTaken?: Parameters<typeof serveHost>[3]) => {
     };
     const page = (app: string) => {
         const got: Payload[] = [];
-        return { channel: { app, send: (p: Payload) => void got.push(p) } as Channel, got };
+        return { channel: channelOf({ app, send: (p: Payload) => void got.push(p) }), got };
     };
     /** The host's own channel object for the n-th page attached. */
     const hostChannel = (n: number) => fake.attached[n];
@@ -113,7 +116,7 @@ describe("an app's name", () => {
 });
 
 describe("who a transaction is signed for", () => {
-    const channel = (app: string) => ({ app, send: () => undefined }) as Channel;
+    const channel = (app: string) => channelOf({ app, send: () => undefined });
     const open = (...calls: [number, Channel][]) => new Map(calls.map(([n, c]) => [n, { channel: c }]));
     it("is the page whose own open call is at the root, also when another page of the app has a call open", () => {
         const [a, b] = [channel("tokens"), channel("tokens")];
@@ -168,23 +171,24 @@ describe("a shared host", () => {
     it("has a transaction signed by the frame that owns the page that asked, though another frame has a page of the same app", async () => {
         const s = setup();
         const signed: string[] = [];
-        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: "from-a" }));
-        const b = s.frame(hello("alice", "lock-b"), async (r) => (signed.push(`b for its own page: ${r.channel === pb.channel}`), { id: "from-b" }));
+        // (What each frame says of the transaction it signed: its id, which tells the two apart.)
+        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: idOf(0xa) }));
+        const b = s.frame(hello("alice", "lock-b"), async (r) => (signed.push(`b for its own page: ${r.channel === pb.channel}`), { id: idOf(0xb) }));
         const pa = s.page("tokens");
         const pb = s.page("tokens");
         a.host.attach(pa.channel);
         await turns();
         b.host.attach(pb.channel);
         await turns();
-        expect(await s.fake().services.submit(request(s.hostChannel(1)))).toEqual({ id: "from-b" });
+        expect(await s.fake().services.submit(request(s.hostChannel(1)))).toEqual({ id: idOf(0xb) });
         expect(signed).toEqual(["b for its own page: true"]);
     });
 
     it("does not re-route: the asking page's frame closed between the call and the submit, and the other frame of that app does not sign", async () => {
         const s = setup();
         const signed: string[] = [];
-        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: "from-a" }));
-        const b = s.frame(hello("alice", "lock-b"), async () => (signed.push("b"), { id: "from-b" }));
+        const a = s.frame(hello("alice", "lock-a"), async () => (signed.push("a"), { id: idOf(0xa) }));
+        const b = s.frame(hello("alice", "lock-b"), async () => (signed.push("b"), { id: idOf(0xb) }));
         a.host.attach(s.page("tokens").channel);
         await turns();
         b.host.attach(s.page("tokens").channel);
@@ -199,20 +203,21 @@ describe("a shared host", () => {
         const s = setup();
         s.frame(hello("alice", "lock-a")).host.attach(s.page("tokens").channel);
         await turns();
-        const stranger = { app: "tokens", send: () => undefined } as Channel;
+        const stranger = channelOf({ app: "tokens", send: () => undefined });
         await expect(s.fake().services.submit(request(stranger))).rejects.toThrow(/is gone/);
     });
 
-    it("carries what the transaction's actions answered from the frame that signed to the host that asked, with the block, bytes as bytes; where the frame said none there is none", async () => {
+    it("carries what the transaction's actions answered, and the transaction's id, from the frame that signed to the host that asked, with the block, bytes as bytes; where the frame said none there is none", async () => {
         const s = setup();
         const answers = [Uint8Array.of(7, 0, 0, 0), new Uint8Array(0)];
-        let says: Submitted = { id: "tx", block: 9, floor: 9, answers };
+        const id = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+        let says: Submitted = { id, block: 9, floor: 9, answers };
         const a = s.frame(hello("alice", "lock-a"), async () => says);
         a.host.attach(s.page("tokens").channel);
         await turns();
-        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id: "tx", block: 9, floor: 9, answers });
-        says = { id: "tx", block: 10, floor: 10 };
-        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id: "tx", block: 10, floor: 10 });
+        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ id, block: 9, floor: 9, answers });
+        says = { block: 10, floor: 10 };
+        expect(await s.fake().services.submit(request(s.hostChannel(0)))).toEqual({ block: 10, floor: 10 });
     });
 
     it("carries a refusal to sign back as the failure it is", async () => {

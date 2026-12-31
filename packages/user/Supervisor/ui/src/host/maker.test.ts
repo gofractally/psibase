@@ -36,7 +36,7 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         for (const some of [[], claims.slice(0, 1), claims]) {
             const made = maker.toSign(PACKED_HEAD, actions, some, null);
             const packed = packTransaction(
-                named,
+                actions,
                 {
                     expiration: HEAD.headTime + BigInt(transactionBytes.HASH_SIGN_AHEAD_SECONDS),
                     flags: 0,
@@ -56,7 +56,7 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         for (let n = 0; n < 3; ++n) {
             const tapos = sequencedTapos(HEAD, "alice", 1, memory);
             const made = maker.toSign(PACKED_HEAD, actions, claims.slice(0, 1), { kept });
-            const packed = packTransaction(named, { expiration: BigInt(tapos.sequence), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget }, claims.slice(0, 1));
+            const packed = packTransaction(actions, { expiration: BigInt(tapos.sequence), flags: tapos.flags, refBlockIndex: tapos.refBlockIndex, claimBudget: tapos.claimBudget }, claims.slice(0, 1));
             expect(made).toEqual({ packed, id: sha256(packed), signedHash: signs(packed), sequence: Number(HEAD.headTime) + n });
             kept = made.sequence;
         }
@@ -68,6 +68,19 @@ describe.skipIf(!makerBuilt)("transaction-maker.wasm, through its loader", () =>
         const proofs = [Uint8Array.of(7, 7), new Uint8Array(300).fill(3)];
         expect(maker.signed(made.packed, proofs)).toEqual(packSignedTransaction(made.packed, proofs));
         expect(maker.signed(made.packed, [])).toEqual(packSignedTransaction(made.packed, []));
+    });
+
+    it("AN ANSWER IS THE HOST'S OWN COPY: the module writes its next answers where the last one stood, and what was handed out before does not change", async () => {
+        const maker = await realMaker();
+        const made = maker.toSign(PACKED_HEAD, actions, claims, null);
+        const madeThen = { packed: made.packed.slice(), id: made.id.slice(), signedHash: made.signedHash.slice(), sequence: made.sequence };
+        const signed = maker.signed(madeThen.packed, [Uint8Array.of(7, 7), Uint8Array.of(8)]);
+        const signedThen = signed.slice();
+        // (Answers of other sizes, and a megabyte of proof: the module's memory is written over, and it grows.)
+        maker.toSign(PACKED_HEAD, actions.slice(0, 1), [], { kept: 7 });
+        maker.signed(madeThen.packed, [new Uint8Array(1 << 20).fill(5), Uint8Array.of(1)]);
+        expect(made).toEqual(madeThen);
+        expect(signed).toEqual(signedThen);
     });
 
     it("THE NODE'S ANSWER: a refusal comes back as common-lib's record of one, bytes as bytes and no member that was not said", async () => {

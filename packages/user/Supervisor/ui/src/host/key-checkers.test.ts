@@ -42,7 +42,7 @@ describe("the list of key checkers as the host is given it (deps.ts `keyCheckers
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             refused,
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
@@ -141,7 +141,7 @@ describe("a plugin's key_checkers (host.ts)", () => {
         /** `app`'s plugin asks the host, as the broker hands the call on, with the call's body as it is (`json`); its answer, where one came. */
         const call = async (app: string, json = "{}", notification = false, method = "key_checkers") => {
             const id = ++last;
-            inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, confirm: false, method, json } as HostCall);
+            inner.hostCall({ id, from: app, app, origin: app, root: 0, own: false, notification, method, json } as HostCall);
             for (let i = 0; i < 20 && !replies.some((reply) => reply.id === id); ++i) await turns();
             const reply = replies.find((one) => one.id === id);
             return reply && { method: reply.method, value: JSON.parse(reply.json) as unknown };

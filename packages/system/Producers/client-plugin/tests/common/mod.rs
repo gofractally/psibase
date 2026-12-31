@@ -218,9 +218,9 @@ pub fn body(service: &str, r#type: u64, data: &[u8]) -> Vec<u8> {
 // ------------------------------------------------------------- the host
 
 /// The id the host answers for the `nth` transaction it was handed (from
-/// 1), in hex as a host says one.
-pub fn transaction_id(nth: usize) -> String {
-    format!("{nth:02x}").repeat(32)
+/// 1): 32 bytes, each of them `nth`.
+pub fn transaction_id(nth: usize) -> [u8; 32] {
+    [nth as u8; 32]
 }
 
 /// What the node says to a request the state does not answer.
@@ -444,7 +444,7 @@ impl Host {
                         }
                         self.block += 1;
                         psio::to_pssz(&host::Applied {
-                            id: transaction_id(self.handed),
+                            id: Some(transaction_id(self.handed)),
                             block: Host::stamp(self.block),
                             answers: self.answers.take(),
                         })

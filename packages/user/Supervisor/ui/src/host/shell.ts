@@ -49,26 +49,49 @@
 // what it asked.
 
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { DOCK_APP } from "./origin";
+import { type App, DOCK_APP, appOf, listed } from "./origin";
 
-/** The pages of the network's own that may name the app a channel is the view of: the dock's. */
-const SHELLS: ReadonlySet<string> = new Set([DOCK_APP]);
+/**
+ * The pages of the network's own that may name the app a channel is the view of: the dock's. WRITTEN AS A NAME AND
+ * HELD AS AN APP, its name with its number, made once when this module loads (./origin.ts `listed`: a name that
+ * gives no number, or whose number does not give the name back, stops it loading).
+ */
+const SHELLS: readonly App[] = [listed(DOCK_APP)];
 
 const APP = appNamePattern;
 const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
+
+/**
+ * THE MARK THE APP OF AN ORIGIN CARRIES: the dock, for the dock's own origin; undefined for every other origin
+ * (it may name no app). `origin` is an app as its origin was read (./origin.ts `appOf`), and WHETHER IT IS THE
+ * DOCK'S IS A COMPARE OF NUMBERS.
+ */
+export const shellOf = (origin: App): App | undefined => SHELLS.find((shell) => shell.number === origin.number);
+
+/**
+ * THE APP A MARK STANDS FOR: the dock, by its name and its number, for the dock's mark; undefined for anything else,
+ * which is no mark. A MARK IS A WORD OF THIS HOST'S OWN (the name `viewOf` wrote on a channel because the origin
+ * was the dock's), known by its letters; what is then compared with an app is the number the list holds for it.
+ */
+export const markOf = (shell: unknown): App | undefined => (typeof shell === "string" ? SHELLS.find((known) => known.name === shell) : undefined);
 
 /**
  * The app a channel is the view of: for a request that names none, the
  * app of the origin that posted, with no mark, as for every page. For one
  * that names a view: that app, IF the origin's app is the dock's;
  * undefined (the request is refused) from every other origin, and for a
- * name that cannot be an app's.
+ * name that cannot be an app's. `origin`: the app of the origin that
+ * posted. `app`: the view's app with ITS number, made here where the
+ * dock's word for it is read, and nowhere again. `shell`: the mark, which
+ * is the dock's name.
  */
-export const viewOf = (originApp: string, named: unknown): { app: string; shell: string | undefined } | undefined => {
-    if (named === undefined) return { app: originApp, shell: undefined };
-    if (!SHELLS.has(originApp) || !isApp(named)) return undefined;
-    return { app: named, shell: originApp };
+export const viewOf = (origin: App, named: unknown): { app: App; shell: string | undefined } | undefined => {
+    if (named === undefined) return { app: origin, shell: undefined };
+    const shell = shellOf(origin);
+    if (!shell || !isApp(named)) return undefined;
+    const app = appOf(named);
+    return app && { app, shell: shell.name };
 };
 
 /** Whether `shell` (a channel's or a claim's) is the mark of a page that may speak for an app it names. */
-export const isShell = (shell: unknown): shell is string => typeof shell === "string" && SHELLS.has(shell);
+export const isShell = (shell: unknown): shell is string => markOf(shell) !== undefined;

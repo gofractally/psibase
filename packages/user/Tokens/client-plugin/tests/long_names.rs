@@ -25,7 +25,7 @@ use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{method, Connection, Page};
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_client_plugin::api;
 use tokens_core::events::{self, Audience, Event};
@@ -507,7 +507,7 @@ fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is
             .unwrap()
             .actions;
         assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].method, "transfer");
+        assert_eq!(actions[0].method, method!("transfer"));
         assert_eq!(
             actions[0].data,
             transfer_to(AccountNumber::new(stored.value), 50_000, "lunch")
@@ -518,7 +518,7 @@ fn a_typed_name_is_sent_to_the_account_stored_under_it_and_refused_where_none_is
             submit.request,
             OK,
             psio::to_pssz(&host::Applied {
-                id: "ab".repeat(32),
+                id: Some([0xab; 32]),
                 block: None,
                 answers: None,
             }),

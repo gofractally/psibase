@@ -11,6 +11,7 @@ use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{Action, Applied, Evidence, OutsideResponse};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{account, method, AccountNumber, MethodNumber};
 use relay_client_plugin::__dispatcher as plugin;
 use relay_client_plugin::api::{
     state, Back, Carried, Connected, Described, Kept, Link, Linked, Logo, Named, Network, Networks,
@@ -21,6 +22,9 @@ use relay_core::{
     NameEvent, Record, RelayClaim, RelayProof,
 };
 use std::collections::BTreeMap;
+
+/// Relay's own verifier, by its account's number.
+const VERIFY_RLY: AccountNumber = account!("verify-rly");
 
 fn id(byte: u8) -> [u8; 32] {
     [byte; 32]
@@ -794,7 +798,7 @@ impl Host {
                         (
                             OK,
                             psio::to_pssz(&Applied {
-                                id: "00".repeat(32),
+                                id: Some([0; 32]),
                                 block: None,
                                 answers: None,
                             }),
@@ -806,7 +810,7 @@ impl Host {
                         (
                             OK,
                             psio::to_pssz(&Applied {
-                                id: "00".repeat(32),
+                                id: Some([0; 32]),
                                 block: None,
                                 answers: None,
                             }),
@@ -1324,7 +1328,7 @@ fn prove_into_attaches_the_evidence_and_answers_the_arguments() {
         RelayClaim::Events(events),
     ];
     for (piece, claim) in evidence.iter().zip(&claims) {
-        assert_eq!(piece.verify_service, "verify-rly", "relay's own verifier");
+        assert_eq!(piece.verify_service, VERIFY_RLY, "relay's own verifier");
         assert_eq!(
             piece.claim,
             claim.digest().to_vec(),
@@ -1380,8 +1384,8 @@ fn void_and_notify_are_relays_own_transactions() {
     assert_eq!(host.void("bridge", &there(), 0), Ok(()));
     let (actions, evidence) = host.submitted[0].clone();
     assert_eq!(
-        (actions.len(), actions[0].method.as_str(), evidence.len()),
-        (1, "void", 2)
+        (actions.len(), actions[0].method, evidence.len()),
+        (1, method!("void"), 2)
     );
     let (of, checkpoint, events, voided): ([u8; 32], Option<CheckpointClaim>, EventsClaim, Record) =
         psio::from_pssz(&actions[0].data).unwrap();
@@ -1398,7 +1402,7 @@ fn void_and_notify_are_relays_own_transactions() {
     );
     assert!(evidence
         .iter()
-        .all(|piece| piece.verify_service == "verify-rly"));
+        .all(|piece| piece.verify_service == VERIFY_RLY));
     assert_eq!(
         host.attached.len(),
         0,
@@ -1418,7 +1422,7 @@ fn void_and_notify_are_relays_own_transactions() {
     host.processed.insert((channel(), 0), true);
     assert_eq!(host.notify("bridge", &there(), 0), Ok(()));
     let (actions, evidence) = host.submitted[1].clone();
-    assert_eq!((actions[0].method.as_str(), evidence.len()), ("notify", 0));
+    assert_eq!((actions[0].method, evidence.len()), (method!("notify"), 0));
     assert_eq!(
         psio::from_pssz::<([u8; 32], u64)>(&actions[0].data).unwrap(),
         (id(0x11), 0)
@@ -2062,8 +2066,8 @@ fn set_name_submits_relays_own_proof_of_the_name() {
     assert_eq!(host.set_name("bridge", &there()), Ok(()));
     let (actions, evidence) = host.submitted[0].clone();
     assert_eq!(
-        (actions.len(), actions[0].method.as_str(), evidence.len()),
-        (1, "setName", 2)
+        (actions.len(), actions[0].method, evidence.len()),
+        (1, method!("setName"), 2)
     );
     let (of, checkpoint, events, serial, time, name): (
         [u8; 32],
@@ -2093,7 +2097,7 @@ fn set_name_submits_relays_own_proof_of_the_name() {
     );
     assert!(evidence
         .iter()
-        .all(|piece| piece.verify_service == "verify-rly"));
+        .all(|piece| piece.verify_service == VERIFY_RLY));
 
     // The channel holds that event, or a later one: nothing is sent.
     for held in [3, 4] {
@@ -2229,7 +2233,7 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
     assert!(
         evidence
             .iter()
-            .all(|piece| piece.verify_service == "verify-rly")
+            .all(|piece| piece.verify_service == VERIFY_RLY)
             && host.attached.iter().all(|(tx, _)| *tx == Host::TX)
     );
     // RELAY'S OWN ACTIONS, in order, with the word: `register(chainId,
@@ -2242,13 +2246,13 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
     else {
         unreachable!()
     };
-    let added: Vec<(u64, String, Vec<u8>, u8)> = host
+    let added: Vec<(u64, MethodNumber, Vec<u8>, u8)> = host
         .added
         .iter()
         .flat_map(|(tx, actions, how)| {
             actions
                 .iter()
-                .map(|action| (*tx, action.method.clone(), action.data.clone(), *how))
+                .map(|action| (*tx, action.method, action.data.clone(), *how))
                 .collect::<Vec<_>>()
         })
         .collect();
@@ -2257,13 +2261,13 @@ fn a_chain_is_registered_and_named_from_bytes_in_the_callers_transaction() {
         vec![
             (
                 Host::TX,
-                "register".to_string(),
+                method!("register"),
                 psio::to_pssz(&(of, descent.clone())),
                 1
             ),
             (
                 Host::TX,
-                "setName".to_string(),
+                method!("setName"),
                 psio::to_pssz(&(
                     relay_core::unhex32(&new).unwrap(),
                     Some(root.clone()),
@@ -2821,9 +2825,9 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
     assert_eq!(
         actions
             .iter()
-            .map(|action| action.method.as_str())
+            .map(|action| action.method)
             .collect::<Vec<_>>(),
-        ["register", "setName"]
+        [method!("register"), method!("setName")]
     );
     assert_eq!(actions[0].data, psio::to_pssz(&(of, descent.clone())));
     assert_eq!(
@@ -2866,9 +2870,9 @@ fn another_app_asks_for_a_connection_and_relays_own_page_makes_it() {
         host.submitted[1]
             .0
             .iter()
-            .map(|action| action.method.as_str())
+            .map(|action| action.method)
             .collect::<Vec<_>>(),
-        ["register"]
+        [method!("register")]
     );
     // A CHANNEL HERE ALREADY, holding that name: nothing to submit, so
     // nothing is signed. (The played chain's own channel of the other chain.)
@@ -3241,8 +3245,8 @@ fn a_networks_profile_is_kept_here_by_relays_own_action() {
     assert_eq!(host.submitted.len(), 1);
     let (actions, evidence) = &host.submitted[0];
     assert_eq!(
-        (actions.len(), actions[0].method.as_str(), evidence.len()),
-        (1, "keep", 0)
+        (actions.len(), actions[0].method, evidence.len()),
+        (1, method!("keep"), 0)
     );
     assert_eq!(
         actions[0].data,

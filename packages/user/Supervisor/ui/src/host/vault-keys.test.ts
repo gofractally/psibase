@@ -8,6 +8,7 @@ import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { MAX_VAULT_ITEMS, MAX_VAULT_PATH } from "./vault-keys";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const H = 0x80000000;
@@ -57,7 +58,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     inner.answer = (id, method, json) => void answers.push({ id, method, json });
     /** A page of `app`, attached, whose own call `root` is open. */
     const page = (app: string, root: number) => {
-        const channel: Channel = { app, send: () => undefined };
+        const channel: Channel = channelOf({ app, send: () => undefined });
         inner.channels.add(channel);
         inner.open.set(root, { channel, id: 1 });
         return channel;
@@ -66,7 +67,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid = open
     /** `from` asks, in the chain that `origin`'s page began with its call `root` (0: no page's). */
     const ask = async (who: { from: string; app: string; origin: string; root: number; own: boolean }, method: string, args: object = {}) => {
         const id = ++last;
-        inner.hostCall({ id, notification: false, confirm: false, method, json: JSON.stringify(args), ...who } as unknown as HostCall);
+        inner.hostCall({ id, notification: false, method, json: JSON.stringify(args), ...who } as unknown as HostCall);
         await turns();
         const answer = answers.find((a) => a.id === id);
         return answer && { method: answer.method, value: JSON.parse(answer.json) };

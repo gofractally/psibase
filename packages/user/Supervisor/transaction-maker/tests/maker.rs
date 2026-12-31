@@ -4,7 +4,9 @@
 
 use psibase::{SignFor, SigningHead, Tapos, Transaction};
 use serde_json::{json, Value};
-use transaction_maker::call;
+use transaction_maker::{
+    call, signed_packed, to_sign_packed, Made, MadeOrNot, Sequenced, SignedOrNot, ToPush, ToSign,
+};
 
 fn vectors() -> Value {
     let path = concat!(
@@ -14,11 +16,9 @@ fn vectors() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn unhex(digits: &str) -> Vec<u8> {
+/// The bytes of a vector file's member, which writes bytes as hex.
+fn unhex(digits: &Value) -> Vec<u8> {
+    let digits = digits.as_str().unwrap();
     (0..digits.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
@@ -44,46 +44,50 @@ fn error(name: &str, asked: Value) -> String {
     said["error"].as_str().unwrap().to_string()
 }
 
-/// A transaction's actions and claims as the host hands them over.
-fn lists(transaction: &Transaction) -> (Value, Value) {
-    let actions = transaction
-        .actions
-        .iter()
-        .map(|action| {
-            json!({
-                "sender": action.sender.value.to_string(),
-                "service": action.service.value.to_string(),
-                "method": action.method.value.to_string(),
-                "rawData": hex(&action.rawData),
-            })
-        })
-        .collect();
-    let claims = transaction
-        .claims
-        .iter()
-        .map(|claim| json!({ "verifier": hex(&claim.verifier), "rawData": hex(&claim.rawData) }))
-        .collect();
-    (actions, claims)
+/// What the maker answers to these packed bytes.
+fn answer_to(asked: &[u8]) -> MadeOrNot {
+    psio::from_pssz(&to_sign_packed(asked)).unwrap()
+}
+
+/// The transaction the maker makes for `asked`, as it crosses.
+fn made(asked: &ToSign) -> Made {
+    match answer_to(&psio::to_pssz(asked)) {
+        MadeOrNot::Made(made) => made,
+        MadeOrNot::Refused(words) => panic!("nothing was made: {words}"),
+    }
+}
+
+/// Why the maker makes nothing for these packed bytes.
+fn refused(asked: &[u8]) -> String {
+    match answer_to(asked) {
+        MadeOrNot::Made(made) => panic!("made: {made:?}"),
+        MadeOrNot::Refused(words) => words,
+    }
 }
 
 /// The vector file's first head, and a transaction with two actions and one claim.
-fn sample() -> (String, SigningHead, Transaction) {
+fn sample() -> (Vec<u8>, SigningHead, Transaction) {
     let all = vectors();
-    let packed = all["signingHead"][0]["packed"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let head = SigningHead::of_packed(&unhex(&packed)).unwrap();
+    let packed = unhex(&all["signingHead"][0]["packed"]);
+    let head = SigningHead::of_packed(&packed).unwrap();
     let transaction = all["transactions"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| {
-            psio::from_pssz::<Transaction>(&unhex(v["transaction"].as_str().unwrap())).unwrap()
-        })
+        .map(|v| psio::from_pssz::<Transaction>(&unhex(&v["transaction"])).unwrap())
         .find(|t| !t.actions.is_empty() && !t.claims.is_empty())
         .unwrap();
     (packed, head, transaction)
+}
+
+/// What the host asks for `transaction`'s actions and claims at `head`.
+fn asked_for(head: &[u8], transaction: &Transaction, sequenced: Option<Sequenced>) -> ToSign {
+    ToSign {
+        head: head.to_vec(),
+        actions: transaction.actions.clone(),
+        claims: transaction.claims.clone(),
+        sequenced,
+    }
 }
 
 /// THE BYTES ARE THE VECTORS': every transaction of the vector file that a
@@ -99,56 +103,43 @@ fn the_vectors_transactions_are_made_byte_for_byte() {
     let all = vectors();
     let check = psibase::claim_gas::SIGNATURE_CHECK;
     let k = check / 8192 + 1;
-    let mut made = vec![];
+    let mut names = vec![];
     for vector in all["transactions"].as_array().unwrap() {
         let flags = int(&vector["tapos"]["flags"]);
         if flags & 1 != 0 {
             continue;
         }
-        let transaction: Transaction =
-            psio::from_pssz(&unhex(vector["transaction"].as_str().unwrap())).unwrap();
+        let transaction: Transaction = psio::from_pssz(&unhex(&vector["transaction"])).unwrap();
         let named = int(&vector["namedBlock"]) as u32;
         let head = SigningHead {
             headNum: named + 3,
             headTime: psibase::TimePointSec::from_ticks(1_800_000_000),
             refBlockIndex: int(&vector["tapos"]["refBlockIndex"]) as u8,
             refBlockNum: named,
-            refBlockId: unhex(vector["blockId"].as_str().unwrap())
-                .try_into()
-                .unwrap(),
+            refBlockId: unhex(&vector["blockId"]).try_into().unwrap(),
             isFinal: true,
             claimGasLimit: psibase::claim_gas::TOP * k,
             claimGasSetup: 8192 * k - check,
         };
         // A sequenced one: the vector's sequence is the one after what this host kept.
-        let sequence = int(&vector["tapos"]["expiration"]);
-        let sequenced = if flags == 2 {
-            json!({ "kept": sequence - 1 })
-        } else {
-            Value::Null
-        };
-        let (actions, claims) = lists(&transaction);
-        let said = ok(
-            "toSign",
-            json!({ "head": hex(&psio::to_pssz(&head)), "actions": actions, "claims": claims, "sequenced": sequenced }),
-        );
+        let sequence = int(&vector["tapos"]["expiration"]) as u32;
+        let sequenced = (flags == 2).then(|| Sequenced {
+            kept: Some(sequence - 1),
+        });
+        let said = made(&asked_for(&psio::to_pssz(&head), &transaction, sequenced));
         let name = vector["name"].as_str().unwrap();
-        assert_eq!(said["packed"], vector["transaction"], "{name}");
-        assert_eq!(said["id"], vector["id"], "{name}");
-        assert_eq!(said["signedHash"], vector["signedHash"], "{name}");
+        assert_eq!(said.packed, unhex(&vector["transaction"]), "{name}");
+        assert_eq!(said.id.to_vec(), unhex(&vector["id"]), "{name}");
         assert_eq!(
-            said["sequence"],
-            if flags == 2 {
-                json!(sequence)
-            } else {
-                Value::Null
-            },
+            said.signed_hash.to_vec(),
+            unhex(&vector["signedHash"]),
             "{name}"
         );
-        made.push(name);
+        assert_eq!(said.sequence, (flags == 2).then_some(sequence), "{name}");
+        names.push(name);
     }
     assert_eq!(
-        made,
+        names,
         [
             "one action, one claim, a recent block",
             "the same transaction on a fork with another block 387",
@@ -165,33 +156,40 @@ fn the_pushed_record_is_the_vectors() {
     let records = all["signedTransaction"].as_array().unwrap();
     assert!(records.len() >= 2);
     for vector in records {
-        let said = ok(
-            "signed",
-            json!({ "packed": vector["transaction"], "proofs": vector["proofs"] }),
+        let asked = ToPush {
+            packed: unhex(&vector["transaction"]),
+            proofs: vector["proofs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(unhex)
+                .collect(),
+        };
+        let said: SignedOrNot = psio::from_pssz(&signed_packed(&psio::to_pssz(&asked))).unwrap();
+        assert_eq!(
+            said,
+            SignedOrNot::Signed(unhex(&vector["packed"])),
+            "{}",
+            vector["name"]
         );
-        assert_eq!(said["signed"], vector["packed"], "{}", vector["name"]);
     }
 }
 
 #[test]
 fn sequenced_is_the_librarys_header_and_sequence() {
     let (packed, head, transaction) = sample();
-    let (actions, claims) = lists(&transaction);
-    let seconds = head.headTime.ticks();
+    let seconds = head.headTime.ticks() as u32;
     // Nothing kept: the head's time. Kept at or above it: one more. Kept further ahead than a chain holds: dropped.
     let cases = [
-        (Value::Null, seconds as u32),
-        (json!(seconds as u32 - 5), seconds as u32),
-        (json!(seconds as u32), seconds as u32 + 1),
-        (json!(seconds as u32 + 40), seconds as u32 + 41),
-        (json!(seconds as u32 + 3601), seconds as u32),
+        (None, seconds),
+        (Some(seconds - 5), seconds),
+        (Some(seconds), seconds + 1),
+        (Some(seconds + 40), seconds + 41),
+        (Some(seconds + 3601), seconds),
     ];
     for (kept, sequence) in cases {
-        let said = ok(
-            "toSign",
-            json!({ "head": packed, "actions": actions, "claims": claims, "sequenced": { "kept": kept } }),
-        );
-        assert_eq!(said["sequence"], json!(sequence), "kept {kept}");
+        let said = made(&asked_for(&packed, &transaction, Some(Sequenced { kept })));
+        assert_eq!(said.sequence, Some(sequence), "kept {kept:?}");
         let direct = psibase::to_sign(
             Transaction {
                 tapos: Tapos::sequenced(sequence, head.refBlockIndex),
@@ -200,9 +198,9 @@ fn sequenced_is_the_librarys_header_and_sequence() {
             &SignFor::block(&head),
         )
         .unwrap();
-        assert_eq!(said["packed"], json!(hex(&direct.packed)));
-        assert_eq!(said["id"], json!(hex(&direct.id)));
-        assert_eq!(said["signedHash"], json!(hex(&direct.signed_hash)));
+        assert_eq!(said.packed, direct.packed);
+        assert_eq!(said.id, direct.id);
+        assert_eq!(said.signed_hash, direct.signed_hash);
         let header = psio::from_pssz::<Transaction>(&direct.packed)
             .unwrap()
             .tapos;
@@ -218,99 +216,113 @@ fn sequenced_is_the_librarys_header_and_sequence() {
 fn what_a_key_signs_changes_with_every_part() {
     let (packed, _, transaction) = sample();
     let all = vectors();
-    let (actions, claims) = lists(&transaction);
-    let asked = json!({ "head": packed, "actions": actions, "claims": claims, "sequenced": { "kept": null } });
-    let hash = |asked: &Value| ok("toSign", asked.clone())["signedHash"].clone();
+    let asked = asked_for(&packed, &transaction, Some(Sequenced { kept: None }));
+    let hash = |asked: &ToSign| made(asked).signed_hash;
     let first = hash(&asked);
-    let mut hashes = vec![first.clone()];
-    let mut changed = |at: &str, to: Value| {
+    let mut hashes = vec![first];
+    let mut changed = |what: &str, change: &dyn Fn(&mut ToSign)| {
         let mut other = asked.clone();
-        *other.pointer_mut(at).unwrap() = to;
+        change(&mut other);
         let other = hash(&other);
-        assert!(!hashes.contains(&other), "{at}");
+        assert!(!hashes.contains(&other), "{what}");
         hashes.push(other);
     };
-    changed("/actions/0/rawData", json!("00"));
-    changed("/actions/0/sender", json!("1"));
-    changed("/actions/0/service", json!("2"));
-    changed("/actions/0/method", json!("3"));
-    changed("/claims/0/rawData", json!("00"));
-    changed("/claims/0/verifier", json!("11".repeat(32)));
-    changed("/claims", json!([]));
-    changed("/sequenced/kept", json!(1_800_000_050u32));
-    changed("/sequenced", Value::Null);
+    changed("an action's data", &|a| {
+        a.actions[0].rawData = vec![0].into()
+    });
+    changed("an action's sender", &|a| a.actions[0].sender = 1.into());
+    changed("an action's service", &|a| a.actions[0].service = 2.into());
+    changed("an action's method", &|a| a.actions[0].method = 3.into());
+    changed("a claim's data", &|a| a.claims[0].rawData = vec![0]);
+    changed("a claim's verifier", &|a| a.claims[0].verifier = [0x11; 32]);
+    changed("no claim", &|a| a.claims.clear());
+    changed("a sequence kept", &|a| {
+        a.sequenced = Some(Sequenced {
+            kept: Some(1_800_000_050),
+        })
+    });
+    changed("hash mode", &|a| a.sequenced = None);
     // Another block of the same number: the last byte of its id.
-    let id = all["signingHead"][0]["refBlockId"].as_str().unwrap();
-    let other = format!(
-        "{}{:02x}",
-        &id[..62],
-        u8::from_str_radix(&id[62..], 16).unwrap() ^ 1
-    );
-    assert_eq!(packed.matches(id).count(), 1);
-    changed("/head", json!(packed.replace(id, &other)));
-    let mut more = asked.clone();
-    let one = more["actions"][0].clone();
-    more["actions"].as_array_mut().unwrap().push(one);
-    assert!(!hashes.contains(&hash(&more)), "an action added");
+    let id = unhex(&all["signingHead"][0]["refBlockId"]);
+    let at = (0..=packed.len() - 32)
+        .filter(|&at| packed[at..at + 32] == id[..])
+        .collect::<Vec<_>>();
+    assert_eq!(at.len(), 1);
+    changed("another block of that number", &|a| a.head[at[0] + 31] ^= 1);
+    changed("an action added", &|a| a.actions.push(a.actions[0].clone()));
     assert_eq!(hash(&asked), first);
 }
 
 #[test]
 fn nothing_is_made_for_what_is_not_a_head_or_not_the_lists() {
     let (packed, _, transaction) = sample();
-    let (actions, claims) = lists(&transaction);
-    let asked = |change: &dyn Fn(&mut Value)| {
-        let mut asked =
-            json!({ "head": packed, "actions": actions, "claims": claims, "sequenced": null });
+    let asked = asked_for(&packed, &transaction, None);
+    let words = |change: &dyn Fn(&mut ToSign)| {
+        let mut asked = asked.clone();
         change(&mut asked);
-        error("toSign", asked)
+        refused(&psio::to_pssz(&asked))
     };
-    assert!(asked(&|a| a["head"] = json!("00"))
-        .starts_with("the node's answer is no head to sign for: "));
-    assert!(asked(&|a| a["head"] = json!(format!("{packed}00")))
-        .starts_with("the node's answer is no head to sign for: "));
-    assert_eq!(asked(&|a| a["head"] = json!("zz")), "the head is not hex");
-    // (Four bytes that are no four digits: refused in words, as any text that is not hex.)
-    assert_eq!(
-        asked(&|a| a["head"] = json!("\u{20ac}a")),
-        "the head is not hex"
-    );
-    assert_eq!(asked(&|a| a["head"] = json!("0")), "the head is not hex");
-    assert_eq!(
-        asked(&|a| a["actions"][0]["sender"] = json!("alice")),
-        "an action's sender is not a number of 64 bits in decimal"
-    );
-    assert_eq!(
-        asked(&|a| a["actions"][0]["method"] = json!("18446744073709551616")),
-        "an action's method is not a number of 64 bits in decimal"
-    );
-    assert_eq!(
-        asked(&|a| a["claims"][0]["verifier"] = json!("00")),
-        "a claim's verifier is not 32 bytes"
-    );
-    // A member the maker does not know is not passed over, wherever it stands: a misspelt `sequenced` or `kept`
-    // would otherwise be read as none.
+    assert!(words(&|a| a.head = vec![0]).starts_with("the node's answer is no head to sign for: "));
+    assert!(words(&|a| a.head.push(0)).starts_with("the node's answer is no head to sign for: "));
+    // What is asked is exactly one packed record in its one form. A record that says more than the maker reads (a
+    // member after the last one it knows) is not read as if it said less; nor is a record of another type.
     let unread = "the transaction maker cannot read what it was asked: ";
-    assert!(asked(&|a| a["actions"][0]["name"] = json!("x")).starts_with(unread));
-    assert!(asked(&|a| a["claims"][0]["name"] = json!("x")).starts_with(unread));
-    assert!(asked(&|a| a["sequence"] = json!({ "kept": 1 })).starts_with(unread));
-    assert!(asked(&|a| a["sequenced"] = json!({ "kept": 1, "keep": 2 })).starts_with(unread));
-    assert!(
-        error("signed", json!({ "packed": "", "proofs": [], "proof": "" })).starts_with(unread)
+    #[derive(psio::PsszPack, psio::PsszUnpack)]
+    struct More {
+        head: Vec<u8>,
+        actions: Vec<psibase::Action>,
+        claims: Vec<psibase::Claim>,
+        sequenced: Option<Sequenced>,
+        more: Option<u32>,
+    }
+    let with = |more| {
+        psio::to_pssz(&More {
+            head: asked.head.clone(),
+            actions: asked.actions.clone(),
+            claims: asked.claims.clone(),
+            sequenced: None,
+            more,
+        })
+    };
+    assert_eq!(with(None), psio::to_pssz(&asked));
+    assert!(matches!(answer_to(&with(None)), MadeOrNot::Made(_)));
+    assert_eq!(
+        refused(&with(Some(7))),
+        format!("{unread}it is not in the one packed form")
     );
+    assert!(refused(&[]).starts_with(unread));
+    let to_push = psio::to_pssz(&ToPush {
+        packed: vec![1, 2, 3],
+        proofs: vec![vec![4]],
+    });
+    assert!(refused(&to_push).starts_with(unread));
+    let pushed = |asked: &[u8]| psio::from_pssz::<SignedOrNot>(&signed_packed(asked)).unwrap();
+    assert_eq!(
+        pushed(&to_push),
+        SignedOrNot::Signed(psibase::signed_transaction(vec![1, 2, 3], vec![vec![4]]))
+    );
+    for other in [&[][..], &psio::to_pssz(&asked)[..]] {
+        match pushed(other) {
+            SignedOrNot::Refused(words) => assert!(words.starts_with(unread), "{words}"),
+            SignedOrNot::Signed(signed) => panic!("signed: {signed:?}"),
+        }
+    }
+    // A member the reader of the node's answer does not know is not passed over.
     assert!(
         error("answered", json!({ "status": 200, "body": "", "text": "" })).starts_with(unread)
     );
     // The chain's limit does not cover the claims: the library's words, and nothing to sign.
-    let many: Vec<Value> = (0..2000).map(|_| claims[0].clone()).collect();
     assert_eq!(
-        asked(&|a| a["claims"] = json!(many)),
+        words(&|a| a.claims = vec![a.claims[0].clone(); 2000]),
         psibase::limit_does_not_cover(2000)
     );
-    assert_eq!(
-        error("nothing", json!({})),
-        "the transaction maker has no function `nothing`"
-    );
+    // What makes a transaction is not asked by name with JSON: there is one form.
+    for name in ["toSign", "signed", "nothing"] {
+        assert_eq!(
+            error(name, json!({})),
+            format!("the transaction maker has no function `{name}`")
+        );
+    }
 }
 
 const TRX: &str = "bc6b9b6d77bdbcf9d27da8549f9a9a417d6c1a751554537fa81e5a3ad678bde8";

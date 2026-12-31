@@ -5,8 +5,9 @@
 // page and says so, and the start that asked goes on when each has answered or is gone.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Channel, ClientHost } from "./host";
+import type { ClientHost } from "./host";
 import { type FromHost, type Port, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
+import { channelOf } from "../test/named";
 
 const turns = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -28,8 +29,8 @@ const setup = () => {
     const frame = async (lock: string, room?: () => void) => {
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
-        const host = remoteHost(ports.frame, hello(lock), async () => ({ id: "tx" }), async () => "t", () => undefined, undefined, undefined, room);
-        host.attach({ app: "notes", send: () => undefined } as Channel);
+        const host = remoteHost(ports.frame, hello(lock), async () => ({}), async () => "t", () => undefined, undefined, undefined, room);
+        host.attach(channelOf({ app: "notes", send: () => undefined }));
         await turns();
     };
     /** A frame whose end is the test's own: what the host asks of it is kept, and it answers when told to. */

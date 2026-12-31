@@ -59,7 +59,7 @@ describe("a pql query over HTTP (deps.ts)", () => {
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             refused,
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
@@ -150,7 +150,7 @@ describe("a 401 or a 403 at a service's `GET /pql-schema` (deps.ts, under a plug
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
@@ -182,7 +182,7 @@ describe("a 401 or a 403 at a service's `GET /pql-schema` (deps.ts, under a plug
         /** `forum`'s plugin subscribes to the text; this waits until the host holds that subscription (it numbers them from 1), which it asks the socket for in the same turn. */
         const subscribe = async () => {
             const number = ++count;
-            inner.hostCall({ id: 100 + number, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(TEXT)) } }) } as unknown as HostCall);
+            inner.hostCall({ id: 100 + number, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, method: "subscribe", json: JSON.stringify({ request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode(TEXT)) } }) } as unknown as HostCall);
             for (let i = 0; i < 200 && !inner.subs.has(number); ++i) await new Promise((r) => setTimeout(r, 0));
         };
         /** What the socket was asked for, once its connection is open. */
@@ -242,7 +242,7 @@ const made = (answer: Stamped) => {
     let last = 100;
     const call = (method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     const answerTo = async (id: number) => {

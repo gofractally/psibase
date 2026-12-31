@@ -12,6 +12,7 @@ import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, NOTED_PROOF, answerOf, heldNotes
 import { KEPT_BYTES, MOST_ACTIONS, foldNoted, idDiffers, memorySigned, merged, readSent, rowOf, stateOf } from "./signed-rows";
 import { HOST_SIGNED_PENDING_PREFIX, eraseHostKept, forgetHostSession } from "./storage-keys";
 import { packSignedTransaction, packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 const CHAIN = "c0ffee";
 const ID = "ab".repeat(32);
@@ -20,7 +21,7 @@ const BLOCK = "cd".repeat(32);
 /** A signed transaction of `alice`: `n` actions on `tokens`, one claim, one proof. */
 const signed = (n = 1, data = Uint8Array.of(1, 2, 3), sender = "alice") => {
     const actions = Array.from({ length: n }, (_, i) => ({ sender, service: "tokens", method: i === 0 ? "transfer" : "credit", data }));
-    const tx = packTransaction(actions, { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ verifier: new Uint8Array(32).fill(0xc7), data: Uint8Array.of(9) }]);
+    const tx = packTransaction(named(actions), { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2abc }, [{ verifier: new Uint8Array(32).fill(0xc7), data: Uint8Array.of(9) }]);
     return { tx, bytes: packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]) };
 };
 /**

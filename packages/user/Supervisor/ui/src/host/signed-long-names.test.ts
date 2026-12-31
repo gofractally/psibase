@@ -11,13 +11,14 @@ import type { Note } from "./signed-log";
 import { toBase64 } from "./signed-log";
 import { type SignedStore, filedAs, idbSigned, isApp, memorySigned, rowOf } from "./signed-rows";
 import { packSignedTransaction, packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 const CHAIN = "c0ffee";
 /** 24 characters: the longest name there is, and one the number cannot spell. */
 const LONG = "a-very-long-account-name";
 const OTHER = "another-long-account-nam";
 const signed = (sender: string, data: number) => {
-    const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(data) }], { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0 }, []);
+    const tx = packTransaction(named([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(data) }]), { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0 }, []);
     return packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);
 };
 const noteOf = (sent: Uint8Array, at: number, person?: string): Note => ({ v: 1, at, to: "https://transact.net.example", size: sent.length, path: "plugin", app: "wallet", bytes: toBase64(sent), ...(person ? { person } : {}) });
@@ -80,11 +81,11 @@ describe("an account whose name is too long to be spelled in its number", () => 
         });
     it("only the account asked by is spelled: another long-named sender in the same transaction stays the text of its number", async () => {
         const tx = packTransaction(
-            [
+            named([
                 { sender: LONG, service: "tokens", method: "transfer", data: Uint8Array.of(1) },
                 { sender: OTHER, service: "tokens", method: "transfer", data: Uint8Array.of(2) },
                 { sender: "alice", service: "tokens", method: "transfer", data: Uint8Array.of(3) },
-            ],
+            ]),
             { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0 },
             [],
         );

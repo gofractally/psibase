@@ -17,6 +17,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { GRAPHQL, OWN_NAMES, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 type Case = (typeof fixture.cases)[number];
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -346,7 +347,7 @@ describe("over HTTP (deps.ts)", () => {
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
@@ -399,7 +400,7 @@ describe("whose account names an answer is read with, over HTTP (deps.ts)", () =
             chain: "c0ffee",
             session: 1,
             sibling: (app, path) => `https://${app}.example${path}`,
-            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            submit: async () => ({ block: 0, floor: 0 }),
             outside: () => Promise.reject(new Error("no outside request in this test")),
             log: () => undefined,
         } as Environment);
@@ -478,7 +479,7 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
         inner.answer = (id, method, json) => void replies.push({ id, method, json });
         const subscribe = async (query: string) => {
-            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, confirm: false, method: "subscribe", json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes(query)) } }) } as unknown as HostCall);
+            inner.hostCall({ id: 101, from: "forum", app: "forum", origin: "forum", root: 7, notification: false, method: "subscribe", json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes(query)) } }) } as unknown as HostCall);
             for (let i = 0; i < 50 && sockets.length === 0 && replies.length === 0; ++i) await new Promise((r) => setTimeout(r, 2));
             sockets[0]?.onopen!({});
             return sockets[0]?.sent.filter((m) => m.query).map((m) => m.query);
@@ -573,19 +574,19 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
 // failing is delayed. A SUBSCRIPTION is not asked for again because time passed: the app's next one is held for
 // a person's moment (a page of the app calls, here), not sooner than the wait (host-let-go.test.ts has the rest).
 describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
-    /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+    /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 4), _initialize. */
     const smallest = (): Uint8Array => {
         const name = (s: string) => [s.length, ...new TextEncoder().encode(s)];
         const section = (id: number, body: number[]) => [id, body.length, ...body];
         const exported = (of: string, kind: number, index: number) => [...name(of), kind, index];
-        const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+        const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("contract", 0, 0), exported("_initialize", 0, 4)];
         return Uint8Array.from([
             0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
             ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
             ...section(3, [5, 0, 1, 2, 1, 3]),
             ...section(5, [1, 0, 1]),
             ...section(7, [exports.length, ...exports.flat()]),
-            ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+            ...section(10, [5, ...[4, 0, 0x41, 4, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
         ]);
     };
     const made = (deps: Partial<HostDeps>) => {
@@ -625,7 +626,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         let next = 100;
         const call = (method: string) => {
             const id = ++next;
-            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false, confirm: false, method, json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
+            inner.hostCall({ id, from: "vserver", app: "vserver", origin: "vserver", root: 7, notification: false, method, json: JSON.stringify({ request: { content_type: GRAPHQL, body: toHex(bytes("{ old }")) } }) } as unknown as HostCall);
             return id;
         };
         const settle = async () => {
@@ -633,7 +634,7 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         };
         /** A page of the app, connected, its plugin started. */
         const page = async (): Promise<Channel> => {
-            const channel: Channel = { app: "vserver", page: true, send: () => undefined };
+            const channel: Channel = channelOf({ app: "vserver", page: true, send: () => undefined });
             host.attach(channel);
             await new Promise((r) => setTimeout(r, 10));
             return channel;

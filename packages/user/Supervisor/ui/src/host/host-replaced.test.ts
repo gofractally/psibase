@@ -19,22 +19,23 @@ import { describe, expect, it } from "vitest";
 import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, KEPT_MS, type Payload, fromHex, toHex } from "./host";
 import { memorySubscribed } from "./subscribed";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 
-/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+/** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, contract (it says 4), _initialize. */
 const smallest = (): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
     const section = (id: number, body: number[]) => [id, body.length, ...body];
     const exported = (name: string, kind: number, index: number) => [...text(name), kind, index];
-    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+    const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("contract", 0, 0), exported("_initialize", 0, 4)];
     return Uint8Array.from([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
         ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
         ...section(3, [5, 0, 1, 2, 1, 3]),
         ...section(5, [1, 0, 1]),
         ...section(7, [exports.length, ...exports.flat()]),
-        ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ...section(10, [5, ...[4, 0, 0x41, 4, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
     ]);
 };
 
@@ -128,12 +129,12 @@ const made = ({ compiler = false } = {}) => {
     /** The plugin makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
     const call = (method: string, args: unknown) => {
         const id = ++last;
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
     /** The plugin dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
     const dropped = (id: number) =>
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: true, confirm: false, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
     /** The plugin answers the page's live query `request` (the broker's number of it) with `answer`, as of `block`. */
     const shows = (request: number, block: number, answer: Uint8Array) =>
         inner.process({ ...nothing, error: null, request: 0, outside: [{ to: `${APP}/view`, from: APP, inReplyTo: request, method: "next", json: "null", live: { block, pending: false, followed: true, answer } }] } as unknown as Outcome);
@@ -160,7 +161,7 @@ const made = ({ compiler = false } = {}) => {
     /** A page of the app, attached, that keeps what it is sent. */
     const page = async () => {
         const got: Payload[] = [];
-        const channel: Channel = { app: APP, page: true, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app: APP, page: true, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
         return { channel, got, lives: () => got.filter((p) => p.kind === "live") };

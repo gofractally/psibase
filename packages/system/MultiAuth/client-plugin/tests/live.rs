@@ -15,7 +15,7 @@
 mod common;
 
 use common::{body_of, fresh, fresh_all, sample, Host, Prepared, APP, SHARED};
-use psibase_client_plugin::kind;
+use psibase_client_plugin::{kind, method};
 use serde_json::{json, Value};
 
 const MEMBERS_CHANGED: &str = "roles_members_changed";
@@ -336,7 +336,7 @@ fn the_persons_answer_to_an_invite_is_pending_until_the_chain_says() {
         (&json!(true), &json!(false))
     );
     assert_eq!(held["shared"], json!([]));
-    assert_eq!(host.submitted[0][0].method, "acceptInvite");
+    assert_eq!(host.submitted[0][0].method, method!("acceptInvite"));
     // Refused: as it was.
     host.refused("no such invite");
     assert_eq!(all(&mut host, &shared, page), (before.clone(), false));
@@ -398,7 +398,7 @@ fn an_account_being_made_shows_as_that_until_the_chain_says() {
     assert!(pending);
     assert_eq!(held["creating"], json!(["teamone1"]));
     assert_eq!(held["shared"], before["shared"]);
-    assert_eq!(host.submitted[0][0].method, "newAccount");
+    assert_eq!(host.submitted[0][0].method, method!("newAccount"));
     assert_eq!(
         psio::from_pssz::<(
             psibase::AccountNumber,
@@ -456,7 +456,7 @@ fn a_shared_account_of_the_maker_alone_is_sent_as_one_of_one() {
     assert_eq!(held["creating"], json!(["teamone1"]));
     assert_eq!(host.submitted.len(), 1, "one transaction");
     assert_eq!(host.submitted[0].len(), 1, "of one action");
-    assert_eq!(host.submitted[0][0].method, "newAccount");
+    assert_eq!(host.submitted[0][0].method, method!("newAccount"));
     assert_eq!(
         psio::from_pssz::<(
             psibase::AccountNumber,
@@ -685,7 +685,7 @@ fn the_persons_approval_is_pending_until_the_services_event_of_it_arrives() {
         (&json!(true), &json!(true), &json!(["bob"]))
     );
     assert_eq!(host.submitted.len(), 1);
-    assert_eq!(host.submitted[0][0].method, "approve");
+    assert_eq!(host.submitted[0][0].method, method!("approve"));
     // The chain's word comes as the service's event, before the transaction's outcome.
     let events = host.node.approve(31, "alice");
     host.block(events);

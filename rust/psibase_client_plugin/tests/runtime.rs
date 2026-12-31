@@ -147,8 +147,8 @@ fn one(sent: Vec<Envelope>) -> Envelope {
 }
 
 #[test]
-fn a_module_exported_without_a_contract_is_of_contract_1() {
-    assert_eq!(__CONTRACT, 1);
+fn a_module_exported_without_a_contract_is_of_contract_3() {
+    assert_eq!(__CONTRACT, 3);
 }
 
 #[test]
