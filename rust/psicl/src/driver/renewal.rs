@@ -785,15 +785,30 @@ impl Driver {
             .downcast_ref::<QueryRefused>()
             .is_some_and(QueryRefused::of_the_sign_in);
         match (of_the_sign_in, again) {
-            (false, _) => self.done(call.id, Err(told_the_plugin(error))),
+            (false, _) => self.not_answered(&call, told_the_plugin(error)),
             (true, None) => self.not_taken(Sent::Read(call), carried, false),
             (true, Some(Again::TheFiles)) => self.not_taken(Sent::Read(call), carried, true),
             (true, Some(Again::OurOwn)) => {
                 self.did_not_help(carried);
-                self.done(call.id, Err(told_the_plugin(error)))
+                self.not_answered(&call, told_the_plugin(error))
             }
         }
         None
+    }
+
+    /// A REQUEST THE HOST MADE FOR A PLUGIN'S CALL ENDS WITH NO ANSWER, and
+    /// the plugin is told `why` ([`Driver::done`]). Where the call is a
+    /// SUBSCRIPTION (the request was for its service's door), that is a
+    /// subscription that came to nothing: ITS QUERY COULD NOT BE MADE
+    /// READY, as the browser host has it. Counted ([`Driver::sub_failed`]),
+    /// so the app's next ones are held for a moment of the person's in it:
+    /// a plugin that subscribes again at once does not have the door asked
+    /// for in every turn.
+    fn not_answered(&mut self, call: &HostCall, why: anyhow::Error) {
+        if call.method == "subscribe" {
+            self.sub_failed(&call.app);
+        }
+        self.done(call.id, Err(why))
     }
 
     /// A PUSHED TRANSACTION HAS THE NODE'S ANSWER ([`Msg::Pushed`]).
@@ -949,9 +964,10 @@ impl Driver {
     }
 
     /// A PLUGIN SUBSCRIBED WHILE THE EVENT SOCKET IS CLOSED FOR THE SIGN-IN.
-    /// No clock ever moves such a socket; this does, on the host's schedule
-    /// for subscriptions: the road is gone again, WITHOUT A CONNECTION, and
-    /// only a road that ends in another token connects. Under the stop,
+    /// No clock ever moves such a socket; this does, when a subscription
+    /// is asked for (one that is held: at the moment that passes it on,
+    /// [`Driver::pass_on`]): the road is gone again, WITHOUT A CONNECTION,
+    /// and only a road that ends in another token connects. Under the stop,
     /// and with the key still locked, that is told at once and nothing is
     /// signed; where the last sign-in could not be made, one is tried.
     pub(super) fn asked_while_closed(&mut self) {
@@ -1302,14 +1318,17 @@ impl Driver {
     /// background, its person is told there, once.
     /// A QUERY ON THE EVENT SOCKET: its subscription is over, as one the
     /// node refused is: the socket is told to let go of it, and the app's
-    /// next subscription is held back on the host's schedule
-    /// ([`super::retry_after`]). Where its plugin let go of it meanwhile,
+    /// next subscriptions are held for a moment of the person's in it
+    /// ([`Driver::held_now`]). Where its plugin let go of it meanwhile,
     /// all that was done then and nobody holds the call: what `why` says
     /// of the key is the terminals' all the same, as at a read
     /// ([`Driver::done`]).
+    /// A READ: the call is over; and where the call is a subscription
+    /// whose door was asked, so is that subscription
+    /// ([`Driver::not_answered`]).
     fn ended(&mut self, sent: Sent, why: anyhow::Error) {
         match sent {
-            Sent::Read(call) => self.done(call.id, Err(why)),
+            Sent::Read(call) => self.not_answered(&call, why),
             Sent::Push(signed, _) => self.transaction_ended(signed.id, Err(why)),
             Sent::Query { sub, call, .. } => {
                 if let Some(entry) = self.subs.remove(&sub) {
@@ -5277,10 +5296,11 @@ mod tests {
     }
 
     /// How many subscriptions of `app` came to nothing by the host's
-    /// count: its next one is held back on the host's schedule for as
-    /// many. None: none did, and its next goes out at once.
+    /// count: its next ones are held for a moment of the person's in it,
+    /// and the wait before that moment is as long as the count says. None:
+    /// none did, and its next goes out at once.
     fn held_back(driver: &Driver, app: &str) -> Option<u32> {
-        driver.failed_subs.get(app).map(|(failures, _)| *failures)
+        driver.failed_subs.get(app).map(|failed| failed.count)
     }
 
     /// THE HOME'S SESSION FILE SAYS ANOTHER ACCOUNT: `user`, signed in on
@@ -5697,8 +5717,8 @@ mod tests {
     /// renewal's sign-in "Login failed". The plugin is told that the key
     /// was replaced, in a read's words; the terminal is told so (which
     /// brings up its sign-in screen); the query went once; and the app's
-    /// next subscription is held back on the host's schedule, as after
-    /// any that came to nothing. THE FAULT: a subscription told in a
+    /// next subscription is held for the person's next moment in it, as
+    /// after any that came to nothing. THE FAULT: a subscription told in a
     /// transaction's words (that nothing was applied); one that ends in
     /// the sign-in and is asked for again as fast as its plugin asks.
     #[tokio::test]
@@ -5782,9 +5802,9 @@ mod tests {
     /// the network no longer takes the sign-in, in a read's words; no
     /// sign-in is made, though the node would give one; no terminal is led
     /// anywhere; the query went once; and the app's next subscription is
-    /// held back on the host's schedule. THE FAULT: a subscription with
-    /// nothing to renew told in a transaction's words (that nothing was
-    /// applied).
+    /// held for the person's next moment in it. THE FAULT: a subscription
+    /// with nothing to renew told in a transaction's words (that nothing
+    /// was applied).
     #[tokio::test]
     async fn a_query_refused_where_the_session_names_no_key_is_told_and_nothing_is_signed() {
         let takes = Takes::of(&[OLD, GIVEN]);
@@ -6485,9 +6505,9 @@ mod tests {
     /// that the key was replaced; the terminal is told so (which brings up
     /// its sign-in screen); the screen says "not live" with that sentence;
     /// the node got one connection and one sign-in; and shop's next
-    /// subscription is held back on the host's schedule. THE FAULT: the
-    /// node's word on the key dropped where it came for the connection,
-    /// and the terminal left as it was.
+    /// subscription is held for the person's next moment in it. THE FAULT:
+    /// the node's word on the key dropped where it came for the
+    /// connection, and the terminal left as it was.
     #[tokio::test]
     async fn a_renewal_the_node_refuses_for_a_closed_connection_tells_that_the_key_was_replaced() {
         let takes = Takes::of(&[]);
@@ -9650,6 +9670,61 @@ mod tests {
         );
     }
 
+    /// A SUBSCRIPTION THAT COMES BACK WITH ITS DOOR IS HELD WHERE ONE OF
+    /// ITS APP'S CAME TO NOTHING MEANWHILE, AND KEEPS ITS DOOR. Shop's door
+    /// is not known, and the node holds its answer back; a subscription of
+    /// shop's comes to nothing; the node answers the door (403: text this
+    /// time, and nothing of it is kept). The call is held with what the
+    /// door came to: nothing is asked on the event socket. A moment of
+    /// shop's after the wait has it asked for, as text, and THE DOOR IS
+    /// NOT ASKED A SECOND TIME for that call. THE FAULT: a call that comes
+    /// back with its door let through whatever happened meanwhile; a held
+    /// call made again without its door, which asks the door again.
+    #[tokio::test]
+    async fn a_subscription_that_comes_back_with_its_door_is_held_and_keeps_its_door() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_with_its_socket("door-held", false, SignIn::Gives, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let door = the_read_held_back(&mut driver, &mut played).await;
+        let asked_for = door.is_some();
+        driver.sub_failed("shop");
+        if let Some((door, _)) = door {
+            door.answered(says("403 Forbidden", false, MEMBERS_ONLY))
+                .await
+        }
+        // (Until the door's answer is with the driver: the call is held, or its query is with the node.)
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.held.is_empty() && node.queries().is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let held = (
+            driver.held.len(),
+            node.queries(),
+            what_it_was_told(&plugin, 1),
+        );
+        driver.ahead_ms += 2000;
+        driver.moment("shop");
+        let shops = told(&mut driver, &plugin, 1, 1, &played, &node, (0, 1)).await;
+        assert_eq!(
+            (
+                asked_for,
+                held,
+                shops,
+                node.queries(),
+                count(&played.lines, DOOR_LINE)
+            ),
+            (
+                true,
+                (1, vec![], vec![]),
+                vec![the_first_answer()],
+                vec![asked(1, OLD)],
+                1
+            )
+        );
+    }
+
     /// A DOOR THE NODE REFUSES WITH ITS SIGN that the token was passed
     /// over ([`THE_SIGN`]): 401, as it answers a read whose token it does
     /// not take.
@@ -9832,6 +9907,47 @@ mod tests {
                 went_with(&[OLD, FIRST_GIVEN]),
                 vec![]
             )
+        );
+    }
+
+    /// A SUBSCRIPTION THAT ENDS AT ITS DOOR CAME TO NOTHING, as one the
+    /// node refused on the event socket did. The door is refused with the
+    /// node's sign, and so again after the renewal: the plugin is told,
+    /// and the subscription is counted, so the app's next ones are held
+    /// for the person's next moment in it ([`held_back`]). THE FAULT: an
+    /// end before the event socket counted for nothing: a plugin that
+    /// subscribes again at once has the door asked for in every turn.
+    #[tokio::test]
+    async fn a_subscription_whose_door_is_refused_again_after_the_renewal_came_to_nothing() {
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[DOOR_401_WITH_THE_SIGN; 3]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-twice-counted", false, SignIn::Gives, &takes).await;
+        takes.now(&[GIVEN]);
+        subscribes(&mut driver, &plugin, "shop", 1);
+        until_asked_or_told(&mut driver, &plugin, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (what_it_was_told(&plugin, 1), held_back(&driver, "shop")),
+            (vec![Err(NOT_TAKEN.to_string())], Some(1))
+        );
+    }
+
+    /// AND SO WHERE THE RENEWAL'S SIGN-IN COULD NOT BE MADE: the door is
+    /// refused with the node's sign, the node answers the sign-in with a
+    /// failure of its own, the plugin is told that the network no longer
+    /// takes the sign-in, and the subscription is counted. THE FAULT: the
+    /// same, where the call ends with the renewal.
+    #[tokio::test]
+    async fn a_subscription_whose_door_is_refused_where_no_sign_in_can_be_made_came_to_nothing() {
+        let takes = Takes::of(&[OLD]);
+        takes.the_next_doors_go(&[DOOR_401_WITH_THE_SIGN; 3]);
+        let (mut driver, plugin, _home, played, node) =
+            a_session_with_its_socket("door-not-made-counted", false, SignIn::Fails, &takes).await;
+        subscribes(&mut driver, &plugin, "shop", 1);
+        until_asked_or_told(&mut driver, &plugin, 1, &played, &node, (1, 2)).await;
+        assert_eq!(
+            (what_it_was_told(&plugin, 1), held_back(&driver, "shop")),
+            (vec![Err(NOT_TAKEN.to_string())], Some(1))
         );
     }
 

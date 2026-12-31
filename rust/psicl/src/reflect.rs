@@ -70,6 +70,10 @@ impl Plugin {
             .reflect
             .request_body(method, json)
             .map_err(|e| anyhow!("{e:#} (see `psicl describe {}`)", self.service))?;
+        // The person's command, which this run passes to the plugin in
+        // its view's place: a moment of the app's, taken before the
+        // plugin hears of it ([`Driver::moment`]).
+        driver.moment(&self.service);
         let id =
             driver
                 .broker
@@ -522,6 +526,40 @@ mod tests {
             assert_eq!(answer.unwrap(), "null");
         };
         tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// `call` is polled once and left: what it does before it first waits
+    /// is done, and nothing is waited for.
+    async fn once<F: std::future::Future>(call: F) {
+        let mut call = std::pin::pin!(call);
+        std::future::poll_fn(|cx| {
+            let _ = std::future::Future::poll(call.as_mut(), cx);
+            std::task::Poll::Ready(())
+        })
+        .await
+    }
+
+    /// A COMMAND THAT CALLS THE APP'S PLUGIN IS A MOMENT OF THAT APP, as a
+    /// key in its view is: a subscription of the app's that is held since
+    /// one came to nothing is asked for with it, where the wait is over.
+    /// Inside the wait it asks nothing. (The plugin does not answer the
+    /// command here: the call is polled once, which takes the moment and
+    /// hands the plugin its request, and is left.)
+    ///
+    /// FAULT CAUGHT: a command's call that is no moment.
+    #[tokio::test]
+    async fn a_command_that_calls_the_apps_plugin_is_a_moment_of_that_app() {
+        use crate::driver::tests::{Live, LIST, MARKET};
+        let mut m = Live::of("command-moment", "alice", false);
+        m.refused();
+        let plugin = plugin_of(MARKET);
+        let mut events = VecDeque::new();
+        m.pass(1000);
+        once(plugin.call(&mut m.driver, "other", r#"{"x":7}"#, &mut events)).await;
+        assert!(m.sent().is_empty());
+        m.pass(1000);
+        once(plugin.call(&mut m.driver, "other", r#"{"x":7}"#, &mut events)).await;
+        assert_eq!(m.sent(), [format!("ask 2 {LIST}")]);
     }
 
     /// A WAIT FOR AN EVENT IS WOKEN BY NOTHING WHILE NONE COMES, AND ENDS
