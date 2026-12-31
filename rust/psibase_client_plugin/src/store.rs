@@ -5,8 +5,8 @@
 //! transient tables in one of these in linear memory, and a host keeps the
 //! persistent ones in one of these that it loads from and saves to a file.
 
-use crate::page::{window, ScanConnection, ScanEdge, ScanPage, ScanPageInfo};
-use crate::Result;
+use crate::page::{key_out_of_bounds, window, ScanConnection, ScanEdge, ScanPage, ScanPageInfo};
+use crate::{Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::BTreeMap;
 
@@ -26,14 +26,33 @@ pub struct Write {
     pub expect: Option<Vec<u8>>,
 }
 
+/// THE STORE HOLDS A KEY'S BOUND ITSELF, in a read of one row, in a page
+/// and in a group of writes: a key over [`crate::page::MAX_KEY`] bytes is
+/// REFUSED in the rule's words ([`key_out_of_bounds`]), so a host that
+/// answers `table_get`, `table_scan` and `table_apply` from one of these
+/// refuses it without a check of its own to remember. A refusal is an
+/// `Err` and never "no row" or "the condition failed": a caller cannot
+/// take it for an answer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Store {
     pub tables: BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>,
 }
 
+/// A rule's words as the refusal they are; `None`: within the rule.
+fn held(words: Option<&'static str>) -> Result<()> {
+    words.map_or(Ok(()), |words| Err(Error::new(words)))
+}
+
 impl Store {
-    pub fn get(&self, table: &str, key: &[u8]) -> Option<Vec<u8>> {
-        self.tables.get(table)?.get(key).cloned()
+    /// The row under `key`; `None`: there is none. A key over its bound
+    /// is refused: it is not "no row".
+    pub fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        held(key_out_of_bounds(key))?;
+        Ok(self
+            .tables
+            .get(table)
+            .and_then(|rows| rows.get(key))
+            .cloned())
     }
 
     /// The rows a scan selects, in key order: each with its key as its
@@ -66,11 +85,16 @@ impl Store {
     }
 
     /// Applies all of `writes`, or none: `false` if a checked row is not as
-    /// expected.
-    pub fn apply(&mut self, writes: &[Write]) -> bool {
+    /// expected. A group with a key over its bound in ANY of its writes is
+    /// refused whole, before a condition is looked at and before anything
+    /// is written.
+    pub fn apply(&mut self, writes: &[Write]) -> Result<bool> {
         for write in writes {
-            if write.check && self.get(&write.table, &write.key) != write.expect {
-                return false;
+            held(key_out_of_bounds(&write.key))?;
+        }
+        for write in writes {
+            if write.check && self.get(&write.table, &write.key)? != write.expect {
+                return Ok(false);
             }
         }
         for write in writes {
@@ -84,7 +108,7 @@ impl Store {
                 }
             }
         }
-        true
+        Ok(true)
     }
 
     pub fn len(&self, table: &str) -> usize {

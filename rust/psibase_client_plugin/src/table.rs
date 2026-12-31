@@ -77,7 +77,7 @@ async fn apply(persistent: bool, writes: Vec<Write>, counts: bool) -> Result<boo
     let applied = if persistent {
         host::proxy().table_apply(writes).await?
     } else {
-        TRANSIENT.with(|s| s.borrow_mut().apply(&writes))
+        TRANSIENT.with(|s| s.borrow_mut().apply(&writes))?
     };
     if applied && any && counts {
         crate::rt::state_changed();
@@ -96,7 +96,7 @@ impl<R: Row> Table<R> {
         let row = if R::PERSISTENT {
             host::proxy().table_get(R::NAME.to_string(), key).await?
         } else {
-            TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))
+            TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))?
         };
         row.map(|bytes| unpack::<R>(&bytes)).transpose()
     }

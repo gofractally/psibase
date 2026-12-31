@@ -552,10 +552,12 @@ crate::interface! {
         /// See [`shown`]. A host without it answers "no such method".
         fn shown() -> Stored;
         /// A row of one of the calling module's persistent tables. THE
-        /// KEY HAS NO TYPE THAT BOUNDS IT (it is an argument by itself):
-        /// a host MUST CALL [`crate::page::key_out_of_bounds`] on it and
-        /// refuse in its words. Use [`crate::Table::get`], which does
-        /// before it sends.
+        /// KEY HAS NO TYPE THAT BOUNDS IT (it is an argument by itself).
+        /// A host that answers from [`crate::store::Store`] is held by
+        /// it: `Store::get` refuses a longer key. A host that keeps its
+        /// rows otherwise MUST CALL [`crate::page::key_out_of_bounds`]
+        /// on the key and refuse in its words. Use
+        /// [`crate::Table::get`], which does before it sends.
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
         /// A page of one of the calling module's persistent tables, in
         /// key order: the rows after the key `after` or before the key

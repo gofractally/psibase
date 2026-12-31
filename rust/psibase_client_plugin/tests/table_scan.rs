@@ -478,7 +478,7 @@ fn store(keys: &[&[u8]]) -> Store {
             expect: None,
         })
         .collect();
-    assert!(store.apply(&writes));
+    assert!(store.apply(&writes).unwrap());
     store
 }
 
@@ -686,7 +686,7 @@ fn with_the_least_row() -> Store {
         check: false,
         expect: None,
     };
-    assert!(store.apply(&[row(Vec::new(), 0), row(key(7), 7)]));
+    assert!(store.apply(&[row(Vec::new(), 0), row(key(7), 7)]).unwrap());
     store
 }
 
@@ -1014,6 +1014,74 @@ fn a_key_is_at_most_1024_bytes_wherever_one_is_handed_over() {
     };
     assert_eq!(at_most.out_of_bounds(), None);
     assert!(store.scan("t", &at_most).is_ok());
+}
+
+/// THE FAULT THIS CATCHES: a store that looks up a key of any length and
+/// answers "no row" (a host that answers `table_get` from it then never
+/// refuses: the key is an argument by itself and no type holds it), or
+/// one that writes a group with a longer key in it, or writes part of the
+/// group before it finds the key.
+#[test]
+fn a_store_refuses_a_longer_key_in_a_get_and_in_a_group_of_writes_and_writes_none_of_it() {
+    let write = |key: Vec<u8>, value: Option<Vec<u8>>| Write {
+        table: "t".to_string(),
+        key,
+        value,
+        check: false,
+        expect: None,
+    };
+    let (most, over) = (vec![7u8; MAX_KEY], vec![7u8; MAX_KEY + 1]);
+    let mut store = Store::default();
+
+    // A key of the most bytes is a key: no row yet, then its row.
+    assert_eq!(store.get("t", &most).unwrap(), None);
+    assert!(store.apply(&[write(most.clone(), Some(vec![1]))]).unwrap());
+    assert_eq!(store.get("t", &most).unwrap(), Some(vec![1]));
+
+    // One byte more is refused in the rule's words: it is not "no row".
+    let said = store.get("t", &over).expect_err("a key too long");
+    assert_eq!(said.to_string(), KEY_TOO_LONG);
+
+    // A group with such a key anywhere in it is refused whole: the write
+    // before it is not made, and neither is the one after.
+    let before = store.clone();
+    let group = [
+        write(b"a".to_vec(), Some(vec![2])),
+        write(over.clone(), Some(vec![3])),
+        write(b"b".to_vec(), Some(vec![4])),
+    ];
+    let said = store
+        .apply(&group)
+        .expect_err("a write under a key too long");
+    assert_eq!(said.to_string(), KEY_TOO_LONG);
+    assert_eq!(store, before, "nothing of the group was written");
+    assert_eq!(store.len("t"), 1);
+
+    // An erasure names a key too, and so does a write that only checks:
+    // refused before the condition is looked at (it is not "false").
+    let said = store
+        .apply(&[write(over.clone(), None)])
+        .expect_err("an erasure under a key too long");
+    assert_eq!(said.to_string(), KEY_TOO_LONG);
+    let checked = Write {
+        check: true,
+        expect: Some(vec![9]),
+        ..write(over, Some(vec![5]))
+    };
+    let said = store
+        .apply(&[checked])
+        .expect_err("a checked write under a key too long");
+    assert_eq!(said.to_string(), KEY_TOO_LONG);
+    assert_eq!(store, before);
+
+    // A condition that fails is still "false", and is no refusal.
+    let unmet = Write {
+        check: true,
+        expect: Some(vec![9]),
+        ..write(most, Some(vec![5]))
+    };
+    assert_eq!(store.apply(&[unmet]).unwrap(), false);
+    assert_eq!(store, before);
 }
 
 /// THE FAULT THIS CATCHES: a get, a put, an erase or a scan that sends a

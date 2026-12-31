@@ -1586,7 +1586,10 @@ impl Host {
                     HOST => match envelope.method.as_str() {
                         "table_get" => {
                             let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                            (OK, psio::to_pssz(&self.store.get(&a.table, &a.key)))
+                            (
+                                OK,
+                                psio::to_pssz(&self.store.get(&a.table, &a.key).unwrap()),
+                            )
                         }
                         "table_scan" => {
                             let a: args::table_scan = psio::from_pssz(&envelope.body).unwrap();
@@ -1597,7 +1600,7 @@ impl Host {
                         }
                         "table_apply" => {
                             let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                            (OK, psio::to_pssz(&self.store.apply(&a.writes)))
+                            (OK, psio::to_pssz(&self.store.apply(&a.writes).unwrap()))
                         }
                         "query" => {
                             let a: args::query = psio::from_pssz(&envelope.body).unwrap();

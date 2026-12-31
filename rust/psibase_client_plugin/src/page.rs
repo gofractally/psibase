@@ -20,10 +20,12 @@ pub const MAX_PAGE: u32 = 100;
 /// `#[psio(max = 1024)]`, so whoever unpacks one is refused a longer key
 /// by psio. (The attribute takes a figure and not a name: it is this
 /// constant's, and a test holds them together.) Where a key is an argument
-/// by itself (`table_get`) no type carries it, and a host MUST CALL
-/// [`key_out_of_bounds`]. A module is refused before anything is sent:
-/// [`crate::Table`] holds every key of a get, a put, an erase and a scan
-/// to it.
+/// by itself (`table_get`) no type carries it: [`crate::store::Store`]
+/// holds it in a get, a page and a group of writes, so a host that
+/// answers from one refuses unasked, and a host that keeps its rows
+/// otherwise MUST CALL [`key_out_of_bounds`]. A module is refused before
+/// anything is sent: [`crate::Table`] holds every key of a get, a put, an
+/// erase and a scan to it.
 pub const MAX_KEY: usize = 1024;
 
 /// Why a key is out of bounds, in fixed words; `None`: within it. The one
