@@ -4,7 +4,8 @@
 // by Supervisor's host for the app's client plugin (`ks/own`). For every member that is bytes, what is NOT that is
 // refused as `invalid-input`, in words that name the member, BEFORE a grant or the vault is opened. So is a request
 // that names no key (none, what has no members, or a key whose sub-seed's name is no text: `{}` and `[]` among them),
-// and a signing item that has no members.
+// and a signing item that has no members. AND SO IS A KEY WHOSE SUB-SEED'S NAME, SUITE OR PATH IS NOT ONE, in the
+// words the rule has where a key is made (derive.ts).
 //
 // The browser here keeps nothing: no vault was ever made in it. So a request that got as far as the vault's keys is
 // answered `locked`, which is what each request below is answered once it is well formed; and what is refused as
@@ -126,6 +127,55 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
         ["a number", 7],
     ])("sign, an item that is %s beside one that is well formed: refused before the vault's keys, as `invalid-input` in the reader's own words", async (_what, item) => {
         expect(await ending(ask({ op: "sign", items: [ITEM, item] }))).toBe("invalid-input: an item names its key and what it signs");
+    });
+
+    const NAME = "a sub-seed's name is 1 to 32 bytes";
+    const PATH = "a path has at most 32 components";
+    const STEP = "a path component is a 32-bit number";
+    /** KEYS WHOSE SUB-SEED'S NAME, SUITE OR PATH IS NOT ONE, each with the words it is refused in: those the rule has where a key is made (derive.ts). */
+    const NOT_A_KEY: [name: string, key: Record<string, unknown>, words: string][] = [
+        ["a sub-seed's name that is empty", { ...KEY, seed: "" }, NAME],
+        ["a sub-seed's name of 33 bytes", { ...KEY, seed: "b".repeat(33) }, NAME],
+        ["a sub-seed's name of 17 letters that are 33 bytes", { ...KEY, seed: `${"é".repeat(16)}b` }, NAME],
+        ["an erasable sub-seed's name of 33 bytes", { ...KEY, seed: `erasable/${"b".repeat(24)}` }, NAME],
+        ["a suite that is neither word", { ...KEY, suite: "ed25519-v1" }, "unsupported suite ed25519-v1"],
+        ["no suite", { ...KEY, suite: undefined }, "unsupported suite undefined"],
+        ["a path that is text", { ...KEY, path: "1/2" }, PATH],
+        ["no path", { ...KEY, path: undefined }, PATH],
+        ["a path of 33 components", { ...KEY, path: Array.from({ length: 33 }, () => 1) }, PATH],
+        ["a path component that is no whole number", { ...KEY, path: [1, 1.5] }, STEP],
+        ["a path component below zero", { ...KEY, path: [-1] }, STEP],
+        ["a path component of 2^32", { ...KEY, path: [0x100000000] }, STEP],
+        ["a path component that is text", { ...KEY, path: [1, "2"] }, STEP],
+    ];
+    it.each(NOT_A_KEY)("a key with %s: refused before the vault's keys, as `invalid-input`, in the words the rule has where a key is made; as the key of `extended-public`, of `public-key`, and of a signing item beside one that is well formed", async (_name, key, words) => {
+        const asked = [
+            { op: "extended-public", key },
+            { op: "public-key", key },
+            { op: "sign", items: [ITEM, { kind: "schnorr", key, message: B(32) }] },
+        ].filter((request) => has(request.op));
+        for (const request of asked) expect(await ending(ask(request)), request.op).toBe(`invalid-input: ${words}`);
+    });
+
+    it("WHAT IS WITHIN THOSE RULES IS READ: a name of 32 bytes, the other suite's word, a path of 32 components, a component of 2^32 - 1 and an empty path each get as far as the vault's keys", async () => {
+        const reads = (key: Record<string, unknown>) => ending(ask({ op: "extended-public", key }));
+        expect({
+            nameOf32Bytes: await reads({ ...KEY, seed: "b".repeat(32) }),
+            theOtherSuite: await reads({ ...KEY, suite: "slip10-p256-v1" }),
+            pathOf32: await reads({ ...KEY, path: Array.from({ length: 32 }, () => 1) }),
+            componentOf2To32Less1: await reads({ ...KEY, path: [0xffffffff] }),
+            emptyPath: await reads({ ...KEY, path: [] }),
+        }).toEqual({
+            nameOf32Bytes: "locked: the vault is locked",
+            theOtherSuite: "locked: the vault is locked",
+            pathOf32: "locked: the vault is locked",
+            componentOf2To32Less1: "locked: the vault is locked",
+            emptyPath: "locked: the vault is locked",
+        });
+    });
+
+    it("AN IMPORTED PHRASE'S NAME IS NOT HELD TO THE NAME'S RULE (no sub-seed is made from it: it is looked up as it is written): one of 21 letters that are 33 bytes gets as far as the vault's keys", async () => {
+        expect(await ending(ask({ op: "extended-public", key: { ...KEY, seed: `imported/${"é".repeat(12)}` } }))).toBe("locked: the vault is locked");
     });
 
     it("what is no list of at most 256 items is refused before that too; 256 are read", async () => {

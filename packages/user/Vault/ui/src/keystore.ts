@@ -33,7 +33,7 @@
 // Both sit in this origin's IndexedDB. Only requests the Supervisor's own
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
-import { endInTransit, isAppName, takeFor, takeOwnLogin } from "./transit";
+import { isAppName, takeFor, takeOwnLogin } from "./transit";
 import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
@@ -228,9 +228,12 @@ const lockedByHolder = async (account: string, chain: string): Promise<boolean> 
 export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?: number, apart = false): Promise<void> => {
     const id = recordId(idOfPrivate(secret));
     // An account has one active key: one that was kept for it before (its
-    // key was replaced since) signs nothing any more, and goes.
+    // key was replaced since) signs nothing any more, and goes. EACH IS LOOKED AT WITH NO WRITE FIRST, AND AGAIN INSIDE
+    // THE ONE TRANSACTION THAT REMOVES IT (store.ts `changeRecord`): what goes is a record that is the account's own
+    // at the removal, and one that was written under the id for another since the look is left as it is.
+    const own = (kept: Kept | undefined) => kept?.account === account;
     for (const other of await store.idsWith("key:")) {
-        if (other !== id && (await store.getRecord<Kept>(other))?.account === account) await store.deleteRecord(other);
+        if (other !== id && own(await store.getRecord<Kept>(other))) await store.changeRecord<Kept>(other, (now) => (own(now) ? { remove: true } : undefined));
     }
     const chain = bytesToHex(await chainId());
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
@@ -275,11 +278,15 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
  * and a record that names another chain (the host was moved to a new one) is
  * still a key this store signs with (`signWithKept` asks no chain): it goes
  * with the rest. A key a caller handed in WITH NO NAME names no account and stays.
+ *
+ * EACH RECORD IS LOOKED AT WITH NO WRITE FIRST, AND AGAIN INSIDE THE ONE TRANSACTION THAT REMOVES IT (store.ts
+ * `changeRecord`): what goes is what is the account's AT THE REMOVAL (`keptFor`), and a record that is not the
+ * account's any more, or names it no more, is left as it is. No sealing is compared: a sign-out removes what is the
+ * account's at that moment, whichever record that is.
  */
 export const forgetAccountKey = async (account: string): Promise<void> => {
     for (const id of await store.idsWith("key:")) {
-        const kept = await store.getRecord<Kept>(id);
-        if (keptFor(kept, account)) await store.deleteRecord(id);
+        if (keptFor(await store.getRecord<Kept>(id), account)) await store.changeRecord<Kept>(id, (now) => (keptFor(now, account) ? { remove: true } : undefined));
     }
 };
 
@@ -315,6 +322,15 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
 };
 
 /**
+ * THE ONE REQUEST A FRAME KEEPS WAITING FOR AN ACCOUNT'S SIGNING KEY TO BE CARRIED TO IT: a record beside the vaults,
+ * under this id, which says whose key it waits for (`account`). Made, answered and dropped by the passkey operations
+ * (passkey/ops.ts `pk/key-begin`, `pk/key-finish`, `pk/key-drop`), which say all else that it holds. NAMED HERE
+ * because a sign-out of this place takes it out (`signedOutHere`), in the worker as in a page: this script reads of
+ * it whose it is, and nothing else.
+ */
+export const KEY_REQUEST = "signer-key";
+
+/**
  * THE ACCOUNT IS SIGNED OUT IN THIS PLACE, by either of the two sign-outs: the dock's "Sign out" (`ks/left`) and the
  * sign-in page's (passkey/ops.ts `pk/forget-account`). AND BY AN UNLOCK THAT FINDS THE ACCOUNT WAS SIGNED OUT SINCE IT
  * BEGAN, in a place whose storage that sign-out did not reach (passkey/ops.ts `givesUpSignedOut`; gofractally/
@@ -339,6 +355,14 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
  * A FOURTH, which the passkey does not bring back: a vault's secret that is held here from its backup file, waiting
  * for the passkey, is held no longer (store.ts `dropRestoresOf`; gofractally/psibase#3461). The file brings it back.
  *
+ * A FIFTH: THE REQUEST THAT WAITS HERE FOR THE ACCOUNT'S SIGNING KEY TO BE CARRIED TO THIS PLACE (`KEY_REQUEST`) waits
+ * no longer. A page of the vault that was opened with it before the sign-out may still be showing its question, and
+ * nothing it seals after this is opened here. A request that waits for ANOTHER account stays. Read and taken out in
+ * one transaction (store.ts `changeRecord`): the record that goes is one that names the account at that moment.
+ * ONLY WHERE THIS PLACE'S STORAGE HOLDS IT, as the rest: the request lies in the storage of the frame under the sign-in
+ * pages, and where the browser keeps storage apart the dock's sign-out does not reach that record. The account's epoch
+ * and the request's ten minutes end it there.
+ *
  * EACH OF THEM IS TRIED WHATEVER BECAME OF THE OTHERS, one after the other. A store that fails at one of them
  * does not leave the others undone: a key that could not be deleted still has its vault locked (it then signs nothing:
  * `signWithKept`) and its grants dropped, and a vault that could not be locked still has its key deleted. AND EACH
@@ -356,32 +380,35 @@ export const signedOutHere = async (account: string): Promise<void> => {
     // AND WHAT IS HELD FROM A BACKUP FILE FOR A VAULT OF THE ACCOUNT'S, waiting for its passkey (session.ts
     // `restoreVault`; gofractally/psibase#3461), is held no longer: whoever gave the file has left.
     await tried(() => store.dropRestoresOf(account));
+    // AND THE REQUEST THAT WAITS HERE FOR THE ACCOUNT'S SIGNING KEY (the fifth, above). The last of them.
+    await tried(() => store.changeRecord<{ id: string; account?: unknown }>(KEY_REQUEST, (now) => (now?.account === account ? { remove: true } : undefined)));
     if (failures.length) throw failures[0];
 };
 
 /**
- * THE DOCK'S SIGN-OUT AS `account`, AS THE FRAME'S PAGE DOES IT ITSELF where its worker failed (frame.ts): what the
- * worker's `ks/left` takes away from this place's storage for that sign-out. The account is signed out of this place
- * (`signedOutHere`); AND THE DOCK'S GRANTS KEPT HERE THAT CARRY A VAULT SECRET GO, WHOEVER'S (enter/kept.ts
- * `dropSecretGrants`: records of the same kind as the account's own grant, deleted unopened), where this is not the
- * vault's own storage, which keeps no grant. The account's own first: Supervisor goes on with its sign-out at the
- * page's answer, and that may take the page away before both are done.
+ * THE DOCK'S SIGN-OUT AS `account`: what it takes away from this place's storage. THE ONE ROAD OF BOTH WHO DO IT:
+ * the frame's worker (`ks/left` for the dock, with the account), and the frame's page itself where its worker failed
+ * (frame.ts). The account is signed out of this place (`signedOutHere`); AND THE DOCK'S GRANTS KEPT HERE THAT CARRY A
+ * VAULT SECRET GO, WHOEVER'S (enter/kept.ts `dropSecretGrants`: records of the same kind as the account's own grant,
+ * deleted unopened). NOT WHERE THIS IS THE VAULT'S OWN STORAGE, which keeps no grant: no grant is looked at there for
+ * what it carries. The account's own first: Supervisor goes on with its sign-out at the answer, and that may take
+ * the page away before both are done.
  *
- * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried.
+ * EACH IS TRIED WHATEVER BECAME OF THE OTHER, and it fails with the first failure once both were tried. Else it
+ * answers HOW MANY GRANTS WENT FOR THE VAULT SECRET THEY CARRY: the account's own grant went with its sign-out,
+ * before them, and is not counted.
  *
- * AND THE NODE IS ASKED TO END WHAT IS IN TRANSIT AT THIS HOST, as the worker's `ks/left` asks it (`endInTransit`):
- * asked first and not waited for, so this ends once the store's two parts have, whatever the node answers and
- * whether it answers.
+ * NOTHING IS ASKED OF THE NODE HERE. What this sign-out asks of it (to end what is in transit at this host: transit.ts
+ * `endInTransit`; gofractally/psibase#3641) the frame's page asks as the request comes, before its worker is told and
+ * before it takes this road itself (frame.ts): one request, a document's, whichever of the two then does this.
  */
-export const leftDockHere = async (account: string): Promise<void> => {
-    void endInTransit();
+export const leftDockHere = async (account: string): Promise<number> => {
     const failures: unknown[] = [];
-    const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
+    const tried = <T>(step: () => Promise<T>) => step().catch((e: unknown) => void failures.push(e));
     await tried(() => signedOutHere(account));
-    await tried(async () => {
-        if (!(await store.seesOwnPage())) await dropSecretGrants(DOCK_APP);
-    });
+    const dropped = await tried(async () => ((await store.seesOwnPage()) ? 0 : dropSecretGrants(DOCK_APP)));
     if (failures.length) throw failures[0];
+    return dropped ?? 0;
 };
 
 /**
@@ -396,6 +423,27 @@ export const leftDockHere = async (account: string): Promise<void> => {
  * `forgetStaleKeys`): there is no second rule.
  */
 export const keptStands = (keptAt: number | undefined, now: number | undefined): boolean => keptAt !== undefined && now !== undefined && now <= keptAt;
+
+/** Whom a key record fell for (`fallenOf`): the accounts to name; and `own`, where it is that account's own key and its vault is to be locked. */
+interface Fallen {
+    accounts: string[];
+    own?: string;
+}
+
+/**
+ * WHETHER A KEY RECORD NO LONGER STANDS, AS A PAGE OF THE VAULT JUDGES IT WHEN IT STARTS (`forgetStaleKeys`), and for
+ * whom it fell; nothing where it stands, where none is under the id, and where it is not looked at. A KEY THAT WAS
+ * BROUGHT IN (`broughtFor`) is asked first, of each account it names by the epoch it was brought in at: it fell for
+ * every one of them that no longer stands, and no vault is locked for it. OTHERWISE AN ACCOUNT'S OWN KEY ON THIS CHAIN,
+ * by the epoch it was kept at. It asks nothing of the store: it is the one test for the record a removal reads in
+ * its own transaction.
+ */
+const fallenOf = (kept: Kept | undefined, chain: string, epochs: Epochs): Fallen | undefined => {
+    const brought = broughtOf(kept).filter((b) => !keptStands(b.epoch, epochs[b.account]));
+    if (brought.length) return { accounts: brought.map((b) => b.account) };
+    if (typeof kept?.account !== "string" || kept.chain !== chain) return undefined;
+    return keptStands(kept.epoch, epochs[kept.account]) ? undefined : { accounts: [kept.account], own: kept.account };
+};
 
 /**
  * LOCKS EVERY VAULT THAT IS OPEN HERE AND WAS OPENED AT AN EPOCH THAT NO LONGER STANDS, FORGETS EVERY ACCOUNT'S SIGNING
@@ -434,18 +482,20 @@ export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
     if (!ids.length) return gone;
     const chain = bytesToHex(await chainId());
     for (const id of ids) {
-        const kept = await store.getRecord<Kept>(id);
-        const fallen = broughtOf(kept).filter((b) => !keptStands(b.epoch, epochs[b.account]));
-        if (fallen.length) {
-            await store.deleteRecord(id);
-            for (const b of fallen) if (!gone.includes(b.account)) gone.push(b.account);
-            continue;
-        }
-        if (typeof kept?.account !== "string" || kept.chain !== chain) continue;
-        if (keptStands(kept.epoch, epochs[kept.account])) continue;
-        await store.deleteRecord(id);
-        await store.lock(store.vaultId(chain, kept.account), false);
-        if (!gone.includes(kept.account)) gone.push(kept.account);
+        // EACH RECORD IS LOOKED AT WITH NO WRITE FIRST, AND AGAIN INSIDE THE ONE TRANSACTION THAT REMOVES IT (store.ts
+        // `changeRecord`), by the same test: one that was written anew under the id since the look is judged by ITS
+        // stamp, and stays where it stands. What follows the removal (the names, the vault's lock) follows what was
+        // judged there.
+        if (!fallenOf(await store.getRecord<Kept>(id), chain, epochs)) continue;
+        const judged: { fell?: Fallen } = {};
+        await store.changeRecord<Kept>(id, (now) => {
+            judged.fell = fallenOf(now, chain, epochs);
+            return judged.fell ? { remove: true } : undefined;
+        });
+        const { fell } = judged;
+        if (!fell) continue;
+        if (fell.own !== undefined) await store.lock(store.vaultId(chain, fell.own), false);
+        for (const account of fell.accounts) if (!gone.includes(account)) gone.push(account);
     }
     return gone;
 };
@@ -677,6 +727,24 @@ export const forgetKey = async (publicKeyDer: Uint8Array): Promise<void> => {
 };
 
 /**
+ * WHETHER A KEY RECORD IS BEHIND IN A PLACE WHOSE STORAGE IS KEPT APART (`signWithKept`), `partition` being the
+ * accounts' present epochs there. It asks nothing of the store: it is the one test for the record the signing reads
+ * and for the record its removal reads again.
+ *
+ * - AN ACCOUNT'S OWN SIGNING KEY KEPT BEFORE THE ACCOUNT WAS SIGNED OUT of this browser (its epoch has moved past the
+ *   one the key was kept at, or cannot be read): the passkey is what brings it back. A copy kept apart is one the page
+ *   that signed the account out could not reach; in the vault's own storage that page deleted the key itself
+ *   (enter/page.ts has the same rule). (One kept with no epoch is not judged here.)
+ * - THE SAME OF A KEY THAT WAS BROUGHT IN FOR AN ACCOUNT at the sign-in page (`broughtFor`): once the epoch of ANY
+ *   account it names has moved past the one it was brought in at, or cannot be read. The key is asked for again. (An
+ *   entry with no epoch is behind: none is written so.)
+ */
+const behindHere = (kept: Kept | undefined, partition: Epochs): boolean =>
+    !!kept &&
+    ((!!kept.account && kept.epoch !== undefined && !((partition[kept.account] ?? Infinity) <= kept.epoch)) ||
+        broughtOf(kept).some((b) => !((partition[b.account] ?? Infinity) <= (b.epoch ?? -Infinity))));
+
+/**
  * Signs a digest with the key kept for a public key. `transient`: a key the
  * caller handed in for the transaction it is making now (`import-key-
  * transient`); it comes with the request, signs, and is kept nowhere.
@@ -696,19 +764,13 @@ export const signWithKept = async (
             if (idOfPrivate(secret) !== publicId) throw new VaultError("invalid-input", "that is not the key that was handed in");
         } else {
             let kept = await store.getRecord<Kept>(recordId(publicId));
-            // A SIGNING KEY KEPT BEFORE THE ACCOUNT WAS SIGNED OUT of this browser (its epoch has moved since, or
-            // cannot be read) signs nothing: it goes, and the passkey is what brings it back. Asked where this is not
-            // the vault's own storage (a copy kept apart, which the page that signed the account out could not
-            // reach); in the vault's own storage that page deleted the key itself (enter/page.ts has the same rule).
-            if (kept?.account && kept.epoch !== undefined && partition && !((partition[kept.account] ?? Infinity) <= kept.epoch)) {
-                await store.deleteRecord(recordId(publicId));
-                kept = undefined;
-            }
-            // THE SAME OF A KEY THAT WAS BROUGHT IN FOR AN ACCOUNT at the sign-in page (`broughtFor`): it signs nothing
-            // once the epoch of ANY account it names has moved past the one it was brought in at, or cannot be read.
-            // It goes, and the key is asked for again. (An entry with no epoch is behind: none is written so.)
-            if (kept && partition && broughtOf(kept).some((b) => !((partition[b.account] ?? Infinity) <= (b.epoch ?? -Infinity)))) {
-                await store.deleteRecord(recordId(publicId));
+            // A RECORD THAT IS BEHIND (`behindHere`) signs nothing and goes; asked where this is not the vault's own
+            // storage. THE REMOVAL IS ONE TRANSACTION THAT READS THE RECORD AGAIN AND JUDGES IT AS IT IS THEN, by the
+            // same test (store.ts `changeRecord`): one that was written anew under the id since the reading above is
+            // judged by ITS stamp, and stays where it stands. THIS CALL IS ANSWERED BY THE RECORD IT READ all the same,
+            // as where no key is kept: it reads no record a second time, and the next call finds the one that is there.
+            if (partition && behindHere(kept, partition)) {
+                await store.changeRecord<Kept>(recordId(publicId), (now) => (behindHere(now, partition) ? { remove: true } : undefined));
                 kept = undefined;
             }
             // (The record says which vault: nothing is asked of the network to sign.)
@@ -1073,24 +1135,23 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // The app's own "Log out" under its pages: what is kept there that carries the vault secret goes (enter/kept.ts).
             const app = appOf(request.app);
             dropRunner();
-            const dropped = direct ? 0 : await dropSecretGrants(app);
             // THE PERSON SIGNED OUT OF THE DOCK as `account`: nobody gets back in as it from this browser without its
-            // passkey. Its signing key kept here goes, and every grant kept here for it, and its vault here is locked
-            // (`signedOutHere`). Another account's are not touched, and another app's "Log out" forgets nothing: it
-            // leaves that app, not the person.
-            if (request.account === undefined || app !== DOCK_APP) return { dropped };
+            // passkey. Its signing key kept here goes, and every grant kept here for it, and its vault here is
+            // locked; and the dock's grants that carry the vault secret go as at its Log out that names nobody
+            // (`leftDockHere`, THE ONE ROAD OF THIS SIGN-OUT: the frame's page takes it too, where this worker
+            // failed). Another account's key and vault are not touched, and another app's "Log out" forgets nothing:
+            // it leaves that app, not the person. THE NODE IS ASKED NOTHING HERE: the frame's page asked it to end
+            // what is in transit at this host before this worker was told (frame.ts).
+            // (Under an app's pages, what no longer stands went before this, as before every request: `dropFallen`
+            // above. A store that fails there ends the request before this road is taken; the node is asked by then.)
             // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
             // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
-            if (!isAccountName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
-            // AND WHAT IS IN TRANSIT AT THIS HOST ENDS, as at the sign-in page's sign-out (transit.ts `endInTransit`,
-            // the one request both make): a signed sign-in that waits with the node for an app is handed to no
-            // arriving frame once the node has answered it (`ks/arrived`; gofractally/psibase#3641). Every app's and
-            // every account's: the node cannot tell whose a value is. ASKED NOW AND NOT WAITED FOR: the answer to
-            // this sign-out waits for this place's store and for nothing on the network, and it is the same
-            // whatever the node answers.
-            void endInTransit();
-            await signedOutHere(request.account);
-            return { dropped, forgot: request.account };
+            const account = request.account;
+            if (app === DOCK_APP && account !== undefined && isAccountName(account)) return { dropped: await leftDockHere(account), forgot: account };
+            const dropped = direct ? 0 : await dropSecretGrants(app);
+            if (account === undefined || app !== DOCK_APP) return { dropped };
+            // (The dock's Log out that names what is no account's name: done as one that names nobody, and refused.)
+            throw new VaultError("invalid-input", "the account is not an account's name");
         }
         case "ks/entered": {
             if (direct) return { believed: false, partition: false };

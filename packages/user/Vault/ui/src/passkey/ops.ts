@@ -16,7 +16,7 @@
 // sealed to it (`pk/key-finish`), and dropped where nothing was
 // (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { KeptMeanwhile, NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptKeysThen, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
+import { KEY_REQUEST, KeptMeanwhile, NotAKey, dropBroughtKey, keepAccountKey, keepBroughtKey, keepsAccountKey, keptKeysThen, keptStands, signAsAccount, signedOutHere, signingKeyForGrant } from "../keystore";
 import { idOf, openWith } from "../session";
 import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
@@ -655,9 +655,11 @@ export const adopt = async (kept: Unlocked, account: string, ownerSeq: bigint, a
  */
 const FOUND_BY_SIGN_IN = true;
 
-/** The one request a frame keeps for an account's signing key to be carried to it (`pk/key-begin`). */
-const KEY_REQUEST = "signer-key";
-/** How long such a request is answered: as long as the sign-in page keeps its own record of the visit it was made for. */
+/**
+ * How long the one request a frame keeps for an account's signing key to be carried to it is answered (`pk/key-begin`;
+ * its id is the key store's to name too, ../keystore.ts `KEY_REQUEST`: a sign-out of this place takes the record
+ * out): as long as the sign-in page keeps its own record of the visit it was made for.
+ */
 const KEY_REQUEST_MS = 10 * 60 * 1000;
 type KeyRequest = { id: string; account: string; privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array; at: number };
 
@@ -857,14 +859,10 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // ended already.
             const failures: unknown[] = [];
             const tried = (step: () => Promise<unknown>) => step().catch((e: unknown) => void failures.push(e));
-            // (The account's signing key and its grants kept here go, and its vault here is locked: keystore.ts.)
+            // (The account's signing key and its grants kept here go, its vault here is locked, AND THE REQUEST THIS
+            // FRAME KEEPS WAITING FOR THE ACCOUNT'S SIGNING KEY TO BE CARRIED TO IT (`pk/key-begin`) IS DROPPED, the
+            // last of them: keystore.ts `signedOutHere`, the one place an account is signed out of a place.)
             await tried(() => signedOutHere(account));
-            // And the request this frame keeps waiting for the account's signing key to be carried to it
-            // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
-            // its question, and nothing it seals after this is opened here.
-            await tried(async () => {
-                if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === account) await deleteRecord(KEY_REQUEST);
-            });
             // (The raise, made first above: where the browser did not keep it, that is said here.)
             if (!raised) failures.push(new Error(notKept(account, ": copies of its keys under other pages still stand.")));
             // And whatever is in transit for this host goes now, not when each value's time is up (two minutes; five,
