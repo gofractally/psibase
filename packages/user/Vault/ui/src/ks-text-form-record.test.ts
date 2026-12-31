@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { fakeIndexedDBOver } from "./browser.testkit";
 import { accountNumber } from "./derive";
@@ -69,7 +69,7 @@ beforeAll(async () => {
     const w: Record<string, unknown> = {};
     w.top = w;
     vi.stubGlobal("window", w);
-    (globalThis as { indexedDB?: unknown }).indexedDB = fakeIndexedDBOver(new Map());
+    vi.stubGlobal("indexedDB", fakeIndexedDBOver(new Map()));
     const session = await import("./session");
     const store = await import("./store");
     const { answer } = await import("./answer");
@@ -79,6 +79,7 @@ beforeAll(async () => {
     ask = (request) => answer("host", "host", request as never);
     for (const key of Object.values(KEYS)) await ask({ op: "ks/import", privateKey: pemOf(key) });
 });
+afterAll(() => vi.unstubAllGlobals());
 
 const SEALED = { account: "bob", app: "notes", name: "settings" };
 
@@ -123,7 +124,7 @@ describe("ASKED WITH BYTES, the key store answers the bytes of the record", () =
 });
 
 describe("THE ROAD OF A DOOR THAT HAS ANOTHER PROTOCOL'S TEXT (`toWire`, the vault, `fromWire`): the record's own text, member for member", () => {
-    const road = async (request: Record<string, unknown>) => fromWire(String(request.op), await ask(toWire(request)));
+    const road = async (request: Record<string, unknown>) => fromWire(request, await ask(toWire(request)));
 
     it("each recorded request, written as the text it was, is answered the text that was recorded", async () => {
         for (const curve of ["k1", "r1"] as const) {

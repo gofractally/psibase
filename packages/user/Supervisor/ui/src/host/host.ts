@@ -48,7 +48,8 @@ import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
-import type { Page, TableStore, Write } from "./tables";
+import type { TableStore } from "./tables";
+import { tableApply, tableGet, tableRange } from "./table-json";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
@@ -2286,7 +2287,7 @@ export class ClientHost {
                             const read = (text: string) => this.deps.query(KEY_DIRECTORY, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()).then((body) => new TextDecoder().decode(body));
                             given.firstContact = await firstContactOf(read, names.other);
                             if (given.firstContact === undefined) throw refuse("host", `${names.other} has published no key`);
-                            if (method === "key_ask") given.nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+                            if (method === "key_ask") given.nonce = crypto.getRandomValues(new Uint8Array(16));
                         }
                         const request = keyAskRequest(method, args, given);
                         if (typeof request === "string") throw refuse("host", request);
@@ -2390,12 +2391,14 @@ export class ClientHost {
             // (`key_checkers`, WHICH CODE CHECKS A KEY, is answered above, before the arguments are read: `keyCheckers`.)
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
+            // A PLUGIN'S TABLES. The call's JSON holds a key, a row and a cursor as hex text; the store holds bytes.
+            // table-json.ts turns the one into the other, here and nowhere else.
             case "table_get":
-                return void settle(this.deps.tables.get(call.app, args.table, args.key));
+                return void settle(tableGet(this.deps.tables, call.app, args));
             case "table_range":
-                return void settle(this.deps.tables.range(call.app, args.table, args.page as Page));
+                return void settle(tableRange(this.deps.tables, call.app, args));
             case "table_apply":
-                return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[])));
+                return void settle(this.kept(tableApply(this.deps.tables, call.app, args)));
             case "present": {
                 // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
                 // is put on top, no page of the app is told to show its request or that one waits, and no way to

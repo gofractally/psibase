@@ -11,7 +11,7 @@
 // (section 8).
 import { siblingUrl } from "@psibase/common-lib";
 
-import { forPost } from "../../../Vault/ui/src/keystore-wire";
+import { forPost, notPosted } from "../../../Vault/ui/src/keystore-wire";
 
 export interface VaultAnswer {
     ok: boolean;
@@ -158,13 +158,14 @@ export const vaultRequest = async (
         // typed array in it, at any depth, leaves as a new array of exactly its own size, because a browser copies
         // the WHOLE buffer a typed array is a window onto. A request that holds what cannot be made so (a bare
         // ArrayBuffer, a DataView) is not posted: its caller is answered that, in words. No transfer list is passed.
-        let message: unknown;
+        // THE POST ITSELF IS INSIDE WHAT ANSWERS THAT: a value the walk lets through and the browser refuses to copy
+        // (a function, a symbol) is answered the same way, and this function never rejects.
         try {
-            message = forPost({ type: "vault-request", id, service, account, request });
+            const message = forPost({ type: "vault-request", id, service, account, request });
+            window.addEventListener("message", heard);
+            target.postMessage(message, origin());
         } catch (e) {
-            return done({ ok: false, code: "invalid-input", message: e instanceof Error ? e.message : String(e) });
+            done({ ok: false, code: "invalid-input", message: notPosted(e) });
         }
-        window.addEventListener("message", heard);
-        target.postMessage(message, origin());
     });
 };

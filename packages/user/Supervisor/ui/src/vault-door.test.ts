@@ -1,13 +1,11 @@
 // The door for another protocol's text on its way to the vault's key store (vault-door.ts `askInText`): what is
-// sent, what comes back, what is refused before anything is sent, and WHAT EACH CALLER OF A DOOR IS ANSWERED THEN
-// (a page's `seal` / `unseal`, a plugin's key calls): the same as for the vault's own `invalid-input`.
+// sent, what comes back, what is refused before anything is sent, and WHAT THE DOOR'S CALLER IS ANSWERED THEN (a
+// page's `seal` / `unseal`): the same as for the vault's own `invalid-input`. The door reads the table's every row,
+// so requests no page makes are written through it here too.
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-import { type PluginKeyRequest, appKeyAnswer } from "./host/app-keys";
-import { type KeyAskRequest, keyAskAnswer } from "./host/key-ask";
 import { sealAnswer } from "./host/seal";
-import { type SealedRunAsked, sealedRunAnswer } from "./host/sealed-run";
 import type { VaultAnswer } from "./vault-client";
 import { type TextRequest, askInText } from "./vault-door";
 
@@ -26,16 +24,6 @@ const through = async (request: TextRequest, answer?: VaultAnswer) => {
     const vault = frame(answer);
     return { said: await askInText(vault.send, request), sent: vault.sent };
 };
-/** What a reader throws, as text; "" where it throws nothing. */
-const thrown = (read: () => unknown): string => {
-    try {
-        read();
-    } catch (e) {
-        return (e as Error).message;
-    }
-    return "";
-};
-
 const POINT = "02" + "11".repeat(32);
 const EPH = "03" + "22".repeat(32);
 const FIRST = "04" + "33".repeat(64);
@@ -71,24 +59,18 @@ describe("a `ks/` request in another protocol's text, at the door (`askInText`)"
         expect((await through({ op: "ks/app-pub", ...WHO, label: "enc" }, { ok: true, value: { key: elsewhere } })).said).toEqual({ ok: true, value: { key: hex(run(33)) } });
     });
 
-    it("TEXT WHERE BYTES BELONG IN AN ANSWER IS NOT CONVERTED, and neither are bytes of another size: the member is left out, and each reader says in its own words that the answer was not understood", async () => {
+    it("TEXT WHERE BYTES BELONG IN AN ANSWER IS NOT CONVERTED, and neither are bytes of another size: the member is left out, and the page's reader says in its own words that the answer was not understood", async () => {
         // (Hex, as a vault's page that speaks text answers.)
         for (const sealed of [hex(run(40)), "00ff"]) {
             const { said } = await through({ op: "ks/seal", ...WHO, name: "notes", data: "00" }, { ok: true, value: { sealed } });
             // THE FAULT: the door hands the answer on as it came.
             expect([said, sealAnswer("ks/seal", said)]).toEqual([{ ok: true, value: {} }, { ok: false, code: "unavailable", message: "the vault's answer was not understood" }]);
         }
-        const pub: PluginKeyRequest = { op: "ks/app-pub", app: "chat", label: "enc" };
-        for (const key of [POINT, run(32), run(34)]) {
-            const { said } = await through({ ...pub, account: "alice" }, { ok: true, value: { key } });
-            expect([said, thrown(() => appKeyAnswer(pub, said))]).toEqual([{ ok: true, value: {} }, "host: the vault's answer was not understood"]);
-        }
-        const ask: KeyAskRequest = { op: "ks/key-ask", to: "bob", firstContact: FIRST, app: "chat", nonce: NONCE };
-        expect(thrown(() => keyAskAnswer(ask, { ok: true, value: { ask: bytes(ASK) } }))).toBe("host: the vault's answer was not understood");
-        const { said } = await through({ ...ask, account: "alice" }, { ok: true, value: { ask: ASK } });
-        expect([said, thrown(() => keyAskAnswer(ask, said))]).toEqual([{ ok: true, value: {} }, "host: the vault's answer was not understood"]);
-        // (The same ask as bytes is read: the reader is asked what it reads.)
-        expect(keyAskAnswer(ask, (await through({ ...ask, account: "alice" }, { ok: true, value: { ask: bytes(ASK) } })).said)).toEqual({ ask: ASK, first_contact: FIRST });
+        for (const key of [POINT, run(32), run(34)]) expect((await through({ op: "ks/app-pub", ...WHO, label: "enc" }, { ok: true, value: { key } })).said).toEqual({ ok: true, value: {} });
+        const ask = { op: "ks/key-ask", ...WHO, to: "bob", firstContact: FIRST, nonce: NONCE };
+        expect((await through(ask, { ok: true, value: { ask: ASK } })).said).toEqual({ ok: true, value: {} });
+        // (The same ask as bytes comes back as its hex.)
+        expect((await through(ask, { ok: true, value: { ask: bytes(ASK) } })).said).toEqual({ ok: true, value: { ask: ASK } });
     });
 
     it("A REFUSAL OF THE VAULT'S IS HANDED ON AS IT CAME, with what goes with it", async () => {
@@ -96,10 +78,21 @@ describe("a `ks/` request in another protocol's text, at the door (`askInText`)"
         expect((await through({ op: "ks/open", ...WHO, name: "notes", sealed: "00" }, refusal)).said).toBe(refusal);
     });
 
-    it("WHAT THE TABLE DOES NOT NAME CROSSES AS IT IS: an app's own keys (`ks/own`, whose inner request has its own form), a request with no bytes, a module's bytes", async () => {
-        const own = { op: "ks/own", ...WHO, request: { op: "sign", items: [{ kind: "ecdsa", key: { seed: "main", suite: "bip39-bip32-k1-v1", path: [1] }, digest: "44".repeat(32) }] } };
-        const said = { ok: true, value: { signatures: ["55".repeat(64)], key: "66".repeat(78) } };
-        expect(await through(own, said)).toEqual({ said, sent: [own] });
+    it("AN APP'S OWN KEYS (`ks/own`) ARE TURNED BY THE REQUEST THEY CARRY: what is signed and a tweak cross as bytes, and the signatures come back as hex; text in the answer is left out", async () => {
+        const key = { seed: "main", suite: "bip39-bip32-k1-v1", path: [1] };
+        const own = (digest: unknown, tweak: unknown) => ({ op: "ks/own", ...WHO, request: { op: "sign", items: [{ kind: "schnorr", key: { ...key, tweak }, message: digest }] } });
+        const { said, sent } = await through(own("44".repeat(32), "0a".repeat(32)), { ok: true, value: { signatures: [run(64)] } });
+        // THE FAULT: `ks/own` crosses as it came, its digest and its tweak as text.
+        expect(sent).toEqual([own(bytes("44".repeat(32)), bytes("0a".repeat(32)))]);
+        expect(said).toEqual({ ok: true, value: { signatures: [hex(run(64))] } });
+        expect((await through(own("44".repeat(32), "0a".repeat(32)), { ok: true, value: { signatures: [hex(run(64))] } })).said).toEqual({ ok: true, value: {} });
+        const extended = { op: "ks/own", ...WHO, request: { op: "extended-public", key } };
+        expect((await through(extended, { ok: true, value: { key: run(78) } })).said).toEqual({ ok: true, value: { key: hex(run(78)) } });
+        // (A digest one byte short is refused here, by its place in the request: nothing is sent.)
+        expect(await through(own("44".repeat(31), "0a".repeat(32)))).toEqual({ said: { ok: false, code: "invalid-input", message: "request.items[0].message: a message is hex text, two small letters a byte, of 32 bytes" }, sent: [] });
+    });
+
+    it("WHAT THE TABLE DOES NOT NAME CROSSES AS IT IS: a request with no bytes, a module's bytes", async () => {
         expect((await through({ op: "ks/held", app: "chat" })).sent).toEqual([{ op: "ks/held", app: "chat" }]);
         const module = run(12);
         const { sent } = await through({ op: "ks/sealed-run", ...WHO, hash: "77".repeat(32), module, method: "sum", records: ["00ff"], args: "" });
@@ -140,7 +133,7 @@ describe("text that is not the protocol's is refused AT THE DOOR", () => {
         expect([said.code, sent]).toEqual(["invalid-input", []]);
     });
 
-    describe("WHAT THE DOOR'S CALLER SAYS THEN IS WHAT IT SAYS OF THE VAULT'S OWN `invalid-input`: no answer of a page's or a plugin's protocol is another", () => {
+    describe("WHAT THE DOOR'S CALLER SAYS THEN IS WHAT IT SAYS OF THE VAULT'S OWN `invalid-input`: no answer of a page's protocol is another", () => {
         /** As the vault's frame refuses a request it cannot read. */
         const vaults: VaultAnswer = { ok: false, code: "invalid-input", message: "a digest is text: it is sent as 32 bytes" };
 
@@ -151,31 +144,6 @@ describe("text that is not the protocol's is refused AT THE DOOR", () => {
             expect(sealAnswer("ks/seal", sealed)).toEqual({ ok: false, code: "refused", message: "the vault did not seal that" });
             expect(sealAnswer("ks/open", opened)).toEqual({ ok: false, code: "refused", message: "that was not sealed for this app, account and name, or was changed" });
             expect([sealAnswer("ks/seal", sealed), sealAnswer("ks/open", opened)]).toEqual([sealAnswer("ks/seal", vaults), sealAnswer("ks/open", vaults)]);
-        });
-
-        it("a plugin's `app_decap`, `app_sign`, `app_pub`, `app_xpub` (host/app-keys.ts): the failure `host: the vault refused the request as malformed`", async () => {
-            const request: PluginKeyRequest = { op: "ks/app-sign", app: "chat", items: [{ digest: "44".repeat(31), context: "01" }] };
-            const said = (await through({ ...request, account: "alice" })).said;
-            expect(said.code).toBe("invalid-input");
-            expect(thrown(() => appKeyAnswer(request, said))).toBe("host: the vault refused the request as malformed");
-            expect(thrown(() => appKeyAnswer(request, said))).toBe(thrown(() => appKeyAnswer(request, vaults)));
-        });
-
-        it("a plugin's `key_ask`, `key_answer`, `key_answer_open` (host/key-ask.ts): the same failure", async () => {
-            const request: KeyAskRequest = { op: "ks/key-answer", app: "chat", kind: 1, ask: ASK.slice(2) };
-            const said = (await through({ ...request, account: "alice" })).said;
-            expect(said.code).toBe("invalid-input");
-            expect(thrown(() => keyAskAnswer(request, said))).toBe("host: the vault refused the request as malformed");
-            expect(thrown(() => keyAskAnswer(request, said))).toBe(thrown(() => keyAskAnswer(request, vaults)));
-        });
-
-        it("a plugin's `sealed_run` (host/sealed-run.ts): the same failure, and no module is handed over for it", async () => {
-            const asked: SealedRunAsked = { module: "sum", method: "sum", records: ["xyz"], args: "" };
-            const said = (await through({ op: "ks/sealed-run", ...WHO, hash: "77".repeat(32), method: asked.method, records: asked.records, args: asked.args })).said;
-            // (No `detail`: the door names no module or library as wanted, so the plugin's host hands none over and asks no second time.)
-            expect([said.code, "detail" in said]).toEqual(["invalid-input", false]);
-            expect(thrown(() => sealedRunAnswer(asked, said))).toBe("host: the vault refused the request as malformed");
-            expect(thrown(() => sealedRunAnswer(asked, said))).toBe(thrown(() => sealedRunAnswer(asked, vaults)));
         });
     });
 });

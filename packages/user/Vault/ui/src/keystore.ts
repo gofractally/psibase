@@ -35,7 +35,9 @@
 // its own keys have no operation that names one of these.
 import { isAppName, takeFor, takeOwnLogin } from "./transit";
 import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { bytesToHex } from "@noble/hashes/utils";
+
+import { fixedBytes, record, u8 } from "../../../../../external/psio/js/src/types";
 
 import { VaultError } from "./core";
 import { accountNumber } from "./derive";
@@ -45,7 +47,7 @@ import { type Epochs, dockGrantWithoutSecret, dropFallen, dropGrant, dropSecretG
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
-import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
+import { type Curve, type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { type BytesField, KS_FIELDS, WireRefusal, bytesAs, childOf } from "./keystore-wire";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { readOwnLogin } from "./passkey/own-login";
@@ -100,16 +102,30 @@ const broughtOf = (kept: Kept | undefined): Brought[] => (Array.isArray(kept?.br
 const keptFor = (kept: Kept | undefined, account: string): kept is Kept => kept?.account === account || broughtOf(kept).some((b) => b.account === account);
 
 const recordId = (publicId: string) => `key:${publicId}`;
-const bound = (id: string) => new TextEncoder().encode(`psibase/vault/keystore/v1\n${id}`);
+
+// THE PLAIN DATA OF A KEPT KEY IS ONE PACKED RECORD, written and read by the format library's own types: the curve
+// as a number and the secret, 32 bytes. The secret is bytes from the key to the sealing and back: at no moment is it
+// text. THE LABEL THE SEALING IS BOUND TO NAMES THIS FORM (`bound`), and there is one form: what was sealed under
+// another label does not open (`opened`).
+const KeptKey = record("KeptKey", { curve: u8, secret: fixedBytes(32) }, { fixed: true });
+/** A curve as the record writes it: the numbers a carried key has for them (enter/transport.ts). */
+const CURVE_NUMBER: Record<Curve, number> = { k1: 1, r1: 2 };
+const curveNumbered = (n: number): Curve | undefined => (Object.keys(CURVE_NUMBER) as Curve[]).find((curve) => CURVE_NUMBER[curve] === n);
+
+const bound = (id: string) => new TextEncoder().encode(`psibase/vault/keystore/v2\n${id}`);
 
 const seal = async (key: CryptoKey, id: string, secret: PrivateKey): Promise<Pick<Kept, "iv" | "data">> => {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const plain = new TextEncoder().encode(JSON.stringify({ curve: secret.curve, secret: bytesToHex(secret.secret) }));
-    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bound(id) }, key, plain);
-    plain.fill(0);
-    return { iv, data: new Uint8Array(data) };
+    const plain = KeptKey.encodeChecked({ curve: CURVE_NUMBER[secret.curve], secret: secret.secret });
+    try {
+        const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bound(id) }, key, plain as BufferSource);
+        return { iv, data: new Uint8Array(data) };
+    } finally {
+        plain.fill(0);
+    }
 };
 
+/** The key a record holds. THROWS for a record that does not open: sealed under another key or another label, changed since, or holding anything but the record `seal` writes. It asks nothing of the store. */
 const unseal = async (key: CryptoKey, kept: Kept): Promise<PrivateKey> => {
     const plain = new Uint8Array(
         await crypto.subtle.decrypt(
@@ -118,9 +134,18 @@ const unseal = async (key: CryptoKey, kept: Kept): Promise<PrivateKey> => {
             kept.data as BufferSource,
         ),
     );
-    const { curve, secret } = JSON.parse(new TextDecoder().decode(plain)) as { curve: PrivateKey["curve"]; secret: string };
-    plain.fill(0);
-    return { curve, secret: hexToBytes(secret) };
+    try {
+        // (The secret that is read out is an array of its own, not a window onto `plain`: the wipe below leaves it whole.)
+        const { curve, secret } = KeptKey.decode(plain);
+        const named = curveNumbered(curve);
+        if (!named) {
+            secret.fill(0);
+            throw new Error("a kept key of a curve this vault does not know");
+        }
+        return { curve: named, secret };
+    } finally {
+        plain.fill(0);
+    }
 };
 
 /** This origin's own key for what callers hand in: made once, never exportable. */
@@ -132,6 +157,28 @@ const originKey = async (): Promise<CryptoKey> => {
     // whichever was kept first is the one.
     await store.addRecord({ id: "keystore-key", key });
     return (await store.getRecord<{ id: string; key: CryptoKey }>("keystore-key"))!.key;
+};
+
+/**
+ * A RECORD THAT DOES NOT OPEN IS NOT A KEY. THE ONE PLACE A KEPT RECORD IS OPENED: the key it holds (the caller wipes
+ * it), or nothing where the record does not open (`unseal`). SUCH A RECORD IS REMOVED AT THAT MOMENT, and every
+ * reader answers as it does where no key is kept: a record that can never be read would otherwise stand in the way
+ * of every signature for its key, and what brings the key back is what brings back one that was never kept (the
+ * account's passkey, the key file).
+ *
+ * ONLY WHAT THE RECORD ITSELF DECIDES COUNTS AS NOT OPENING. The origin's key is read from the store BEFORE the
+ * opening, and the removal is the store's own: where the store fails, the failure is this call's, and nothing is
+ * removed for it.
+ */
+const opened = async (kept: Kept): Promise<PrivateKey | undefined> => {
+    const key = kept.key ?? (await originKey());
+    try {
+        return await unseal(key, kept);
+    } catch {
+        // (The opening is the browser's own cryptography and the format's reader over this one record and its key.)
+    }
+    await store.deleteRecord(kept.id);
+    return undefined;
 };
 
 /** Whether `account`'s vault here was locked by its holder: there is one, and it is not unlocked. */
@@ -401,7 +448,9 @@ export const signingKeyForGrant = async (account: string, epochs: Epochs): Promi
         if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
         if (kept.epoch === undefined || !keptStands(kept.epoch, epochs[account])) return undefined;
         if (await lockedByHolder(account, chain)) return undefined;
-        return { key: await unseal(kept.key, kept), keptAt: kept.epoch };
+        // (A record that does not open is no key and is gone: `opened`.)
+        const key = await opened(kept);
+        if (key) return { key, keptAt: kept.epoch };
     }
     return undefined;
 };
@@ -429,7 +478,9 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
         const kept = await store.getRecord<Kept>(id);
         if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
         if (!kept.apart && (await lockedByHolder(account, chain))) return undefined;
-        const secret = await unseal(kept.key, kept);
+        // (A record that does not open is no key and is gone: `opened`.)
+        const secret = await opened(kept);
+        if (!secret) continue;
         try {
             return signDigest(secret, digest);
         } finally {
@@ -559,7 +610,12 @@ export const signWithKept = async (
                 await store.deleteRecord(recordId(publicId));
                 kept = undefined;
             }
-            if (!kept && partition) {
+            // (The record says which vault: nothing is asked of the network to sign.)
+            if (kept?.account && kept.chain && !kept.apart && (await lockedByHolder(kept.account, kept.chain)))
+                throw new VaultError("locked", `${kept.account}'s vault is locked. Its passkey unlocks it.`, { account: kept.account });
+            // A RECORD THAT DOES NOT OPEN IS NO KEY AND IS GONE (`opened`): what follows is what follows where none is kept.
+            secret = kept && (await opened(kept));
+            if (!secret && partition) {
                 // Under an app's pages, in a browser that keeps this
                 // origin's storage apart: the account's signing key is in
                 // the grant the vault's own page placed here, if it still
@@ -577,17 +633,13 @@ export const signWithKept = async (
             // With a REQUEST of this frame for the vault's own page to
             // answer (enter/request.ts), so that the way there starts from
             // the page the visitor is on.
-            if (!kept) {
+            if (!secret) {
                 const request = partition ? await requestForNoKey() : undefined;
                 throw new VaultError("no-key", `no key is kept for the public key ${publicId}`, {
                     publicKey: publicId,
                     ...(partition ? { partition: true, ...(request ? { request } : {}) } : {}),
                 });
             }
-            // (The record says which vault: nothing is asked of the network to sign.)
-            if (kept.account && kept.chain && !kept.apart && (await lockedByHolder(kept.account, kept.chain)))
-                throw new VaultError("locked", `${kept.account}'s vault is locked. Its passkey unlocks it.`, { account: kept.account });
-            secret = await unseal(kept.key ?? (await originKey()), kept);
         }
         return signDigest(secret, digest);
     } finally {
@@ -851,7 +903,7 @@ const strictly = <T>(read: () => T): T => {
  * refused in words and never converted (no hex is read at this door); so is an ArrayBuffer, and whatever else is no
  * Uint8Array.
  */
-const bytesOf = (field: BytesField, value: unknown): Uint8Array => strictly(() => bytesAs(field, value));
+export const bytesOf = (field: BytesField, value: unknown): Uint8Array => strictly(() => bytesAs(field, value));
 const contextOf = (field: BytesField, value: unknown): Uint8Array => {
     const context = bytesOf(field, value);
     if (context.length > MAX_CONTEXT) throw new VaultError("invalid-input", `a context is at most ${MAX_CONTEXT} bytes`);
