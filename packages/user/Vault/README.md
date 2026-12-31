@@ -642,15 +642,15 @@ that reads it, and no other app reads it by serving the same code.
 |---|---|
 | `account` | whose vault |
 | `app` | the app whose plugin asks: Supervisor's word, from the broker's stamp |
-| `hash` | SHA-256 of the module's bytes, hex |
+| `hash` | SHA-256 of the module's bytes: 32 bytes (a `Uint8Array`) |
 | `module` | the module's bytes (a `Uint8Array`); optional, sent when the vault answers `module-needed` |
 | `libraries` | the bytes of libraries the module calls (at most four `Uint8Array`s); optional, sent when the vault answers `library-needed` |
 | `method` | 1 to 64 of `a-z`, `0-9` and `_`, the first a letter |
-| `records` | the sealed records, hex; at most 4096 |
-| `args` | the public arguments, hex |
+| `records` | the sealed records, each a `Uint8Array`; at most 4096 |
+| `args` | the public arguments, bytes (a `Uint8Array`) |
 
 The answer is `{ result, sealed }`: the module's public result, and the
-records it had sealed, hex. Nothing else comes out.
+records it had sealed, each a `Uint8Array`. Nothing else comes out.
 
 What the vault does, in order:
 

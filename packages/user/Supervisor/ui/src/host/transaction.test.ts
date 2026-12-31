@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import { fromHex, toHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountNumber, actionsOf, claimsOf, methodNumber, packSignedTransaction, packTransaction, signedOf, transactionOfSigned } from "./transaction";
+import { accountNumber, actionsOf, claimsOf, madeOf, methodNumber, numbered, packSignedTransaction, packToSign, packTransaction, pushedOf, sentBy, signedOf, transactionOfSigned } from "./transaction";
 
 /** A transaction of the vector file, and the same in a signed transaction with one proof. */
 const ONE_PROOF = (
@@ -30,12 +30,48 @@ describe("a packed transaction", () => {
     });
     it("preserves tagged account and method IDs together in a packed signed transaction", () => {
         const action = { sender: "abcdefghijklmnopqrstuvwx", service: "tokens", method: "x".repeat(256), data: Uint8Array.of(7) };
-        const packed = packTransaction([action]);
+        const packed = packTransaction(sentBy(action.sender, [numbered(action)]));
         const signed = packSignedTransaction(packed, [Uint8Array.of(0xcc, 0xdd)]);
         const [read] = actionsOf(transactionOfSigned(signed));
         expect(read.sender).toBe(0xec95e34669983b00n);
         expect(read.method).toBe(0x826c8b9bc5af4750n);
         expect(packTransaction([read])).toEqual(packed);
+    });
+    // THE FAULT: a name is numbered another way than the chain's codec numbers it (a capital kept; a number of this host's own).
+    it("`numbered`, the one place that numbers an action's names: its two numbers by that codec, the method's whatever capitals it is written with, and its arguments as they are", () => {
+        const data = Uint8Array.of(7, 8);
+        expect(numbered({ service: "tokens", method: "setTokenConf", data })).toEqual({ service: accountNumber("tokens"), method: methodNumber("settokenconf"), data });
+    });
+    // THE FAULT: a text that is no name is numbered as something (0; a hash of the text; a sub-account) and goes on to be packed.
+    it("`numbered` refuses in words a service that is no account's literal name (a capital; a numbered sub-account; the `#` text of a number; none), and a method that is no name, or none", () => {
+        /** What numbering this action is refused with; "numbered": it was not refused. */
+        const refused = (service: string, method: string) => {
+            try {
+                return numbered({ service, method, data: new Uint8Array(0) }) && "numbered";
+            } catch (e) {
+                return (e as Error).message;
+            }
+        };
+        expect([refused("Tokens", "credit"), refused("tokens+255", "credit"), refused("#aaaaaaaaaaaaa", "credit"), refused("", "credit"), refused("tokens", "no way"), refused("tokens", "")]).toEqual([
+            "not an account: Tokens",
+            "not an account: tokens+255",
+            "not an account: #aaaaaaaaaaaaa",
+            "not an account: ",
+            "Invalid method name",
+            "Missing action method",
+        ]);
+    });
+    // THE FAULT: an action is given another sender than the one signer; or a signer that is no account goes on as 0.
+    it("`sentBy` gives every action the signer's one number, and refuses in words a signer that is no account", () => {
+        const actions = [numbered({ service: "tokens", method: "credit", data: Uint8Array.of(1) }), numbered({ service: "symbol", method: "buy", data: Uint8Array.of(2) })];
+        const refused = (() => {
+            try {
+                return sentBy("Not An Account", actions) && "sent";
+            } catch (e) {
+                return (e as Error).message;
+            }
+        })();
+        expect([sentBy("alice", actions), refused]).toEqual([actions.map((a) => ({ sender: accountNumber("alice"), ...a })), "not an account: Not An Account"]);
     });
     it("is refused when the bytes are not one: cut short past its last member, or a signed transaction", () => {
         const tx = fromHex(TX);
@@ -96,5 +132,54 @@ describe("a packed transaction", () => {
         // And bytes between the two members are the transaction's own, which is read strictly in its turn.
         const inside = cat(u32(8), u32(at(4)), u32(at(8) + 2), signed.subarray(12, 4 + at(8)), Uint8Array.of(0xee, 0xee), signed.subarray(4 + at(8)));
         expect(toHex(signedOf(inside).transaction)).toBe(TX + "eeee");
+    });
+});
+
+// What the maker of transactions answers (packages/user/Supervisor/transaction-maker), as this host reads it. The
+// answers are written here with the records of that crate, member for member; that they ARE the crate's bytes is
+// held where the module itself answers (maker.test.ts, which needs the built module).
+describe("the maker's answers, read strictly", () => {
+    const hash = psio.fixedBytes(32);
+    const members = { packed: psio.bytes, id: hash, signedHash: hash, sequence: psio.optional(psio.u32) };
+    const MadeOrNot = psio.variant({ Made: psio.record("Made", members), Refused: psio.utf8 });
+    const SignedOrNot = psio.variant({ Signed: psio.bytes, Refused: psio.utf8 });
+    const MADE = { packed: Uint8Array.of(1, 0, 3), id: new Uint8Array(32).fill(0xaa), signedHash: new Uint8Array(32).fill(0xbb), sequence: 9 };
+
+    it("an answer is what it says: a transaction with its sequence or with none, the record to push, or the maker's words", () => {
+        expect(madeOf(MadeOrNot.encodeChecked({ type: "Made", value: MADE }))).toEqual({ ok: MADE });
+        expect(madeOf(MadeOrNot.encodeChecked({ type: "Made", value: { ...MADE, sequence: null } }))).toEqual({ ok: { ...MADE, sequence: null } });
+        expect(madeOf(MadeOrNot.encodeChecked({ type: "Refused", value: "no head to sign for" }))).toEqual({ refused: "no head to sign for" });
+        expect(pushedOf(SignedOrNot.encodeChecked({ type: "Signed", value: Uint8Array.of(7, 0, 7) }))).toEqual({ ok: Uint8Array.of(7, 0, 7) });
+        expect(pushedOf(SignedOrNot.encodeChecked({ type: "Refused", value: "not one record" }))).toEqual({ refused: "not one record" });
+    });
+
+    it("what is read is the reader's own copy: the answer's bytes written over afterwards change nothing that was read", () => {
+        const made = MadeOrNot.encodeChecked({ type: "Made", value: MADE });
+        const readMade = madeOf(made);
+        made.fill(0xee);
+        expect(readMade).toEqual({ ok: MADE });
+        const signed = SignedOrNot.encodeChecked({ type: "Signed", value: Uint8Array.of(7, 0, 7) });
+        const readSigned = pushedOf(signed);
+        signed.fill(0xee);
+        expect(readSigned).toEqual({ ok: Uint8Array.of(7, 0, 7) });
+    });
+
+    it("an answer with a member more than this reader knows is refused, though it reads as one", () => {
+        const More = psio.variant({ Made: psio.record("Made", { ...members, more: psio.optional(psio.u32) }), Refused: psio.utf8 });
+        // (The member absent: the very bytes of an answer that has no such member, and they are read.)
+        expect(madeOf(More.encodeChecked({ type: "Made", value: { ...MADE, more: null } }))).toEqual({ ok: MADE });
+        expect(() => madeOf(More.encodeChecked({ type: "Made", value: { ...MADE, more: 5 } }))).toThrow(/^not an answer of the transaction maker in its one form$/);
+    });
+
+    it("bytes that are no answer are refused: none, and an alternative there is not", () => {
+        expect(() => madeOf(new Uint8Array(0))).toThrow(/^not an answer of the transaction maker$/);
+        const third = psio.variant({ Signed: psio.bytes, Refused: psio.utf8, Third: psio.utf8 }).encodeChecked({ type: "Third", value: "x" });
+        expect(() => pushedOf(third)).toThrow(/^not an answer of the transaction maker$/);
+    });
+
+    it("a claim whose verifier is not the 32 bytes of a hash is packed into no question", () => {
+        const claim = (length: number) => [{ verifier: new Uint8Array(length), data: Uint8Array.of(1) }];
+        expect(packToSign(Uint8Array.of(1), [], claim(32), null).length).toBeGreaterThan(32);
+        for (const length of [31, 33]) expect(() => packToSign(Uint8Array.of(1), [], claim(length), null), `${length} bytes`).toThrow();
     });
 });

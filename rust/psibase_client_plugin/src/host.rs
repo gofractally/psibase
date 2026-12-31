@@ -4,7 +4,7 @@
 
 use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
-use crate::names::AccountNumber;
+use crate::names::{AccountNumber, MethodNumber};
 use crate::page::{Connection, Page};
 use crate::store::Write;
 use crate::Result;
@@ -126,24 +126,38 @@ pub struct Update {
 }
 
 /// An action of the plugin's own service, for a transaction: the method's
-/// name and its packed arguments. The sender is the signed-in user and the
-/// service is the plugin's; neither can be said otherwise. THE ONE
+/// NUMBER and its packed arguments. The sender is the signed-in user and
+/// the service is the plugin's; neither can be said otherwise. THE ONE
 /// EXCEPTION: a plugin whose app is the FRONT of a service that has no
 /// client plugin of its own adds that service's action with
-/// [`Transaction::add_for`] ([`fronted_method`]); the broker stamps it
-/// with that service only if this plugin's app is its front, and refuses
-/// it otherwise.
+/// [`Transaction::add_for`], which names the service in `service`; the
+/// broker stamps it with that service only if this plugin's app is its
+/// front, and refuses it otherwise.
+///
+/// NO NAME TRAVELS: the method is the 8 bytes the chain calls it by
+/// ([`MethodNumber`]), made when the plugin was compiled
+/// ([`crate::method!`]) or taken from generated code, and the service,
+/// where one is said, is its account's number. The broker refuses, whole,
+/// a method of 0, a service of 0, and a service that is the plugin's own
+/// (its own service is said by saying none).
+///
+/// Packed, `service` is the trailing optional: an action of the plugin's
+/// own service is the method's 8 bytes and the arguments, nothing more.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Action {
-    pub method: String,
+    pub method: MethodNumber,
     pub data: Vec<u8>,
+    /// None: the plugin's own service. Some: a service this plugin's app
+    /// is the front of.
+    pub service: Option<AccountNumber>,
 }
 
 /// What became of a transaction that was applied.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Applied {
-    /// The transaction's id, in hex.
-    pub id: String,
+    /// The transaction's id: its 32 bytes. None: the host that had it
+    /// signed was not told its id (a host says so; it never makes one up).
+    pub id: Option<[u8; 32]>,
     /// The block it was applied in, where the node said (a trailing
     /// optional, added later). What a plugin changes of its own state
     /// because of this transaction is as of this block.
@@ -205,8 +219,9 @@ impl Applied {
 /// the same package as the app, and never one of the chain's key verifiers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Evidence {
-    /// The account of a verify service.
-    pub verify_service: String,
+    /// The account of a verify service: its number (a numbered account of
+    /// a service, `name+255`, is a number like any other).
+    pub verify_service: AccountNumber,
     /// The claim's bytes: 1 to [`MAX_CLAIM`].
     pub claim: Vec<u8>,
     /// The proof for it: at most [`MAX_PROOF`] bytes.
@@ -235,7 +250,15 @@ pub const MAX_CLAIM: usize = 64;
 /// (packages/system/MultiAuth/client-plugin/tests/key_verifiers.rs, in a
 /// crate that links both). `verify-bls` is not one of them: its keys are
 /// not account keys.
-pub const KEY_VERIFIERS: &[&str] = &["verify-k1", "verify-r1", "verify-br1", "verify-384"];
+///
+/// AS NUMBERS, made when this crate is compiled: a piece of evidence is
+/// held against them by its verify service's number.
+pub const KEY_VERIFIERS: &[AccountNumber] = &[
+    crate::account!("verify-k1"),
+    crate::account!("verify-r1"),
+    crate::account!("verify-br1"),
+    crate::account!("verify-384"),
+];
 
 /// Why evidence is out of bounds, in words; `None`: within them. The
 /// broker checks this, and the host once more before it signs.
@@ -1678,22 +1701,6 @@ pub fn wake_at(unix_seconds: u64) -> Call<()> {
     api::Proxy(Remote::new(HOST).timeout(0)).wake_at(unix_seconds)
 }
 
-/// What stands between the service and the method in the name of an action
-/// a front's plugin adds for a service it fronts: a character that neither
-/// a method's name (letters, digits, `_`; `#` leads a hashed one) nor an
-/// account's (lowercase letters, digits, `-`) has.
-pub const FRONTED: char = '.';
-
-/// The method name by which a plugin adds an action of `service`, a service
-/// its app is the front of (the broker's `FRONT`): `<service>.<method>`.
-/// THE ONE PLACE THIS FORM IS WRITTEN: use [`Transaction::add_for`], or pass
-/// this to [`SharedTransaction::add`] / [`SharedTransaction::add_allowed`].
-/// From a plugin whose app is not that service's front the broker refuses
-/// the action.
-pub fn fronted_method(service: &str, method: &str) -> String {
-    format!("{service}{FRONTED}{method}")
-}
-
 /// One transaction. A plugin adds actions of its own service only (and of a
 /// service its app is the front of: [`Transaction::add_for`]).
 #[derive(Debug, Default)]
@@ -1707,20 +1714,32 @@ pub fn transaction() -> Transaction {
 }
 
 impl Transaction {
-    /// `method` is the action's name in the service; `data` its packed
-    /// arguments.
-    pub fn add(&mut self, method: impl Into<String>, data: Vec<u8>) -> &mut Self {
+    /// `method` is the action's number in the service
+    /// (`method!("setCode")`, or the number generated code holds); `data`
+    /// its packed arguments.
+    pub fn add(&mut self, method: MethodNumber, data: Vec<u8>) -> &mut Self {
         self.actions.push(Action {
-            method: method.into(),
+            method,
             data,
+            service: None,
         });
         self
     }
     /// An action of `service`, A SERVICE THIS PLUGIN'S APP IS THE FRONT OF
     /// (it has no client plugin of its own; this plugin builds its
     /// actions). Refused by the broker from any other plugin.
-    pub fn add_for(&mut self, service: &str, method: &str, data: Vec<u8>) -> &mut Self {
-        self.add(fronted_method(service, method), data)
+    pub fn add_for(
+        &mut self,
+        service: AccountNumber,
+        method: MethodNumber,
+        data: Vec<u8>,
+    ) -> &mut Self {
+        self.actions.push(Action {
+            method,
+            data,
+            service: Some(service),
+        });
+        self
     }
     /// Evidence the transaction carries: `claim`, checked by
     /// `verify_service` against `proof` before any action runs. See
@@ -1729,12 +1748,12 @@ impl Transaction {
     /// alone, and is not submitted under a standing permission.
     pub fn evidence(
         &mut self,
-        verify_service: impl Into<String>,
+        verify_service: AccountNumber,
         claim: Vec<u8>,
         proof: Vec<u8>,
     ) -> &mut Self {
         self.evidence.push(Evidence {
-            verify_service: verify_service.into(),
+            verify_service,
             claim,
             proof,
         });
@@ -1857,13 +1876,33 @@ pub async fn join_callers_transaction() -> Result<SharedTransaction> {
 
 impl SharedTransaction {
     /// Adds an action of this plugin's own service.
-    pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
+    pub async fn add(&self, method: MethodNumber, data: Vec<u8>) -> Result<()> {
         proxy()
             .tx_add(
                 self.handle,
                 vec![Action {
-                    method: method.into(),
+                    method,
                     data,
+                    service: None,
+                }],
+            )
+            .await
+    }
+    /// Adds an action of `service`, A SERVICE THIS PLUGIN'S APP IS THE
+    /// FRONT OF ([`Transaction::add_for`]).
+    pub async fn add_for(
+        &self,
+        service: AccountNumber,
+        method: MethodNumber,
+        data: Vec<u8>,
+    ) -> Result<()> {
+        proxy()
+            .tx_add(
+                self.handle,
+                vec![Action {
+                    method,
+                    data,
+                    service: Some(service),
                 }],
             )
             .await
@@ -1888,7 +1927,7 @@ impl SharedTransaction {
     /// Refused for the opener (its own actions need no word).
     pub async fn add_allowed(
         &self,
-        method: impl Into<String>,
+        method: MethodNumber,
         data: Vec<u8>,
         how: Allowed,
     ) -> Result<()> {
@@ -1896,8 +1935,30 @@ impl SharedTransaction {
             .tx_add_allowed(
                 self.handle,
                 vec![Action {
-                    method: method.into(),
+                    method,
                     data,
+                    service: None,
+                }],
+                how as u8,
+            )
+            .await
+    }
+    /// [`SharedTransaction::add_allowed`] for an action of `service`, A
+    /// SERVICE THIS PLUGIN'S APP IS THE FRONT OF.
+    pub async fn add_allowed_for(
+        &self,
+        service: AccountNumber,
+        method: MethodNumber,
+        data: Vec<u8>,
+        how: Allowed,
+    ) -> Result<()> {
+        proxy()
+            .tx_add_allowed(
+                self.handle,
+                vec![Action {
+                    method,
+                    data,
+                    service: Some(service),
                 }],
                 how as u8,
             )
@@ -1932,7 +1993,7 @@ impl SharedTransaction {
     ///   with evidence.
     pub async fn evidence(
         &self,
-        verify_service: impl Into<String>,
+        verify_service: AccountNumber,
         claim: Vec<u8>,
         proof: Vec<u8>,
     ) -> Result<()> {
@@ -1941,7 +2002,7 @@ impl SharedTransaction {
             .tx_prove(
                 self.handle,
                 vec![Evidence {
-                    verify_service: verify_service.into(),
+                    verify_service,
                     claim,
                     proof,
                 }],
@@ -1966,50 +2027,82 @@ impl SharedTransaction {
 pub use crate::rt::{chain, origin, sender, service, user};
 
 #[cfg(test)]
-mod fronted_tests {
+mod action_tests {
     use super::*;
+    use crate::{account, method};
 
+    /// An action of the plugin's own service names no service; one for a
+    /// service the plugin fronts names it by its NUMBER. No text is built.
     #[test]
-    fn add_for_writes_the_service_then_the_one_separator_then_the_method() {
-        assert_eq!(fronted_method("setcode", "setCode"), "setcode.setCode");
+    fn add_names_no_service_and_add_for_names_it_by_its_number() {
         let mut tx = transaction();
-        tx.add("setAuthServ", vec![1])
-            .add_for("setcode", "setCode", vec![2]);
+        tx.add(method!("setAuthServ"), vec![1]).add_for(
+            account!("setcode"),
+            method!("setCode"),
+            vec![2],
+        );
         assert_eq!(
             tx.actions,
             [
                 Action {
-                    method: "setAuthServ".into(),
-                    data: vec![1]
+                    method: MethodNumber::new(psio::compress_name::method_to_number("setAuthServ")),
+                    data: vec![1],
+                    service: None,
                 },
                 Action {
-                    method: "setcode.setCode".into(),
-                    data: vec![2]
-                }
+                    method: MethodNumber::new(psio::compress_name::method_to_number("setCode")),
+                    data: vec![2],
+                    service: AccountNumber::from_text("setcode"),
+                },
             ]
+        );
+        assert!(tx.actions[1].service.is_some());
+    }
+
+    /// An action of the plugin's own service packs WITHOUT a word for the
+    /// service: the bytes of the record of its two members and nothing
+    /// more. And a reader that knows the service reads such bytes as "none".
+    #[test]
+    fn an_own_action_packs_as_the_method_and_the_arguments_alone() {
+        #[derive(Debug, PartialEq, PsszPack, PsszUnpack)]
+        struct TwoMembers {
+            method: MethodNumber,
+            data: Vec<u8>,
+        }
+        let own = Action {
+            method: method!("transfer"),
+            data: vec![0, 7, 0],
+            service: None,
+        };
+        let two = TwoMembers {
+            method: method!("transfer"),
+            data: vec![0, 7, 0],
+        };
+        assert_eq!(psio::to_pssz(&own), psio::to_pssz(&two));
+        assert_eq!(
+            psio::from_pssz::<Action>(&psio::to_pssz(&two)).unwrap(),
+            own
+        );
+        let fronted = Action {
+            service: Some(account!("setcode")),
+            ..own.clone()
+        };
+        assert_ne!(psio::to_pssz(&fronted), psio::to_pssz(&own));
+        assert_eq!(
+            psio::from_pssz::<Action>(&psio::to_pssz(&fronted)).unwrap(),
+            fronted
         );
     }
 
-    /// The separator is in neither alphabet, so a qualified name is never a
-    /// method's own name: the chain's method names are letters, digits and
-    /// `_` (and `#` first, for a hashed one); an account's are lowercase
-    /// letters, digits and `-`.
+    /// The key verifiers are the numbers of their four names.
     #[test]
-    fn the_separator_is_no_character_of_a_methods_name_nor_of_an_accounts() {
-        use psio::compress_name::method_to_number;
-        let exact = method_to_number("setCode");
-        assert_ne!(exact, 0);
-        // A name with a character outside the method alphabet is a HASH of its bytes or nothing: never the
-        // number of the method it ends in, and never an exactly coded name.
-        for name in ["setcode.setCode", ".setCode", "setCode.", "a.b"] {
-            let number = method_to_number(name);
-            assert_ne!(number, exact, "{name}");
-            assert!(
-                number == 0 || psio::compress_name::is_hash_name(number),
-                "{name}"
-            );
+    fn the_key_verifiers_are_the_numbers_of_their_names() {
+        let names = ["verify-k1", "verify-r1", "verify-br1", "verify-384"];
+        assert_eq!(KEY_VERIFIERS.len(), names.len());
+        for (number, name) in KEY_VERIFIERS.iter().zip(names) {
+            assert_eq!(Some(*number), AccountNumber::from_text(name), "{name}");
+            assert_eq!(number.text(), name);
         }
-        assert!(!"abcdefghijklmnopqrstuvwxyz0123456789-_#ABCXYZ".contains(FRONTED));
     }
 }
 
@@ -2021,7 +2114,7 @@ mod applied_tests {
     /// record of the two members that came before.
     #[derive(Debug, PartialEq, PsszPack, PsszUnpack)]
     struct AppliedBefore {
-        id: String,
+        id: Option<[u8; 32]>,
         block: Option<crate::stamp::Stamp>,
     }
 
@@ -2037,20 +2130,20 @@ mod applied_tests {
             id: "ab".repeat(32),
         });
         let before = AppliedBefore {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: block.clone(),
         };
         let read: Applied = psio::from_pssz(&psio::to_pssz(&before)).unwrap();
         assert_eq!(
             read,
             Applied {
-                id: "cd".repeat(32),
+                id: Some([0xcd; 32]),
                 block: block.clone(),
                 answers: None
             }
         );
         let with = Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block,
             answers: Some(vec![vec![], vec![7, 0, 0, 0], vec![]]),
         };
@@ -2073,7 +2166,7 @@ mod applied_tests {
     #[test]
     fn an_answer_is_read_by_the_number_of_the_plugins_own_action() {
         let mut applied = Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: None,
             answers: None,
         };

@@ -14,11 +14,11 @@ const CHUNK_REQUEST = "application/x-ipfs-chunk";
 const ONE_BLOCK = /^bafkrei[a-z2-7]{52}$/;
 
 /**
- * The file's bytes as hex; null: there is none; undefined: not fetched (the node, a file of more than one block or
+ * The file's bytes; null: there is none; undefined: not fetched (the node, a file of more than one block or
  * more than `most` bytes). `token`: the signed-in user's, where the node asks who reads (a gated node); nothing else
  * of the session goes with the request.
  */
-export const filesDoor = async (account: string, path: string, most: number, token?: string): Promise<string | null | undefined> => {
+export const filesDoor = async (account: string, path: string, most: number, token?: string): Promise<Uint8Array | null | undefined> => {
     try {
         const who = token ? { Authorization: `Bearer ${token}` } : undefined;
         const door = siblingUrl(null, FILES, "/graphql");
@@ -39,8 +39,7 @@ export const filesDoor = async (account: string, path: string, most: number, tok
         if (reply.status === 404) return null;
         if (!reply.ok) return undefined;
         const bytes = new Uint8Array(await reply.arrayBuffer());
-        if (bytes.length > most) return undefined;
-        return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+        return bytes.length > most ? undefined : bytes;
     } catch {
         return undefined;
     }

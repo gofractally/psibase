@@ -1,4 +1,4 @@
-//! `runAction` of the tester in the run mode `verify` (`psitest/src/host.rs`):
+//! `runAction` of the tester in the run mode `verify` (`psitest-chain/src/host.rs`):
 //! a check's action run by itself. A test of a verify service runs it so,
 //! and the C++ tester library runs each claim of a transaction it pushes
 //! that way before it pushes.

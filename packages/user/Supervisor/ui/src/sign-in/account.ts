@@ -48,6 +48,7 @@ import {
     recheckDevice,
     noteCredential,
     rememberOnDevice,
+    sameAccount,
     sameKey,
     setCurrent,
     signingKeyOffer,
@@ -980,8 +981,11 @@ export const runAccountStep = async (ctx: PageContext) => {
                 return;
             }
             const status = await api<Status>("/status");
-            const sponsored = !!status.inviter && record.partner === status.inviter;
-            granted = granted || status.recovery?.account === name;
+            // (Each of these is two texts of one account from two places: the key service's and the sign-up
+            // service's, and the service's and the name typed. A service writes an account that has no short number
+            // as `#` and thirteen letters: compared by number, never as text. device.ts `sameAccount`.)
+            const sponsored = sameAccount(record.partner, status.inviter);
+            granted = granted || sameAccount(status.recovery?.account, name);
 
             if (record.state === "normal") {
                 // Nothing for a partner to do: either this passkey holds the

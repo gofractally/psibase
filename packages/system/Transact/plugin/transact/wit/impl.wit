@@ -21,4 +21,5 @@ world impl {
     export types;
     export authorized;
     export network;
+    export supervisor;
 }

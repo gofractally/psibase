@@ -3616,7 +3616,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
     async fn the_code_of_the_evidences_accounts_is_asked_of_setcode_in_one_request() {
         use crate::checker::tests::{code_answer, code_row, A_HASH, CODE_LINE};
         use crate::checker::EvidenceCode;
-        let asked = EvidenceCode::accounts(["shop", "shop+255"].into_iter()).unwrap();
+        let asked = EvidenceCode::accounts(
+            ["shop", "shop+255"]
+                .into_iter()
+                .map(|name| psibase::AccountNumber::from_exact(name).unwrap()),
+        )
+        .unwrap();
         let answer = code_answer(&[code_row(A_HASH, 0), serde_json::Value::Null]);
         let says = answer.clone();
         let (mut node, seen, whole) = node_playing(move |_, _| {
@@ -3678,7 +3683,12 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         use crate::checker::EvidenceCode;
         let (node, seen, _) =
             node_serving("500 Internal Server Error", "", "service unavailable").await;
-        let asked = EvidenceCode::accounts(["shop", "mall"].into_iter()).unwrap();
+        let asked = EvidenceCode::accounts(
+            ["shop", "mall"]
+                .into_iter()
+                .map(|name| psibase::AccountNumber::from_exact(name).unwrap()),
+        )
+        .unwrap();
         let read = node.evidence_code(&asked).await;
         assert_eq!(
             (read, seen.lock().unwrap().clone()),

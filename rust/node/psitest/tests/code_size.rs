@@ -1,4 +1,4 @@
-//! `testerCodeInflatedSize` (`psitest/src/host.rs`): what a tester program
+//! `testerCodeInflatedSize` (`psitest-chain/src/host.rs`): what a tester program
 //! is told about a code's stream is what the one decoder says of it, for
 //! every stream of the vector file and for one that inflates past the
 //! limit. A program that forms a code row and links no decoder (the

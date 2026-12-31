@@ -441,7 +441,7 @@ impl ApiHandler for Store {
             .map_err(Error::new)?;
         let (name, number) = signed_in_for(&account)?;
         let action = Service::pack().review(number, stars, text);
-        send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
+        send(action.method, action.rawData.to_vec(), &name).await?;
         live::own_command(&name, true);
         Ok("Your review is posted".to_string())
     }
@@ -450,7 +450,7 @@ impl ApiHandler for Store {
         own_view_only()?;
         let (name, number) = signed_in_for(&account)?;
         let action = Service::pack().removeReview(number);
-        send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
+        send(action.method, action.rawData.to_vec(), &name).await?;
         live::own_command(&name, true);
         Ok("Your review is removed".to_string())
     }
@@ -470,7 +470,7 @@ fn signed_in_for(app: &str) -> Result<(String, psibase::AccountNumber)> {
 /// One action of the store's service as the person's own transaction;
 /// then the views are told that `app` changed. A refusal the store has a
 /// plain sentence for is said in that sentence.
-async fn send(method: String, data: Vec<u8>, app: &str) -> Result<()> {
+async fn send(method: psibase::MethodNumber, data: Vec<u8>, app: &str) -> Result<()> {
     let mut transaction = host::transaction();
     transaction.add(method, data);
     if let Err(error) = transaction.submit().await {
@@ -496,7 +496,7 @@ async fn change(app: &str, add: bool) -> Result<String> {
         Service::pack().remove(number)
     };
     let mut transaction = host::transaction();
-    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    transaction.add(action.method, action.rawData.to_vec());
     transaction.submit().await?;
     live::own_command(&name, false);
     events::api::Proxy(Notify::views()).changed(name);
@@ -548,7 +548,7 @@ pub async fn my_review_of(app: &str) -> Result<Option<Review>> {
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

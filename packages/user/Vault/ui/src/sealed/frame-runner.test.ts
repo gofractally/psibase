@@ -76,8 +76,8 @@ describe("the vault's frame and the sealed runner", () => {
     });
 
     it("passes the worker's answers on to Supervisor as before", () => {
-        workerSays({ data: { id: "7", ok: true, value: { result: "", sealed: [] } } });
-        expect(saidAbove).toEqual([{ type: "vault-ready" }, { type: "vault-reply", id: "7", ok: true, value: { result: "", sealed: [] } }]);
+        workerSays({ data: { id: "7", ok: true, value: { result: new Uint8Array([1, 2]), sealed: [] } } });
+        expect(saidAbove).toEqual([{ type: "vault-ready" }, { type: "vault-reply", id: "7", ok: true, value: { result: new Uint8Array([1, 2]), sealed: [] } }]);
         expect(frames).toEqual([]);
     });
 });

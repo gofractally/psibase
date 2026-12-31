@@ -1439,6 +1439,12 @@ pub async fn request_asked(what: String) -> Result<api::Request> {
     Ok(request)
 }
 
+/// A transaction's id as a record of the wallet's holds it: hex, and
+/// nothing where the host states none.
+pub fn id_text(applied: &host::Applied) -> String {
+    applied.id.map(psio::to_hex_lower).unwrap_or_default()
+}
+
 /// Records what became of a command.
 pub async fn request_done(
     mut request: api::Request,
@@ -1447,7 +1453,7 @@ pub async fn request_done(
     match outcome {
         Ok(applied) => {
             request.status = api::status::CONFIRMED.to_string();
-            request.transaction = applied.id.clone();
+            request.transaction = id_text(applied);
         }
         Err(error) => {
             request.status = api::status::FAILED.to_string();

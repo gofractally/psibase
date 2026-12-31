@@ -21,6 +21,8 @@ import { type Channel, ClientHost, type HostDeps, type Payload, type SubmitReque
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import { memoryOutside } from "./outside-store";
 import { accountNumber as n, packSetAppPath } from "./transaction";
+import { type WrittenHostCall, appliedOf, handedOut } from "../test/handed-out";
+import { channelOf, spelt } from "../test/named";
 
 const CHAIN = "c0ffee";
 // WHO IS SIGNED IN: a name whose number reads back as the name, and one whose number is a hash of it (the tree's own
@@ -45,8 +47,12 @@ const refusedAsRead = (said: Answer) => {
     expect(said.value).toMatch(READS);
 };
 
-/** What a played plugin does while it answers: one host call, with what the broker stamps on it where that is not "the app's own plugin, serving its own view". */
-type Does = { method: string; args?: unknown; stamps?: Partial<HostCall> };
+/**
+ * What a played plugin does while it answers: one host call, with what the broker stamps on it where that is not "the
+ * app's own plugin, serving its own view". A transaction is handed over as the broker hands one out, ONE PACKED RECORD
+ * (../test/handed-out.ts writes it from what is said here by name).
+ */
+type Does = { method: string; args?: unknown; stamps?: Partial<WrittenHostCall> };
 
 const H = 0x80000000;
 const KEY = { seed: "bitcoin", path: [(H | 84) >>> 0, (H | 1) >>> 0, H >>> 0, 0, 5], tweak: "" };
@@ -84,7 +90,7 @@ const made = (person: string) => {
         user: person,
         chain: CHAIN,
         session: 3,
-        submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx", block: 12 }),
+        submit: async (request: SubmitRequest) => (submitted.push(request), { block: 12 }),
         query: async () => {
             throw new Error("the node is asked nothing here");
         },
@@ -105,14 +111,17 @@ const made = (person: string) => {
         open: Map<number, unknown>;
         process(outcome: Outcome): void;
         answer(id: number, method: string, json: string): void;
+        applied(id: number, packed: Uint8Array): void;
         pendingKeys: unknown;
     };
     // (No broker runs here: what the host would answer a plugin's host call is recorded.)
-    inner.answer = (id, method, json) => {
-        const answer = { method, value: JSON.parse(json) as unknown };
+    const answered = (id: number, answer: Answer) => {
         answers.set(id, answer);
         waiting.get(id)?.(answer);
     };
+    inner.answer = (id, method, json) => answered(id, { method, value: JSON.parse(json) as unknown });
+    // (A transaction that was applied is answered by one packed `Applied`, and by nothing written as JSON: noted as `applied`, with the members the record has.)
+    inner.applied = (id, packed) => answered(id, { method: "applied", value: appliedOf(packed) });
     // (The person's keys that wait to be published: none ride here; what a plugin asks to have published is noted.)
     inner.pendingKeys = {
         suffix: async () => ({ actions: [], account: false, carrier: "" }),
@@ -147,14 +156,14 @@ const made = (person: string) => {
     const plays_ = (app: string, method: string, ...does: Does[]): number[] => {
         const ids = does.map(() => ++lastCall);
         plays.set(`${app} ${method}`, (root) =>
-            does.map((one, i) => ({ id: ids[i], from: app, app, origin: app, root, own: true, method: one.method, json: JSON.stringify(one.args ?? {}), notification: false, confirm: false, ...one.stamps })),
+            does.map((one, i) => handedOut({ id: ids[i], from: app, app, origin: app, root, own: true, method: one.method, json: JSON.stringify(one.args ?? {}), notification: false, confirm: false, ...one.stamps })),
         );
         return ids;
     };
     /** A channel the host has attached, whose app's plugin is started; what it was sent. */
     const channel = (app: string, as: Partial<Channel>) => {
         const sent: Payload[] = [];
-        const made: Channel = { app, ...as, send: (payload) => void sent.push(payload) };
+        const made: Channel = channelOf({ app, ...as, send: (payload) => void sent.push(payload) });
         inner.plugins.set(app, Promise.resolve(true));
         inner.channels.add(made);
         return { channel: made, sent };
@@ -189,7 +198,7 @@ const made = (person: string) => {
     /** A host call the plugin makes later, in the chain of the request `root` (0: of its own accord). */
     const later = (app: string, root: number, does: Does): number => {
         const id = ++lastCall;
-        inner.process(none({ hostCalls: [{ id, from: app, app, origin: app, root, own: root !== 0, method: does.method, json: JSON.stringify(does.args ?? {}), notification: false, confirm: false, ...does.stamps }] }));
+        inner.process(none({ hostCalls: [handedOut({ id, from: app, app, origin: app, root, own: root !== 0, method: does.method, json: JSON.stringify(does.args ?? {}), notification: false, confirm: false, ...does.stamps })] }));
         return id;
     };
     const answerTo = (id: number) => new Promise<Answer>((resolve) => (answers.has(id) ? resolve(answers.get(id)!) : void waiting.set(id, resolve)));
@@ -264,8 +273,8 @@ describe("A CALL THE DOCK MARKED AS A READ, on its own channel to an app's plugi
         const read = await h.call(dock.channel, "badge", true);
         await h.call(dock.channel, "add");
         refusedAsRead(await h.answerTo(inRead));
-        expect((await h.answerTo(inPress)).method).toBe("ok");
-        expect(h.submitted.map((s) => s.actions.map((a) => a.method))).toEqual([["add"]]);
+        expect((await h.answerTo(inPress)).method).toBe("applied");
+        expect(h.submitted.map((s) => s.actions.map((a) => spelt(a).method))).toEqual([["add"]]);
         // The read is still open, and still only reads.
         refusedAsRead(await h.answerTo(h.later("shop", read, { method: "submit", args: tx(["shop", "sell"]) })));
         expect(h.submitted).toHaveLength(1);
@@ -390,7 +399,7 @@ describe("THE CONTROLS: what is not marked is as it was", () => {
             const dock = h.dockOwn("shop");
             const [id] = h.plays("shop", "add", submit);
             await h.call(dock.channel, "add");
-            expect(await h.answerTo(id)).toEqual({ method: "ok", value: { id: "tx", block: { number: 12, id: "" } } });
+            expect(await h.answerTo(id)).toEqual({ method: "applied", value: { block: { number: 12, id: "" } } });
             expect(h.submitted).toHaveLength(1);
             expect(h.submitted[0].channel).toBe(dock.channel);
         });
@@ -402,9 +411,9 @@ describe("THE CONTROLS: what is not marked is as it was", () => {
             const [id] = h.plays("shop", "buy", { method: "submit", args: tx(["shop", "sell"]) });
             const [inLive] = h.plays("shop", "live", { method: "submit", args: tx(["shop", "sell"]) });
             await h.call(page.channel, "buy");
-            expect((await h.answerTo(id)).method, where).toBe("ok");
+            expect((await h.answerTo(id)).method, where).toBe("applied");
             await h.live(page.channel);
-            expect((await h.answerTo(inLive)).method, where).toBe("ok");
+            expect((await h.answerTo(inLive)).method, where).toBe("applied");
             expect(h.submitted.map((s) => s.channel), where).toEqual([page.channel, page.channel]);
         }
     });
@@ -482,7 +491,7 @@ describe("THE BACKGROUND RULE IS AS IT WAS (../../../BACKGROUND-SEND.md): a tran
         await h.store.set(CHAIN, person, "shop", true, "Restock");
         const page = h.carried("shop");
         await h.call(h.dockOwn("shop").channel, "badge", true);
-        expect((await h.answerTo(h.later("shop", 0, own))).method).toBe("ok");
+        expect((await h.answerTo(h.later("shop", 0, own))).method).toBe("applied");
         expect(h.submitted).toHaveLength(1);
         expect(h.submitted[0].channel).toBe(page.channel);
         expect(h.submitted[0].background).toEqual({ words: "restock at its time" });

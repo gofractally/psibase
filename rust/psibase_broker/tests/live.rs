@@ -44,7 +44,7 @@ fn module(dispatcher: pcp::rt::Dispatcher, contract: u32) -> Box<dyn ModuleIo> {
     Box::new(Threaded { to, from, contract })
 }
 
-/// A plugin of contract 2: one text, and the block it was written in.
+/// A plugin that carries streams: one text, and the block it was written in.
 mod board {
     use super::pcp::{self, interface, live, live::Live, Result, Signal};
     use std::cell::{Cell, RefCell};
@@ -111,7 +111,7 @@ mod board {
     }
 
     pcp::export! {
-        contract: 2,
+        contract: 4,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Board, &m.method, &m.body).await },
@@ -224,7 +224,7 @@ mod desk {
     }
 
     pcp::export! {
-        contract: 2,
+        contract: 4,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Desk, &m.method, &m.body).await },
@@ -343,15 +343,16 @@ fn when_the_view_closes_its_live_query_is_withdrawn_at_the_plugin() {
 #[test]
 fn a_module_exported_without_a_contract_is_not_carried_a_stream_of() {
     let mut broker = Broker::new("alice", "c0ffee");
-    assert_eq!(old::__CONTRACT, 1);
+    // (The numbers, written out: a module that names no contract is of 3,
+    // and one that carries streams is of 4.)
+    assert_eq!((old::__CONTRACT, board::__CONTRACT), (3, 4));
     assert!(broker.add_plugin("old", module(old::__dispatcher, old::__CONTRACT)));
     assert!(broker.add_view("old", module(desk::__dispatcher, desk::__CONTRACT)));
     broker.pump();
     let shown = open(&mut broker, "old", "", b"q:");
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(
-        shown[0].starts_with("ended: host: old answered more than once"),
-        "{shown:?}"
+    assert_eq!(
+        shown,
+        ["ended: host: old answered more than once, which only a module of contract 4 does: it is of contract 3"]
     );
     assert_eq!(broker.open_requests(), 0);
 }
@@ -407,8 +408,8 @@ fn when_the_plugin_stops_the_view_is_told_its_live_query_ended() {
 
 use psibase_broker::live::{LiveCalls, LiveOut, MAX_QUERY_BYTES};
 
-/// A plugin of contract 2 whose `live` answers with what is not an answer
-/// of a live query, and counts how often it was asked.
+/// A plugin that carries streams whose `live` answers with what is not an
+/// answer of a live query, and counts how often it was asked.
 mod odd {
     use super::pcp::{self, interface, live::Live, Result, Signal};
     use std::cell::Cell;
@@ -439,7 +440,7 @@ mod odd {
     }
 
     pcp::export! {
-        contract: 2,
+        contract: 4,
         interfaces: [api::Tag],
         tables: [],
         dispatch: |m: pcp::Incoming| async move { api_dispatch(&Odd, &m.method, &m.body).await },
@@ -562,7 +563,8 @@ fn whether_the_plugin_is_followed_reaches_the_page_as_the_plugin_said_it() {
 }
 
 #[test]
-fn a_page_is_refused_a_live_query_of_a_plugin_of_contract_1_in_words_and_it_is_not_asked() {
+fn a_page_is_refused_a_live_query_of_a_plugin_that_carries_no_streams_in_words_and_it_is_not_asked()
+{
     let mut broker = Broker::new("alice", "c0ffee");
     assert!(broker.add_plugin("old", module(old::__dispatcher, old::__CONTRACT)));
     broker.pump();
@@ -570,7 +572,7 @@ fn a_page_is_refused_a_live_query_of_a_plugin_of_contract_1_in_words_and_it_is_n
     let why = live.open(&mut broker, "old", b"q:").unwrap_err();
     assert_eq!(
         why,
-        "old's client plugin answers no live query: it is of contract 1, and only a module of contract 2 answers more than once"
+        "old's client plugin answers no live query: it is of contract 3, and only a module of contract 4 answers more than once"
     );
     assert_eq!(broker.open_requests(), 0, "nothing was asked of it");
     assert!(came(&mut broker, &mut live).is_empty());
@@ -663,4 +665,86 @@ fn when_the_plugin_stops_the_pages_live_query_ends_in_words() {
         )]
     );
     assert!(!live.has(request));
+}
+
+// ---------------------------------------------------------------------
+// The board a host that is not Rust runs as a module (`tests/live-plugin`)
+
+/// That plugin's own source, on the real runtime here: what a wasm host is
+/// handed for one of its calls is what the broker hands out for it here.
+#[allow(dead_code, unexpected_cfgs)]
+#[path = "live-plugin/src/lib.rs"]
+mod live_board;
+
+/// THE LIVE PLUGIN'S SEND WITH EVIDENCE (`proved`), asked by its own page:
+/// the broker asks the host, once, which verify services the board's
+/// plugin may name; handed the packed list, it hands out the transaction,
+/// and the packed record of it carries the one piece as the page gave it
+/// and says the board attached it.
+#[test]
+fn the_live_plugins_send_with_evidence_is_handed_out_with_its_piece_and_who_attached_it() {
+    let mut broker = Broker::new("alice", "c0ffee");
+    broker.set_host_lists_verifiers(true);
+    assert!(broker.add_plugin(
+        "board",
+        module(live_board::__dispatcher, live_board::__CONTRACT)
+    ));
+    assert!(broker.pump().is_empty());
+    let (board, verify) = (pcp::account!("board"), pcp::account!("verify-brd"));
+    let (claim, proof) = (vec![0xaa_u8; 4], vec![0xbb_u8, 0xcc]);
+    page_asks(
+        &mut broker,
+        "board",
+        "proved",
+        &(verify.value, claim.clone(), proof.clone()),
+    );
+    let asked: Vec<(String, String)> = broker
+        .pump()
+        .into_iter()
+        .map(|call| (call.method, call.app))
+        .collect();
+    broker.verifiers_said(
+        "board",
+        &psio::to_pssz(&psibase_broker::Verifiers {
+            list: Some(vec![verify]),
+        }),
+    );
+    let handed_out: Vec<(String, Option<psibase_broker::SubmitCall>)> = broker
+        .pump()
+        .into_iter()
+        .map(|call| (call.method, psio::from_pssz(&call.body).ok()))
+        .collect();
+    let said: Vec<_> = handed_out
+        .iter()
+        .map(|(method, record)| {
+            (
+                method.as_str(),
+                record.as_ref().map(|record| {
+                    (
+                        record.app,
+                        record.submit.evidence.clone(),
+                        record.submit.evidence_by.clone(),
+                    )
+                }),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (asked, said),
+        (
+            vec![("verifiers".to_string(), "board".to_string())],
+            vec![(
+                "submit",
+                Some((
+                    board,
+                    Some(vec![pcp::host::Evidence {
+                        verify_service: verify,
+                        claim,
+                        proof,
+                    }]),
+                    Some(vec![board]),
+                ))
+            )]
+        )
+    );
 }

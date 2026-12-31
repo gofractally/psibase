@@ -1046,7 +1046,7 @@ impl ApiHandler for KeyRoots {
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [Remembered, RememberedApp, api::ChangedSeen, api::AskedBy, api::RememberedAnswer, api::DifferingAnswer, api::AskMade, api::DismissedAnswer],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

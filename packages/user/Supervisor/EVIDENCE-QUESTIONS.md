@@ -6,10 +6,10 @@
 // rust/psibase_client_plugin/src/host.rs
 impl SharedTransaction {
     /// Attaches evidence to the transaction, and NO action.
-    pub async fn evidence(&self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> Result<()>;
+    pub async fn evidence(&self, verify_service: AccountNumber, claim: Vec<u8>, proof: Vec<u8>) -> Result<()>;
 }
 // The host call under it:  fn tx_prove(handle: u64, evidence: Vec<Evidence>);
-// Evidence { verify_service: String, claim: Vec<u8> /* 1..=64 bytes */, proof: Vec<u8> }
+// Evidence { verify_service: AccountNumber, claim: Vec<u8> /* 1..=64 bytes */, proof: Vec<u8> }
 ```
 
 The pattern, for the relay ("bridge client app asks relay client plugin to add the
@@ -18,12 +18,12 @@ claim, like exchange asking wallet"):
 ```rust
 // bridge's plugin, serving its own view's request:
 let tx = host::open_transaction().await?;
-tx.add("receive", psio::to_pssz(&(channel, checkpoint, events, message))).await?;
+tx.add(method!("receive"), psio::to_pssz(&(channel, checkpoint, events, message))).await?;
 relay::proxy().prove_into(/* what to prove */).await?;                // relay's own method; no handle is passed
 tx.submit().await?;                                                   // signed UNASKED
 
 // relay's plugin, in `prove_into(...)`: the transaction of the plugin that asked, by the client's word
-host::join_callers_transaction().await?.evidence("verify-rly", sha256_of_the_claim.to_vec(), proof).await?;
+host::join_callers_transaction().await?.evidence(account!("verify-rly"), sha256_of_the_claim.to_vec(), proof).await?;
 ```
 
 What a plugin author needs to know:

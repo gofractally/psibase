@@ -14,6 +14,7 @@
 // when the keys and the sign-in are left for the app (`done`), and is asked
 // nothing after it said the account was created. A window that is not the
 // invite service's gets nothing and is told nothing.
+import { forPost } from "../keystore-wire";
 import type { FinaliseCode, Outcome } from "./signup";
 
 /** The invite service's host label: the one opener this page speaks to. */
@@ -81,16 +82,20 @@ export const openChannel = (origin: string, opener: Window | null = window.opene
         waiting.get(said.n)?.(said);
         waiting.delete(said.n);
     });
+    // WHAT IS POSTED IS THE WALKED MESSAGE (../keystore-wire.ts `forPost`), as everything this origin posts to another
+    // window is: `body` is whatever a caller hands, and an array in it that is a window onto a larger buffer would take
+    // that whole buffer across. What the walk cannot look into is not posted: `ask` is then refused and `tell` throws.
     return {
         ask: (what, body = {}, waitMs = 60_000) =>
             new Promise((resolve) => {
                 const n = next++;
+                const message = forPost({ ...body, invite: 1, n, ask: what });
                 waiting.set(n, resolve);
                 setTimeout(() => {
                     if (waiting.delete(n)) resolve(undefined);
                 }, waitMs);
-                opener.postMessage({ ...body, invite: 1, n, ask: what }, origin);
+                opener.postMessage(message, origin);
             }),
-        tell: (what, body = {}) => opener.postMessage({ ...body, invite: 1, n: 0, ask: what }, origin),
+        tell: (what, body = {}) => opener.postMessage(forPost({ ...body, invite: 1, n: 0, ask: what }), origin),
     };
 };

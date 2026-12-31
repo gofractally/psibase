@@ -12,7 +12,7 @@
 import { transactionBytes } from "@psibase/common-lib";
 import type { SigningHead } from "@psibase/common-lib/tapos";
 
-import { claimsOf, packSignedTransaction, packTransaction, signedOf, type PackedClaim } from "../host/transaction";
+import { claimsOf, numbered, packSignedTransaction, packTransaction, sentBy, signedOf, type PackedClaim } from "../host/transaction";
 
 /** The chain's head as the node packs it (`GET /common/tapos/head`), read by common-lib `readSigningHead`. */
 export type Head = SigningHead;
@@ -23,6 +23,8 @@ export const AHEAD_SECONDS = transactionBytes.HASH_SIGN_AHEAD_SECONDS;
  * The packed signed transaction of the one action, for the head just read: its header names the head's block and
  * expires a few seconds after the head's time; with no claim it states no budget, and nothing signs it, so the
  * head's block id enters nowhere. (`claims`, `proofs`: none. Given only by tests, to show that `carried` sees them.)
+ * The action is the plugin's, BY NAME (a legacy plugin's call names them): numbered here, once, where it is packed
+ * (../host/transaction.ts `numbered`, `sentBy`).
  */
 export const packUnsigned = (
     action: { sender: string; service: string; method: string; data: Uint8Array },
@@ -30,7 +32,7 @@ export const packUnsigned = (
     claims: PackedClaim[] = [],
     proofs: Uint8Array[] = [],
 ): Uint8Array =>
-    packSignedTransaction(packTransaction([action], { expiration: head.headTime + BigInt(AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: 0 }, claims), proofs);
+    packSignedTransaction(packTransaction(sentBy(action.sender, [numbered(action)]), { expiration: head.headTime + BigInt(AHEAD_SECONDS), flags: 0, refBlockIndex: head.refBlockIndex, claimBudget: 0 }, claims), proofs);
 
 /** How many claims and proofs the packed signed transaction carries, read from its bytes (strictly: throws on bytes that are not one). */
 export const carried = (packed: Uint8Array): number => {

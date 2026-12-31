@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { type Channel, ClientHost, type HostDeps, type Payload, TOKEN_ASKED_MS } from "./host";
+import { channelOf } from "../test/named";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
 const made = (answers: ("refused" | "broken" | "none")[]) => {
@@ -29,7 +30,7 @@ const made = (answers: ("refused" | "broken" | "none")[]) => {
     (host as unknown as { start(): Promise<void> }).start = () => Promise.resolve();
     const page = (app: string) => {
         const said: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void said.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void said.push(payload) });
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         return { channel, states };
     };
@@ -126,7 +127,7 @@ describe("a plugin that another plugin addressed and that is not started", () =>
         const empty = { error: null, request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0 };
         (h.host as unknown as { broker: unknown }).broker = { pluginLoaded: (app: string, added: boolean) => (told.push([app, added]), empty) };
         const call = (from: string, app: string, notification: boolean) =>
-            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens" }), notification, confirm: false });
+            (h.host as unknown as { hostCall(call: unknown): void }).hostCall({ id: notification ? 0 : 7, from, app, origin: app, root: 0, method: "load_plugin", json: JSON.stringify({ app: "tokens" }), notification });
         return { told, call };
     };
     it("is asked for at the app's own site, as for a page of the app, and the broker is told what came of it", async () => {

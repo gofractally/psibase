@@ -13,6 +13,7 @@ import type { Note } from "./signed-log";
 import { forkNoticed, readRequest, setProofsPage } from "./signed-proofs";
 import { rowOf } from "./signed-rows";
 import { packSignedTransaction, packTransaction } from "./transaction";
+import { named } from "../test/named";
 
 vi.mock("./worker.ts?worker&url", () => ({ default: "worker.js" }));
 vi.mock("./deps", () => ({ makeDeps: async (given: unknown) => given }));
@@ -41,7 +42,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const TAPOS = { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0x2000 };
 /** A transaction `sender` sent, never answered: its id, and its row (a higher `n` is a newer row). */
 const sentBy = (sender: string, n: number) => {
-    const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }], TAPOS, []);
+    const tx = packTransaction(named([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(n) }]), TAPOS, []);
     const bytes = packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);
     const note: Note = { v: 1, at: 1000 + n, to: "", size: bytes.length, path: "plugin" };
     // (A row's name is what a page asks for one row by: hex digits.)

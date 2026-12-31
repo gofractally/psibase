@@ -22,7 +22,6 @@ unused_dependencies = "allow"
 
 ### BEGIN HAKARI SECTION
 [dependencies]
-async-graphql = { version = "7" }
 chrono = { version = "0.4" }
 crypto-common = { version = "0.1", default-features = false, features = ["getrandom", "std"] }
 digest = { version = "0.10", features = ["mac", "oid", "std"] }
@@ -37,6 +36,7 @@ hmac = { version = "0.12", default-features = false, features = ["reset"] }
 indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 percent-encoding = { version = "2" }
+psibase_names = { path = "../../rust/psibase_names", features = ["async-graphql"] }
 psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "chrono"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -47,7 +47,6 @@ subtle = { version = "2", default-features = false, features = ["i128"] }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [build-dependencies]
-async-graphql = { version = "7" }
 chrono = { version = "0.4" }
 form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -57,6 +56,7 @@ indexmap = { version = "2", features = ["serde"] }
 memchr = { version = "2" }
 percent-encoding = { version = "2" }
 proc-macro2 = { version = "1" }
+psibase_names = { path = "../../rust/psibase_names", features = ["async-graphql"] }
 psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "chrono"] }
 quote = { version = "1" }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }

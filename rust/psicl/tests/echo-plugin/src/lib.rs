@@ -2,7 +2,9 @@
 //! `wasm32-unknown-unknown` it imports only `psi.send`, `psi.log` and
 //! `psi.now_ms`: the four-function interface with nothing else.
 
-use pcp::{host, interface, table, Notify, Remote, Result, Signal, Table};
+use pcp::{
+    host, interface, table, AccountNumber, MethodNumber, Notify, Remote, Result, Signal, Table,
+};
 use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
@@ -165,6 +167,37 @@ thread_local! {
     static BG_SENT_MORE: Signal = Signal::new();
 }
 
+/// The number of the method a test names in text. A plugin holds its
+/// methods as numbers (`method!`); this one is told them, so it turns the
+/// text here, once, before anything is sent. Text that names no method is
+/// this plugin's own failure, in words: no host is asked.
+fn method(name: &str) -> Result<MethodNumber> {
+    match name.parse::<MethodNumber>() {
+        Ok(number) if number.value != 0 => Ok(number),
+        _ => Err(pcp::Error::new(format!("{name:?} is no method's name"))),
+    }
+}
+
+/// The number of the verify service a test names in text, as [`method`]
+/// is for a method. None: the text names no account.
+fn verifier(name: &str) -> Option<AccountNumber> {
+    AccountNumber::from_text(name)
+}
+
+/// What a test is told of a text that names no account.
+fn no_account(name: &str) -> String {
+    format!("{name:?} is no account's name")
+}
+
+/// A transaction's id as a test reads it: the 32 bytes the host gave, in
+/// small hex letters. Empty where the host gave none.
+fn id_text(applied: &host::Applied) -> String {
+    applied
+        .id
+        .map(|id| id.iter().map(|byte| format!("{byte:02x}")).collect())
+        .unwrap_or_default()
+}
+
 /// Attaches one piece of evidence to `tx`: whether the host took it, and
 /// the host's words if it did not.
 async fn attach_to(
@@ -180,6 +213,9 @@ async fn attach_to(
         .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
         .collect::<Option<Vec<u8>>>()
         .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
+    let Some(verify) = verifier(&verify) else {
+        return Ok((false, no_account(&verify)));
+    };
     match tx.evidence(verify, claim, proof.into_bytes()).await {
         Ok(()) => Ok((true, String::new())),
         Err(error) => Ok((false, error.message().to_string())),
@@ -226,16 +262,18 @@ impl ApiHandler for Echo {
     }
     async fn act(&self, method: String, data: Vec<u8>) -> Result<String> {
         let mut tx = host::transaction();
-        tx.add(method, data);
-        Ok(tx.submit().await?.id)
+        tx.add(self::method(&method)?, data);
+        Ok(id_text(&tx.submit().await?))
     }
     async fn act_with(&self, with: String, method: String, their_method: String) -> Result<String> {
+        let method = self::method(&method)?;
         let tx = host::open_transaction().await?;
         tx.add(method, vec![]).await?;
         api::Proxy(Remote::to(with)).join(their_method).await?;
-        Ok(tx.submit().await?.id)
+        Ok(id_text(&tx.submit().await?))
     }
     async fn join(&self, method: String) -> Result<()> {
+        let method = self::method(&method)?;
         host::join_callers_transaction()
             .await?
             .add(method, vec![])
@@ -248,7 +286,7 @@ impl ApiHandler for Echo {
     }
     async fn grab(&self) -> Result<String> {
         match host::join_callers_transaction().await?.submit().await {
-            Ok(applied) => Ok(format!("submitted {}", applied.id)),
+            Ok(applied) => Ok(format!("submitted {}", id_text(&applied))),
             Err(error) => Ok(error.message().to_string()),
         }
     }
@@ -316,6 +354,7 @@ impl ApiHandler for Echo {
             total: "5".to_string(),
             days: 30,
         });
+        let method = self::method(&method)?;
         let tx = host::open_transaction().await?;
         // The wallet's answer: it added its action (true), the user said no
         // (false), or the user has to decide first (`needs-user`: where a
@@ -336,7 +375,7 @@ impl ApiHandler for Echo {
             }
         }
         tx.add(method, data).await?;
-        Ok(format!("paid {}", tx.submit().await?.id))
+        Ok(format!("paid {}", id_text(&tx.submit().await?)))
     }
     async fn poke_vault(&self) -> Result<String> {
         match Remote::to("vault").call_raw("sign", vec![0; 32]).await {
@@ -360,7 +399,7 @@ impl ApiHandler for Echo {
             _ => return Err("at most three arguments".to_string().into()),
         };
         let mut tx = host::transaction();
-        tx.add(method, data);
+        tx.add(self::method(&method)?, data);
         if !verify.is_empty() {
             let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
             let claim = claim
@@ -369,9 +408,10 @@ impl ApiHandler for Echo {
                 .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
                 .collect::<Option<Vec<u8>>>()
                 .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
+            let verify = verifier(&verify).ok_or_else(|| pcp::Error::new(no_account(&verify)))?;
             tx.evidence(verify, claim, proof.into_bytes());
         }
-        Ok(tx.submit().await?.id)
+        Ok(id_text(&tx.submit().await?))
     }
     async fn attach(&self, verify: String, claim: String, proof: String) -> Result<(bool, String)> {
         attach_to(
@@ -391,6 +431,7 @@ impl ApiHandler for Echo {
         claim: String,
         proof: String,
     ) -> Result<(bool, String)> {
+        let method = self::method(&method)?;
         let tx = host::open_transaction().await?;
         tx.add(method, psio::to_pssz(&())).await?;
         let attached = match with.is_empty() {
@@ -409,7 +450,7 @@ impl ApiHandler for Echo {
             api::Proxy(Remote::to(&with)).join(their_method).await?;
         }
         match tx.submit().await {
-            Ok(applied) => Ok((true, applied.id)),
+            Ok(applied) => Ok((true, id_text(&applied))),
             Err(error) => Ok((false, error.message().to_string())),
         }
     }
@@ -514,6 +555,9 @@ impl ApiHandler for Echo {
         }
     }
     async fn bg_arm(&self, method: String, data: Vec<u8>, words: String) -> Result<u32> {
+        // (The name is turned before the send is numbered or its task
+        // started: text that names no method arms nothing.)
+        let method = self::method(&method)?;
         let number = BG_SENT.with(|sent| {
             let mut sent = sent.borrow_mut();
             sent.push(None);
@@ -528,7 +572,7 @@ impl ApiHandler for Echo {
                     let mut tx = host::transaction();
                     tx.add(method, data);
                     match tx.submit_under(words).await {
-                        Ok(applied) => (true, applied.id),
+                        Ok(applied) => (true, id_text(&applied)),
                         Err(error) => (false, error.to_string()),
                     }
                 }

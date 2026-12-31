@@ -25,7 +25,9 @@ mod other;
 mod query;
 
 use api::{failure, state, ApiHandler, Carried, Proven};
-use psibase_client_plugin::{host, table, Error, Result, Table};
+use psibase_client_plugin::{
+    host, method, table, AccountNumber, Error, MethodNumber, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 struct Relay;
@@ -64,6 +66,11 @@ pub struct Asked {
     pub made: i64,
 }
 table!(Asked, persistent, String, |row| row.id.clone());
+
+/// Relay's two actions that need no person (`needs_no_person`), by their
+/// numbers.
+const REGISTER: MethodNumber = method!("register");
+const SET_NAME: MethodNumber = method!("setName");
 
 /// How long a request to connect stays open, in seconds.
 const ASKED_FOR: i64 = 3600;
@@ -143,7 +150,7 @@ async fn chain_at(root: &str) -> Result<String> {
 /// (`held`), or the evidence and the arguments of `relay.setName`.
 struct NameParts {
     held: bool,
-    evidence: Vec<(String, Vec<u8>, Vec<u8>)>,
+    evidence: Vec<(AccountNumber, Vec<u8>, Vec<u8>)>,
     args: Vec<u8>,
 }
 
@@ -212,7 +219,7 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
     }
     let piece = |part: &ClaimProof| {
         (
-            VERIFY_RELAY.to_string(),
+            VERIFY_RELAY,
             part.claim.digest().to_vec(),
             ClaimProof::pack(&part.claim, &part.proof),
         )
@@ -314,10 +321,13 @@ fn caller() -> Result<String> {
 /// (The host's word for it is `Allowed::Once`, the nearest it has: "the
 /// owning app's stated rule allows it" has no value of its own in the
 /// host yet. This function is that rule.)
-fn needs_no_person(action: &str, bytes: usize) -> Result<()> {
+///
+/// The rule is held against the action's NUMBER: the one the action is
+/// then added by ([`REGISTER`], [`SET_NAME`]).
+fn needs_no_person(action: MethodNumber, bytes: usize) -> Result<()> {
     // Asked by an app's plugin, by the broker's word.
     caller()?;
-    if !matches!(action, "register" | "setName") {
+    if !matches!(action, REGISTER | SET_NAME) {
         return Err(Error::new(format!(
             "relay adds no {action} to another app's transaction"
         )));
@@ -740,7 +750,7 @@ impl ApiHandler for Relay {
         }
         tx.evidence(piece.verify_service, piece.claim, piece.proof);
         tx.add(
-            "setName",
+            SET_NAME,
             psio::to_pssz(&(
                 channel_id,
                 checkpoint,
@@ -791,7 +801,7 @@ impl ApiHandler for Relay {
         for piece in &fetched.evidence {
             joined
                 .evidence(
-                    piece.verify_service.clone(),
+                    piece.verify_service,
                     piece.claim.clone(),
                     piece.proof.clone(),
                 )
@@ -902,7 +912,7 @@ impl ApiHandler for Relay {
             return Err(Error::new("the proof is not of that message"));
         }
         let piece = |part: &ClaimProof| host::Evidence {
-            verify_service: VERIFY_RELAY.to_string(),
+            verify_service: VERIFY_RELAY,
             claim: part.claim.digest().to_vec(),
             proof: ClaimProof::pack(&part.claim, &part.proof),
         };
@@ -925,7 +935,7 @@ impl ApiHandler for Relay {
         for piece in &evidence {
             joined
                 .evidence(
-                    piece.verify_service.clone(),
+                    piece.verify_service,
                     piece.claim.clone(),
                     piece.proof.clone(),
                 )
@@ -1003,7 +1013,7 @@ impl ApiHandler for Relay {
             .ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
         let mut tx = host::transaction();
         tx.add(
-            "keep",
+            method!("keep"),
             psio::to_pssz(&(
                 channel_id,
                 profile.document.clone(),
@@ -1020,7 +1030,7 @@ impl ApiHandler for Relay {
 
     async fn register_from(&self, claim: Vec<u8>) -> Result<api::Registered> {
         use relay_core::{ClaimProof, RelayClaim, VERIFY_RELAY};
-        needs_no_person("register", claim.len())?;
+        needs_no_person(REGISTER, claim.len())?;
         let Ok(given) = psio::from_pssz::<ClaimProof>(&claim) else {
             return Err(Error::new(
                 "those bytes are not a chain's claim of descent with its proof",
@@ -1048,7 +1058,7 @@ impl ApiHandler for Relay {
         let joined = host::join_callers_transaction().await?;
         joined
             .evidence(
-                VERIFY_RELAY.to_string(),
+                VERIFY_RELAY,
                 given.claim.digest().to_vec(),
                 ClaimProof::pack(&given.claim, &given.proof),
             )
@@ -1056,7 +1066,7 @@ impl ApiHandler for Relay {
         // Relay's own action, on relay's own rule (`needs_no_person`).
         joined
             .add_allowed(
-                "register",
+                REGISTER,
                 psio::to_pssz(&(descent.chain, descent.clone())),
                 host::Allowed::Once,
             )
@@ -1071,7 +1081,7 @@ impl ApiHandler for Relay {
     }
 
     async fn set_name_from(&self, name: Vec<u8>, channel: Vec<u8>) -> Result<api::Named> {
-        needs_no_person("setName", name.len())?;
+        needs_no_person(SET_NAME, name.len())?;
         let Ok(given) = psio::from_pssz::<relay_core::NameProof>(&name) else {
             return Err(Error::new(
                 "those bytes are not a chain's name with its proof",
@@ -1094,7 +1104,7 @@ impl ApiHandler for Relay {
         }
         // Relay's own action, on relay's own rule (`needs_no_person`).
         joined
-            .add_allowed("setName", parts.args, host::Allowed::Once)
+            .add_allowed(SET_NAME, parts.args, host::Allowed::Once)
             .await?;
         Ok(answer(false))
     }
@@ -1306,11 +1316,11 @@ impl ApiHandler for Relay {
         if !linked.held {
             let of = RelayClaim::Descent(descent.clone());
             tx.evidence(
-                VERIFY_RELAY.to_string(),
+                VERIFY_RELAY,
                 of.digest().to_vec(),
                 ClaimProof::pack(&of, &proof),
             );
-            tx.add("register", psio::to_pssz(&(descent.chain, descent.clone())));
+            tx.add(REGISTER, psio::to_pssz(&(descent.chain, descent.clone())));
         }
         if let Some(name) = name {
             let Ok(given) = psio::from_pssz::<NameProof>(&name) else {
@@ -1325,7 +1335,7 @@ impl ApiHandler for Relay {
                 for (service, claim, proof) in parts.evidence {
                     tx.evidence(service, claim, proof);
                 }
-                tx.add("setName", parts.args);
+                tx.add(SET_NAME, parts.args);
                 linked.named = true;
             }
         }
@@ -1381,12 +1391,12 @@ impl ApiHandler for Relay {
         let mut tx = host::transaction();
         for piece in &fetched.evidence {
             tx.evidence(
-                piece.verify_service.clone(),
+                piece.verify_service,
                 piece.claim.clone(),
                 piece.proof.clone(),
             );
         }
-        tx.add("void", fetched.args());
+        tx.add(method!("void"), fetched.args());
         tx.submit().await.map(|_| ())
     }
 
@@ -1414,7 +1424,7 @@ impl ApiHandler for Relay {
                 Error::new("the relay service's answer leaves out a channel's id")
             })?;
             let mut tx = host::transaction();
-            tx.add("notify", psio::to_pssz(&(channel_id, seq)));
+            tx.add(method!("notify"), psio::to_pssz(&(channel_id, seq)));
             return tx.submit().await.map(|_| ());
         }
         Err(Error::new("that message was not voided here"))

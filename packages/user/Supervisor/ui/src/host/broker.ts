@@ -9,7 +9,11 @@
 import type { Beside } from "./beside";
 import type { PluginModule } from "./wasm-module";
 
-/** Something the host must do for a plugin. `json` is the arguments by name. */
+/**
+ * Something the host must do for a plugin. `json` is the arguments by name, for every call but `submit`: A
+ * TRANSACTION IS HANDED OUT PACKED AND AS NOTHING ELSE (`packed`), and of such a call the members here are for the
+ * host's routing and its words. Nothing is signed by them.
+ */
 export type HostCall = {
     id: number;
     /** The module that asked (`tokens`). */
@@ -31,21 +35,17 @@ export type HostCall = {
      */
     own: boolean;
     method: string;
+    /** The empty text for `submit`. */
     json: string;
     /** Nothing is to be answered. */
     notification: boolean;
-    /** `submit` only: the user is asked first. */
-    confirm: boolean;
-    /** `submit` only: the service whose own plugin built the actions and said its standing permission covers them, when that is why nobody is asked. An older broker says none. */
-    under?: string | null;
-    /** `submit` only: the services whose own plugins added actions and said the user allowed them (`HostCall::joined`), when that is why nobody is asked. */
-    joined?: { service: string; how: string }[] | null;
     /**
-     * `submit` only: for a transaction a plugin sent by `submit_under`, the words it said it is sent under (its
-     * `permission` argument: the plugin's text, and nothing a host decides by; `Broker::permission_of`). None for
-     * every other transaction; an older broker says none.
+     * `submit` only: ONE PACKED RECORD, the broker's `SubmitCall` (rust/psibase_broker/src/broker.rs), copied out of
+     * the broker's memory as it is. All a host decides a transaction by is in it and nowhere beside it: whether the
+     * user is asked, under whose standing permission it goes, who joined, the words of a `submit_under`, the
+     * transaction itself. Nothing here reads it (./transaction.ts `callOf` does). None for every other call.
      */
-    permission?: string | null;
+    packed?: Uint8Array | null;
 };
 
 /** What goes to a page: a reply (`inReplyTo`) or an event. */
@@ -68,7 +68,9 @@ export type Outside = {
      */
     beside?: Beside | null;
 };
-type BesideAt = { marker: string; bytes: { ptr: number; len: number }[] };
+/** Where bytes are in the broker's memory, until the next call. */
+type BytesAt = { ptr: number; len: number };
+type BesideAt = { marker: string; bytes: BytesAt[] };
 /** An answer of a live query as the broker's outcome names it: where its bytes are in the broker's memory, until the next call. */
 type LiveAt = { block: number; pending: boolean; followed: boolean; ptr: number; len: number };
 
@@ -90,9 +92,9 @@ type Exports = {
     start(user: number, userLen: number, chain: number, chainLen: number): void;
     add_plugin(app: number, appLen: number, member: number, schema: number, schemaLen: number, now: bigint): bigint;
     listen(app: number, appLen: number): void;
-    /** (A broker built before evidence has neither.) */
+    /** (A broker built before evidence has neither.) `packed`: one packed `Verifiers`, from `alloc`: the broker's from here on. */
     host_lists_verifiers?(): void;
-    set_verifiers?(app: number, appLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    set_verifiers?(app: number, appLen: number, packed: number, packedLen: number, now: bigint): bigint;
     /** (A broker built before a plugin was loaded for being addressed has neither.) */
     host_loads_plugins?(): void;
     plugin_loaded?(app: number, appLen: number, added: number, now: bigint): bigint;
@@ -110,6 +112,8 @@ type Exports = {
     call_shown?(app: number, appLen: number, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
+    /** The result of the transaction of the host call `id`: one packed `Applied`, from `alloc`: the broker's from here on. */
+    host_applied(id: bigint, applied: number, appliedLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
 };
 
@@ -184,6 +188,12 @@ export class Broker {
             const beside = message.beside as unknown as BesideAt | null | undefined;
             if (beside) message.beside = { marker: beside.marker, bytes: beside.bytes.map((b) => memory.slice(b.ptr >>> 0, (b.ptr >>> 0) + (b.len >>> 0))) };
         }
+        // A TRANSACTION'S ONE PACKED RECORD IS BYTES, the same way: copied out once, here, before the broker is called
+        // again, and handed on as a `Uint8Array` of its own.
+        for (const call of outcome.hostCalls) {
+            const at = call.packed as unknown as BytesAt | null | undefined;
+            call.packed = at ? memory.slice(at.ptr >>> 0, (at.ptr >>> 0) + (at.len >>> 0)) : null;
+        }
         return outcome;
     }
 
@@ -191,7 +201,7 @@ export class Broker {
     addPlugin(app: string, module: PluginModule, now: number): Outcome {
         const schema = module.schema();
         const member = this.members.push(module) - 1;
-        // (Before it is added: the broker carries more than one answer only between modules that said contract 2.)
+        // (Before it is added: the broker carries more than one answer only between modules that said contract 4.)
         this.exports.member_contract(member, module.contract);
         const [a, al] = this.put(app);
         const [s, sl] = this.put(schema);
@@ -217,14 +227,15 @@ export class Broker {
     }
 
     /**
-     * The answer to `verifiers` for `app`: the list as the chain says
-     * (verifiers.ts), or undefined: it could not be read (what waited is
-     * refused, and the broker asks again the next time).
+     * The answer to `verifiers` for `app`: `packed` is one packed `Verifiers` (./transaction.ts `packVerifiers`),
+     * the list as the chain says it (verifiers.ts), each account by its number, or the record that says it could
+     * not be read (what waited is refused, and the broker asks again the next time). Copied into the broker's
+     * memory as it is.
      */
-    setVerifiers(app: string, list: string[] | undefined, now: number): Outcome {
+    setVerifiers(app: string, packed: Uint8Array, now: number): Outcome {
         const [a, al] = this.put(app);
-        const [j, jl] = this.put(JSON.stringify(list ?? null));
-        return this.outcome(this.exports.set_verifiers!(a, al, j, jl, BigInt(Math.floor(now))));
+        const [p, pl] = this.put(packed);
+        return this.outcome(this.exports.set_verifiers!(a, al, p, pl, BigInt(Math.floor(now))));
     }
 
     /**
@@ -272,7 +283,7 @@ export class Broker {
     /**
      * A view of `app` opens a LIVE QUERY on its own app's plugin: `query` is the prepared query's bytes, passed as
      * they are. `request` numbers its answers (`Outside.live`, then its end: "ok" or "error"). `error`: it was not
-     * opened (the plugin is not of contract 2, the query is over the size taken).
+     * opened (the plugin is not of contract 4, the query is over the size taken).
      */
     live(app: string, query: Uint8Array, now: number): Outcome {
         const [a, al] = this.put(app);
@@ -306,11 +317,26 @@ export class Broker {
         return this.outcome(this.exports.presentation_undecided(a, al, r, rl, BigInt(Math.floor(now))));
     }
 
-    /** The answer to a host call: `method` is "ok", "error" (json: a string) or "next". */
+    /**
+     * The answer to a host call: `method` is "ok", "error" (json: a string) or "next". A TRANSACTION (`submit`) is
+     * answered so only where it FAILED ("error"): what became of one that was applied goes by `hostApplied`, and the
+     * broker refuses an "ok" or a "next" for one (the plugin is failed, and the outcome's `error` says why).
+     */
     hostReply(id: number, method: "ok" | "error" | "next", json: string, now: number): Outcome {
         const [m, ml] = this.put(method);
         const [j, jl] = this.put(json);
         return this.outcome(this.exports.host_reply(BigInt(id), m, ml, j, jl, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * WHAT BECAME OF THE TRANSACTION of the host call `id`, which was applied: `applied` is one packed `Applied`
+     * (./transaction.ts `packApplied`), copied into the broker's memory as it is. The plugin that submitted is
+     * handed it as it came. Bytes that are not exactly that record, or an `id` that is a host call but no
+     * transaction, fail that call's plugin, and the outcome's `error` says why.
+     */
+    hostApplied(id: number, applied: Uint8Array, now: number): Outcome {
+        const [a, al] = this.put(applied);
+        return this.outcome(this.exports.host_applied(BigInt(id), a, al, BigInt(Math.floor(now))));
     }
 
     /** Time passed: requests whose time is up fail. */

@@ -21,12 +21,14 @@ import {
     rememberOnDevice,
     removeDoors,
     replaceKeyHere,
+    sameAccount,
     sameKey,
     wayBackHere,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
 import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
 import { CONFIRM_TITLE, accountsLede, logInAgainLink, notTheOwner, signedOutOthers } from "./manage-words";
+import { partnerNameFor } from "./partner-name";
 import { removalSaid, removeHere } from "./remove-here";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
@@ -93,8 +95,7 @@ export const runManageStep = async (ctx: PageContext) => {
         .then((s: { inviter?: string | null }) => s.inviter ?? undefined)
         .catch(() => undefined);
 
-    const partnerName = (partner?: string) =>
-        !partner ? "none" : partner === sponsor ? `${partner} (this network's sign-up service)` : partner;
+    const partnerName = (partner?: string) => partnerNameFor(partner, sponsor);
 
     /**
      * Runs one owner-key action: passkey, owner key, the action, wipe. `run`
@@ -325,7 +326,8 @@ export const runManageStep = async (ctx: PageContext) => {
         const box = el("div", { class: "si-actions" });
         panel.append(el("h2", { class: "si-panel-title", text: name }), tabs, facts, box);
 
-        const sponsored = !!sponsor && record.partner === sponsor;
+        // (Two services' texts of one account: by number, never as text. device.ts `sameAccount`.)
+        const sponsored = sameAccount(record.partner, sponsor);
         const release = () => ctx.go("account", { intent: "recover", account: name });
         const imported =
             loadDevice().accounts.find((a) => a.name === name)?.source === "imported";

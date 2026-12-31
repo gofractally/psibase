@@ -13,7 +13,7 @@ import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish
 
 const text = new TextEncoder();
 
-export const rootsDoors = (chain: string, token: () => Promise<string | undefined>, vault: RootsDoors["vault"]): RootsDoors => {
+export const rootsDoors = (chain: string, token: () => Promise<string | undefined>, vault: RootsDoors["vault"], sign: RootsDoors["sign"]): RootsDoors => {
     const who = async (): Promise<Record<string, string>> => {
         const t = await token().catch(() => undefined);
         return t ? { Authorization: `Bearer ${t}` } : {};
@@ -35,6 +35,7 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
     return {
         chain,
         vault,
+        sign,
         rows: async (): Promise<KeyRow[]> => {
             // (THE NODE HAS NO SUCH SERVICE: its 404 is said as that, and the dock does not ask again while its page lives.)
             // (No account is named: the directory answers for whoever's token asks.)
@@ -63,7 +64,8 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             }
             if (!active) throw new Error(failure("host", "the account's key could not be read"));
             // (What the record answered beside the key, as it came: its checker's hash. A claim's verifier is made of it in ../stored-checker.ts.)
-            return { checker: active.checker, der: Array.from(active.key, (byte) => byte.toString(16).padStart(2, "0")).join("") };
+            // (The key as the record holds it: its bytes, for the claim and for the vault's message alike.)
+            return { checker: active.checker, der: active.key };
         },
         // (The node's packed head, asked now and never out of a cache; its three ways of giving none are the reader's own sentences.)
         head: () =>

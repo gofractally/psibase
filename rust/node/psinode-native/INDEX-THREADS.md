@@ -767,7 +767,7 @@ indexes.
 - **The node's own code, not a copy.** A test chain gets
   `IndexThreads::new(Spawn::Inline(..))`, the same object a node gets with
   `PSINODE_INDEX_THREADS=inline`, and its blocks are marked as blocks of
-  the chain. That is all the tester adds (`psitest/src/chain.rs`, about 30
+  the chain. That is all the tester adds (`psitest-chain/src/chain.rs`, about 30
   lines). Everything else is `psinode-native`.
 - **When.** At `finishBlock`, before the header is closed. Not while the
   block is built.

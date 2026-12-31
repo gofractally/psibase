@@ -2679,7 +2679,7 @@ psibase_package(
         # tools/basesdk/removed-paths.txt). No package serves it now, and the name stays held
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/Transact/plugin/transact/src/lib.rs:276
+        #   packages/system/Transact/plugin/transact/src/lib.rs:301
         #   packages/system/VirtualServer/plugin/src/lib.rs:61
         #   packages/user/Branding/plugin/src/lib.rs:38
         #   packages/user/Packages/plugin/src/lib.rs:211
@@ -2701,7 +2701,7 @@ psibase_package(
         branding
         # Let through by the plugins at
         #   packages/system/SetCode/plugin/src/lib.rs:52
-        #   packages/system/Transact/plugin/transact/src/lib.rs:256
+        #   packages/system/Transact/plugin/transact/src/lib.rs:281
         #   packages/user/Sites/plugin/src/lib.rs:68
         # (made by Packages, which is in this set: none of the three packages names it)
         packages

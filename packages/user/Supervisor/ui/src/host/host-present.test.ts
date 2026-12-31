@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import type { HostCall, Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload, REQUEST_WAITING } from "./host";
+import { channelOf } from "../test/named";
 
 const made = () => {
     const answers: { id: number; method: string; json: string }[] = [];
@@ -35,14 +36,14 @@ const made = () => {
     /** A page of `app`, attached (no plugin is started for it here); what it was sent. */
     const page = (app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, send: (payload) => void got.push(payload) });
         inner.channels.add(channel);
         return { channel, got };
     };
     let last = 100;
     const call = (method: string, stamps: { app: string; origin: string; root: number }, args: unknown, extra: Partial<HostCall> = {}) => {
         const id = extra.notification ? 0 : ++last;
-        inner.hostCall({ from: stamps.app, own: stamps.origin === stamps.app && stamps.root !== 0, notification: false, confirm: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
+        inner.hostCall({ from: stamps.app, own: stamps.origin === stamps.app && stamps.root !== 0, notification: false, method, json: JSON.stringify(args), ...stamps, ...extra, id });
         return id;
     };
     const answerTo = (id: number) => answers.filter((a) => a.id === id);
@@ -183,7 +184,7 @@ describe("present, for a request made through THE DOCK (gofractally/psibase#2444
      */
     const docked = (h: ReturnType<typeof made>, app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, shell: "home", page: true, send: (payload) => void got.push(payload) };
+        const channel: Channel = channelOf({ app, shell: "home", page: true, send: (payload) => void got.push(payload) });
         h.inner.channels.add(channel);
         return { channel, got };
     };
@@ -264,7 +265,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         const both = {
             log: [],
             outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }],
-            hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false }],
+            hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true }],
             error: null,
             request: 0,
         } as unknown as Outcome;
@@ -285,7 +286,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         const shop = h.page("shop");
         h.inner.open.set(5, { channel: shop.channel, id: 1 });
         const outcome = (call: object) =>
-            ({ log: [], outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }], hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false, ...call }], error: null, request: 0 }) as unknown as Outcome;
+            ({ log: [], outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }], hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, ...call }], error: null, request: 0 }) as unknown as Outcome;
         for (const call of [{ origin: "tokens" }, { root: 99 }, { method: "dismiss" }, { json: "not json" }, { json: JSON.stringify(presentation("a b")) }]) {
             h.inner.open.set(5, { channel: shop.channel, id: 1 });
             shop.got.length = 0;
@@ -352,7 +353,7 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
         expect(wallet.got).toHaveLength(1);
         // In the dock nobody navigates: answered, and the page is told nothing.
         const docked: Payload[] = [];
-        const channel: Channel = { app: "tokens", shell: "home", send: (payload) => void docked.push(payload) };
+        const channel: Channel = channelOf({ app: "tokens", shell: "home", send: (payload) => void docked.push(payload) });
         h.inner.channels.add(channel);
         h.inner.open.set(8, { channel, id: 1 });
         expect(h.answerTo(h.call("dismiss_to", { ...OWN, root: 8 }, { request: ID, asker: "shop", back: "/" }))[0].method).toBe("ok");

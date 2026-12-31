@@ -1,4 +1,5 @@
 import { VaultError } from "../core";
+import { forPost } from "../keystore-wire";
 import type { FromRunner, Offered, ToRunner } from "./runner-core";
 
 export const READY_MS = 10_000;
@@ -75,14 +76,25 @@ const make = (): Runner => {
 
 const tookTooLong = () => new VaultError("invalid-input", `the module did not answer within ${ANSWER_MS / 1000} seconds, and was stopped`, { reason: "module-failed" });
 
-/** Safety: one request is with the runner at a time, and a runner that does not answer in time is destroyed with everything in it. */
-const ask = (message: Asked, transfer: Transferable[]): Promise<Answered> => {
+/**
+ * Safety: one request is with the runner at a time, and a runner that does not answer in time is destroyed with everything in it.
+ *
+ * WHAT GOES TO THE RUNNER IS THE WALKED MESSAGE, AND NOTHING IS MOVED (../keystore-wire.ts `forPost`): the runner is a
+ * walled frame that runs an app's module, and a browser hands it THE WHOLE BUFFER of an array that is a window onto a
+ * larger one. So every array of the message leaves as a new one of exactly its own size, and no transfer list is
+ * passed: nothing but the message's own bytes can cross. THE OPENED RECORDS (`input`) THEN STAY NOWHERE IN THIS
+ * WORKER: the browser has made its copy by the time the post returns, and the walked copy and the array it was made
+ * from are wiped at once (nothing here reads `input` after the post). A module's bytes are code, not a secret: they
+ * are left whole.
+ */
+const ask = (message: Asked): Promise<Answered> => {
     const answered = turn.then(async () => {
         const using = (runner ??= make());
         await using.ready;
         if (runner !== using) throw stopped();
         return new Promise<Answered>((resolve, reject) => {
             const n = ++asked;
+            const walked = forPost({ ...message, n });
             const timer = setTimeout(() => {
                 using.waiting.delete(n);
                 if (runner === using) dropRunner();
@@ -92,7 +104,11 @@ const ask = (message: Asked, transfer: Transferable[]): Promise<Answered> => {
                 answered: (said) => (clearTimeout(timer), resolve(said)),
                 gone: (why) => (clearTimeout(timer), reject(why)),
             });
-            using.port.postMessage({ ...message, n }, transfer);
+            using.port.postMessage(walked);
+            if (walked.op === "run" && message.op === "run") {
+                walked.input.fill(0);
+                message.input.fill(0);
+            }
         });
     });
     turn = answered.catch(() => undefined);
@@ -102,12 +118,12 @@ const ask = (message: Asked, transfer: Transferable[]): Promise<Answered> => {
 const refusal = (said: Refused) => new VaultError("invalid-input", said.message, { reason: said.reason, ...(said.code === undefined ? {} : { code: said.code }), ...said.library });
 
 export const prepareModule = async (hash: string, module?: Uint8Array, libraries: Offered[] = []): Promise<void> => {
-    const said = await ask({ op: "prepare", hash, module, libraries }, [...(module ? [module.buffer] : []), ...libraries.map((library) => library.module.buffer)]);
+    const said = await ask({ op: "prepare", hash, module, libraries });
     if (!said.ok) throw refusal(said);
 };
 
 export const runModule = async (hash: string, method: string, input: Uint8Array): Promise<Uint8Array> => {
-    const said = await ask({ op: "run", hash, method, input }, [input.buffer]);
+    const said = await ask({ op: "run", hash, method, input });
     if (!said.ok) throw refusal(said);
     if (!said.output) throw new VaultError("invalid-input", "the module gave no answer", { reason: "module-failed" });
     return said.output;

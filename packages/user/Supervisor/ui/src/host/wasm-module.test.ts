@@ -8,6 +8,8 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { socketCodec } from "./codec";
 import { BUILT_FOR_NEWER, BUILT_FOR_OLDER, CONTRACT, ModuleRefused, compilePlugin, startPlugin } from "./wasm-module";
 
+/** The contracts this host runs: the library's `CONTRACT` and its `CONTRACT_STREAMS`. */
+const RUN = [3, 4];
 /** A smallest client plugin: memory, alloc, deliver, schema, and `contract() -> said` if `said` is given. */
 const moduleSaying = (said: number | undefined): Uint8Array => {
     const text = (s: string) => [s.length, ...new TextEncoder().encode(s)];
@@ -37,40 +39,42 @@ const moduleSaying = (said: number | undefined): Uint8Array => {
             ...[2, 0, 0x0b],
             ...[4, 0, 0x41, 0, 0x0b],
             // unreachable, for the refused; a module that is run gets a no-op instead (below)
-            ...(said !== undefined && (said > CONTRACT || said < 1) ? [3, 0, 0x00, 0x0b] : [2, 0, 0x0b]),
+            ...(said !== undefined && RUN.includes(said) ? [2, 0, 0x0b] : [3, 0, 0x00, 0x0b]),
         ]),
     ]);
 };
 const start = async (said: number | undefined) => startPlugin("app", await compilePlugin("app", moduleSaying(said) as BufferSource), () => undefined);
+/** What the start of a module saying `said` is refused with; undefined: it was started. */
+const refusal = (said: number | undefined) =>
+    start(said).then(
+        () => undefined,
+        (e) => e,
+    );
 
 describe("the contract's version", () => {
-    it("this host runs the contracts up to the one a module answers more than once from", () => expect(CONTRACT).toBe(2));
-    it("a module that says nothing is of version 1 and is run", async () => {
-        const running = await start(undefined);
-        expect(running.name).toBe("app");
-        expect(running.contract).toBe(1);
+    it("the newest contract this host runs is the one a module answers more than once from", () => expect(CONTRACT).toBe(4));
+    it("a module that says nothing is of version 1, older than any this host runs: refused in words, before it runs", async () => {
+        const refused = await refusal(undefined);
+        expect(refused).toBeInstanceOf(ModuleRefused);
+        expect(refused.message).toBe(`app: ${BUILT_FOR_OLDER}`);
     });
-    it("a module of this host's version is run, and what it said is kept for the broker", async () => {
+    it("a module of a contract this host runs is run, and what it said is kept for the broker", async () => {
         const running = await start(CONTRACT);
         expect(running.name).toBe("app");
-        expect(running.contract).toBe(2);
-        expect((await start(1)).contract).toBe(1);
+        expect(running.contract).toBe(4);
+        expect((await start(3)).contract).toBe(3);
     });
     it("a module built for a newer contract is refused in words, before it runs", async () => {
-        const refused = await start(CONTRACT + 1).then(
-            () => undefined,
-            (e) => e,
-        );
+        const refused = await refusal(CONTRACT + 1);
         expect(refused).toBeInstanceOf(ModuleRefused);
         expect(refused.message).toBe(`app: ${BUILT_FOR_NEWER}`);
     });
-    it("a module built for a contract older than any this host runs is refused in words", async () => {
-        const refused = await start(0).then(
-            () => undefined,
-            (e) => e,
-        );
-        expect(refused).toBeInstanceOf(ModuleRefused);
-        expect(refused.message).toBe(`app: ${BUILT_FOR_OLDER}`);
+    it("a module built for a contract older than any this host runs is refused in words, before it runs: 2, 1 and 0", async () => {
+        for (const said of [2, 1, 0]) {
+            const refused = await refusal(said);
+            expect(refused, `contract ${said}`).toBeInstanceOf(ModuleRefused);
+            expect(refused.message, `contract ${said}`).toBe(`app: ${BUILT_FOR_OLDER}`);
+        }
     });
 });
 

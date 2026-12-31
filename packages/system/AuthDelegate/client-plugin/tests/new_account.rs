@@ -11,6 +11,7 @@ use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::Applied;
 use psibase_client_plugin::rt::{self, testing as broker};
+use psibase_client_plugin::{method, MethodNumber};
 
 const CHAIN: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 
@@ -18,7 +19,7 @@ const CHAIN: &str = "07070707070707070707070707070707070707070707070707070707070
 /// and the actions (method, packed arguments).
 struct Sent {
     request: u64,
-    actions: Vec<(String, Vec<u8>)>,
+    actions: Vec<(MethodNumber, Vec<u8>)>,
 }
 
 fn start(user: &str) {
@@ -68,7 +69,7 @@ fn look(request: u64, sent: &mut Vec<Sent>) -> Option<Result<Vec<u8>, String>> {
                     actions: a
                         .actions
                         .iter()
-                        .map(|action| (action.method.clone(), action.data.clone()))
+                        .map(|action| (action.method, action.data.clone()))
                         .collect(),
                 });
             }
@@ -84,7 +85,7 @@ fn applied(host_request: u64) {
         host_request,
         OK,
         psio::to_pssz(&Applied {
-            id: "tx1".into(),
+            id: Some([1; 32]),
             ..Default::default()
         }),
     );
@@ -125,7 +126,7 @@ fn a_good_name_is_one_action_owned_by_the_person_in_use() {
     assert_eq!(sent.len(), 1, "one transaction");
     assert_eq!(sent[0].actions.len(), 1, "of one action");
     let (method, data) = &sent[0].actions[0];
-    assert_eq!(method, "newAccount");
+    assert_eq!(*method, method!("newAccount"));
     let action: newAccount = psio::from_pssz(data).unwrap();
     assert_eq!(action.name, account("shop-2026"));
     assert_eq!(

@@ -4,14 +4,16 @@
 // that app's own service's actions and nothing else, and only from a page the dock carries, where the person is told.
 import { describe, expect, it } from "vitest";
 
+import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { WORDS_MAX } from "./background";
 import { type Claims, type ConsentStores, type Evidence, checkHostTransaction, checkSubmit } from "./consent";
 import { KEY_PLAIN, accountNumber, actionsOf, packPublishAppKey, packTransaction } from "./transaction";
+import { type ClaimsNamed, byNumber, claimsNamed, named, pageNamed } from "../test/named";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { service: string; method: string; data: Uint8Array };
 const act = (service: string, method = "act", data: Uint8Array = Uint8Array.of(1, 2, 3)): Act => ({ service, method, data });
-const packed = (actions: Act[], user = "alice") => packTransaction(actions.map((a) => ({ sender: user, ...a })));
+const packed = (actions: Act[], user = "alice") => packTransaction(named(actions.map((a) => ({ sender: user, ...a }))));
 
 const WORDS = "cancel order 7 at its time";
 /** Who has the switch on, as `<user> <app>`. The default: alice, for ex. */
@@ -26,9 +28,11 @@ const world = (options: { on?: string[] | "no reader"; entered?: Record<string, 
     return { stores, asked };
 };
 /** A background transaction of ex's plugin as the host hands it on: through a page of ex that the dock carries. */
-const claims = (change: Partial<Claims> = {}): Claims => ({ user: "alice", page: "ex", shell: "home", opener: "ex", under: "ex", confirm: false, background: { words: WORDS }, ...change });
+// (Written by name; handed to the check as it holds them, each account a number: ../test/named.ts.)
+const claims = (change: Partial<ClaimsNamed> = {}): Claims =>
+    claimsNamed({ user: "alice", page: "ex", shell: "home", opener: "ex", under: "ex", confirm: false, background: { words: WORDS }, ...change });
 const NOT_TOLD = "no page of ex is open in Home, where the person is told of each transaction sent in the background";
-const check = async (actions: Act[], change: Partial<Claims> = {}, options: Parameters<typeof world>[0] = {}) => {
+const check = async (actions: Act[], change: Partial<ClaimsNamed> = {}, options: Parameters<typeof world>[0] = {}) => {
     const result = await checkHostTransaction(packed(actions), claims(change), world(options).stores);
     return result.ok ? result.checked.branch : result.why;
 };
@@ -93,7 +97,7 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
     });
 
     it("REFUSED: EVIDENCE, a transaction to be CONFIRMED, a JOINED service", async () => {
-        const piece: Evidence = { verifyService: "verify-ex", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "ex" };
+        const piece: Evidence = { verifyService: n("verify-ex"), claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: n("ex") };
         expect(await check(cancel, { evidence: [piece] })).toMatch(/^a transaction with evidence is not sent in the background$/);
         expect(await check(cancel, { confirm: true })).toMatch(/^a transaction the person would be asked about is not sent in the background$/);
         expect(await check([act("ex"), act("tokens")], { joined: [{ service: "tokens", how: "standing" }] })).toMatch(/^a transaction several apps' plugins built is not sent in the background$/);
@@ -108,6 +112,36 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
 
     it("WITHOUT THE MARK nothing changed: `under` = the page's app is refused as it was, switch or no switch", async () => {
         expect(await check(cancel, { background: undefined })).toBe("a standing permission is another app's");
+    });
+
+    describe("AN APP WHOSE NAME IS NUMBERED BY A HASH keeps its own background sends: `under` is the page's own app BY NUMBER, and no name is asked of that number", () => {
+        /** A name of 23 letters and hyphens: the code does not fit, so its number is a hash of it and spells no name. */
+        const LONG = "an-app-with-a-long-name";
+        const mine = { page: LONG, opener: LONG, under: LONG };
+        const on = { on: [`alice ${LONG}`] };
+        it("its own plugin's send, with its switch on, through its page in the dock: SIGNED, and the switch is read by its name", async () => {
+            expect(accountName(n(LONG))).toMatch(/^#/);
+            // THE FAULT: whether `under` is an app is asked of the number first (`isApp`), which spells no name: refused
+            // as what keeps a standing permission, before it is compared with the page's.
+            expect(await check([act(LONG, "tidy")], mine, on)).toBe("background");
+            // (Its switch off: refused as any app's, in its own name.)
+            expect(await check([act(LONG, "tidy")], mine, { on: [] })).toBe(`"Background transactions" is not switched on for ${LONG} as alice on this device`);
+        });
+        it("REFUSED: a hashed `under` that is NOT the page's, on another app's page and on another hashed app's", async () => {
+            const OTHER = "another-long-name-12345";
+            expect(accountName(n(OTHER))).toMatch(/^#/);
+            // THE FAULT: any `under` whose number spells no name is taken for the page's own app.
+            expect(await check(cancel, { under: LONG }, { on: ["alice ex", `alice ${LONG}`] })).toBe("only ex's own plugin sends ex's transactions in the background");
+            expect(await check([act(LONG, "tidy")], { ...mine, under: OTHER }, on)).toBe(`only ${LONG}'s own plugin sends ${LONG}'s transactions in the background`);
+        });
+        it("REFUSED: an account-control service whose name is numbered by a hash, by the page's own NAME", async () => {
+            const GUARDED = "auth-with-a-long-name-1";
+            expect(accountName(n(GUARDED))).toMatch(/^#/);
+            // THE FAULT: what is asked of the page is asked of its number's list alone, and the name's beginning is not read.
+            expect(await check([act(GUARDED, "setKey")], { page: GUARDED, opener: GUARDED, under: GUARDED }, { on: [`alice ${GUARDED}`] })).toBe(
+                `an action of ${GUARDED} is sent from its own page with the person there, never in the background`,
+            );
+        });
     });
 
     it("REFUSED: a publication at its end (a key is published with what the person is doing)", async () => {
@@ -127,17 +161,18 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
 });
 
 describe("the mark as each place that hands a transaction on carries it (`checkSubmit`)", () => {
-    const tx = { actions: cancel, confirm: false, under: "ex", opener: "ex" };
+    const tx = { actions: cancel.map(byNumber), confirm: false, under: n("ex"), opener: "ex" };
+    const ex = pageNamed("ex");
     it("with the mark: BACKGROUND; without it the same transaction is refused as before", async () => {
         const { stores } = world();
-        expect((await checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", stores, "home")).branch).toBe("background");
-        await expect(checkSubmit(tx, "ex", "alice", stores)).rejects.toThrow(/^host: a standing permission is another app's$/);
+        expect((await checkSubmit({ ...tx, background: { words: WORDS } }, ex, "alice", stores, "home")).branch).toBe("background");
+        await expect(checkSubmit(tx, ex, "alice", stores)).rejects.toThrow(/^host: a standing permission is another app's$/);
     });
     it("a refusal of the branch is a `host` failure with its sentence", async () => {
-        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", world({ on: [] }).stores, "home")).rejects.toThrow(
+        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, ex, "alice", world({ on: [] }).stores, "home")).rejects.toThrow(
             /^host: "Background transactions" is not switched on for ex as alice on this device$/,
         );
         // (And where no dock carries the page: the sentence every place says it in.)
-        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, "ex", "alice", world().stores)).rejects.toThrow(`host: ${NOT_TOLD}`);
+        await expect(checkSubmit({ ...tx, background: { words: WORDS } }, ex, "alice", world().stores)).rejects.toThrow(`host: ${NOT_TOLD}`);
     });
 });

@@ -17,6 +17,7 @@ import { signatureBudget, signedPreimage } from "../../../../CommonApi/common/pa
 import { type Tapos as Header, readSigningHead } from "@psibase/common-lib/tapos";
 import { fromHex, toHex } from "../host/host";
 import { claimsOf, packSignedTransaction, packTransaction, signedOf, taposOf } from "../host/transaction";
+import { named } from "../test/named";
 import { pushAsOwnerToBlock, pushSignedToBlock } from "./owner-tx";
 
 // (The log of what this origin sent is not what is looked at here.)
@@ -127,7 +128,7 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
         const w = world();
         await w.push("karl");
         const transaction = packTransaction(
-            [{ sender: "karl", service: "auth-sig", method: "setActive", data: ARGUMENTS }],
+            named([{ sender: "karl", service: "auth-sig", method: "setActive", data: ARGUMENTS }]),
             { expiration: HEAD.headTime, flags: 2, refBlockIndex: HEAD.refBlockIndex, claimBudget: signatureBudget(HEAD.claimGasLimit, HEAD.claimGasSetup, 1)! },
             [{ verifier: K1, data: fromHex(KEY) }],
         );

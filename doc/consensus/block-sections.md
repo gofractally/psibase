@@ -705,7 +705,7 @@ Consumers found, by what they read:
 | Explorer's GraphQL | `packages/user/Explorer/client-plugin/src/service.rs` (the query texts), `ui/src/lib/types.ts`, `ui/src/pages/block-detail.tsx`, `ui/src/components/{blocks-table,global-search}.tsx`, `ui/src/store/live-chain.ts` | the header member's name; the rest only if the GraphQL shape changes |
 | Explorer's plugin, from another package | `packages/deprecated/Homepage/plugin/explorer`, `packages/deprecated/Homepage/ui/src/hooks/use-explorer-chain.ts` | follows Explorer |
 | block log rows as bytes | `packages/system/Db/src/Db.cpp`, `packages/system/VirtualServer/service/src/tests/differential.rs` | no: they pass on the stored row, and whoever reads it reads section 11. (Since this was written `Db.cpp` reads headers out of the rows itself, `blockHeader` and `blockHeaders`, and must change: `header-v2.md`, section 8) |
-| `SignedTransaction` only | `rust/psibase/src/tester.rs`, `rust/node/psitest/src/host.rs`, `packages/system/Transact` plugins, `packages/user/Supervisor/ui/src/host/transaction.ts`, service tests under `packages/` | no |
+| `SignedTransaction` only | `rust/psibase/src/tester.rs`, `rust/node/psitest-chain/src/host.rs`, `packages/system/Transact` plugins, `packages/user/Supervisor/ui/src/host/transaction.ts`, service tests under `packages/` | no |
 | `BlockHeader.trxMerkleRoot` by name | none among the services; `rust/psibase` (`BlockHeader`, renamed here) | the C++ `block.hpp` |
 
 `packages/user/BtcWallet` reads no psibase block: its `transactions()` are

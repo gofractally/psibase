@@ -24,7 +24,7 @@ use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
-use psibase_client_plugin::Page;
+use psibase_client_plugin::{method, Page};
 use psio::interface::Interface;
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_client_plugin::api;
@@ -483,7 +483,7 @@ fn the_wallets_own_view_reads_and_sends() {
         .unwrap()
         .actions;
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "transfer");
+    assert_eq!(actions[0].method, method!("transfer"));
 }
 
 /// The id of the request a `needs-user` failure names.
@@ -809,7 +809,8 @@ fn refill_into(bills: &str, units: u64) -> host::Action {
     use psibase::ServiceWrapper;
     let number = |name: &str| psibase::AccountNumber::from_exact(name).unwrap();
     host::Action {
-        method: "transfer".to_string(),
+        method: method!("transfer"),
+        service: None,
         data: tokens::Wrapper::pack()
             .transfer(
                 1,
@@ -1421,7 +1422,7 @@ fn every_method_is_held_to_its_class_under_every_pair_of_stamps() {
             let mut store = wallet_of_alice();
             let (outcome, out) = stamped(&mut store, origin, from, method, Vec::new());
             // THE BROKER'S `cancel` IS NOT THE WALLET'S: a module that
-            // answers live queries (contract 2) is told with that word, by
+            // answers live queries (contract 4) is told with that word, by
             // the broker alone, that the asker of a request it serves let
             // go (`psibase_client_plugin::live::withdrawn`). The wallet's
             // own `cancel` (a waiting transfer taken back) is never run

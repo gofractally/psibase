@@ -13,6 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type Jar, fakeJar } from "./browser.testkit";
+import { type Field, KS_FIELDS } from "./keystore-wire";
 
 const SUPERVISOR = "https://supervisor.net.test";
 const HOME = "https://home.net.test";
@@ -37,7 +38,9 @@ let doorAnswers: (request: unknown) => Promise<unknown>;
 let jar: Jar;
 /** The frame's worker answers: what it says is handed to the frame's page as the browser hands it. */
 let workerAnswers: (event: { data: Record<string, unknown> }) => void;
-let parent: { postMessage: (reply: Reply, to: string) => void };
+let parent: { postMessage: (...handed: unknown[]) => void };
+/** Everything `postMessage` of the window above was handed, each time: the message, the origin, and whatever else. */
+let posted: unknown[][];
 let listener: (event: { origin: string; source: unknown; data: unknown }) => void;
 /** Called with each reply as it is said: for one that comes after the door's own answer. */
 let onReply: ((reply: Reply) => void) | undefined;
@@ -90,8 +93,11 @@ beforeEach(() => {
     onReply = undefined;
     doorAnswers = async (request) => ({ answered: (request as { op: string }).op });
     jar = fakeJar();
+    posted = [];
     parent = {
-        postMessage: (reply, to) => {
+        postMessage: (...handed) => {
+            posted.push(handed);
+            const [reply, to] = handed as [Reply, string];
             said.push({ reply, to });
             onReply?.(reply);
         },
@@ -179,7 +185,7 @@ describe("THE PASSKEY DOOR (what begins `pk/`): answered in the frame's own page
 
     it("WHAT IS THE WORKER'S, from another origin, and from a window that is not the one directly above: the worker is not told", async () => {
         await load();
-        const request = { op: "ks/sign", digest: "11", publicKey: "22" };
+        const request = { op: "ks/sign", digest: new Uint8Array(32).fill(0x11), publicKey: new Uint8Array(56).fill(0x22) };
         hand("4", "host", request, { origin: NOTES });
         expect(forwarded()).toEqual([]);
         hand("5", "host", request, { source: {} });
@@ -203,7 +209,7 @@ describe("THE PASSKEY DOOR (what begins `pk/`): answered in the frame's own page
     it("what does not begin `pk/` is the worker's: it is told the request, who asked, and the accounts' epochs as the page reads them; the door is not looked for", async () => {
         jar.rewrite("__Host-VE-bob", "3");
         await load();
-        const request = { op: "ks/sign", digest: "11", publicKey: "22" };
+        const request = { op: "ks/sign", digest: new Uint8Array(32).fill(0x11), publicKey: new Uint8Array(56).fill(0x22) };
         hand("8", "host", request);
         expect(forwarded().map((t) => t.message)).toEqual([{ id: "8", service: "host", account: "bob", request, epochs: { bob: 3 } }]);
         expect(sought).toBe(0);
@@ -289,5 +295,101 @@ describe("THE PERSON SIGNED OUT OF THE DOCK as an account (`ks/left` for the doc
             ["3", { bob: 3 }],
         ]);
         expect(holds()).toEqual(HOLDS);
+    });
+});
+
+// A BROWSER THAT COPIES A TYPED ARRAY TO ANOTHER WINDOW COPIES THE WHOLE BUFFER THE ARRAY IS A WINDOW ONTO. An answer
+// cut out of a larger buffer would hand Supervisor's origin everything else that buffer holds. So the frame's page
+// posts no such array: at its one post the whole message is walked (keystore-wire.ts `forPost`).
+describe("WHAT THE FRAME POSTS TO SUPERVISOR'S WINDOW: every typed array in it has a buffer of its own, of exactly its size, and no transfer list is passed", () => {
+    /** What stands here for a secret that lies beside an answer in one buffer. */
+    const SECRET = [0x5e, 0xc2, 0xe7, 0x5e, 0xc2, 0xe7, 0x5e, 0xc2];
+    const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    /** `length` bytes of `fill`, in an array of their own. */
+    const alone = (length: number, fill: number) => new Uint8Array(length).fill(fill);
+    /** The same bytes as an array that is a window onto a larger buffer, the secret before them and after. */
+    const cutOut = (length: number, fill: number) => {
+        const whole = new Uint8Array(SECRET.length + length + SECRET.length);
+        whole.set(SECRET, 0);
+        whole.fill(fill, SECRET.length, SECRET.length + length);
+        whole.set(SECRET, SECRET.length + length);
+        return whole.subarray(SECRET.length, SECRET.length + length);
+    };
+    /** An answer with every member the table names for it, each of its bytes made by `bytes` (a list: of two). */
+    const answerBy = (fields: Record<string, Field>, bytes: (length: number, fill: number) => Uint8Array) => {
+        let n = 0;
+        const make = (field: Field): unknown =>
+            field.is === "bytes" ? bytes(field.lengths?.[0] ?? 40, ++n) : field.is === "list" ? [make(field.of), make(field.of)] : field.is === "members" ? Object.fromEntries(Object.entries(field.of).map(([name, of]) => [name, make(of)])) : 7n;
+        return Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, make(field)]));
+    };
+    /** Every typed array in `value`, at any depth. */
+    const arraysIn = (value: unknown): Uint8Array[] => {
+        if (ArrayBuffer.isView(value)) return [value as Uint8Array];
+        if (value === null || typeof value !== "object") return [];
+        return (Array.isArray(value) ? value : Object.values(value)).flatMap(arraysIn);
+    };
+    /** What is wrong with what was posted last: nothing, where each of its `count` arrays has a buffer of its own that holds none of the secret, and the post was handed the message and the origin and nothing else. */
+    const wrongWithTheLastPost = (count: number): string[] => {
+        const handed = posted[posted.length - 1];
+        const arrays = arraysIn(handed[0]);
+        const wrong: string[] = [];
+        if (arrays.length !== count) wrong.push(`${arrays.length} arrays were posted, not ${count}`);
+        arrays.forEach((array, at) => {
+            if (array.byteOffset !== 0 || array.buffer.byteLength !== array.byteLength) wrong.push(`array ${at} of ${array.byteLength} bytes is a window onto a buffer of ${array.buffer.byteLength}`);
+            if (hex(new Uint8Array(array.buffer)).includes(hex(Uint8Array.from(SECRET)))) wrong.push(`the buffer of array ${at} holds what lay beside it`);
+        });
+        if (handed.length !== 2) wrong.push(`the post was handed ${handed.length} things: more than the message and the origin`);
+        if (handed[1] !== SUPERVISOR) wrong.push("posted to another origin");
+        return wrong;
+    };
+    const ANSWERS = Object.entries(KS_FIELDS as Record<string, { answer?: Record<string, Field> }>).flatMap(([op, fields]) => (fields.answer ? [[op, fields.answer] as const] : []));
+
+    it.each(ANSWERS)("%s: the worker's answer with each of its bytes cut out of a larger buffer leaves with the same bytes, and nothing of the rest of those buffers", async (_op, fields) => {
+        await load();
+        workerAnswers({ data: { id: "1", ok: true, value: answerBy(fields, cutOut) } });
+        const expected = answerBy(fields, alone);
+        expect(said.map((s) => s.reply).filter((r) => r.id === "1")).toEqual([{ type: "vault-reply", id: "1", ok: true, value: expected }]);
+        expect(arraysIn(expected).length).toBeGreaterThan(0);
+        expect(wrongWithTheLastPost(arraysIn(expected).length)).toEqual([]);
+    });
+
+    it("the operations that answer bytes are these fifteen", () => {
+        expect(ANSWERS.map(([op]) => op).sort()).toEqual(["ks/account-keys", "ks/app-decap", "ks/app-pub", "ks/app-public", "ks/app-sign", "ks/app-xpub", "ks/child-public", "ks/key-answer", "ks/key-answer-open", "ks/key-ask", "ks/open", "ks/roots", "ks/seal", "ks/sealed-run", "ks/sign"]);
+    });
+
+    it("A MEMBER NO TABLE NAMES, at any depth and of any kind of typed array (an answer of an operation not written yet, what a refusal carries): it leaves the same way", async () => {
+        await load();
+        const words = new Uint16Array(cutOut(6, 0).buffer, SECRET.length, 3);
+        workerAnswers({ data: { id: "1", ok: true, value: { madeUp: { nested: [{ deeper: cutOut(12, 3) }, [cutOut(5, 4)]] }, words } } });
+        expect(said.map((s) => s.reply).filter((r) => r.id === "1")).toEqual([{ type: "vault-reply", id: "1", ok: true, value: { madeUp: { nested: [{ deeper: alone(12, 3) }, [alone(5, 4)]] }, words: new Uint16Array(3) } }]);
+        expect(wrongWithTheLastPost(3)).toEqual([]);
+        workerAnswers({ data: { id: "2", ok: false, code: "invalid-input", message: "refused", detail: { index: 1, beside: [cutOut(7, 5)] } } });
+        expect(said.map((s) => s.reply).filter((r) => r.id === "2")).toEqual([{ type: "vault-reply", id: "2", ok: false, code: "invalid-input", message: "refused", detail: { index: 1, beside: [alone(7, 5)] } }]);
+        expect(wrongWithTheLastPost(1)).toEqual([]);
+    });
+
+    it("WHAT THE PASSKEY DOOR ANSWERS in the frame's own page leaves by the same post", async () => {
+        await load();
+        doorAnswers = async () => ({ credentialId: cutOut(16, 6), more: [{ userId: cutOut(8, 7) }] });
+        hand("1", "supervisor", PASSKEY_DOOR[0][1]);
+        expect(await replyTo("1")).toEqual({ type: "vault-reply", id: "1", ok: true, value: { credentialId: alone(16, 6), more: [{ userId: alone(8, 7) }] } });
+        expect(wrongWithTheLastPost(2)).toEqual([]);
+    });
+
+    const NOT_AN_ARRAY: [string, () => unknown][] = [
+        ["an ArrayBuffer", () => cutOut(4, 1).buffer],
+        ["a DataView", () => new DataView(cutOut(4, 1).buffer, SECRET.length, 4)],
+        ["a SharedArrayBuffer", () => new SharedArrayBuffer(4)],
+    ];
+    it.each(NOT_AN_ARRAY)("%s ANYWHERE IN A MESSAGE: nothing of the message is posted, and the one who asked is told so in words", async (what, make) => {
+        await load();
+        const before = posted.length;
+        workerAnswers({ data: { id: "1", ok: true, value: { signature: alone(64, 1), later: [{ bytes: make() }] } } });
+        expect(posted.slice(before)).toEqual([
+            [{ type: "vault-reply", id: "1", ok: false, code: "failed", message: `the message.value.later[0].bytes is ${what}: bytes are posted as a Uint8Array of their own size, and nothing was posted` }, SUPERVISOR],
+        ]);
+        // (A message that names no request: there is nobody to tell, and nothing is posted.)
+        workerAnswers({ data: { ok: true, value: make() } as never });
+        expect(posted.length).toBe(before + 1);
     });
 });

@@ -3,16 +3,22 @@
 // the list of the apps that added. One thing is held by each test; the fault it holds off is named over it.
 import { describe, expect, it } from "vitest";
 
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { methodName } from "../method-number";
 import { type Checked, type ConsentStores, type HostTransaction, checkSubmit } from "./consent";
-import { NOT_THE_CHECKED, forDock, handedInRole, passedBy } from "./roles-handed";
+import { NOT_SPELLED, NOT_THE_CHECKED, forDock, handedInRole, passedBy, sendOfWire, wireOfSend } from "./roles-handed";
 import { ROLES_SUBMIT, type RoleDoors, submitInRole, whyNotHanded } from "./roles-submit";
-import { actionsOf, packTransaction } from "./transaction";
+import { accountNumber, actionsOf, methodNumber, packTransaction, sentBy } from "./transaction";
+import { byNumber, named, pageNamed } from "../test/named";
 
 const bytes = (...b: number[]) => new Uint8Array(b);
 const act = (service: string, method: string, ...data: number[]) => ({ service, method, data: bytes(...data) });
 /** A page of `files` publishes, and Accounts' plugin added the entry (setcode's action is its front's: Accounts'). */
 const publish = () => [act("files", "publish", 1, 2), act("setcode", "setEntry", 3)];
+/** Accounts' plugin said the person allowed its action now, AS THE DOCK'S WIRE SAYS IT: the app by name, how by its word. */
 const ACCOUNTS = [{ service: "accounts", how: "once" }];
+/** The same AS THE FRAME HOLDS IT: the app by number, how as the library numbers it (1 once, 2 standing). */
+const ACCOUNTS_HELD = [{ service: accountNumber("accounts")!, how: 1 }];
 const passed = () => true;
 const sent = (t: Parameters<typeof handedInRole>[0], page = "files", door: Parameters<typeof handedInRole>[2] = passed) => handedInRole(t, page, door);
 const handed = (t: Parameters<typeof handedInRole>[0], page = "files") => {
@@ -21,7 +27,7 @@ const handed = (t: Parameters<typeof handedInRole>[0], page = "files") => {
     return got;
 };
 /** The door's answer for `actions` sent by `user`: the checked actions, as the check reads them from the bytes. */
-const checkedFor = (actions: ReturnType<typeof publish>, user: string) => ({ branch: "joined", actions: actionsOf(packTransaction(actions.map((a) => ({ sender: user, ...a })))), evidence: [] }) as unknown as Checked;
+const checkedFor = (actions: ReturnType<typeof publish>, user: string) => ({ branch: "joined", actions: actionsOf(packTransaction(named(actions.map((a) => ({ sender: user, ...a }))))), evidence: [] }) as unknown as Checked;
 
 describe("a transaction several apps' plugins built, in a role: what the dock is handed", () => {
     // THE FAULT: such a transaction is refused whole, as it was (publishing an app account's pages from a developer's seat).
@@ -125,7 +131,8 @@ describe("what the door passed, compared where a role's send is handed on (passe
 });
 
 describe("what the dock is asked with, for the account the plugin that made the send was told (forDock)", () => {
-    const t = () => ({ actions: publish(), joined: ACCOUNTS });
+    // (The send as the host holds it: each action's service and method, and each joined service, by number.)
+    const t = () => ({ actions: publish().map(byNumber), joined: ACCOUNTS_HELD });
     // THE FAULT: what a plugin made with no role told is handed to the dock, to be unwound as a role's.
     it("a plugin told no role: the dock is asked with nothing", () => {
         expect(forDock(t(), "files", "alice", undefined, checkedFor(publish(), "alice")).actions).toEqual([]);
@@ -142,6 +149,102 @@ describe("what the dock is asked with, for the account the plugin that made the 
     it("told a role, with the door's answer for these bytes: they are handed, each with who added it", () => {
         expect(forDock(t(), "files", "alice", "team", checkedFor(publish(), "alice")).actions.map((a) => a.by)).toEqual(["files", "accounts"]);
     });
+    // THE FAULT: how a service joined goes to the dock as the library's number (1, 2), or the service as its number's
+    // digits: the dock reads a name and one of the two words, and holds the actions to neither.
+    it("the list is handed in the wire's form: each service by the name its number spells, how by its word", () => {
+        expect(forDock(t(), "files", "alice", "team", checkedFor(publish(), "alice")).joined).toEqual(ACCOUNTS);
+        const kept = { actions: publish().map(byNumber), joined: [{ service: accountNumber("accounts")!, how: 2 }] };
+        expect(forDock(kept, "files", "alice", "team", checkedFor(publish(), "alice")).joined).toEqual([{ service: "accounts", how: "standing" }]);
+    });
+});
+
+// NUMBERS AND THE WIRE (roles-handed.ts `wireOfSend`, `sendOfWire`). The frame holds an action by its two numbers; the
+// dock is handed names, which are the texts the numbers spell, and hands names back.
+describe("in a role an action crosses to the dock by the names its numbers spell, and comes back as the same numbers", () => {
+    const n = (name: string) => accountNumber(name)!;
+    /** A send of one action, as the frame holds it. */
+    const one = (service: bigint, method: bigint) => ({ actions: [{ service, method, data: bytes(1, 2) }] });
+    /** The door's answer for that very send, as alice's: nothing below is refused for what the door checked. */
+    const doorFor = (t: ReturnType<typeof one>) => ({ branch: "own", actions: actionsOf(packTransaction(sentBy("alice", t.actions))), evidence: [] }) as unknown as Checked;
+    const inRole = (t: ReturnType<typeof one>) => forDock(t, "files", "alice", "team", doorFor(t));
+    /** Numbers that spell no name: a method and a service whose names a number cannot hold (so it is their hash), and an account's numbered sub-account. */
+    const HASHED_METHOD = methodNumber("someVeryLongMethodNameThatHashes");
+    const HASHED_SERVICE = n("a-very-long-account-name");
+    const SUB_ACCOUNT = accountNumberFromString("files+255");
+    const NOT_SENT = { no: "in a role an action is sent only when its service and its method have a spelled name", actions: [], joined: [] };
+    const SENT = { no: undefined, actions: [{ service: "files", method: "publish", data: bytes(1, 2), by: "files" }], joined: [] };
+
+    it("the numbers are of the kinds the cases say, by the tree's own codec", () => {
+        expect([accountName(HASHED_SERVICE), methodName(HASHED_METHOD)]).toEqual([expect.stringMatching(/^#[a-z2-7]{13}$/), expect.stringMatching(/^#[a-z2-7]{13}$/)]);
+        expect(accountName(SUB_ACCOUNT)).toBe("files+255");
+    });
+    // THE FAULT: a name some plugin wrote is kept beside the number and handed on with its capitals; or the number goes as digits.
+    it("a spelled service and method go as their names, a method's in small letters", () => {
+        const wire = wireOfSend({ actions: publish().map(byNumber) });
+        expect("no" in wire ? wire : wire.actions.map((a) => [a.service, a.method, [...a.data]])).toEqual([
+            ["files", "publish", [1, 2]],
+            ["setcode", "setentry", [3]],
+        ]);
+    });
+    // THE FAULT: what the dock hands back is numbered another way than what went, and the door's answer is for other bytes.
+    it("and what went comes back as the same numbers", () => {
+        const sent = publish().map(byNumber);
+        const wire = wireOfSend({ actions: sent });
+        expect("no" in wire ? wire : sendOfWire(wire.actions)).toEqual(sent);
+    });
+    // THE FAULT: a method whose number spells no name is handed to the dock as `#` and thirteen letters, for the person to approve.
+    it("A METHOD whose number spells no name: refused in words, and nothing is handed", () => {
+        expect(inRole(one(n("files"), HASHED_METHOD))).toEqual(NOT_SENT);
+    });
+    // THE FAULT: the same of a service: its `#` text is handed over, or the send fails with no words of this host's.
+    it("A SERVICE whose number spells no name: refused in words, and nothing is handed", () => {
+        expect(inRole(one(HASHED_SERVICE, methodNumber("publish")))).toEqual(NOT_SENT);
+    });
+    // THE FAULT: a sub-account's text (`files+255`) is handed over as if it were a name, which nothing numbers back.
+    it("A SERVICE that is an account's numbered sub-account: refused in the same words", () => {
+        expect(inRole(one(SUB_ACCOUNT, methodNumber("publish")))).toEqual(NOT_SENT);
+    });
+    // THE FAULT: the refusal takes every send in a role with it.
+    it("the same send with a spelled service and method is handed", () => {
+        expect(inRole(one(n("files"), methodNumber("publish")))).toEqual(SENT);
+    });
+    // THE FAULT: the refusal is said and the action is posted to the dock all the same.
+    it("nothing with `#` reaches the dock: it is asked with no action", () => {
+        const posted: unknown[] = [];
+        const hand = inRole(one(n("files"), HASHED_METHOD));
+        void submitInRole({ post: (m) => void posted.push(m), hear: () => () => undefined, timer: () => () => undefined }, "files", "alice", hand.actions, "team", hand.joined);
+        expect([posted.length, JSON.stringify(posted).includes("#")]).toEqual([1, false]);
+    });
+    // THE FAULT: a send that is not a role's is refused for a name it never needs (it goes by its numbers, as ever).
+    it("told no role, a send whose method spells no name is not refused here: the dock is asked with nothing, and no reason", () => {
+        const t = one(n("files"), HASHED_METHOD);
+        expect(forDock(t, "files", "alice", undefined, doorFor(t))).toEqual({ no: undefined, actions: [], joined: [] });
+    });
+    // THE FAULT: a name the dock hands back that the codec numbers nothing by is numbered as something (0, a hash) and sent.
+    it("a name that comes back and is no account's, or no method's, is refused in the codec's words", () => {
+        expect([sendOfWire([act("Not An App", "publish", 1)]), sendOfWire([act("files", "no way", 1)])]).toEqual([{ no: "not an account: Not An App" }, { no: "Invalid method name" }]);
+    });
+    // THE FAULT: `under` is handed on as its number or left behind, or how a service joined goes as the library's
+    // number: the dock cannot name the app whose kept permission the send is under, or reads no word it knows.
+    it("`under` and each joined service go as the names their numbers spell, and how a service joined as its word; a send with neither has neither", () => {
+        const both = { actions: [], under: n("tokens"), joined: [{ service: n("accounts"), how: 1 }, { service: n("files"), how: 2 }] };
+        expect(wireOfSend(both)).toEqual({ actions: [], under: "tokens", joined: [{ service: "accounts", how: "once" }, { service: "files", how: "standing" }] });
+        expect(wireOfSend({ actions: [] })).toEqual({ actions: [] });
+    });
+    // THE FAULT: the `#` text of an `under` or of a joined service whose number spells no name is handed to the dock as an app's name.
+    it("`under` or a joined service whose number spells no name (a hash, a numbered sub-account, the number of no account): refused in the same words", () => {
+        for (const account of [HASHED_SERVICE, SUB_ACCOUNT, 0n]) {
+            expect(wireOfSend({ actions: [], under: account }), `under ${account}`).toEqual({ no: NOT_SPELLED });
+            expect(wireOfSend({ actions: [], joined: [{ service: account, how: 1 }] }), `joined ${account}`).toEqual({ no: NOT_SPELLED });
+        }
+    });
+    // THE FAULT: a way of joining the library has no number for is given a word, or goes as no word at all; a name
+    // where a number is held is taken for the account.
+    it("what is no number where a number is held, and a way of joining that is neither 1 nor 2: not what the door passed", () => {
+        for (const how of [0, 3, 1.5, "once", undefined, 1n]) expect(wireOfSend({ actions: [], joined: [{ service: n("accounts"), how }] }), String(how)).toEqual({ no: NOT_THE_CHECKED });
+        expect(wireOfSend({ actions: [], joined: [{ service: "accounts", how: 1 }] })).toEqual({ no: NOT_THE_CHECKED });
+        expect(wireOfSend({ actions: [], under: "tokens" as unknown as bigint })).toEqual({ no: NOT_THE_CHECKED });
+    });
 });
 
 // THE FAULT'S SENTENCE (`NOT_THE_CHECKED`) IS ON NO ROAD THE DOOR PASSES: each kind of send the door passes for a
@@ -152,24 +255,24 @@ describe("what the door itself passed is handed in a role, whichever way it pass
     const road = (page: string, actions: HostTransaction["actions"], more: Partial<HostTransaction> = {}): [string, HostTransaction] => [page, { actions, confirm: false, under: undefined, opener: page, ...more }];
     const roads: Record<string, [string, HostTransaction]> = {
         // THE FAULT: only a send other apps added to is handed, and an app's own is taken for one whose list is missing.
-        "an app's own send": road("files", [act("files", "publish", 1)]),
+        "an app's own send": road("files", [act("files", "publish", 1)].map(byNumber)),
         // THE FAULT: what the door answers for a send other apps added to is not what the comparison expects.
-        "another app's plugin added an action, allowed now": road("files", publish(), { joined: ACCOUNTS }),
+        "another app's plugin added an action, allowed now": road("files", publish().map(byNumber), { joined: ACCOUNTS_HELD }),
         // THE FAULT: a choice the adding app kept is refused in a role (ruled out, 26 Dec: the dock's sheet is due either way).
-        "another app's plugin added an action, allowed by a choice it kept": road("files", publish(), { joined: [{ service: "accounts", how: "standing" }] }),
+        "another app's plugin added an action, allowed by a choice it kept": road("files", publish().map(byNumber), { joined: [{ service: accountNumber("accounts")!, how: 2 }] }),
         // THE FAULT: a send built under another app's own permission, which was handed before, is refused now.
-        "built by another app's plugin under its own kept permission": road("wallet", [act("tokens", "credit", 5)], { under: "tokens", opener: "tokens" }),
+        "built by another app's plugin under its own kept permission": road("wallet", [act("tokens", "credit", 5)].map(byNumber), { under: accountNumber("tokens"), opener: "tokens" }),
     };
     it.each(Object.entries(roads))("%s", async (_name, [page, t]) => {
-        expect(forDock(t, page, "alice", "team", await checkSubmit(t, page, "alice", stores)).no).toBeUndefined();
+        expect(forDock(t, page, "alice", "team", await checkSubmit(t, pageNamed(page), "alice", stores)).no).toBeUndefined();
     });
     // THE ONE ROAD THAT IS NOT ONE: `under` naming the page's own app (the broker says it for a plugin's own send that
     // its own view did not ask for). The door passes that shape as a background send only, which the frame refuses
     // while a role is in use (frame-background.test.ts). As a page's send the door refuses it, role or none.
     // THE FAULT: the door takes the page's own app for the keeper of a standing permission, and there is an answer to hand such a send over by.
     it("under the page's own app's kept permission: the door does not pass it as a page's send", async () => {
-        const [page, t] = road("ex", [act("ex", "cancel", 1)], { under: "ex" });
-        await expect(checkSubmit(t, page, "alice", stores)).rejects.toThrow("a standing permission is another app's");
+        const [page, t] = road("ex", [act("ex", "cancel", 1)].map(byNumber), { under: accountNumber("ex") });
+        await expect(checkSubmit(t, pageNamed(page), "alice", stores)).rejects.toThrow("a standing permission is another app's");
     });
 });
 

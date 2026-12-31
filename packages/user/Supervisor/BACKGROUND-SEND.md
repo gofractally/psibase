@@ -99,7 +99,9 @@ call of a page at its root** (`HostCall.root == 0`: the plugin acted from an eve
 timer or a wake). It was refused whole. Now it is signed, with no question, **only if all
 of these hold**, and otherwise refused with the sentence of the one that failed:
 
-On the broker's own fields of the `submit` host call (no plugin can set any of them):
+On the broker's own members of the record it hands out for the transaction (the `submit`
+host call's one packed `SubmitCall`; no plugin can set any of them, and the words of
+condition 5 are the plugin's own):
 
 1. `confirm` is false. (A plain `submit` nobody's view asked for comes with `confirm`
    true: refused.)
@@ -109,8 +111,8 @@ On the broker's own fields of the `submit` host call (no plugin can set any of t
    the app asked for.)
 4. `from == app` and `origin == app`: the app's own plugin, on a chain of requests its own
    plugin started; not something another app's plugin had it do.
-5. The words are there: `Broker::permission_of(call.id)` (in the browser,
-   `HostCall.permission`) is plain words of 1 to 120 characters.
+5. The words are there: the record's `permission` (the words
+   `Broker::permission_of(call.id)` gives) is plain words of 1 to 120 characters.
 
 On what the host knows itself:
 
@@ -238,8 +240,9 @@ refused as before.
   `background-dock.ts` `hearsActed` says so (the test the dock's four actions are taken
   by, `isDockTop`, and Home entered now as the account the host runs as).
 - `rust/psibase_broker`: `Broker::permission_of(call)` hands the host the words of a
-  `submit_under`, by the call, while that call is open (`wasm.rs`: the `permission` member
-  of a `submit` host call). Nothing in the broker decides by them.
+  `submit_under`, by the call, while that call is open; the same words are the member
+  `permission` of the record a `submit` host call carries (`broker.rs`, `SubmitCall`).
+  Nothing in the broker decides by them.
 - What a page is: the frame says so when it opens the channel (`Channel.page`): the app's
   page at its own address, or a page of the app that Home carries. Never `dock`,
   `dock/<app>` or the terminal page. A page that Home carries is one whose channel a page
@@ -393,11 +396,12 @@ browser has a PAGE and its CALL, a terminal has a VIEW and its REQUEST, and its 
 say so: a refusal of a transaction no view asked for begins `host: no view asked for this
 transaction: ` and goes on with the sentence of the table above.
 
-- **The rule** is read from the broker's fields as named: `call.root == 0`,
-  `call.confirm`, `call.joined`, `call.under`, `call.from`, `call.app`, `call.origin`,
-  `call.fuel`, `broker.permission_of(call.id)`; evidence as `submit` is handed it. The
-  conditions are looked at in the order 1, 2, 3, 4, 13, 5, 7, 8, 11, 10, before anything
-  is packed.
+- **The rule** is read from the record the broker hands out for the transaction (the
+  `submit` host call's one packed `SubmitCall`), each member as named: `root == 0`,
+  `confirm`, `joined`, `under`, `from`, `app`, `origin`, `fuel`, `permission`; evidence
+  as the record's `submit` holds it. Every account in them is a number and is compared as
+  one. The conditions are looked at in the order 1, 2, 3, 4, 13, 5, 7, 8, 11, 10, before
+  anything is packed.
 - **Condition 7 is a view of the app open at a terminal of this run.** In a broker
   process: a terminal that is attached and has the app's view running, by the process's
   own record. In a psicl with a broker of its own (a script: `psicl <app> <command>`,

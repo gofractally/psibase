@@ -8,7 +8,7 @@ mod played;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args, Allowed};
 use psibase_client_plugin::rt::testing as broker;
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{method, Connection, Page};
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_client_plugin::api::{self, Address, Limits};
 
@@ -360,8 +360,8 @@ fn added(out: &[Envelope], how: Allowed) -> Vec<u8> {
     );
     assert_eq!(add.handle, TX, "into the transaction the caller has open");
     assert_eq!(
-        (add.actions.len(), add.actions[0].method.as_str()),
-        (1, "transfer")
+        (add.actions.len(), add.actions[0].method),
+        (1, method!("transfer"))
     );
     add.actions[0].data.clone()
 }
@@ -1605,11 +1605,8 @@ fn a_sub_account_is_made_under_its_names_code_as_the_tag_and_what_is_no_name_is_
         .unwrap()
         .actions;
     assert_eq!(
-        actions
-            .iter()
-            .map(|a| a.method.as_str())
-            .collect::<Vec<_>>(),
-        ["setoffer", "transfer"]
+        actions.iter().map(|a| a.method).collect::<Vec<_>>(),
+        [method!("setOffer"), method!("transfer")]
     );
     use psibase::ServiceWrapper;
     let alice = account("alice");

@@ -4,6 +4,7 @@
 // (consent.ts). NOTHING IS PUBLISHED FROM THIS DOOR: publications ride a transaction (publications.test.ts).
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { sha256 } from "@noble/hashes/sha256";
 import { describe, expect, it } from "vitest";
@@ -16,6 +17,8 @@ import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccou
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf, taposOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const bytes = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
+// (The account's key and the vault's signature, written here as hex and handed to the door under test as bytes.)
 const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
 const SIGNATURE = "cd".repeat(64);
 // The chain's head as a node packs it: the vector file's first (doc/consensus/vectors/signed-transaction.json; read, not copied).
@@ -38,7 +41,7 @@ const [K1, P256] = DEFAULTS.entries.map((entry) => Uint8Array.from(entry.codeHas
 
 /** `checker`: what the account's record answers beside the key it signs with (not given: verify-r1's above). */
 const made = (
-    o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown } = {},
+    o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold"; head?: SigningHead; checker?: unknown; der?: unknown } = {},
 ) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
@@ -50,15 +53,21 @@ const made = (
     const doors: RootsDoors = {
         chain: "c0ffee",
         vault: async (request) => {
-            asked.push(request.op === "ks/sign" ? `sign ${request.publicKey} ${request.digest}` : `${request.op} ${request.account}`);
-            return request.op === "ks/sign" ? (o.signs ?? { ok: true, value: { signature: SIGNATURE } }) : { ok: false, code: "invalid-input" };
+            asked.push(`${request.op} ${request.account}`);
+            return { ok: false, code: "invalid-input" };
+        },
+        // (The signing is handed BYTES, and answers bytes: what it was handed is written down by its hex, and a member that is not a Uint8Array fails the case here.)
+        sign: async (request) => {
+            if (!(request.digest instanceof Uint8Array) || !(request.publicKey instanceof Uint8Array)) throw new Error("the signing was handed what is not bytes");
+            asked.push(`sign ${hex(request.publicKey)} ${hex(request.digest)}`);
+            return o.signs ?? { ok: true, value: { signature: bytes(SIGNATURE) } };
         },
         rows: async (account) => {
             asked.push(`rows ${account}`);
             if (rows instanceof Error) throw rows;
             return rows.map((row) => ({ ...row }));
         },
-        activeKey: async () => ({ checker: "checker" in o ? o.checker : P256, der: DER }),
+        activeKey: async () => ({ checker: "checker" in o ? o.checker : P256, der: ("der" in o ? o.der : bytes(DER)) as Uint8Array }),
         head: async () => (asked.push("head"), o.head ?? HEAD),
         push: async (signed) => {
             if (o.push) throw o.push;
@@ -151,6 +160,28 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect([...h.held]).toEqual(["chat"]);
     });
 
+    it("THE VAULT'S SIGNATURE IS EXACTLY 64 BYTES, READ BY WHAT IT IS: its hex as text, a byte short, a byte more, a list of numbers, an ArrayBuffer and nothing are no signature (nothing is sent, nothing stays held); 64 bytes cut out of a larger buffer, and 64 bytes of another window, are one", async () => {
+        const good = bytes(SIGNATURE);
+        for (const signature of [SIGNATURE, good.subarray(1), Uint8Array.of(...good, 0), Array.from(good), good.buffer, undefined]) {
+            const h = made({ rows: ROWS, signs: { ok: true, value: { signature } } });
+            const said = await keyRowsAsked("bob", "chat", true, h.doors).then(
+                () => "done",
+                (e: Error) => e.message,
+            );
+            // THE FAULTS: a reader that makes bytes of the text; one that holds the bytes to no size.
+            expect([said.split(":")[0], h.pushed, [...h.held]], Object.prototype.toString.call(signature)).toEqual(["vault-locked", [], []]);
+        }
+        // (An array made in another realm, as an answer is that the page above this frame heard: `instanceof` says no of it.)
+        const elsewhere = runInNewContext("new Uint8Array(64).fill(0xcd)") as Uint8Array;
+        expect(elsewhere instanceof Uint8Array).toBe(false);
+        for (const signature of [Uint8Array.of(9, ...good, 9).subarray(1, 65), elsewhere]) {
+            const h = made({ rows: ROWS, signs: { ok: true, value: { signature } } });
+            await keyRowsAsked("bob", "chat", true, h.doors);
+            // THE FAULT: a reader that asks `instanceof`.
+            expect(h.pushed.map((signed) => signedOf(signed).proofs.map(hex))).toEqual([[SIGNATURE]]);
+        }
+    });
+
     it("THE CHAIN'S LIMIT FOR PROOFS COVERS NO SIGNATURE: the vault is not asked to sign with a budget of 0, nothing is sent, nothing stays held, and the person reads that sentence", async () => {
         // (A limit of 1: no budget of it pays for the check of one signature.)
         const h = made({ rows: ROWS, head: { ...HEAD, claimGasLimit: 1n } });
@@ -177,6 +208,17 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
                 (e: Error) => e.message,
             );
             expect([said, h.asked, h.pushed, [...h.held]], String(checker)).toEqual(["host: the account's key could not be read", ["rows bob", "hold bob chat", "head", "release bob chat"], [], []]);
+        }
+    });
+
+    it("THE KEY THE RECORD GIVES IS BYTES: its hex as text, no bytes, a list of numbers, an ArrayBuffer and nothing are a key that could not be read; the vault is not asked to sign, nothing is sent, nothing stays held", async () => {
+        for (const der of [DER, new Uint8Array(0), Array.from(bytes(DER)), bytes(DER).buffer, undefined, null]) {
+            const h = made({ rows: ROWS, der });
+            const said = await keyRowsAsked("bob", "chat", true, h.doors).then(
+                () => "done",
+                (e: Error) => e.message,
+            );
+            expect([said, h.asked, h.pushed, [...h.held]], Object.prototype.toString.call(der)).toEqual(["host: the account's key could not be read", ["rows bob", "hold bob chat", "head", "release bob chat"], [], []]);
         }
     });
 
@@ -318,7 +360,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(rootsWhose("chat", { app: "chat" }, "bob", { as: "bob", press: true }).ok).toBe(false);
         expect(rootsWhose("home", { app: "chat", shell: "home" }, "bob", { as: "bob", press: true }).ok).toBe(false);
         expect(rootsWhose("home", dock, "bob", { as: "alice", press: true }).ok).toBe(false);
-        expect(denied("key-roots")).toBe(true);
+        expect(denied(accountNumber("key-roots")!)).toBe(true);
         // The frame answers `key-rows` with that same test and calls the reader nowhere else.
         const frame = readFileSync(new URL("./frame.ts", import.meta.url), "utf8");
         expect(frame.match(/legacy\.keyRows\(/g)?.length).toBe(1);

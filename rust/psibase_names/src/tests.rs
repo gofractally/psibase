@@ -403,6 +403,35 @@ fn shared_vectors() -> String {
     out
 }
 
+/// THE FAULT THESE CATCH: a constant made from text that is no name (the
+/// number 0), which a host or the chain then refuses only when it is sent.
+/// In a `const` the same check stops the build; here it is seen stopping.
+#[test]
+fn a_constant_of_a_name_is_its_number() {
+    const SET_CODE: MethodNumber = MethodNumber::constant("setCode");
+    const BRIDGE: AccountNumber = AccountNumber::constant("bridge");
+    assert_eq!(SET_CODE, MethodNumber::from_name("setCode"));
+    assert_eq!(BRIDGE, AccountNumber::from_name("bridge"));
+    assert_eq!(crate::method!("setCode"), SET_CODE);
+    assert_eq!(crate::account!("bridge"), BRIDGE);
+    assert_ne!(SET_CODE.value, 0);
+    assert_ne!(BRIDGE.value, 0);
+}
+
+#[test]
+#[should_panic(expected = "this text is no method's name")]
+fn a_constant_of_text_that_is_no_methods_name_stops() {
+    let text = String::from("set code");
+    MethodNumber::constant(&text);
+}
+
+#[test]
+#[should_panic(expected = "this text is no account's name")]
+fn a_constant_of_text_that_is_no_accounts_name_stops() {
+    let text = String::from("ends-in-a-dash-");
+    AccountNumber::constant(&text);
+}
+
 #[test]
 fn the_shared_vector_file_is_what_this_coder_gives() {
     let path = concat!(

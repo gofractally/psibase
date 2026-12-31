@@ -62,7 +62,7 @@ use producers_core::{Card, Change, Release};
 // chain crate's test of its declarations).
 use psibase::services::producers::action_structs as action;
 use psibase::services::producers::{MAX_CONTACT, MAX_ENDPOINT, MAX_OPERATOR, MAX_SET, MAX_SITE};
-use psibase::{AccountNumber, Claim};
+use psibase::{AccountNumber, Claim, MethodNumber};
 use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
 use psio::pssz::{BoundedList, BoundedString};
 
@@ -99,7 +99,10 @@ where
     A: psio::interface::Method + psio::pssz::PsszPack<psio::pssz::Pssz>,
 {
     let mut transaction = host::transaction();
-    transaction.add(A::NAME, psio::to_pssz(&action));
+    transaction.add(
+        const { MethodNumber::constant(A::NAME) },
+        psio::to_pssz(&action),
+    );
     transaction.submit().await
 }
 
@@ -111,8 +114,14 @@ where
     B: psio::interface::Method + psio::pssz::PsszPack<psio::pssz::Pssz>,
 {
     let mut transaction = host::transaction();
-    transaction.add(A::NAME, psio::to_pssz(&first));
-    transaction.add(B::NAME, psio::to_pssz(&second));
+    transaction.add(
+        const { MethodNumber::constant(A::NAME) },
+        psio::to_pssz(&first),
+    );
+    transaction.add(
+        const { MethodNumber::constant(B::NAME) },
+        psio::to_pssz(&second),
+    );
     transaction.submit().await
 }
 
@@ -445,7 +454,7 @@ pub fn as_new() {
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {

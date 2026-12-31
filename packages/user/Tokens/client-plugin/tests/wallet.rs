@@ -7,7 +7,7 @@ mod played;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
-use psibase_client_plugin::{Connection, Page};
+use psibase_client_plugin::{method, Connection, MethodNumber, Page};
 use tokens_client_plugin::__dispatcher as plugin;
 use tokens_client_plugin::api::{self, sync};
 use tokens_core::events::{self, Audience, Event};
@@ -356,14 +356,14 @@ fn a_command_is_a_request_one_transaction_and_its_outcome() {
         .unwrap()
         .actions;
     assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].method, "transfer");
+    assert_eq!(actions[0].method, method!("transfer"));
 
     broker::reply(
         plugin,
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -1181,7 +1181,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         };
         format!(r#"{{"data":{{"address":{own},"holder":"none",{CAT}}}}}"#).into_bytes()
     };
-    let claim = |request: u64, tag: u64, accepted: bool| -> Vec<String> {
+    let claim = |request: u64, tag: u64, accepted: bool| -> Vec<MethodNumber> {
         let args = psio::to_pssz(&(7u32, "bob".to_string(), tag, "thanks".to_string()));
         broker::request(plugin, VIEW, request, "accept", args);
         // Whether she has accepted the token is asked of the node, by key.
@@ -1212,7 +1212,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
             submit.request,
             OK,
             psio::to_pssz(&host::Applied {
-                id: "ab".repeat(32),
+                id: Some([0xab; 32]),
                 block: None,
                 answers: None,
             }),
@@ -1229,9 +1229,12 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
     };
     // The first: ONE transaction, the acceptance of the token and then the
     // claim. Neither is applied without the other.
-    assert_eq!(claim(51, 0xa1, false), ["accept", "transfer"]);
+    assert_eq!(
+        claim(51, 0xa1, false),
+        [method!("accept"), method!("transfer")]
+    );
     // Once she has accepted the token a claim is the claim alone.
-    assert_eq!(claim(52, 0xa2, true), ["transfer"]);
+    assert_eq!(claim(52, 0xa2, true), [method!("transfer")]);
 
     // Accepting the token by itself is one action of its own.
     broker::request(plugin, VIEW, 53, "accept_token", psio::to_pssz(&(7u32,)));
@@ -1240,11 +1243,8 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
         .unwrap()
         .actions;
     assert_eq!(
-        actions
-            .iter()
-            .map(|a| a.method.as_str())
-            .collect::<Vec<_>>(),
-        ["accept"]
+        actions.iter().map(|a| a.method).collect::<Vec<_>>(),
+        [method!("accept")]
     );
 }
 
@@ -1843,12 +1843,8 @@ fn an_app_asks_for_the_users_acceptance_of_a_token_and_the_user_decides_once() {
     assert_eq!(adds.len(), 1);
     let add = psio::from_pssz::<args::tx_add_allowed>(&adds[0].body).unwrap();
     assert_eq!(
-        (
-            add.handle,
-            add.actions.len(),
-            add.actions[0].method.as_str()
-        ),
-        (81, 1, "accept")
+        (add.handle, add.actions.len(), add.actions[0].method),
+        (81, 1, method!("accept"))
     );
     assert_eq!(
         add.actions[0].data,
@@ -3335,7 +3331,7 @@ fn a_send_link_keeps_a_full_length_name_and_sends_to_the_account_stored_under_it
     let actions = psio::from_pssz::<args::submit>(&submit.body)
         .unwrap()
         .actions;
-    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    assert_eq!((actions.len(), actions[0].method), (1, method!("transfer")));
     let to = tokens::Address::own(psibase::AccountNumber::new(account(name)));
     let packed = psio::to_pssz(&to);
     assert!(
@@ -3425,13 +3421,13 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
     let actions = psio::from_pssz::<args::submit>(&submit.body)
         .unwrap()
         .actions;
-    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    assert_eq!((actions.len(), actions[0].method), (1, method!("transfer")));
     broker::reply(
         plugin,
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -3553,7 +3549,7 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: None,
             answers: None,
         }),
@@ -4081,7 +4077,7 @@ fn icon_submitted(out: Vec<Envelope>) -> Envelope {
             .map(|a| (a.method, a.data))
             .collect::<Vec<_>>(),
         [(
-            "seticon".to_string(),
+            method!("setIcon"),
             tokens::Wrapper::pack()
                 .setIcon(OWN, handle)
                 .rawData
@@ -4130,7 +4126,7 @@ fn failure_of(out: &[Envelope], request: u64) -> String {
 
 fn applied_in(block: u32) -> Vec<u8> {
     psio::to_pssz(&host::Applied {
-        id: "ab".repeat(32),
+        id: Some([0xab; 32]),
         block: Some(psibase_client_plugin::stamp::Stamp {
             number: block,
             id: String::new(),
@@ -4178,7 +4174,7 @@ fn a_send_within_the_true_balance_is_not_refused_by_a_form_whose_state_is_behind
             .unwrap()
             .actions[0]
             .method,
-        "transfer"
+        method!("transfer")
     );
     broker::reply(plugin, submit.request, OK, applied_in(46));
     let (method, body) = reply_to(&sent(), 41);
@@ -4220,7 +4216,7 @@ fn a_send_within_the_true_balance_is_not_refused_by_a_form_whose_state_is_behind
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "cd".repeat(32),
+            id: Some([0xcd; 32]),
             block: None,
             answers: None,
         }),
@@ -4385,7 +4381,7 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
         submit.request,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -4710,7 +4706,7 @@ fn removing_an_icon_takes_its_file_out_of_the_users_files_once_the_action_is_app
                 .map(|a| (a.method, a.data))
                 .collect::<Vec<_>>(),
             [(
-                "removeicon".to_string(),
+                method!("removeIcon"),
                 tokens::Wrapper::pack().removeIcon(OWN).rawData.to_vec()
             )]
         );
@@ -4853,7 +4849,7 @@ fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
                 .collect::<Vec<_>>(),
             // (The action's name and its packed arguments, as the SDK's
             // wrapper makes them: the three differ only in the name.)
-            [(action.method.to_string(), action.rawData.to_vec())],
+            [(action.method, action.rawData.to_vec())],
             "{method}"
         );
         broker::reply(plugin, submit.request, OK, applied_in(41));
@@ -4862,11 +4858,15 @@ fn an_issuer_allows_denies_and_forgets_a_holder_each_by_its_own_action() {
     }
     assert_eq!(
         [
-            pack().allowHolder(1, bob).method.to_string(),
-            pack().denyHolder(1, bob).method.to_string(),
-            pack().forgetHolder(1, bob).method.to_string()
+            pack().allowHolder(1, bob).method,
+            pack().denyHolder(1, bob).method,
+            pack().forgetHolder(1, bob).method
         ],
-        ["allowholder", "denyholder", "forgetholder"]
+        [
+            method!("allowHolder"),
+            method!("denyHolder"),
+            method!("forgetHolder")
+        ]
     );
     // Not an account: refused before anything is sent.
     assert!(submitted(
@@ -4917,7 +4917,7 @@ fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anyth
         assert_eq!(
             flag(request, name, true).unwrap(),
             [(
-                "settokenconf".to_string(),
+                method!("setTokenConf"),
                 pack().setTokenConf(1, setting).rawData.to_vec()
             )],
             "{name}"
@@ -4940,7 +4940,7 @@ fn a_right_given_up_is_set_by_its_bit_and_turning_it_off_is_refused_before_anyth
         assert_eq!(
             sent,
             [(
-                "setproxies".to_string(),
+                method!("setProxies"),
                 pack()
                     .setProxies(
                         1,
@@ -5041,7 +5041,11 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
 }
 
 /// The actions of the one transaction a command of the wallet's view submits.
-fn submitted(request: u64, method: &str, args: Vec<u8>) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn submitted(
+    request: u64,
+    method: &str,
+    args: Vec<u8>,
+) -> Result<Vec<(MethodNumber, Vec<u8>)>, String> {
     broker::request(plugin, VIEW, request, method, args);
     let out = sent();
     match out.iter().find(|e| e.method == "submit") {
@@ -5096,7 +5100,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         took,
         [(
-            "transfer".to_string(),
+            method!("transfer"),
             pack()
                 .transfer(
                     1,
@@ -5127,7 +5131,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         kept,
         [(
-            "transfer".to_string(),
+            method!("transfer"),
             pack()
                 .transfer(
                     1,
@@ -5161,7 +5165,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         froze,
         [(
-            "freeze".to_string(),
+            method!("freeze"),
             pack()
                 .freeze(1, chain("bob", "bob", 0, 0), true)
                 .rawData
@@ -5175,7 +5179,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         placed,
         [(
-            "setorder".to_string(),
+            method!("setOrder"),
             pack()
                 .setOrder(1, chain("exchange", "alice", 16, 0), true, None)
                 .rawData
@@ -5202,7 +5206,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         set_up,
         [(
-            "setorder".to_string(),
+            method!("setOrder"),
             pack()
                 .setOrder(
                     1,
@@ -5232,11 +5236,8 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     )
     .unwrap();
     assert_eq!(
-        quiet
-            .iter()
-            .map(|(method, _)| method.as_str())
-            .collect::<Vec<_>>(),
-        ["setorder", "setorder"]
+        quiet.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
+        [method!("setOrder"), method!("setOrder")]
     );
     assert_eq!(
         quiet[1].1,
@@ -5280,7 +5281,7 @@ fn the_issuer_takes_and_freezes_and_a_trustee_sets_an_escrow_up_each_as_the_serv
     assert_eq!(
         moved,
         [(
-            "transfer".to_string(),
+            method!("transfer"),
             pack()
                 .transfer(
                     1,
@@ -5658,11 +5659,8 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         .unwrap()
         .actions;
     assert_eq!(
-        actions
-            .iter()
-            .map(|a| a.method.as_str())
-            .collect::<Vec<_>>(),
-        ["transfer"]
+        actions.iter().map(|a| a.method).collect::<Vec<_>>(),
+        [method!("transfer")]
     );
     assert_eq!(
         actions[0].data,
@@ -5793,7 +5791,10 @@ fn waiting_now() -> Vec<(u32, String, String, bool)> {
 /// `accept_all(token)` as a view gives it: what the plugin sent, and the
 /// transaction's actions (method, packed arguments) with its request at
 /// the host; `None` where no transaction was made.
-fn accept_all(request: u64, token: u32) -> (Vec<Envelope>, Option<(u64, Vec<(String, Vec<u8>)>)>) {
+fn accept_all(
+    request: u64,
+    token: u32,
+) -> (Vec<Envelope>, Option<(u64, Vec<(MethodNumber, Vec<u8>)>)>) {
     broker::request(
         plugin,
         VIEW,
@@ -5820,7 +5821,7 @@ fn applied(submit: u64) -> Vec<Envelope> {
         submit,
         OK,
         psio::to_pssz(&host::Applied {
-            id: "ab".repeat(32),
+            id: Some([0xab; 32]),
             block: None,
             answers: None,
         }),
@@ -5901,9 +5902,9 @@ fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_orde
     assert_eq!(
         actions,
         [
-            ("transfer".to_string(), accepting(1, "bob", 0xa1, 25_000)),
-            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
-            ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
+            (method!("transfer"), accepting(1, "bob", 0xa1, 25_000)),
+            (method!("transfer"), accepting(1, "carol", 0xa2, 10_000)),
+            (method!("transfer"), accepting(7, "bob", 0xa3, 300)),
         ]
     );
     // THE PLUGIN'S PENDING STATE: the three are settling, and the views
@@ -5980,8 +5981,8 @@ fn accept_all_leaves_out_a_row_that_is_no_longer_in_the_picture() {
     assert_eq!(
         submit.unwrap().1,
         [
-            ("transfer".to_string(), accepting(1, "carol", 0xa2, 10_000)),
-            ("transfer".to_string(), accepting(7, "bob", 0xa3, 300)),
+            (method!("transfer"), accepting(1, "carol", 0xa2, 10_000)),
+            (method!("transfer"), accepting(7, "bob", 0xa3, 300)),
         ]
     );
 }
@@ -6046,10 +6047,7 @@ fn accept_all_takes_the_first_sixteen_and_says_how_many_wait() {
     assert_eq!(
         actions,
         (0..16u64)
-            .map(|i| (
-                "transfer".to_string(),
-                accepting(1, "bob", 0x100 + i, 10_000)
-            ))
+            .map(|i| (method!("transfer"), accepting(1, "bob", 0x100 + i, 10_000)))
             .collect::<Vec<_>>()
     );
     applied(submit);
@@ -6066,7 +6064,7 @@ fn accept_all_of_one_token_takes_that_tokens_rows_and_is_refused_where_none_can_
     let (_, submit) = accept_all(65, 7);
     assert_eq!(
         submit.unwrap().1,
-        [("transfer".to_string(), accepting(7, "bob", 0xa3, 300))]
+        [(method!("transfer"), accepting(7, "bob", 0xa3, 300))]
     );
     // Token 9 is not accepted: its payment is accepted with its terms, by itself.
     let (out, submit) = accept_all(66, 9);
@@ -6480,8 +6478,7 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
     assert_eq!(
         create(50, " Usd-Savings ").unwrap(),
         [(
-            // (An action's method, as its number spells it.)
-            "createnamed".to_string(),
+            method!("createNamed"),
             pack()
                 .createNamed(
                     Precision::new(2).unwrap(),
@@ -6566,7 +6563,7 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
     assert_eq!(
         set(60, "GOLD").unwrap(),
         [(
-            "setname".to_string(),
+            method!("setName"),
             pack().setName(7, name("gold")).rawData.to_vec()
         )]
     );
@@ -6715,7 +6712,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         assert_eq!(
             submitted(request, "set_history", psio::to_pssz(&(1u32, on))).unwrap(),
             [(
-                "sethistory".to_string(),
+                method!("setHistory"),
                 pack().setHistory(1, on).rawData.to_vec()
             )],
             "{on}"
@@ -6737,7 +6734,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         )
         .unwrap(),
         [(
-            "createwith".to_string(),
+            method!("createWith"),
             pack()
                 .createWith(
                     places,
@@ -6757,7 +6754,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         )
         .unwrap(),
         [(
-            "createnamed".to_string(),
+            method!("createNamed"),
             pack()
                 .createNamed(
                     places,
@@ -6780,7 +6777,7 @@ fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_ac
         )
         .unwrap(),
         [(
-            "createwith".to_string(),
+            method!("createWith"),
             pack()
                 .createWith(
                     places,

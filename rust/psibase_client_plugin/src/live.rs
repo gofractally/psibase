@@ -16,7 +16,7 @@
 //! }
 //! ```
 //!
-//! and the module is exported with `contract: 2` (see `export!`): a client
+//! and the module is exported with `contract: 4` (see `export!`): a client
 //! carries more than one answer only between modules that say so.
 //!
 //! The asker's side is [`watch`] (a view: every answer is handed to a
@@ -155,7 +155,7 @@ pub fn watch(app: &str, query: Vec<u8>, mut each: impl FnMut(Result<Live>) + 'st
     Watch(closed)
 }
 
-/// What a module of contract 2 does with a message before its own
+/// What a module of contract 4 does with a message before its own
 /// dispatcher sees it (`export!` calls this): the client's word that a
 /// request this module is serving was withdrawn drops the tasks that serve
 /// it. Whether the message was that.

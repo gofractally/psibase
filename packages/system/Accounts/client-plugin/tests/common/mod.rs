@@ -12,9 +12,17 @@ pub use psibase_client_plugin::host::{Action, Applied, PickOptions, Picked, MAX_
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
+use psibase_client_plugin::{account, method};
 use std::collections::BTreeMap;
 
 pub const VIEW: &str = "accounts/view";
+
+/// The id the host says every transaction it applied has, and its text as
+/// the plugin answers it to a view.
+pub const APPLIED: [u8; 32] = [0xab; 32];
+pub fn applied_text() -> String {
+    "ab".repeat(32)
+}
 
 /// The smallest core module, and one with a section (a type section: one
 /// function type, no parameters, no results).
@@ -134,7 +142,7 @@ impl Host {
                         (
                             OK,
                             psio::to_pssz(&Applied {
-                                id: "abcd".into(),
+                                id: Some(APPLIED),
                                 block: None,
                                 answers: None,
                             }),
@@ -473,7 +481,7 @@ pub fn set_entry(account: &str, kind: u8, hash: &[u8]) -> Vec<u8> {
 /// wrapper packs it.
 pub fn the_entry(account: &str, hash: [u8; 32]) -> Vec<Action> {
     vec![Action {
-        method: "setcode.setEntry".to_string(),
+        method: method!("setEntry"),
         data: psibase::services::setcode::Wrapper::pack()
             .setEntry(
                 AccountNumber::from_exact(account).unwrap(),
@@ -482,6 +490,7 @@ pub fn the_entry(account: &str, hash: [u8; 32]) -> Vec<Action> {
             )
             .rawData
             .to_vec(),
+        service: Some(account!("setcode")),
     }]
 }
 
@@ -525,8 +534,9 @@ pub fn the_action(account: &str, module: &[u8]) -> Vec<Action> {
 
 pub fn the_action_as_given(account: &str, inflated_size: u32, code: &[u8]) -> Vec<Action> {
     vec![Action {
-        method: "setcode.setCode".to_string(),
+        method: method!("setCode"),
         data: packed(account, inflated_size, code),
+        service: Some(account!("setcode")),
     }]
 }
 

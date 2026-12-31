@@ -579,14 +579,29 @@ await step("a key a caller hands to the key store is kept by the vault and signs
                         el.src = `${vault}/frame.html`;
                         document.body.append(el);
                     }));
+                // THE MESSAGE CARRIES BYTES AS BYTES (a Uint8Array). The walk writes a digest, a public key and a
+                // signature as hex: they are turned here, on the way in and on the way back. ON THE WAY BACK EVERY
+                // BYTE MEMBER OF THE REPLY IS MADE HEX, AT ANY DEPTH (an array of any kind, a bare buffer), so that
+                // what the walk looks through holds every byte of the answer in the one form.
+                const ofHex = (text) => Uint8Array.from(text.match(/../g) ?? [], (b) => parseInt(b, 16));
+                const hexOf = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+                const asHex = (value) => {
+                    if (ArrayBuffer.isView(value)) return hexOf(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+                    if (value instanceof ArrayBuffer) return hexOf(new Uint8Array(value));
+                    if (Array.isArray(value)) return value.map(asHex);
+                    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, member]) => [name, asHex(member)]));
+                    return value;
+                };
+                const sent = { ...request };
+                for (const name of ["digest", "publicKey"]) if (typeof sent[name] === "string") sent[name] = ofHex(sent[name]);
                 const id = crypto.randomUUID();
                 return new Promise((ok) => {
                     addEventListener("message", function heard(e) {
                         if (e.origin !== vault || e.data?.type !== "vault-reply" || e.data.id !== id) return;
                         removeEventListener("message", heard);
-                        ok(e.data);
+                        ok(asHex(e.data));
                     });
-                    frame.contentWindow.postMessage({ type: "vault-request", id, service, account: "host", request }, vault);
+                    frame.contentWindow.postMessage({ type: "vault-request", id, service, account: "host", request: sent }, vault);
                 });
             },
             [VAULT, service, request],
@@ -597,7 +612,10 @@ await step("a key a caller hands to the key store is kept by the vault and signs
     check(kept.ok && !JSON.stringify(kept).includes("PRIVATE"), `handing the key in said ${JSON.stringify(kept)}`);
     const signed = await ask("host", { op: "ks/sign", digest, publicKey: spki(pair) });
     check(valid(pair, signed), `the signature of the key that was handed in: ${JSON.stringify(signed)}`);
-    check(!JSON.stringify(signed).includes(pair.privateKey.export({ format: "jwk" }).d), "the answer holds the private key");
+    // THE PRIVATE KEY'S BYTES ARE IN NO MEMBER OF THE ANSWER, AT ANY DEPTH. Both sides in one form: every byte member
+    // of the reply was made hex in the page (`asHex` above), and the key's 32 bytes are made hex here.
+    const secretHex = Buffer.from(pair.privateKey.export({ format: "jwk" }).d, "base64url").toString("hex");
+    check(/^[0-9a-f]{64}$/.test(secretHex) && !JSON.stringify(signed).includes(secretHex), "the answer holds the private key");
     // A key for the transaction being made: it comes with the request, and is not kept.
     const passing = await ask("host", { op: "ks/sign", digest, publicKey: spki(once_), transient: pem(once_) });
     check(valid(once_, passing), `the signature of the key for one transaction: ${JSON.stringify(passing)}`);

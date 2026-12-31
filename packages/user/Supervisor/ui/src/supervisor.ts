@@ -44,6 +44,7 @@ import {
     publicPem,
     signDigest,
 } from "../../../Vault/ui/src/keystore-codec";
+import { bytesExactly } from "../../../Vault/ui/src/keystore-wire";
 import { holdPluginClock } from "./component-loading/loader";
 import { guestBearerFor, requestSignIn } from "./guest-session";
 import {
@@ -57,7 +58,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, placedLast, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
-import { DOCK_APP, SUPERVISOR_APP, underDock } from "./host/origin";
+import { type App, DOCK_APP, SUPERVISOR_APP, appOf, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markKeyNeeded, markSent } from "./host/failure";
 import { answersOfPushReply } from "./host/answers";
 import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
@@ -70,6 +71,19 @@ import { noteAnswered, noteSending } from "./host/signed-log";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+/**
+ * THE SIGNATURE OF A `ks/sign` ANSWER: exactly 64 bytes, in a new array of this window. Read by what the value is
+ * (Vault ui keystore-wire.ts `bytesExactly`), since the answer may have been heard by the page above
+ * (vault-client.ts). Text, or bytes of another size, is no signature and is not made one: THROWS what `not` makes of
+ * the reader's words (a page and a vault's page of two versions meet so, until both are loaded again).
+ */
+const signatureOf = (answer: VaultAnswer, not: (why: string) => Error): Uint8Array => {
+    try {
+        return bytesExactly((answer.value as { signature?: unknown } | null | undefined)?.signature, 64, "the signature");
+    } catch (e) {
+        throw not((e as Error).message);
+    }
+};
 import {
     OriginationData,
     assert,
@@ -506,8 +520,8 @@ export class Supervisor implements AppInterface {
 
     /** The answers of calls this frame made for itself and waits for (`ownCall`). */
     private ownResults = new Map<string, any>();
-    /** What `rolesSend` is adding to the transaction of the call that is running. */
-    private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
+    /** What `rolesSend` is adding to the transaction of the call that is running: each action by its numbers. */
+    private rolesSending: { service: bigint; method: bigint; data: Uint8Array }[] | undefined;
     /**
      * THE CALL THAT RUNS IS ONE OF THIS FRAME'S OWN THAT ONLY ASKS A PLUGIN SOMETHING (`ownCall` with nothing to send:
      * the `wrap`, `render`, `working-on` and `level` of the roles hook, and the read of an account's auth service).
@@ -562,7 +576,7 @@ export class Supervisor implements AppInterface {
      */
     tokenPassedOver?: (authorization: string) => void;
 
-    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: bigint; method: bigint; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
         let unanswered = false;
         const run = async () => {
@@ -595,17 +609,19 @@ export class Supervisor implements AppInterface {
         return result;
     }
 
-    private rolesAdd(actions: { service: string; method: string; data: Uint8Array }[]): undefined {
-        assertTruthy(this.context, "Uninitialized call context");
-        for (const action of actions) {
-            // (The service of an action the transact plugin is given is its caller's: the host's own stack says it.)
-            this.context.stack.push(action.service, "roles");
-            try {
-                this.call(getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [action.method, action.data]));
-            } finally {
-                this.context.stack.pop();
-            }
-        }
+    /**
+     * ONE ACTION INTO THE OPEN TRANSACTION, BY ITS TWO NUMBERS: the transaction plugin's entry for the supervisor alone
+     * (`supervisor` / `add-action`: the service's number, the method's number, the packed arguments). No name is
+     * handed over and no service is pushed on the stack for it: the caller that entry asks for is the supervisor
+     * itself (`supervisorCall`), and the plugin turns nothing. The two places that add what this host holds come
+     * here: a client plugin's checked transaction (`hostSubmit`) and what the bottom of an unwind signs (`rolesAdd`).
+     */
+    private addAction(action: { service: bigint; method: bigint; data: Uint8Array }): void {
+        this.supervisorCall(getCallArgs("transact", "plugin", "supervisor", "add-action", [action.service, action.method, action.data]));
+    }
+
+    private rolesAdd(actions: { service: bigint; method: bigint; data: Uint8Array }[]): undefined {
+        for (const action of actions) this.addAction(action);
         return undefined;
     }
 
@@ -727,11 +743,11 @@ export class Supervisor implements AppInterface {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
         const no = whyNotSent(person, await this.rolesAuthService(callerOrigin, account), actions);
         if (no) throw new Error(`roles: ${no}`);
-        await this.ownCall(
-            callerOrigin,
-            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []),
-            actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })),
-        );
+        // (THE WIRE'S NAMES BECOME NUMBERS HERE, once: what is added to the transaction is the numbers. host/roles-handed.ts)
+        const { sendOfWire } = await import("./host/roles-handed");
+        const sent = sendOfWire(actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })));
+        if ("no" in sent) throw new Error(`roles: ${sent.no}`);
+        await this.ownCall(callerOrigin, getCallArgs("transact", "plugin", "supervisor", "add-action", []), sent);
     }
 
     getServiceStack(): string[] {
@@ -754,9 +770,12 @@ export class Supervisor implements AppInterface {
     /** What was sent to the vault's key store and is not yet known to be done. */
     private keyStoreWork = new Map<string, Promise<VaultAnswer>>();
 
-    /** Sends the key store something that needs no answer in the plugin's hand. Once per call. */
-    private toKeyStore(request: { op: string } & Record<string, unknown>) {
-        const key = JSON.stringify(request);
+    /**
+     * Sends the key store something that needs no answer in the plugin's hand. Once per call for one `key`, which
+     * the caller states FROM THE CONTENT: the operation, then the PEM text or the hex of the public key's bytes. (A
+     * request that holds bytes has no text of its own by which two of one operation are told apart.)
+     */
+    private toKeyStore(key: string, request: { op: string } & Record<string, unknown>) {
         if (!this.keyStoreWork.has(key)) this.keyStoreWork.set(key, vaultRequest("host", "host", request));
     }
 
@@ -764,7 +783,7 @@ export class Supervisor implements AppInterface {
     importKey(privateKey: string): string {
         const key = parsePkcs8(pemBody(privateKey));
         try {
-            this.toKeyStore({ op: "ks/import", privateKey });
+            this.toKeyStore(`ks/import\n${privateKey}`, { op: "ks/import", privateKey });
             return publicPem(key);
         } finally {
             key.secret.fill(0);
@@ -788,7 +807,9 @@ export class Supervisor implements AppInterface {
     }
 
     deleteKey(publicKey: Uint8Array): void {
-        this.toKeyStore({ op: "ks/delete", publicKey: toHex(publicKey) });
+        // The message carries the key's BYTES: a copy made now, because it is posted after this call is over and what
+        // a plugin hands in is the plugin's own. (The hex is the name of the work in this call, and goes nowhere.)
+        this.toKeyStore(`ks/delete\n${toHex(publicKey)}`, { op: "ks/delete", publicKey: new Uint8Array(publicKey) });
     }
 
     /**
@@ -814,18 +835,17 @@ export class Supervisor implements AppInterface {
         // IN A ROLE NOTHING IS SIGNED HERE: the vault is not asked, and what is handed back is no signature.
         if (this.roleCapture) return new Uint8Array(64);
         const der = typeof publicKey === "string" ? pemBody(publicKey) : publicKey;
-        const transient = this.transientKeys.get(idOfPublic(der));
-        const request = {
-            op: "ks/sign",
-            digest: toHex(msg),
-            publicKey: toHex(der),
-            ...(transient ? { transient } : {}),
-        };
-        const key = `host\nks\n${request.digest}\n${request.publicKey}`;
+        // (The answer is kept under the hex of the digest and of the key: made for this name, and sent nowhere.)
+        const key = `host\nks\n${toHex(msg)}\n${toHex(der)}`;
         const answer = this.vaultAnswers.get(key);
-        if (!answer) throw new VaultSignal(key, "host", "host", request);
+        if (!answer) {
+            const transient = this.transientKeys.get(idOfPublic(der));
+            // THE MESSAGE CARRIES THE DIGEST AND THE KEY AS BYTES: copies made now, because the vault is asked after
+            // this call was cut off and what a plugin hands in is the plugin's own.
+            throw new VaultSignal(key, "host", "host", { op: "ks/sign", digest: new Uint8Array(msg), publicKey: new Uint8Array(der), ...(transient ? { transient } : {}) });
+        }
         if (answer.ok) {
-            const signature = fromHex((answer.value as { signature: string }).signature);
+            const signature = signatureOf(answer, (why) => new Error(`The vault's answer was not understood (${why}). Load the page again.`));
             // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): every signature of
             // the legacy path is made here (host:crypto's `sign` is this
             // function), so the frame KNOWS the key the key store signed with
@@ -1756,25 +1776,26 @@ export class Supervisor implements AppInterface {
 
     // A CLIENT PLUGIN'S TRANSACTION THAT THIS HOST MAKES ITSELF (host/host-makes.ts has the order and why): the doors
     // it is given are this frame's own. `guard`: the open host transaction, which is told what left and for whom.
+    // `id`: the id of the transaction that was applied, as the maker gave it for the one pushed last (32 bytes).
     private async hostMakesIt(
-        app: string,
+        page: App,
         user: string,
         transaction: HostTransaction,
         shell: string | undefined,
         own: OwnKeys | undefined,
         signer: Signer,
         guard: { left: boolean; sentFor: { app: string; shell?: string; background?: true; words?: string } },
-    ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
+    ): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id: Uint8Array }> {
         const { signerOutOfBounds } = await import("./host/consent");
         const maker = await this.maker().catch((e: unknown) => {
             throw new Error(`host: the transaction maker could not be loaded (${String((e as Error)?.message ?? e)}): nothing was signed`);
         });
         const entered = () => this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", [])) === user;
-        const reply = await hostMakes(user, signer, {
+        const { reply, id } = await hostMakes(user, signer, {
             maker,
             check: async () => {
                 if (!entered()) throw new Error(`not-signed-in: this app is no longer entered as ${user}`);
-                const checked = await this.checkHostSubmit(app, user, transaction, shell, own);
+                const checked = await this.checkHostSubmit(page, user, transaction, shell, own);
                 // (The bound the legacy signer had is kept: what is served does not change with who makes it.)
                 const tooMuch = signerOutOfBounds(checked.evidence);
                 if (tooMuch) throw new Error(`host: evidence: ${tooMuch}`);
@@ -1789,9 +1810,10 @@ export class Supervisor implements AppInterface {
             again: () => console.debug("client host: the transaction's sequence was used by one signed elsewhere; it is signed again with the next"),
             locked: withTransactionLock,
             sign: async (digest, key) => {
-                const answer = await vaultRequest("host", "host", { op: "ks/sign", digest: toHex(digest), publicKey: toHex(key) });
+                // (The bytes the maker made, as they are: the message carries bytes, and so does its answer.)
+                const answer = await vaultRequest("host", "host", { op: "ks/sign", digest, publicKey: key });
                 if (!answer.ok) throw this.vaultDidNotSign(answer, user);
-                return fromHex((answer.value as { signature: string }).signature);
+                return signatureOf(answer, (why) => new Error(`host: the vault's answer was not understood (${why}): nothing was sent. Load the page again.`));
             },
             entered,
             push: async (signed) => {
@@ -1819,7 +1841,8 @@ export class Supervisor implements AppInterface {
         });
         const block = blockOfPushReply(reply);
         console.debug(`client host: the transaction this host made is in block ${block || "the node's reply does not say"}`);
-        return { block, floor: block, answers: block ? answersOfPushReply(reply, transaction.actions.length) : undefined };
+        // (The id is the maker's, of the bytes that were pushed: nothing is read out of the node's reply for it.)
+        return { block, floor: block, answers: block ? answersOfPushReply(reply, transaction.actions.length) : undefined, id };
     }
 
     /** Why the vault did not sign a client plugin's transaction of `user`, as the failure the host that asked is handed. */
@@ -1900,11 +1923,12 @@ export class Supervisor implements AppInterface {
     // before `start-tx`. (When signing moves to the vault's origin this is
     // what moves: the vault makes the same check on the bytes it signs.)
     // Rejects with why it is not signed; resolves to exactly what may be.
-    // `shell`: set for the dock's page only (host/shell.ts): then `app` is the app its channel is the
+    // `page`: the page's app, its name with its number, as `hostSubmit` made them where it read the origin.
+    // `shell`: set for the dock's page only (host/shell.ts): then `page` is the app its channel is the
     // view of, and the session that is checked, and asked of the key store, is the dock's own.
     // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
     // inside the transaction's lock, where the vault is not waited for.
-    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
+    private async checkHostSubmit(page: App, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
         const [{ checkSubmit }, { readSession }, { browserEnv }, { readVerifiers }] = await Promise.all([
             import("./host/consent"),
             import("./host/session-reader"),
@@ -1913,7 +1937,9 @@ export class Supervisor implements AppInterface {
         ]);
         const chain = await chainIdPromise;
         const { ask, askPrepared } = this;
-        return checkSubmit(transaction, app, user, {
+        // (The stores are asked by name: the page's is the pair's.)
+        const app = page.name;
+        return checkSubmit(transaction, page, user, {
             // Which verify services the page's app may name in evidence: the chain's word, read
             // here again (host/verifiers.ts). Asked only for a transaction that carries evidence.
             verifiers: (other) => readVerifiers(other, ask),
@@ -1944,12 +1970,13 @@ export class Supervisor implements AppInterface {
     // could not say answers its code (`unsaid`), and the check refuses: SHOWN to the person, not retried here. The
     // host adds a suffix only after this browser's vault said the keys (host/publications.ts), so that is a vault
     // that was locked or lost in the moment between.
-    private async ownKeysOfSubmit(app: string, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
-        // (Found by the check's own walk, `publicationSuffix`: the two never read a suffix differently.)
-        const { publicationSuffixOf } = await import("./host/consent");
-        if (publicationSuffixOf(transaction.actions, app) === 0) return undefined;
-        const [{ ownKeysOf }, { vaultRequest }] = await Promise.all([import("./host/app-keys"), import("./vault-client")]);
-        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), app);
+    private async ownKeysOfSubmit(page: App, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
+        // (Found by the check's own walk, `publicationSuffix`, of the same numbers: the two never read a suffix differently.)
+        const { publicationSuffix } = await import("./host/consent");
+        if (publicationSuffix(transaction.actions, page.number) === 0) return undefined;
+        // (`ownKeysOf` reads the keys as hex, to be compared with what the transaction publishes: the door turns the answers' bytes, ./vault-door.ts.)
+        const [{ ownKeysOf }, { hostAsksInText }] = await Promise.all([import("./host/app-keys"), import("./vault-door")]);
+        return ownKeysOf((request) => hostAsksInText({ ...request, account: user }), page.name);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as
@@ -1958,8 +1985,10 @@ export class Supervisor implements AppInterface {
     // key and is asked through the frame of it this page already has
     // (vault-client.ts). Each action is added as its own service's (the
     // broker of client plugins has already established that the plugin of
-    // that service asked for it): `transact` reads the service from the call
-    // stack, so the service is pushed as the caller for that one call.
+    // that service asked for it), BY ITS TWO NUMBERS: the service's and the
+    // method's, as the transaction holds them and the check read them, by
+    // `transact`'s entry for the supervisor alone (`addAction`). No name is
+    // handed to `transact`, and no service is pushed on the call stack.
     //
     // WHAT IS CHECKED HERE, whatever the caller did: the page's app is read
     // from the calling window's origin (never from a message; where the
@@ -1988,11 +2017,16 @@ export class Supervisor implements AppInterface {
     // Resolves when `finish-tx` returns (the node has the transaction in a
     // block); rejects with the plugin's or the node's reason, as text with
     // a kind (psibase_client_plugin::kind).
+    //
+    // `id`: THE TRANSACTION'S ID (32 bytes), where this host made the
+    // transaction itself and so knows it (`hostMakesIt`). Absent where the
+    // legacy `transact` plugin made it: the plugin does not say the id, and
+    // none is read out of the node's reply or made up.
     hostSubmit(
         callerOrigin: string,
         user: string,
         given: HostTransaction,
-    ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
+    ): Promise<{ block: number; floor: number; answers?: Uint8Array[]; id?: Uint8Array }> {
         // The transaction as it was handed over, and no other: every round
         // is checked on this one object and adds from it only. It is this
         // function's own copy (the caller keeps its bytes) and is frozen.
@@ -2013,6 +2047,7 @@ export class Supervisor implements AppInterface {
         const run = async () => {
             // The block the node said the transaction is in (0: it did not say), and the block the session reads from afterwards.
             // `answers`: what each of its actions answered in that block, in the transaction's order; absent: the node did not say.
+            // (No id: this is the legacy plugin's road, which says none. The host's own road returns before it, with its id.)
             let applied: { block: number; floor: number; answers?: Uint8Array[] } = { block: 0, floor: 0 };
             try {
                 await networkNamePromise;
@@ -2031,18 +2066,27 @@ export class Supervisor implements AppInterface {
                 // only when the origin recorded just now is the dock's; then the check is made for that
                 // app with the dock as the session (consent.ts, `shell`). From any other origin a
                 // transaction that names a view is refused.
-                const { isShell } = await import("./host/shell");
-                if (transaction.view !== undefined && !isShell(originApp))
+                // EACH OF THE TWO NAMES WITH ITS NUMBER, made here, where this frame reads them for itself (host/origin.ts
+                // `appOf`): the origin's app, and the app the frame's word names as the view. WHETHER THE ORIGIN IS THE
+                // DOCK'S IS A COMPARE OF NUMBERS (`shellOf`). A name that gives no number: the send is refused (an origin
+                // with no number is not the dock's, and is no app's page).
+                const { shellOf } = await import("./host/shell");
+                const origin = appOf(originApp);
+                const mark = origin && transaction.view !== undefined ? shellOf(origin) : undefined;
+                if (transaction.view !== undefined && !mark)
                     throw new Error("host: only the dock speaks for an app it names");
-                const shell = transaction.view !== undefined ? originApp : undefined;
-                const app = transaction.view ?? originApp;
+                const shell = mark?.name;
+                const page = transaction.view === undefined ? origin : appOf(transaction.view);
+                if (!page) throw new Error("host: the page that asked is not an app's");
+                // (The page's app by its name: for the stack, the log's line and the words.)
+                const app = page.name;
                 // Refused before any plugin is loaded: an empty list, and
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
                 const { whyNotSigned, signerOutOfBounds, signerClaim } = await import("./host/consent");
                 // (Before the rounds and outside their lock: see `checkHostSubmit`.)
-                const own = await this.ownKeysOfSubmit(app, user, transaction);
+                const own = await this.ownKeysOfSubmit(page, user, transaction);
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 // From here until this submit is over, every round of it
@@ -2091,7 +2135,7 @@ export class Supervisor implements AppInterface {
                 // nothing below this runs for it. An account that signs any other way is its auth service's plugin's
                 // to sign for, through the legacy `transact` plugin and the door, as before.
                 const how = await this.readSigner(user, this.ask, this.askPrepared);
-                if (how.is !== "other") return await this.hostMakesIt(app, user, transaction, shell, own, how, guard);
+                if (how.is !== "other") return await this.hostMakesIt(page, user, transaction, shell, own, how, guard);
                 // ONE SIGNING: its head is read where `finish-tx` first asks for it, which in every round is after
                 // that round's check has answered (the check is the first thing a round does, `finish-tx` the
                 // last), and is held for every round that follows.
@@ -2130,7 +2174,7 @@ export class Supervisor implements AppInterface {
                             guard.block = 0;
                             guard.floor = 0;
                             guard.made.length = 0;
-                            checked = await this.checkHostSubmit(app, user, transaction, shell, own);
+                            checked = await this.checkHostSubmit(page, user, transaction, shell, own);
                             // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes
                             // less than the contract allows (one proof 262,144 bytes; claims and proofs together
                             // 1,048,576: its `add-evidence`). More is refused HERE in the host's words, before the
@@ -2151,19 +2195,8 @@ export class Supervisor implements AppInterface {
                             let finished = false;
                             let asking = false;
                             try {
-                                for (const action of actions) {
-                                    this.context.stack.push(action.service, "client-plugin");
-                                    try {
-                                        this.call(
-                                            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [
-                                                action.method,
-                                                action.data,
-                                            ]),
-                                        );
-                                    } finally {
-                                        this.context.stack.pop();
-                                    }
-                                }
+                                // (Each by its two numbers, as it was checked: `addAction`. No name is handed to the plugin.)
+                                for (const action of actions) this.addAction(action);
                                 // The CHECKED evidence, piece by piece in its order, under the page's app's name: the
                                 // legacy plugin puts each claim after the key's own and each proof after the signature
                                 // (`add-evidence`). What leaves is compared with the same list (`whyNotSigned`).
@@ -2504,7 +2537,7 @@ export class Supervisor implements AppInterface {
 
                             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
                             //   preloaded.
-                            // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each as its own service's.)
+                            // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each by its two numbers: `addAction`.)
                             if (this.roleCapture) this.roleCapture.actions = [];
                             const result = this.rolesSending ? this.rolesAdd(this.rolesSending) : this.call(args);
                             if (this.roleCapture) this.roleCapture.result = result;

@@ -73,11 +73,11 @@ pub mod purpose {
 /// an old number here.
 pub mod verifier {
     /// `verify-k1`: secp256k1.
-    pub const K1: u64 = crate::account_number::account_number_from_str("verify-k1");
+    pub const K1: u64 = psibase_names::account_number_from_str("verify-k1");
     /// `verify-r1`: P-256.
-    pub const R1: u64 = crate::account_number::account_number_from_str("verify-r1");
+    pub const R1: u64 = psibase_names::account_number_from_str("verify-r1");
     /// `verify-384`: P-384.
-    pub const P384: u64 = crate::account_number::account_number_from_str("verify-384");
+    pub const P384: u64 = psibase_names::account_number_from_str("verify-384");
 }
 
 /// W, a root, a seed below the root: 64 bytes.

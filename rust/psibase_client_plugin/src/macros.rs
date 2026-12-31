@@ -112,14 +112,14 @@ macro_rules! __result {
 ///
 /// ```ignore
 /// export! {
-///     contract: 2,
+///     contract: 4,
 ///     interfaces: [api::Tag],
 ///     tables: [],
 ///     dispatch: |message| async move { api_dispatch(&Plugin, &message.method, &message.body).await },
 /// }
 /// ```
 ///
-/// Without `contract` a module is of contract 1, as it always was.
+/// Without `contract` a module is of [`CONTRACT`](crate::CONTRACT).
 #[macro_export]
 macro_rules! export {
     (
@@ -139,7 +139,7 @@ macro_rules! export {
         }
     };
     (
-        contract: 2,
+        contract: 4,
         interfaces: [$($interface:ty),* $(,)?],
         tables: [$($table:ty),* $(,)?],
         dispatch: $dispatch:expr $(,)?

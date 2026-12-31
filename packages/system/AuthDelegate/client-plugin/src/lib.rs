@@ -13,7 +13,7 @@ pub use auth_delg_client_api as api;
 pub mod query;
 
 use api::{ApiHandler, Created, NameRule};
-use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result, Signal};
+use psibase_client_plugin::{envelope, host, kind, live::Live, method, Error, Result, Signal};
 use psibase_names::account_number_from_str;
 use std::cell::{Cell, RefCell};
 
@@ -252,13 +252,18 @@ impl ApiHandler for AuthDelegate {
         // PENDING, from here until the transaction is answered.
         CREATING.with(|c| c.borrow_mut().push(name.clone()));
         let mut transaction = host::transaction();
-        transaction.add("newAccount", action);
+        transaction.add(method!("newAccount"), action);
         let sent = transaction.submit().await;
         CREATING.with(|c| c.borrow_mut().retain(|n| *n != name));
         match sent {
             Ok(applied) => Ok(Created {
                 account: name,
-                id: applied.id,
+                // The page reads the id as text: its 32 bytes in hex, and
+                // no text where the host was told no id.
+                id: applied
+                    .id
+                    .map(|id| id.iter().map(|b| format!("{b:02x}")).collect())
+                    .unwrap_or_default(),
             }),
             // The chain's own refusal of a name that exists, said to a person.
             Err(refused) if refused.text().contains("account already exists") => Err(Error::of(
@@ -271,7 +276,7 @@ impl ApiHandler for AuthDelegate {
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&AuthDelegate, &m.method, &m.body).await },

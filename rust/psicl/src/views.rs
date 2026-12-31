@@ -14,8 +14,9 @@
 //! ```
 //!
 //! A plugin's further answers to one request (`next`) are handed to a view
-//! only if the view is of contract 2, as the broker hands them to a member
-//! only then: a view of contract 1 is answered the refusal, and the request
+//! only if the view is of the contract that carries streams (the library's
+//! `CONTRACT_STREAMS`), as the broker hands them to a member only then: a
+//! view of the contract below it is answered the refusal, and the request
 //! is let go of.
 //!
 //! The broker stamps such a request exactly as a member view's: the sender
@@ -292,7 +293,8 @@ impl Views {
                         (asked.seat, asked.app.clone(), asked.instance, asked.local);
                     let mut message = message;
                     if message.method == NEXT {
-                        // More than one answer: only to a view of contract 2.
+                        // More than one answer: only to a view of the
+                        // contract that carries streams.
                         let contract = self
                             .running
                             .get(&(seat, app.clone()))
@@ -466,7 +468,7 @@ pub(crate) mod tests {
     }
 
     impl Fake {
-        /// A module that declares contract 2.
+        /// A module that declares the contract that carries streams.
         pub(crate) fn streams() -> Fake {
             let fake = Fake::default();
             *fake.contract.borrow_mut() = CONTRACT_STREAMS;
@@ -549,7 +551,7 @@ pub(crate) mod tests {
     }
 
     /// A broker of alice's with the plugin of `shop`, and the views of
-    /// `shop` of two terminals (1 and 2), run outside it. All of contract 2.
+    /// `shop` of two terminals (1 and 2), run outside it. All carry streams.
     fn two_terminals() -> (Broker, Fake, Views, Fake, Fake) {
         let mut broker = Broker::new("alice", "c0ffee");
         let plugin = Fake::streams();
@@ -930,8 +932,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// (The contracts are the library's two: the one a module is of that
+    /// names none, and the one that carries streams. The refusal says both
+    /// numbers, whatever they are.)
     #[test]
-    fn a_view_of_contract_1_is_not_handed_more_than_one_answer() {
+    fn a_view_of_the_contract_without_streams_is_not_handed_more_than_one_answer() {
         let (mut broker, plugin, mut views, _one, two) = two_terminals();
         let old = Fake::default();
         views.start(1, "shop", Box::new(old.clone()), "alice", "c0ffee");
@@ -950,13 +955,15 @@ pub(crate) mod tests {
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert_eq!(replies[0].0, ERROR);
         let why = psio::from_pssz::<String>(&replies[0].1).unwrap();
-        assert!(
-            why.starts_with("host: shop answers this more than once")
-                && why.ends_with("shop/view is of contract 1"),
-            "{why}"
+        assert_eq!(
+            why,
+            format!(
+                "host: shop answers this more than once, which only a module of contract {CONTRACT_STREAMS} is answered: shop/view is of contract {}",
+                psibase_client_plugin::CONTRACT
+            )
         );
         assert_eq!(plugin.withdrawn(), [number]);
-        // The view of contract 2 on the other terminal is handed its item.
+        // The view that carries streams, on the other terminal, is handed its item.
         assert_eq!(two.replies(9), [(NEXT.to_string(), b"a".to_vec())]);
         // One answer is handed to it as it always was.
         old.will_send("shop", 10, "list", b"");

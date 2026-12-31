@@ -7,9 +7,12 @@
 //! exports:
 //!   memory
 //!   alloc(len) -> ptr                 where the host writes what it passes in
+//!   to_sign(asked, asked_len) -> out  one packed ToSign in, one packed MadeOrNot out
+//!   signed(asked, asked_len) -> out   one packed ToPush in, one packed SignedOrNot out
 //!   call(name, name_len, json, json_len) -> out
-//!                                     (each a ptr from `alloc`, and its length, of text)
-//! out: a u64, (ptr << 32) | len, of JSON text valid until the next call
+//!                                     `answered`: text in, JSON text out
+//! asked, name, json: each a ptr from `alloc`, and its length
+//! out: a u64, (ptr << 32) | len, of bytes valid until the next call
 //! ```
 
 use std::cell::RefCell;
@@ -27,9 +30,31 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 }
 
 /// Takes back what the host wrote at `ptr` (from `alloc(len)`).
+unsafe fn bytes(ptr: *mut u8, len: usize) -> Vec<u8> {
+    Vec::from_raw_parts(ptr, len, len.max(1))
+}
+
 unsafe fn text(ptr: *mut u8, len: usize) -> String {
-    let bytes = Vec::from_raw_parts(ptr, len, len.max(1));
-    String::from_utf8_lossy(&bytes).into_owned()
+    String::from_utf8_lossy(&bytes(ptr, len)).into_owned()
+}
+
+/// Keeps `answer` until the next call and says where it is.
+fn out(answer: Vec<u8>) -> u64 {
+    OUT.with(|out| {
+        *out.borrow_mut() = answer;
+        let out = out.borrow();
+        ((out.as_ptr() as u64) << 32) | out.len() as u64
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn to_sign(asked: *mut u8, asked_len: usize) -> u64 {
+    out(crate::to_sign_packed(&bytes(asked, asked_len)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn signed(asked: *mut u8, asked_len: usize) -> u64 {
+    out(crate::signed_packed(&bytes(asked, asked_len)))
 }
 
 #[no_mangle]
@@ -39,10 +64,5 @@ pub unsafe extern "C" fn call(
     json: *mut u8,
     json_len: usize,
 ) -> u64 {
-    let answer = crate::call(&text(name, name_len), &text(json, json_len)).into_bytes();
-    OUT.with(|out| {
-        *out.borrow_mut() = answer;
-        let out = out.borrow();
-        ((out.as_ptr() as u64) << 32) | out.len() as u64
-    })
+    out(crate::call(&text(name, name_len), &text(json, json_len)).into_bytes())
 }
