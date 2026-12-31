@@ -281,8 +281,11 @@ export const couldNotLoadMore = (reason: string) => {
  * alone. (The chain says only that there MAY be more, so neither sentence says that more follow.)
  */
 export const NONE_SO_FAR_FIRST = "None among the tokens looked at so far. There may be more: press Show more.";
-/** In its place, and under a list's rows, when a press brought no row and there may be more. */
+/** In its place when a press brought no row, there may be more, and no row of the list is shown. */
 export const NONE_SO_FAR = "None among the tokens looked at so far. There may be more: press Show more again.";
+/** What is said when a press brought no row and there may be more, by the rows of the list that are shown: with rows shown, "none so far" would be untrue. */
+export const noRowCame = (shown: number) =>
+    shown === 0 ? NONE_SO_FAR : `No more among the tokens looked at just now. There may be more than these ${shown}: press Show more again.`;
 export const NOTHING_LOCKED = "Nothing you sent is held here.";
 export const INTRO = "Send tokens to someone on another network.";
 

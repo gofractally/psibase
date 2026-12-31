@@ -384,7 +384,8 @@ describe("the page", () => {
         await show(plugin);
         expect(one("more-deposits-none")).toBeNull();
         await press(one("more-deposits"));
-        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
+        // (Rows ARE shown: not "None … so far".)
+        expect(words(one("more-deposits-none", section("received")))).toBe("No more among the tokens looked at just now. There may be more than these 100: press Show more again.");
         expect(all("deposit")).toHaveLength(100);
         expect(words(one("more-deposits"))).toBe("Show more");
         // Pressed again: it goes on from where that answer stopped; rows come, and the line is gone (the list still goes on).

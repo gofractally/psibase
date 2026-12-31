@@ -1619,6 +1619,10 @@ fn asked_with(chain: &Chain, session: &str, body: &str) -> serde_json::Value {
         .unwrap()
 }
 
+/// The two paged queries as the real query service answers them. NO ROW
+/// OF `deposits` WITH `wrapped: true` IS HELD HERE: `deposits` is asked
+/// on chain A, where what is held is of A's own tokens; the wrapped
+/// tokens are held on B, which is a fork, and no case signs in on one.
 #[psibase::test_case(packages("Tokens", "BridgeTest", "Bridge"))]
 fn what_is_held_and_the_wrapped_tokens_are_answered_by_pages(
     chain: psibase::Chain,

@@ -10,6 +10,7 @@ import {
     hostsToAllow,
     kindOf,
     linkParts,
+    noRowCame,
     notAllowed,
     openedBy,
     providerKept,
@@ -249,5 +250,12 @@ describe("what this browser cannot sign yet", () => {
     it("is said plainly, with where it does work", () => {
         expect(APPROVED_NOT_SIGNED).toBe("Your wallet approved it, but this browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
         expect(NOT_SIGNED).toBe("This browser cannot sign it yet: a transaction that two apps add to. It works in the terminal client today.");
+    });
+});
+
+describe("a press for more that brought no row", () => {
+    it("is said by the rows shown: no more just now where rows are shown, none so far where none is", () => {
+        expect(noRowCame(100)).toBe("No more among the tokens looked at just now. There may be more than these 100: press Show more again.");
+        expect(noRowCame(0)).toBe("None among the tokens looked at so far. There may be more: press Show more again.");
     });
 });

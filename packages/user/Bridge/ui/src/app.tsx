@@ -57,9 +57,9 @@ import {
     SHOWN_NOT_KEPT,
     SHOW_MORE,
     LOADING_MORE,
-    NONE_SO_FAR,
     NONE_SO_FAR_FIRST,
     couldNotLoadMore,
+    noRowCame,
     SIGN_IN,
     TRYING_AGAIN,
     VOIDED,
@@ -208,13 +208,14 @@ const Quiet = ({ children }: { children: ReactNode }) => <p className="text-mute
  * until it is pressed. While the call runs the button says so and cannot
  * be pressed. A press that failed says why beside the button (not in the
  * page's line of failure), until a press goes well. A press that brought
- * no row, where more may follow, says so under the list. `empty`: no row
- * of the list is shown; the button does not stand alone then: a sentence
- * above it says that none came so far and that there may be more (and, after a
- * press that again brought none, to press again).
+ * no row, where more may follow, says so under the list, by the rows
+ * shown (`shown` of them). Where no row of the list is shown the button
+ * does not stand alone: a sentence above it says that none came so far
+ * and that there may be more (and, after a press that again brought
+ * none, to press again).
  */
-const ShowMore = ({ id, empty, pressed, onMore }: { id: string; empty: boolean; pressed: Pressed; onMore: () => void }) => {
-    const none = pressed.none ? NONE_SO_FAR : empty ? NONE_SO_FAR_FIRST : null;
+const ShowMore = ({ id, shown, pressed, onMore }: { id: string; shown: number; pressed: Pressed; onMore: () => void }) => {
+    const none = pressed.none ? noRowCame(shown) : shown === 0 ? NONE_SO_FAR_FIRST : null;
     return (
         <div className="space-y-2">
             {none !== null && (
@@ -1112,7 +1113,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        {bridge.moreDeposits && <ShowMore id="deposits" empty={deposits.length === 0} pressed={bridge.pressed.deposits} onMore={() => void bridge.showMore("deposits")} />}
+                        {bridge.moreDeposits && <ShowMore id="deposits" shown={deposits.length} pressed={bridge.pressed.deposits} onMore={() => void bridge.showMore("deposits")} />}
                         <Note said={said.received} decide={decide} />
                     </Section>
                 )}
@@ -1407,7 +1408,7 @@ export const App = ({
                             ))}
                         </ul>
                     )}
-                    {bridge.moreWrapped && <ShowMore id="wrapped" empty={holdings.wrapped.length === 0} pressed={bridge.pressed.wrapped} onMore={() => void bridge.showMore("wrapped")} />}
+                    {bridge.moreWrapped && <ShowMore id="wrapped" shown={holdings.wrapped.length} pressed={bridge.pressed.wrapped} onMore={() => void bridge.showMore("wrapped")} />}
                 </Section>
 
                 <Section id="locked" title={TITLES.locked}>
