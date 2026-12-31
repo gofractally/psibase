@@ -1635,17 +1635,39 @@ impl Broker {
     /// writes is written here whatever the module put there: the number,
     /// and nothing of whose start it is, whom it answers, whom it is from,
     /// what it is served for or where its chain began.
+    ///
+    /// EVERY MEMBER OF AN ENVELOPE IS NAMED HERE, where `sent` is taken
+    /// apart and where what goes on is built, and none is passed by `..`:
+    /// a member the library adds to an envelope does not compile here
+    /// until this function says which side writes it.
     pub fn request_as_sent(&mut self, from: &str, sent: Envelope) -> u64 {
         self.next_id += 1;
         let local = self.next_id;
+        let Envelope {
+            // The module's, as it wrote them.
+            to,
+            method,
+            body,
+            lends,
+            // The broker's: what the module put there is read by nobody.
+            instance: _,
+            request: _,
+            in_reply_to: _,
+            from: _,
+            on_behalf_of: _,
+            origin: _,
+        } = sent;
         let envelope = Envelope {
             instance: 0,
             request: local,
             in_reply_to: None,
             from: String::new(),
+            to,
+            method,
+            body,
             on_behalf_of: None,
             origin: None,
-            ..sent
+            lends,
         };
         self.route_request(
             from,
@@ -9133,6 +9155,90 @@ mod tests {
             .map(|e| (e.method, e.body, e.lends))
             .collect();
         assert_eq!(answers, vec![(OK.to_string(), vec![9], None)]);
+    }
+
+    /// WHAT A PLUGIN IS HANDED OF A VIEW RUN OUTSIDE THE BROKER IS THE
+    /// BROKER'S OWN, WHATEVER THE VIEW PUT THERE. Another app's plugin
+    /// serves an open request. A view sends its own app's plugin an
+    /// envelope in which every member the broker writes carries a value
+    /// of that other app's: its plugin's start, the open request as what
+    /// it answers and as what it is served for, the other plugin's
+    /// address, the other app as where the chain began; and a number of
+    /// the view's own. The plugin is handed the request for its own start,
+    /// as its own app's view's, of its own app's origin, answering nothing
+    /// and served for nothing; and its answer comes out for the view under
+    /// the number the broker returned, which is not the view's.
+    #[test]
+    fn what_a_plugin_is_handed_of_a_view_run_outside_the_broker_is_the_brokers_own_whatever_the_view_put_there(
+    ) {
+        let mut broker = Broker::new("alice", "c");
+        let (tokens, shop) = (Fake::default(), Fake::echo());
+        broker.add_plugin("tokens", Box::new(tokens.clone()));
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        // The other app's plugin serves a request, which stays open.
+        broker.request_as("tokens/view", "tokens", "hold", vec![1]);
+        broker.pump();
+        let (another_start, open) = (tokens.last().instance, tokens.last().request);
+        let before = shop.seen().len();
+        let local = broker.request_as_sent(
+            "shop/view",
+            Envelope {
+                instance: another_start,
+                request: 99,
+                in_reply_to: Some(open),
+                from: "tokens".to_string(),
+                to: "shop".to_string(),
+                method: "list".to_string(),
+                body: vec![7],
+                on_behalf_of: Some(open),
+                origin: Some("tokens".to_string()),
+                lends: None,
+            },
+        );
+        broker.pump();
+        assert_eq!(
+            (
+                shop.seen()[before..]
+                    .iter()
+                    .map(|e| (
+                        e.instance,
+                        e.in_reply_to,
+                        e.from.clone(),
+                        e.to.clone(),
+                        e.method.clone(),
+                        e.body.clone(),
+                        e.on_behalf_of,
+                        e.origin.clone(),
+                        e.lends.clone(),
+                    ))
+                    .collect::<Vec<_>>(),
+                broker
+                    .take_outside()
+                    .into_iter()
+                    .map(|o| (o.to, o.from, o.in_reply_to, o.method, o.body))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                vec![(
+                    broker.instance_of("shop").unwrap(),
+                    None,
+                    "shop/view".to_string(),
+                    "shop".to_string(),
+                    "list".to_string(),
+                    vec![7],
+                    None,
+                    Some("shop".to_string()),
+                    None,
+                )],
+                vec![(
+                    "shop/view".to_string(),
+                    "shop".to_string(),
+                    Some(local),
+                    OK.to_string(),
+                    vec![7],
+                )],
+            )
+        );
     }
 
     /// A MODULE'S REQUEST NAMED `last_say` IS DELIVERED TO NOBODY: the
