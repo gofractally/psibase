@@ -48,7 +48,8 @@
 import { record, u8, u64, variant } from "../../../../../../external/psio/js/src/index";
 import { BytesMap, type TableStore } from "./tables";
 import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
-import { ownKeysOf } from "./app-keys";
+import { ownKeysOf, sameBytes } from "./app-keys";
+import { bytesOfCall } from "./call-bytes";
 import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOUNT, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY, PUBLISH_APP_KEY_METHOD, SET_ROOTS, SET_ROOTS_METHOD, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 
 /** What `app_publish` answers (rust/psibase_client_plugin/src/host.rs `published`). */
@@ -78,7 +79,11 @@ export const MARKS_TABLE = "published";
 export const ACCOUNT_MARK = "";
 
 const keyText = new TextEncoder();
-const bytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+/** Whether a key THE CHAIN HOLDS (the directory's hex, made bytes here) is `own`, the bytes the vault answered. Text that is no hex is no key. */
+const heldIs = (held: string, own: Uint8Array | undefined): boolean => {
+    const key = bytesOfCall(held);
+    return own !== undefined && key !== undefined && sameBytes(key, own);
+};
 /** The key of the mark for THE ACCOUNT'S OLDER KEY ROOTS (no app's row and not the account's: `appOfMarkKey` reads neither from it). */
 export const ROOTS_MARK_KEY = keyText.encode("older-roots");
 /** As `accountFailedKey`, for the older roots: the carrying app whose transactions were refused with them. */
@@ -317,7 +322,7 @@ export class Publications<Page = unknown> {
      * (`same`); another pair (made with another passkey) is remembered for a day and nothing is ever added over it;
      * a directory that does not answer adds nothing and is left alone for a while.
      */
-    private async rootsAbsent(mine: { enc: string; sig: string }): Promise<boolean> {
+    private async rootsAbsent(mine: { enc: Uint8Array; sig: Uint8Array }): Promise<boolean> {
         if (this.deps.now() < this.unreadUntil) return false;
         let row: { enc: string; sig: string } | null | undefined;
         try {
@@ -329,7 +334,7 @@ export class Publications<Page = unknown> {
         if (row === undefined) return (this.unreadUntil = this.deps.now() + UNREAD_FOR_MS), false;
         if (row === null) return true;
         const at = this.deps.now();
-        if (row.enc === mine.enc && row.sig === mine.sig) {
+        if (heldIs(row.enc, mine.enc) && heldIs(row.sig, mine.sig)) {
             this.deps.log?.("publication: key-roots holds this device's older key roots for the account");
             await this.setMarkAt(ROOTS_MARK_KEY, { what: "same", kind: 0, at });
         } else {
@@ -362,7 +367,7 @@ export class Publications<Page = unknown> {
         const at = this.deps.now();
         let account = false;
         if (rows.firstContact === "") account = own.firstContact !== undefined;
-        else if (rows.firstContact === own.firstContact) await this.same(ACCOUNT_MARK, 0, at);
+        else if (heldIs(rows.firstContact, own.firstContact)) await this.same(ACCOUNT_MARK, 0, at);
         else if ((await this.mark(ACCOUNT_MARK))?.what !== "other") {
             await this.setMark(ACCOUNT_MARK, { what: "other", at });
             this.deps.other?.("");
@@ -370,12 +375,12 @@ export class Publications<Page = unknown> {
         if (kind === undefined) return { account, key: "unasked" };
         if (rows.key === "") return { account, key: "absent" };
         const [mine, theOther] = kind === KEY_PLAIN ? [own.plain, own.extended] : [own.extended, own.plain];
-        if (rows.kind === kind && rows.key === mine) {
+        if (rows.kind === kind && heldIs(rows.key, mine)) {
             await this.same(app, kind, at);
             this.pending.delete(app);
             return { account, key: "same" };
         }
-        if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && rows.key === theOther) {
+        if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && heldIs(rows.key, theOther)) {
             await this.same(app, rows.kind, at);
             this.pending.delete(app);
             return { account, key: "other-kind" };
@@ -500,13 +505,13 @@ export class Publications<Page = unknown> {
                 if (this.noRootsRunning < 2) this.noRootsSkip = true;
                 else [this.noRootsUntil, this.noRootsRunning] = [this.deps.now() + MARK_FOR_MS, 0];
             }
-            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_NUMBER, method: SET_ROOTS_METHOD, data: packSetRoots(bytes(own.roots.enc), bytes(own.roots.sig)) });
+            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_NUMBER, method: SET_ROOTS_METHOD, data: packSetRoots(own.roots.enc, own.roots.sig) });
             // (A row this device believes it knows is not written for: `same`, `other`, `failed`.)
             const account = found.account && !accountMark;
-            if (account) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_ACCOUNT_METHOD, data: packPublishAccount(bytes(own.firstContact!)) });
+            if (account) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_ACCOUNT_METHOD, data: packPublishAccount(own.firstContact!) });
             const mine = kind === KEY_PLAIN ? own.plain : own.extended;
             const key = found.key === "absent" && mine !== undefined;
-            if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, bytes(mine!)) });
+            if (key) actions.push({ service: KEY_ROOTS_NUMBER, method: PUBLISH_APP_KEY_METHOD, data: packPublishAppKey(accountNumber(app)!, kind!, mine!) });
             // What does not fit is left for the next transaction: the app's row first (it is what the app asked for),
             // the older roots last.
             while (count + actions.length > MAX_ACTIONS) actions.shift();

@@ -12,15 +12,25 @@ describe("what the sign-up page posts to the window that opened it (the invite s
         whole.set([1, 2, 3, 4], 16);
         return whole.subarray(16, 20);
     };
-    /** Everything the opener's `postMessage` was handed, each time. */
+    /** Everything the opener's `postMessage` was handed and took, each time. As a browser, it refuses what cannot be copied to another window. */
     const opened = () => {
         const posted: unknown[][] = [];
         vi.stubGlobal("window", { addEventListener: () => undefined });
-        const channel = openChannel(INVITE, { postMessage: (...handed: unknown[]) => void posted.push(handed) } as unknown as Window)!;
+        const opener = {
+            postMessage: (...handed: unknown[]) => {
+                structuredClone(handed[0]);
+                posted.push(handed);
+            },
+        };
+        const channel = openChannel(INVITE, opener as unknown as Window)!;
         return { posted, channel };
     };
     const whole = (array: Uint8Array) => Array.from(new Uint8Array(array.buffer));
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
 
     it("a question and a word go to the opener at the invite service's origin, and nothing comes with them", async () => {
         const { posted, channel } = opened();
@@ -42,9 +52,26 @@ describe("what the sign-up page posts to the window that opened it (the invite s
         expect(await asked).toBeUndefined();
     });
 
-    it("what cannot be looked into is not posted: the question is refused and the word throws", async () => {
+    it("A QUESTION THAT IS NOT POSTED (its body cannot be looked into, or a browser refuses to copy it) IS ANSWERED AT ONCE AS ONE NO ANSWER CAME TO: it does not reject, and nothing waits; a word that is not posted throws", async () => {
         const { posted, channel } = opened();
-        await expect(channel.ask("create", { owner: new ArrayBuffer(4) }, 0)).rejects.toThrow("the message.owner is an ArrayBuffer: bytes are posted as a Uint8Array of their own size, and nothing was posted");
+        const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        vi.useFakeTimers();
+        for (const body of [{ owner: new ArrayBuffer(4) }, { owner: () => "what a function holds" }]) {
+            const ended: unknown[] = [];
+            void channel.ask("create", body).then(
+                (said) => ended.push(["answered", said]),
+                () => ended.push(["rejected"]),
+            );
+            // (No clock is moved: the answer is there in this turn.)
+            await Promise.resolve();
+            expect(ended).toEqual([["answered", undefined]]);
+        }
+        expect(vi.getTimerCount()).toBe(0);
+        // (Why is said to the console, in words that hold nothing of the body.)
+        expect(warned.mock.calls).toEqual([
+            ["The window that opened this page was not asked:", "the message.owner is an ArrayBuffer: bytes are posted as a Uint8Array of their own size, and nothing was posted"],
+            ["The window that opened this page was not asked:", "the message cannot be copied to another window, and nothing was posted"],
+        ]);
         expect(() => channel.tell("failed", { why: new Map() })).toThrow("nothing was posted");
         expect(posted).toEqual([]);
     });

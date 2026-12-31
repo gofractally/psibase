@@ -1,0 +1,23 @@
+{
+    "about": "Answers the vault gave a wallet's requests while their bytes were hex text, recorded with the tests' own passkey secret: public keys and signatures of the tests' digest; the extended key as its text and as its 78 bytes. A Schnorr signature is recorded with the vault's random bytes fixed (5a thirty-two times).",
+    "publicKey": {
+        "plain": "02192a36a022a1dc72619e7e538bca0f982bf049851d986e93e3a35243bf7f14cd",
+        "tweaked": "03fe5a6b266411a7fe4e6d954dc8bf229216c0ea96dcdc8754cd237b56518c864e"
+    },
+    "extendedPublic": "xpub6DK3fAt9mELDozK2uQb7Kze9R7kWWuV8paU3pvvgUc5isn8T2aj9mY65WZCbwxrC3WK31tarLS8EEDyLSV1FkvCKPgii31obhqNHama59Lm",
+    "extendedKey": "0488b21e03e1d6ee138000000023408f59fab8b61d9998bdbb330f9d14a4047e55d7d9f471fc0856784ed3ddda032b7ccf0df3002b2d51c37b6ff06c5509c5243df45c9b75b6fb5bf9a85a348b92",
+    "signatures": {
+        "app": {
+            "ecdsa": "852eb529f2acf4269b233b8174db2ad2f2c187d0ed0f20c675ab37338116d1133c48716fd755ab20bf08300280c0a0de3171337758e806bc3224b6cb86099e20",
+            "ecdsaTweaked": "bdc2e1436b9f65c79cd8f543270611a52cfda486379033e534b732fb91b68e532a9b3d8c330a704b873f3b84e55a226abb7444d7d4d5f8ae8a1ee5117c110d8f",
+            "schnorr": "36969f29da99b256dc6fa4581b84086bbcbec11c086972c19dee8f8e59a5e9f6657a4a51fe2a92fd8aca51561455f3054b38d80bac3a970916e767f390884e71",
+            "schnorrTweaked": "ebd0d4d7bb64b8eff45d19a52d9c6adbd883c56b114395bd01ace2222685057c63b422d87e562b7068fe779d31e965996fd1dd87454116f264b9df29b0cbd15e"
+        },
+        "own": {
+            "ecdsa": "852eb529f2acf4269b233b8174db2ad2f2c187d0ed0f20c675ab37338116d1133c48716fd755ab20bf08300280c0a0de3171337758e806bc3224b6cb86099e20",
+            "ecdsaTweaked": "bdc2e1436b9f65c79cd8f543270611a52cfda486379033e534b732fb91b68e532a9b3d8c330a704b873f3b84e55a226abb7444d7d4d5f8ae8a1ee5117c110d8f",
+            "schnorr": "36969f29da99b256dc6fa4581b84086bbcbec11c086972c19dee8f8e59a5e9f6657a4a51fe2a92fd8aca51561455f3054b38d80bac3a970916e767f390884e71",
+            "schnorrTweaked": "ebd0d4d7bb64b8eff45d19a52d9c6adbd883c56b114395bd01ace2222685057c63b422d87e562b7068fe779d31e965996fd1dd87454116f264b9df29b0cbd15e"
+        }
+    }
+}

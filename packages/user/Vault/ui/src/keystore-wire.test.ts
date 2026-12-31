@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { type Field, KEY_LENGTHS, KS_FIELDS, MOST_CHILD, TextRefusal, WireRefusal, bytesExactly, bytesOfAnySize, childOf, forPost, fromWire, toWire } from "./keystore-wire";
+import { EITHER_CASE, type Field, KEY_LENGTHS, KS_FIELDS, MOST_CHILD, TextRefusal, WALLET_FIELDS, WireRefusal, bytesExactly, bytesOfAnySize, childOf, forPost, fromWire, isWalletRequest, toWire } from "./keystore-wire";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 /** `length` bytes, each different from the one before it and none of them `ee`. */
@@ -120,15 +120,16 @@ const maker = () => {
     };
     return all;
 };
-const TABLE = KS_FIELDS as Record<string, { request?: Record<string, Field>; answer?: Record<string, Field> }>;
+/** Both tables: the key store's messages, and a wallet's three requests. */
+const TABLE = { ...KS_FIELDS, ...WALLET_FIELDS } as Record<string, { request?: Record<string, Field>; answer?: Record<string, Field> }>;
 const REQUESTS = Object.entries(TABLE).flatMap(([op, fields]) => (fields.request ? [[op, fields.request] as const] : []));
 const ANSWERS = Object.entries(TABLE).flatMap(([op, fields]) => (fields.answer ? [[op, fields.answer] as const] : []));
 
 describe("THE TABLE: which member of which message is bytes or the child's number", () => {
-    it("names 42 members: 24 of a request and 18 of an answer; 2 of them are the child's number, the others bytes", () => {
+    it("names 52 members: 32 of a request and 20 of an answer; 2 of them are the child's number, the others bytes", () => {
         const leaves = (field: Field): string[] => (field.is === "list" ? leaves(field.of) : field.is === "members" ? Object.values(field.of).flatMap(leaves) : [field.is]);
         const of = (side: (readonly [string, Record<string, Field>])[]) => side.flatMap(([, fields]) => Object.values(fields).flatMap(leaves));
-        expect({ request: of(REQUESTS).length, answer: of(ANSWERS).length, child: [...of(REQUESTS), ...of(ANSWERS)].filter((is) => is === "child").length }).toEqual({ request: 24, answer: 18, child: 2 });
+        expect({ request: of(REQUESTS).length, answer: of(ANSWERS).length, child: [...of(REQUESTS), ...of(ANSWERS)].filter((is) => is === "child").length }).toEqual({ request: 32, answer: 20, child: 2 });
     });
 });
 
@@ -292,7 +293,7 @@ describe("THE DOOR'S TEXT: an answer is read as strictly as the vault reads a re
         const made = maker()(fields);
         const rest = { opened: true, kind: 2, note: some(3) };
         const carried = { ...rest, ...(made.carried as object) };
-        expect(fromWire(op, carried)).toEqual({ ...rest, ...(made.text as object) });
+        expect(fromWire({ op }, carried)).toEqual({ ...rest, ...(made.text as object) });
         expect(carried).toEqual({ ...rest, ...(made.carried as object) });
     });
 
@@ -301,21 +302,97 @@ describe("THE DOOR'S TEXT: an answer is read as strictly as the vault reads a re
             const made = maker()(fields);
             const others = Object.fromEntries(Object.entries(made.text as object).filter(([member]) => member !== name));
             // As text: the hex of the very bytes.
-            expect(fromWire(op, { ...(made.carried as object), [name]: (made.text as Record<string, unknown>)[name] }), `${name} as text`).toEqual(others);
+            expect(fromWire({ op }, { ...(made.carried as object), [name]: (made.text as Record<string, unknown>)[name] }), `${name} as text`).toEqual(others);
             // A byte too many, in the member or in one of the members it is a list of.
             const longer = (value: unknown): unknown => (Array.isArray(value) ? [value[0], longer(value[1])] : Uint8Array.from([...(value as Uint8Array), 0]));
             const field = fields[name];
             const sized = field.is === "bytes" ? field.lengths : field.is === "list" && field.of.is === "bytes" ? field.of.lengths : undefined;
-            if (sized) expect(fromWire(op, { ...(made.carried as object), [name]: longer((made.carried as Record<string, unknown>)[name]) }), `${name} a byte longer`).toEqual(others);
+            if (sized) expect(fromWire({ op }, { ...(made.carried as object), [name]: longer((made.carried as Record<string, unknown>)[name]) }), `${name} a byte longer`).toEqual(others);
             // One of a list as text.
-            if (field.is === "list") expect(fromWire(op, { ...(made.carried as object), [name]: [((made.carried as Record<string, unknown[]>)[name])[0], "11"] }), `${name} with one of them text`).toEqual(others);
+            if (field.is === "list") expect(fromWire({ op }, { ...(made.carried as object), [name]: [((made.carried as Record<string, unknown[]>)[name])[0], "11"] }), `${name} with one of them text`).toEqual(others);
         }
     });
 
     it("what is no answer of the table's is handed on as it is", () => {
-        for (const value of [null, undefined, "11", 7, [some(2)]]) expect(fromWire("ks/sign", value)).toEqual(value);
+        for (const value of [null, undefined, "11", 7, [some(2)]]) expect(fromWire({ op: "ks/sign" }, value)).toEqual(value);
         const other = { publicKey: "K1:abc", signature: some(64) };
-        expect(fromWire("ks/import", other)).toBe(other);
+        expect(fromWire({ op: "ks/import" }, other)).toBe(other);
+    });
+});
+
+// ---------------------------------------------------- a wallet's requests
+//
+// What an app asks about the keys under its own sub-seeds (answer.ts): three requests that are no `ks/` message, and
+// `ks/own`, which carries one of them for the app's client plugin.
+
+const WALLET_KEY = { seed: "bitcoin", suite: "bip39-bip32-k1-v1", path: [1, 2] };
+const TWEAK = some(32, 3);
+const EXPECTED = some(33, 5);
+const SIGNED = [some(32, 9), some(32, 11)];
+/** A signing request with every byte member a wallet's request has, as text and as it is carried. */
+const signing = (text: boolean) => {
+    const as = (bytes: Uint8Array) => (text ? hex(bytes) : bytes);
+    return {
+        op: "sign",
+        items: [
+            { kind: "ecdsa", key: { ...WALLET_KEY, tweak: as(TWEAK), expected: as(EXPECTED) }, digest: as(SIGNED[0]) },
+            { kind: "schnorr", key: WALLET_KEY, message: as(SIGNED[1]) },
+        ],
+    };
+};
+
+describe("A WALLET'S REQUESTS, and `ks/own` that carries one", () => {
+    it("`ks/own` IS READ BY THE REQUEST IT CARRIES, one level in: its bytes are made there and nowhere else, and its answer is that request's", () => {
+        const own = (request: Record<string, unknown>) => ({ op: "ks/own", account: "bob", app: "btc", request });
+        expect(toWire(own(signing(true)))).toEqual(own(signing(false)));
+        const signatures = [some(64, 1), some(64, 2)];
+        expect(fromWire(own(signing(true)), { signatures })).toEqual({ signatures: signatures.map(hex) });
+        // THE EXTENDED KEY: `ks/own` answers its 78 bytes (`key`); the app itself is answered its text, which is no bytes.
+        const extended = { op: "extended-public", key: { ...WALLET_KEY, expected: hex(EXPECTED) } };
+        expect(toWire(own(extended))).toEqual(own({ op: "extended-public", key: { ...WALLET_KEY, expected: EXPECTED } }));
+        expect(fromWire(own(extended), { key: some(78) })).toEqual({ key: hex(some(78)) });
+        expect(fromWire(own(extended), { key: some(77) })).toEqual({});
+        expect(fromWire(extended, { extendedPublic: "xpub6C" })).toEqual({ extendedPublic: "xpub6C" });
+    });
+
+    it("`ks/own` carries a wallet's request and no other: one of the key store's inside it, or none, is not read by any row", () => {
+        for (const inner of [{ op: "ks/sign", digest: "ab".repeat(32), publicKey: "ab".repeat(88) }, { op: "status" }, null, "sign"]) {
+            const request = { op: "ks/own", account: "bob", app: "btc", request: inner };
+            expect(toWire(request)).toEqual(request);
+            expect(fromWire(request, { signature: some(64), signatures: [some(64)], key: some(78) })).toEqual({ signature: some(64), signatures: [some(64)], key: some(78) });
+        }
+    });
+
+    it("`isWalletRequest`: the three that hold bytes, and nothing of the key store's", () => {
+        const asked = (op: unknown) => isWalletRequest({ op });
+        expect(["public-key", "extended-public", "sign"].map(asked)).toEqual([true, true, true]);
+        expect(["ks/sign", "ks/own", "status", "export-ticket", "toString", "", undefined, 7].map(asked)).toEqual([false, false, false, false, false, false, false, false]);
+        expect([null, undefined, "sign"].map(isWalletRequest)).toEqual([false, false, false]);
+    });
+
+    describe("THE OLDER PLUGIN INTERFACE'S HEX (`EITHER_CASE`): capitals are read, and nothing else is read that small letters are not", () => {
+        const digest = (text: unknown) => ({ op: "sign", items: [{ kind: "ecdsa", key: WALLET_KEY, digest: text }] });
+        const read = (text: unknown, how?: typeof EITHER_CASE) => {
+            try {
+                return hex((toWire(digest(text), how).items as { digest: Uint8Array }[])[0].digest);
+            } catch (e) {
+                if (e instanceof TextRefusal) return `${e.code}: ${e.message}`;
+                throw e;
+            }
+        };
+
+        it("capital letters, small ones and both in one text are the same bytes; the strict reading refuses a capital", () => {
+            const small = hex(Uint8Array.from({ length: 32 }, (_, i) => 0xa0 + i));
+            const mixed = small.slice(0, 31).toUpperCase() + small.slice(31);
+            expect([read(small, EITHER_CASE), read(small.toUpperCase(), EITHER_CASE), read(mixed, EITHER_CASE)]).toEqual([small, small, small]);
+            expect(read(small)).toBe(small);
+            expect(read(small.toUpperCase())).toBe("invalid-input: items[0].digest: a digest is hex text, two small letters a byte, of 32 bytes");
+        });
+
+        it("what is no hex of the member's size is refused in words that never repeat it: half a byte, a letter that is no hex, another size, `0x`, a list of numbers, bytes", () => {
+            const words = "invalid-input: items[0].digest: a digest is hex text, two digits a byte, of 32 bytes";
+            for (const not of ["AB".repeat(32).slice(1), `ZZ${"AB".repeat(31)}`, "AB".repeat(31), "AB".repeat(33), `0x${"AB".repeat(31)}`, "", Array.from(some(32)), some(32), 7, true]) expect(read(not, EITHER_CASE)).toBe(words);
+        });
     });
 });
 
