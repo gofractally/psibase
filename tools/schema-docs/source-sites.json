@@ -214,7 +214,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 664,
+  "line": 675,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("

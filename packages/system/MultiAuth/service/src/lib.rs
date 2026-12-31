@@ -373,9 +373,19 @@ pub fn is_control(service: AccountNumber, method: MethodNumber) -> bool {
 /// control for a definer or a manager too.
 ///
 /// THE LIST BINDS WHO MANAGES AN ACCOUNT: its approvals, and a sub-account
-/// that acts as it. An owner's entry that asks no auth service
-/// (`transact::asOwner`, which this tree does not have yet) is not bound
-/// by it.
+/// that acts as it. IT DOES NOT BIND THE ACCOUNT'S OWNER: the key the
+/// accounts service keeps for an account that has one
+/// (`accounts::ownerOf`; no member of the record kept here). The owner's
+/// entry, `transact::asOwner`, runs an action as the account on that
+/// key's word. For an action of a transaction that is `asOwner`, the
+/// check of its sender (`check_auth` in
+/// `packages/system/Transact/service-rs/src/state.rs`) asks
+/// `accounts::ownerAuth` with the transaction's claims, and asks no auth
+/// service. So this service is not asked about what an owner sends
+/// through the entry, an action of this list or any other. What an
+/// action asks by itself when it runs, it asks there too. And taking an
+/// owner (`accounts::claimOwner`) is on the list: the approvals of a send
+/// give the account none.
 ///
 /// THE LIST IS READ BY THE TESTS, and by the test that holds the page's
 /// copy to it (`../plugin/tests/control_list.rs`), between the two lines
