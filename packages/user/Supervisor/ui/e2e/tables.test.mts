@@ -354,7 +354,7 @@ for (const name of chosen) {
                                 keys = values = requests = 0;
                                 const asked = reverse ? { last: 50, before: key(49050), first: null, after: null }
                                     : { first: 50, after: key(48999), last: null, before: null };
-                                const result = await store.range("mail", "Headers", asked);
+                                const result = await store.scan("mail", "Headers", asked);
                                 // (The window: rows 49000 to 49049, in the keys' order, either way.)
                                 const window = result.edges.every((edge, i) => number(edge.cursor) === 49000 + i) ? result.edges.length : -1;
                                 pages.push({ fallback, reverse, window, keys, values, requests });
@@ -376,14 +376,16 @@ for (const name of chosen) {
             });
 
             await t.test("both directions match pageOf, with gaps, bounds, the empty key and the neighbouring tables", async () => {
-                const wrong = await page.evaluate(async () => {
+                const result = await page.evaluate(async () => {
                     const { createTableStore, indexedDbBackend, pageOf } = window.tables;
                     type Connection = ReturnType<typeof pageOf>;
                     const db = indexedDbBackend("chain", "alice");
                     const store = createTableStore("alice", db);
                     const b = (...n: number[]) => new Uint8Array(n);
+                    // (A page's end is null where the page has no rows, and the key of no bytes is an end: `[]`.)
+                    const end = (key: Uint8Array | null) => key && Array.from(key);
                     const said = (c: Connection) =>
-                        JSON.stringify([c.edges.map((e) => [Array.from(e.cursor), Array.from(e.node)]), c.pageInfo.hasPreviousPage, c.pageInfo.hasNextPage, Array.from(c.pageInfo.startCursor), Array.from(c.pageInfo.endCursor)]);
+                        JSON.stringify([c.edges.map((e) => [Array.from(e.cursor), Array.from(e.node)]), c.pageInfo.hasPreviousPage, c.pageInfo.hasNextPage, end(c.pageInfo.startCursor), end(c.pageInfo.endCursor)]);
                     const rows = [b(), b(0), b(0, 0), b(1), b(5), b(255), b(255, 255)].map((key): [Uint8Array, Uint8Array] => [key, key]);
                     await db("app", "T").put(rows);
                     // A row beside it in every part of the key: another chain, user, app, and a table whose name begins with this one's.
@@ -397,12 +399,81 @@ for (const name of chosen) {
                             for (const size of [0, 2, 101])
                                 for (const reverse of [true, false]) {
                                     const asked = { after, before, first: reverse ? null : size, last: reverse ? size : null };
-                                    const got = await store.range("app", "T", asked).then(said, (e: Error) => "was refused: " + e.name);
+                                    const got = await store.scan("app", "T", asked).then(said, (e: Error) => "was refused: " + e.name);
                                     if (got !== said(pageOf(rows, asked))) wrong.push(JSON.stringify([after && Array.from(after), before && Array.from(before), size, reverse]) + " gave " + got);
                                 }
-                    return wrong;
+                    // And four pages as they are, by the store alone: a bound of no bytes is the key of no bytes (the
+                    // page after it begins at the next row, and nothing is before it), a bound that is not there is
+                    // none, and a page of no rows has no ends.
+                    // (A page that is refused is said as that, as above.)
+                    const keys = (asked: { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null }) =>
+                        store.scan("app", "T", asked).then(
+                            (c) => ({ rows: c.edges.map((e) => Array.from(e.cursor)), ends: [end(c.pageInfo.startCursor), end(c.pageInfo.endCursor)] }),
+                            (e: Error) => "was refused: " + e.name,
+                        );
+                    const pages = [
+                        await keys({ first: 2, after: null, last: null, before: null }),
+                        await keys({ first: 2, after: b(), last: null, before: null }),
+                        await keys({ first: 2, after: b(255, 255), last: null, before: null }),
+                        await keys({ first: null, after: null, last: 2, before: b() }),
+                    ];
+                    return { wrong, pages };
                 });
-                assert.deepEqual(wrong, []);
+                assert.deepEqual(result, {
+                    wrong: [],
+                    pages: [
+                        { rows: [[], [0]], ends: [[], [0]] },
+                        { rows: [[0], [0, 0]], ends: [[0], [0, 0]] },
+                        { rows: [], ends: [null, null] },
+                        { rows: [], ends: [null, null] },
+                    ],
+                });
+            });
+
+            await t.test("a page ends before the row that would pass 32 MiB of values and says that rows lie beyond it, by either way of reading; rows of exactly 32 MiB together are one page", async () => {
+                const { bulk, ways } = await page.evaluate(async () => {
+                    const { createTableStore, indexedDbBackend } = window.tables;
+                    const db = indexedDbBackend("chain", "alice");
+                    const store = createTableStore("alice", db);
+                    const b = (...n: number[]) => new Uint8Array(n);
+                    // Five rows of 8 MiB each, at the keys 1 to 5: four of them are 32 MiB together.
+                    const ROW = 8 * 1024 * 1024;
+                    for (const n of [1, 2, 3, 4, 5]) await db("big", "T").put([[b(n), new Uint8Array(ROW)]]);
+                    const proto = IDBObjectStore.prototype as IDBObjectStore & { getAllRecords?: unknown };
+                    const { getAllRecords } = proto;
+                    const said = async (asked: { first: number | null; after: Uint8Array | null; last: number | null; before: Uint8Array | null }) => {
+                        const c = await store.scan("big", "T", asked);
+                        return { rows: c.edges.map((e) => e.cursor[0]), whole: c.edges.every((e) => e.node.length === ROW), before: c.pageInfo.hasPreviousPage, after: c.pageInfo.hasNextPage };
+                    };
+                    try {
+                        const ways = [];
+                        // By the engine's one-request window where it has one, and by a cursor (where it has none, only so).
+                        for (const fallback of getAllRecords ? [false, true] : [true]) {
+                            if (fallback) proto.getAllRecords = undefined;
+                            ways.push({
+                                fallback,
+                                pages: [
+                                    await said({ first: 5, after: null, last: null, before: null }),
+                                    await said({ first: 5, after: b(4), last: null, before: null }),
+                                    await said({ first: null, after: null, last: 5, before: null }),
+                                    // (Between two keys, which is read as a group of reads is.)
+                                    await said({ first: 5, after: b(0), last: null, before: b(6) }),
+                                ],
+                            });
+                        }
+                        return { bulk: !!getAllRecords, ways };
+                    } finally {
+                        if (getAllRecords) proto.getAllRecords = getAllRecords;
+                        else delete proto.getAllRecords;
+                    }
+                });
+                const pages = [
+                    { rows: [1, 2, 3, 4], whole: true, before: false, after: true },
+                    { rows: [5], whole: true, before: true, after: false },
+                    { rows: [2, 3, 4, 5], whole: true, before: true, after: false },
+                    { rows: [1, 2, 3, 4], whole: true, before: false, after: true },
+                ];
+                assert.deepEqual(ways, (bulk ? [false, true] : [true]).map((fallback) => ({ fallback, pages })));
             });
 
             await t.test("a stored row holds its own bytes only, key and value", async () => {

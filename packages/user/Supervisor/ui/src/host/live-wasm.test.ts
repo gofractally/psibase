@@ -1,5 +1,5 @@
 // @vitest-environment node
-// A PAGE'S LIVE QUERY THROUGH THE REAL `supervisor.wasm` AND A REAL CLIENT PLUGIN OF CONTRACT 4, driven by the host
+// A PAGE'S LIVE QUERY THROUGH THE REAL `supervisor.wasm` AND A REAL CLIENT PLUGIN OF CONTRACT 6, driven by the host
 // (host.ts) as a page's frame drives it. No node and no chain: the plugin (rust/psibase_broker/tests/live-plugin)
 // keeps one text in memory and answers a live query with the query's bytes and that text.
 //
@@ -17,14 +17,15 @@ import { accountName, accountNumberFromString } from "../../../../CommonApi/comm
 import { byNumber, channelOf, writtenWith } from "../test/named";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import { memoryBackground } from "./background-store";
-import { createTableStore, memoryBackend } from "./tables";
-import type { HostCall } from "./broker";
+import { type TableStore, createTableStore, memoryBackend } from "./tables";
+import { Broker, type HostCall, type Outcome } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type Payload } from "./host";
 import type { SubmitRequest } from "./host";
 import { createPql } from "./pql";
 import type { SealedRunRequest } from "./sealed-run";
 import { memorySubscribed } from "./subscribed";
 import { callOf } from "./transaction";
+import { MAX_ENVELOPE, type PluginModule, compilePlugin, startPlugin } from "./wasm-module";
 
 const ROOT = resolve(import.meta.dirname, "../../../../../..");
 // A build names its own files (the ctest entry `Supervisor-live-wasm-test` of rust/CMakeLists.txt: the
@@ -33,7 +34,7 @@ const ROOT = resolve(import.meta.dirname, "../../../../../..");
 const NAMED = [process.env.LIVE_WASM_SUPERVISOR, process.env.LIVE_WASM_PLUGIN, process.env.LIVE_WASM_PLUGIN_NO_STREAMS];
 const SUPERVISOR = NAMED[0] ?? `${ROOT}/rust/target/wasm32-unknown-unknown/release/psibase_broker.wasm`;
 const PLUGIN = NAMED[1] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/wasm32-unknown-unknown/release/live_plugin.wasm`;
-/** The same plugin built without streams: of contract 3, the oldest this host runs. */
+/** The same plugin built without streams: of contract 5, the oldest this host runs. */
 const PLUGIN_NO_STREAMS =
     NAMED[2] ?? `${ROOT}/rust/psibase_broker/tests/live-plugin/target/no-streams/wasm32-unknown-unknown/release/live_plugin.wasm`;
 const built = NAMED.some((file) => file !== undefined) || [SUPERVISOR, PLUGIN, PLUGIN_NO_STREAMS].every((file) => existsSync(file));
@@ -84,8 +85,8 @@ const made = (plugin: string, more: Partial<HostDeps> = {}) => {
 
 describe.skipIf(!built)("a plugin's table calls through the real supervisor.wasm and a real client plugin: keys and rows of bytes", () => {
     for (const [contract, plugin] of [
-        [3, PLUGIN_NO_STREAMS],
-        [4, PLUGIN],
+        [5, PLUGIN_NO_STREAMS],
+        [6, PLUGIN],
     ] as const) {
         it(`contract ${contract}: a row written and read back by the plugin is the same bytes, under a key that is no text: an empty row, and a row of no text, larger than a page of memory, that changes`, async () => {
             const tables = createTableStore("alice", memoryBackend());
@@ -122,10 +123,113 @@ describe.skipIf(!built)("a plugin's table calls through the real supervisor.wasm
                 h.host.end();
             }
         });
+
+        it(`contract ${contract}: a scan from the start, one after the key of no bytes and one after the last key say their rows, what lies beyond them and their two ends; the page of no rows has no ends`, async () => {
+            const h = made(plugin, { user: "alice", tables: createTableStore("alice", memoryBackend()) });
+            try {
+                const board = await h.page();
+                // (The plugin's own words for each page: its rows' keys in hex, `-` the key of no bytes; whether rows
+                // lie after it and before it; its ends, `none` where it has none.)
+                expect(await board.call("table_scans")).toEqual([
+                    "rows -,00 after true before false ends - 00",
+                    "rows 00,ff00 after false before true ends 00 ff00",
+                    "rows  after false before true ends none none",
+                ]);
+            } finally {
+                h.host.end();
+            }
+        });
+
+        it(`contract ${contract}: a read by a key one byte over a key's most is answered in the broker's words, and the host's store is handed nothing for it`, async () => {
+            const inner = createTableStore("alice", memoryBackend());
+            /** Each call the host's store is handed, by name. */
+            const handed: string[] = [];
+            const tables: TableStore = {
+                get: (app, table, key) => (handed.push("get"), inner.get(app, table, key)),
+                scan: (app, table, page) => (handed.push("scan"), inner.scan(app, table, page)),
+                apply: (app, writes) => (handed.push("apply"), inner.apply(app, writes)),
+            };
+            const h = made(plugin, { user: "alice", tables });
+            try {
+                const board = await h.page();
+                // (First a write and a read within every most: this store is the one the host hands them to.)
+                const within = [await board.call("table_probe", { size: 0, run: 0 }), [...handed]];
+                expect([within, await board.call("table_refused"), handed.slice(2)]).toEqual([[true, ["apply", "get"]], "host: table_get: a table's key is at most 1024 bytes", []]);
+            } finally {
+                h.host.end();
+            }
+        });
     }
 });
 
-describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 4", () => {
+describe.skipIf(!built)("the most of an envelope a module sends, through the real supervisor.wasm and a real client plugin", () => {
+    /** The lines of a log that say a module's delivery failed, or that the module stopped. */
+    const ends = (log: string[]) => log.filter((line) => /trapped|stopped/.test(line));
+    for (const [contract, plugin] of [
+        [5, PLUGIN_NO_STREAMS],
+        [6, PLUGIN],
+    ] as const) {
+        it(`contract ${contract}: bytes of exactly the most, handed to the host by the import itself, are taken and the plugin goes on; of one byte more they are refused: the module is ended, the page's call ends in words and the log says the most`, async () => {
+            const log: string[] = [];
+            const h = made(plugin, { log: (line: string) => void log.push(line) });
+            try {
+                const board = await h.page();
+                // (`send_raw` answers the size it handed over; `evaluated` is any call after it.)
+                const taken = [await board.call("send_raw", { size: MAX_ENVELOPE }), await board.call("evaluated"), ends(log)];
+                const id = 900;
+                h.host.call(board.channel, id, "send_raw", JSON.stringify({ size: MAX_ENVELOPE + 1 }));
+                await turns();
+                expect([taken, board.of("reply").filter((reply) => reply.id === id), ends(log)]).toEqual([
+                    [34603008, 0, []],
+                    [{ kind: "reply", id, ok: false, source: "plugin", message: "instance-ended: the module stopped" }],
+                    ["[board] trapped: an envelope is at most 34603008 bytes", "[broker] board stopped: the module trapped"],
+                ]);
+            } finally {
+                h.host.end();
+            }
+        });
+    }
+
+    it("bytes over the most that a host hands the broker all the same are not kept there: the delivery fails in the most's words, the module is ended and its call ends in words; a second such module leaves the broker's memory no envelope larger; and the broker goes on", async () => {
+        const broker = await Broker.start(await WebAssembly.compile(readFileSync(SUPERVISOR)), "", "c0ffee", () => undefined);
+        const memory = (broker as unknown as { exports: { memory: WebAssembly.Memory } }).exports.memory;
+        /**
+         * `app`'s real plugin behind a host that, where `slips`, hands on with what the module sent at its second
+         * delivery (its first is its login) bytes of one over the most that passed no `send`.
+         */
+        const added = async (app: string, slips: boolean): Promise<void> => {
+            const real = await startPlugin(app, await compilePlugin(app, readFileSync(PLUGIN)), () => undefined);
+            let deliveries = 0;
+            const module: PluginModule = {
+                name: real.name,
+                contract: real.contract,
+                schema: () => real.schema(),
+                deliver: (envelope) => {
+                    const left = real.deliver(envelope);
+                    return slips && ++deliveries === 2 ? { sent: [...left.sent, new Uint8Array(MAX_ENVELOPE + 1)], trapped: left.trapped } : left;
+                },
+            };
+            broker.addPlugin(app, module, Date.now());
+            broker.listen(app);
+        };
+        /** What the view's call of `app` came to: whether it was made, its answers, and what the broker's log says stopped. */
+        const called = (app: string) => {
+            const out: Outcome = broker.call(app, "evaluated", "{}", Date.now());
+            return { error: out.error, answers: out.outside.filter((o) => o.inReplyTo === out.request).map((o) => [o.method, o.json]), stopped: ends(out.log) };
+        };
+        const ended = (app: string) => ({ error: null, answers: [["error", JSON.stringify("instance-ended: the module stopped")]], stopped: [`${app} stopped: an envelope is at most 34603008 bytes`] });
+        await added("board", true);
+        const first = called("board");
+        const held = memory.buffer.byteLength;
+        await added("shop", true);
+        const second = called("shop");
+        const grown = memory.buffer.byteLength - held;
+        await added("desk", false);
+        expect([first, second, grown < MAX_ENVELOPE, called("desk")]).toEqual([ended("board"), ended("shop"), true, { error: null, answers: [["ok", "0"]], stopped: [] }]);
+    });
+});
+
+describe.skipIf(!built)("a page's live query through the real supervisor.wasm and a plugin of contract 6", () => {
     it("is answered at once and again after a change, in the plugin's own bytes; stopped, the plugin evaluates no more; a page that goes is stopped at the plugin too", async () => {
         const h = made(PLUGIN);
         const board = await h.page();
@@ -196,7 +300,7 @@ describe.skipIf(!built)("a page's live query through the real supervisor.wasm an
         h.host.live(board.channel, 1, QUERY);
         await turns();
         expect(board.of("live-end")).toEqual([
-            { kind: "live-end", id: 1, message: "board's client plugin answers no live query: it is of contract 3, and only a module of contract 4 answers more than once" },
+            { kind: "live-end", id: 1, message: "board's client plugin answers no live query: it is of contract 5, and only a module of contract 6 answers more than once" },
         ]);
         expect(await board.call("evaluated")).toBe(0);
         h.host.end();
@@ -220,7 +324,7 @@ describe.skipIf(!built)("the byte values of a page's call through the real super
     };
 
     for (const [name, plugin] of [
-        ["of contract 4", PLUGIN],
+        ["of contract 6", PLUGIN],
         ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} is given the bytes the page gave and its answer's bytes come back as bytes, each one as it is`, async () => {
@@ -496,7 +600,7 @@ describe.skipIf(!built)("a plugin's account_names and account_of through the rea
     };
 
     for (const [name, plugin] of [
-        ["of contract 4", PLUGIN],
+        ["of contract 6", PLUGIN],
         ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} is answered the names in the order it asked, and the number of a typed name, each 64 bits whole`, async () => {
@@ -556,7 +660,7 @@ describe.skipIf(!built)("a plugin's sealed run through the real supervisor.wasm 
     const holdsNothingYet = (answer: AppKeySaid) => (request: SealedRunRequest): AppKeySaid => (request.module ? answer : { ok: false, code: "invalid-input", detail: { reason: "module-needed" } });
 
     for (const [name, plugin] of [
-        ["of contract 4", PLUGIN],
+        ["of contract 6", PLUGIN],
         ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name} has its own app's module run: the vault is asked with the plugin's bytes as they are, and the plugin reads the answer's bytes as they are`, async () => {
@@ -852,7 +956,7 @@ describe.skipIf(!built)("a plugin's send with evidence and the host's packed lis
     const piece = (verify: bigint) => ({ app: BOARD, evidence: [[verify, CLAIM, PROOF]], by: [BOARD] });
 
     for (const [name, plugin] of [
-        ["of contract 4", PLUGIN],
+        ["of contract 6", PLUGIN],
         ["built without streams", PLUGIN_NO_STREAMS],
     ] as const)
         it(`a plugin ${name}: NOTHING IS HANDED OUT while the host reads the board's list; handed the packed list by the module's own \`set_verifiers\`, the broker hands out the transaction with the piece and who attached it, and the page's call is answered`, async () => {

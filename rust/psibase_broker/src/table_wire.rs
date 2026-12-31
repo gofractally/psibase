@@ -249,46 +249,65 @@ mod tests {
         ]
     }
 
-    /// Each case as the vector file has it: one line.
-    fn lines() -> Vec<String> {
-        let calls = calls().into_iter().map(|(name, call)| {
-            format!(
-                "  {{\"name\": {}, \"method\": {}, {}, \"packed\": {}}}",
-                quoted(name),
-                quoted(call.method()),
-                call.members(),
-                quoted(&hex(&call.packed()))
-            )
-        });
-        let answers = answers().into_iter().map(|(name, said)| {
-            format!(
-                "  {{\"name\": {}, \"method\": {}, \"failed\": {}, {}, \"packed\": {}}}",
-                quoted(name),
-                quoted(said.method()),
-                said.failed(),
-                said.members(),
-                quoted(&hex(&said.packed()))
-            )
-        });
-        calls.chain(answers).collect()
+    const ABOUT: &str = "A client plugin's table_get and table_apply as the broker hands them to a host that is not Rust, and that host's answers to them, packed (rust/psibase_broker/src/table_wire.rs). Every byte string is lower-case hex. calls: what a host is handed for one host call, in packed. table_get: table and key, as the plugin packed them (psibase_client_plugin host::api). table_apply: writes, as the plugin packed them; a value of null removes the row, and with check the group is applied only where the row is now expect (null: no row there, which is not a row of no bytes). answers: what a host hands back for one table call, in packed. failed false: the result. table_get: row (null: no row, which is not a row of no bytes). table_apply: applied. failed true: words, the packed text of why the call failed, for any table call. A table_scan, its page and its answer are stated by the plugin library's own file (rust/psibase_client_plugin/tests/data/packed-scan.json) and are not repeated here. WRITTEN BY the tests of rust/psibase_broker/src/table_wire.rs (UPDATE_VECTORS=1), which hold this file to the records there; read by the browser's host.";
+
+    /// The whole file, as this module's cases make it.
+    fn file() -> String {
+        let calls: Vec<String> = calls()
+            .iter()
+            .map(|(name, call)| {
+                format!(
+                    "  {{\"name\": {}, \"method\": {}, {}, \"packed\": {}}}",
+                    quoted(name),
+                    quoted(call.method()),
+                    call.members(),
+                    quoted(&hex(&call.packed()))
+                )
+            })
+            .collect();
+        let answers: Vec<String> = answers()
+            .iter()
+            .map(|(name, said)| {
+                format!(
+                    "  {{\"name\": {}, \"method\": {}, \"failed\": {}, {}, \"packed\": {}}}",
+                    quoted(name),
+                    quoted(said.method()),
+                    said.failed(),
+                    said.members(),
+                    quoted(&hex(&said.packed()))
+                )
+            })
+            .collect();
+        format!(
+            "{{\n \"about\": {},\n \"calls\": [\n{}\n ],\n \"answers\": [\n{}\n ]\n}}\n",
+            quoted(ABOUT),
+            calls.join(",\n"),
+            answers.join(",\n")
+        )
     }
 
     const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/packed-tables.json");
 
-    /// EVERY CASE HERE IS A LINE OF THE FILE, BYTE FOR BYTE: a change to
-    /// what the plugin library packs for a get, for a group of writes or
-    /// for their answers changes a line here, which the file then does not
-    /// have. (The file is the browser host's to read; this holds the cases
-    /// this module has to it.)
+    /// THE FILE IS WHAT THIS MODULE PACKS, WHOLE: a change to what the
+    /// plugin library packs for a get, for a group of writes or for their
+    /// answers changes these bytes and fails here until the file is
+    /// written again on purpose, and the host's test then reads the new
+    /// bytes. A case the file has and this module does not fails here too.
     #[test]
-    fn each_get_each_group_of_writes_and_each_of_their_answers_is_a_line_of_the_file() {
-        let file = std::fs::read_to_string(PATH).unwrap_or_default();
-        let lines = lines();
-        let missing: Vec<&String> = lines
-            .iter()
-            .filter(|line| !file.contains(line.as_str()))
-            .collect();
-        assert_eq!((lines.len(), missing), (10, Vec::<&String>::new()));
+    fn the_gets_the_groups_of_writes_and_their_answers_a_host_reads_are_these_bytes() {
+        let now = file();
+        if std::env::var("UPDATE_VECTORS").is_ok() {
+            std::fs::write(PATH, &now).unwrap();
+        }
+        assert_eq!(
+            (
+                calls().len(),
+                answers().len(),
+                std::fs::read_to_string(PATH).unwrap_or_default()
+            ),
+            (4, 6, now),
+            "run once with UPDATE_VECTORS=1 if the change is meant"
+        );
     }
 
     fn edge(node: &[u8], cursor: &[u8]) -> ScanEdge {

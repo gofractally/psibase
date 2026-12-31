@@ -60,7 +60,7 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
     vi.mocked(startPlugin).mockImplementation(async (name: string) => {
         const failure = (o.pluginFails ?? [])[n.pluginStarts++];
         if (failure !== undefined) throw failure;
-        return { name, contract: 4, schema: () => new Uint8Array(), deliver: () => ({ sent: [], trapped: false }) } satisfies PluginModule;
+        return { name, contract: 6, schema: () => new Uint8Array(), deliver: () => ({ sent: [], trapped: false }) } satisfies PluginModule;
     });
     const host = new ClientHost({
         user: "alice",
