@@ -18,6 +18,8 @@ const setup = () => {
     const timers: { run: () => void; ms: number }[] = [];
     const states: SocketState[] = [];
     const ended: string[] = [];
+    /** The subscriptions that were told, where they ended, that no connection carried their query, by their numbers. */
+    const unsent: number[] = [];
     const answers: string[] = [];
     let token = "first";
     /** The host's clock: it moves only where a test moves it, and nothing runs because it moved. */
@@ -61,8 +63,9 @@ const setup = () => {
             head: () => undefined,
             answer: (sub, block) => void answers.push(`${sub} at ${block}`),
             events: () => undefined,
-            ended: (sub, reason) => {
+            ended: (sub, reason, never) => {
                 ended.push(`${sub} ${reason}`);
+                if (never) unsent.push(sub);
                 then.onEnded?.(sub);
             },
         },
@@ -91,7 +94,7 @@ const setup = () => {
     const asked = (fake: Fake) => fake.sent.map((m) => m.query?.sub).filter(Boolean);
     /** The pauses of the timers set so far, in ms. */
     const pauses = () => timers.map((t) => t.ms);
-    return { socket, made, timers, pauses, states, ended, answers, then, clock, spread, network, setToken: (t: string) => (token = t), live, say, answer, turnedAway, asked };
+    return { socket, made, timers, pauses, states, ended, unsent, answers, then, clock, spread, network, setToken: (t: string) => (token = t), live, say, answer, turnedAway, asked };
 };
 
 /** What a node at its limit of subscribers closes a socket with, and what the host says of it. */
@@ -786,5 +789,62 @@ describe("the event socket at a node that has no place (it answers, then closes 
         s.socket.subscribe(2, "symbol", "{ q }");
         s.timers[0].run();
         expect(s.made.length).toBe(1);
+    });
+});
+
+// WHOEVER HOLDS THE SOCKET IS TOLD, WITH THE END OF A SUBSCRIPTION, WHETHER ANY CONNECTION CARRIED ITS QUERY (`ended`,
+// its third word). Said only of one that ends with a connection, or with an attempt at one; one that ends another way
+// is never told so, sent or not.
+describe("the end of a subscription says whether no connection carried its query", () => {
+    const DROPPED = "lost: the connection dropped (1006 )";
+    const REPLACED = "host: replaced by a newer subscription";
+
+    it("one that is listed while a connection is being made, which ends before it opens, is told so; and so is the one asked for again in that turn, when the next attempt ends as the first did", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.then.onEnded = (sub) => sub === 1 && s.socket.subscribe(2, "tokens", "{ q }");
+        s.made[0].onclose!({ code: 1006 });
+        s.timers[0].run();
+        s.made[1].onclose!({ code: 1006 });
+        expect([s.ended, s.unsent]).toEqual([[`1 ${DROPPED}`, `2 ${DROPPED}`], [1, 2]]);
+    });
+
+    it("one that was sent on a connection and ends with it is not told so", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.made[0].onclose!({ code: 1006 });
+        expect([s.asked(s.made[0]), s.ended, s.unsent]).toEqual([[1], [`1 ${DROPPED}`], []]);
+    });
+
+    it("one that another takes the place of is not told so: neither one that was only listed, nor one that was sent", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.socket.subscribe(2, "tokens", "{ other }");
+        s.made[0].onopen!({});
+        s.socket.subscribe(3, "tokens", "{ q }");
+        expect([s.asked(s.made[0]), s.ended, s.unsent]).toEqual([[2, 3], [`1 ${REPLACED}`, `2 ${REPLACED}`], []]);
+    });
+
+    it("one that a probe holds back, where the node's reset notice ends it on the probe's connection, is told so: the probe asked no query", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.say(s.made[1], { type: "reset", block: 5 });
+        expect([s.asked(s.made[1]), s.ended, s.unsent]).toEqual([[], [`1 ${NO_PLACE}`, "2 reset: the chain switched forks"], [2]]);
+    });
+
+    it("one that a probe held back and that was sent on the probe's connection, once a moment took it over, is not told so when the node closes that connection", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onclose!(FULL);
+        expect([s.asked(s.made[1]), s.ended, s.unsent]).toEqual([[2], [`1 ${NO_PLACE}`, `2 ${NO_PLACE}`], []]);
     });
 });

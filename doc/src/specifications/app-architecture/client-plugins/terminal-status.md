@@ -140,22 +140,31 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   A MOST OF ITS OWN bounds what an app's plugin has asked of the node with nobody acting,
   whatever becomes of each subscription. The browser host counts, for each app, the
   subscribe queries it hands to its socket since the person's last moment for that app.
-  Each handing counts one: whether the socket sends it at once, sends it when a
-  connection opens, or never sends it (it was replaced or let go of before one opened),
-  and whether it is then kept, refused, let go of, replaced or lost with the connection.
+  Each handing counts one when it is made: whether the socket sends it at once, sends it
+  when a connection opens, or never sends it because it was replaced or let go of before
+  one opened; and whether one that was sent is then kept, refused, let go of, replaced or
+  lost with its connection. ONE THING TAKES ONE OFF AGAIN: a subscription that ends with
+  a connection, or with an attempt at one, and whose query was sent on no connection is
+  taken off its app's count, by one, and the count does not go below nought. The node
+  was asked nothing for it. So a node that cannot be reached holds nobody, however long
+  it stays so (the socket makes its next attempt after a pause of at most 10 s, and a
+  plugin may subscribe again at each one that fails); connections that open, are sent
+  the query and are lost count, and reach the figure. Nothing is taken off at a
+  replacement or a let-go, sent or not, nor for one that was sent on any connection.
   One that is held counts nothing, and a subscription to the head counts nothing. With
   this count of handings at 256 (`MOST_UNATTENDED`; the figure is written once for both
   hosts, in `rust/psicl/tests/data/hold-figures.json`) one more is not handed on: the app
   is held as after a refusal (it is counted as one more that came to nothing: the same
   wait, the same moment), whatever its next subscriptions ask. Every moment of the app
-  sets the count of handings to nought, inside a wait or not, and nothing else does: not
-  a clock, not a head, not an answer, not the end of the plugin's instance. For an app with no page and no dock channel of its own in
-  that host, a moment of any page there does so. What a moment passes on goes through the
-  same gate and counts from nought: of more held calls than the figure that many are
-  handed on and the rest stay held. The event socket follows ONE query of an app: a newer
-  one is listed, and sent where a connection is open, BEFORE the older one's plugin is
-  told that it was replaced, so what that plugin asks on hearing it takes the newer
-  one's place in its turn, and no two of an app are followed.
+  sets the count of handings to nought, inside a wait or not, and nothing else does;
+  nothing lowers it but that and the taking off above: not a clock, not a head, not an
+  answer, not the end of the plugin's instance. For an app with no page and no dock
+  channel of its own in that host, a moment of any page there does so. What a moment
+  passes on goes through the same gate and counts from nought: of more held calls than
+  the figure that many are handed on and the rest stay held. The event socket follows
+  ONE query of an app: a newer one is listed, and sent where a connection is open, BEFORE
+  the older one's plugin is told that it was replaced, so what that plugin asks on
+  hearing it takes the newer one's place in its turn, and no two of an app are followed.
   A replacement by a query not yet let go
   of in the row does not lengthen the wait: the same query asked again, and the first hold
   at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told

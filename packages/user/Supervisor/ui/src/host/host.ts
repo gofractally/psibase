@@ -585,7 +585,9 @@ export const HELD_REASON = "updates are on hold: act here after a short wait";
  * APP IN BETWEEN (`unattended`, `due`). With the count at this figure one more is not handed on: the app is held as
  * after a refusal, for the person's next moment after the wait. Every way a plugin can have the node asked again and
  * again with nobody acting ends here, whatever became of each subscription (kept, refused, let go of, replaced, lost
- * with the connection). THE FIGURE IS WRITTEN ONCE, for this host and the terminal's, in
+ * with a connection that carried it). ONE THAT NO CONNECTION CARRIED, and that ended with a connection or with an
+ * attempt at one, IS NOT IN THE COUNT (the socket's `ended`): the node was asked nothing for it, and a node that
+ * cannot be reached holds nobody. THE FIGURE IS WRITTEN ONCE, for this host and the terminal's, in
  * rust/psicl/tests/data/hold-figures.json (`mostUnattended`): a test holds this constant to it. It stands far above
  * what a plugin asks for as its views open (one subscribe each, and a few more as a page widens its one query).
  */
@@ -593,7 +595,8 @@ export const MOST_UNATTENDED = 256;
 /**
  * WHY a page is told "not live" while its app is held AT `MOST_UNATTENDED` (`saysHeld`), in the place of
  * `HELD_REASON`: nothing came to nothing there, so that one's words would say too little. It does not say who asked:
- * the count is also reached by a plugin that only subscribes again after each lost connection.
+ * the count is also reached by a plugin that only subscribes again each time a connection that carried its query is
+ * lost.
  */
 const UNATTENDED_REASON ="updates are on hold: they were asked for again and again with no action here in between; act here after a short wait";
 /**
@@ -795,8 +798,10 @@ export class ClientHost {
      * HOW MANY SUBSCRIBE QUERIES OF EACH APP'S THIS HOST HANDED TO ITS SOCKET SINCE THE LAST MOMENT OF THE PERSON'S FOR
      * THAT APP (`subscribeWith`, where one is handed on; `moment`, which sets it to nought; `MOST_UNATTENDED`, where
      * `due` holds the next). Whatever the socket does with one counts (sent at once, sent when a connection opens,
-     * replaced or let go of before one opened), and whatever becomes of it. NOTHING BUT A MOMENT SETS IT TO NOUGHT:
-     * not a clock, not an answer, not the end of the plugin's instance. It lives and ends with this host.
+     * replaced or let go of before one opened), and whatever becomes of it, BUT FOR ONE THING: one that ends with a
+     * connection, or with an attempt at one, and whose query no connection carried is taken off again, by one and not
+     * below nought (the socket's `ended`). NOTHING BUT A MOMENT SETS IT TO NOUGHT: not a clock, not an answer, not the
+     * end of the plugin's instance. It lives and ends with this host.
      */
     private unattended = new Map<string, number>();
     /**
@@ -3328,9 +3333,26 @@ export class ClientHost {
                 // followed, as it would have said at the next head. Asked FIRST, while it is still followed; then
                 // it is dropped, and its call failed (its plugin may subscribe again in that turn). Nothing more
                 // of `letGo` is asked: one that ends here is not counted as short-lived, and no record is made of it.
-                ended: (number, reason) => {
+                //
+                // `unsent`: IT ENDS WITH A CONNECTION, OR WITH AN ATTEMPT AT ONE, AND NO CONNECTION CARRIED ITS QUERY
+                // (it was only listed: none was open, or a bare probe was). The node was asked nothing for it, so ITS
+                // ONE IS TAKEN OFF ITS APP'S COUNT (`unattended`): attempts that fail hold nobody, however often the
+                // plugin subscribes again. TAKEN OFF BEFORE ITS CALL IS FAILED: what the plugin asks on hearing of the
+                // end comes to the gate (`due`) with this one off. NO MARK SAYS WHICH ONES ARE IN THE COUNT, and none
+                // is needed: the socket keeps one subscription of an app (a newer one takes the older one's place,
+                // which takes nothing off), so the one a connection's end finds unsent is the last the app handed
+                // on. With the count above nought something was handed on since the app's last moment, and the last
+                // of that is this one: its one is in the count. With the count at nought a moment came after it was
+                // handed on and nothing was handed on since: its one is gone, and nothing is taken off. So the count
+                // is exact and never below nought.
+                ended: (number, reason, unsent) => {
                     const sub = this.subs.get(number);
                     if (!sub) return;
+                    if (unsent) {
+                        const count = this.unattended.get(sub.app) ?? 0;
+                        if (count > 1) this.unattended.set(sub.app, count - 1);
+                        else this.unattended.delete(sub.app);
+                    }
                     this.recordEnds(sub);
                     this.subs.delete(number);
                     this.fail(sub.call, reason);
@@ -3456,8 +3478,9 @@ export class ClientHost {
      * pql.ts `ask`, a request in every turn, as fast as the browser could turn), and one that is answered and let go
      * of at once (`letGo`). Each is failed, its plugin subscribes again at once, and that one is held: one turn.
      *
-     * AND AT `MOST_UNATTENDED`, WHERE NOTHING CAME TO NOTHING: with that many of the app's handed to the socket since
-     * the person's last moment for it (`unattended`), one more that the record would let through is not handed on.
+     * AND AT `MOST_UNATTENDED`, WHERE NOTHING CAME TO NOTHING: with the app's count at that figure (`unattended`: what
+     * was handed to the socket since the person's last moment for it and not taken off again), one more that the
+     * record would let through is not handed on.
      * THE APP IS HELD AS AFTER A REFUSAL, by the same record (`subFailed`: its count, its wait, its moment), which
      * carries that it was made here; this call and the app's next are held, whatever they ask. A moment after the
      * wait passes them on, and the count is at nought then (`moment`).
@@ -3595,7 +3618,8 @@ export class ClientHost {
             this.readying.delete(call.id);
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, request: asks, ...(compiled ? { compiled } : {}) });
             // (COUNTED HERE, where it is handed on, and BEFORE the socket has it: the socket tells of a replacement in
-            // this very call, and what a plugin asks on hearing of that comes to the gate with this one counted.)
+            // this very call, and what a plugin asks on hearing of that comes to the gate with this one counted. It is
+            // taken off again only where it ends with a connection, or an attempt at one, that never carried it: `ended`.)
             this.unattended.set(call.app, (this.unattended.get(call.app) ?? 0) + 1);
             if (queryDoor) this.events().subscribe(sub, call.app, query, queryDoor);
             else this.events().subscribe(sub, call.app, query as string);
