@@ -20,7 +20,7 @@
 
 use key_roots_client_api::{
     account_text, changed, fingerprint, first_contact_key, key_kind, key_state, state, Changed,
-    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP,
+    ChangedKeys, ChangedSeen, Entry, KeyOf, Remembered, MAX_REMEMBERED_BY_APP, NO_APP, SERVICE,
 };
 use key_roots_client_plugin::__dispatcher as plugin;
 use psibase::AccountNumber;
@@ -1792,6 +1792,45 @@ fn the_directorys_own_view_asking_about_an_app_is_given_no_ask() {
     assert_eq!(
         (said.state, said.kind, said.ask, host.asks.len()),
         (key_state::KEY, key_kind::FIRST_CONTACT, None, 0)
+    );
+}
+
+#[test]
+fn the_directorys_own_view_is_given_no_ask_about_its_own_app_either() {
+    let first = published(0);
+    let mut host = Host::start();
+    host.account("bob", &first);
+    // THE PANEL has asked about bob in an app before: this device uses his key, and that is counted under the
+    // directory, whose view asked.
+    let _: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), APP.to_string()))
+        .unwrap();
+    let before = host.store.clone();
+    // NOW IT ASKS ABOUT HIM IN THE APP `key-roots`, the directory's own. The answer is the first-contact child
+    // there too (the directory holds no row of bob's under that name).
+    let said: KeyOf = host
+        .call(PANEL, "key_of", ("bob".to_string(), SERVICE.to_string()))
+        .unwrap();
+    // AND NO ASK, though the app it names is the one its own asks are counted under: the view is no app's plugin,
+    // whatever app it names. The vault was asked for none; AND THE DEVICE HOLDS WHAT IT HELD: no ask was written,
+    // and the count kept under `key-roots` is what it was.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask,
+            host.asks.len(),
+            &host.store
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&first, SERVICE),
+            None,
+            0,
+            &before
+        )
     );
 }
 

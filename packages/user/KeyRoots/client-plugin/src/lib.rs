@@ -1154,10 +1154,13 @@ impl ApiHandler for KeyRoots {
         // THE ASK rides while the key is the first-contact child: for the app whose plugin asks about its own app,
         // about somebody else (by number: the user's name and the text handed over may be two texts of one account;
         // the user's number is the kit's to say, `rt::user_number`, and no text is read for it here).
-        // (The directory's own view, asking about an app, is given none.)
+        // (The directory's own view, asking about an app, is given none: WHATEVER APP IT NAMES, ITS OWN AMONG THEM.
+        // It is told by who sent the request, as `own_view` tells it, and not by the number its asks are counted
+        // under, which is the number of the app `key-roots` too. Anybody else who came this far is an app's plugin
+        // or view asking about its own app: `asked_about`.)
         if answer.state == key_state::KEY
             && answer.kind == api::key_kind::FIRST_CONTACT
-            && by == app.number
+            && !is_own_view(&host::sender())
             && rt::user_number() != who.number
         {
             answer.ask = ask_for(&who, app, &read, by).await?;
