@@ -90,9 +90,10 @@
 //! and no more); it says neither the account a code file is set as
 //! ([`App::set_as`]: it is the account and the entry of that file in
 //! `psibase.json`'s `code`) nor the page a bundle is put into
-//! ([`crate::Pages::shell`]); it has no number of its own to tell one
-//! layout from the next; and what follows `psibase.json` is there for
-//! some apps and not for others.
+//! ([`crate::Pages::shell`]); an app's install steps ([`App::install`])
+//! are in the text of `psibase.json` and nowhere else; it has no number
+//! of its own to tell one layout from the next; and what follows
+//! `psibase.json` is there for some apps and not for others.
 
 use crate::{manifest, read_names, App, Fault, Language, Made, Origin, Role};
 use alloc::format;
