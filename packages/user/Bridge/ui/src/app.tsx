@@ -55,6 +55,7 @@ import {
     PROVIDER_WHY,
     SEND_HINTS,
     SHOWN_NOT_KEPT,
+    SHOW_MORE,
     SIGN_IN,
     TRYING_AGAIN,
     VOIDED,
@@ -1051,7 +1052,8 @@ export const App = ({
                 {user && (
                     <Section id="received" title={TITLES.received}>
                         {deposits.length === 0 ? (
-                            <Quiet>{bridge.loaded ? "Nothing." : "…"}</Quiet>
+                            // (No row yet and more to ask for: the button below says so, not "Nothing.")
+                            !bridge.moreDeposits && <Quiet>{bridge.loaded ? "Nothing." : "…"}</Quiet>
                         ) : (
                             <ul className="space-y-3">
                                 {deposits.map((deposit) => {
@@ -1071,6 +1073,11 @@ export const App = ({
                                     );
                                 })}
                             </ul>
+                        )}
+                        {bridge.moreDeposits && (
+                            <Button size="sm" variant="outline" data-testid="more-deposits" onClick={() => void bridge.showMore("deposits")}>
+                                {SHOW_MORE}
+                            </Button>
                         )}
                         <Note said={said.received} decide={decide} />
                     </Section>
@@ -1364,6 +1371,11 @@ export const App = ({
                                 </Row>
                             ))}
                         </ul>
+                    )}
+                    {bridge.moreWrapped && (
+                        <Button size="sm" variant="outline" data-testid="more-wrapped" onClick={() => void bridge.showMore("wrapped")}>
+                            {SHOW_MORE}
+                        </Button>
                     )}
                 </Section>
 

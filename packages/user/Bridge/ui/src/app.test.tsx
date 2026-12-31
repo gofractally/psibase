@@ -214,6 +214,45 @@ describe("the page", () => {
         expect(all("deposit").map((row) => words(row.querySelector("p")))).toEqual(["2.00 cfe", "7.00 tea"]);
     });
 
+    it("shows the first part of a long list, and asks for the next part only when Show more is pressed", async () => {
+        const plugin = full();
+        // More of each list than one answer holds (100 rows).
+        plugin.deposits = Array.from({ length: 101 }, (_, i) => deposit(1000 + i, "1.00", `t${i}`));
+        plugin.held.wrapped = Array.from({ length: 101 }, (_, i) => ({ token: 1000 + i, token_name: `t${i}`, home_chain: THERE, home_token: i + 1 }));
+        /** What the page asked a list to go on after: one for each answer asked for that was not the list's first. */
+        const further = (method: "deposits" | "holdings") =>
+            plugin.made(method).map((args) => (args.page as { after: string | null }).after).filter((after) => after !== null);
+        const tokens = (testid: string) => all(testid).map((row) => row.dataset.token);
+        await show(plugin);
+        // Loaded: the first part of each list, a button under each, and nothing further asked for.
+        expect(all("deposit")).toHaveLength(100);
+        expect(all("wrapped-row")).toHaveLength(100);
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect(words(one("more-wrapped"))).toBe("Show more");
+        expect(further("deposits")).toEqual([]);
+        expect(further("holdings")).toEqual([]);
+        // One press: one call, for what follows the last row shown; its rows go under those shown.
+        await press(one("more-deposits"));
+        expect(further("deposits")).toEqual(["C99"]);
+        expect(tokens("deposit")).toEqual(plugin.deposits.map((row) => String(row.token)));
+        // That was the end of that list: nothing more to ask for. The other list was not asked.
+        expect(one("more-deposits")).toBeNull();
+        expect(further("holdings")).toEqual([]);
+        expect(all("wrapped-row")).toHaveLength(100);
+        await press(one("more-wrapped"));
+        expect(further("holdings")).toEqual(["C99"]);
+        expect(tokens("wrapped-row")).toEqual(plugin.held.wrapped.map((row) => String(row.token)));
+        expect(one("more-wrapped")).toBeNull();
+        // What is held here for other networks came with the first answer, and is still shown.
+        expect(all("locked-row")).toHaveLength(1);
+        // Something changed: each list is read again from its start, and no further.
+        plugin.changed();
+        await settle();
+        expect(all("deposit")).toHaveLength(100);
+        expect(one("more-deposits")).toBeTruthy();
+        expect(further("deposits")).toEqual(["C99"]);
+    });
+
     it("signed out, shows what anybody may see and says to sign in", async () => {
         const plugin = full("");
         await show(plugin);

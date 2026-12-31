@@ -14,13 +14,21 @@ import {
     type Progress,
     type Sendable,
     type Waiting,
+    nextOf,
     nodesOf,
+    pageAfter,
 } from "@/lib/plugin";
 import { notGranted, why } from "@/lib/words";
 
 export type Bridge = ReturnType<typeof useBridge>;
 
 const NOTHING: Holdings = { wrapped: [], locked: [] };
+
+/** The two lists the chain gives by pages: what is held for the person, and the wrapped tokens here. */
+export type Paged = "deposits" | "wrapped";
+/** Where each of them goes on: the cursor its next page is asked after. Null: all of it is shown. */
+type More = Record<Paged, string | null>;
+const NO_MORE: More = { deposits: null, wrapped: null };
 
 export const useBridge = (plugin: BridgePlugin) => {
     const [status, setStatus] = useState<ClientPluginState>(() => plugin.state());
@@ -33,6 +41,12 @@ export const useBridge = (plugin: BridgePlugin) => {
     const [waiting, setWaiting] = useState<Waiting[]>([]);
     const [sent, setSent] = useState<Progress[]>([]);
     const [holdings, setHoldings] = useState<Holdings>(NOTHING);
+    /**
+     * The chain's two lists come a page at a time. A read asks for the first
+     * page of each; the next page of one is asked only when the person asks
+     * for more of it (`showMore`). Nothing is asked on a timer.
+     */
+    const [more, setMore] = useState<More>(NO_MORE);
     /**
      * The tokens the person can choose from in the send form. Null: the
      * plugin could not list them (`tokensNotGranted`: because the wallet
@@ -73,6 +87,15 @@ export const useBridge = (plugin: BridgePlugin) => {
     // ---- reading ----
 
     const reading = useRef({ now: false, again: false });
+    // Where each paged list goes on, and how many times a read started it
+    // again: the answer to "more" that comes back after its list was read
+    // again belongs to the list as it was, and is dropped.
+    const paging = useRef({ after: NO_MORE, started: { deposits: 0, wrapped: 0 } });
+    const goesOn = useCallback((list: Paged, after: string | null, again: boolean) => {
+        paging.current.after = { ...paging.current.after, [list]: after };
+        if (again) paging.current.started[list] += 1;
+        setMore(paging.current.after);
+    }, []);
     const read = useCallback(async () => {
         if (reading.current.now) {
             reading.current.again = true;
@@ -83,17 +106,20 @@ export const useBridge = (plugin: BridgePlugin) => {
             do {
                 reading.current.again = false;
                 // What is here for anybody; then the signed-in account's own.
-                const here = await plugin.call("holdings", {});
-                setHoldings(here);
+                // (The FIRST PAGE of each list: a read starts every list again.)
+                const here = await plugin.call("holdings", { page: PAGE });
+                setHoldings({ wrapped: nodesOf(here.wrapped), locked: here.locked });
+                goesOn("wrapped", nextOf(here.wrapped), true);
                 if (plugin.state().user) {
                     const [mine, given, held] = await Promise.all([
                         plugin.call("sent", { page: PAGE }),
                         plugin.call("waiting", { page: PAGE }),
-                        plugin.call("deposits", {}),
+                        plugin.call("deposits", { page: PAGE }),
                     ]);
                     setSent(nodesOf(mine));
                     setWaiting(nodesOf(given));
-                    setDeposits(held);
+                    setDeposits(nodesOf(held));
+                    goesOn("deposits", nextOf(held), true);
                     // The person's tokens, where the wallet lets the bridge see them.
                     try {
                         setTokens(await plugin.call("sendable", {}));
@@ -106,6 +132,7 @@ export const useBridge = (plugin: BridgePlugin) => {
                     setSent([]);
                     setWaiting([]);
                     setDeposits([]);
+                    goesOn("deposits", null, true);
                     setTokens(null);
                     setTokensNotGranted(false);
                 }
@@ -118,7 +145,39 @@ export const useBridge = (plugin: BridgePlugin) => {
         } finally {
             reading.current.now = false;
         }
-    }, [plugin]);
+    }, [plugin, goesOn]);
+
+    // THE NEXT PAGE of one list, when the person asks for more of it: one
+    // call, and its rows go after those shown. One call at a time for a list.
+    const asking = useRef<Record<Paged, boolean>>({ deposits: false, wrapped: false });
+    const showMore = useCallback(
+        async (list: Paged) => {
+            const after = paging.current.after[list];
+            if (after === null || asking.current[list]) return;
+            asking.current[list] = true;
+            const started = paging.current.started[list];
+            const readAgain = () => started !== paging.current.started[list];
+            try {
+                if (list === "deposits") {
+                    const next = await plugin.call("deposits", { page: pageAfter(after) });
+                    if (readAgain()) return;
+                    setDeposits((was) => [...was, ...nodesOf(next)]);
+                    goesOn(list, nextOf(next), false);
+                } else {
+                    const next = await plugin.call("holdings", { page: pageAfter(after) });
+                    if (readAgain()) return;
+                    // (What is locked came with the first page.)
+                    setHoldings((was) => ({ ...was, wrapped: [...was.wrapped, ...nodesOf(next.wrapped)] }));
+                    goesOn(list, nextOf(next.wrapped), false);
+                }
+            } catch (error) {
+                if (!readAgain()) setFailure(why(error));
+            } finally {
+                asking.current[list] = false;
+            }
+        },
+        [plugin, goesOn],
+    );
 
     // Subscribe first, then read.
     useEffect(() => {
@@ -184,6 +243,10 @@ export const useBridge = (plugin: BridgePlugin) => {
         setShown,
         sent,
         holdings,
+        /** Whether more of each paged list can be asked for, and asking for it. */
+        moreDeposits: more.deposits !== null,
+        moreWrapped: more.wrapped !== null,
+        showMore,
         tokens,
         tokensNotGranted,
         chains,

@@ -267,6 +267,8 @@ export const CANNOT_ASK_YET =
 // ---- everywhere ----
 
 export const NO_WRAPPED = "None: no token of another network has arrived here.";
+/** Under a list that goes on: pressing it brings the next part of the list. */
+export const SHOW_MORE = "Show more";
 export const NOTHING_LOCKED = "Nothing you sent is held here.";
 export const INTRO = "Send tokens to someone on another network.";
 
