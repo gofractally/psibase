@@ -576,7 +576,10 @@ mod service {
     /// actions (`top`), or the action an owner's entry runs and for
     /// which account (`owner`). Neither for a call made by a service,
     /// and neither for an action run through [runAs](Self::runAs), also
-    /// one run under an owner's entry.
+    /// one run under an owner's entry. For an action that a sub-account
+    /// sent as its primary account (`accounts::setActAs`) the answer is
+    /// `top` and no `owner`, and the service sees the primary as the
+    /// sender: nothing tells it that a sub-account sent the action.
     ///
     /// The answer is by the service that asks, not by the call: a
     /// service that lets itself be called again while such an action

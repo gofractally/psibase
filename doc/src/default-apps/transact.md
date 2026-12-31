@@ -407,10 +407,12 @@ the owner of its sender, and returns what it returns.
 
 `callFrame()` tells the service that asks what runs in it: with `top`, an action that the
 transaction lists; with `owner`, the action of an owner's entry, and of which account.
-Neither for a call that a service makes, and neither for an action run through `runAs`. The
-answer is by the service that asks and not by the call: a service that lets itself be called
-again while its action runs is answered the same in that call, so such a service must not
-take the answer for its caller's.
+Neither for a call that a service makes, and neither for an action run through `runAs`. For
+an action that a sub-account sent as its base account (`accounts::setActAs`) the answer is
+`top` and no `owner`, and the service sees the base account as the sender: nothing tells it
+that a sub-account sent the action. The answer is by the service that asks and not by the
+call: a service that lets itself be called again while its action runs is answered the same
+in that call, so such a service must not take the answer for its caller's.
 
 The Rust build of this service has both. The C++ build does not yet
 (`doc/consensus/cpp-follows.md`).
