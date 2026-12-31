@@ -486,8 +486,9 @@ fn printed_as_a_blank(c: char) -> bool {
 }
 
 /// ANOTHER PROCESS'S WORDS, AS psicl PRINTS THEM: at most [`MOST_SHOWN`]
-/// characters, and a blank for each character that is not printed as
-/// itself ([`printed_as_a_blank`]). Whoever answers at the home's socket
+/// characters, and a blank for each control character and for each
+/// character that ends a line or turns the direction of text
+/// ([`printed_as_a_blank`]). Whoever answers at the home's socket
 /// wrote those words, and psicl prints them on a terminal. WHERE IT IS
 /// DONE: for a refusal, where an answer comes off a socket
 /// ([`Answer::off_the_socket`]); for the names of the keys, the accounts
