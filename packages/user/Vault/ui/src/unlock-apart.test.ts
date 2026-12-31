@@ -55,10 +55,11 @@ interface Place {
 
 /**
  * The steps of the store that wait for `meanwhile` before they are taken: every one an unlock takes to open or make a
- * vault, the three that read a row beside the vaults, write one or take one out (a signing key is such a row), and
- * the three more that a sign-out takes: what is kept under a kind's word, the vaults under a name, a vault's lock.
+ * vault, the four that read a row beside the vaults, write one, read and write one in one transaction, or take one
+ * out (a signing key is such a row, and its keep writes it by `changeRecord`), and the three more that a sign-out
+ * takes: what is kept under a kind's word, the vaults under a name, a vault's lock.
  */
-const STEPS = ["load", "takeRestore", "create", "recall", "addWrapper", "markRooted", "keepPortable", "confirm", "noteOpenedBy", "remember", "getRecord", "putRecord", "deleteRecord", "idsWith", "vaultIdsOf", "lock"] as const;
+const STEPS = ["load", "takeRestore", "create", "recall", "addWrapper", "markRooted", "keepPortable", "confirm", "noteOpenedBy", "remember", "getRecord", "putRecord", "changeRecord", "deleteRecord", "idsWith", "vaultIdsOf", "lock"] as const;
 type Step = (typeof STEPS)[number];
 /** What is done, to its end, right before `place` takes the step `step` of its store for the row `id`. */
 let meanwhile: ((place: Place, step: Step, id: string) => Promise<unknown>) | undefined;
@@ -395,7 +396,7 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
         const handle = await signIn.held.hold(await used(signIn));
         afterTake = () => signOut(elsewhere);
         let written = 0;
-        meanwhile = async (who, step, id) => void (who === signIn && step === "putRecord" && id.startsWith("key:") && ++written);
+        meanwhile = async (who, step, id) => void (who === signIn && step === "changeRecord" && id.startsWith("key:") && ++written);
         const ended = await ending(ask(handle));
         afterTake = undefined;
         expect({ ended, written, keys: keysIn(signIn), stands: await stands(signIn) }).toEqual({ ended: LOCKED_MEANWHILE, written: 0, keys: 0, stands: false });
@@ -406,8 +407,8 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
 
     /**
      * Alice's sign-in is under way in `place` (`adopt`, with what her passkey unlocked), and she is signed out in `where`
-     * BETWEEN THE KEEP'S OWN LOOK AT HER EPOCH AND ITS WRITE OF HER SIGNING KEY in `place`: right before the keep reads
-     * the key's own row, which is the last it asks of the store before it writes. How the sign-in ended; and the key
+     * BETWEEN THE KEEP'S OWN LOOK AT HER EPOCH AND ITS WRITE OF HER SIGNING KEY in `place`: right before the keep's one
+     * step that reads the key's own row and writes it (store.ts `changeRecord`). How the sign-in ended; and the key
      * as it lay in `place` once it was written (seen where it is taken out again, or where it still lies at the end):
      * the epoch it was stamped with, and whether it stood by her epoch as it read then. `fails`: the store fails,
      * with these words, where the key is to be taken out again.
@@ -426,7 +427,7 @@ describe("AN UNLOCK KEEPS ALICE'S SIGNING KEY ONLY WHERE SHE WAS NOT SIGNED OUT 
         };
         meanwhile = async (who, step, id) => {
             if (who !== place || !id.startsWith("key:")) return;
-            if (step === "getRecord" && !landed) {
+            if (step === "changeRecord" && !landed) {
                 landed = true;
                 await signOut(where);
             }

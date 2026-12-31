@@ -115,6 +115,12 @@ const curveNumbered = (n: number): Curve | undefined => (Object.keys(CURVE_NUMBE
 
 const bound = (id: string) => new TextEncoder().encode(`psibase/vault/keystore/v2\n${id}`);
 
+/**
+ * Whether two sealings are one and the same: each sealing has a nonce of its own (`seal`), and the nonces are compared
+ * byte for byte. (A nonce that is no bytes, which no build writes, is the same only as the very value it is.)
+ */
+const sameNonce = (a: unknown, b: unknown): boolean => (a instanceof Uint8Array && b instanceof Uint8Array ? a.length === b.length && a.every((byte, at) => byte === b[at]) : a === b);
+
 const seal = async (key: CryptoKey, id: string, secret: PrivateKey): Promise<Pick<Kept, "iv" | "data">> => {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const plain = KeptKey.encodeChecked({ curve: CURVE_NUMBER[secret.curve], secret: secret.secret });
@@ -222,19 +228,25 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
     }
     const chain = bytesToHex(await chainId());
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const sealed = await seal(key, id, secret);
     // (The same key was brought in for OTHER accounts, at the sign-in page: they stay named, so that the key still
-    // goes when one of them leaves this browser.)
-    const broughtFor = broughtOf(await store.getRecord<Kept>(id)).filter((b) => b.account !== account);
-    await store.putRecord({
-        id,
-        account,
-        chain,
-        key,
-        ...(epoch === undefined ? {} : { epoch }),
-        ...(apart ? { apart } : {}),
-        ...(broughtFor.length ? { broughtFor } : {}),
-        ...(await seal(key, id, secret)),
-    } satisfies Kept);
+    // goes when one of them leaves this browser. THE NAMES ARE READ IN THE TRANSACTION THAT WRITES THE RECORD, once
+    // the key is sealed: one that went while it was being sealed is not written again. store.ts `changeRecord`.)
+    await store.changeRecord<Kept>(id, (now) => {
+        const broughtFor = broughtOf(now).filter((b) => b.account !== account);
+        return {
+            put: {
+                id,
+                account,
+                chain,
+                key,
+                ...(epoch === undefined ? {} : { epoch }),
+                ...(apart ? { apart } : {}),
+                ...(broughtFor.length ? { broughtFor } : {}),
+                ...sealed,
+            } satisfies Kept,
+        };
+    });
 };
 
 /**
@@ -291,7 +303,7 @@ export const keptKeysThen = async (account: string): Promise<store.Beside> => {
         stand: (now) =>
             then.every((was, i) => {
                 const kept = now[i] as Kept | undefined;
-                return keptFor(kept, account) && kept.iv.length === was.iv.length && kept.iv.every((byte, at) => byte === was.iv[at]);
+                return keptFor(kept, account) && sameNonce(kept.iv, was.iv);
             }),
     };
 };
@@ -509,17 +521,37 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
     return undefined;
 };
 
+/** What a keep ends with where what is kept under the key's id was written or removed while the key was being sealed: these words may be shown. */
+export const KEPT_MEANWHILE = "What is kept for this key changed while the key was being kept, and nothing was written. Try again.";
+export class KeptMeanwhile extends Error {
+    constructor() {
+        super(KEPT_MEANWHILE);
+    }
+}
+
 /**
  * WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET (`keepGivenKey`,
- * `keepBroughtKey`). The record to write: `members`, which is all the record goes on saying besides its sealed data,
- * and `secret` sealed anew, under the record's own key where it has one and under this origin's where it has none
- * (as `opened` reads it). Whatever sealed data was kept under the id is written over and is not asked whether it
- * opens: the key signs from this moment.
+ * `keepBroughtKey`). `membersOf`: from the record under the id, all that the record written goes on saying besides
+ * its sealed data. `secret` is sealed anew, under the record's own key where it has one and under this origin's where
+ * it has none (as `opened` reads it). Whatever sealed data was kept under the id is written over and is not asked
+ * whether it opens: the key signs from this moment.
+ *
+ * THE RECORD IS WRITTEN ONLY WHERE THE ONE UNDER THE ID IS STILL THE ONE THE KEY WAS SEALED FOR. A sealing waits for
+ * the browser, and no transaction waits with it: the record is read, the key is sealed, and THE WRITE'S OWN
+ * TRANSACTION READS THE RECORD AGAIN (store.ts `changeRecord`). Still that one (none then and none now, or the same
+ * sealing, by its nonce): written, with its members made from the record as it is AT THE WRITE, so that a name taken
+ * off it meanwhile stays off (`dropBroughtKey`). Gone since, there only since, or sealed anew since: NOTHING IS
+ * WRITTEN, and the keep fails (`KeptMeanwhile`). So a record that was removed while the key was being sealed (its
+ * account was signed out: `forgetAccountKey`) is not written again; the same keep asked again begins from what is
+ * there then.
  */
-const sealedFrom = async (members: Omit<Kept, "iv" | "data">, secret: PrivateKey): Promise<Kept> => ({
-    ...members,
-    ...(await seal(members.key ?? (await originKey()), members.id, secret)),
-});
+const keepSealed = async (id: string, secret: PrivateKey, membersOf: (there: Kept | undefined) => Omit<Kept, "iv" | "data">): Promise<void> => {
+    const read = await store.getRecord<Kept>(id);
+    const sealed = await seal(membersOf(read).key ?? (await originKey()), id, secret);
+    const asRead = (now: Kept | undefined) => (read === undefined || now === undefined ? read === now : sameNonce(read.iv, now.iv));
+    const written = await store.changeRecord<Kept>(id, (now) => (asRead(now) ? { put: { ...membersOf(now), ...sealed } } : undefined));
+    if (!written) throw new KeptMeanwhile();
+};
 
 /** Keeps a key a caller handed in. Returns the name it is kept under. */
 export const keepGivenKey = async (pem: string): Promise<string> => {
@@ -527,13 +559,15 @@ export const keepGivenKey = async (pem: string): Promise<string> => {
     try {
         const publicId = idOfPrivate(secret);
         const id = recordId(publicId);
-        // An account's own key that is already here under its vault keeps all its record says: whose it is, the
-        // record's own key, its epoch.
-        const there = await store.getRecord<Kept>(id);
-        // (And a key the sign-in page brought in for an account, which the plugins hand in once they have checked the
-        // name and the key, KEEPS THE ACCOUNTS IT NAMES: written over without them, no sign-out would reach it.)
-        const broughtFor = broughtOf(there);
-        await store.putRecord(await sealedFrom(there?.account ? there : { id, ...(broughtFor.length ? { broughtFor } : {}) }, secret));
+        await keepSealed(id, secret, (there) => {
+            // An account's own key that is already here under its vault keeps all its record says: whose it is, the
+            // record's own key, its epoch.
+            if (there?.account) return there;
+            // (And a key the sign-in page brought in for an account, which the plugins hand in once they have checked
+            // the name and the key, KEEPS THE ACCOUNTS IT NAMES: written over without them, no sign-out would reach it.)
+            const broughtFor = broughtOf(there);
+            return { id, ...(broughtFor.length ? { broughtFor } : {}) };
+        });
         return publicId;
     } finally {
         secret.secret.fill(0);
@@ -559,8 +593,8 @@ export class NotAKey extends Error {
  * for another account (it then names both, and goes when either leaves), an account's own key derived from its
  * passkey (still that account's own, under the record's own key). Brought in again for the same account, the
  * account is named once, at the epoch it has now. Where the key is that very account's own already, nothing is
- * added: its record is forgotten by that name. IN EACH CASE THE KEY IS SEALED ANEW FROM THE ONE BROUGHT IN
- * (`sealedFrom`).
+ * added: its record is forgotten by that name. IN EACH CASE THE KEY IS SEALED ANEW FROM THE ONE BROUGHT IN, and
+ * written only where the record under its id is still the one it was sealed for (`keepSealed`).
  */
 export const keepBroughtKey = async (account: string, pem: string, epoch: number): Promise<string> => {
     let secret: PrivateKey;
@@ -573,13 +607,13 @@ export const keepBroughtKey = async (account: string, pem: string, epoch: number
     try {
         const publicId = idOfPrivate(secret);
         const id = recordId(publicId);
-        const there = await store.getRecord<Kept>(id);
-        const broughtFor = [...broughtOf(there).filter((b) => b.account !== account), { account, epoch }];
-        // (The account's own record gains nothing. Another account's own record keeps all it says, its own key too,
-        // and gains the name. Anything else says whom it was brought in for and is sealed under this origin's key, as
-        // a key that is handed in is.)
-        const members = there?.account === account ? there : there?.key ? { ...there, broughtFor } : { id, broughtFor };
-        await store.putRecord(await sealedFrom(members, secret));
+        await keepSealed(id, secret, (there) => {
+            const broughtFor = [...broughtOf(there).filter((b) => b.account !== account), { account, epoch }];
+            // (The account's own record gains nothing. Another account's own record keeps all it says, its own key
+            // too, and gains the name. Anything else says whom it was brought in for and is sealed under this origin's
+            // key, as a key that is handed in is.)
+            return there?.account === account ? there : there?.key ? { ...there, broughtFor } : { id, broughtFor };
+        });
         return publicId;
     } finally {
         secret.secret.fill(0);
@@ -592,17 +626,19 @@ export const keepBroughtKey = async (account: string, pem: string, epoch: number
  * account's own is deleted: the person holds that key and nobody is signed in by it. Nothing is done where the key
  * is not kept or was not brought in for that account: a key that was handed in with no name is not this one's to
  * take.
+ *
+ * THE RECORD IS READ AND WRITTEN IN ONE TRANSACTION (store.ts `changeRecord`): what is written, or removed, is the
+ * record as it is at that moment, and one that went before it is not written again.
  */
 export const dropBroughtKey = async (account: string, publicId: string): Promise<void> => {
-    const id = recordId(publicId);
-    const there = await store.getRecord<Kept>(id);
-    const named = broughtOf(there);
-    if (!there || !named.some((b) => b.account === account)) return;
-    const broughtFor = named.filter((b) => b.account !== account);
-    const { broughtFor: _was, ...rest } = there;
-    if (broughtFor.length) await store.putRecord({ ...rest, broughtFor } satisfies Kept);
-    else if (there.account) await store.putRecord(rest satisfies Kept);
-    else await store.deleteRecord(id);
+    await store.changeRecord<Kept>(recordId(publicId), (there) => {
+        const named = broughtOf(there);
+        if (!there || !named.some((b) => b.account === account)) return undefined;
+        const broughtFor = named.filter((b) => b.account !== account);
+        const { broughtFor: _was, ...rest } = there;
+        if (broughtFor.length) return { put: { ...rest, broughtFor } };
+        return there.account ? { put: rest } : { remove: true };
+    });
 };
 
 export const forgetKey = async (publicKeyDer: Uint8Array): Promise<void> => {

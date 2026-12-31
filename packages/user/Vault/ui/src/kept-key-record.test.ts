@@ -19,7 +19,10 @@
 //     browser's `decrypt`, another error of the format's reader, a store that cannot be reached;
 //   - WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED FROM THAT SECRET (`keepGivenKey`,
 //     `keepBroughtKey`): kept over a record, whether or not that record opens, the key signs at once, and the record
-//     keeps what else it says.
+//     keeps what else it says;
+//   - A KEEP WRITES A RECORD ONLY WHERE THE ONE UNDER THE KEY'S ID IS STILL THE ONE IT READ (`keepSealed`,
+//     `keepAccountKey`, `dropBroughtKey`): the record is removed, written or sealed anew while the keep is at work,
+//     and what is under the id afterwards is what that other left.
 import { readFileSync } from "node:fs";
 
 import { bytesToHex, concatBytes, hexToBytes } from "@noble/hashes/utils";
@@ -56,7 +59,10 @@ const STORE_FAILED = "UnknownError: the store cannot be reached";
 let rows: Map<string, unknown>;
 /** The id of the row whose reading fails as the store's own failure; none: every read answers. */
 let failsAt: string | undefined;
+/** Told the id of each row as it is about to be read. */
+let onRead: ((id: string) => void) | undefined;
 let keystore: typeof import("./keystore");
+let store: typeof import("./store");
 let answer: typeof import("./answer").answer;
 /** A document of the vault's over `rows`, its modules loaded anew. `own`: the vault's own page; not: a frame of the vault's whose storage the browser keeps apart. */
 const load = async (own: boolean) => {
@@ -65,15 +71,18 @@ const load = async (own: boolean) => {
     w.top = own ? w : {};
     vi.stubGlobal("window", w);
     keystore = await import("./keystore");
+    store = await import("./store");
     answer = (await import("./answer")).answer;
 };
 beforeEach(async () => {
     rows = new Map();
     failsAt = undefined;
+    onRead = undefined;
     vi.stubGlobal(
         "indexedDB",
         fakeIndexedDBOver(rows, (id) => {
             if (id === failsAt) throw new Error(STORE_FAILED);
+            onRead?.(id);
         }),
     );
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify(hex(CHAIN))));
@@ -360,6 +369,118 @@ describe("WHERE THE VAULT IS HANDED THE SECRET ITSELF, WHAT IT KEEPS IS SEALED F
                 signed: SIGNS,
             });
         });
+    });
+});
+
+describe("A KEEP WRITES A RECORD ONLY WHERE THE ONE UNDER THE KEY'S ID IS STILL THE ONE IT READ: what is under the id afterwards is what was left there while the keep was at work", () => {
+    const pem = pemOf(keyOf("k1"));
+    const SIGNS = { answered: { signature: signatureOf("k1") } };
+    /** What a keep ends with where what is kept under the key's id changed while the key was being sealed. */
+    const REFUSED = { code: undefined, message: "What is kept for this key changed while the key was being kept, and nothing was written. Try again.", detail: undefined };
+    /** `other` is done, whole, WHILE THE NEXT KEY IS BEING SEALED: the sealing waits for it. (A keep reads the record under the id, seals the key, and then writes.) */
+    const whileSealing = (other: () => Promise<unknown>) => {
+        const seal = crypto.subtle.encrypt.bind(crypto.subtle);
+        vi.spyOn(crypto.subtle, "encrypt").mockImplementationOnce(async (...handed) => {
+            await other();
+            return seal(...handed);
+        });
+    };
+    /** What the k1 key's record says now besides its sealed data. */
+    const members = () => {
+        const { iv: _iv, data: _data, ...said } = rows.get(id) as Record<string, unknown>;
+        return said;
+    };
+
+    describe("OVER BOB'S OWN RECORD, AND BOB IS SIGNED OUT (`forgetAccountKey`) WHILE THE KEY IS BEING SEALED: the keep fails in words, no record is under the id, and `ks/sign` is answered as where no key is kept", () => {
+        beforeEach(async () => void (await keystore.keepAccountKey("bob", keyOf("k1"), 3)));
+        const signedOutMeanwhile = async (keep: () => Promise<unknown>) => {
+            whileSealing(() => keystore.forgetAccountKey("bob"));
+            return { ended: await ending(keep()), kept: rows.has(id), signed: await signed("k1") };
+        };
+        const NOTHING = { ended: REFUSED, kept: false, signed: NO_KEY };
+
+        it("the same key handed in (`keepGivenKey`)", async () => {
+            expect(await signedOutMeanwhile(() => keystore.keepGivenKey(pem))).toEqual(NOTHING);
+        });
+
+        it("the same key brought in for bob (`keepBroughtKey`)", async () => {
+            expect(await signedOutMeanwhile(() => keystore.keepBroughtKey("bob", pem, 9))).toEqual(NOTHING);
+        });
+
+        it("the same key brought in for another account (`keepBroughtKey`)", async () => {
+            expect(await signedOutMeanwhile(() => keystore.keepBroughtKey("carol", pem, 5))).toEqual(NOTHING);
+        });
+    });
+
+    it("OVER A KEY BROUGHT IN FOR CAROL, which is no account's own, and carol is signed out while the same key handed in (`keepGivenKey`) is being sealed: the same", async () => {
+        await keystore.keepBroughtKey("carol", pem, 4);
+        whileSealing(() => keystore.forgetAccountKey("carol"));
+        expect({ ended: await ending(keystore.keepGivenKey(pem)), kept: rows.has(id), signed: await signed("k1") }).toEqual({ ended: REFUSED, kept: false, signed: NO_KEY });
+    });
+
+    it("AN ACCOUNT'S OWN KEY IS KEPT (`keepAccountKey`) OVER A KEY BROUGHT IN FOR CAROL, and carol is signed out while it is being sealed: the record written is bob's own and names nobody else", async () => {
+        await keystore.keepBroughtKey("carol", pem, 4);
+        whileSealing(() => keystore.forgetAccountKey("carol"));
+        await keystore.keepAccountKey("bob", keyOf("k1"), 5);
+        expect({ members: members(), signed: await signed("k1") }).toEqual({ members: { id, account: "bob", chain: hex(CHAIN), key: expect.any(CryptoKey), epoch: 5 }, signed: SIGNS });
+    });
+
+    /**
+     * THE RECORD UNDER THE K1 KEY'S ID IS REMOVED IN A TRANSACTION OF ITS OWN, by the store's own delete, as a sign-out
+     * removes it (`forgetAccountKey`): STARTED, ONCE, AS THE RECORD IS ABOUT TO BE READ, so that it has its turn right
+     * after the transaction that reads. Whether it was started, once it is done.
+     */
+    const removedAsItIsRead = () => {
+        let removal: Promise<unknown> | undefined;
+        onRead = (at) => {
+            if (at === id) removal ??= store.deleteRecord(id);
+        };
+        return async () => {
+            await removal;
+            onRead = undefined;
+            return removal !== undefined;
+        };
+    };
+
+    it("A NAME COMES OFF A KEY (`dropBroughtKey`), bob's own record that was brought in for carol too, AND THE RECORD IS REMOVED RIGHT AFTER IT WAS READ for carol's name to come off: no record is under the id afterwards", async () => {
+        await keystore.keepAccountKey("bob", keyOf("k1"), 3);
+        await keystore.keepBroughtKey("carol", pem, 4);
+        const removed = removedAsItIsRead();
+        await keystore.dropBroughtKey("carol", idOfPrivate(keyOf("k1")));
+        expect({ removed: await removed(), kept: rows.has(id), signed: await signed("k1") }).toEqual({ removed: true, kept: false, signed: NO_KEY });
+    });
+
+    it("THE SAME OVER A KEY THAT IS NO ACCOUNT'S OWN, brought in for carol and for dave, as carol's name comes off: no record is under the id afterwards", async () => {
+        await keystore.keepBroughtKey("carol", pem, 4);
+        await keystore.keepBroughtKey("dave", pem, 6);
+        const removed = removedAsItIsRead();
+        await keystore.dropBroughtKey("carol", idOfPrivate(keyOf("k1")));
+        expect({ removed: await removed(), kept: rows.has(id), signed: await signed("k1") }).toEqual({ removed: true, kept: false, signed: NO_KEY });
+    });
+
+    it("NO RECORD IS UNDER THE ID WHEN THE KEEP READS, and an account's own key is kept under it (`keepAccountKey`) while the key handed in is being sealed: the keep fails in the same words, and the record is the very row that was written meanwhile, and signs", async () => {
+        let written: unknown;
+        whileSealing(async () => {
+            await keystore.keepAccountKey("bob", keyOf("k1"), 3);
+            written = rows.get(id);
+        });
+        expect({ ended: await ending(keystore.keepGivenKey(pem)), same: rows.get(id) === written, signed: await signed("k1") }).toEqual({ ended: REFUSED, same: true, signed: SIGNS });
+    });
+
+    it("THE RECORD UNDER THE ID IS SEALED ANEW while the key handed in is being sealed (the account's own key is kept again, under a new key of the record's own): the keep fails in the same words, and the record is the very row that was written meanwhile, and signs", async () => {
+        await keystore.keepAccountKey("bob", keyOf("k1"), 3);
+        let written: unknown;
+        whileSealing(async () => {
+            await keystore.keepAccountKey("bob", keyOf("k1"), 4);
+            written = rows.get(id);
+        });
+        expect({ ended: await ending(keystore.keepGivenKey(pem)), same: rows.get(id) === written, signed: await signed("k1") }).toEqual({ ended: REFUSED, same: true, signed: SIGNS });
+    });
+
+    it("A RECORD WHOSE NONCE IS NO BYTES (no build writes one), and nothing is written under the id while the key handed in is being sealed: it is still the one that was read, the keep writes over it, and the key signs", async () => {
+        await originKey();
+        rows.set(id, { id, iv: "no bytes", data: new Uint8Array(48) });
+        expect({ ended: await ending(keystore.keepGivenKey(pem)), signed: await signed("k1") }).toEqual({ ended: { answered: idOfPrivate(keyOf("k1")) }, signed: SIGNS });
     });
 });
 
