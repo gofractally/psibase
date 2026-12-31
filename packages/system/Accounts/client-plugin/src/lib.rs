@@ -1186,7 +1186,7 @@ async fn answer_entry(row: AskedEntry, allow: bool, always: bool) -> Result<()> 
 }
 
 psibase_client_plugin::export! {
-    contract: 4,
+    contract: 6,
     interfaces: [api::api::Tag],
     tables: [Asked, Trusted, AskedEntry, TrustedEntry],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
