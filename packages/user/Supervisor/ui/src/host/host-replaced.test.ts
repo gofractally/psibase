@@ -50,6 +50,8 @@ const smallest = (): Uint8Array => {
 
 type Reply = { id: number; method: string; value: unknown };
 const APP = "market";
+/** Another app, where a test has two: a call, a let-go, a page and a record are `APP`'s where it names no app. */
+const OTHER = "tokens";
 /** A query text that cannot be made ready, where the host has a compiler (`made({ compiler: true })`). */
 const UNREADY = "{ unready }";
 
@@ -147,15 +149,15 @@ const made = ({ compiler = false } = {}) => {
         plugin.heard?.(reply);
     };
     let last = 100;
-    /** The plugin makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
-    const call = (method: string, args: unknown) => {
+    /** The plugin of `app` makes a host call, OF ITS OWN ACCORD (no page's call is at its root: `root` 0). */
+    const call = (method: string, args: unknown, app = APP) => {
         const id = ++last;
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
-    /** The plugin dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
-    const dropped = (id: number) =>
-        inner.hostCall({ id, from: APP, app: APP, origin: APP, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+    /** The plugin of `app` dropped the stream of call `id`, as the broker says it: a notification with the call's own id. */
+    const dropped = (id: number, app = APP) =>
+        inner.hostCall({ id, from: app, app, origin: app, root: 0, notification: true, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
     /** The plugin answers the page's live query `request` (the broker's number of it) with `answer`, as of `block`. */
     const shows = (request: number, block: number, answer: Uint8Array) =>
         inner.process({ ...nothing, error: null, request: 0, outside: [{ to: `${APP}/view`, from: APP, inReplyTo: request, method: "next", json: "null", live: { block, pending: false, followed: true, answer } }] } as unknown as Outcome);
@@ -181,10 +183,10 @@ const made = ({ compiler = false } = {}) => {
     const answers = (sub: number, block: number, text: string) => said({ type: "result", sub, block, status: 200, body: new TextEncoder().encode(text) });
     /** THE NODE TELLS OF A HEAD: the block's own event, which the socket's own listener hears and hands the host. */
     const head = (block: number) => said({ type: "events", sub: 0, block, time: HEAD_TIME + block, bodies: [blockEventBody(block)] });
-    /** A page of the app, attached, that keeps what it is sent. */
-    const page = async () => {
+    /** A page of `app`, attached, that keeps what it is sent. */
+    const page = async (app = APP) => {
         const got: Payload[] = [];
-        const channel: Channel = channelOf({ app: APP, page: true, send: (payload) => void got.push(payload) });
+        const channel: Channel = channelOf({ app, page: true, send: (payload) => void got.push(payload) });
         host.attach(channel);
         await turns();
         return { channel, got, lives: () => got.filter((p) => p.kind === "live") };
@@ -398,11 +400,11 @@ describe("a subscription that came to nothing and that its plugin did not let go
 describe("what ends an app's record of subscriptions that came to nothing", () => {
     const DAY = 24 * 60 * 60_000;
     /**
-     * The app's record as the host holds it (host.ts `failedSubs`): its count, how many of its row were short-lived,
+     * The record of `app` as the host holds it (host.ts `failedSubs`): its count, how many of its row were short-lived,
      * when it was last made (ms after `since`), and whether a moment has passed its calls on. "none": there is none.
      */
-    const record = (h: Made, since: number) => {
-        const kept = (h.host as unknown as { failedSubs: Map<string, { count: number; at: number; passed?: true; short: number }> }).failedSubs.get(APP);
+    const record = (h: Made, since: number, app = APP) => {
+        const kept = (h.host as unknown as { failedSubs: Map<string, { count: number; at: number; passed?: true; short: number }> }).failedSubs.get(app);
         return kept ? { count: kept.count, short: kept.short, at: kept.at - since, passed: kept.passed === true } : "none";
     };
     /** The calls that are held now (host.ts `held`), by their numbers. */
@@ -565,5 +567,38 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
         await h.pass(KEPT_MS);
         h.head(11);
         expect(record(h, at)).toEqual({ count: 1, short: 0, at: 0, passed: false });
+    });
+
+    // TWO APPS (the socket follows one query of EACH: events.ts `subscribe`, by the service's name). The node
+    // refuses the app's subscription and its plugin asks again: its record, and a held call. ANOTHER APP's list is
+    // answered and let go of at once (a record of its own), and another query of that app's is answered 1 ms later
+    // and kept: what ends a record. It ends THAT app's, and nothing of this app's.
+    it.each([
+        { way: "a head comes", ends: (h: Made, _kept: number) => h.head(11) },
+        { way: "its plugin lets go of it", ends: (h: Made, kept: number) => h.dropped(kept, OTHER) },
+    ])("AN APP'S RECORD IS ITS OWN: another app's subscription, answered after both records and kept, ends that app's record when $way and leaves this app's as it was; and this app's held call, still held, keeps only this app's record", async ({ ends }) => {
+        const h = made();
+        await h.page();
+        await h.page(OTHER);
+        h.call("subscribe", WIDER);
+        await h.up();
+        h.said({ type: "result", sub: 1, block: 10, status: 403, body: new TextEncoder().encode("permission denied") });
+        const at = h.clock();
+        const next = h.call("subscribe", WIDER);
+        const first = h.call("subscribe", LIST, OTHER);
+        await turns();
+        h.answers(3, 10, "the list");
+        h.dropped(first, OTHER);
+        const before = [record(h, at), record(h, at, OTHER), held(h)];
+        await h.pass(1);
+        const kept = h.call("subscribe", WIDER, OTHER);
+        await turns();
+        h.answers(4, 10, "the list and my orders");
+        await h.pass(KEPT_MS);
+        ends(h, kept);
+        expect([before, [record(h, at), record(h, at, OTHER), held(h)]]).toEqual([
+            [{ count: 1, short: 0, at: 0, passed: false }, { count: 1, short: 1, at: 0, passed: false }, [next]],
+            [{ count: 1, short: 0, at: 0, passed: false }, "none", [next]],
+        ]);
     });
 });
