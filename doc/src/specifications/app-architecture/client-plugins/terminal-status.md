@@ -209,7 +209,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   which apps' updates are on hold, that the command has no answer, and that the next
   command asks again, not sooner than the wait. Where a transaction that command sent was
   answered as applied, one more sentence says so. It does not wait for its request's time,
-  and nothing is scheduled. ON ITS WAY, and waited for: every call to the host that is open
+  and nothing is scheduled. ITS REQUEST IS WITHDRAWN BEFORE IT ENDS THERE, as a view's that
+  the view lets go of: the broker keeps nothing of it, what still comes for it is dropped,
+  and the plugin that served it is told that nobody waits for it (`cancel`), in the same
+  turn. ON ITS WAY, and waited for: every call to the host that is open
   and is neither a plugin's own clock (`sleep`, `wake_at`) nor a subscription (a read, a
   transaction, a question, a file); a subscription for which the node is still asked
   something first, and one that was sent and has no answer yet, while its socket stands or

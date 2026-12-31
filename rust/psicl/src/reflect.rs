@@ -104,7 +104,13 @@ impl Plugin {
             // has a bar to say so, and waiting for the request's time
             // would say nothing ([`Driver::not_live`]). The next command
             // is the moment that asks again.
+            // ITS REQUEST IS WITHDRAWN BEFORE IT ENDS, as a view's that
+            // the view lets go of (`views.rs`): the broker keeps nothing
+            // of it, what still comes for it is dropped, and the plugin
+            // that serves it is told that nobody waits for it.
             if let Some(words) = driver.not_live(id) {
+                driver.broker.cancel_as(&view_address(&self.service), id);
+                driver.settle();
                 bail!("{words}");
             }
             // (Until something comes, or a time somebody set: the answer
@@ -616,34 +622,72 @@ pub(crate) mod tests {
         query: &'static str,
         answers: Answers,
     ) -> impl psibase_broker::ModuleIo + 'static {
+        keeps_up_and_tells(asks, query, answers, Met::default())
+    }
+
+    /// WHAT A PLAYED PLUGIN THAT KEEPS ITS SUBSCRIPTION UP MET OF COMMANDS
+    /// ([`keeps_up_and_tells`]), each by its request's number as the
+    /// plugin was given it, in the order it happened: the commands it was
+    /// asked; those of them it was told that nobody waits for any more
+    /// (the host's `cancel`); and those it answered.
+    #[derive(Clone, Default)]
+    struct Met {
+        asked: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+        withdrawn: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+        answered: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+    }
+
+    /// [`keeps_up_as`], and what the plugin meets of commands is written
+    /// into `met`. A COMMAND IT IS TOLD NOBODY WAITS FOR ANY MORE IS
+    /// ANSWERED NO MORE: it leaves those that wait for the subscription.
+    fn keeps_up_and_tells(
+        asks: fn(u64, u64, &str) -> psibase_client_plugin::envelope::Envelope,
+        query: &'static str,
+        answers: Answers,
+        met: Met,
+    ) -> impl psibase_broker::ModuleIo + 'static {
         use crate::driver::tests::{its_answer_to, Acting};
-        use psibase_client_plugin::envelope::NEXT;
+        use psibase_client_plugin::envelope::{CANCEL, NEXT};
         // Its last request; the request its subscription is; whether that
         // one was answered; and the commands that wait for it.
         let (mut number, mut sub, mut live) = (200u64, None::<u64>, false);
         let mut waiting: Vec<u64> = Vec::new();
         Acting::of(move |instance, heard| {
             let mut says = Vec::new();
+            let answer = |request: u64| {
+                met.answered.borrow_mut().push(request);
+                its_answer_to(instance, request)
+            };
             let subscribes = match (heard.in_reply_to, heard.method.as_str()) {
                 (None, "poke") => sub.is_none(),
-                (None, "other") => match answers {
-                    Answers::Never => false,
-                    Answers::WhenLive if !live => {
-                        waiting.push(heard.request);
-                        sub.is_none()
+                (None, "other") => {
+                    met.asked.borrow_mut().push(heard.request);
+                    match answers {
+                        Answers::Never => false,
+                        Answers::WhenLive if !live => {
+                            waiting.push(heard.request);
+                            sub.is_none()
+                        }
+                        _ => {
+                            says.push(answer(heard.request));
+                            false
+                        }
                     }
-                    _ => {
-                        says.push(its_answer_to(instance, heard.request));
-                        false
+                }
+                // Nobody waits for a command any more: it is not answered.
+                (None, CANCEL) => {
+                    if let Ok(request) = psio::from_pssz::<u64>(&heard.body) {
+                        met.withdrawn.borrow_mut().push(request);
+                        waiting.retain(|waits| *waits != request);
                     }
-                },
+                    false
+                }
                 // Its subscription failed, or ended: it asks again at once.
                 (of, ERROR) if of.is_some() && of == sub => true,
                 // Its subscription's answer.
                 (of, NEXT) if of.is_some() && of == sub => {
                     live = true;
-                    let answered = waiting.drain(..);
-                    says.extend(answered.map(|request| its_answer_to(instance, request)));
+                    says.extend(waiting.drain(..).map(&answer));
                     false
                 }
                 _ => false,
@@ -667,12 +711,27 @@ pub(crate) mod tests {
     /// is answered as a command's run is. (The market, which the driver of
     /// these tests comes with, has a view at the one terminal.)
     fn a_bank(name: &str, answers: Answers) -> crate::driver::tests::Live {
+        a_bank_that_tells(name, answers).0
+    }
+
+    /// [`a_bank`], and what its plugin meets of commands ([`Met`]).
+    fn a_bank_that_tells(name: &str, answers: Answers) -> (crate::driver::tests::Live, Met) {
         let mut m = crate::driver::tests::Live::of(name, "alice", false);
         m.live();
-        let bank = keeps_up(ACCOUNTS, answers);
+        let met = Met::default();
+        let asks = crate::driver::tests::a_subscription_to;
+        let bank = keeps_up_and_tells(asks, ACCOUNTS, answers, met.clone());
         m.driver.broker.add_plugin("bank", Box::new(bank));
         m.driver.settle();
-        m
+        (m, met)
+    }
+
+    /// Every request that is open in the broker, and how many of them
+    /// are calls to the host: where the two are the same, NO REQUEST TO A
+    /// PLUGIN IS OPEN.
+    fn open(m: &crate::driver::tests::Live) -> (usize, usize) {
+        let broker = &m.driver.broker;
+        (broker.open_requests(), broker.open_host_calls().len())
     }
 
     /// [`a_bank`], AND THE MARKET'S SUBSCRIPTION WAS REFUSED AND ITS
@@ -799,11 +858,15 @@ pub(crate) mod tests {
     /// second later is a moment inside the wait: nothing is passed on, and
     /// it ends in the words. A command after the wait is the moment that
     /// passes the held one on: the node answers it, the plugin answers
-    /// the command. THE FAULT: a command that does not look: inside the
-    /// wait it waits on for an answer nothing brings.
+    /// the command. AND THE COMMAND THAT ENDED WAS WITHDRAWN: the plugin
+    /// was told that nobody waits for the first, and it answers ONE
+    /// command, the second. THE FAULTS: a command that does not look:
+    /// inside the wait it waits on for an answer nothing brings; and a
+    /// command that ends at the hold and leaves its request standing: the
+    /// plugin is told nothing and answers both.
     #[tokio::test]
     async fn the_next_command_inside_the_wait_ends_in_the_words_and_one_after_it_is_answered() {
-        let mut m = a_bank("command-next", Answers::WhenLive);
+        let (mut m, met) = a_bank_that_tells("command-next", Answers::WhenLive);
         poked(&mut m, "bank");
         m.refuses(1);
         m.sent();
@@ -828,14 +891,117 @@ pub(crate) mod tests {
             &mut events
         )))
         .await;
+        // (The two commands, as the plugin was given them.)
+        let asked = met.asked.borrow().clone();
+        let (first, second) = asked.split_at(asked.len().min(1));
         assert_eq!(
-            (inside, asked_inside, after, m.sent()),
             (
-                not_live("bank"),
-                lines(&[]),
-                Some(Ok("null".to_string())),
-                lines(&["ask 2 { accounts }"])
+                (inside, asked_inside, after, m.sent()),
+                asked.len(),
+                met.withdrawn.borrow().as_slice(),
+                met.answered.borrow().as_slice()
+            ),
+            (
+                (
+                    not_live("bank"),
+                    lines(&[]),
+                    Some(Ok("null".to_string())),
+                    lines(&["ask 2 { accounts }"])
+                ),
+                2,
+                first,
+                second
             )
+        );
+    }
+
+    /// A COMMAND THAT ENDS AT THE HOLD LEAVES NO REQUEST OF ITS OWN IN THE
+    /// BROKER. The bank's subscription was refused and its next one is
+    /// held: that call to the host is the one request that is open. A
+    /// command inside the wait ends in the words; the same sent again
+    /// ends in them too. After each, what the broker holds is what it
+    /// held before: the held call, and no request to a plugin. THE FAULT:
+    /// a command that ends at the hold and leaves its request standing:
+    /// one more is open after each.
+    #[tokio::test]
+    async fn a_command_that_ends_at_the_hold_leaves_no_request_of_its_own_in_the_broker() {
+        let mut m = a_bank("command-withdrawn", Answers::WhenLive);
+        poked(&mut m, "bank");
+        m.refuses(1);
+        let before = open(&m);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        m.pass(1000);
+        let first = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        let after_one = open(&m);
+        let again = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        assert_eq!(
+            ((first, after_one), (again, open(&m)), before),
+            (
+                (not_live("bank"), (1, 1)),
+                (not_live("bank"), (1, 1)),
+                (1, 1)
+            )
+        );
+    }
+
+    /// WHAT THE PLUGIN DOES WHEN IT IS TOLD IS DONE BEFORE THE COMMAND
+    /// ENDS. The bank's plugin, played, lets go of its subscription when
+    /// it is told that nobody waits for a command. Its subscription was
+    /// refused and its next one is held; a command inside the wait ends
+    /// in the words. By then the held call is let go of too: nothing is
+    /// open in the broker. THE FAULT: the plugin told, and what it sends
+    /// in the same turn left for a later step of the driver: the held
+    /// call is still open when the command has ended.
+    #[tokio::test]
+    async fn what_a_plugin_does_when_its_command_is_withdrawn_is_done_before_the_command_ends() {
+        use crate::driver::tests::{a_subscription_to, to_the_host, Acting, Live};
+        use psibase_client_plugin::envelope::CANCEL;
+        let mut m = Live::of("command-withdrawn-turn", "alice", false);
+        m.live();
+        // (Its last request: its subscription, made when it is poked and
+        // again when one fails.)
+        let mut number = 200u64;
+        let bank = Acting::of(move |instance, heard| {
+            let its_own = psio::to_pssz(&number);
+            match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "poke") | (Some(_), ERROR) => {
+                    number += 1;
+                    vec![a_subscription_to(instance, number, ACCOUNTS)]
+                }
+                (None, CANCEL) => vec![to_the_host(instance, None, 0, CANCEL, its_own)],
+                _ => Vec::new(),
+            }
+        });
+        m.driver.broker.add_plugin("bank", Box::new(bank));
+        m.driver.settle();
+        poked(&mut m, "bank");
+        m.refuses(1);
+        let before = open(&m);
+        let plugin = plugin_of("bank");
+        let mut events = VecDeque::new();
+        let ended = at_once(std::pin::pin!(plugin.call(
+            &mut m.driver,
+            "other",
+            r#"{"x":7}"#,
+            &mut events
+        )))
+        .await;
+        assert_eq!(
+            (before, ended, open(&m)),
+            ((1, 1), not_live("bank"), (0, 0))
         );
     }
 
