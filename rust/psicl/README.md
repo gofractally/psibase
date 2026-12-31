@@ -160,14 +160,16 @@ another network; psicl itself calls, there, only that network's own
 ## Build
 
 ```sh
-rust/psicl/dev-build.sh            # psicl + the tokens modules + the echo test plugin -> /tmp/psicl-dev
+rust/psicl/dev-build.sh            # psicl and vault.wasm beside it, in cargo's target; the modules it is tried with -> $TMPDIR/psicl-dev (/tmp/psicl-dev where TMPDIR is not set)
 ```
 
-(`TARGET` chooses where cargo builds; the tree needs `external/psio`.)
+(`TARGET` chooses where cargo builds, by default `build/psicl-dev-target` in
+the tree; the tree needs `external/psio`.)
 
-On this line (the base) `dev-build.sh` cannot run as it is: it builds the
-modules of `www` and `contacts`, and this tree has no such crates. Its head
-says so, and when it is turned.
+`dev-build.sh` builds only crates this tree has, and this tree has no crates
+of `www` or `contacts`: no module of either is in what it lays out. Its head
+lists what it lays out, and names the scripts under `tests/` that this does
+not serve.
 
 ## Test
 
@@ -722,7 +724,7 @@ with `external/psio` present (the CMake configure fetches it) and the rust targe
 ```
 cargo build --release --manifest-path rust/Cargo.toml -p psicl          # no features
 cargo test  --release --manifest-path rust/Cargo.toml -p psicl -p psibase_client_plugin -p psibase_broker -p psibase_vault
-TARGET=$PWD/build-psicl rust/psicl/dev-build.sh /tmp/psicl-dev          # psicl, vault.wasm beside it, and the modules the tests load
+TARGET=$PWD/build-psicl rust/psicl/dev-build.sh /tmp/psicl-dev          # psicl, vault.wasm beside it, and the modules it lays out (none of `www`)
 # Against a node. $NODE holds ./psinode, ./rust/release/psibase and ./share/psibase/packages
 # (a build directory of this repository has them); --tcp needs PSIBASE_CA, the directory of
 # the certificate authority tools/page-load/boot-chain.sh is given. No display is needed: the pty
@@ -737,8 +739,8 @@ PSICL_PORT=8777 PSICL_CHAIN=/tmp/psicl-test-chain PSICL_PRIVATE=1 python3 rust/p
 (`pty_test.py` uses `ps -o tty=`, `ps -o stat=` and `pgrep -P`, which procps has; Python 3.9
 or later for `os.pidfd_open`.)
 
-(On this line, the base, `dev-build.sh` and the two scripts of that block cannot run: see
-"Test".)
+(On this line, the base, the two scripts of that block cannot run: see "Test". Both refuse
+to start without the two modules of `www`, and `dev-build.sh` makes none here.)
 
 ## The broker process (stage 1 of "the terminal's host is a process of its own")
 
