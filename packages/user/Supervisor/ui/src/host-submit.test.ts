@@ -12,6 +12,7 @@ import { transactionBytes } from "@psibase/common-lib";
 import { type SigningHead, readSigningHead } from "@psibase/common-lib/tapos";
 
 import * as psio from "../../../../../external/psio/js/src/index";
+import { accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import { recordRequest } from "./auth-record";
 import { idbBackground } from "./host/background-store";
 import type { Evidence } from "./host/consent";
@@ -728,7 +729,13 @@ describe("Supervisor.hostSubmit", () => {
 
     describe("EVIDENCE (a plugin's `submit_with`)", () => {
         const BRIDGE = "http://bridge.psibase.localhost:8080";
-        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({ verifyService, claim, proof, by });
+        /** A piece written by name, as the host holds it: the verify service (an account, or `app+255`) and who attached it, each by its number. */
+        const piece = (verifyService = "bridgev", claim = Uint8Array.of(7, 7), proof = Uint8Array.of(9, 9, 9), by = "bridge"): Evidence => ({
+            verifyService: accountNumberFromString(verifyService),
+            claim,
+            proof,
+            by: accountNumberFromString(by),
+        });
         /**
          * The chain, as the list's requests see it (host/verifiers.ts): `own` owns the app
          * `bridge` and installed a package that lists it with `bridgev`, which `own` still owns
@@ -1025,7 +1032,7 @@ describe("Supervisor.hostSubmit", () => {
             chain(true, () => {
                 if (changed) return;
                 changed = true;
-                evidence[0].verifyService = "evilv";
+                evidence[0].verifyService = accountNumberFromString("evilv");
                 evidence[0].claim[0] = 0xff;
                 evidence[0].proof = new Uint8Array(300000);
                 evidence.push(piece("verify-k1"));

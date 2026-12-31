@@ -1985,8 +1985,8 @@ export class ClientHost {
                 // The host adds AFTER them and nowhere else, so place i of the broker's list is place i of the transaction
                 // that is pushed: the places the broker names (`Submit.own`) need no shifting (./answers.ts `ownAnswers`).
                 const handed = actions.length;
-                // WHAT THE CHECK STILL READS AS A NAME (./consent.ts: `under`, a joined service, a piece's verify service
-                // and who attached it) is handed to it as THE TEXT OF THE RECORD'S NUMBER, by the tree's one codec. The
+                // WHAT THE CHECK STILL READS AS A NAME (./consent.ts: `under`, a joined service) is handed to it as THE
+                // TEXT OF THE RECORD'S NUMBER, by the tree's one codec. The
                 // page's own app, and a sub-account of it, is written with the page's own name, which is this host's
                 // (the page's origin) and not the record's: the same text for a name its number spells, and the only
                 // name there is for one numbered by a hash. Every other number with no spelling is its `#` text, which
@@ -1997,7 +1997,8 @@ export class ClientHost {
                 // (How a joined service was allowed, as the library numbers it: 1 once, 2 standing. Another number is
                 // handed on as its digits, which the check knows as no way.)
                 const how = (allowed: number) => (allowed === 1 ? "once" : allowed === 2 ? "standing" : String(allowed));
-                // The evidence, if the plugin's `submit_with` carries any, in the record's order.
+                // The evidence, if the plugin's `submit_with` carries any, in the record's order: each verify service
+                // and who attached each piece BY THEIR NUMBERS, as the record holds them and as the check reads them.
                 let evidence: Evidence[] | undefined;
                 const pieces = record.submit.evidence;
                 if (pieces !== null && pieces.length > 0) {
@@ -2005,7 +2006,7 @@ export class ClientHost {
                     // Evidence nobody is said to have attached is refused here, not signed without it.
                     const by = record.submit.evidenceBy;
                     if (by === null || by.length !== pieces.length) return this.fail(id, failure("host", "evidence: who attached each piece is not said"));
-                    evidence = pieces.map((piece, i) => ({ verifyService: written(piece.verifyService), claim: piece.claim, proof: piece.proof, by: written(by[i]) }));
+                    evidence = pieces.map((piece, i) => ({ verifyService: piece.verifyService, claim: piece.claim, proof: piece.proof, by: by[i] }));
                 }
                 const request: SubmitRequest = {
                     actions,

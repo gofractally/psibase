@@ -141,13 +141,22 @@
 // that will be signed); and its verify service is on THE HOST'S list for
 // THE APP WHOSE PLUGIN ATTACHED IT (`by`; `stores.verifiers`: read from the
 // chain with nothing the plugin said; ./verifiers.ts) and is not one of the
-// chain's KEY VERIFIERS, whatever that list says. WHAT A PIECE NAMES is an
-// account's literal name, or an app's name and `+255`: that app's VALIDATOR
-// (gofractally/psibase#2954; the broker's `valid_verifier`), no other
-// sub-account and no other spelling; and a validator is named only by ITS
-// OWN app's plugin (`by`), whatever a list says, as the broker holds it
-// (`anothers_validator`). The list's entry for it is that same text, the
-// app's name and `+255`, and the two are compared as texts. `by` is the
+// chain's KEY VERIFIERS, whatever that list says. WHAT A PIECE NAMES is a
+// NUMBER, as the broker's record holds it, and so is who attached it: an
+// account, or an account's sub-account 255, which is that app's VALIDATOR
+// (gofractally/psibase#2954), and no other sub-account; and its primary is
+// the number of the app whose plugin attached the piece, or a number that
+// spells an app's name (`mayName`; the broker's `valid_verifier`, the same
+// sentence). A primary whose number spells no name and is not the
+// attaching app's own is refused, listed or not: an app names its own
+// account and its own validator whatever its name is, and nobody else's
+// that the number does not spell. A validator is named only by ITS OWN
+// app's plugin (`by`), whatever a list says, as the broker holds it
+// (`anothers_validator`). The list's entries are an app's accounts as
+// ./verifiers.ts writes them (a name, or a name and `+255`); each is
+// numbered once for the check, and a piece and an entry are compared as
+// NUMBERS. WHO ATTACHED a piece is an app the check can name: a number that
+// spells an app's name, or the number of the page's own app. `by` is the
 // page's own app for the plugin's own `submit_with`; for a piece another
 // app's plugin attached to the page's app's shared transaction (`tx_prove`)
 // it is that plugin's app: it brings only what its own package's verify
@@ -242,7 +251,7 @@
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
+import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { checkerAccounts } from "../../../../CommonApi/common/packages/common-lib/src/verifier";
 import { hashText } from "../stored-checker";
 import type { OwnKeys } from "./app-keys";
@@ -253,14 +262,13 @@ import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, KEY_ROOTS_NUMBER, PUBLISH_ACCOU
 
 /**
  * One piece of evidence as the host hands it on from the broker's record (`Submit.evidence`,
- * psibase_client_plugin::host::Evidence): the verify service by its name (the text of the
- * record's number, as host.ts writes it for this check), the claim, the proof; and `by`,
- * the app whose plugin attached the piece, written the same way
- * (`Submit.evidence_by`: the submitting plugin's own app for `submit_with`,
- * the attaching plugin's for `tx_prove`). `by` is the broker's word, as
- * `under` and `opener` are.
+ * psibase_client_plugin::host::Evidence): the verify service BY ITS ACCOUNT'S NUMBER, as the
+ * record holds it, the claim, the proof; and `by`, the NUMBER of the app whose plugin
+ * attached the piece (`Submit.evidence_by`: the submitting plugin's own app for
+ * `submit_with`, the attaching plugin's for `tx_prove`). `by` is the broker's word, as
+ * `under` and `opener` are. Neither number is turned into a name on the way to the check.
  */
-export type Evidence = { verifyService: string; claim: Uint8Array; proof: Uint8Array; by: string };
+export type Evidence = { verifyService: bigint; claim: Uint8Array; proof: Uint8Array; by: bigint };
 
 // EVIDENCE BOUNDS: psibase_client_plugin::host `MAX_EVIDENCE`, `MAX_PROOF`,
 // `MAX_PROOFS_TOTAL`, `MAX_CLAIM` (rust/psibase_client_plugin/src/host.rs,
@@ -332,20 +340,34 @@ export const signerClaim = (piece: Checked["evidence"][number]): { checker: Uint
  * nowhere in this package; a type the table gains is here with it. No
  * evidence NAMES one, whatever a package lists. `verify-bls` is not among
  * them ON PURPOSE: it checks no account's key, and an app may prove a BLS
- * signature as evidence. NAMES ONLY: a claim's verifier is never compared
- * with these accounts' numbers. Which claim is a key's is known by the hash
- * it carries (`Checked.keyHashes`, ./key-ids.ts).
+ * signature as evidence. ACCOUNTS ONLY: a CLAIM's verifier (a hash) is never
+ * compared with these accounts' numbers. Which claim is a key's is known by
+ * the hash it carries (`Checked.keyHashes`, ./key-ids.ts).
  */
 export const KEY_VERIFIERS: readonly string[] = checkerAccounts();
-const keyVerifier = (service: string) => KEY_VERIFIERS.includes(service);
+/**
+ * The number of a name WRITTEN ON A LIST OF THIS FILE, made once, when the module loads. A name that gives no number,
+ * or whose number does not give the name back, is no entry of a list: THE MODULE DOES NOT LOAD.
+ */
+const listed = (name: string): bigint => {
+    const number = accountNumber(name);
+    if (number === undefined || accountName(number) !== name) throw new Error(`consent: ${JSON.stringify(name)} stands on a list and is not an account's spelled name`);
+    return number;
+};
+/** The same accounts BY NUMBER: what a piece's verify service, a number, is compared with. */
+const KEY_VERIFIER_NUMBERS: readonly bigint[] = KEY_VERIFIERS.map(listed);
+const keyVerifier = (service: bigint) => KEY_VERIFIER_NUMBERS.includes(service);
 
 /**
  * How an app's VALIDATOR is written after the app's name (gofractally/psibase#2954): an app folder's
  * validator (`"+255"` in its `psibase.json`) is the code of the app's sub-account 255, and a sub-account is its primary's name, `+` and
  * its number. The broker's `VALIDATOR_SUFFIX` (rust/psibase_broker/src/broker.rs), to the letter: `<app>+255` is the
- * text a plugin's piece names, and the text of the entry on the host's list (./verifiers.ts).
+ * text of the entry on the host's list (./verifiers.ts). A plugin's piece names the same account BY ITS NUMBER, whose
+ * sub-account is `VALIDATOR_SUB`.
  */
 export const VALIDATOR_SUFFIX = "+255";
+/** The same as a number: the sub-account an app's validator is (the broker's `VALIDATOR_SUB`). */
+const VALIDATOR_SUB = 255n;
 
 /** Why evidence is out of bounds, in the contract's words; undefined: within them. */
 export const evidenceOutOfBounds = (evidence: Evidence[]): string | undefined => {
@@ -411,7 +433,9 @@ export type ConsentStores = {
      * says NOW (./verifiers.ts `readVerifiers`: nothing in it is the
      * plugin's word); undefined: it could not be read. Asked only when
      * there is evidence. A place that has no such reader refuses every
-     * evidence.
+     * evidence. `app` is asked by its name, and the entries are accounts as
+     * texts (a name, or a name and `+255`): the check numbers each once and
+     * compares numbers.
      */
     verifiers?(app: string): Promise<string[] | undefined>;
     /**
@@ -460,7 +484,7 @@ export type Checked = {
      * account's number. In a place that reads no hashes (no `keyHashes`: it decides by the accounts alone, and
      * nothing that carries a claim leaves by it) 32 zero bytes stand there (`noCode`).
      */
-    evidence: { /** The verify service by its ACCOUNT'S NAME, as the plugin named it and as it was checked. */ verifyService: string; claim: PackedClaim; proof: Uint8Array }[];
+    evidence: { /** The verify service by its ACCOUNT'S NUMBER, as the plugin's piece named it and as it was checked. */ verifyService: bigint; claim: PackedClaim; proof: Uint8Array }[];
     /**
      * THE HASHES A KEY'S CLAIM MAY CARRY, as THIS check read them (`ConsentStores.keyHashes`;
      * gofractally/psibase#3275), each as its text: the 64 hex digits, in small letters, of a claim's verifier as
@@ -532,17 +556,28 @@ const APP = appNamePattern;
 const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
 
 /**
- * The NUMBER of what a piece of evidence names as its verify service: an account's literal name; or an app's name
- * and exactly `+255`, that app's validator (the broker's `valid_verifier`). Undefined: neither. No other sub-account
- * of an app and no other spelling of this one (a leading zero, a space, upper case, a second `+`), and never the `#`
- * text of a number: what is signed for is what the piece says, to the letter.
+ * THE TEXT OF AN ACCOUNT'S NUMBER, as the codec writes it: the name it spells (with `+N` for a sub-account), or the
+ * `#` form of a number that spells none. NO COMPARE OF THE RULE IS MADE ON IT: it is what a sentence says, what a
+ * store is asked by, and what `spellsApp` asks a name of.
  */
-const verifierNumber = (name: string): bigint | undefined => {
-    if (!name.endsWith(VALIDATOR_SUFFIX)) return accountNumber(name);
-    return isApp(name.slice(0, -VALIDATOR_SUFFIX.length)) ? accountNumberFromString(name) || undefined : undefined;
+const text = (account: bigint): string => accountName(account);
+/** Whether `account` is a number that SPELLS AN APP'S NAME (`isApp`: a letter first, not `x-`, no sub-account). A number that spells no name is none. */
+const spellsApp = (account: bigint): boolean => isApp(text(account));
+/**
+ * Whether `service` is WHAT A PIECE OF EVIDENCE MAY NAME as its verify service, in a piece the plugin of the app `by`
+ * attached. By number, and the broker's sentence (`valid_verifier`): an account, or an account's sub-account
+ * `VALIDATOR_SUB` (its validator), and no other sub-account; and its primary is (a) `by` itself, or (b) a number that
+ * spells an app's name. In (a) nothing is asked of the number, two numbers are compared: an app names its own account
+ * and its own validator whatever its name is. In (b) the rule needs the name, and a number that spells none is
+ * refused, listed or not. (The null account is neither: it is no app's number and it spells nothing.)
+ */
+const mayName = (service: bigint, by: bigint): boolean => {
+    const sub = service & 0xffn;
+    const primary = service - sub;
+    return (sub === 0n || sub === VALIDATOR_SUB) && (primary === by || spellsApp(primary));
 };
-/** Whether `service` (a `verifierNumber`) is a validator and NOT `app`'s own: by number, as every account is compared (the broker's `anothers_validator`). */
-const anothersValidator = (service: bigint, app: string) => (service & 0xffn) !== 0n && service - (service & 0xffn) !== accountNumber(app);
+/** Whether `service` (what a piece may name) is a validator and NOT `by`'s own: by number, as every account is compared (the broker's `anothers_validator`). */
+const anothersValidator = (service: bigint, by: bigint) => (service & 0xffn) !== 0n && service - (service & 0xffn) !== by;
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const no = (why: string, notEntered?: NotEntered): CheckResult => ({ ok: false, why, ...(notEntered ? { notEntered } : {}) });
@@ -631,20 +666,33 @@ const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | u
 export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, stores: ConsentStores): Promise<CheckResult> => {
     try {
         const { user, page, under, confirm } = claims;
+        // THE PAGE'S OWN APP BY ITS NUMBER (a page that is no app's is refused below, and has none): the one app this
+        // check can name whose number spells no name, since the page's name is the origin's and not a number's text.
+        const own = isApp(page) ? accountNumber(page) : undefined;
+        /**
+         * How an account is SAID IN A SENTENCE AND ASKED OF A STORE: the page's own app, and a sub-account of it, by
+         * the page's own name; every other account by the text of its number. Never compared.
+         */
+        const nameOf = (account: bigint): string => {
+            const sub = account & 0xffn;
+            return account - sub === own ? `${page}${sub ? `+${sub}` : ""}` : text(account);
+        };
         // EVIDENCE IS COPIED FIRST, before the first await: every test below, and what is answered,
-        // is of these copies. (A piece that is not a name and two byte strings is refused here.)
+        // is of these copies. (A piece that is not two numbers and two byte strings is refused here.)
         const handed = claims.evidence ?? [];
         if (!Array.isArray(handed)) return no("the evidence is not a list");
         if (handed.length > MAX_EVIDENCE) return no(`evidence: a transaction carries at most ${MAX_EVIDENCE} pieces of evidence`);
         const evidence: Evidence[] = [];
         for (const piece of handed) {
             const verifyService: unknown = piece?.verifyService;
-            if (typeof verifyService !== "string") return no("evidence: a verify service is not an account");
+            if (typeof verifyService !== "bigint") return no("evidence: a verify service is not an account");
             if (!(piece.claim instanceof Uint8Array) || !(piece.proof instanceof Uint8Array)) return no("evidence: a claim and a proof are bytes");
             if (piece.proof.length > MAX_PROOF) return no(`evidence: a proof is at most ${MAX_PROOF} bytes`);
-            // WHOSE the piece is: the app whose plugin attached it. Not said: refused, not guessed.
+            // WHOSE the piece is: the app whose plugin attached it, an app this check can name: a number that spells
+            // an app's name, or the page's own app's number. Anything else (not said, an account that is no app, a
+            // number that spells no name and is not the page's): refused, not guessed.
             const by: unknown = piece?.by;
-            if (typeof by !== "string" || !isApp(by)) return no("evidence: who attached a piece is not said");
+            if (typeof by !== "bigint" || !(spellsApp(by) || by === own)) return no("evidence: who attached a piece is not said");
             evidence.push({ verifyService, claim: piece.claim.slice(), proof: piece.proof.slice(), by });
         }
         const sender = user ? accountNumber(user) : undefined;
@@ -764,25 +812,30 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (evidence.length === 0) return [];
             const out = evidenceOutOfBounds(evidence);
             if (out) return `evidence: ${out}`;
-            const services = evidence.map((piece) => verifierNumber(piece.verifyService));
-            if (services.some((s) => s === undefined)) return "evidence: a verify service is not an account";
+            // WHAT A PIECE MAY NAME, by number (`mayName`), in the broker's words: the account is said by the text of its number.
+            for (const piece of evidence)
+                if (!mayName(piece.verifyService, piece.by))
+                    return `evidence: ${JSON.stringify(text(piece.verifyService))} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)`;
             if (evidence.some((piece) => keyVerifier(piece.verifyService))) return "evidence: a key verifier checks signatures, not evidence";
             // WHOSE LIST: the app whose plugin ATTACHED the piece (`by`), which is the page's own app for
             // `submit_with` and may be another's for a piece attached to a shared transaction (`tx_prove`:
             // bridge's page, bridge's action, relay's plugin attaching relay's own package's verifier). The
-            // ACTIONS are judged apart, by the branch. Each list is read once.
-            const lists = new Map<string, string[] | undefined>();
-            for (const [i, piece] of evidence.entries()) {
+            // ACTIONS are judged apart, by the branch. Each list is read once, and its entries (texts, as
+            // ./verifiers.ts writes them) are numbered once, by the tree's one codec: a piece and an entry are
+            // compared as numbers. (A text that is no account's is the number of none, which no piece names.)
+            const lists = new Map<bigint, bigint[] | undefined>();
+            for (const piece of evidence) {
+                const [service, by] = [nameOf(piece.verifyService), nameOf(piece.by)];
                 // A VALIDATOR IS NAMED ONLY BY ITS OWN APP'S PLUGIN, whatever a list says: another app's is no app's to
                 // name, though one package installed both. (Nothing is asked of the chain for it.)
-                if (anothersValidator(services[i]!, piece.by)) return `evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`;
+                if (anothersValidator(piece.verifyService, piece.by)) return `evidence: ${service} is not a verify service of ${by}'s`;
                 if (!lists.has(piece.by)) {
-                    const list = stores.verifiers ? await stores.verifiers(piece.by) : undefined;
-                    lists.set(piece.by, Array.isArray(list) ? list : undefined);
+                    const list = stores.verifiers ? await stores.verifiers(by) : undefined;
+                    lists.set(piece.by, Array.isArray(list) ? list.map((entry) => accountNumberFromString(entry)) : undefined);
                 }
                 const allowed = lists.get(piece.by);
-                if (!allowed) return `evidence: the network could not be asked which verify services are ${piece.by}'s`;
-                if (!allowed.includes(piece.verifyService)) return `evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`;
+                if (!allowed) return `evidence: the network could not be asked which verify services are ${by}'s`;
+                if (!allowed.includes(piece.verifyService)) return `evidence: ${service} is not a verify service of ${by}'s`;
             }
             // THE HASH EACH CLAIM CARRIES, last: only for pieces the rule by account has passed.
             const hashes = await evidenceHashes();
@@ -812,16 +865,17 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (!stores.codeHash) return "evidence: which code a verify service holds cannot be read here";
             const keyHashes = await keyHashesNow();
             if (typeof keyHashes === "string") return keyHashes;
-            const held = new Map<string, Uint8Array>();
+            // (Each account once, by its number; the store is asked by the account's name, `nameOf`.)
+            const held = new Map<bigint, Uint8Array>();
             for (const { verifyService } of evidence) {
                 if (held.has(verifyService)) continue;
                 let hash: Uint8Array;
                 try {
-                    hash = Uint8Array.from(await stores.codeHash(verifyService));
+                    hash = Uint8Array.from(await stores.codeHash(nameOf(verifyService)));
                 } catch (e) {
                     return `evidence: ${(e as Error)?.message ?? e}`;
                 }
-                if (keyHashes.includes(hashText(hash))) return `evidence: ${verifyService} holds code that checks a key: a key's checker checks signatures, not evidence`;
+                if (keyHashes.includes(hashText(hash))) return `evidence: ${nameOf(verifyService)} holds code that checks a key: a key's checker checks signatures, not evidence`;
                 held.set(verifyService, hash);
             }
             return evidence.map((piece) => Uint8Array.from(held.get(piece.verifyService)!));

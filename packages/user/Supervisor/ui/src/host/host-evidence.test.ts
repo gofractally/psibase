@@ -209,19 +209,19 @@ describe("the broker asks which verify services an app's plugin may name (`verif
 });
 
 describe("a transaction with evidence (`submit` with the broker's `evidence`)", () => {
-    it("is handed on with its evidence, the bytes read, in the plugin's order, after the check read the chain's list", async () => {
+    it("is handed on with its evidence, the bytes read, in the plugin's order, EACH VERIFY SERVICE AND WHO ATTACHED EACH PIECE BY THE RECORD'S NUMBER, after the check read the chain's list", async () => {
         const h = made();
         h.page("bridge", 7);
         const id = h.call("submit", OWN, deposit([{ verify_service: "bridgev", claim: "0707", proof: "090909" }, { verify_service: "bridge", claim: [4, 5], proof: [] }]));
         expect((await h.answerTo(id))?.method).toBe("applied");
         expect(h.submitted).toHaveLength(1);
         expect(h.submitted[0].evidence).toEqual([
-            { verifyService: "bridgev", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" },
-            { verifyService: "bridge", claim: Uint8Array.of(4, 5), proof: new Uint8Array(0), by: "bridge" },
+            { verifyService: accountNumberFromString("bridgev"), claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: accountNumberFromString("bridge") },
+            { verifyService: accountNumberFromString("bridge"), claim: Uint8Array.of(4, 5), proof: new Uint8Array(0), by: accountNumberFromString("bridge") },
         ]);
         expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts"]);
     });
-    it("A PIECE THAT NAMES THE APP'S OWN VALIDATOR (`bridge+255`, gofractally/psibase#2954), WHOSE CODE CARRIES NO FLAG, is handed on under that name, for a person signed in by a readable and by a hashed name; where the validator has no code, nothing is handed on", async () => {
+    it("A PIECE THAT NAMES THE APP'S OWN VALIDATOR (`bridge+255`, gofractally/psibase#2954), WHOSE CODE CARRIES NO FLAG, is handed on by that account's number, for a person signed in by a readable and by a hashed name; where the validator has no code, nothing is handed on", async () => {
         const evidence = [{ verify_service: "bridge+255", claim: "0707", proof: "090909" }];
         // (Both people compared together: a fault shows each it turns.)
         const got: unknown[] = [];
@@ -238,14 +238,14 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
         expect(got).toEqual(
             USERS.map((user) => ({
                 user,
-                noFlag: ["applied", [[{ verifyService: "bridge+255", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" }]]],
+                noFlag: ["applied", [[{ verifyService: accountNumberFromString("bridge+255"), claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: accountNumberFromString("bridge") }]]],
                 noCode: ["error", expect.stringMatching(/bridge\+255 is not a verify service of bridge's/), []],
             })),
         );
     });
-    // THE FAULT: the page's own app is written by the text of its number, as every other account of the record is: an
-    // app numbered by a hash is then no app to the check, and its own evidence is refused.
-    it("AN APP NUMBERED BY A HASH keeps its own evidence: pieces its own plugin attached, naming it and its own validator, are handed on under the page's own name", async () => {
+    // THE FAULT: the check takes for an app only a number that spells an app's name, and not the page's own app's
+    // number: an app numbered by a hash is then no app to it, and its own evidence is refused.
+    it("AN APP NUMBERED BY A HASH keeps its own evidence: pieces its own plugin attached, naming it and its own validator, pass the check, which names the page's own app by the page's name, and are handed on by their numbers", async () => {
         const LONG = "an-app-with-a-long-name";
         // (Its number spells no name: the number's own text is another text than the name.)
         expect(accountName(accountNumberFromString(LONG))).toMatch(/^#/);
@@ -257,7 +257,8 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             evidence_by: [LONG, LONG],
         };
         const answer = await h.answerTo(h.call("submit", { app: LONG, origin: LONG, root: 7 }, send));
-        expect([answer?.method, h.submitted.map((s) => s.evidence?.map((piece) => [piece.verifyService, piece.by]))]).toEqual(["applied", [[[LONG, LONG], [`${LONG}+255`, LONG]]]]);
+        const [app, validator] = [accountNumberFromString(LONG), accountNumberFromString(`${LONG}+255`)];
+        expect([answer?.method, h.submitted.map((s) => s.evidence?.map((piece) => [piece.verifyService, piece.by]))]).toEqual(["applied", [[[app, app], [validator, app]]]]);
     });
     it("who attached each piece is the broker's word (`evidence_by`), as long as the evidence: not said, shorter, longer, or naming no account for a piece, nothing is handed on", async () => {
         const evidence = [{ verify_service: "bridgev", claim: "0707", proof: "090909" }, { verify_service: "bridge", claim: [4, 5], proof: [] }];
@@ -309,7 +310,7 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             [[piece("bridgev", "07".repeat(65))], /a claim is 1 to 64 bytes/],
             [Array.from({ length: 9 }, () => piece("bridgev")), /at most 8 pieces/],
             // (The number 0 is no account's: the record can hold it, and no piece may name it.)
-            [[piece(0n)], /a verify service is not an account/],
+            [[piece(0n)], /evidence: \\?"\\?" is not what a piece of evidence may name/],
             [[piece("bridge")], /could not be asked which verify services are bridge's/, false],
         ];
         for (const [evidence, why, reachable] of cases) {

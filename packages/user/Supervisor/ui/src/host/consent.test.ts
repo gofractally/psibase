@@ -268,7 +268,7 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
         expect(await check([chunk, put("home")], { ...under, shell: "home" }, { entered: { home: "alice" } })).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's$/);
     });
     it("no evidence rides on it", async () => {
-        expect(await check([chunk, put()], { ...under, evidence: [{ verifyService: "verify-eth", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "shop" }] })).toMatch(/evidence/);
+        expect(await check([chunk, put()], { ...under, evidence: [{ verifyService: n("verify-eth"), claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: n("shop") }] })).toMatch(/evidence/);
     });
     it("THE CONDITIONAL WRITE (setAppPathIf: refused by the chain where the file changed since it was read) is the same write, held to the same shape", async () => {
         const putIf = (app = "shop", path = "settings.dat", id = ID, was: string | null = ID) => act("ipfs", "setAppPathIf", packSetAppPathIf({ app: n(app), path, id, was }));

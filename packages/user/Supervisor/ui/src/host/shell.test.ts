@@ -12,7 +12,7 @@ import { type Claims, type ConsentStores, checkHostTransaction } from "./consent
 import { type Channel, ClientHost, type HostDeps, type Payload, UNKNOWN_METHOD } from "./host";
 import { type FromHost, type ToHost, memoryPorts, serveHost } from "./remote";
 import { isShell, viewOf } from "./shell";
-import { packTransaction } from "./transaction";
+import { accountNumber, packTransaction } from "./transaction";
 import { named } from "../test/named";
 
 describe("which app a channel is the view of", () => {
@@ -67,7 +67,7 @@ describe("THE CHECK for a page that names the app it shows", () => {
         expect(await check([act("bridge"), act("tokens", "transfer")], { shell: "home", page: "bridge", opener: "bridge", joined: [{ service: "tokens", how: "standing" }] }, { home: "alice" })).toBe("joined");
         // STANDING, and evidence.
         expect(await check([act("tokens", "transfer")], { shell: "home", page: "shop", opener: "tokens", under: "tokens" }, { home: "alice" })).toBe("standing");
-        expect(await check([act("bridge")], { shell: "home", page: "bridge", opener: "bridge", evidence: [{ verifyService: "verify-x", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "bridge" }] }, { home: "alice" })).toBe("own");
+        expect(await check([act("bridge")], { shell: "home", page: "bridge", opener: "bridge", evidence: [{ verifyService: accountNumber("verify-x")!, claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: accountNumber("bridge")! }] }, { home: "alice" })).toBe("own");
         // An account-control service's own page there sends its own actions, as from its own address, under the
         // dock's session (and only its own). The dock has no actions of its own.
         const guarded: string[] = [];

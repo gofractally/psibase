@@ -94,7 +94,7 @@ describe("BACKGROUND: the app's own transaction, with no page behind it, for an 
     });
 
     it("REFUSED: EVIDENCE, a transaction to be CONFIRMED, a JOINED service", async () => {
-        const piece: Evidence = { verifyService: "verify-ex", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "ex" };
+        const piece: Evidence = { verifyService: n("verify-ex"), claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: n("ex") };
         expect(await check(cancel, { evidence: [piece] })).toMatch(/^a transaction with evidence is not sent in the background$/);
         expect(await check(cancel, { confirm: true })).toMatch(/^a transaction the person would be asked about is not sent in the background$/);
         expect(await check([act("ex"), act("tokens")], { joined: [{ service: "tokens", how: "standing" }] })).toMatch(/^a transaction several apps' plugins built is not sent in the background$/);

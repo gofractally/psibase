@@ -545,8 +545,8 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
                 }),
             );
         const evidence: Evidence[] = [
-            { verifyService: "bridgev", claim: Uint8Array.of(1), proof: Uint8Array.of(2, 3), by: "bridge" },
-            { verifyService: "bridge", claim: Uint8Array.of(4, 5), proof: Uint8Array.of(6), by: "bridge" },
+            { verifyService: accountNumber("bridgev")!, claim: Uint8Array.of(1), proof: Uint8Array.of(2, 3), by: accountNumber("bridge")! },
+            { verifyService: accountNumber("bridge")!, claim: Uint8Array.of(4, 5), proof: Uint8Array.of(6), by: accountNumber("bridge")! },
         ];
         const deposit = [action("bridge", "deposit")];
         const claims = [OWN_CLAIM, { verifier: hexBytes(hashOf("bridgev")), data: Uint8Array.of(1) }, { verifier: hexBytes(hashOf("bridge")), data: Uint8Array.of(4, 5) }];
@@ -588,7 +588,7 @@ describe.skipIf(!makerBuilt)("Supervisor.hostSubmit: the host makes the transact
         it("more than the signer's bound is refused before anything is read or signed, in the same words as before", async () => {
             chain();
             const { supervisor, pushed } = supervisorOf("alice");
-            const big: Evidence[] = [{ verifyService: "bridgev", claim: Uint8Array.of(1), proof: new Uint8Array(262_145), by: "bridge" }];
+            const big: Evidence[] = [{ verifyService: accountNumber("bridgev")!, claim: Uint8Array.of(1), proof: new Uint8Array(262_145), by: accountNumber("bridge")! }];
             expect((await failure(supervisor.hostSubmit(BRIDGE, "alice", tx(deposit, { evidence: big })))).message).toMatch(/^host: evidence: a proof of 262145 bytes is more than /);
             expect([events.includes("head"), pushed.length, vault.request.mock.calls.length]).toEqual([false, 0, 0]);
         });
