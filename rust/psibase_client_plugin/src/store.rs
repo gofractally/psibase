@@ -5,7 +5,9 @@
 //! transient tables in one of these in linear memory, and a host keeps the
 //! persistent ones in one of these that it loads from and saves to a file.
 
-use crate::page::{page_of, Connection, Page};
+use crate::page::{
+    page_of, window, Connection, Page, ScanConnection, ScanEdge, ScanPage, ScanPageInfo,
+};
 use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::BTreeMap;
@@ -36,6 +38,32 @@ impl Store {
         static EMPTY: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
         page_of(self.tables.get(table).unwrap_or(&EMPTY), page, |_, row| {
             row.clone()
+        })
+    }
+
+    /// The rows a scan selects, in key order: each with its key as its
+    /// cursor, in bytes. What a host answers `table_scan` with, and what a
+    /// transient table is read by.
+    pub fn scan(&self, table: &str, page: &ScanPage) -> Result<ScanConnection> {
+        static EMPTY: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+        let window = window(self.tables.get(table).unwrap_or(&EMPTY), page)?;
+        let edges: Vec<_> = window
+            .rows
+            .into_iter()
+            .map(|(k, v)| ScanEdge {
+                node: v.clone(),
+                cursor: k.clone(),
+            })
+            .collect();
+        Ok(ScanConnection {
+            page_info: ScanPageInfo {
+                has_next_page: window.has_next_page,
+                has_previous_page: window.has_previous_page,
+                start_cursor: edges.first().map(|e| e.cursor.clone()).unwrap_or_default(),
+                end_cursor: edges.last().map(|e| e.cursor.clone()).unwrap_or_default(),
+            },
+            edges,
+            block: 0,
         })
     }
 

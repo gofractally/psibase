@@ -5,7 +5,7 @@
 use crate::call::{Call, Remote, Stream, Streaming};
 use crate::envelope::HOST;
 use crate::names::{AccountNumber, MethodNumber};
-use crate::page::{Connection, Page};
+use crate::page::{ScanConnection, ScanPage};
 use crate::store::Write;
 use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -434,7 +434,13 @@ crate::interface! {
         /// See [`dismiss_to`]. A host without it answers "no such method".
         fn dismiss_to(request: String, asker: String, back: String);
         fn table_get(table: String, key: Vec<u8>) -> Option<Vec<u8>>;
-        fn table_range(table: String, page: Page) -> Connection<Vec<u8>>;
+        /// A page of one of the calling module's persistent tables, in
+        /// key order: the rows after the key `after` or before the key
+        /// `before` (each exclusive), each with its key as its cursor.
+        /// KEYS ARE BYTES both ways: no cursor is text. (It replaced
+        /// `table_range`, whose cursors were text: one way to read a
+        /// table.) Use [`crate::Table::range`].
+        fn table_scan(table: String, page: ScanPage) -> ScanConnection;
         fn table_apply(writes: Vec<Write>) -> bool;
         // ---- the user's own files (see [`pick_files`]); a host without
         // them answers "no such method" ----

@@ -12,7 +12,7 @@
 //! together, or not at all).
 
 use crate::host;
-use crate::page::{Connection, Page};
+use crate::page::{Connection, Page, ScanPage};
 use crate::store::{Store, Write};
 use crate::{Error, Result};
 use psio::key::KeyPack;
@@ -120,13 +120,20 @@ impl<R: Row> Table<R> {
     }
 
     /// A page of the table in the order of its primary key.
+    ///
+    /// ONE WAY FOR BOTH KINDS: the page's cursors (text, the hex of keys)
+    /// become keys here, the table is scanned by keys (`table_scan` for a
+    /// persistent one: bytes to the host and bytes back), and the keys of
+    /// what came are made cursors again. A cursor that is no key's hex
+    /// fails here, and the host is asked nothing.
     pub async fn range(&self, page: Page) -> Result<Connection<R>> {
+        let scan = ScanPage::try_from(&page)?;
         let rows = if R::PERSISTENT {
-            host::proxy().table_range(R::NAME.to_string(), page).await?
+            host::proxy().table_scan(R::NAME.to_string(), scan).await?
         } else {
-            TRANSIENT.with(|s| s.borrow().range(R::NAME, &page))?
+            TRANSIENT.with(|s| s.borrow().scan(R::NAME, &scan))?
         };
-        rows.try_map(|bytes| unpack::<R>(&bytes))
+        rows.into_connection().try_map(|bytes| unpack::<R>(&bytes))
     }
 
     /// How many rows a transient table holds. (A persistent table is not
