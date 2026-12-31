@@ -133,20 +133,29 @@ const WORKER_FAILED = "the vault's worker failed and answers nothing: load the p
  *   judged by its own. What comes after is the sign-in page's asking again, above, which takes away what the
  *   storage of the frame under that page holds (this frame's own storage, where the browser keeps none apart). So
  *   too where a worker that held the sign-out was ended at its failure with it half done.
+ *
+ * WHERE NOT ALL WAS TAKEN AWAY, THAT IS WARNED OF IN THE PAGE'S CONSOLE, ONCE, ON EITHER ROAD, in one sentence that
+ * names the account, with what failed beside it: a part of the taking away itself, or the script's load (nothing
+ * went then). On the first road it is warned of as the taking away ends, and the answer is posted in that same turn,
+ * as where nothing failed. The answer says nothing of it on either road.
  */
 const signedOutByPage = (id: string, account: string): void => {
     const answered = () => failed(id, WORKER_FAILED);
+    const warned = (e: unknown) => console.warn(`vault: ${account} was signed out of the dock with the worker failed, and not all that this sign-out takes away here was taken away:`, e);
     const ops = opsInPage();
     if (ops) {
         void Promise.resolve()
             .then(() => ops.leftDockHere(account))
-            .then(answered, answered);
+            .then(answered, (e: unknown) => {
+                warned(e);
+                answered();
+            });
         return;
     }
     answered();
     void passkeyOps()
         .then((loaded) => loaded.leftDockHere(account))
-        .catch((e: unknown) => console.warn(`vault: ${account} was signed out of the dock with the worker failed, and not all that this sign-out takes away here was taken away:`, e));
+        .catch(warned);
 };
 
 let runner: HTMLIFrameElement | undefined;

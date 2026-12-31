@@ -650,7 +650,8 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         /** What the page warns of where the script did not load (nothing went) and where a part of the taking away failed (the rest went): the one sentence is true of both. */
         const NOT_ALL_TAKEN_AWAY = "vault: bob was signed out of the dock with the worker failed, and not all that this sign-out takes away here was taken away:";
 
-        it("THE SCRIPT IS IN THE PAGE ALREADY: the account's epoch is raised and the page has the account signed out; NO ANSWER IS POSTED WHILE THAT RUNS, and the worker is handed nothing; once it has ended the request is answered `failed` in the worker's words, once", async () => {
+        it("THE SCRIPT IS IN THE PAGE ALREADY: the account's epoch is raised and the page has the account signed out; NO ANSWER IS POSTED WHILE THAT RUNS, and the worker is handed nothing; once it has ended the request is answered `failed` in the worker's words, once, and nothing is warned of", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
             jar.rewrite("__Host-VE-bob", "3");
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             workerFails(FAILURE);
@@ -661,16 +662,22 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ epoch: jar.value("__Host-VE-bob"), replies: repliesTo("1"), handed: forwarded().map((t) => t.message.id) }).toEqual({ epoch: "4", replies: [], handed: [] });
             ends();
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+            expect(warned.mock.calls).toEqual([]);
         });
 
-        it("THE SCRIPT IS IN THE PAGE ALREADY, AND THE SIGNING OUT FAILS (the store's own failure): the request is answered the same, in the same words, which repeat nothing of the failure", async () => {
+        it("THE SCRIPT IS IN THE PAGE ALREADY, AND THE SIGNING OUT FAILS (the store's own failure): the request is answered the same, in the same words, which repeat nothing of the failure; that not all was taken away IS WARNED OF ONCE, by the account's name, in the words the page has where the script does not load, with the failure beside them, and no later than the answer", async () => {
+            const thrown = new Error("what the store said");
+            /** What was warned of, each with the replies to the request as they stood at that moment. */
+            const warnedAt: unknown[][] = [];
+            vi.spyOn(console, "warn").mockImplementation((...said: unknown[]) => void warnedAt.push([...said, repliesTo("1").length]));
             await load({ top: false, ancestors: [SUPERVISOR, HOME] });
             workerFails(FAILURE);
             signsOut = async () => {
-                throw new Error("what the store said");
+                throw thrown;
             };
             hand("1", "host", LEFT);
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
+            expect(warnedAt).toEqual([[NOT_ALL_TAKEN_AWAY, thrown, 0]]);
         });
 
         it("THE SCRIPT IS NOT IN THE PAGE YET, AND ITS LOAD, BEGUN AS THE WORKER FAILED, IS STILL OPEN: THE REQUEST IS ANSWERED AT ONCE, while nobody is signed out here yet; the account's epoch is raised by then. ONCE THAT LOAD HAS ENDED the page has the account signed out, and the request still has its one answer", async () => {
