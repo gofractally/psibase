@@ -339,11 +339,16 @@ pub mod service {
     // (A pattern is put to isAuthSys only. checkAuthSys is asked about an
     // action that is sent, or, for a login, about no action at all: that
     // is not a pattern.)
+    //
+    // THE LIST IS READ BY THE TESTS, between the two lines that mark it:
+    // an arm a service, and the names of its actions in quotes. A name
+    // that is added here needs its case there.
     fn is_control_pattern(action: &ServiceMethod) -> bool {
         if action.service.value == 0 {
             return true;
         }
         let any = action.method.value == 0;
+        // control list: begin
         if action.service == get_service() {
             return any
                 || [
@@ -374,6 +379,7 @@ pub mod service {
         if action.service == account!("auth-delg") {
             return any || action.method == method("setOwner");
         }
+        // control list: end
         false
     }
 

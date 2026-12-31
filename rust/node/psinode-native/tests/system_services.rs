@@ -4888,6 +4888,92 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     assert_eq!((run, refused, asked), (16, 40, 3));
 }
 
+/// The Rust form of `auth-sig` as its source lies in the tree: read for
+/// its list of control actions, which no query answers
+const AUTH_SIG_SOURCE: &str =
+    include_str!("../../../../packages/system/AuthSig/service-rs/src/lib.rs");
+
+/// THE LIST OF CONTROL ACTIONS OF AN AUTH SERVICE, READ FROM ITS SOURCE:
+/// what lies between the two lines that mark it (`// control list: begin`
+/// and `// control list: end`, each once), comment lines left out. An arm
+/// of the list begins with `arm` and names its service up to `ends`; the
+/// names in quotes that follow, up to the next arm, are that service's
+/// actions. Answers each arm in order: the service as the source writes
+/// it, and the names. Nothing in quotes lies before the first arm, and no
+/// arm is without a name.
+fn control_arms(source: &str, arm: &str, ends: &str) -> Vec<(String, Vec<String>)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let at = |mark: &str| {
+        let found: Vec<usize> = (0..lines.len())
+            .filter(|n| lines[*n].trim() == mark)
+            .collect();
+        assert_eq!(found.len(), 1, "the line `{mark}`, once");
+        found[0]
+    };
+    let (begin, end) = (at("// control list: begin"), at("// control list: end"));
+    assert!(begin < end, "the list begins before it ends");
+    let code: String = lines[begin + 1..end]
+        .iter()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let mut pieces = code.split(arm);
+    assert!(
+        !pieces.next().unwrap().contains('"'),
+        "a name before the first arm"
+    );
+    let arms: Vec<(String, Vec<String>)> = pieces
+        .map(|piece| {
+            let (service, rest) = piece.split_once(ends).expect("an arm names its service");
+            // (every second piece between quotes is a name)
+            let names: Vec<String> = rest
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect();
+            assert!(!names.is_empty(), "an arm without a name: {service}");
+            (service.trim().to_string(), names)
+        })
+        .collect();
+    assert!(!arms.is_empty(), "a list without an arm");
+    arms
+}
+
+/// `auth-sig`'s list of the actions it keeps for the owner key
+/// (`is_control_pattern` of its Rust form), by service: the names of that
+/// service's actions. An arm whose service this does not know how to read
+/// fails here, and so does a service that has two arms.
+fn auth_sig_control_list() -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>>
+{
+    let arms = control_arms(AUTH_SIG_SOURCE, "if action.service == ", " {");
+    let count = arms.len();
+    let list: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = arms
+        .into_iter()
+        .map(|(service, names)| {
+            // (the service's own name, the two it has constants for, and
+            // a name written out)
+            let service = match service.as_str() {
+                "get_service()" => "auth-sig",
+                "ACCOUNTS" => "accounts",
+                "TRANSACT" => "transact",
+                other => other
+                    .strip_prefix("account!(\"")
+                    .and_then(|name| name.strip_suffix("\")"))
+                    .unwrap_or_else(|| panic!("an arm of a service this cannot read: {other}")),
+            };
+            let (given, names) = (
+                names.len(),
+                names.into_iter().collect::<std::collections::BTreeSet<_>>(),
+            );
+            assert_eq!(given, names.len(), "{service}: a name twice");
+            (service.to_string(), names)
+        })
+        .collect();
+    assert_eq!(list.len(), count, "a service with two arms");
+    list
+}
+
 /// EVERY CASE OF `actsAs` OF THE VECTOR FILE
 /// (doc/consensus/vectors/sub-accounts.json), through the stored module of
 /// `accounts`: one call of `setActAs` on a chain of its own, and the
@@ -5973,8 +6059,10 @@ fn the_small_services_answer() {
 /// EVERY ACTION OF ITS OWN THAT `auth-sig` KEEPS FOR THE OWNER KEY is sent
 /// as the primary by its sub-account, and refused by the question: the
 /// eight names of its list (`is_control_pattern`), Q03, Q04 and Q19 to
-/// Q24 for a primary under `auth-sig`. The test holds the cases to those
-/// eight names, so a case that is taken out is missed. Seven of the eight
+/// Q24 for a primary under `auth-sig`. THE LIST IS READ FROM THE
+/// SERVICE'S SOURCE ([`auth_sig_control_list`]) and the cases are held to
+/// it, name for name: a case that is taken out is missed, and so is a name
+/// that is added to the list with no case. Seven of the eight
 /// look for a key themselves and would refuse when they ran. `setKeys`
 /// does not: it writes the keys `auth-sig` keeps for an account that is
 /// under another auth service, on its sender's word. So it is sent for a
@@ -5999,26 +6087,20 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         "the cases this test is known to run"
     );
     // Every action of its own that `auth-sig` keeps for the owner key
-    // (the names of its list, `is_control_pattern`) is the action of a
-    // case whose primary is under `auth-sig`
+    // (the names of its list, `is_control_pattern`, as its source has
+    // them) is the action of a case whose primary is under `auth-sig`,
+    // and no such case names an action that is not on the list
     let kept: std::collections::BTreeSet<String> = cases
         .iter()
         .filter(|case| case["under"] == "auth-sig" && case["to"] == "auth-sig")
         .map(|case| text(case, "action"))
         .collect();
+    let listed = auth_sig_control_list();
     assert_eq!(
-        kept.iter().map(String::as_str).collect::<Vec<_>>(),
-        [
-            "freeze",
-            "pause",
-            "proposeRecovery",
-            "requestDelays",
-            "requestOwnerChange",
-            "requestPartnerChange",
-            "setActive",
-            "setKeys"
-        ]
+        kept, listed["auth-sig"],
+        "the cases under auth-sig, and the list in auth-sig's source"
     );
+    assert_eq!(kept.len(), 8, "eight names, as the file's note says");
     let refusal = "the primary's auth service does not let a sub-account do this as the primary";
     assert_eq!(file["texts"]["notItsOwnWord"], refusal);
     let floor = file["texts"]["notForOneThatActs"].as_str().unwrap();
