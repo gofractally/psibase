@@ -5825,6 +5825,7 @@ fn a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code() {
     let code = module(1);
     let sent_code = psibase::compress_code(&code);
     let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+    let mut wrong: Vec<String> = Vec::new();
 
     for (id, method) in [("Q15", "setCode"), ("Q16", "authCode")] {
         let case = file["byAuthService"]
@@ -5954,16 +5955,19 @@ fn a_sub_account_that_acts_as_its_primary_gives_the_primary_no_code() {
         let (proofs, answer, _) =
             run_all_emitting(&mut chain, &mut now, &mut nonce, k1, actions, &[&own_key]);
         assert_eq!(proofs, Ok(()), "{id}");
-        assert_eq!(
-            answer,
-            Err(floor.clone()),
-            "{id}: refused, and in the words of the floor"
-        );
-        assert!(
-            rows(&chain) == before,
-            "{id}: a row is another, or the primary has code"
-        );
+        // (a case that is not as the file says is named with the other,
+        // at the end: refused, and in the words of the floor; no row is
+        // another, and the primary has no code)
+        let after = rows(&chain);
+        if answer != Err(floor.clone()) || after != before {
+            let code = match after.2 {
+                Some(_) => ", and the primary runs code",
+                None => "",
+            };
+            wrong.push(format!("{id} (setcode::{method}): {answer:?}{code}"));
+        }
     }
+    assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
 }
 
 // ---------------------------------------------------------------------
