@@ -191,18 +191,30 @@ transaction, point reads and pages alike, up to 64 of them; the 65th starts anot
 does a read of another app. A write is a transaction of its own. In the backend, a read
 started before a write and a read started after it are not in one transaction. A caller of
 the store does not start the write where it calls `apply`: the store hands the write to a
-lock for the user and app, and the browser grants a lock in a later turn. As the store is
-built, reads asked of it in the same turn as an `apply`, before the call or after it, share
+lock for the user and app, and a lock is granted in a later turn (by the browser where it
+has Web Locks, else by the store's own chain: below). As the store is built, reads asked
+of it in the same turn as an `apply`, before the call or after it, share
 one transaction that is made before the write's, and are answered from the rows as they
 were. That is how the store is built and not a rule, for a read asked before the call as
 for one asked after it: between an `apply` and a read asked in the same turn no order is
 promised, and such a read may be answered from the rows as they were or with the write in
 them. What is promised: a read asked once the `apply` was answered sees the write. What the
 lock is for: two `apply` calls of one user and app do not cross. The second begins when the
-first is done, so each sees the other's result or is refused by its check, and no write is
-lost; also in a table that is bound to an adapter, where a check and its write are two
-calls of the adapter and nothing else makes them one. If a shared transaction aborts, every
-read in it fails, and the next read opens a new one.
+first is done. So the second is checked against the rows as the first left them, and is
+refused where its check expects otherwise; the first sees nothing of the second; and no
+write is lost. That holds also in a table that is bound to an adapter, where a check and
+its write are two calls of the adapter and nothing else makes them one.
+
+Where that holds across tabs. Where the browser has Web Locks the lock is the browser's,
+and it orders the `apply` calls of one user and app of every tab's host. In a browser
+without them the lock is one chain of this page: it orders the `apply` calls made through
+this page's host, of every user and app alike, and no other tab's. Across tabs two `apply`
+calls are then ordered only by what keeps the table. In the IndexedDB tables that is one
+read-write transaction for the checks and the writes of a batch, and the browser runs the
+read-write transactions of one object store one after another, so the two do not cross
+there either. A table that is bound to an adapter has nothing of the kind.
+
+If a shared transaction aborts, every read in it fails, and the next read opens a new one.
 
 In such a transaction the pages of one table share one probe of the table's first key and
 one of its last key, for the flag of the side a page does not read. Point reads and bounded
