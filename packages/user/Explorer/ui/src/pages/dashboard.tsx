@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import {
     Boxes,
     Gauge,
@@ -15,18 +14,16 @@ import {
     formatNumber,
     formatSeconds,
 } from "@/lib/format";
-import { fetchNetworkName } from "@/lib/queries";
 import { useLiveChain } from "@/store/use-live-chain";
 
-import { AccountLink } from "@/components/account-link";
+import { AccountName } from "@/components/account-name";
 import { BlockStrip } from "@/components/block-strip";
 import { BlocksTable } from "@/components/blocks-table";
 import { BlockActivityChart } from "@/components/charts/block-activity-chart";
-import { DocLabel } from "@/components/doc-link";
 import { Panel } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { DOC_PATHS } from "@/lib/docs";
 
+import { useBranding } from "@shared/hooks/use-branding";
 import { Button } from "@shared/shadcn/ui/button";
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
@@ -34,11 +31,7 @@ export const DashboardPage = () => {
     const state = useLiveChain();
     const { blocks, head, stats, status } = state;
 
-    const { data: networkName } = useQuery({
-        queryKey: ["branding", "name"],
-        queryFn: fetchNetworkName,
-        staleTime: Infinity,
-    });
+    const { data: networkName } = useBranding();
 
     const latestBlocks = blocks.slice(-10).reverse();
     const intervals = stats.series
@@ -87,7 +80,7 @@ export const DashboardPage = () => {
                             head ? (
                                 <>
                                     produced by{" "}
-                                    <AccountLink
+                                    <AccountName
                                         name={head.producer}
                                         dot={false}
                                         mono={false}
@@ -127,11 +120,7 @@ export const DashboardPage = () => {
                         sub="blocks in window with an event root"
                     />
                     <StatCard
-                        label={
-                            <DocLabel path={DOC_PATHS.peerConsensus} topic="block finality">
-                                Finality
-                            </DocLabel>
-                        }
+                        label="Finality"
                         icon={ShieldCheck}
                         accent="var(--chart-2)"
                         value={

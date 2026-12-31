@@ -1,0 +1,3 @@
+query($blockNum: Int!) {
+  block(blockNum: $blockNum) { block { id blockNum previous time producer term commitNum eventMerkleRoot size headerSize } consensusState trxHash previousDelta { id size } newConsensus { bft producers services { codeNum codeHash vmType vmVersion } wasmConfig { numExecutionMemories vmOptions { maxMutableGlobalBytes maxPages maxTableElements maxStackBytes } } } }
+}

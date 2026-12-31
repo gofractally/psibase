@@ -1,0 +1,1 @@
+query { blocks(last: 4) { pageInfo { hasPreviousPage hasNextPage } edges { node { id header { previous blockNum time producer term commitNum eventMerkleRoot } size headerSize } } } }

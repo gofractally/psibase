@@ -129,6 +129,8 @@ members = [
     "Bridge/cli-view",
     "Bridge/test",
     "Bridge/test/relay",
+    "Explorer/client-plugin",
+    "Explorer/client-plugin/api",
 ]
 
 exclude = [
@@ -136,7 +138,6 @@ exclude = [
     "Aes/plugin",
     "Base64/plugin",
     "ClientData/plugin",
-    "Explorer/plugin",
     "Host/plugin/accounts",
     "Host/plugin/auth",
     "Host/plugin/login",
