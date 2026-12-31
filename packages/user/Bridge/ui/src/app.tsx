@@ -7,7 +7,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useStat
 
 import { ChainName } from "@/components/chain-name";
 
-import { type Bridge, useBridge } from "@/hooks/use-bridge";
+import { type Bridge, type Pressed, useBridge } from "@/hooks/use-bridge";
 import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, keepTake, linkDoes, takeDraft, takeKeptTake } from "@/lib/ask";
@@ -56,6 +56,9 @@ import {
     SEND_HINTS,
     SHOWN_NOT_KEPT,
     SHOW_MORE,
+    LOADING_MORE,
+    NONE_SO_FAR,
+    couldNotLoadMore,
     SIGN_IN,
     TRYING_AGAIN,
     VOIDED,
@@ -197,6 +200,34 @@ const Section = ({ id, title, help, children }: { id: string; title: string; hel
 };
 
 const Quiet = ({ children }: { children: ReactNode }) => <p className="text-muted-foreground text-sm">{children}</p>;
+
+/**
+ * UNDER A LIST THAT GOES ON: the button that brings its next part, and
+ * what became of its last press. One press, one call; nothing is fetched
+ * until it is pressed. While the call runs the button says so and cannot
+ * be pressed. A press that failed says why beside the button (not in the
+ * page's line of failure), until a press goes well. A press that brought
+ * no row, where more may follow, says so under the list.
+ */
+const ShowMore = ({ id, pressed, onMore }: { id: string; pressed: Pressed; onMore: () => void }) => (
+    <div className="space-y-2">
+        {pressed.none && (
+            <p className="text-muted-foreground text-sm" data-testid={`more-${id}-none`}>
+                {NONE_SO_FAR}
+            </p>
+        )}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Button type="button" size="sm" variant="outline" disabled={pressed.loading} data-testid={`more-${id}`} onClick={onMore}>
+                {pressed.loading ? LOADING_MORE : SHOW_MORE}
+            </Button>
+            {pressed.failed !== null && (
+                <p role="alert" className="text-destructive text-sm [overflow-wrap:anywhere]" data-testid={`more-${id}-failed`}>
+                    {couldNotLoadMore(pressed.failed)}
+                </p>
+            )}
+        </div>
+    </div>
+);
 
 /** A row: what it is on the left, its buttons on the right; on a narrow screen the buttons go below. */
 const Row = ({ testid, data, children, buttons }: { testid: string; data?: Record<string, string>; children: ReactNode; buttons?: ReactNode }) => (
@@ -1074,11 +1105,7 @@ export const App = ({
                                 })}
                             </ul>
                         )}
-                        {bridge.moreDeposits && (
-                            <Button size="sm" variant="outline" data-testid="more-deposits" onClick={() => void bridge.showMore("deposits")}>
-                                {SHOW_MORE}
-                            </Button>
-                        )}
+                        {bridge.moreDeposits && <ShowMore id="deposits" pressed={bridge.pressed.deposits} onMore={() => void bridge.showMore("deposits")} />}
                         <Note said={said.received} decide={decide} />
                     </Section>
                 )}
@@ -1372,11 +1399,7 @@ export const App = ({
                             ))}
                         </ul>
                     )}
-                    {bridge.moreWrapped && (
-                        <Button size="sm" variant="outline" data-testid="more-wrapped" onClick={() => void bridge.showMore("wrapped")}>
-                            {SHOW_MORE}
-                        </Button>
-                    )}
+                    {bridge.moreWrapped && <ShowMore id="wrapped" pressed={bridge.pressed.wrapped} onMore={() => void bridge.showMore("wrapped")} />}
                 </Section>
 
                 <Section id="locked" title={TITLES.locked}>

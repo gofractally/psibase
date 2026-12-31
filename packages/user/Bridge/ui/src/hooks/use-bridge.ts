@@ -29,6 +29,16 @@ export type Paged = "deposits" | "wrapped";
 /** Where each of them goes on: the cursor its next page is asked after. Null: all of it is shown. */
 type More = Record<Paged, string | null>;
 const NO_MORE: More = { deposits: null, wrapped: null };
+/** What became of the last press for more of a list, as the page shows it by that list's button. */
+export type Pressed = {
+    /** Its next part is being fetched. */
+    loading: boolean;
+    /** The last press failed: the reason as it was given. Null: it did not, or a later press went well. */
+    failed: string | null;
+    /** The last press brought no row, and more may follow. */
+    none: boolean;
+};
+const NOT_PRESSED: Pressed = { loading: false, failed: null, none: false };
 
 export const useBridge = (plugin: BridgePlugin) => {
     const [status, setStatus] = useState<ClientPluginState>(() => plugin.state());
@@ -47,6 +57,9 @@ export const useBridge = (plugin: BridgePlugin) => {
      * for more of it (`showMore`). Nothing is asked on a timer.
      */
     const [more, setMore] = useState<More>(NO_MORE);
+    const [pressed, setPressed] = useState<Record<Paged, Pressed>>({ deposits: NOT_PRESSED, wrapped: NOT_PRESSED });
+    /** One list's press, changed in part. */
+    const press = useCallback((list: Paged, now: Partial<Pressed>) => setPressed((was) => ({ ...was, [list]: { ...was[list], ...now } })), []);
     /**
      * The tokens the person can choose from in the send form. Null: the
      * plugin could not list them (`tokensNotGranted`: because the wallet
@@ -91,11 +104,18 @@ export const useBridge = (plugin: BridgePlugin) => {
     // again: the answer to "more" that comes back after its list was read
     // again belongs to the list as it was, and is dropped.
     const paging = useRef({ after: NO_MORE, started: { deposits: 0, wrapped: 0 } });
-    const goesOn = useCallback((list: Paged, after: string | null, again: boolean) => {
-        paging.current.after = { ...paging.current.after, [list]: after };
-        if (again) paging.current.started[list] += 1;
-        setMore(paging.current.after);
-    }, []);
+    const goesOn = useCallback(
+        (list: Paged, after: string | null, again: boolean) => {
+            paging.current.after = { ...paging.current.after, [list]: after };
+            if (again) {
+                paging.current.started[list] += 1;
+                // (What was said of the last press was said of the list as it was.)
+                press(list, { failed: null, none: false });
+            }
+            setMore(paging.current.after);
+        },
+        [press],
+    );
     const read = useCallback(async () => {
         if (reading.current.now) {
             reading.current.again = true;
@@ -148,7 +168,9 @@ export const useBridge = (plugin: BridgePlugin) => {
     }, [plugin, goesOn]);
 
     // THE NEXT PAGE of one list, when the person asks for more of it: one
-    // call, and its rows go after those shown. One call at a time for a list.
+    // press, one call, and its rows go after those shown. One call at a
+    // time for a list. What became of the press is said by that list's
+    // button (`pressed`): never in the page's own line of failure.
     const asking = useRef<Record<Paged, boolean>>({ deposits: false, wrapped: false });
     const showMore = useCallback(
         async (list: Paged) => {
@@ -157,26 +179,34 @@ export const useBridge = (plugin: BridgePlugin) => {
             asking.current[list] = true;
             const started = paging.current.started[list];
             const readAgain = () => started !== paging.current.started[list];
+            // It went well: a failure said of an earlier press is taken
+            // away; and where no row came and more may follow, that is said.
+            const arrived = (rows: number, next: string | null) => {
+                goesOn(list, next, false);
+                press(list, { failed: null, none: rows === 0 && next !== null });
+            };
+            press(list, { loading: true });
             try {
                 if (list === "deposits") {
-                    const next = await plugin.call("deposits", { page: pageAfter(after) });
+                    const answer = await plugin.call("deposits", { page: pageAfter(after) });
                     if (readAgain()) return;
-                    setDeposits((was) => [...was, ...nodesOf(next)]);
-                    goesOn(list, nextOf(next), false);
+                    setDeposits((was) => [...was, ...nodesOf(answer)]);
+                    arrived(answer.edges.length, nextOf(answer));
                 } else {
-                    const next = await plugin.call("holdings", { page: pageAfter(after) });
+                    const answer = await plugin.call("holdings", { page: pageAfter(after) });
                     if (readAgain()) return;
                     // (What is locked came with the first page.)
-                    setHoldings((was) => ({ ...was, wrapped: [...was.wrapped, ...nodesOf(next.wrapped)] }));
-                    goesOn(list, nextOf(next.wrapped), false);
+                    setHoldings((was) => ({ ...was, wrapped: [...was.wrapped, ...nodesOf(answer.wrapped)] }));
+                    arrived(answer.wrapped.edges.length, nextOf(answer.wrapped));
                 }
             } catch (error) {
-                if (!readAgain()) setFailure(why(error));
+                if (!readAgain()) press(list, { failed: why(error) });
             } finally {
                 asking.current[list] = false;
+                press(list, { loading: false });
             }
         },
-        [plugin, goesOn],
+        [plugin, goesOn, press],
     );
 
     // Subscribe first, then read.
@@ -243,10 +273,11 @@ export const useBridge = (plugin: BridgePlugin) => {
         setShown,
         sent,
         holdings,
-        /** Whether more of each paged list can be asked for, and asking for it. */
+        /** Whether more of each paged list can be asked for, asking for it, and what became of the last press. */
         moreDeposits: more.deposits !== null,
         moreWrapped: more.wrapped !== null,
         showMore,
+        pressed,
         tokens,
         tokensNotGranted,
         chains,

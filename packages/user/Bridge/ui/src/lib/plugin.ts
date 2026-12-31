@@ -320,7 +320,7 @@ export type Network = {
     received: string;
 };
 
-/** One screen's worth: the page lists no more (the terminal view asks for 20). */
+/** The first page of a list, as the page asks for it: the most rows one page holds. (Of the two lists the chain gives by pages, the next page is asked for on "Show more".) */
 export const PAGE: Page = { first: 100, after: null, last: null, before: null };
 
 export const nodesOf = <T>(connection: Connection<T>): T[] =>

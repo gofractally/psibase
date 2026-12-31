@@ -269,6 +269,12 @@ export const CANNOT_ASK_YET =
 export const NO_WRAPPED = "None: no token of another network has arrived here.";
 /** Under a list that goes on: pressing it brings the next part of the list. */
 export const SHOW_MORE = "Show more";
+/** That button while the next part is fetched. */
+export const LOADING_MORE = "Loading…";
+/** Beside that button when a press failed: the reason as it was given (its own full stop, if it has one, is the sentence's). */
+export const couldNotLoadMore = (reason: string) => `Could not load more: ${reason.replace(/\.$/, "")}.`;
+/** Under a list when a press brought no row and more may follow. */
+export const NONE_SO_FAR = "None among the tokens looked at so far. More follow: press Show more again.";
 export const NOTHING_LOCKED = "Nothing you sent is held here.";
 export const INTRO = "Send tokens to someone on another network.";
 

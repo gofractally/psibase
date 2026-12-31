@@ -139,6 +139,15 @@ const notes = (within: Element | null = document.body) =>
     all("note", within).map((note) => [words(note.querySelector("p")), note.dataset.bad === "true"] as const);
 const red = (within: Element | null = document.body) => Array.from(within?.querySelectorAll<HTMLElement>('[role="alert"]') ?? [], (el) => words(el));
 
+/** So many deposits, of tokens 1000, 1001, …: more than one answer holds where a test asks for more than 100. */
+const deposits = (n: number) => Array.from({ length: n }, (_, i) => deposit(1000 + i, "1.00", `t${i}`));
+/** What the page asked a list to go on after: one for each answer asked for that was not the list's first. */
+const askedAfter = (plugin: FakePlugin, method: "deposits" | "holdings") =>
+    plugin
+        .made(method)
+        .map((args) => (args.page as { after: string | null }).after)
+        .filter((after) => after !== null);
+
 /** Somebody with something in every section. */
 const full = (user = "bob") => {
     const plugin = new FakePlugin(user);
@@ -217,11 +226,9 @@ describe("the page", () => {
     it("shows the first part of a long list, and asks for the next part only when Show more is pressed", async () => {
         const plugin = full();
         // More of each list than one answer holds (100 rows).
-        plugin.deposits = Array.from({ length: 101 }, (_, i) => deposit(1000 + i, "1.00", `t${i}`));
+        plugin.deposits = deposits(101);
         plugin.held.wrapped = Array.from({ length: 101 }, (_, i) => ({ token: 1000 + i, token_name: `t${i}`, home_chain: THERE, home_token: i + 1 }));
-        /** What the page asked a list to go on after: one for each answer asked for that was not the list's first. */
-        const further = (method: "deposits" | "holdings") =>
-            plugin.made(method).map((args) => (args.page as { after: string | null }).after).filter((after) => after !== null);
+        const further = (method: "deposits" | "holdings") => askedAfter(plugin, method);
         const tokens = (testid: string) => all(testid).map((row) => row.dataset.token);
         await show(plugin);
         // Loaded: the first part of each list, a button under each, and nothing further asked for.
@@ -251,6 +258,72 @@ describe("the page", () => {
         expect(all("deposit")).toHaveLength(100);
         expect(one("more-deposits")).toBeTruthy();
         expect(further("deposits")).toEqual(["C99"]);
+    });
+
+    it("while the next part is fetched the button says so and cannot be pressed again", async () => {
+        const plugin = full();
+        plugin.deposits = deposits(101);
+        await show(plugin);
+        // The plugin's answer to the press is held back.
+        let answer = () => {};
+        plugin.waitFor.deposits = new Promise<void>((done) => {
+            answer = done;
+        });
+        await press(one("more-deposits"));
+        const button = one("more-deposits") as HTMLButtonElement;
+        expect(words(button)).toBe("Loading…");
+        expect(button.disabled).toBe(true);
+        // A second press asks nothing more; one press, one call.
+        await act(async () => { button.click(); });
+        await settle();
+        expect(askedAfter(plugin, "deposits")).toEqual(["C99"]);
+        expect(all("deposit")).toHaveLength(100);
+        // The answer comes: its row is under those shown, and the list has ended.
+        delete plugin.waitFor.deposits;
+        await act(async () => { answer(); });
+        await settle();
+        expect(all("deposit")).toHaveLength(101);
+        expect(one("more-deposits")).toBeNull();
+    });
+
+    it("says beside the button why a press failed, not at the top of the page, and the next press that works takes it away", async () => {
+        const plugin = full();
+        plugin.deposits = deposits(201);
+        await show(plugin);
+        plugin.refuse.deposits = "host: the bridge cannot be reached right now";
+        await press(one("more-deposits"));
+        // Its sentence, in the section of that list, by the button; the page's own line of failure has nothing.
+        expect(words(one("more-deposits-failed", section("received")))).toBe("Could not load more: the bridge cannot be reached right now.");
+        expect(one("failure")).toBeNull();
+        // Nothing was added, and the button can be pressed again.
+        expect(all("deposit")).toHaveLength(100);
+        expect(words(one("more-deposits"))).toBe("Show more");
+        expect((one("more-deposits") as HTMLButtonElement).disabled).toBe(false);
+        // A press that works: its rows, and the sentence is gone (the list still goes on).
+        delete plugin.refuse.deposits;
+        await press(one("more-deposits"));
+        expect(all("deposit")).toHaveLength(200);
+        expect(one("more-deposits")).toBeTruthy();
+        expect(one("more-deposits-failed")).toBeNull();
+    });
+
+    it("says under the list that a press brought nothing yet where more may follow", async () => {
+        const plugin = full();
+        plugin.deposits = deposits(201);
+        // After the first hundred the chain looks at tokens he has nothing of, and stops: an answer with no row that says more follow.
+        plugin.emptyAt.deposits = [100];
+        await show(plugin);
+        expect(one("more-deposits-none")).toBeNull();
+        await press(one("more-deposits"));
+        expect(words(one("more-deposits-none", section("received")))).toBe("None among the tokens looked at so far. More follow: press Show more again.");
+        expect(all("deposit")).toHaveLength(100);
+        expect(words(one("more-deposits"))).toBe("Show more");
+        // Pressed again: it goes on from where that answer stopped; rows come, and the line is gone (the list still goes on).
+        await press(one("more-deposits"));
+        expect(askedAfter(plugin, "deposits")).toEqual(["C99", "C99x"]);
+        expect(all("deposit")).toHaveLength(200);
+        expect(one("more-deposits")).toBeTruthy();
+        expect(one("more-deposits-none")).toBeNull();
     });
 
     it("signed out, shows what anybody may see and says to sign in", async () => {
