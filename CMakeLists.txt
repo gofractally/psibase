@@ -2152,10 +2152,13 @@ psibase_package(
         SCHEMA ${PRODUCERS_SCHEMA}
         UI_EVENTS ${PRODUCERS_UI_EVENTS}
         # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what a view
-        # reads the producers and sends their actions by. The app ships a service, a query service and this
-        # plugin. It has no page and no terminal view yet: packages/system/Producers/ui holds only the queries
-        # a page will ask, and no line of the build names it.
+        # reads the producers and sends their actions by. The app ships a service, a query service, this plugin
+        # and its page (packages/system/Producers/ui, a view of the plugin). It has no terminal view yet.
         SITE ${ClientPlugin_FILE_producers} /client/client-plugin.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/ui/dist/* /
+        # The page is used in Home's frame (`_csp`), and each of its addresses is the page (`_spa`).
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/site-settings/_spa /_spa
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
@@ -2163,7 +2166,7 @@ psibase_package(
         SCHEMA ${PRODUCERS_QUERY_SCHEMA}
         QUERY_SCHEMA ${PRODUCERS_QUERY_TEXT}
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm ${PRODUCERS_TARGET} ProducersQueryRust ClientPlugins
+    DEPENDS wasm ${PRODUCERS_TARGET} ProducersQueryRust ClientPlugins ${Producers_js_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
