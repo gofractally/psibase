@@ -7,10 +7,12 @@
 //
 //   1. A SIGN-UP THAT ENDS WELL (the sign-up service's page, the invite's page and its name, the vault's window and
 //      its "Create the passkey", Home, on to the app, "Continue as", the vault's question, whose button is not active
-//      at first): the visitor is in the app, every button was pressed once, and `did` is what it always was;
+//      at first): the visitor is in the app, every button was pressed once, and `did` is what it always was; AND IT
+//      WRITES ITS ONE LINE, WHOLE: that it came to the app (by the app's name alone), the things done, and every
+//      press in order, by its button and its heading;
 //   2. THE DEAD END OF THE ISSUE (a screen whose button leads to the passkey and back to itself, at an address that
 //      differs each time): it stops at the second showing, names the screen, its words and how often it came, and the
-//      button was pressed ONCE;
+//      button was pressed ONCE; it writes no line (nor does the carrying of 10, which ends at its limit);
 //   3. A CIRCLE OF TWO SCREENS: it stops where the first comes back, and each was pressed once;
 //   4. A SCREEN WHOSE PRESS TAKES ITS TIME, the button still up meanwhile: not taken for a second showing;
 //   5. THE SAME, where the page writes the button's words again meanwhile (the vault's own page does): the same;
@@ -27,6 +29,9 @@
 // A carrying that does not end is ended BY THIS TEST, and said as that with what was pressed how often in what time:
 // `carryOn` as it was before this pressed the dead end's button for as long as it was let.
 //
+// WHAT A CARRYING WRITES ON STANDARD OUTPUT IS CAUGHT HERE, in this process: `console.log` is this test's while a
+// carrying runs, and is given back (`listened`). No line of a carrying is among what this test prints.
+//
 // NOT HELD HERE: anything of the vault's real pages, of a passkey, or of a chain. No screen is allowed twice (see the
 // rule, at `vaultButton`), so there is no case of one.
 //
@@ -34,6 +39,7 @@
 // (CHROME: the browser's program, where the library's own is not to be used. Chromium only: the device of passkeys
 // that `equip` gives a page is Chromium's.) Four cases are run at a time. Ends with 0, with 1 where anything is red,
 // and with 2 where it could not be run (no library, or no browser).
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -156,6 +162,29 @@ const worded = (presses) => (presses ?? []).map((one) => `"${one.button}" under 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 /**
+ * WHAT `run` WRITES WITH `console.log`, caught: `console.log` is this test's from the first carrying that runs until
+ * the last one that runs has ended, and is then given back. Four cases run at a time, so a line is told by whom it
+ * was written under: it goes to the carrying that wrote it (`heard`), and a line written under none is printed as it
+ * would have been. Gives what `run` gives, and `wrote`: its lines, in order.
+ */
+const heard = new AsyncLocalStorage();
+const printed = console.log;
+let listening = 0;
+const listened = async (run) => {
+    const wrote = [];
+    if (listening++ === 0)
+        console.log = (...words) => {
+            const mine = heard.getStore();
+            if (mine) mine.push(words.map(String).join(" "));
+            else printed(...words);
+        };
+    try {
+        return { ...(await heard.run(wrote, run)), wrote };
+    } finally {
+        if (--listening === 0) console.log = printed;
+    }
+};
+/**
  * The visitor goes to `start` and is carried on from there. A carrying that has not ended after `bound` ms is ended
  * here (the visitor's browser is closed under it). `found`: how it ended, and what the pages were pressed for.
  */
@@ -168,9 +197,11 @@ const carried = async (v, start, bound, options = {}) => {
         stopped = true;
         void v.end();
     }, bound);
-    const ran = await carryOn(v.p, NAME, { host: APP, ...options }).then(
-        (did) => ({ did }),
-        (error) => ({ error }),
+    const ran = await listened(() =>
+        carryOn(v.p, NAME, { host: APP, ...options }).then(
+            (did) => ({ did }),
+            (error) => ({ error }),
+        ),
     );
     clearTimeout(timer);
     const ms = Date.now() - began;
@@ -184,9 +215,14 @@ const carried = async (v, start, bound, options = {}) => {
         threw: !stopped && !ran.did ? ran.error : undefined,
         did: stopped ? undefined : ran.did,
         saw: worded(saw),
+        wrote: ran.wrote,
         found: `${how}; ${pressed} in ${seconds(ms)}`,
     };
 };
+/** How the one line of a carrying that ends well begins: that it came to the app, by the app's name alone. */
+const CAME = "     carried on and came to app: ";
+/** What a carrying wrote, for a red line. */
+const written = (ran) => ({ wrote: ran.wrote, found: ran.found });
 /** What a thrown carrying said, where it said all of `parts` and began as every such end begins. */
 const says = (ran, ...parts) => !!ran.threw && ran.threw.message.startsWith(`did not reach ${APP}`) && parts.every((part) => ran.threw.message.includes(part));
 
@@ -208,6 +244,12 @@ add("a sign-up that ends well, through the vault's window and the vault's questi
             ran.did ? { did: JSON.stringify(ran.did), length: ran.did.length, keys: Object.keys(ran.did) } : ran.found,
         );
         check(same(worded(ran.did?.pressed), pressed), "`did.pressed` is what the pages were pressed for, in order", ran.did ? { pressed: ran.did.pressed ?? "(none given)" } : ran.found);
+        check(ran.wrote.length === 1 && ran.wrote[0].startsWith(CAME), "it writes one line, once, which says that it came to the app, by the app's name alone", written(ran));
+        check(
+            ran.wrote[0] === `${CAME}did: how, name, to-app, continue; pressed on the vault's page: "Create the passkey" under "Creating your passkey", "${QUESTION[1]}" under "${QUESTION[0]}"`,
+            "the line is whole: the things done, then every press in order, each by its button and its heading",
+            written(ran),
+        );
     } finally {
         await v.end();
     }
@@ -230,6 +272,7 @@ add("the dead end: a screen whose button leads to the passkey and back to itself
             "what it threw carries what was done and pressed, and the screen with how often it came and was pressed, as numbers",
             error ? { did: error.did, pressed: error.pressed, screen: error.screen } : ran.found,
         );
+        check(!!ran.threw && same(ran.wrote, []), "it writes no line: what a carrying that stops at a screen did is said in what it throws, and nowhere else", written(ran));
     } finally {
         await v.end();
     }
@@ -354,6 +397,7 @@ add("a screen that stays after its press: what is said at the limit", async (che
             ran.found,
         );
         check(same(ran.saw, [screenOf("Opening your vault", "Use your passkey", "passkey.html")]), "the button was pressed once", ran.found);
+        check(!!ran.threw && same(ran.wrote, []), "it writes no line: what a carrying that ends at its limit did is said in what it throws, and nowhere else", written(ran));
     } finally {
         await v.end();
     }
