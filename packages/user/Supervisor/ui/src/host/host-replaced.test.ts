@@ -66,10 +66,12 @@ const UNREADY = "{ unready }";
  * queries, which makes nothing of a text (it goes to the node as it is) and fails `UNREADY`; `compiled`: the texts
  * it was given. `head`: the node tells of a head. `clock`: the host's clock. `ticking`: from now the clock moves on
  * by so many ms AT EVERY READING the host makes of it (0, as it starts: it stands until the test moves it).
+ * `readings`: how often the host has read the clock so far.
  */
 const made = ({ compiler = false } = {}) => {
     let now = 1_000_000;
     let tick = 0;
+    let readings = 0;
     const timers: { at: number; run: () => void }[] = [];
     const messages = new WeakMap<ArrayBuffer, unknown>();
     const sockets: { onopen: ((e: unknown) => void) | null; onmessage: ((e: unknown) => void) | null; onclose: ((e: unknown) => void) | null; sent: any[] }[] = [];
@@ -125,6 +127,7 @@ const made = ({ compiler = false } = {}) => {
         now: () => {
             const read = now;
             now += tick;
+            ++readings;
             return read;
         },
         setTimeout: (run: () => void, ms: number) => timers.push({ at: now + ms, run }),
@@ -206,7 +209,7 @@ const made = ({ compiler = false } = {}) => {
         sockets[0].onopen!({});
         said({ type: "subscribed", block: 10 });
     };
-    return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), compiled, page, up, plugin, sockets, timers, replies, opened };
+    return { host, call, dropped, shows, asked, stops, pass, said, answers, head, clock: () => now, ticking: (ms: number) => void (tick = ms), readings: () => readings, compiled, page, up, plugin, sockets, timers, replies, opened };
 };
 type Made = ReturnType<typeof made>;
 
@@ -675,9 +678,18 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
     // ASKED and WHAT THE PLUGIN'S CALLS WERE ANSWERED.
     const THIRD = ask("{ markets mine: orders first: market }");
     const REPLACED = "host: replaced by a newer subscription";
-    /** What the plugin's call `id` was answered so far: the text of each answer, and the words of a failure. */
+    /**
+     * What the plugin's call `id` was told so far, in order: the text of each answer; of A NOTICE, WHICH HAS NO
+     * ANSWER (a head told to one that is followed), the block it is of, as `{ notice }`; and the words of a failure.
+     */
     const answersOf = (h: Made, id: number) =>
-        h.replies.filter((r) => r.id === id).map((r) => (r.method === "next" ? new TextDecoder().decode(fromHex((r.value as { answer: string }).answer)) : r.value));
+        h.replies
+            .filter((r) => r.id === id)
+            .map((r) => {
+                if (r.method !== "next") return r.value;
+                const told = r.value as { block: number; answer: string | null };
+                return told.answer === null ? { notice: told.block } : new TextDecoder().decode(fromHex(told.answer));
+            });
     /**
      * The plugin follows the head (`heads`; subscription 1). Its list (2) is answered and let go of at once: THE
      * RECORD, count 1 and a row of 1, made at `at`. `holds`: it asks the list again at once, which is held (`same`).
@@ -711,16 +723,18 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
                 };
                 h.head(11);
             },
+            // (The call that follows the head: what it was told as it began, then THE HEAD'S NOTICE, which has no answer.)
+            told: ["", { notice: 11 }],
         },
-        { way: "of its own accord, with no head", replaces: (h: Made, _heads: number) => void h.call("subscribe", THIRD) },
-    ])("ONE THAT WAS ANSWERED AFTER THE RECORD AND KEPT IS REPLACED: its plugin subscribes to a third query $way: the record is over, the replaced call is failed as replaced, and the row's query asked again is asked of the node at once", async ({ replaces }) => {
+        { way: "of its own accord, with no head", replaces: (h: Made, _heads: number) => void h.call("subscribe", THIRD), told: [""] },
+    ])("ONE THAT WAS ANSWERED AFTER THE RECORD AND KEPT IS REPLACED: its plugin subscribes to a third query $way: the record is over, the replaced call is failed as replaced, and the row's query asked again is asked of the node at once. (What the call that follows the head was told is read too: a head's notice, which has no answer, where one came)", async ({ replaces, told }) => {
         const h = made();
         const { heads, at, wider } = await rowThenWider(h, KEPT_MS);
         replaces(h, heads);
         const over = record(h, at);
         h.call("subscribe", LIST);
         await turns();
-        expect([over, answersOf(h, wider), h.asked(), held(h)]).toEqual(["none", ["the list and my orders", REPLACED], [2, 3, 4, 5], []]);
+        expect([over, answersOf(h, wider), h.asked(), held(h), answersOf(h, heads)]).toEqual(["none", ["the list and my orders", REPLACED], [2, 3, 4, 5], [], told]);
     });
 
     it("ONE THAT IS REPLACED 1 ms BEFORE IT WAS KEPT FOR THE KEPT TIME ENDS NOTHING, and is not counted as short-lived: the record is as it was, and the row's query asked again is held, the node not asked", async () => {
@@ -921,14 +935,21 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
     // A LET-GO IS JUDGED BY ONE READING OF THE CLOCK (host.ts `letGo`): whether the one let go of ends the record,
     // whether it was kept, and when the record is made. Read once for each, the kept time could be over between two
     // readings: such a one was then kept, so not counted, and yet had not ended the record it was answered after.
-    it("ONE THAT WAS ANSWERED AFTER THE RECORD IS LET GO OF 1 ms BEFORE THE KEPT TIME, WHILE THE CLOCK MOVES ON BY 1 ms AT EVERY READING: by the one reading it was not kept. It is counted as short-lived, the record made at that reading, and its query asked again is held, the node not asked", async () => {
+    //
+    // THE TEST STANDS ON HOW OFTEN THE CLOCK IS READ, AND SAYS SO: the clock moves on at every reading, so the one
+    // reading that judges is the FIRST the host makes on the let-go's road. A reading added on that road BEFORE
+    // `letGo` moves the judging one on by 1 ms: the one let go of is then kept, and ends the record. That is red
+    // here in the count of readings first (2, not 1), which is what names it; so is a second reading inside `letGo`.
+    it("ONE THAT WAS ANSWERED AFTER THE RECORD IS LET GO OF 1 ms BEFORE THE KEPT TIME, WHILE THE CLOCK MOVES ON BY 1 ms AT EVERY READING: the host reads the clock ONCE for the let-go, and by that one reading it was not kept. It is counted as short-lived, the record made at that reading, and its query asked again is held, the node not asked", async () => {
         const h = made();
         const { at, wider } = await rowThenWider(h, KEPT_MS - 1);
+        const before = h.readings();
         h.ticking(1);
         h.dropped(wider);
         h.ticking(0);
+        const read = h.readings() - before;
         const again = h.call("subscribe", WIDER);
         await turns();
-        expect([record(h, at), h.asked(), held(h), answersOf(h, again)]).toEqual([{ count: 1, short: 2, at: 1000, passed: false }, [2, 3], [again], []]);
+        expect([read, record(h, at), h.asked(), held(h), answersOf(h, again)]).toEqual([1, { count: 1, short: 2, at: 1000, passed: false }, [2, 3], [again], []]);
     });
 });
