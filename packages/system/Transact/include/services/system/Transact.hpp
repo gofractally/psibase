@@ -154,6 +154,18 @@ namespace SystemService
       // after both questions the rows of both accounts are what they were
       // before the first. An auth service says by its answer to
       // `isAuthSys` what a sub-account may do as its account.
+      //
+      // WHAT A PRIMARY GIVES BY THE BIT (the words a primary reads are at
+      // the Rust declaration of `accounts::setActAs`): a sub-account it
+      // lets act as it can do everything the primary's active key can,
+      // in other accounts' records too, wherever a service takes its
+      // sender's word (the primary's seat in a shared account, its word
+      // as a recovery partner, its place as a definer or a manager). A
+      // sub-account acting as its primary can never give the primary
+      // code: every action to a privileged service is refused, by (2).
+      // What was done as the primary stays done when the bit is cleared,
+      // and the primary is told nothing: that a transaction was applied
+      // is said to the account that sent it.
 
       /// Get the accounts this auth service delegates authority to for a sender.
       ///

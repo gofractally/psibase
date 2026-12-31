@@ -376,6 +376,59 @@ mod service {
     /// other code, `signOut`) clears it for every sub-account of the
     /// primary, and the primary sets it again if it wants.
     ///
+    /// WHAT THE PRIMARY GIVES BY IT. A SUB-ACCOUNT YOU LET ACT AS YOU
+    /// CAN DO EVERYTHING YOUR ACTIVE KEY CAN: take that as the bound.
+    /// Whoever decides for the sub-account (its auth service, and so its
+    /// keys or its code) sends actions that are run as the primary, with
+    /// nobody asked for a key of the primary's. What holds them
+    /// (`transact`):
+    ///
+    /// - no action of `accounts`, and none of a service that can itself
+    ///   act as another account (one whose code holds the privilege:
+    ///   `setcode`, `staged-tx` and `transact` among them). So A
+    ///   SUB-ACCOUNT ACTING AS ITS PRIMARY CAN NEVER GIVE THE PRIMARY
+    ///   CODE: every action to a privileged service is refused. Nor
+    ///   does it give the primary another auth service or let another
+    ///   sub-account act as it, and it leaves no acceptance of a staged
+    ///   transaction as the primary;
+    /// - only what the primary's own auth service says the primary's own
+    ///   word is enough for, with no key shown (`isAuthSys`): not what
+    ///   that service keeps for an owner key or a control rule, and
+    ///   nothing at all for a primary under a service that never says
+    ///   so.
+    ///
+    /// Within that it is the primary in every other service (its tokens,
+    /// and whatever else an app keeps for it), AND IN OTHER ACCOUNTS'
+    /// RECORDS, wherever a service takes its sender's word: the
+    /// primary's seat in a shared account (`auth-multi`: `propose`,
+    /// `approve`); its word as the recovery partner of another account,
+    /// which gives that account new keys (`auth-sig`: `confirm`,
+    /// `unfreeze`, `unfreezeWith`); its place as the definer of a shared
+    /// account (`auth-multi`: `setDefiner`) or as a manager (`auth-dyn`:
+    /// `set_mgmt`). One thing the active key reaches and this does not:
+    /// an account the primary owns under `auth-delg`, where the
+    /// primary's auth service goes by keys. `auth-delg`'s `actAs` puts
+    /// the keys of the transaction to that service, and the
+    /// sub-account's transaction has none of the primary's; `runAs` and
+    /// a staged transaction are behind the first rule.
+    ///
+    /// THE LEAVE IS GIVEN TO WHOEVER DECIDES FOR THE SUB-ACCOUNT. Where
+    /// the sub-account's auth service is another account, a change of
+    /// THAT account's code or keys leaves the bit as it is: the primary
+    /// trusts that account with itself. The bit goes where the
+    /// sub-account's own auth service or code changes, and where the
+    /// primary's own number moves (above).
+    ///
+    /// WHAT WAS DONE AS THE PRIMARY STAYS DONE. To clear the bit takes
+    /// back nothing: an approval left in a shared account as the primary
+    /// counts after it.
+    ///
+    /// THE PRIMARY IS TOLD NOTHING. That a transaction was applied is
+    /// said to the account that sent it, the sub-account (`applied`),
+    /// and the proof of a transaction is answered to that account
+    /// (`/tx_proof`). Only the transaction says who acted: its action is
+    /// traced with the primary as its sender.
+    ///
     /// Aborts, in this order: `expected subaccount`; `only primary may
     /// manage subaccount`; `unknown primary account`; `unknown
     /// subaccount`; `stale subaccount authority` (the row has another

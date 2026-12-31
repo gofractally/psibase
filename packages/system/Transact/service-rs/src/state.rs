@@ -954,7 +954,11 @@ const NOT_BY_ITS_OWN_WORD: &str =
 
 // Whether two readings of an account's row are of the same account for a
 // question of authority: its auth service, its `authSequence` and its
-// `state`. No row is nobody.
+// `state`. No row is nobody. (The number is what moves in practice: the
+// accounts service changes an auth service, and bit 1 of `state`, only
+// with the number. Bit 0, the hold, changes without it, but `freeze` and
+// `unfreeze` are sent by the accounts service alone, and nothing that is
+// asked here has it send them. All three are compared all the same.)
 fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::Account>) -> bool {
     match (before, after) {
         (Some(before), Some(after)) => {
@@ -999,10 +1003,13 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 ///    ACCOUNT, NOR THE ACCOUNTS SERVICE. Such a service would do as the
 ///    primary what is refused here: `staged-tx` takes its sender's word
 ///    as the primary's acceptance and then runs any action as the
-///    primary, `setcode` gives the primary code that runs as it. The
-///    floor is said by what a service can do, by no list of names: a
-///    service that is given the privilege later is under it from then
-///    on. Nobody is asked about these;
+///    primary, `setcode` gives the primary code that runs as it. So a
+///    sub-account acting as its primary can never give the primary
+///    code: every action to a privileged service is refused. This rule
+///    is what keeps it from that, and it rests on no auth service's
+///    list of actions. The floor is said by what a service can do, by
+///    no list of names: a service that is given the privilege later is
+///    under it from then on. Nobody is asked about these;
 /// 3. who decides for the sub-account says yes to the action, asked about
 ///    the sub-account ([`check_auth`]);
 /// 4. who decides for THE PRIMARY (`decider` again: never the auth service

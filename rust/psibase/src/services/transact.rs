@@ -78,7 +78,9 @@ pub struct Gateway {
 ///    accounts or a service that can act as any account"). An action
 ///    sent by a sub-account as its primary never reaches a service that
 ///    can itself act as another account, nor the accounts service: such
-///    a service would do as the primary what is refused here. The rule
+///    a service would do as the primary what is refused here. So a
+///    sub-account acting as its primary can never give the primary
+///    code: every action to a privileged service is refused. The rule
 ///    is by what a service can do, and a service that is given the
 ///    privilege is under it from then on. Nobody is asked about these;
 /// 3. who decides for the sub-account says yes: `checkAuthSys`, asked
@@ -115,6 +117,13 @@ pub struct Gateway {
 /// else. So `checkFirstAuth` can say yes to a transaction of such a
 /// sub-account that is then refused when it is applied: it asks who
 /// decides for the sub-account, and nothing of the list above.
+///
+/// What a primary gives by the bit is said where it sets it
+/// (`accounts::setActAs`): a sub-account that acts as its primary does
+/// what the primary's active key can do, in other accounts' records too.
+/// The primary is told nothing of it: that a transaction was applied is
+/// said to the account that sent it (the sub-account), and the action's
+/// trace names the primary.
 ///
 /// Any service may become an auth service by implementing
 /// `auth_interface`. Any account may select any service to be
