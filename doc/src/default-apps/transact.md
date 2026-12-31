@@ -381,6 +381,8 @@ the owner of its sender, and returns what it returns.
   from a service's own code. Only an action that a transaction lists is an owner's entry.
 - Every other action of the same transaction is checked as ever: an owner's entry lets
   nothing else through.
+- A sub-account has no owner and so no owner's entry. The owner of its base account acts
+  for it through the base account: `asOwner` of the base account's `runAs`.
 
 `callFrame()` tells the service that asks what runs in it: with `top`, an action that the
 transaction lists; with `owner`, the action of an owner's entry, and of which account.

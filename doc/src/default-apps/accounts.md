@@ -25,15 +25,23 @@ The Rust build of this service has it. The C++ build does not yet (`doc/consensu
 | Action | Who sends it | What it does |
 | --- | --- | --- |
 | `newOwned(name, authService, mode, owner)` | whoever may send `newAccount` for that name | makes the account, as `newAccount` does, with `owner` as its owner |
-| `claimOwner(owner)` | the account, under its auth service | an account with no owner takes `owner`, at once |
+| `claimOwner(owner)` | the account, under its auth service, as a change of who controls it | an account with no owner takes `owner`, at once |
 
 In both, the transaction must carry the claim of the owner's key and so be signed with it: a key becomes an owner only in a transaction it signs. `newOwned` leaves an account that exists as it is, its owner too; with `matchExisting` it is refused unless the account's owner is this key. `claimOwner` is refused for an account that has an owner.
+
+**Taking an owner is a change of who controls the account.** The owner's key replaces the account's auth service, so whoever may send `claimOwner` as the account may take the whole account. An auth service that asks more for `accounts::setAuthServ` than for an ordinary action therefore asks the same for `accounts::claimOwner`: `auth-sig` asks the account's owner key (its active key is refused), and `auth-multi` asks the approvals of its control rule. A consent that can match `claimOwner` (the allowed actions of `transact::runAs`) is a consent to a change of control for both. This service does not know another service's tiers: an auth service that has tiers names `claimOwner` wherever it names `setAuthServ`.
+
+**The code an owner's key is checked by.** The 32 bytes of the owner's claim must be the hash of the code that a verifier allowed for the key's type holds when the owner is set. Any other hash is refused: a claim on a transaction may name any stored code, and a key kept under code that is no checker would be an owner anybody signs as. This service holds that code from then on (`setcode::holdCode`). It stays stored when the verifier's account is given other code, and the owner goes on signing with a claim of the hash kept with its key. The service is one holder of a code however many owners are under it, and gives no hold back: none of its actions changes or removes an owner.
+
+**A sub-account takes no owner.** `claimOwner` sent as a sub-account is refused, whoever is behind the send: the sub-account under its own auth service, or its base account through `transact::runAs`. `newOwned` for a sub-account's name is refused too (`<account> is a sub-account: it takes no owner; its parent's owner acts through the parent`). So a sub-account has no owner's entry: `asOwner` sent as it is refused as for any account with no owner. Its base account runs actions as it through `transact::runAs` as it did, and the owner of the base account acts for it through the base account: `asOwner(transact::runAs(..))`.
+
+Neither action moves the account's `authSequence`: who signs in as the account day by day is as it was. A change of auth service by the owner, `asOwner(accounts::setAuthServ(..))`, moves it, because `setAuthServ` moves it whoever sends it.
 
 **How the owner acts.** Through `transact::asOwner(action)`, an action of the account whose `action` is sent as the same account. `transact` does not ask the account's auth service about it. It asks this service (`ownerAuth`), which refuses unless the account has an owner and the transaction carries the owner's claim, the same 32 bytes and the same key. It is refused wherever a service calls it: it is only an action of a transaction itself. The owner of an account replaces its auth service with `asOwner(accounts::setAuthServ(..))`; that leaves the owner as it is.
 
 A service learns from `transact::callFrame` whether the action running in it is the action of an owner's entry, and for which account.
 
-**While an account is held** (`freeze`) nothing is done as it, through the owner's entry either. Who its owner is can still be read.
+**While an account is held** (`freeze`) nothing is done as it, through the owner's entry either, and it takes no owner: `claimOwner` is refused whoever calls, the account's own code too. Who its owner is can still be read.
 
 **What is told.** Each change of an account's owner is stored as the history event `ownerChanged(account, ownerSequence, owner, cause)` and sent to the account's own connections as the UI event `OwnerChanged`, with the same members. `cause` is 0 where the account was made with the owner and 1 where it took the owner.
 
