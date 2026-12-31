@@ -2269,11 +2269,14 @@ psibase_package(
     DEPENDS ${Explorer_js_DEP} ClientPlugins
     DEPENDS wasm
     # THE LIST HEAD HAD, not the four packages Explorer needs since its page moved onto its
-    # client plugin (Accounts Host HttpServer Ipfs). With the four alone the packages of a
-    # default chain are installed in another order, and t-psibase-tests and t-Transact-test
-    # fail: their chains come up with no billing in force (gofractally/psibase#3646). Which
-    # package leans on this list for its place in the order is not found yet. The list is
-    # cut to the four in the change that states that dependency where it belongs.
+    # client plugin (Accounts Host HttpServer Ipfs). Tests that boot with Explorer have
+    # VirtualServer through this list and lean on it (gofractally/psibase#3646). Shown for
+    # two: the C++ tester's default chain (t-psibase-tests and t-Transact-test came up with
+    # no billing in force; that list names VirtualServer itself now) and
+    # rust/node/psinode/live/delta_join_live.py (its first wait ends at its limit). The
+    # other boot lists that name Explorer are counted in
+    # tools/basesdk/ties-to-billing-and-wallet.txt and not yet run with the four. The list
+    # is cut when each of them names what it needs.
     PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
