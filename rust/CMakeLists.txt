@@ -643,6 +643,14 @@ add_test(
     COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-multi --lib --test logic
 )
 
+# What auth-sig's plugin says for one of its own actions where a person approves it (packages/system/AuthSig/
+# plugin/src/headline.rs), run natively: a method is told by its number, so its sentence is the same whether
+# its name comes in the service's spelling or as the number spells it.
+add_test(
+    NAME plugin-auth-sig-tests
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/../packages/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/plugin-tests -p auth-sig --test headline
+)
+
 # auth-delg's client plugin with a played host (packages/system/AuthDelegate/client-plugin): the one action
 # `new_account` sends and for whom, who may ask for it, and the facts of a name's rule against its check.
 add_test(
