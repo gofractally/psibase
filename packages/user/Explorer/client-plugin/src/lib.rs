@@ -24,7 +24,7 @@ impl ApiHandler for Explorer {
 }
 
 psibase_client_plugin::export! {
-    contract: 2,
+    contract: 4,
     interfaces: [api::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api::api_dispatch(&Explorer, &m.method, &m.body).await },
