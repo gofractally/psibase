@@ -16,7 +16,7 @@ import { ACCOUNT_MARK, MARKS_TABLE, MAX_ACTIONS, OTHER_PASSKEY, PENDING, PUBLISH
 import { rootsDoors } from "./publish-roots-doors";
 import { HOST_OWN_APP, HOST_TABLES_DB, HOST_TABLES_ROWS } from "./storage-keys";
 import { MAX_PAGE, type TableStore, createTableStore, indexedDbBackend } from "./tables";
-import { KEY_EXTENDED, KEY_PLAIN, PUBLISH_APP_KEY_METHOD, accountNumber, packPublishAppKey } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, PUBLISH_ACCOUNT_METHOD, PUBLISH_APP_KEY_METHOD, SET_ROOTS_METHOD, accountNumber, packPublishAppKey } from "./transaction";
 
 type Key = { checker: string; key: string };
 const CASES = (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../system/AuthSig/test/vectors/record-pql.json"), "utf8")) as { cases: { account: string; answer: string; record: { owner: Key; active: Key } | null }[] }).cases;
@@ -248,13 +248,14 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
      * `world`: what a test changes. `firstContact`: the key the directory holds for the account. `other`: the words
      * in which the host's own telling of a key that is not this device's fails, where it is to fail. `key`: the key
      * the directory holds for an app, of the plain kind, where it is to hold one. `locked`: the vault does not say
-     * its keys (its word: `locked`), for as long as that is set.
+     * its keys (its word: `locked`), for as long as that is set. `noRoots`: the directory holds no pair of older
+     * roots for the account, where that is set.
      */
     const hostOver = (tables: Pick<TableStore, "get" | "apply">) => {
         const vault: string[] = [];
         const waited: string[] = [];
         const unadded: string[] = [];
-        const world: { firstContact: string; other?: string; key?: string; locked?: boolean } = { firstContact: FIRST };
+        const world: { firstContact: string; other?: string; key?: string; locked?: boolean; noRoots?: boolean } = { firstContact: FIRST };
         const publications = new Publications({
             user: "alice",
             appKeys: async (request: AppKeyRequest): Promise<AppKeySaid> => {
@@ -268,7 +269,7 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
             },
             query: async (_service, query) =>
                 JSON.stringify(query.includes("roots(account:")
-                    ? { data: { roots: { account: "alice", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } } }
+                    ? { data: { roots: world.noRoots ? { account: "alice", state: "no-roots", roots: null } : { account: "alice", state: "roots", roots: { encRoot: ENC, sigRoot: SIG } } } }
                     : { data: { keysOf: [{ account: "alice", state: "first-contact", kind: world.key === undefined ? 0 : KEY_PLAIN, key: world.key ?? "", firstContact: world.firstContact }] } }),
             tables,
             now: () => 1_000_000,
@@ -491,6 +492,18 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         expect([queued, failed, carried]).toEqual([PENDING, ["failed", words], [hexOf(packPublishAppKey(accountNumber("shop")!, KEY_PLAIN, bytesOf(PLAIN)))]]);
     });
 
+    it("A WISH QUEUED OF ONE KIND, AND AN ASK FOR THE OTHER KIND THAT FAILS LATER IN ITS CALL (the app's mark is read, the account's, read after it, is not): the wish keeps its kind, and the app's next transaction carries the key that was queued, as that kind", async () => {
+        const { h, words, marks } = overUnread();
+        const queued = await h.publications.asked("shop", KEY_PLAIN);
+        // (An ask for the other kind is not answered from the list: it goes on to the directory, and the account's
+        // mark is read before what the directory holds is marked.)
+        marks.unread = (key) => String(key) === String(markKey(ACCOUNT_MARK));
+        const failed = await ended(h.publications.asked("shop", KEY_EXTENDED));
+        marks.unread = () => false;
+        const carried = (await h.publications.suffix("shop", 1, true)).actions.map((action) => hexOf(action.data));
+        expect([queued, failed, carried]).toEqual([PENDING, ["failed", words], [hexOf(packPublishAppKey(accountNumber("shop")!, KEY_PLAIN, bytesOf(PLAIN)))]]);
+    });
+
     it("A KEPT WISH IS NOT A QUEUED ONE: asked again while the app's own mark can be read and the account's, read after it, cannot, THE ASK FAILS AND THE WISH IS KEPT AGAIN: the app's row rides its next transaction, with no third ask", async () => {
         const { h, words, marks, askFails } = overUnread();
         // No mark can be read: the ask fails, and the wish is kept (none was queued).
@@ -616,6 +629,28 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         expect([await h.added("shop"), reads, h.waited, h.unadded]).toEqual([[], 2, [], [unreadLine(WORDS)]]);
     });
 
+    // THE APP'S MARK IS READ AGAIN LATER IN A TRANSACTION'S CALL TOO, where the directory has come to hold a key for
+    // an app whose row is queued: before that key is marked. A read that fails THERE is the same case again, AND THE
+    // APP'S MARK IS NOT WRITTEN: the record that could not be read may be the person's removal.
+    const APP_OTHER = `row:shop ${hexOf(markBytes({ what: "other", at: 1_000_000 }))}`;
+    it.each([
+        ["this device's key of the kind asked for", KEY_PLAIN, PLAIN, APP_SAME],
+        ["this device's key of the other kind", KEY_EXTENDED, PLAIN, APP_SAME],
+        ["a key this vault does not make", KEY_PLAIN, hexOf(another(PLAIN)), APP_OTHER],
+    ] as [string, PublishKind, string, string][])(
+        "THE APP'S MARK, READ AT THE START OF A TRANSACTION AND NOT READ LATER IN THE CALL (the directory has come to hold, for the app, %s): nothing is added and NOTHING IS SAID, the store's words are logged as a mark's, and THE APP'S MARK IS NOT WRITTEN; the next transaction reads it and writes it",
+        async (_holds, kind, key, mark) => {
+            // (The app's mark: read by the ask, read at the transaction's start, and its THIRD read fails.)
+            const h = oneUnread("row:shop", 3);
+            const queued = await h.publications.asked("shop", kind);
+            h.world.key = key;
+            h.written.length = 0;
+            const failed = [await h.added("shop"), [...h.waited], [...h.unadded], [...h.written]];
+            h.written.length = 0;
+            expect([queued, failed, await h.added("shop"), h.waited, h.written]).toEqual([PENDING, [[], [], [unreadLine(ONE_UNREAD)], [ACCOUNT_SAME]], [], [], [ACCOUNT_SAME, mark, ROOTS_SAME]]);
+        },
+    );
+
     it("THE ONE TRANSACTION AFTER A CHAIN'S REFUSAL GOES WITHOUT THE ROW ALSO WHERE ITS MARKS CANNOT BE READ: that one is the transaction that follows, and the row is carried again by the one after it", async () => {
         const d = device();
         const store = d.store("alice");
@@ -630,6 +665,25 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         const follows = await h.added("shop");
         unread = false;
         expect([queued, carried.actions.map((action) => action.method), follows, await h.added("shop")]).toEqual([PENDING, [PUBLISH_APP_KEY_METHOD], [], [PUBLISH_APP_KEY_METHOD]]);
+    });
+
+    it("THE SAME OF THE ACCOUNT'S ROW AND OF THE OLDER ROOTS: the one transaction after a chain's refusal of them goes without them also where its marks cannot be read, and both are carried again by the one after it", async () => {
+        const d = device();
+        const store = d.store("alice");
+        let unread = false;
+        const h = hostOver({ get: (...read) => (unread ? Promise.reject(new Error("the tables of this test could not be read")) : store.get(...read)), apply: (...write) => store.apply(...write) });
+        // The directory has no row for the account and no pair of older roots: both ride a transaction of the app's
+        // page (the app has asked for no row of its own). THE CHAIN REFUSES THAT TRANSACTION.
+        h.world.firstContact = "";
+        h.world.noRoots = true;
+        const BOTH = [SET_ROOTS_METHOD, PUBLISH_ACCOUNT_METHOD];
+        const carried = await h.publications.suffix("shop", 1, true);
+        await h.publications.failed(carried, "chain: the transaction was refused");
+        // The transaction that follows: no mark can be read, and it is given nothing. THE ONE AFTER: read, and both ride.
+        unread = true;
+        const follows = await h.added("shop");
+        unread = false;
+        expect([carried.actions.map((action) => action.method), follows, await h.added("shop")]).toEqual([BOTH, [], BOTH]);
     });
 
     it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {
