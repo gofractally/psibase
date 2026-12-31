@@ -62,8 +62,11 @@ describe("whose data a seal request is for", () => {
     it("OVER THE CAP: not carried to the vault at all", () => {
         expect(sealWhose("forum", { app: "forum" }, "alice", ask({ data: hex(SEAL_CAP) }))).toMatchObject({ ok: true });
         expect(sealWhose("forum", { app: "forum" }, "alice", ask({ data: hex(SEAL_CAP + 1) }))).toMatchObject({ ok: false, code: "refused" });
-        expect(sealWhose("forum", { app: "forum" }, "alice", ask({ action: "unseal", data: hex(SEALED_CAP) }))).toMatchObject({ ok: true });
-        expect(sealWhose("forum", { app: "forum" }, "alice", ask({ action: "unseal", data: hex(SEALED_CAP + 1) }))).toMatchObject({ ok: false, code: "refused" });
+        // (THE MOST A SEALED BLOCK IS, written out: the vault's largest record, Vault ui sealed-data.ts `MAX_SEALED`.
+        // A block of that many bytes is carried to the vault, and one of a byte more is not.)
+        expect(SEALED_CAP).toBe(262_181);
+        expect(sealWhose("forum", { app: "forum" }, "alice", ask({ action: "unseal", data: hex(262_181) }))).toMatchObject({ ok: true });
+        expect(sealWhose("forum", { app: "forum" }, "alice", ask({ action: "unseal", data: hex(262_182) }))).toMatchObject({ ok: false, code: "refused" });
     });
 });
 
