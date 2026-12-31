@@ -171,7 +171,7 @@ describe("whether the directory's row holds THIS vault's key (`mine`, `rootsMine
 // THE DEVICE'S MARKS, AS THE DOORS KEEP AND READ THEM: the host's own rows of the table store, kept under a name no
 // account can have (storage-keys.ts `HOST_OWN_APP`), so no app's table call names them. On the tests' fake of
 // IndexedDB (idb-fake.ts), with the host's own publications (publications.ts) over the same store.
-describe("the device's marks of published keys (`hold`, `release`, `held`, `others`, `rootsMarked`)", () => {
+describe("the device's marks of published keys (`hold`, `release`, `held`, `others`, `markFor`, `rootsMarked`)", () => {
     afterEach(() => vi.unstubAllGlobals());
     let made = 0;
     /**
@@ -233,7 +233,7 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
         expect([held, lifted, roots]).toEqual([["held", REMOVED, ["shop"], [], false], [OTHER_PASSKEY, [], [ACCOUNT_MARK, "shop"], false], [[], true]]);
     });
 
-    it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more", async () => {
+    it("a list is ONE PAGE over the keys of apps' marks: no other row of the table is read for it, and of more marks than a page has, the most a page has and one row more; A NAMED APP'S MARK IS READ BY ITS KEY, one row, past the page as inside it", async () => {
         const d = device();
         // Apps' marks, every second one a removal and the others a key of another passkey; and beside them the
         // table's other rows: the account's own mark, the older roots', two refusals (their keys sort before the
@@ -260,6 +260,20 @@ describe("the device's marks of published keys (`hold`, `release`, `held`, `othe
             [[ACCOUNT_MARK, ...page.filter((_, i) => !(i % 2))], MAX_PAGE + 2],
             [["app001"], 3],
             [[ACCOUNT_MARK, "app000", "app002"], 4],
+        ]);
+        // AN APP THAT IS NAMED (`markFor`): its mark is read by its own key, ONE ROW, whether the lists reach it or
+        // not. alice's marks inside the page and past it, of both kinds; a mark of another kind (the row holds this
+        // device's key), which is neither; an app with no mark; the account's own; and bob, who has no such app.
+        await d.store("alice").apply(HOST_OWN_APP, [row(markKey("same-app"), markBytes({ what: "same", kind: KEY_PLAIN, at: 1 }))]);
+        const named = (account: string, app: string) => read(() => d.doors.markFor(account, app));
+        expect([
+            [await named("alice", apps[0]), await named("alice", apps[1])],
+            [await named("alice", apps[MAX_PAGE + 4]), await named("alice", apps[MAX_PAGE + 5])],
+            [await named("alice", "same-app"), await named("alice", "app999"), await named("alice", ACCOUNT_MARK), await named("bob", apps[MAX_PAGE + 4])],
+        ]).toEqual([
+            [["other", 1], ["removed", 1]],
+            [["other", 1], ["removed", 1]],
+            [[undefined, 1], [undefined, 0], ["other", 1], [undefined, 0]],
         ]);
     });
 
