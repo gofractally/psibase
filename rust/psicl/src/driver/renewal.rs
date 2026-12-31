@@ -989,6 +989,14 @@ impl Driver {
         }
     }
 
+    /// Whether THE EVENT SOCKET IS CLOSED FOR THE SIGN-IN, waiting for
+    /// this driver's word ([`Renewal::closed`]), AND A SIGN-IN IS BEING
+    /// MADE for this holder: that word comes of it, or the end of every
+    /// subscription that waits ([`Driver::ended`]).
+    pub(super) fn signs_in_for_the_socket(&self) -> bool {
+        self.renewal.closed.is_some() && self.node.token.renewal(|_, shared| shared.signing)
+    }
+
     /// THE SESSION HOLDS ANOTHER TOKEN NOW (this driver just set the
     /// holder, or was told that a sign-in gave it one). An event socket
     /// that is closed for the token it named connects with this one, at
@@ -10134,6 +10142,253 @@ mod tests {
                 vec![asked(1, FIRST_GIVEN), asked(1, SECOND_GIVEN)],
                 (false, false, false)
             )
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // A command at the hold ([`Driver::not_live`]), at a node: what is on
+    // its way to the node, or from it, is waited for.
+
+    /// What a command is told that ends because the updates of `apps` are
+    /// on hold and nothing is on its way.
+    fn told_not_live(apps: &str) -> String {
+        format!("not live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.")
+    }
+
+    /// What a command's call came to, with an error as its words.
+    type Came = std::result::Result<String, String>;
+
+    /// A COMMAND IS RUN (the probe's `other`, asked of `app`'s plugin as
+    /// its view would) AT A NODE THAT HOLDS A REQUEST'S ANSWER BACK. The
+    /// command's call runs until the node holds one; then the node answers
+    /// it `answer` (none: it ends the connection with no answer, and the
+    /// request has failed), and the call runs on. WHETHER THE COMMAND
+    /// WAITED until the node held the request (false: it ended before),
+    /// and what it came to (none: it did not end within a minute of the
+    /// answer).
+    async fn a_command_across_a_held_request(
+        driver: &mut Driver,
+        played: &mut Played,
+        app: &str,
+        answer: Option<(&'static str, String, Vec<u8>)>,
+    ) -> (bool, Option<Came>) {
+        let plugin = crate::reflect::tests::plugin_of(app);
+        let mut events = std::collections::VecDeque::new();
+        let mut call = std::pin::pin!(plugin.call(driver, "other", r#"{"x":7}"#, &mut events));
+        let within = Duration::from_secs(60);
+        let held = tokio::select! {
+            biased;
+            ended = &mut call => Err(ended),
+            held = tokio::time::timeout(within, played.held.recv()) => Ok(held),
+        };
+        let ended = match held {
+            Err(ended) => return (false, Some(ended.map_err(|error| format!("{error:#}")))),
+            Ok(Ok(Some(held))) => {
+                match answer {
+                    Some(answer) => held.answered(answer).await,
+                    None => drop(held),
+                }
+                tokio::time::timeout(within, &mut call).await.ok()
+            }
+            Ok(_) => None,
+        };
+        let ended = ended.map(|ended| ended.map_err(|error| format!("{error:#}")));
+        (true, ended)
+    }
+
+    /// SHOP'S PLUGIN, PLAYED, FOR A COMMAND THAT SENDS A TRANSACTION: asked
+    /// by the command (the probe's `other`) it sends a transaction of one
+    /// action of its own while it serves the command, and subscribes. When
+    /// the transaction's answer comes it answers the command (`answers`),
+    /// or says nothing more: it waits for its subscription.
+    fn a_shop_that_pays(answers: bool) -> impl psibase_broker::ModuleIo + 'static {
+        use crate::driver::tests::{a_subscription_to, its_answer_to, to_the_host, Acting};
+        let mut command = None;
+        Acting::of(
+            move |instance, heard| match (heard.in_reply_to, heard.method.as_str()) {
+                (None, "other") => {
+                    command = Some(heard.request);
+                    let pays = psio::to_pssz(&(pay(),));
+                    vec![
+                        to_the_host(instance, command, 61, "submit", pays),
+                        a_subscription_to(instance, 62, "{ orders }"),
+                    ]
+                }
+                // The transaction's answer.
+                (Some(61), _) if answers => {
+                    let command = command.take();
+                    let answer = command.map(|command| its_answer_to(instance, command));
+                    answer.into_iter().collect()
+                }
+                _ => Vec::new(),
+            },
+        )
+    }
+
+    /// A COMMAND OF SHOP'S THAT SENDS A TRANSACTION, WITH ONE OF SHOP'S
+    /// SUBSCRIPTIONS HELD. One of shop's subscriptions came to nothing a
+    /// moment ago. The command asks shop's plugin ([`a_shop_that_pays`]),
+    /// which sends a transaction and subscribes: that subscription is
+    /// held. THE NODE HOLDS THE PUSH'S ANSWER BACK; then it answers as
+    /// `how` says. Whether the command waited for the node to have the
+    /// push, what it came to, and how often the node got a push.
+    async fn a_command_that_pays_at_the_hold(
+        name: &str,
+        answers: bool,
+        how: Push,
+    ) -> (bool, Option<Came>, usize) {
+        let takes = Takes::of(&[GIVEN]);
+        takes.the_next_pushes_go(&[Push::Held]);
+        let (mut driver, _plugin, _home, mut played) =
+            a_session_at_its_node(name, false, SignIn::Gives, &takes, true).await;
+        // (A command's run: shop has no view here, and the command stands
+        // in for it. As in [`shops_view_is_open`]: no fuel app, and this
+        // client's state is of block 70.)
+        driver.stand_in("shop");
+        driver.broker.set_fuel_app("");
+        driver.told_of = 70;
+        driver.sub_failed("shop");
+        let shop = a_shop_that_pays(answers);
+        driver.broker.add_plugin("shop", Box::new(shop));
+        driver.settle();
+        let says = Some(a_pushs_answer(how));
+        let (waited, ended) =
+            a_command_across_a_held_request(&mut driver, &mut played, "shop", says).await;
+        (waited, ended, pushes(&played.lines))
+    }
+
+    /// A PUSH IS NEVER CUT OFF. The command's plugin has sent a transaction
+    /// and its push is at the node, unanswered, while a subscription of
+    /// the app's is held: the node owes the push its answer, and THE
+    /// COMMAND WAITS. The node says that it was applied, the plugin
+    /// answers the command, and the command has its answer. Pushed once.
+    /// THE FAULT: only a subscription counted as something owed: the
+    /// command ends as "not live" with its transaction at the node.
+    #[tokio::test]
+    async fn a_command_whose_push_is_at_the_node_waits_for_it_though_a_subscription_is_held() {
+        let came = a_command_that_pays_at_the_hold("m-push", true, Push::Applied).await;
+        assert_eq!(came, (true, Some(Ok("null".to_string())), 1));
+    }
+
+    /// WHERE A TRANSACTION OF THE COMMAND'S WAS APPLIED AND THE COMMAND THEN
+    /// ENDS AT THE HOLD, THE WORDS SAY SO. The same, and the plugin does
+    /// not answer the command when the transaction's answer comes: it
+    /// waits for its subscription, which is held. Nothing is owed any
+    /// more: the command ends in the fixed words, WITH THE SENTENCE THAT
+    /// THE TRANSACTION IT SENT WAS APPLIED, so that whoever reads them
+    /// does not send it again. THE FAULTS: the sentence left out; and the
+    /// transaction not kept as this command's. (A command that sent none
+    /// is told the words without it: every other test of these words.)
+    #[tokio::test]
+    async fn a_command_that_ends_at_the_hold_after_its_transaction_was_applied_says_so() {
+        let came = a_command_that_pays_at_the_hold("m-applied", false, Push::Applied).await;
+        let mut words = told_not_live("shop");
+        words.push_str(" The transaction this command sent was applied.");
+        assert_eq!(came, (true, Some(Err(words)), 1));
+    }
+
+    /// ... AND ONLY THEN. The same, and the node does not try the
+    /// transaction (its head did not get to the block in its time): the
+    /// plugin is told so and waits on for its subscription. The command
+    /// ends in the fixed words WITHOUT that sentence. THE FAULT: a
+    /// transaction that ended otherwise counted as applied.
+    #[tokio::test]
+    async fn a_command_whose_transaction_was_not_applied_is_not_told_that_it_was() {
+        let came = a_command_that_pays_at_the_hold("m-not-applied", false, Push::TooLate).await;
+        assert_eq!(came, (true, Some(Err(told_not_live("shop"))), 1));
+    }
+
+    /// A SUBSCRIPTION THAT WAITS FOR A SIGN-IN THAT IS BEING MADE IS WAITED
+    /// FOR, AND NO LONGER WHEN THAT SIGN-IN HAS ENDED WITH NO TOKEN. With
+    /// the key locked the node closed the event socket's connection for
+    /// the token: shop's subscription is over, its plugin's next one is
+    /// held, and the socket rests. Then the key is opened. The command
+    /// asks bank's plugin, which subscribes and answers when its first
+    /// answer comes: that subscription moves the socket, and a sign-in is
+    /// being made, of which the socket's next connection comes. THE
+    /// COMMAND WAITS: the node has the sign-in. The node fails it: the
+    /// socket rests again, bank's subscription is over and its plugin's
+    /// next one is held. Nothing is on its way: the command ends in the
+    /// fixed words, which name both apps. One sign-in was asked of the
+    /// node. (A command of this run stands in for shop's view too: a
+    /// moment of bank's is none of shop's.)
+    /// THE FAULT: the sign-in not looked at: a socket that rests is taken
+    /// for one that brings nothing, and the command ends as "not live"
+    /// while the sign-in its subscription waits for is at the node.
+    #[tokio::test]
+    async fn a_command_waits_for_the_sign_in_its_subscription_waits_for_and_ends_when_that_fails() {
+        use crate::reflect::tests::{keeps_up, Answers};
+        let takes = Takes::of(&[GIVEN]);
+        let (mut driver, plugin, _home, mut played, node) =
+            a_session_before_its_socket("m-sign-in", true, SignIn::Held, &takes).await;
+        driver.stand_in("shop");
+        subscribes(&mut driver, &plugin, "shop", 1);
+        told(&mut driver, &plugin, 1, 1, &played, &node, (0, 0)).await;
+        // (Shop's plugin keeps its subscription up: it asks again at once.)
+        subscribes(&mut driver, &plugin, "shop", 2);
+        let rested = (rests(&driver), driver.held.len());
+        driver.vault.unlock("alice", "a passphrase").unwrap();
+        let bank = keeps_up("{ accounts }", Answers::WhenLive);
+        driver.broker.add_plugin("bank", Box::new(bank));
+        driver.settle();
+        let fails = Some(the_node_is_stopping());
+        let (waited, ended) =
+            a_command_across_a_held_request(&mut driver, &mut played, "bank", fails).await;
+        assert_eq!(
+            (
+                rested,
+                waited,
+                ended,
+                count(&played.lines, LOGIN_LINE),
+                driver.held.len()
+            ),
+            (
+                (true, 1),
+                true,
+                Some(Err(told_not_live("shop, bank"))),
+                1,
+                2
+            )
+        );
+    }
+
+    /// A SUBSCRIPTION FOR WHICH THE NODE IS STILL ASKED HOW ITS SERVICE
+    /// TAKES A QUERY IS WAITED FOR, AND NO LONGER WHEN THAT REQUEST HAS
+    /// FAILED. One of shop's subscriptions is held. The command asks
+    /// bank's plugin, which subscribes in GraphQL text and answers when
+    /// its first answer comes: how bank takes a query is not known, and
+    /// the node is asked. THE COMMAND WAITS: the node has that request.
+    /// The node ends the connection with no answer: the request failed,
+    /// bank's subscription came to nothing, and its plugin's next one is
+    /// held. Nothing is on its way: the command ends in the fixed words,
+    /// which name both apps. The door was asked once.
+    /// THE FAULT: a subscription that the socket was not given yet taken
+    /// for one nothing is owed: the command ends as "not live" while the
+    /// node is asked for it.
+    #[tokio::test]
+    async fn a_command_waits_while_its_subscriptions_door_is_asked_and_ends_when_that_fails() {
+        use crate::driver::tests::a_text_subscription_to;
+        use crate::reflect::tests::{keeps_up_as, Answers};
+        let takes = Takes::of(&[OLD, GIVEN]);
+        takes.the_next_doors_go(&[Then::Held]);
+        let (mut driver, plugin, _home, mut played) =
+            a_session_at_its_node("m-door", false, SignIn::Gives, &takes, true).await;
+        driver.stand_in("shop");
+        driver.sub_failed("shop");
+        subscribes(&mut driver, &plugin, "shop", 1);
+        let bank = keeps_up_as(a_text_subscription_to, "{ accounts }", Answers::WhenLive);
+        driver.broker.add_plugin("bank", Box::new(bank));
+        driver.settle();
+        let (waited, ended) =
+            a_command_across_a_held_request(&mut driver, &mut played, "bank", None).await;
+        assert_eq!(
+            (
+                waited,
+                ended,
+                count(&played.lines, DOOR_LINE),
+                driver.held.len()
+            ),
+            (true, Some(Err(told_not_live("shop, bank"))), 1, 2)
         );
     }
 }

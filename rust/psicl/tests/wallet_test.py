@@ -1603,6 +1603,20 @@ def c7_refused(alice):
             time.sleep(0.2)
         return log_of(alice).count(HELD) == count
 
+    def one_is_held(was_held, was_passed):
+        """Whether the log comes to say ONE MORE hold of the wallet's subscriptions than holds passed on, counted
+        from `was_held` and `was_passed` (looked for up to 20 s): the plugin's last subscription is held now, and
+        no other. HOWEVER LONG THE COMMANDS BEFORE TOOK: a command is itself a moment, so one that begins after
+        the wait passes the held one on, and where the node refuses that one too the next is held (two holds, one
+        passed on)."""
+        def more():
+            log = log_of(alice)
+            return (log.count(HELD) - was_held) - (log.count(PASSED) - was_passed)
+        end = time.time() + 20
+        while more() < 1 and time.time() < end:
+            time.sleep(0.2)
+        return more() == 1
+
     def acts_until_passed(s, count):
         """THE PERSON'S COMMANDS IN THE APP, one after another (up to 30 s), until the log says `count` held
         subscriptions were passed on: a command inside the wait passes nothing on, and the first after it does.
@@ -1626,8 +1640,9 @@ def c7_refused(alice):
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:'), 'a read that needs the first answer fails, with the kind `refused`')
         check(time.time() - started < 20, 'at once, not after a timeout')
-        # THE PLUGIN ASKED AGAIN AT ONCE, AND THAT ONE IS HELD.
-        check(held(was_held + 1), 'the plugin\'s next subscription is held, once: no spin')
+        # THE PLUGIN ASKED AGAIN AT ONCE, AND THAT ONE IS HELD. (Not counted as "one hold in all": `balances`
+        # above is a moment too, and on a slow run it comes after the wait.)
+        check(one_is_held(was_held, was_passed), 'the plugin\'s next subscription is held, once: no spin')
         # THE PERSON'S NEXT COMMAND IN THE APP AFTER THE WAIT (2 s) is a moment: the one held is asked for with it.
         # It is the second of the two the service refuses, so the plugin's next is held again (its wait: 4 s).
         check(acts_until_passed(s, was_passed + 1) and held(was_held + 2),

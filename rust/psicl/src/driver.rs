@@ -1131,6 +1131,27 @@ const SHORT_ROW: u32 = 8;
 /// word for word.
 const HELD_REASON: &str = "updates are on hold until your next action here";
 
+/// WHAT A COMMAND IS TOLD that ends because a subscription is held and
+/// nothing is on its way that could bring its answer
+/// ([`Driver::not_live`]): the app is not live, why, and that the next
+/// command asks again. `{apps}`: the apps whose subscriptions are held.
+const NOT_LIVE: &str = "not live: updates of {apps} are on hold since a subscription came to nothing, and this command has no answer. The next command asks again, not sooner than the wait.";
+
+/// And after it, where a transaction that command sent was answered as
+/// applied: so that nobody sends it again.
+const APPLIED_ALL_THE_SAME: &str = " The transaction this command sent was applied.";
+
+/// A COMMAND THAT WAITS FOR ITS PLUGIN ([`Driver::command_begins`]).
+struct Waits {
+    /// Its request: the root of every call that is made for it
+    /// ([`HostCall::root`]).
+    root: u64,
+    /// The calls that sent a transaction for it.
+    sent: Vec<u64>,
+    /// One of those was answered as applied.
+    applied: bool,
+}
+
 /// What a plugin asked to subscribe to, AS THE PLUGIN MADE THE REQUEST: its
 /// content type and its body, compared exactly (the browser host's
 /// `sameAs`). How the same query asked again is known.
@@ -1698,6 +1719,16 @@ pub struct Driver {
     /// other definitions than the schema held).
     break_compiled: bool,
     pub connection: Connection,
+    /// The event socket said that ITS PAUSE IS OVER AND A CONNECTION IS
+    /// BEING MADE (`events::Event::Connects`), and has said no state
+    /// since: while `connection` is still the word of the connection that
+    /// ended, one is on its way ([`Driver::the_socket_comes`]).
+    connects: bool,
+    /// THE COMMAND OF THIS RUN THAT WAITS FOR ITS PLUGIN NOW
+    /// ([`Driver::command_begins`]). One at a time: its call has the
+    /// driver while it waits. None: no command waits (always so in a
+    /// process whose apps have views).
+    command: Option<Waits>,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
     /// The files the user chose, by app: what a plugin may read or write
@@ -2338,6 +2369,12 @@ impl Driver {
             };
             self.acted(seat, &app, &words, outcome);
         }
+        // (APPLIED, and sent for the command that waits: where that
+        // command ends while its plugin still waits, it says so,
+        // [`Driver::not_live`].)
+        if let (Some(command), true) = (&mut self.command, result.is_ok()) {
+            command.applied |= command.sent.contains(&id);
+        }
         match result {
             Ok(applied) => {
                 if let Err(why) = self.broker.host_applied(id, applied) {
@@ -2631,6 +2668,8 @@ impl Driver {
             // Nothing is subscribed to yet: the event socket says
             // `Connecting` itself when the first subscription opens it.
             connection: Connection::Quiet,
+            connects: false,
+            command: None,
             head: None,
             tables: HashMap::new(),
             grants: crate::files::Grants::default(),
@@ -3254,7 +3293,13 @@ impl Driver {
                     self.names.forget();
                 }
                 self.connection = state;
+                // (A state is the socket's last word: where a connection
+                // lives it says so, and where one ended its pause begins.)
+                self.connects = false;
             }
+            // The socket's pause is over: its next connection is being
+            // made. What a person is told stays the last state's word.
+            events::Event::Connects => self.connects = true,
             // The node's word on a connection's token: the sign-in's
             // matter ([`renewal`]).
             events::Event::NotTaken { carried } => self.hello_not_taken(carried),
@@ -3954,6 +3999,14 @@ impl Driver {
             psibase_broker::broker::SUBMIT => {
                 let said = submit_said(&call.body)
                     .map_err(|why| anyhow!("{}: bad arguments: {why}", call.method))?;
+                // (Sent for the command that waits: where it is answered
+                // as applied, that command knows,
+                // [`Driver::transaction_ended`].)
+                if let Some(command) = &mut self.command {
+                    if command.root == call.root {
+                        command.sent.push(id);
+                    }
+                }
                 self.submit(call, said)?;
             }
             // From the broker: which verify services may this app's plugin
@@ -4974,6 +5027,137 @@ impl Driver {
         match self.connection {
             Connection::Live if self.quiet(app) => Connection::NotLive(HELD_REASON.to_string()),
             _ => self.connection.clone(),
+        }
+    }
+
+    /// WHETHER THE EVENT SOCKET STANDS OR IS BEING MADE: what was asked of
+    /// it and has no answer yet is then on its way.
+    ///   - It lives; or a connection is being made (it has said no word
+    ///     yet, or "connecting": its first connection, the one after a
+    ///     switch of forks, or the one this driver's word will have made
+    ///     when the sign-in that is being made has given a token).
+    ///   - A connection ended and the socket pauses before the next, on
+    ///     its own clock: NO. When the pause is over the socket says so
+    ///     (`events::Event::Connects`): from then on, yes.
+    ///   - It rests, closed for the sign-in: only while a sign-in is being
+    ///     made, of which this driver's word to it comes
+    ///     ([`Driver::signs_in_for_the_socket`]).
+    fn the_socket_comes(&self) -> bool {
+        match &self.connection {
+            Connection::Live | Connection::Connecting => true,
+            Connection::Quiet => self.socket.is_some(),
+            Connection::Reconnecting(_) | Connection::NotLive(_) => {
+                self.connects || self.signs_in_for_the_socket()
+            }
+        }
+    }
+
+    /// WHETHER THE CALL TO THE HOST `id`, made as `method` and still open,
+    /// IS ONE THAT SOMEBODY OTHER THAN ITS PLUGIN'S OWN CLOCK OWES AN ANSWER
+    /// TO: the node (a read, a door, a push, a file), the vault or a
+    /// person's answer to a question, another service of the host's.
+    ///
+    /// NOT OWED:
+    ///   - the plugin's own clocks: `sleep` and `wake_at`;
+    ///   - a subscription that is HELD: it was never sent;
+    ///   - a subscription that was ANSWERED, the chain's head among them:
+    ///     it stands and may be updated, and nothing says when;
+    ///   - a subscription with no answer yet whose socket neither stands
+    ///     nor is being made ([`Driver::the_socket_comes`]).
+    ///
+    /// OWED ITS FIRST ANSWER: a subscription that was given the socket and
+    /// has had no answer, while that socket stands or is being made (one
+    /// asked again for a too early block among them: the host itself asks
+    /// again); and one that is not on the list yet (its door is asked, or
+    /// a sign-in is made for it): a request is on its way.
+    fn owed(&self, id: u64, method: &str) -> bool {
+        match method {
+            "sleep" | "wake_at" => false,
+            "subscribe" => {
+                if self.held.contains_key(&id) {
+                    return false;
+                }
+                match self.subs.values().find(|sub| sub.call == id) {
+                    Some(sub) => {
+                        sub.command.is_some() && sub.at.is_none() && self.the_socket_comes()
+                    }
+                    None => true,
+                }
+            }
+            _ => true,
+        }
+    }
+
+    /// A COMMAND OF THIS RUN STANDS IN FOR A VIEW AND WAITS FOR ITS PLUGIN
+    /// (`crate::reflect`): its request is `root`, and its answer is not
+    /// there. WHETHER IT ENDS HERE, and in what words.
+    ///
+    /// IT ENDS where a subscription is held whose plugin still waits for
+    /// it (of ANY app: in such a run no app has a view whose bar says "not
+    /// live"), AND NOTHING IS OWED: no call to the host is open that
+    /// somebody other than a plugin's own clock owes an answer to
+    /// ([`Driver::owed`]), and no request waits in the broker for a plugin
+    /// or for a person's decision. Then nothing that is on its way brings
+    /// the command its answer: only a later moment passes the held on, and
+    /// the next command is that moment. So it does not wait for its
+    /// request's time: it is told at once that the app is not live, and
+    /// why ([`NOT_LIVE`]).
+    ///
+    /// WHILE SOMETHING IS OWED THE COMMAND WAITS, as before: a transaction
+    /// that was pushed is never cut off, nor a read, a question, or a
+    /// subscription's first answer. The look is made again after each
+    /// step of the driver: every answer, refusal and end is one.
+    ///
+    /// WHERE A TRANSACTION THIS COMMAND SENT WAS ANSWERED AS APPLIED, the
+    /// words say so ([`APPLIED_ALL_THE_SAME`]): whoever reads them does
+    /// not send it again.
+    ///
+    /// NO CLOCK: the look is at what the driver and the broker hold.
+    pub fn not_live(&mut self, root: u64) -> Option<String> {
+        let mut apps: Vec<&str> = Vec::new();
+        for (id, (call, _)) in &self.held {
+            if self.broker.is_open(*id) && !apps.contains(&call.app.as_str()) {
+                apps.push(&call.app);
+            }
+        }
+        if apps.is_empty() || self.broker.waits_beside_the_host() {
+            return None;
+        }
+        let owed = self
+            .broker
+            .open_host_calls()
+            .iter()
+            .any(|(id, method)| self.owed(*id, method));
+        if owed {
+            return None;
+        }
+        let mut words = NOT_LIVE.replace("{apps}", &apps.join(", "));
+        // (It ends here: nothing is kept for it.)
+        let ended = self.command.take().filter(|command| command.root == root);
+        if ended.is_some_and(|command| command.applied) {
+            words.push_str(APPLIED_ALL_THE_SAME);
+        }
+        Some(words)
+    }
+
+    /// A COMMAND OF THIS RUN STANDS IN FOR A VIEW AND HAS ASKED ITS PLUGIN,
+    /// as the request `root` (what `Broker::request_as` gave): it waits
+    /// from now. (Whatever was kept for a command before it is gone: that
+    /// one's call ended, or was let go of.)
+    pub fn command_begins(&mut self, root: u64) {
+        self.command = Some(Waits {
+            root,
+            sent: Vec::new(),
+            applied: false,
+        });
+    }
+
+    /// The command whose request was `root` has its answer: nothing is
+    /// kept for it.
+    pub fn command_over(&mut self, root: u64) {
+        let its = |command: &Waits| command.root == root;
+        if self.command.as_ref().is_some_and(its) {
+            self.command = None;
         }
     }
 
@@ -14667,7 +14851,7 @@ pub(crate) mod tests {
             self.driver.settle();
         }
 
-        fn answers(&mut self, sub: u32) {
+        pub(crate) fn answers(&mut self, sub: u32) {
             self.answers_with(sub, b"{}".to_vec());
         }
 
@@ -14714,7 +14898,7 @@ pub(crate) mod tests {
         }
 
         /// The event socket's word is "live".
-        fn live(&mut self) {
+        pub(crate) fn live(&mut self) {
             self.driver.connection = Connection::Live;
         }
 
@@ -14744,6 +14928,132 @@ pub(crate) mod tests {
             self.refuses(1);
             assert_eq!(self.sent(), ["ask 1 { markets }", "stop 1"]);
             next
+        }
+
+        /// The event socket says `event` to the driver.
+        pub(crate) fn socket_says(&mut self, event: events::Event) {
+            self.driver.socket_event(event);
+            self.driver.settle();
+        }
+
+        /// How many subscriptions are held, their plugins waiting or not.
+        pub(crate) fn held(&self) -> usize {
+            self.driver.held.len()
+        }
+    }
+
+    /// A PLUGIN PLAYED BY A FUNCTION: each thing the plugin is delivered
+    /// is handed to the function with the plugin's instance, and what the
+    /// function gives is what the plugin sends, IN THE SAME TURN. (A
+    /// [`Fake`] sends what it was told to with its next delivery, whatever
+    /// that is: it cannot answer a request whose number it learns only
+    /// with the delivery.) It declares the contract that carries streams.
+    pub(crate) struct Acting<F>(u64, F);
+
+    impl<F: FnMut(u64, &Envelope) -> Vec<Envelope>> Acting<F> {
+        pub(crate) fn of(does: F) -> Acting<F> {
+            Acting(0, does)
+        }
+    }
+
+    impl<F: FnMut(u64, &Envelope) -> Vec<Envelope>> psibase_broker::ModuleIo for Acting<F> {
+        fn deliver(&mut self, envelope: &Envelope) -> Result<Vec<Envelope>> {
+            if envelope.method == psibase_client_plugin::envelope::LOGIN {
+                self.0 = envelope.instance;
+            }
+            Ok((self.1)(self.0, envelope))
+        }
+        fn contract(&self) -> u32 {
+            psibase_client_plugin::CONTRACT_STREAMS
+        }
+    }
+
+    /// What a played plugin of `instance` sends: its request `number` to
+    /// the host (`method`, with `body`), made while it serves `serving`.
+    pub(crate) fn to_the_host(
+        instance: u64,
+        serving: Option<u64>,
+        number: u64,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Envelope {
+        Envelope {
+            instance,
+            request: number,
+            to: HOST.to_string(),
+            method: method.to_string(),
+            body,
+            on_behalf_of: serving,
+            ..Envelope::default()
+        }
+    }
+
+    /// The same: its subscription to the pql request `query`.
+    pub(crate) fn a_subscription_to(instance: u64, number: u64, query: &str) -> Envelope {
+        let query = psio::to_pssz(&(host::Query::pql(query.as_bytes().to_vec()),));
+        to_the_host(instance, None, number, "subscribe", query)
+    }
+
+    /// The same: its subscription to `query` in GraphQL text. (How its
+    /// service takes a query is asked of the node first, where the session
+    /// does not know it.)
+    pub(crate) fn a_text_subscription_to(instance: u64, number: u64, query: &str) -> Envelope {
+        let query = host::Query {
+            content_type: host::GRAPHQL.to_string(),
+            body: query.as_bytes().to_vec(),
+        };
+        let query = psio::to_pssz(&(query,));
+        to_the_host(instance, None, number, "subscribe", query)
+    }
+
+    /// And its answer to the request `request` it was delivered: nothing,
+    /// as the probe's `other` answers (`crate::reflect::tests`).
+    pub(crate) fn its_answer_to(instance: u64, request: u64) -> Envelope {
+        Envelope {
+            instance,
+            in_reply_to: Some(request),
+            method: OK.to_string(),
+            body: psio::to_pssz(&()),
+            ..Envelope::default()
+        }
+    }
+
+    /// WHAT THE EVENT SOCKET WILL SAY TO A DRIVER THAT SOMEBODY ELSE STEPS
+    /// (a command's call, which has the driver while it runs): each thing
+    /// said here comes with a step of the driver's, in order. Nothing
+    /// waits: what is said before the call is polled is there for it.
+    #[derive(Clone)]
+    pub(crate) struct Wire(mpsc::UnboundedSender<Msg>);
+
+    impl Wire {
+        pub(crate) fn says(&self, event: events::Event) {
+            let _ = self.0.send(Msg::Socket(event));
+        }
+
+        fn answer(&self, sub: u32, status: u16, body: &[u8]) {
+            self.says(events::Event::Answer {
+                sub,
+                block: 10,
+                status,
+                body: body.to_vec(),
+                carried: None,
+            })
+        }
+
+        /// The node answers the subscription `sub` (200).
+        pub(crate) fn answers(&self, sub: u32) {
+            self.answer(sub, 200, b"{}")
+        }
+
+        /// The node refuses the subscription `sub` (403).
+        pub(crate) fn refuses(&self, sub: u32) {
+            self.answer(sub, 403, b"permission denied")
+        }
+    }
+
+    impl Live {
+        pub(crate) fn wire(&self) -> Wire {
+            Wire(self.driver.tx.clone())
         }
     }
 

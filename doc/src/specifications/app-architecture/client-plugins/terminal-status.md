@@ -123,6 +123,22 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   after the wait and at nothing else, whatever the chain's head does; and one its plugin
   makes later, after a pause of its own and before such a moment, is held like the first
   unless the record has ended as said here.
+  A COMMAND IN A VIEW'S PLACE (`psicl <app> <command>`, `psicl call`, a line of `psicl
+  session`: `reflect::Plugin::call`) has no bar to say "not live" on. Where it waits for
+  its plugin, a subscription of any app's is held whose plugin still waits for it, and
+  NOTHING IS ON ITS WAY (`Driver::not_live`), it ends at once as failed, in fixed words:
+  which apps' updates are on hold, that the command has no answer, and that the next
+  command asks again, not sooner than the wait. Where a transaction that command sent was
+  answered as applied, one more sentence says so. It does not wait for its request's time,
+  and nothing is scheduled. ON ITS WAY, and waited for: every call to the host that is open
+  and is neither a plugin's own clock (`sleep`, `wake_at`) nor a subscription (a read, a
+  transaction, a question, a file); a subscription for which the node is still asked
+  something first, and one that was sent and has no answer yet, while its socket stands or
+  is being made (the socket says when its pause before the next connection is over; one
+  that rests closed for the sign-in counts only while a sign-in is being made); and a
+  request that waits in the broker for a plugin or for a person's decision. NOT waited
+  for: a subscription that is held, and one that was answered. An answer that is there is
+  given, whatever is held. `wait <event>` keeps its own limit and words.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 
 - A running instance learns that its module changed: psicl compares what it started with what
