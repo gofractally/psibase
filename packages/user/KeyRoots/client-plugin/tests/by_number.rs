@@ -1942,6 +1942,116 @@ fn key_reply_refuses_the_directorys_own_view_about_its_own_app_too() {
 }
 
 #[test]
+fn key_reply_refuses_the_directorys_own_view_in_the_same_words_with_nobody_signed_in() {
+    let mut host = Host::start_as("");
+    // THE VIEW NAMES THE APP `key-roots` WITH NOBODY SIGNED IN. (Neither an ask nor an answer is handed over.)
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            "bob".to_string(),
+            SERVICE.to_string(),
+            None::<Vec<u8>>,
+            None::<Vec<u8>>,
+        ),
+    );
+    // REFUSED AS NO APP'S PLUGIN, in the words it is refused in with somebody signed in, and not told that nobody is
+    // signed in: the refusal is the call's first decision.
+    assert_eq!(said, Err(NOT_ITS_OWN.to_string()));
+}
+
+#[test]
+fn key_reply_asks_the_host_nothing_for_the_directorys_own_view() {
+    let mut host = Host::start();
+    // (A hashed account, handed over by the text of its number: a call that reads on has the host say its name.)
+    host.account(NAME, &published(0));
+    // THE VIEW hands over an ask and an answer for it, naming the app `key-roots`.
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            NUMBER.to_string(),
+            SERVICE.to_string(),
+            Some(vec![3u8; 49]),
+            Some(vec![5u8; 66]),
+        ),
+    );
+    // REFUSED, AND THE HOST WAS ASKED NOTHING FOR IT. Every call this host answers is kept in one of these: no table
+    // was named to it (for a read, a walk or a write), the directory was not asked, no name was asked for, the
+    // person was asked nothing, and the vault was called for nothing.
+    assert_eq!(
+        (
+            said,
+            host.tables.len(),
+            host.queries.len(),
+            host.named,
+            host.asked.len(),
+            host.asks.len(),
+            host.answered.len(),
+            host.opened.len()
+        ),
+        (Err(NOT_ITS_OWN.to_string()), 0, 0, 0, 0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn key_reply_tells_the_directorys_own_view_by_who_sent_and_not_by_the_app_that_is_named() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // (An ask that came in a message from bob.)
+    let theirs = vec![3u8; 49];
+    let mut hands_over = |from: &str, app: &str| {
+        host.call::<_, Option<Vec<u8>>>(
+            from,
+            "key_reply",
+            (
+                "bob".to_string(),
+                app.to_string(),
+                Some(theirs.clone()),
+                None::<Vec<u8>>,
+            ),
+        )
+    };
+    // SENT BY THE DIRECTORY'S OWN VIEW, naming another app than `key-roots`: refused.
+    let by_the_view = hands_over(PANEL, APP);
+    // NOT SENT BY THAT VIEW, naming the app `key-roots`: the sender is the address of the directory's own plugin,
+    // which sends requests to the host alone. It is the one sender that a rule by the app's name would answer
+    // otherwise: NOT REFUSED, and given the vault's answer to the ask.
+    let by_another = hands_over(SERVICE, SERVICE);
+    assert_eq!(
+        (by_the_view, by_another, &host.answered),
+        (
+            Err(NOT_ITS_OWN.to_string()),
+            Ok(Some(vec![5u8; 66])),
+            &vec![("bob".to_string(), SERVICE.to_string(), theirs)]
+        )
+    );
+}
+
+#[test]
+fn key_reply_refuses_the_directorys_own_view_whatever_text_is_in_the_apps_place() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // THE VIEW hands over a text that is no app's name in the app's place. (The four calls in which it may name an
+    // app tell it that the text is no app's name: the case of the texts refused at the edge, above.)
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            "bob".to_string(),
+            "Not A Name".to_string(),
+            None::<Vec<u8>>,
+            None::<Vec<u8>>,
+        ),
+    );
+    // HERE IT IS REFUSED AS NO APP'S PLUGIN, in the words of any caller that does not hand over for its own app, and
+    // is not told that the text is no name: `key_reply` is no call of the view's, whatever is in the app's place.
+    assert_eq!(said, Err(NOT_ITS_OWN.to_string()));
+}
+
+/// A broker carries a view's request to its own app's plugin and to no other, so no host hands the directory's
+/// plugin a request from `notes/view`: the case holds the plugin's own rule, whatever a host delivers.
+#[test]
 fn an_apps_own_view_hands_over_in_key_reply_as_its_plugin_does() {
     let mut host = Host::start();
     host.account("bob", &published(0));

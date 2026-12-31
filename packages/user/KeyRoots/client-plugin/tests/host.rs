@@ -992,3 +992,52 @@ fn asks_and_answers_count_against_what_one_app_makes_the_device_remember() {
     // The panel names the app that is full.
     assert_eq!(host.changed_keys().full, [APP.to_string()]);
 }
+
+#[test]
+fn an_ask_made_anew_for_another_published_key_is_not_held_to_the_apps_bound_and_not_counted() {
+    let mut host = Host::start();
+    let (first, second) = (published(0), published(1));
+    host.anybody = Some(first);
+    // THE APP IS AT ITS BOUND: each account it asked about is its published key and an ask, two of the app's count,
+    // and bob's are the last two.
+    for n in 0..MAX_REMEMBERED_BY_APP / 2 - 1 {
+        host.key_of(APP, &format!("u{n}"), APP);
+    }
+    host.key_of(APP, "bob", APP);
+    // BOB'S PUBLISHED KEY IS ANOTHER, AND THE PERSON ADOPTS IT (the app has them asked; they say "Use the new key").
+    host.chain.insert("bob".into(), second.clone());
+    host.says = 1;
+    let _ = host.review_key(APP, "bob", APP);
+    // (How often the vault was asked for an ask so far, and the counts as they are now.)
+    let asks = |host: &Host| {
+        (
+            host.asks.len(),
+            host.store.tables.get("AskedByNumber").cloned(),
+        )
+    };
+    let (asked, counts) = asks(&host);
+    // THE APP ASKS what to seal to for bob, twice.
+    let said = host.key_of(APP, "bob", APP);
+    let again = host.key_of(APP, "bob", APP);
+    // THE FIRST-CONTACT CHILD OF THE NEW KEY, WITH AN ASK THE VAULT MADE FOR THAT KEY (this vault ends an ask with a
+    // child of the published key it read): an ask made anew is not held to the bound. IT IS THE ONE KEPT FROM THEN
+    // ON (it rides the second answer, and the vault was asked once for the two), AND THE APP'S COUNT IS AS IT WAS.
+    assert_eq!(
+        (
+            said.state,
+            said.kind,
+            said.key,
+            said.ask.as_ref().map(|ask| ask[16..].to_vec()),
+            again.ask == said.ask,
+            asks(&host)
+        ),
+        (
+            key_state::KEY,
+            key_kind::FIRST_CONTACT,
+            plain(&second, APP),
+            Some(plain(&second, "eph")),
+            true,
+            (asked + 1, counts)
+        )
+    );
+}
