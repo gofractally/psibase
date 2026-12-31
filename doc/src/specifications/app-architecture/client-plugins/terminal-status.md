@@ -245,16 +245,18 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   of it, whenever it is applied. `psicl send` ENDS BY THAT VALUE TOO, read from the driver
   of the network it leaves from: a send that fails ends 1, 3 or 4 by it and its run says
   the same lines, also after "Sent …" where the transfer was not delivered on the other
-  network although an account is signed in there, or its number could not be read (3: the
-  send was applied); where the delivery's call was refused on the other network, its line
+  network although an account is signed in there, or its number could not be read, or
+  nobody is signed in there and no link could be made for it (3: the send was applied);
+  where the delivery's call was refused on the other network, its line
   goes by what the driver THERE knows of the transactions sent there meanwhile: "It was
   not received on …" only where none is known to be applied and no outcome is unknown
   ("No answer came on …, so it waits there." where that call ended at the hold), and that
   it is not known whether the transfer was received wherever one was applied there or an
-  outcome is unknown (3 on each); a refusal of the send itself is said after "Nothing was sent: " only
-  where that value holds nothing applied and no outcome that is not known; and no send
-  writes a block down, as one that comes to its end writes none. A command that ends at
-  the hold does not wait for its request's time,
+  outcome is unknown (3 on each); a refusal of the send itself is said after "Nothing was
+  sent: " only where that value holds nothing applied and no outcome that is not known;
+  and no send writes a block down, as one that comes to its end writes none (it arrived;
+  or nobody is signed in on the other network, psicl said so before it asked, and the
+  link is printed: 0). A command that ends at the hold does not wait for its request's time,
   and nothing is scheduled. ITS REQUEST IS WITHDRAWN BEFORE IT ENDS THERE, as a view's that
   the view lets go of: the broker keeps nothing of it, what still comes for it is dropped,
   and the plugin that served it is told that nobody waits for it (`cancel`), in the same

@@ -326,6 +326,10 @@ async fn renewed(setup: &Setup, place: &Place) -> Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
     pub arrived: bool,
+    /// NOBODY IS SIGNED IN ON THAT NETWORK IN THIS HOME ([`not_signed_in`]):
+    /// nothing was tried there, and `more` holds the link somebody with an
+    /// account there opens. No other end has this.
+    pub nobody_signed_in: bool,
     /// One line for the person: "Arrived on closed.localhost:8843.", or
     /// why not, or that it is not known whether it was received.
     pub text: String,
@@ -336,6 +340,19 @@ pub struct Finished {
     pub details: Vec<String>,
 }
 
+impl Finished {
+    /// WHETHER A `psicl send` CAME TO ITS END WITH THIS: the transfer
+    /// arrived; or it waits there AS THE PERSON WAS TOLD BEFORE THEY SAID
+    /// YES (`told_it_waits`: nobody was signed in on that network then),
+    /// with the link somebody with an account there opens. Every other end
+    /// comes after "Sent …" with the transfer not delivered, and is a
+    /// failed run's: also where nobody is signed in there and no link could
+    /// be made ([`not_asked`]).
+    fn ends_the_send(&self, told_it_waits: bool) -> bool {
+        self.arrived || (told_it_waits && self.nobody_signed_in)
+    }
+}
+
 fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finished {
     let more = vec![
         format!("It arrives when somebody with an account on {network} opens:"),
@@ -343,9 +360,23 @@ fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finis
     ];
     Finished {
         arrived: false,
+        nobody_signed_in: false,
         text,
         more,
         details,
+    }
+}
+
+/// THE NETWORK SENT FROM COULD NOT BE ASKED WHAT IT IS (`answer`: what its
+/// plugin's `this_chain` came to), so no link can be made and nothing is
+/// tried on the other network: said, with no line under it.
+fn not_asked(answer: String) -> Finished {
+    Finished {
+        arrived: false,
+        nobody_signed_in: false,
+        text: "It was sent. This network could not be asked what it is, so it was not finished from here.".to_string(),
+        more: Vec::new(),
+        details: vec![answer],
     }
 }
 
@@ -395,6 +426,7 @@ fn refused_there(known: &Known, network: &str, link: &str, refusal: String) -> F
         (false, _) => {
             return Finished {
                 arrived: false,
+                nobody_signed_in: false,
                 text: NOT_KNOWN_THERE.replace("{network}", network),
                 more: vec![
                     IF_IT_WAS_NOT.replace("{network}", network),
@@ -419,6 +451,7 @@ pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
         link,
         Vec::new(),
     );
+    finished.nobody_signed_in = true;
     finished.more.extend(
         networks::how_to_sign_in(home, network)
             .lines()
@@ -444,7 +477,7 @@ pub async fn finish(
 ) -> Finished {
     let this = match here.call("this_chain", json!({})).await {
         Ok(Value::String(this)) => this,
-        other => return Finished { arrived: false, text: "It was sent. This network could not be asked what it is, so it was not finished from here.".to_string(), more: Vec::new(), details: vec![format!("this_chain: {other:?}")] },
+        other => return not_asked(format!("this_chain: {other:?}")),
     };
     let link = link(network, &this, seq, body);
     // Nobody signed in there: nothing is tried there.
@@ -591,6 +624,7 @@ pub async fn finish(
             ];
             Finished {
                 arrived: true,
+                nobody_signed_in: false,
                 text: format!("Arrived on {network}."),
                 more: Vec::new(),
                 details,
@@ -698,9 +732,10 @@ fn ask(question: &str, yes: bool) -> bool {
 /// HOW A `psicl send` ENDED ([`send`]).
 pub struct Ended {
     /// `Ok(true)`: it arrived, or it waits there for a reason that was
-    /// said plainly beforehand (nobody signed in there). `Ok(false)`: it
-    /// did not come to that, and why was said as it went. `Err`: it
-    /// failed, in these words.
+    /// said plainly beforehand (nobody signed in there), with its link
+    /// ([`Finished::ends_the_send`]). `Ok(false)`: it did not come to
+    /// that, and why was said as it went. `Err`: it failed, in these
+    /// words.
     pub came: Result<bool>,
     /// WHAT IS KNOWN OF THE TRANSACTIONS THAT WERE SENT WHILE IT RAN, on
     /// the network it leaves from: the record of the driver the send was
@@ -961,7 +996,9 @@ async fn sending(setup: &Setup, args: SendArgs, leaves_from: &mut Option<Side>) 
             println!("details: {line}");
         }
     }
-    Ok(finished.arrived || there.is_none())
+    // (`there`: read before the send, where the person was told which of
+    // the two it would be.)
+    Ok(finished.ends_the_send(there.is_none()))
 }
 
 // ---------------------------------------------------------------------
@@ -1495,6 +1532,7 @@ mod tests {
     fn not_known_whether(refusal: &str) -> Finished {
         Finished {
             arrived: false,
+            nobody_signed_in: false,
             text: "It is not known whether it was received on closed.localhost:8843: look there."
                 .to_string(),
             more: vec![
@@ -1510,6 +1548,7 @@ mod tests {
     fn waits_there(text: &str, refusal: &str) -> Finished {
         Finished {
             arrived: false,
+            nobody_signed_in: false,
             text: text.to_string(),
             more: vec![
                 "It arrives when somebody with an account on closed.localhost:8843 opens:"
@@ -1605,5 +1644,52 @@ mod tests {
                 refusal
             )
         );
+    }
+
+    #[test]
+    fn a_send_that_waits_where_nobody_is_signed_in_ends_as_the_person_was_told() {
+        assert!(not_signed_in(&home(), THERE, ITS_LINK).ends_the_send(true));
+    }
+
+    #[test]
+    fn a_send_whose_link_could_not_be_made_did_not_come_to_its_end() {
+        // Nobody is signed in there, the person was told it would wait for its link, and no link is printed.
+        assert!(
+            !not_asked("this_chain: Err(\"the node could not be reached\")".to_string())
+                .ends_the_send(true)
+        );
+    }
+
+    #[test]
+    fn a_send_told_of_a_delivery_that_finds_nobody_signed_in_did_not_come_to_its_end() {
+        // An account was signed in there before the send, and none is when the delivery begins.
+        assert!(!not_signed_in(&home(), THERE, ITS_LINK).ends_the_send(false));
+    }
+
+    #[test]
+    fn a_send_whose_delivery_was_tried_and_refused_did_not_come_to_its_end() {
+        // Whatever was said before the send: an account is signed in there by now.
+        for told_it_waits in [false, true] {
+            let refusal = "chain: the transfer names another receiver";
+            assert!(
+                !refused_there(&known_there(0, 0), THERE, ITS_LINK, refusal.to_string())
+                    .ends_the_send(told_it_waits),
+                "{told_it_waits}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_send_that_arrived_came_to_its_end() {
+        let arrived = Finished {
+            arrived: true,
+            nobody_signed_in: false,
+            text: "Arrived on closed.localhost:8843.".to_string(),
+            more: Vec::new(),
+            details: Vec::new(),
+        };
+        for told_it_waits in [false, true] {
+            assert!(arrived.ends_the_send(told_it_waits), "{told_it_waits}");
+        }
     }
 }
