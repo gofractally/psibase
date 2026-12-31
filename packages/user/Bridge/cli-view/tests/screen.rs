@@ -2819,6 +2819,49 @@ fn the_transfer_whose_address_is_typed_is_marked_again_after_a_read_meanwhile() 
 }
 
 #[test]
+fn a_transfer_that_goes_away_while_its_address_is_typed_leaves_nothing_marked() {
+    let mut played = Played {
+        deposits: deposits_of(3),
+        waiting: vec![
+            waiting(4, state::READY),
+            waiting(5, state::READY),
+            waiting(6, state::READY),
+        ],
+        ..Default::default()
+    }
+    .open_at(120, 60);
+    // The second transfer given is marked, and p opens the address of
+    // its network to be typed.
+    played.key("row:4");
+    assert!(marked(&played.screen)[0].ends_with("number 5"));
+    played.key("p");
+    assert!(
+        played.screen.contains("Where that network is"),
+        "{}",
+        played.screen
+    );
+    // Meanwhile that transfer is received elsewhere, and everything is
+    // read again.
+    played.waiting.remove(1);
+    client::request(view, PLUGIN, 0, "transfers_changed", psio::to_pssz(&()));
+    played.serve();
+    // Esc goes back to the list with NOTHING MARKED: not the transfer
+    // that stands at its place now. Enter receives nothing.
+    played.key("Esc");
+    assert_eq!(marked(&played.screen), Vec::<String>::new());
+    played.asked();
+    played.key("Enter");
+    assert_eq!(played.asked(), Vec::<(String, String)>::new());
+    // The place it had is still known: ↓ marks the row that is there now.
+    played.key("Down");
+    let rows = marked(&played.screen);
+    assert!(
+        rows.len() == 1 && rows[0].ends_with("number 6"),
+        "the mark is on {rows:?}"
+    );
+}
+
+#[test]
 fn enter_twice_on_a_deposit_takes_one_and_the_next_is_not_marked() {
     let mut played = Played {
         deposits: deposits_of(3),
@@ -2922,7 +2965,7 @@ fn after_a_take_down_marks_the_row_that_took_the_place_and_up_the_one_before() {
     played.key("Down");
     on(&played, 6);
     // Where the screen is left and opened again, its first row is marked
-    // as ever, and no place is known.
+    // as ever.
     take(&mut played, 6);
     played.key("Esc");
     played.key("w");

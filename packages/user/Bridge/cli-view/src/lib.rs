@@ -200,9 +200,9 @@ struct Ui {
     /// How many times everything was read: the answer to a next page that
     /// was asked before a read belongs to the lists as they were.
     reads: u64,
-    /// Nothing is marked because THE MARKED ROW WENT AWAY: the number of
-    /// the place it had on its screen, for ↑ and ↓ ([`moved`]). None
-    /// once a row is marked, or a screen is entered.
+    /// THE MARKED ROW WENT AWAY: the number of the place it had on its
+    /// screen, for ↑ and ↓ ([`moved`]). Read only while nothing is
+    /// marked: a read that finds a marked row gone writes it anew.
     gone: Option<usize>,
     /// The other chains this device knows, as they are shown.
     chains: Vec<api::ChainSeen>,
@@ -341,10 +341,7 @@ fn show_hint(always: bool) {
 }
 
 fn enter(mode: Mode) {
-    with(|ui| {
-        ui.mode = mode;
-        ui.gone = None;
-    });
+    with(|ui| ui.mode = mode);
     show_hint(true);
 }
 
@@ -1401,10 +1398,7 @@ impl ViewHandler for View {
                         let gone = with(|ui| ui.gone);
                         if let Some(row) = moved(code, selected, transfers.len() + first_link, gone)
                         {
-                            with(|ui| {
-                                ui.mode = Mode::Waiting(row);
-                                ui.gone = None;
-                            });
+                            with(|ui| ui.mode = Mode::Waiting(row));
                         } else if let Some(screen) = screen_of(code) {
                             enter(screen);
                         }
@@ -1518,10 +1512,7 @@ impl ViewHandler for View {
                 _ => {
                     let (rows, gone) = with(|ui| (ui.holdings.wrapped.len(), ui.gone));
                     if let Some(row) = moved(code, selected, rows, gone) {
-                        with(|ui| {
-                            ui.mode = Mode::Holdings(row);
-                            ui.gone = None;
-                        });
+                        with(|ui| ui.mode = Mode::Holdings(row));
                     } else if let Some(screen) = screen_of(code) {
                         enter(screen);
                     }
