@@ -5033,11 +5033,8 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
         let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent, &[]);
         assert_eq!(proofs, Ok(()), "{id}");
         let same = |a: &Account, b: &Account| psio::to_pssz(a) == psio::to_pssz(b);
-        assert!(
-            same(&before, &stored_account_row(&chain, sub).unwrap())
-                && same(&owner_before, &stored_account_row(&chain, primary).unwrap()),
-            "{id}: a row is another"
-        );
+        let rows_same = same(&before, &stored_account_row(&chain, sub).unwrap())
+            && same(&owner_before, &stored_account_row(&chain, primary).unwrap());
         // (a case that is not as the file says is named with the others
         // that are not, at the end)
         let expected = match case.get("refused") {
@@ -5054,8 +5051,15 @@ fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_wor
                 Ok(seen(primary))
             }
         };
-        if answer != expected {
-            wrong.push(format!("{id} ({under}; {service}::{method}): {answer:?}"));
+        if answer != expected || !rows_same {
+            let rows = if rows_same {
+                ""
+            } else {
+                ", and a row is another"
+            };
+            wrong.push(format!(
+                "{id} ({under}; {service}::{method}): {answer:?}{rows}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "not as the file says: {wrong:#?}");
