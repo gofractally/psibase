@@ -326,7 +326,8 @@ async fn renewed(setup: &Setup, place: &Place) -> Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
     pub arrived: bool,
-    /// One line for the person: "Arrived on closed.localhost:8843.", or why not.
+    /// One line for the person: "Arrived on closed.localhost:8843.", or
+    /// why not, or that it is not known whether it was received.
     pub text: String,
     /// What finishes it otherwise: the link, the commands. For a
     /// terminal's own lines; a view has the link in its own list.
@@ -346,6 +347,68 @@ fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finis
         more,
         details,
     }
+}
+
+/// WHAT IS SAID OF A DELIVERY WHOSE CALL ON THE NETWORK IT IS FOR WAS
+/// REFUSED ([`refused_there`]), each in its own case. `{network}`: that
+/// network's address. `{words}`: the refusal as a person reads it
+/// ([`words`]).
+///   - It was not received there, and why.
+const NOT_RECEIVED_THERE: &str = "It was not received on {network}: {words}";
+///   - It may have been received: said in place of "not received".
+const NOT_KNOWN_THERE: &str = "It is not known whether it was received on {network}: look there.";
+///   - And what stands before the link under that line, where every other
+///     line of a delivery that did not finish has "It arrives when …"
+///     ([`waits`]): this one may have arrived.
+const IF_IT_WAS_NOT: &str =
+    "If it was not received, it arrives when somebody with an account on {network} opens:";
+///   - The call there ended with no answer.
+const NO_ANSWER_THERE: &str = "No answer came on {network}, so it waits there.";
+
+/// THE DELIVERY'S CALL ON `network` WAS REFUSED (the bridge's
+/// `receive_given` there), in the words `refusal`: what is said of it.
+/// `known`: what is known, when the refusal comes, of the transactions
+/// that were sent on that network while the delivery ran: the record of
+/// the driver there ([`Driver::known`]).
+///
+/// THAT RECORD DECIDES whether "not received" is said, not the kind in the
+/// refusal's words: a refusal of that call can come after a transaction was
+/// pushed there, and the words are what the plugin passed on.
+///   - It holds ONE THAT WAS APPLIED, OR AN OUTCOME THAT IS NOT KNOWN: the
+///     transfer may have been received, and the line says that it is not
+///     known ([`NOT_KNOWN_THERE`]); the link under it is for where it was
+///     not ([`IF_IT_WAS_NOT`]). Whatever the refusal was, the end at the
+///     hold too. The refusal's words are not in the line: they are for
+///     `--details`. (Which transaction of that network was applied is not
+///     looked at: nothing here rests on what the plugin there pushes.)
+///   - It holds neither, and THE CALL ENDED AT THE HOLD (a refusal of the
+///     kind `not-live`): no answer came there ([`NO_ANSWER_THERE`]), and
+///     it arrives by the link ([`waits`]). The hold's words, which speak
+///     of a run and of a command, are for `--details`.
+///   - It holds neither, and the call was refused otherwise: it was not
+///     received there, for the refusal's reason ([`NOT_RECEIVED_THERE`]),
+///     and it arrives by the link.
+fn refused_there(known: &Known, network: &str, link: &str, refusal: String) -> Finished {
+    let nothing_open = known.applied.is_empty() && known.not_known == 0;
+    let at_the_hold = is_kind(&refusal, psibase_client_plugin::kind::NOT_LIVE);
+    let text = match (nothing_open, at_the_hold) {
+        (false, _) => {
+            return Finished {
+                arrived: false,
+                text: NOT_KNOWN_THERE.replace("{network}", network),
+                more: vec![
+                    IF_IT_WAS_NOT.replace("{network}", network),
+                    format!("  {link}"),
+                ],
+                details: vec![refusal],
+            }
+        }
+        (true, true) => NO_ANSWER_THERE.replace("{network}", network),
+        (true, false) => NOT_RECEIVED_THERE
+            .replace("{network}", network)
+            .replace("{words}", words(&refusal)),
+    };
+    waits(text, network, link, vec![refusal])
 }
 
 /// Nobody is signed in on `network` in this home: said plainly, nothing tried there.
@@ -533,12 +596,8 @@ pub async fn finish(
                 details,
             }
         }
-        Err(refusal) => waits(
-            format!("It was not received on {network}: {}", words(&refusal)),
-            network,
-            &link,
-            vec![refusal],
-        ),
+        // (What is known there now says whether "not received" is so.)
+        Err(refusal) => refused_there(&there.driver.known(), network, &link, refusal),
     }
 }
 
@@ -1170,6 +1229,7 @@ pub fn answered(driver: &mut Driver, id: u64, yes: bool) {
 mod tests {
     use super::*;
     use crate::driver::tests::a_driver;
+    use crate::driver::Whose;
     use crate::views::tests::Fake;
     use psibase_client_plugin::envelope::{Envelope, ERROR, HOST};
 
@@ -1402,5 +1462,148 @@ mod tests {
         for jargon in ["proof", "provider", "channel", "outside host", "chain"] {
             assert!(!all.contains(jargon), "{jargon}: {all}");
         }
+    }
+
+    const THERE: &str = "closed.localhost:8843";
+    const ITS_LINK: &str =
+        "https://home.closed.localhost:8843/@bridge/receive?from=ab12&n=7&body=Qk9EWQ";
+    /// The end at the hold of the delivery's call there, as that call gives it.
+    const AT_THE_HOLD_THERE: &str = "not-live: updates of bridge are on hold since a subscription came to nothing, and this command has no answer. This run does not ask again; a new run asks again at once.";
+
+    /// What is known on the network a transfer is for when the delivery's
+    /// call there is refused: how many the delivery sent there (signed and
+    /// pushed), and of how many the outcome is not known. None applied.
+    fn known_there(sent: usize, not_known: usize) -> Known {
+        Known {
+            applied: Vec::new(),
+            not_known,
+            sent,
+        }
+    }
+
+    /// And where one was applied there, in block 61: `whose`.
+    fn applied_there(whose: Whose) -> Known {
+        Known {
+            applied: vec![(61, whose)],
+            not_known: 0,
+            sent: 1,
+        }
+    }
+
+    /// A delivery that may have been received: its line, the link for
+    /// where it was not, and the refusal for `--details`.
+    fn not_known_whether(refusal: &str) -> Finished {
+        Finished {
+            arrived: false,
+            text: "It is not known whether it was received on closed.localhost:8843: look there."
+                .to_string(),
+            more: vec![
+                "If it was not received, it arrives when somebody with an account on closed.localhost:8843 opens:".to_string(),
+                format!("  {ITS_LINK}"),
+            ],
+            details: vec![refusal.to_string()],
+        }
+    }
+
+    /// One that waits there: `text`, the link it arrives by, and the
+    /// refusal for `--details`.
+    fn waits_there(text: &str, refusal: &str) -> Finished {
+        Finished {
+            arrived: false,
+            text: text.to_string(),
+            more: vec![
+                "It arrives when somebody with an account on closed.localhost:8843 opens:"
+                    .to_string(),
+                format!("  {ITS_LINK}"),
+            ],
+            details: vec![refusal.to_string()],
+        }
+    }
+
+    #[test]
+    fn a_delivery_refused_with_nothing_applied_or_open_there_was_not_received() {
+        // Nothing was pushed there; and one was, which the network refused.
+        for known in [known_there(0, 0), known_there(1, 0)] {
+            let refusal = "chain: the transfer names another receiver";
+            assert_eq!(
+                refused_there(&known, THERE, ITS_LINK, refusal.to_string()),
+                waits_there(
+                    "It was not received on closed.localhost:8843: the transfer names another receiver",
+                    refusal
+                ),
+                "{known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_whose_outcome_is_not_known_there_is_not_said_to_be_not_received() {
+        let refusal = "unknown-outcome: the connection ended";
+        assert_eq!(
+            refused_there(&known_there(1, 1), THERE, ITS_LINK, refusal.to_string()),
+            not_known_whether(refusal)
+        );
+    }
+
+    #[test]
+    fn a_delivery_refused_after_one_was_applied_there_is_not_said_to_be_not_received() {
+        // The delivery's own; and one a plugin there sent of its own accord.
+        for whose in [Whose::TheCommands, Whose::OwnAccord(BRIDGE.to_string())] {
+            let refusal = "chain: the token's name could not be read";
+            assert_eq!(
+                refused_there(
+                    &applied_there(whose.clone()),
+                    THERE,
+                    ITS_LINK,
+                    refusal.to_string()
+                ),
+                not_known_whether(refusal),
+                "{whose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_ended_at_the_hold_with_nothing_applied_or_open_there_got_no_answer() {
+        // Nothing was pushed there; and one was, which the network refused.
+        for known in [known_there(0, 0), known_there(1, 0)] {
+            assert_eq!(
+                refused_there(&known, THERE, ITS_LINK, AT_THE_HOLD_THERE.to_string()),
+                waits_there(
+                    "No answer came on closed.localhost:8843, so it waits there.",
+                    AT_THE_HOLD_THERE
+                ),
+                "{known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delivery_ended_at_the_hold_with_one_applied_or_open_there_says_not_known_once() {
+        // The hold's words say what is known there themselves: they are not in the line.
+        let ended = [
+            (known_there(1, 1), " The outcome of a transaction sent while this command ran is not known: look before sending it again."),
+            (applied_there(Whose::TheCommands), " The transaction this command sent was applied."),
+        ];
+        for (known, said) in ended {
+            let refusal = format!("{AT_THE_HOLD_THERE}{said}");
+            assert_eq!(
+                refused_there(&known, THERE, ITS_LINK, refusal.clone()),
+                not_known_whether(&refusal),
+                "{known:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_kind_in_a_refusals_words_does_not_decide_where_nothing_is_open_there() {
+        let refusal = "unknown-outcome: the connection ended";
+        assert_eq!(
+            refused_there(&known_there(0, 0), THERE, ITS_LINK, refusal.to_string()),
+            waits_there(
+                "It was not received on closed.localhost:8843: the connection ended",
+                refusal
+            )
+        );
     }
 }

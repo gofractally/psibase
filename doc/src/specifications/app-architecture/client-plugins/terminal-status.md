@@ -246,7 +246,12 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   of the network it leaves from: a send that fails ends 1, 3 or 4 by it and its run says
   the same lines, also after "Sent …" where the transfer was not delivered on the other
   network although an account is signed in there, or its number could not be read (3: the
-  send was applied); a refusal of the send itself is said after "Nothing was sent: " only
+  send was applied); where the delivery's call was refused on the other network, its line
+  goes by what the driver THERE knows of the transactions sent there meanwhile: "It was
+  not received on …" only where none is known to be applied and no outcome is unknown
+  ("No answer came on …, so it waits there." where that call ended at the hold), and that
+  it is not known whether the transfer was received wherever one was applied there or an
+  outcome is unknown (3 on each); a refusal of the send itself is said after "Nothing was sent: " only
   where that value holds nothing applied and no outcome that is not known; and no send
   writes a block down, as one that comes to its end writes none. A command that ends at
   the hold does not wait for its request's time,

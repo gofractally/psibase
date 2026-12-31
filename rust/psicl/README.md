@@ -631,7 +631,14 @@ while it ran on the network it leaves from. A send that fails ends `1`,
 in words of its own or after "Sent …", where the transfer was not
 delivered on the other network although an account is signed in there,
 or its number could not be read: that one ends `3`, since the send was
-applied. A refusal of the send itself is said after "Nothing was sent: "
+applied. Where the delivery's call was refused on the other network, the
+send's line says "It was not received on …" only where no transaction
+that was sent there while it ran is known to be applied and none has an
+outcome that is not known (where that call ended at the hold: "No answer
+came on …, so it waits there."). Where one was applied there, or the
+outcome of one is not known, the line says that it is not known whether
+the transfer was received there. Each of these ends `3`. A refusal of
+the send itself is said after "Nothing was sent: "
 only where the status is `1`, and in its own words alone otherwise. A
 send that comes to its end ends `0` and says none of those lines, and no
 send writes a block down for the next command.
