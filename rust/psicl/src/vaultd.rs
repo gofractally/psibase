@@ -351,7 +351,7 @@ impl Wasm {
 /// older process may still run, with the older rules. psicl uses
 /// nothing that such a process answers: every answer carries the number,
 /// and an answer of another number is refused IN WORDS that say what to
-/// do (`VaultClient::ask`). The number comes in the answer and nowhere
+/// do ([`taken`]). The number comes in the answer and nowhere
 /// else, so the request is written before it is known: a process of
 /// another number that answers psicl has the request, and has done what
 /// it does with it, when psicl refuses its answer. (One that turned this
@@ -385,6 +385,14 @@ fn unanswered(error: std::io::Error) -> anyhow::Error {
 /// reads anything of it.
 const ANSWERS_PSICL_ONLY: &str = "the vault process answers psicl only";
 
+/// Whether a vault process's refusal is ITS TURNING THIS psicl AWAY as
+/// another program: it begins with the words `serve` answers such a peer.
+/// THE ONE PLACE that decides it, for a process of psicl's own number
+/// ([`taken`]) and for one of another ([`other_version`]).
+fn is_a_turning_away(refusal: &str) -> bool {
+    refusal.starts_with(ANSWERS_PSICL_ONLY)
+}
+
 /// The most characters of another process's words that psicl prints.
 const MOST_SHOWN: usize = 1000;
 
@@ -412,7 +420,7 @@ impl Answer {
     /// process's words, and psicl prints a refusal: it is kept as psicl
     /// prints it ([`shown`]), HERE AND NOWHERE ELSE, whatever number the
     /// answer carries. (Of an answer of another number nothing else is
-    /// printed, and nothing is used: `VaultClient::ask`.)
+    /// printed, and nothing is used: [`taken`].)
     fn off_the_socket(frame: &[u8]) -> std::result::Result<Answer, String> {
         let answer = psio::from_pssz::<Answer>(frame).map_err(|error| error.to_string())?;
         Ok(Answer {
@@ -424,14 +432,30 @@ impl Answer {
 
 /// WHY A VAULT PROCESS TURNS A psicl AWAY, and what ends such a process:
 /// said in the same words wherever a process did ([`Stopped::said`],
-/// [`other_version`]). `pid`: what the home's `vault.pid` names, where it
-/// can be read.
+/// [`turned_away`], [`other_version`]). `pid`: what the home's `vault.pid`
+/// names, where it can be read.
 fn answers_only_its_own(pid: Option<u32>) -> String {
     let process = match pid {
         Some(pid) => format!("the process {pid}"),
         None => "that process".to_string(),
     };
     format!("a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end {process} itself")
+}
+
+/// What is so of the keys once a vault process is ended: said wherever a
+/// request's failure tells the person to end one.
+const KEYS_STAY: &str = "The keys' files stay; the key roots it held come again with the next sign-in through the browser";
+
+/// What psicl says of a vault process OF ITS OWN NUMBER THAT TURNED IT
+/// AWAY (another build of the same version; a psicl that an update put
+/// into another folder): the process's own words (`refusal`, as psicl
+/// prints it), why a vault process does that, what ends it, and that the
+/// request is made again after that.
+fn turned_away(refusal: &str, pid: Option<u32>) -> String {
+    format!(
+        "{refusal}: {}, and do this again. {KEYS_STAY}",
+        answers_only_its_own(pid)
+    )
 }
 
 /// What psicl says of a vault process of another version, of whose answer
@@ -446,15 +470,38 @@ fn answers_only_its_own(pid: Option<u32>) -> String {
 ///   psicl knows is that it sent the request, and the words say that: what
 ///   was asked may be done there.
 fn other_version(theirs: Option<u32>, refusal: Option<&str>, pid: Option<u32>) -> String {
-    const STAY: &str = "The keys' files stay; the key roots it held come again with the next sign-in through the browser";
     let theirs = theirs.map_or("an older one".to_string(), |version| version.to_string());
     let which = format!("the vault process that runs is of another version of psicl (it speaks {theirs}, this psicl {VERSION})");
     match refusal {
-        Some(refusal) if refusal.starts_with(ANSWERS_PSICL_ONLY) => format!(
-            "{which}, and it turned this psicl away (\"{refusal}\"): {}, and do this again. {STAY}",
+        Some(refusal) if is_a_turning_away(refusal) => format!(
+            "{which}, and it turned this psicl away (\"{refusal}\"): {}, and do this again. {KEYS_STAY}",
             answers_only_its_own(pid)
         ),
-        _ => format!("{which}; this psicl sent it the request, and it may have done it: end it with `psicl vault stop` and do this again. {STAY}"),
+        _ => format!("{which}; this psicl sent it the request, and it may have done it: end it with `psicl vault stop` and do this again. {KEYS_STAY}"),
+    }
+}
+
+/// WHAT psicl MAKES OF A VAULT PROCESS'S ANSWER TO A REQUEST: the answer,
+/// or the failure it says. `pid`: what the home's `vault.pid` names, read
+/// only where a failure names the process.
+///
+/// - WHAT A PROCESS OF ANOTHER VERSION ANSWERED IS NOT USED ([`VERSION`]):
+///   the failure is [`other_version`]'s words.
+/// - A refusal of psicl's own number that is the process TURNING THIS psicl
+///   AWAY ([`is_a_turning_away`]) is said with why and what ends it
+///   ([`turned_away`]): the process's bare words name no way on.
+/// - Any other refusal is the failure, in the process's words.
+fn taken(answer: Answer, pid: impl FnOnce() -> Option<u32>) -> Result<Answer> {
+    if answer.version != Some(VERSION) {
+        bail!(
+            "{}",
+            other_version(answer.version, answer.error.as_deref(), pid())
+        );
+    }
+    match answer.error {
+        Some(refusal) if is_a_turning_away(&refusal) => bail!("{}", turned_away(&refusal, pid())),
+        Some(refusal) => bail!("{refusal}"),
+        None => Ok(answer),
     }
 }
 
@@ -1664,6 +1711,31 @@ fn told_to_stop(stream: &mut (impl Read + Write)) -> Stopped {
     }
 }
 
+/// A request, said to a vault process over a connection that is open, and
+/// the answer as the process gave it.
+///
+/// THE ANSWER IS READ WHETHER OR NOT THE REQUEST WAS WRITTEN, as a stop's
+/// is ([`told_to_stop`]). A process that turns this program away writes
+/// its refusal and closes without reading anything, sometimes before the
+/// request is written and sometimes after: the refusal is there to be
+/// read both times, and it is what psicl says ([`taken`]).
+///
+/// WHERE THE REQUEST WAS NOT WRITTEN, ONLY A REFUSAL IS AN ANSWER. What
+/// else is read there answers nothing that was asked. That, and nothing
+/// to read at all, is no answer: the failure is of what failed first.
+fn asked_over(stream: &mut (impl Read + Write), ask: &Ask) -> Result<Answer> {
+    let written = write_frame(stream, &psio::to_pssz(ask));
+    let frame = match read_frame(stream) {
+        Ok(frame) => frame,
+        Err(read) => return Err(unanswered(written.err().unwrap_or(read))),
+    };
+    match (Answer::off_the_socket(&frame), written) {
+        (answer, Ok(())) => answer.map_err(|e| anyhow!("the vault's answer: {e}")),
+        (Ok(answer), Err(_)) if answer.error.is_some() => Ok(answer),
+        (_, Err(not_written)) => Err(unanswered(not_written)),
+    }
+}
+
 /// The channel to the vault process. Every call is one request and its
 /// answer; nothing of a key but its public half and signatures comes back
 /// (and, to `export`, the key the user asked to take out).
@@ -1790,28 +1862,15 @@ impl VaultClient {
         let mut stream = self.connect()?;
         stream.set_read_timeout(Some(ANSWER_WAIT))?;
         // (The first unlock after a start derives the lock's key: scrypt, a second or so.)
-        write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(unanswered)?;
-        let frame = read_frame(&mut stream).map_err(unanswered)?;
-        Answer::off_the_socket(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))
+        asked_over(&mut stream, &ask)
     }
 
     fn ask(&self, ask: Ask) -> Result<Answer> {
-        let answer = self.answered(ask)?;
-        // WHAT A PROCESS OF ANOTHER VERSION ANSWERED IS NOT USED. (The request was written to that process by
-        // now: `answered` writes it and then reads the answer, which is where the number comes. Whether the
-        // process read it is told by what it answered, and only its refusal is looked at for that, and
-        // said: `other_version`. `stop`, which does not come this way and does not look at the number of its
-        // answer, is how a process that answers this psicl ends.)
-        if answer.version != Some(VERSION) {
-            bail!(
-                "{}",
-                other_version(answer.version, answer.error.as_deref(), self.pid())
-            );
-        }
-        match answer.error {
-            Some(error) => bail!("{error}"),
-            None => Ok(answer),
-        }
+        // (The request is written before the answer is read, which is where the process's number comes.
+        // Whether the process read it is told by what it answered, and only its refusal is looked at for
+        // that: `taken`. `stop`, which does not come this way and does not look at the number of its answer,
+        // is how a process that answers this psicl ends.)
+        taken(self.answered(ask)?, || self.pid())
     }
 
     fn named(op: &str, name: &str) -> Ask {
@@ -4873,6 +4932,58 @@ pub(crate) mod tests {
         );
     }
 
+    /// What psicl says of a vault process of its own number that turned it
+    /// away, whole: the process's words, why a vault process does that,
+    /// what ends it (`process`: "the process <pid>", or "that process"
+    /// where the home's `vault.pid` gives none), and that the request is
+    /// made again.
+    fn said_of_a_turning_away(process: &str) -> String {
+        format!("the vault process answers psicl only: a vault process answers only the psicl program file that started it, and turns away another build, or a psicl that an update put into another folder. End it with the psicl that started it (`vault stop`), or end {process} itself, and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser")
+    }
+
+    /// A VAULT PROCESS OF psicl's OWN NUMBER THAT TURNED IT AWAY (another
+    /// build of the same version; a psicl that an update put into another
+    /// folder) IS SAID IN ITS OWN WORDS, WITH WHY AND WHAT ENDS IT. Played
+    /// as `serve` does it: the refusal is written and nothing is read. No
+    /// `vault.pid` is in the played home, so "that process" is said; with
+    /// a pid, the pid. Any other refusal of that number is the failure as
+    /// the process worded it.
+    /// FAULTS CAUGHT: the bare refusal printed, which names no way on; a
+    /// refusal of an operation given the words of a turning away.
+    #[test]
+    fn a_vault_process_of_this_psicls_number_that_turned_it_away_is_said_with_what_ends_it() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let played = Played::with("own-turned", move |stream| {
+            let _ = super::write_frame(stream, &turned_away());
+            let _ = held.recv();
+        });
+        let said = super::VaultClient::new(&played.0).status().unwrap_err();
+        drop(release);
+        // (The same, of an answer in hand, where the home's process has written its pid.)
+        let of = |refusal: &str| {
+            let answer = super::Answer {
+                error: Some(refusal.to_string()),
+                version: Some(super::VERSION),
+                ..super::Answer::default()
+            };
+            super::taken(answer, || Some(7))
+                .map(|_| ())
+                .map_err(|failure| format!("{failure:#}"))
+        };
+        assert_eq!(
+            [
+                Err(format!("{said:#}")),
+                of(TURNED_AWAY),
+                of("no key is named alice")
+            ],
+            [
+                Err(said_of_a_turning_away("that process")),
+                Err(said_of_a_turning_away("the process 7")),
+                Err("no key is named alice".to_string())
+            ]
+        );
+    }
+
     /// WHAT psicl PRINTS OF ANOTHER PROCESS'S REFUSAL IS BOUNDED AND HAS NO
     /// CONTROL CHARACTER. Whoever answers at the home's socket wrote those
     /// words, and psicl prints a refusal on a terminal. Here: the refusal
@@ -4922,6 +5033,57 @@ pub(crate) mod tests {
         assert_eq!(
             (came, super::write_frame(&mut ours, b"").is_err()),
             (super::Stopped::Refused(TURNED_AWAY.to_string()), true)
+        );
+    }
+
+    /// THE SAME ORDER OF A REQUEST: the process wrote its refusal and closed
+    /// BEFORE the request could be written. As above, one end of a pair is
+    /// the process's (it writes the refusal and is closed), and the other
+    /// is handed to what a request does once it is connected. The refusal
+    /// is read all the same, and psicl says the turning away. (That nothing
+    /// can be written on this connection is asserted with it.)
+    /// FAULT CAUGHT: the answer not read where the request could not be
+    /// written (a process that had said why it turned psicl away was then
+    /// said to have "closed the connection without an answer").
+    #[test]
+    fn a_refusal_written_before_the_request_could_be_is_read_and_said() {
+        let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        super::write_frame(&mut theirs, &turned_away()).unwrap();
+        drop(theirs);
+        let came = super::asked_over(&mut ours, &super::VaultClient::named("status", ""))
+            .and_then(|answer| super::taken(answer, || Some(7)))
+            .map(|_| ())
+            .map_err(|failure| format!("{failure:#}"));
+        assert_eq!(
+            (came, super::write_frame(&mut ours, b"").is_err()),
+            (Err(said_of_a_turning_away("the process 7")), true)
+        );
+    }
+
+    /// WHERE THE REQUEST WAS NOT WRITTEN, ONLY A REFUSAL IS AN ANSWER. What
+    /// else is read there answers nothing that was asked (here: a plain
+    /// answer of this number, and bytes that are no answer): psicl says
+    /// that no answer came, in the words it has for a closed connection.
+    /// FAULT CAUGHT: what was read taken as if the request had been
+    /// written (a plain answer to no request is then the request done).
+    #[test]
+    fn what_is_read_where_the_request_was_not_written_is_no_answer_unless_it_refuses() {
+        let plainly = psio::to_pssz(&super::Answer {
+            version: Some(super::VERSION),
+            ..super::Answer::default()
+        });
+        let came = |theirs_wrote: &[u8]| {
+            let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            super::write_frame(&mut theirs, theirs_wrote).unwrap();
+            drop(theirs);
+            super::asked_over(&mut ours, &super::VaultClient::named("unlock", "alice"))
+                .map(|_| ())
+                .map_err(|failure| format!("{failure:#}"))
+        };
+        let no_answer: Result<(), String> = Err("host: the vault process closed the connection without an answer: `psicl vault status` says whether one runs".to_string());
+        assert_eq!(
+            [came(&plainly[..]), came(&[0xff; 3][..])],
+            [no_answer.clone(), no_answer]
         );
     }
 
