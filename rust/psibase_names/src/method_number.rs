@@ -84,6 +84,18 @@ impl MethodNumber {
         Self::new(method_to_number(name))
     }
 
+    /// The number of a name that is itself a constant, FOR A CONSTANT:
+    /// `const { MethodNumber::constant(A::NAME) }` does not compile for
+    /// text that is no method's name. [`crate::method!`] is this for a
+    /// literal. (Called while a program runs it stops the program for such
+    /// text; there, use [`from_name`](Self::from_name) and look at the
+    /// number.)
+    pub const fn constant(name: &str) -> Self {
+        let number = Self::from_name(name);
+        assert!(number.value != 0, "this text is no method's name");
+        number
+    }
+
     pub const fn is_hashed(self) -> bool {
         is_hash_name(self.value)
     }

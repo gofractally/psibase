@@ -100,7 +100,7 @@ where
 {
     let mut transaction = host::transaction();
     transaction.add(
-        const { MethodNumber::from_name(A::NAME) },
+        const { MethodNumber::constant(A::NAME) },
         psio::to_pssz(&action),
     );
     transaction.submit().await
@@ -115,11 +115,11 @@ where
 {
     let mut transaction = host::transaction();
     transaction.add(
-        const { MethodNumber::from_name(A::NAME) },
+        const { MethodNumber::constant(A::NAME) },
         psio::to_pssz(&first),
     );
     transaction.add(
-        const { MethodNumber::from_name(B::NAME) },
+        const { MethodNumber::constant(B::NAME) },
         psio::to_pssz(&second),
     );
     transaction.submit().await

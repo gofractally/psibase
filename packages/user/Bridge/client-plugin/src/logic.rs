@@ -13,8 +13,7 @@ use psibase_client_plugin::method;
 pub const BRIDGE: &str = "bridge";
 /// The bridge's account: its number, made from that name when this is
 /// compiled.
-pub const BRIDGE_ACCOUNT: AccountNumber = AccountNumber::from_name(BRIDGE);
-const _: () = assert!(BRIDGE_ACCOUNT.value != 0, "BRIDGE is an account's name");
+pub const BRIDGE_ACCOUNT: AccountNumber = AccountNumber::constant(BRIDGE);
 
 /// The memos of the user's own transfers into and out of the deposit.
 pub mod memo {

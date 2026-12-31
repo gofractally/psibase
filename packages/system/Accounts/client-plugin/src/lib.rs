@@ -875,7 +875,7 @@ fn set_code_action(
         code: code.to_vec().into(),
     });
     (
-        const { MethodNumber::from_name(<setCode as psio::interface::Method>::NAME) },
+        const { MethodNumber::constant(<setCode as psio::interface::Method>::NAME) },
         data,
     )
 }
@@ -893,7 +893,7 @@ fn set_entry_action(
         hash,
     });
     (
-        const { MethodNumber::from_name(<setEntry as psio::interface::Method>::NAME) },
+        const { MethodNumber::constant(<setEntry as psio::interface::Method>::NAME) },
         data,
     )
 }

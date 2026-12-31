@@ -22,23 +22,39 @@ pub use method_number::*;
 /// An account's number from its name, MADE AT COMPILE TIME:
 /// `account!("setcode")` is a constant [`AccountNumber`]. Text that is no
 /// account's name does not compile.
+///
+/// ```
+/// assert_ne!(psibase_names::account!("setcode").value, 0);
+/// ```
+///
+/// ```compile_fail
+/// let no_account = psibase_names::account!("ends-in-a-dash-");
+/// ```
 #[macro_export]
 macro_rules! account {
     ($name:literal) => {{
-        const ACCOUNT: $crate::AccountNumber = $crate::AccountNumber::from_name($name);
-        const _: () = assert!(ACCOUNT.value != 0, "this text is no account's name");
+        const ACCOUNT: $crate::AccountNumber = $crate::AccountNumber::constant($name);
         ACCOUNT
     }};
 }
 
 /// A method's number from its name, MADE AT COMPILE TIME:
 /// `method!("setCode")` is a constant [`MethodNumber`]. Text that is no
-/// method's name does not compile.
+/// method's name does not compile. A name too long for the compressed code
+/// is a method's name all the same: its number is its hash, and it compiles.
+///
+/// ```
+/// assert_ne!(psibase_names::method!("setCode").value, 0);
+/// assert!(psibase_names::method!("someVeryLongMethodNameThatHashes").is_hashed());
+/// ```
+///
+/// ```compile_fail
+/// let no_method = psibase_names::method!("set code");
+/// ```
 #[macro_export]
 macro_rules! method {
     ($name:literal) => {{
-        const METHOD: $crate::MethodNumber = $crate::MethodNumber::from_name($name);
-        const _: () = assert!(METHOD.value != 0, "this text is no method's name");
+        const METHOD: $crate::MethodNumber = $crate::MethodNumber::constant($name);
         METHOD
     }};
 }

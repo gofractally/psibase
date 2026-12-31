@@ -109,6 +109,18 @@ impl AccountNumber {
         AccountNumber::new(account_number_from_str(name))
     }
 
+    /// The number of a name that is itself a constant, FOR A CONSTANT:
+    /// `const BRIDGE: AccountNumber = AccountNumber::constant(NAME);` does
+    /// not compile for text that is no account's name. [`crate::account!`]
+    /// is this for a literal. (Called while a program runs it stops the
+    /// program for such text; [`from_text`](Self::from_text) is for text
+    /// that arrives then.)
+    pub const fn constant(name: &str) -> Self {
+        let number = Self::from_name(name);
+        assert!(number.value != 0, "this text is no account's name");
+        number
+    }
+
     /// The number of text that arrives at run time: a name, a name with
     /// `+N`, or the `#` text of a number. None: text that is no account's,
     /// and the empty text. Nothing is asked: the number of a name nobody
