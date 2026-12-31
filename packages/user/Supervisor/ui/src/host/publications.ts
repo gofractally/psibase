@@ -468,8 +468,8 @@ export class Publications<Page = unknown> {
      * REJECTS, in the store's words, where a mark of the device's could not be read: the app's own, read first, or
      * one the call reads later (the account's, or the app's again, before what the directory holds is marked).
      * WHERE NO WISH OF THE APP'S WAS QUEUED BEFORE THAT ASK, THE
-     * WISH IS KEPT THEN (`unmet`), whichever read it was: the app's plugin asks once, at its start, and with the wish
-     * dropped its row rode no transaction until its next start. Nothing is published by keeping it: `suffix` reads
+     * WISH IS KEPT THEN (`unmet`), whichever read it was: with the wish dropped, the app's row rides no transaction
+     * until its plugin asks again. Nothing is published by keeping it: `suffix` reads
      * the app's mark at the start of every transaction that has a queued row, and adds no row where a mark is there
      * or where it cannot be read. The wish
      * MEETS ITS MARK where that read is made, and is then what a wish is that `asked` met with that mark: dropped
