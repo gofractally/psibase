@@ -311,36 +311,53 @@ const stampOf = (account: string, begun: UnlockBegun): number | undefined => {
  * not said in two ways.
  */
 const notKept = (account: string, then: string) => `This browser did not keep what the vault has to remember about ${account}${then}`;
-/** The same, for what was therefore not left here: `what` names it and what did not happen to it. */
+/**
+ * The same, for what was therefore not left here: `what` names it and what did not happen to it. An unlock's sentence
+ * ends with this. A key file's keep says one thing more after it, by the place it is said at (`UNTIL_KEPT`,
+ * `TRY_AGAIN`): each is added where the keep fails, and nothing of it is in this sentence.
+ */
 const notKeptSo = (account: string, what: "the key was not kept" | "the vault was not opened") => notKept(account, `, so ${what} here.`);
 
 /**
- * HOW THE SENTENCE OF A KEY FILE'S KEEP ENDS WHERE THE KEY WAS WRITTEN AND IS NOT KNOWN TO BE TAKEN OUT AGAIN
+ * HOW THE SENTENCE OF A KEY FILE'S KEEP GOES ON WHERE THE KEY WAS WRITTEN AND IS NOT KNOWN TO BE TAKEN OUT AGAIN
  * (`closedAsSignedOut` answered `still-kept` or `not-known`). The sentence begins as the keep's state has it and says
- * of the key what the store answered. IT NAMES NO WAY TO TAKE THE KEY OUT: which page's start takes such a record away
- * depends on whose storage this is and on the account's epoch then (`closedAsSignedOut`), and no one of them holds
- * wherever this is said.
+ * of the key what the store answered; `TRY_AGAIN` ends it. IT NAMES NO WAY TO TAKE THE KEY OUT: which page's start
+ * takes such a record away depends on whose storage this is and on the account's epoch then (`closedAsSignedOut`),
+ * and no one of them holds wherever this is said.
  */
 const KEY_NOT_OUT = {
     "still-kept": ", and the key could not be taken out of this browser again: it is still kept here.",
     "not-known": ", and it could not be read whether the key was taken out of this browser again: it may still be kept here.",
 } as const;
 /**
- * WHAT FOLLOWS IT WHERE THE ACCOUNT'S EPOCH READS, as it ends the sentence that state has where the key was taken out
- * (keystore.ts `KEPT_MEANWHILE`): the same key file brought in again is kept, its record naming the account once, at
- * the epoch as it reads then (keystore.ts `keepBroughtKey`), whatever stamp it named the account at before. NOT SO
- * WHERE THE RECORD UNDER THE KEY'S ID IS THE ACCOUNT'S OWN (the key file's key is the one its passkey made, kept here
- * already): that record gains nothing and keeps the stamp it had (`keepBroughtKey`). The keep then answers the key's
- * name all the same, and a stamp the epoch has moved past stays so; a use of the account's passkey keeps that key
- * anew (`keepActiveKey`).
- *
- * NOT SAID WHERE THE EPOCH CANNOT BE READ, where what the same file brought in again comes to is one of two things.
- * WHILE THE BROWSER STILL KEEPS NO COOKIE OF THE VAULT'S, that keep ends at its first look (`pk/keep-brought`), and
- * nothing is kept. WHERE THE COOKIE HAD ONLY GONE and the browser keeps one again, the first look makes the epoch 1
- * anew (enter/epoch.ts `presentEpoch`) and the key IS kept, its record naming the account once, at that epoch (the
- * account's own record apart, as above).
+ * WHAT ENDS EVERY SENTENCE A KEY FILE'S KEEP HAS AT ITS LOOK AFTER THE WRITE (`pk/keep-brought`), in both states
+ * that look finds and whatever became of the key; and the sentence of a keep that wrote nothing because the record
+ * under the key's id changed (keystore.ts `KEPT_MEANWHILE`). THE SAME KEY FILE BROUGHT IN AGAIN IS KEPT, its record
+ * naming the account once, at the epoch that keep's first look finds (keystore.ts `keepBroughtKey`), whatever stamp it
+ * named the account at before:
+ * - WHERE THE ACCOUNT'S EPOCH WAS ANOTHER NUMBER after the write, at that number as it is then.
+ * - WHERE IT COULD NOT BE READ after the write: the first look read it a moment before, so its cookie went since.
+ *   The first look of the keep asked again makes the epoch 1 anew (enter/epoch.ts `presentEpoch`), and the key is kept
+ *   at that epoch. THAT IS SO WHERE THE COOKIE ONLY WENT. Where the browser keeps no cookie of the vault's any more,
+ *   the keep asked again ends at its first look, with the sentence that look has (`UNTIL_KEPT`). No code here tells
+ *   the two apart: the place a sentence is said at does.
+ * NOT SO WHERE THE RECORD UNDER THE KEY'S ID IS THE ACCOUNT'S OWN (the key file's key is the one its passkey made, kept
+ * here already): that record gains nothing and keeps the stamp it had (`keepBroughtKey`). The keep then answers the
+ * key's name all the same, and a stamp the epoch has moved past stays so; a use of the account's passkey keeps that
+ * key anew (`keepActiveKey`).
  */
 const TRY_AGAIN = " Try again.";
+/**
+ * WHAT FOLLOWS THE SENTENCE OF A KEY FILE'S KEEP AT ITS FIRST LOOK (`pk/keep-brought`), where the account's epoch
+ * could not be read back as the keep began: the browser did not keep the cookie that look wrote (it dropped the write
+ * or refused it with an error), or does not show this document its cookies. Nothing was sealed and nothing written.
+ * "Try again." IS NOT SAID THERE: the same key file brought in again ends at this look, with this sentence, for as
+ * long as the browser keeps no such cookie. It names no setting of the browser and no place outside the page.
+ * (One more thing ends at this look, and the sentence is said of it too: another document raised the account's epoch
+ * between this look's write and its read back, two statements with no wait between them. The keep asked again is
+ * kept there.)
+ */
+const UNTIL_KEPT = " It cannot be kept here until this browser does.";
 
 /** The account's vault record as it is where an unlock of it begins, and what that unlock holds itself to. */
 const begins = async (account: string): Promise<{ record: VaultRecord | undefined; begun: UnlockBegun }> => {
@@ -937,7 +954,9 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // KEPT ONLY WITH THE ACCOUNT'S EPOCH. A key that names its account and no epoch has nothing to be judged
             // by: in a frame whose storage is kept apart it would sign on, out of reach of every sign-out. So where
             // the browser does not keep the epoch, nothing is kept, and the person is told now, in words the sign-in
-            // page shows as they are (a failure with no code of this door's own goes by its message).
+            // page shows as they are (a failure with no code of this door's own goes by its message). THE SENTENCE
+            // OF THIS LOOK ENDS BY SAYING THAT THE KEY CANNOT BE KEPT HERE UNTIL THE BROWSER KEEPS WHAT THE VAULT HAS
+            // TO REMEMBER (`UNTIL_KEPT`), and not "Try again.": asked again in such a browser, the keep ends here.
             // WHERE ITS EPOCH COMES FROM: the account's epoch as it reads here, now. No unlock is behind this keep
             // (the key comes with this one request, and no question is asked between its reading and its keeping),
             // so there is no earlier reading to hold it to.
@@ -945,7 +964,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             try {
                 epoch = presentEpoch(account);
             } catch {
-                throw new Error(notKeptSo(account, "the key was not kept"));
+                throw new Error(notKeptSo(account, "the key was not kept") + UNTIL_KEPT);
             }
             // NO FAILURE'S WORDS HOLD ANY OF THE KEY: whatever is wrong with what was handed in (not text, no armor,
             // not base64, not a private key of a curve the vault signs with), ONE sentence says it. What the readers
@@ -962,21 +981,23 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // NO LONGER THAT ONE (`!==`: whether it is the epoch that was read, not whether a stamp stands, which is
             // `keptStands`' question): the key just written is taken away again, this place being left as a sign-out
             // leaves a place it reaches (`closedAsSignedOut`, which answers what became of the key's record and says
-            // what becomes of a key that could not be taken away), and the keep fails. ONE STATE HAS ONE SENTENCE
-            // WHERE THE KEY WAS TAKEN OUT:
-            // - THE EPOCH CANNOT BE READ ANY MORE (its cookie is gone: missing counts as behind): the sentence this
-            //   keep has where the epoch cannot be read as it begins, above.
+            // what becomes of a key that could not be taken away), and the keep fails. THE LOOK FINDS ONE OF TWO
+            // STATES, AND EACH HAS ITS OWN OPENING:
+            // - THE EPOCH CANNOT BE READ ANY MORE (its cookie is gone: missing counts as behind): the opening this
+            //   keep has where the epoch cannot be read back as it begins, above (`notKept`).
             // - IT READS, AND IS ANOTHER NUMBER (the account was signed out of this browser between that reading and
-            //   the write, or its cookie went and was written anew): the sentence a keep has where what is kept
-            //   changed under it (keystore.ts `KEPT_MEANWHILE`).
-            // WHERE THE KEY IS STILL KEPT HERE, OR THAT COULD NOT BE READ, neither sentence ends as above ("was not
-            // kept here", "nothing was written"): each begins as its state has it and goes on with what is so of
-            // the key (`KEY_NOT_OUT`). Where the epoch reads, "Try again." ends it as it ends that state's other
-            // sentence (`TRY_AGAIN`).
+            //   the write, or its cookie went and was written anew): the opening a keep has where something kept
+            //   here changed under it (keystore.ts `KEPT_CHANGED`).
+            // WHAT BECAME OF THE KEY GOES ON FROM THE OPENING. Taken out: the first state says that the key was not
+            // kept here (`notKeptSo`), the second what a keep says whose key was not kept by it (keystore.ts
+            // `KEPT_MEANWHILE`). Still kept here, or that could not be read: what is so of the key (`KEY_NOT_OUT`).
+            // "Try again." ENDS EVERY ONE OF THE SIX (`TRY_AGAIN`, which says what the same key file brought in again
+            // comes to). THE FIRST LOOK'S ENDING IS NOT SAID HERE (`UNTIL_KEPT`): at this look the epoch had been
+            // read back a moment before.
             const epochNow = epochs()[account];
             if (epochNow !== epoch) {
                 const then = await closedAsSignedOut(account, publicKey);
-                if (epochNow === undefined) throw new Error(then === "taken-out" ? notKeptSo(account, "the key was not kept") : notKept(account, KEY_NOT_OUT[then]));
+                if (epochNow === undefined) throw new Error((then === "taken-out" ? notKeptSo(account, "the key was not kept") : notKept(account, KEY_NOT_OUT[then])) + TRY_AGAIN);
                 if (then === "taken-out") throw new KeptMeanwhile();
                 throw new Error(KEPT_CHANGED + KEY_NOT_OUT[then] + TRY_AGAIN);
             }

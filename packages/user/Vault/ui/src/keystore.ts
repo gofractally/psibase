@@ -625,10 +625,25 @@ export const signAsAccount = async (account: string, digest: Uint8Array): Promis
     return undefined;
 };
 
-/** How the sentence of a keep begins where what is kept for its key changed while the key was being kept; what became of the key ends it. */
-export const KEPT_CHANGED = "What is kept for this key changed while the key was being kept";
-/** What a keep ends with where what is kept under the key's id was written or removed while the key was being sealed: these words may be shown. */
-export const KEPT_MEANWHILE = `${KEPT_CHANGED}, and nothing was written. Try again.`;
+/**
+ * HOW THE SENTENCE OF A KEEP BEGINS WHERE SOMETHING THIS BROWSER KEEPS CHANGED WHILE THE KEY WAS BEING KEPT; what
+ * became of the key ends it. IT NAMES NEITHER THE KEY NOR AN ACCOUNT, because what changed is not the same thing on
+ * the keep's two roads:
+ * - THE RECORD UNDER THE KEY'S ID was written or removed while the key was being sealed (`keepSealed`): by a keep of
+ *   the same key for this account or for another, by the plugins' hand-in, by a sign-out, or by whatever else writes
+ *   or removes a key's record.
+ * - THE ACCOUNT'S EPOCH was another number right after a key file's key was written than it was before (passkey/ops.ts
+ *   `pk/keep-brought`); the record under the key's id changed there only as that keep took it out again.
+ * Both are kept by this browser (its storage; a cookie of the vault's host), and the opening is so of each.
+ */
+export const KEPT_CHANGED = "What this browser keeps changed while the key was being kept";
+/**
+ * What a keep ends with where its key was not kept by it: on the first road, where this keep wrote nothing; and on the
+ * second where the key was written and taken out again (where it was not, or that could not be read, the sentence
+ * ends otherwise: passkey/ops.ts `KEY_NOT_OUT`). IT SPEAKS OF THIS KEEP ONLY ("this time"): not of whether anything
+ * was written, and not of a record another keep left under the same id. These words may be shown.
+ */
+export const KEPT_MEANWHILE = `${KEPT_CHANGED}, and the key was not kept this time. Try again.`;
 export class KeptMeanwhile extends Error {
     constructor() {
         super(KEPT_MEANWHILE);

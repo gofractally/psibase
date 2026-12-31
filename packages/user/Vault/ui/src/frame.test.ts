@@ -10,7 +10,8 @@
 // stand-in that records what reached it. So is what the dock's sign-out as an account takes away from this place
 // (keystore.ts `leftDockHere`; what signs the account out is held in sign-out-locks.test.ts): a stand-in that records
 // who it was asked for. THE LAST CASES run the operations' own script (passkey/ops-entry.ts): over a store that keeps
-// a key, and over stores that keep grants.
+// a key, and over stores that keep grants; and, at the file's end, for a key file's keep that fails with the longest
+// sentence it has.
 //
 // THE OPERATIONS' SCRIPT, where a case has the page load it, is a stand-in at each address the page may ask for it by
 // (`SCRIPT`, `again`): what it does is the case's own.
@@ -28,6 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Fails, type Jar, type Stored, fakeIndexedDB, fakeJar, rowsOf } from "./browser.testkit";
 import { type PrivateKey, publicSpki } from "./keystore-codec";
 import { type Field, KS_FIELDS } from "./keystore-wire";
+import { exportedKeyPem } from "./passkey/account-keys";
 
 const SUPERVISOR = "https://supervisor.net.test";
 const HOME = "https://home.net.test";
@@ -1161,5 +1163,50 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(ended()).toBe(true));
             expect({ replies: repliesTo("1"), endsAsked, arrived: await answer("host", "host", { op: "ks/arrived", app: "notes" } as never, {}) }).toEqual({ replies: [failed("1", WORKER_FAILED)], endsAsked: 1, arrived: {} });
         });
+    });
+});
+
+describe("WHAT A KEY FILE'S KEEP SAYS WHERE IT FAILS GOES BACK TO THE SUPERVISOR'S PAGE WHOLE (`pk/keep-brought`), the operations' own script in the page", () => {
+    /** The longest name an account can have: 24 characters (shared-ui account-form.ts `MAX_ACCOUNT_NAME_LENGTH`). */
+    const LONGEST = "abcdefghijklmnopqrstuvwx";
+    /** Where that account's epoch is kept (enter/epoch.ts). */
+    const EPOCH = `__Host-VE-${LONGEST}`;
+    /** The longest sentence the keep has (passkey/ops.ts), for that name. */
+    const LONGEST_SAID = `This browser did not keep what the vault has to remember about ${LONGEST}, and it could not be read whether the key was taken out of this browser again: it may still be kept here. Try again.`;
+
+    afterEach(() => void vi.doUnmock("./store"));
+
+    it("THE LONGEST SENTENCE THE KEEP HAS, FOR THE LONGEST NAME AN ACCOUNT CAN HAVE, IS 204 CHARACTERS, AND EVERY ONE OF THEM IS IN THE REPLY THE FRAME'S PAGE POSTS. The account's epoch cannot be read right after the keep's write (its cookie went as the key's record was written); the store fails where that record is to be taken out again, and fails again where it is read after that", async () => {
+        let removalFailed = false;
+        // (The database: the cookie goes as the key's record is written, and the record's removal fails.)
+        const fails: Fails = (op, id) => {
+            if (!id.startsWith("key:")) return undefined;
+            if (op === "put") return void jar.remove(EPOCH);
+            removalFailed = true;
+            return new Error("the store failed");
+        };
+        vi.stubGlobal("indexedDB", fakeIndexedDB(new Map(), fails));
+        // (The store is the real one, over that database. One step of it fails: a key's record asked for once its removal failed.)
+        vi.doMock("./store", async () => {
+            const real = await vi.importActual<typeof import("./store")>("./store");
+            const getRecord = async (id: string) => {
+                if (removalFailed && id.startsWith("key:")) throw new Error("the store failed again");
+                return real.getRecord(id);
+            };
+            return { ...real, getRecord };
+        });
+        // (The operations' own script is what the page loads by its address: it leaves the operations where the page finds them.)
+        delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
+        vi.doMock(SCRIPT, async () => {
+            await import("./passkey/ops-entry");
+            return {};
+        });
+        // (The keep warns of both failures, by the account: held where the keep is run, unlock-apart.test.ts.)
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        await load();
+        // (A signing key as a person holds it in a key file: made up here.)
+        hand("1", "supervisor", { op: "pk/keep-brought", account: LONGEST, privateKey: exportedKeyPem(new Uint8Array(32).fill(5)) });
+        const { ok, code, message } = await replyTo("1");
+        expect({ ok, code, message, characters: message?.length }).toEqual({ ok: false, code: "failed", message: LONGEST_SAID, characters: 204 });
     });
 });

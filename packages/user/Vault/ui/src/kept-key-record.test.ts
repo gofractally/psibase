@@ -436,7 +436,7 @@ describe("A KEEP WRITES A RECORD ONLY WHERE THE ONE UNDER THE KEY'S ID IS STILL 
     const pem = pemOf(keyOf("k1"));
     const SIGNS = { answered: { signature: signatureOf("k1") } };
     /** What a keep ends with where what is kept under the key's id changed while the key was being sealed. */
-    const REFUSED = { code: undefined, message: "What is kept for this key changed while the key was being kept, and nothing was written. Try again.", detail: undefined };
+    const REFUSED = { code: undefined, message: "What this browser keeps changed while the key was being kept, and the key was not kept this time. Try again.", detail: undefined };
     /** `other` is done, whole, WHILE THE NEXT KEY IS BEING SEALED: the sealing waits for it. (A keep reads the record under the id, seals the key, and then writes.) */
     const whileSealing = (other: () => Promise<unknown>) => {
         const seal = crypto.subtle.encrypt.bind(crypto.subtle);
