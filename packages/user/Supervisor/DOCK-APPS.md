@@ -407,7 +407,8 @@ await settings.load();          // reads the file and reconciles: the file is th
 ```
 
 The document is pjson (`{ v, at, values }`); the file is what the vault made
-of it (AES-256-GCM, bound to the account, the app and the name; pjson too).
+of it (AES-256-GCM, bound to the account, the app and the name; one packed
+record: Vault ui `sealed-data.ts`).
 `seal` and `store` are two small interfaces (`SettingsSeal`: the vault's
 `seal` / `open` of bytes; `SettingsFile`: `read` / `write` of the file).
 Reading asks the person nothing, ever.
