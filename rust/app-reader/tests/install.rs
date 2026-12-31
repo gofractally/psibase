@@ -208,6 +208,16 @@ fn a_step_that_is_not_written_as_one_is_refused() {
             "[[install]] method is a text in quotes",
         ),
         (
+            "[[install]]\nmethod = \"#kujd\"\n",
+            4,
+            "[[install]] method \"#kujd\" begins with `#`, which is how a method's number is written: a step names the action it sends by its name",
+        ),
+        (
+            "[[install]]\nservice = \"tokens\"\nmethod = \"#\"\n",
+            5,
+            "[[install]] method \"#\" begins with `#`, which is how a method's number is written: a step names the action it sends by its name",
+        ),
+        (
             "[[install]]\nmethod = \"init\"\nservice = \"\"\n",
             5,
             "[[install]] service is empty: name the account the step is sent to, or take the line out and it is the app's own",
@@ -596,8 +606,8 @@ fn the_manifest_is_at_most_so_many_bytes() {
 /// [`MOST_STEP_BYTES`] bytes whose arguments go [`MOST_NESTING`] deep, and
 /// its `psibase.json`, byte for byte. Whoever else measures a step reads
 /// the same two files, so the measures cannot part unseen: the step's
-/// first text holds one of each kind of character that this reader writes
-/// in a way of its own.
+/// first text holds each kind of character that this reader writes in a
+/// way of its own, and every one that it names beyond the controls.
 #[test]
 fn a_step_at_the_most_is_written_as_the_file_beside_it() {
     const DESCRIPTION: &str = include_str!("step-at-the-most/app.toml");
@@ -618,7 +628,7 @@ fn a_step_at_the_most_is_written_as_the_file_beside_it() {
     // a character of four bytes as it is)
     assert!(
         step.contains(
-            "\"C:\\\\rooms\\t\\u0001\\u0008\\u000c\\u007f\\u0085\\u202e\\u2028 sch\u{f6}n, \u{4f60}\u{597d} \u{1f600}\","
+            "\"C:\\\\rooms\\t\\u0001\\u0008\\u000c\\u007f\\u0085\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069 sch\u{f6}n, \u{4f60}\u{597d} \u{1f600}\","
         ),
         "{step}"
     );

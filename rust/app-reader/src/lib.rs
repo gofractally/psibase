@@ -131,10 +131,12 @@
 //! app's own account, or to a sub-account of it, is sent to code the app
 //! has: it is refused where no part of the app is that account's code. A
 //! step is done again at the next install: it is written so that doing
-//! it twice changes nothing. The reader takes `service` and `method` as
-//! texts that are not empty; that one names an account and the other a
-//! method is held where `psibase.json` is read for a deploy, by the
-//! chain's own rules.
+//! it twice changes nothing. A step names its method by name: a `method`
+//! that begins with `#`, which is how a method's number is written, is
+//! refused. Beyond that the reader takes `service` and `method` as texts
+//! that are not empty; that one names an account and the other a method
+//! is held where `psibase.json` is read for a deploy, by the chain's own
+//! rules.
 //!
 //! HOW LONG. A description is at most [`MOST_DESCRIPTION_BYTES`] bytes,
 //! and the `psibase.json` it comes to at most [`MOST_MANIFEST_BYTES`],
@@ -1560,7 +1562,15 @@ impl Reader<'_> {
             for (key, value) in table.iter() {
                 let line = self.line_of(table, key).or(line);
                 match key {
-                    "method" => method = Some(step_text(value, line, "[[install]] method", "name the action the step sends")?),
+                    "method" => {
+                        let name = step_text(value, line, "[[install]] method", "name the action the step sends")?;
+                        // Mirror: `AppManifest::parse` refuses the same
+                        // step (rust/psibase/src/app_folder.rs).
+                        if name.starts_with('#') {
+                            return fault(line, format!("[[install]] method {name:?} begins with `#`, which is how a method's number is written: a step names the action it sends by its name"));
+                        }
+                        method = Some(name);
+                    }
                     "service" => service = Some(step_text(value, line, "[[install]] service", "name the account the step is sent to, or take the line out and it is the app's own")?),
                     "arguments" => {
                         let Some(members) = value.as_table_like() else {
@@ -1787,5 +1797,32 @@ fn strings(item: &Item, line: Option<usize>, what: &str) -> Result<Vec<String>, 
             line,
             format!("{what} is a list of texts in quotes: [\"one\", \"two\"]"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moves;
+    use alloc::format;
+
+    /// THE STEP AT THE MOST HOLDS EVERY CHARACTER THAT `moves` NAMES
+    /// beyond the control characters, written as its number
+    /// (`tests/step-at-the-most/psibase.json`). Another reader of a step
+    /// that keeps a list of its own is held to that file: a character
+    /// added to `moves` is added to the file, and the other reader's test
+    /// of the file then says that its list lacks one.
+    #[test]
+    fn the_step_at_the_most_holds_every_character_that_moves_beyond_the_controls() {
+        const WRITTEN: &str = include_str!("../tests/step-at-the-most/psibase.json");
+        let mut named = 0;
+        for c in ('\0'..=char::MAX).filter(|c| moves(*c) && !c.is_control()) {
+            named += 1;
+            assert!(
+                WRITTEN.contains(&format!("\\u{:04x}", c as u32)),
+                "U+{:04X} is not in the file",
+                c as u32
+            );
+        }
+        assert!(named > 0);
     }
 }
