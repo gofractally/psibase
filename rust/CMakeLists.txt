@@ -1375,6 +1375,36 @@ if(NOT PSIBASE_FORM_VerifyK1 STREQUAL "cpp" AND NOT PSIBASE_BUILD_CPP_NODE)
     set_property(TEST rust-node-cpp-verify-k1 PROPERTY FIXTURES_REQUIRED wasm-tests)
 endif()
 
+# The query service of accounts is written in C++ and has no Rust form
+# (RAccounts.wasm, of this build's wasm project), and it reads the rows
+# that the Rust form of accounts writes: the ignored test
+# the_cpp_query_service_names_a_sub_account_by_its_primarys_row of
+# psinode-native/tests/system_services.rs, with the build directory named.
+# It runs the stored module of the Rust form of accounts with the built
+# RAccounts.wasm and Db.wasm on the Rust node, and holds every answer that
+# names a sub-account to the primary's name, from the primary's row, and
+# the sub-account's number (gofractally/psibase#3612). THE ENTRY FAILS
+# WHERE ONE OF THE TWO FILES IS NOT THERE: the test reads both.
+# RAccounts.wasm is of the default build. So is Db.wasm where the build
+# packs the C++ form of db (the default, cmake/ServiceForms.cmake); where
+# it packs the Rust form (-DPSIBASE_FORM_Db=rust) the target wasm-tests
+# makes that module, and the entry requires that fixture.
+add_test(
+    NAME rust-node-cpp-raccounts
+    COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env} PSIBASE_ACCOUNT_WASM=${CMAKE_BINARY_DIR}
+            cargo test -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target}
+            -p psinode-native --test system_services
+            -- --ignored --exact the_cpp_query_service_names_a_sub_account_by_its_primarys_row --nocapture
+)
+set_tests_properties(rust-node-cpp-raccounts PROPERTIES
+    RESOURCE_LOCK rust-node-target
+    LABELS rust-node
+    TIMEOUT 3600
+)
+if(NOT PSIBASE_FORM_Db STREQUAL "cpp")
+    set_property(TEST rust-node-cpp-raccounts PROPERTY FIXTURES_REQUIRED wasm-tests)
+endif()
+
 # The three entries below compare the Rust side with a program written in
 # C++: registered only with PSIBASE_BUILD_CPP_NODE.
 if(PSIBASE_BUILD_CPP_NODE)

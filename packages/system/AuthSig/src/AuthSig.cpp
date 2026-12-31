@@ -1,3 +1,7 @@
+// TODO(cpp-catch-up): this C++ form lacks what the Rust form
+// (../service-rs/src/lib.rs) has: `accounts::claimOwner` is a control
+// action beside `accounts::setAuthServ` (isControlPattern below). Only the
+// owner key sends it, and a pattern that can match it is a control pattern.
 #include <services/system/AuthSig.hpp>
 
 #include <algorithm>
@@ -132,6 +136,13 @@ namespace SystemService
                       action.method == requestDelaysMethod || action.method == setKeysMethod ||
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
+            // TODO(cpp-catch-up): the Rust form (../service-rs/src/lib.rs,
+            // `is_control_pattern`) has `setActAs` here too
+            // (gofractally/psibase#3612): by it a primary account lets a
+            // sub-account act as it, and who may act as the account is who
+            // controls it. Only the owner key sends it there, and a staged
+            // transaction the account accepted does not.
+            // TODO(cpp-catch-up): and `claimOwner`
             if (action.service == Accounts::service)
                return any || action.method == MethodNumber{"setAuthServ"};
             if (action.service == Transact::service)
@@ -140,6 +151,13 @@ namespace SystemService
             // one owns, it is put to this account.
             if (action.service == AccountNumber{"auth-delg"})
                return any || action.method == MethodNumber{"setOwner"};
+            // TODO(cpp-catch-up): the Rust form has three names more here
+            // (gofractally/psibase#3661): `auth-multi`'s `setRecord` and
+            // `setDefiner` and `auth-dyn`'s `set_mgmt`. An action by which
+            // an auth service takes or replaces, on the sender's word
+            // alone, the record it will go by for an account that is not
+            // under it, is a control action in every other auth service's
+            // list. Only the owner key sends them there.
             return false;
          }
 

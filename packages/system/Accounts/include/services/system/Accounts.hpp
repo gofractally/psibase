@@ -47,7 +47,13 @@ namespace SystemService
       /// account's creation, so storing a sequence rewrites the row at the
       /// size it has.
       std::uint32_t txSequence = 0;
-      /// Canonical primary spelling, including for IDs which encode directly.
+      /// A name, packed (`psibase::packAccountName`). Of a primary account:
+      /// the name it was registered with, also where its number encodes
+      /// the name itself. Of a sub-account: its own name, the label its
+      /// primary gave it (`setSubName`), and 0 while it has none. A
+      /// sub-account's row does not hold its primary's name: that is in
+      /// the primary's row, where [numberedName] reads it
+      /// (gofractally/psibase#3612).
       psio::uint128 fullName = 0;
       /// Bit 0 (`held`): the account is held by administration (`freeze`
       /// sets it and `unfreeze` clears it). Nothing can be done as the
@@ -56,17 +62,34 @@ namespace SystemService
       std::uint8_t state = 0;
 
       static constexpr std::uint8_t held = 1;
-
-      std::string displayName() const
-      {
-         auto result = psibase::unpackAccountName(fullName);
-         if (accountNum.subaccount())
-            result += "+" + std::to_string(accountNum.subaccount());
-         return result;
-      }
    };
    PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence, fullName, state)
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
+
+   /// THE NAME AN ACCOUNT'S NUMBER IS WRITTEN AS, which is the text the
+   /// account is shown and found by: a primary account's registered name,
+   /// and for a sub-account its primary's name and `+N`. Read back as an
+   /// account it is this account's number, whatever label a sub-account
+   /// has (gofractally/psibase#3612).
+   ///
+   /// `primary` is the row of the account's primary account; for a primary
+   /// account that is `row` itself. A sub-account's row does not hold the
+   /// name, so no form of this takes that row alone, and a `primary` that
+   /// is not the row of the account's primary is refused.
+   ///
+   /// The rule is written once more, as `numbered_name` of the service's
+   /// Rust wrapper (rust/psibase/src/services/accounts.rs). Both are held
+   /// to the cases of doc/consensus/vectors/sub-accounts.json (`labels`,
+   /// the member `numbered`).
+   inline std::string numberedName(const Account& row, const Account& primary)
+   {
+      psibase::check(primary.accountNum == row.accountNum.base(),
+                     "not the row of the account's primary account");
+      auto result = psibase::unpackAccountName(primary.fullName);
+      if (auto sub = row.accountNum.subaccount())
+         result += "+" + std::to_string(sub);
+      return result;
+   }
 
    /// UI EVENT: `account`'s `authSequence` MOVED (gofractally/psibase#3381).
    /// Emitted once by each write that moves it (the account's auth service
@@ -199,7 +222,14 @@ namespace SystemService
       /// hashed ID. Numbered subaccounts inherit their parent's spelling.
       bool newNamed(std::string name, psibase::AccountNumber authService, NewAccountMode mode);
 
-      /// Used to update the auth service used by an account
+      /// Makes `authService` the auth service of the sender. In this
+      /// order: `setAuthServ` refuses a sender that has no row; then
+      /// refuses `accounts` as the auth service; then refuses an auth
+      /// service that has no row ("unknown auth service"), before that
+      /// service is asked anything; then asks it (`canAuthUserSys`).
+      ///
+      /// That is the service that is packed (service-rs). Accounts.cpp
+      /// lacks the second and the third refusal: TODO(cpp-catch-up) there.
       void setAuthServ(psibase::AccountNumber authService);
 
       /// Returns data about an account from the accounts table
@@ -241,8 +271,9 @@ namespace SystemService
       /// Aborts if the sender is not an account.
       void signOut();
 
-      /// Holds each account: sets `Account::held` in its row. Nothing can
-      /// be done as a held account until it is released; its auth service
+      /// Holds each account: sets `Account::held` in its row. Nothing is
+      /// sent as a held account until it is released (code the account
+      /// runs is not stopped: it runs when it is called); its auth service
       /// and its `authSequence` are left as they are.
       /// Sender must be the accounts service.
       void freeze(std::vector<psibase::AccountNumber> accounts, std::optional<std::string> memo);
@@ -287,4 +318,20 @@ namespace SystemService
    PSIBASE_REFLECT_HISTORY_EVENTS(Accounts,  //
                                   method(froze, account, attr(memo, utf8)),
                                   method(unfroze, account, attr(memo, utf8)))
+
+   /// [numberedName] of an account, asked of the accounts service: the
+   /// account's row, and its primary's where it is a sub-account. None
+   /// where one of the two is not there. For a service; two calls at most.
+   inline std::optional<std::string> numberedName(psibase::AccountNumber account)
+   {
+      auto row = psibase::to<Accounts>().getAccount(account);
+      if (!row)
+         return std::nullopt;
+      if (!account.subaccount())
+         return numberedName(*row, *row);
+      auto primary = psibase::to<Accounts>().getAccount(account.base());
+      if (!primary)
+         return std::nullopt;
+      return numberedName(*row, *primary);
+   }
 }  // namespace SystemService

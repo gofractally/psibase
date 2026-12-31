@@ -128,6 +128,48 @@ namespace SystemService
       // TODO: Return error message instead?
       void canAuthUserSys(psibase::AccountNumber user);
 
+      // TODO(cpp-catch-up): the Rust declaration of this interface
+      // (`auth_interface` of rust/psibase/src/services/transact.rs) has one
+      // more action, `canActAsSys(child, parent) -> bool`, by which the
+      // accounts service asks the auth service of a sub-account whether it
+      // takes it that the sub-account acts as its primary account
+      // (`accounts::setActAs`, gofractally/psibase#3612). No auth service
+      // has to have it: one that does not fails the call.
+      //
+      // TODO(cpp-catch-up): and `isAuthSys` below has one more asker in the
+      // Rust form of Transact. For an action of a transaction whose sender
+      // is a sub-account that acts as its primary account, that form runs
+      // the action as the primary where all of this holds, in this order:
+      // (1) the primary has a row and is not held; (2) the action is not
+      // one of the `accounts` service, nor of a service whose code holds
+      // the privilege (`CodeRow::isPrivileged`: it can itself act as
+      // another account, as `setcode`, `staged-tx` and `transact` can):
+      // an action sent by a sub-account as its primary never reaches a
+      // service that can itself act as another account, nor the accounts
+      // service; (3) who decides for
+      // the sub-account says yes (`checkAuthSys`, about the sub-account);
+      // (4) who decides for the primary (`Accounts::decider`) answers yes
+      // to `isAuthSys(primary, {primary}, the action's service and
+      // method)`: the primary's own word is enough for the action; (5)
+      // after both questions the rows of both accounts are what they were
+      // before the first. An auth service says by its answer to
+      // `isAuthSys` what a sub-account may do as its account.
+      //
+      // WHAT A PRIMARY GIVES BY THE BIT (the words a primary reads are at
+      // the Rust declaration of `accounts::setActAs`): a sub-account it
+      // lets act as it can do everything the primary's active key can,
+      // in other accounts' records too, wherever a service takes its
+      // sender's word and the primary's auth service does not keep the
+      // action for control (the primary's seat in a shared account, its
+      // word as a recovery partner; not, for a primary under auth-sig or
+      // auth-multi, its place as a definer or a manager, which both
+      // keep for control: `auth-multi::setDefiner`, `auth-dyn::set_mgmt`).
+      // A sub-account acting as its primary can never give the primary
+      // code: every action to a privileged service is refused, by (2).
+      // What was done as the primary stays done when the bit is cleared,
+      // and the primary is told nothing: that a transaction was applied
+      // is said to the account that sent it.
+
       /// Get the accounts this auth service delegates authority to for a sender.
       ///
       /// * `sender`: The account whose delegations are being queried.

@@ -1264,3 +1264,80 @@ TEST_CASE("x-signup: a configuration that is not one is refused with the name of
    // A name that is one is taken as before
    CHECK(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
 }
+
+// WHETHER A NAME IS TAKEN, FOR A SUB-ACCOUNT (gofractally/psibase#3612).
+// `/check_name` says a name is taken where the name an account's number is
+// written with is that text (services/system/Accounts.hpp, numberedName):
+// for a sub-account its primary's name, `+` and its number, whatever label
+// it has. A sub-account's row does not hold its primary's name, which is
+// read in the primary's row.
+//
+// Fails where a sub-account that exists is said not to be taken (the
+// row's own name read as the primary's: once the sub-account is named
+// after another account, `qsubd`, that is the text of THAT account's
+// sub-account), and where one that does not exist is said to be.
+namespace
+{
+   // The action of accounts that names a sub-account, which the service's
+   // C++ class does not declare (the C++ build of accounts has none)
+   struct SubNames
+   {
+      static constexpr auto service = Accounts::service;
+
+      void setSubName(AccountNumber child, std::string label) {}
+   };
+   PSIO_REFLECT(SubNames, method(setSubName, child, attr(label, utf8)))
+}  // namespace
+
+TEST_CASE("x-signup: the name of a sub-account that exists is taken")
+{
+   Fixture f;
+   f.nextBlock();
+   const auto direct = f.t.addAccount("qsuba");
+   const auto hashed = f.t.addAccount("qsubbbbbbbbbbbbbbbbbbbbb");
+   // Another account: the sub-accounts below are named after it
+   (void)f.t.addAccount("qsubd");
+   REQUIRE(!direct.isHashed());
+   REQUIRE(hashed.isHashed());
+
+   // (`+` is written %2B in a query)
+   auto taken = [&](const std::string& name)
+   {
+      auto reply = f.t.http(XSignup::service).get<HttpReply>("/check_name?name=" + name);
+      INFO(name << ": " << static_cast<int>(reply.status) << " " << textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto answer = psio::from_ijson<psio::json_value>(textOf(reply));
+      auto said   = answer.find("taken");
+      REQUIRE(said != nullptr);
+      REQUIRE(said->as_bool() != nullptr);
+      return *said->as_bool();
+   };
+   auto all = [&]
+   {
+      CHECK(taken("qsuba"));
+      CHECK(taken("qsuba%2B2"));
+      CHECK(taken("qsubbbbbbbbbbbbbbbbbbbbb"));
+      CHECK(taken("qsubbbbbbbbbbbbbbbbbbbbb%2B2"));
+      CHECK(taken("qsubd"));
+      CHECK(!taken("qsuba%2B3"));
+      CHECK(!taken("qsubbbbbbbbbbbbbbbbbbbbb%2B3"));
+      // (the other account has no sub-account 2, named or not)
+      CHECK(!taken("qsubd%2B2"));
+      CHECK(!taken("qsubz"));
+   };
+
+   for (auto primary : {direct, hashed})
+      REQUIRE(f.t.from(primary)
+                  .to<Accounts>()
+                  .newAccount(AccountNumber{primary, std::uint8_t{2}}, AuthNone::service,
+                              NewAccountMode::requireNew)
+                  .succeeded());
+   all();
+   // Named after the other account: nothing of the answers changes
+   for (auto primary : {direct, hashed})
+      REQUIRE(f.t.from(primary)
+                  .to<SubNames>()
+                  .setSubName(AccountNumber{primary, std::uint8_t{2}}, "qsubd")
+                  .succeeded());
+   all();
+}

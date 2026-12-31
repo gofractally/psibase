@@ -134,7 +134,20 @@ endfunction()
 psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE AccountsService
     REFUSED "the C++ form has no action decider, which Transact and the auth services call to"
             "learn who decides for an account, and its freeze swaps the auth service of the"
-            "account for auth-none where the Rust form sets a bit of the row of the account")
+            "account for auth-none where the Rust form sets a bit of the row of the account,"
+            "and it has none of the actions of an auth service, by which the Rust form says no"
+            "for an account that is held, and its newAccount takes accounts itself as the auth"
+            "service of an account, which the Rust form refuses, and its setAuthServ takes an"
+            "auth service that has no row, which the Rust form refuses, and it has no action"
+            "setSubName or getSub and writes the name of the primary into the row of a"
+            "sub-account, where the Rust form keeps the own name of the sub-account, and it"
+            "makes a sub-account whose primary has no row, which the Rust form refuses, and"
+            "it adds to authSequence without a check where the Rust form refuses to wrap the"
+            "number, and it has no action codeChanged, by which the Rust form of SetCode"
+            "tells it of every change of the code of an account, and it has no action"
+            "setActAs, by which a primary account lets a sub-account act as it, and a move"
+            "of the number of a primary account takes that leave from none of its"
+            "sub-accounts, where the Rust form takes it from each that has it")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 
@@ -150,7 +163,8 @@ psibase_service_form(AuthSig DEFAULT rust CRATE auth-sig-service PACKAGE AuthSig
     CPP_NOT_BUILT "its source reads the first member of a claim as an account, where a claim"
                   "names its code by the hash of the code, and it stores a key with the"
                   "account of its checker, where the Rust form stores and holds that code"
-                  "and the query service RAuthSig reads the Rust form's rows")
+                  "and the query service RAuthSig reads the Rust form's rows, and it does not"
+                  "keep setActAs of accounts for the owner key, which the Rust form does")
 
 psibase_service_form(CpuLimit DEFAULT cpp CRATE cpu-limit-service PACKAGE CpuLimit)
 
@@ -163,13 +177,23 @@ psibase_service_form(Producers DEFAULT rust CRATE producers-service PACKAGE Prod
                   "events, which the package carries")
 
 psibase_service_form(SetCode DEFAULT rust CRATE setcode-service PACKAGE SetCode
-    REFUSED "the C++ form has no action holdCode, releaseCode, setEntry or authEntry")
+    REFUSED "the C++ form has no action holdCode, releaseCode, setEntry, authEntry or"
+            "setCodeByHash, and it does not tell the accounts service of a change of the"
+            "code of an account (codeChanged), which moves the authSequence of the account")
 
 psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE TransactService
     REFUSED "the C++ form asks the auth service of a sender where the Rust form asks the"
             "accounts service who decides for the sender (decider), so an account that is held"
             "would still send, and its runAs takes the base account of a held sub-account"
-            "without asking")
+            "without asking, and it does not read the row of a sub-account that sends before"
+            "and after it asks, where the Rust form refuses the action of a sub-account whose"
+            "row changed while its decider was asked, and it runs every action as the account"
+            "that sent it, where the Rust form runs the action of a sub-account that acts as"
+            "its primary account as the primary and refuses it where the primary is held or"
+            "has no row and where it is an action of accounts or of a service whose code"
+            "holds the privilege (which can itself act as another account) and"
+            "where the auth service of the primary says that the own word of the primary is"
+            "not enough for the action (isAuthSys)")
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 
