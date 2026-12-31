@@ -51,9 +51,32 @@ pub const HELD: u8 = 1;
 /// bit of every sub-account of that primary that has it, in the same
 /// action, and moves each such sub-account's own `authSequence` by one,
 /// as `setActAs` with `false` does (a sub-account's number at its end
-/// is left, and the bit goes all the same). So after new keys, another
-/// auth service or a recovery of the primary, nobody acts as it by a
-/// word it gave before.
+/// is left, and the bit goes all the same). So nobody acts as the
+/// primary by a word it gave before it took another auth service or
+/// other code, before it signed out, or before a change of its keys or
+/// a recovery FOR WHICH ITS AUTH SERVICE MOVES THE PRIMARY'S OWN NUMBER
+/// (`auth-sig` and `auth-multi` do, for the keys and the members they
+/// keep for the account itself).
+///
+/// IT STAYS WHERE THE KEYS THAT SPEAK FOR THE PRIMARY CHANGE AND THE
+/// PRIMARY'S OWN NUMBER DOES NOT. `accounts` ends the bit, and it knows
+/// an account's auth service and nothing of whose keys that service
+/// goes by. So a sub-account that has the bit goes on acting as the
+/// primary, by a word given under the keys before, after each of
+/// these:
+///
+/// - the primary is under `auth-delg`, and its OWNER account gets new
+///   keys or is recovered: the owner's number moves; the owned
+///   account's moves only where it names another owner;
+/// - the primary is a shared account whose members a definer answers
+///   (`auth-multi`), and that answer changes: no number moves;
+/// - the primary is under `auth-dyn`, and its manager, or what the
+///   manager answers for it, changes: `auth-dyn` moves no number;
+/// - the account that is the primary's auth service gets other code:
+///   that account's number moves, not the primary's.
+///
+/// Whoever then speaks for such a primary takes the bits back itself:
+/// every one by `signOut`, one by `setActAs` with `false`.
 pub const ACTS_AS_PRIMARY: u8 = 2;
 
 impl Account {
@@ -438,6 +461,15 @@ mod service {
     /// trusts that account with itself. The bit goes where the
     /// sub-account's own auth service or code changes, and where the
     /// primary's own number moves (above).
+    ///
+    /// AND IT IS GIVEN BY WHOEVER SPEAKS FOR THE PRIMARY THEN, AND
+    /// STAYS WHEN THAT CHANGES WITHOUT THE PRIMARY'S OWN NUMBER: a
+    /// primary whose keys are another account's (an owner under
+    /// `auth-delg`, a definer of `auth-multi`, a manager under
+    /// `auth-dyn`, the code of its auth service) keeps every bit it
+    /// gave through a change of those keys
+    /// ([`ACTS_AS_PRIMARY`](super::ACTS_AS_PRIMARY)). After such a
+    /// change, take the bits back by `signOut`.
     ///
     /// WHAT WAS DONE AS THE PRIMARY STAYS DONE. To clear the bit takes
     /// back nothing: an approval left in a shared account as the primary

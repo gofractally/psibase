@@ -5448,6 +5448,151 @@ fn a_primarys_new_keys_or_auth_service_end_what_its_sub_accounts_did_as_it() {
     assert_eq!(seen_as(&mut chain, &mut now, &mut nonce, plain), Ok(plain));
 }
 
+/// WHAT IS SO TODAY, AND NOT A RULE: THE BIT STAYS WHERE THE KEYS THAT
+/// SPEAK FOR THE PRIMARY CHANGE AND THE PRIMARY'S OWN NUMBER DOES NOT. The
+/// bit goes with the PRIMARY's own number
+/// (`a_primarys_new_keys_or_auth_service_end_what_its_sub_accounts_did_as_it`).
+/// A primary whose keys are another account's has a number that those
+/// keys' changes do not move, and `accounts`, which ends the bit, knows
+/// nothing of who owns an account. This test says what the tree does
+/// there, so that whoever changes it sees that it changed: it is no
+/// statement that it should be so.
+///
+/// `theowner` is under `auth-sig` with one key (its owner key and its
+/// active key) and owns `ownedhere`, which is under `auth-delg` and so has
+/// no keys of its own. The owner's key lets `ownedhere+2` act as
+/// `ownedhere`, by the road an owner has (`auth-delg`'s `actAs`, which
+/// sends `setActAs` as the owned account). Then the owner gets a new
+/// active key (`auth-sig`'s `setActive`): the OWNER's number moves by one,
+/// the rows of `ownedhere` and of `ownedhere+2` are what they were, and
+/// the sub-account's next action, which no key signs, is run as
+/// `ownedhere` all the same: the question of whether the primary's own
+/// word is enough goes from `auth-delg` to `auth-sig`, about the owner,
+/// and is answered yes as before. Somebody acts as the account by a word
+/// given under the owner's old keys.
+///
+/// The same stands, by reading and with no case, where the answer of a
+/// shared account's definer changes (`auth-multi` moves no number for
+/// it), where the manager of an account under `auth-dyn` changes (it
+/// moves no number at all), and where the account that is a primary's
+/// auth service gets other code (that account's number moves).
+#[test]
+fn as_it_is_today_the_bit_stays_when_the_owner_of_an_owned_primary_gets_new_keys() {
+    let (mut chain, mut now) = multi_chain(
+        "acts-as-owned-primary",
+        vec![
+            ("who", 0, tells_its_sender()),
+            ("yea", 0, policy("checkAuthSys", 1, None)),
+        ],
+    );
+    let mut nonce = 0u32;
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let (key, newer) = (k1_key(83), k1_key(84));
+    const OWNER: &str = "theowner";
+    const NAME: &str = "ownedhere";
+    let (owner, primary, acting) = (account(OWNER), account(NAME), account("ownedhere+2"));
+    sig_account(&mut chain, &mut now, OWNER, &key.spki);
+    plain_account(&mut chain, &mut now, NAME);
+    for (service, method, args) in [
+        ("auth-delg", "setOwner", psio::to_pssz(&(owner,))),
+        (
+            "accounts",
+            "setAuthServ",
+            psio::to_pssz(&(account("auth-delg"),)),
+        ),
+    ] {
+        assert_eq!(
+            by_itself(&mut chain, &mut now, action(NAME, service, method, args)),
+            Ok(Vec::new())
+        );
+    }
+    let made = action(
+        NAME,
+        "accounts",
+        "newAccount",
+        psio::to_pssz(&(acting, account("yea"), NewAccountMode::RequireNew)),
+    );
+    assert_eq!(
+        by_itself(&mut chain, &mut now, made),
+        Ok(psio::to_pssz(&true))
+    );
+    let whole =
+        |chain: &Chain, id: AccountNumber| psio::to_pssz(&stored_account_row(chain, id).unwrap());
+    let seen_as = |chain: &mut Chain, now: &mut i64, nonce: &mut u32| {
+        let told = Action {
+            sender: acting,
+            service: account("who"),
+            method: MethodNumber::from("tell"),
+            rawData: Vec::new().into(),
+        };
+        let (proofs, answer) = run_naming(chain, now, nonce, k1, told, &[]);
+        assert_eq!(proofs, Ok(()));
+        answer.map(|by| AccountNumber::new(u64::from_le_bytes(by[..].try_into().unwrap())))
+    };
+    assert_eq!(seen_as(&mut chain, &mut now, &mut nonce), Ok(acting));
+
+    // THE OWNER'S KEY GIVES THE BIT, as the owned account
+    let row = stored_account_row(&chain, acting).unwrap();
+    let lets = Action {
+        sender: primary,
+        service: account("accounts"),
+        method: MethodNumber::from("setActAs"),
+        rawData: psio::to_pssz(&(acting, true, row.authService, row.authSequence)).into(),
+    };
+    let through_the_owner = action(
+        OWNER,
+        "auth-delg",
+        "actAs",
+        psio::to_pssz(&(primary, vec![lets])),
+    );
+    assert_eq!(
+        run_naming(
+            &mut chain,
+            &mut now,
+            &mut nonce,
+            k1,
+            through_the_owner,
+            &[&key]
+        ),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(stored_account_row(&chain, acting).unwrap().state, 2);
+    assert_eq!(seen_as(&mut chain, &mut now, &mut nonce), Ok(primary));
+
+    // THE OWNER GETS A NEW ACTIVE KEY: its number moves, and no other
+    let (owned_before, acting_before) = (whole(&chain, primary), whole(&chain, acting));
+    let number = stored_account_row(&chain, owner).unwrap().authSequence;
+    let change = action(
+        OWNER,
+        "auth-sig",
+        "setActive",
+        psio::to_pssz(&(newer.spec(),)),
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, k1, change, &[&key]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    assert_eq!(
+        stored_account_row(&chain, owner).unwrap().authSequence,
+        number + 1,
+        "the owner's number moved"
+    );
+    assert!(
+        whole(&chain, primary) == owned_before,
+        "the owned account's row is another"
+    );
+    assert!(
+        whole(&chain, acting) == acting_before,
+        "the sub-account's row is another: today the bit stays"
+    );
+    // ... and the sub-account goes on acting as the owned account
+    assert_eq!(
+        seen_as(&mut chain, &mut now, &mut nonce),
+        Ok(primary),
+        "today the sub-account still acts as the owned account"
+    );
+}
+
 #[test]
 fn the_small_services_answer() {
     let mut chain = Chain::new("small-services");

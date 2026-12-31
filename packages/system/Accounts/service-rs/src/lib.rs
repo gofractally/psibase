@@ -482,9 +482,24 @@ pub mod service {
     // `false` takes it (`stop_acting`): the bit and the sub-account's
     // number in one write, by one, and the sub-account is told. A
     // sub-account that has not the bit is read and not written. So whoever
-    // comes to control the primary by new keys, by another auth service or
-    // by a recovery finds nobody acting as it by an older word, and gives
-    // the bit again if it wants.
+    // comes to control the primary by another auth service, by other
+    // code, or by new keys or a recovery FOR WHICH THE PRIMARY'S AUTH
+    // SERVICE MOVES THE PRIMARY'S OWN NUMBER finds nobody acting as it by
+    // an older word, and gives the bit again if it wants.
+    //
+    // WHAT THIS DOES NOT COVER: a change of the keys that speak for the
+    // primary which leaves the primary's own number. This service knows an
+    // account's auth service and nothing of whose keys that service goes
+    // by, and nobody calls it for them: the owner of a primary under
+    // `auth-delg` gets new keys or is recovered (the OWNER's number moves;
+    // `auth-delg` moves the owned account's only at `setOwner`); the
+    // answer of a definer of `auth-multi` changes (no number moves); the
+    // manager of a primary under `auth-dyn` changes (`auth-dyn` moves no
+    // number); the account that is the primary's auth service gets other
+    // code (that account's number moves: `codeChanged`). After each of
+    // them every bit the primary gave stands, and a sub-account goes on
+    // acting as it. No rule is here for it; the primary's `signOut` ends
+    // every bit.
     //
     // Called after the primary's own row is written, by every write that
     // moves a number; a sub-account's own move ends nothing of its
