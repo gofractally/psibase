@@ -275,7 +275,38 @@ fn an_adopted_key_and_one_that_is_as_remembered_again_leave_the_list() {
     assert_eq!(changed.field(&next.answer, "changedKeys"), list(json!([])));
     // (`key_of`'s own read, and none for the list.)
     assert_eq!(host.reads.len(), reads + 1);
-    assert_eq!(host.store.len("ChangedKey"), 0);
+    assert_eq!(host.store.len("ChangedKeyByNumber"), 0);
+}
+
+/// A hashed account: its registered name, and the text of its number.
+const NAME: &str = "tkbznonku";
+const NUMBER: &str = "#lahl5g6q6hxia";
+
+// FAULT: the open query says a hashed account's changed key by the text
+// of its number (the note holds the number, and the name is the host's to
+// say), or does not say it at all.
+#[test]
+fn a_hashed_accounts_changed_key_is_said_to_the_open_query_by_the_accounts_name() {
+    let mut host = Host::start();
+    host.registry.insert(account(NAME).value, NAME.to_string());
+    let (a, b) = (published(0), published(1));
+    // The app's plugin uses the account's key, under THE TEXT OF ITS NUMBER.
+    host.chain.insert(NAME.into(), a.clone());
+    key_of(&mut host, APP, NUMBER, APP);
+    let changed = Prepared::new(CHANGED);
+    let query = host.watch(&changed);
+    host.item(query);
+
+    // THE KEY CHANGES, and the plugin finds that: the open query is answered again, with the key BY THE NAME.
+    host.chain.insert(NAME.into(), b.clone());
+    key_of(&mut host, APP, NUMBER, APP);
+    let next = host.item(query);
+    assert_eq!(
+        changed.field(&next.answer, "changedKeys"),
+        list(
+            json!([{"account": NAME, "app": "", "was": fingerprint(&a), "now": fingerprint(&b), "answer": false}])
+        )
+    );
 }
 
 // FAULT: an app that became full is not said until something else
@@ -331,7 +362,7 @@ fn a_noted_key_whose_word_is_not_held_is_read_once_and_a_failed_read_is_the_fiel
         .join()
         .unwrap()
     };
-    assert_eq!(store.len("ChangedKey"), 1);
+    assert_eq!(store.len("ChangedKeyByNumber"), 1);
     let changed = Prepared::new(CHANGED);
 
     // ANOTHER INSTANCE: the row is in the table, the word is not held.

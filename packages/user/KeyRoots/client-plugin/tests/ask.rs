@@ -7,8 +7,18 @@
 
 use key_roots_client_api::{
     answers, changed, decide, decide_answer, decide_app, held_app, key_kind, key_state, keys,
-    take_answer, AccountRead, DifferingAnswer, KeyOf, RememberedAnswer, RememberedApp, Taken,
+    take_answer, AccountRead, DifferingAnswer, KeyOf, Named, RememberedAnswer, RememberedApp,
+    Taken,
 };
+
+/// An account as a call names it: the text, read to its number once.
+fn who(text: &str) -> Named<'_> {
+    Named::account(text).unwrap()
+}
+/// The app of these cases, as a call names it.
+fn chat() -> Named<'static> {
+    Named::app("chat").unwrap()
+}
 
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
@@ -57,8 +67,8 @@ fn with_row(first_contact: &[u8], kind: u8, key: &[u8]) -> AccountRead {
 }
 fn answer(account: &str, first: &[u8], kind: u8, key: &[u8]) -> RememberedAnswer {
     RememberedAnswer {
-        account: account.into(),
-        app: "chat".into(),
+        account: who(account).number,
+        app: chat().number,
         kind,
         key: key.to_vec(),
         first_contact: first.to_vec(),
@@ -79,10 +89,12 @@ fn differing(a: RememberedAnswer) -> DifferingAnswer {
 }
 /// `key_of`'s first two branches for an account this device has used the published key of.
 fn base(account: &str, read: &AccountRead, held: Option<&RememberedApp>) -> KeyOf {
-    let (first, remember) = decide(account, "chat", read, None).unwrap();
-    let (said, _) = decide(account, "chat", read, remember.as_ref()).unwrap();
+    let (first, remember) = decide(who(account), chat(), read, None).unwrap();
+    let (said, _) = decide(who(account), chat(), read, remember.as_ref()).unwrap();
     assert_eq!(first.key, said.key);
-    decide_app(said, read, held).unwrap().0
+    decide_app(who(account).number, chat().number, said, read, held)
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -145,8 +157,8 @@ fn the_apps_published_row_comes_before_an_answer() {
     let (alice, first, plain, extended) = case(0);
     let read = with_row(&first, key_kind::EXTENDED, &extended);
     let held = RememberedApp {
-        account: alice.clone(),
-        app: "chat".into(),
+        account: who(&alice).number,
+        app: chat().number,
         kind: key_kind::EXTENDED,
         key: extended.clone(),
         block: 3,
@@ -202,8 +214,8 @@ fn a_differing_answer_is_shown_and_no_key_is_given_until_the_person_chose() {
     // Over the app's published row: the same. Nothing is sealed to either.
     let with = with_row(&first, key_kind::PLAIN, &plain);
     let held = RememberedApp {
-        account: alice.clone(),
-        app: "chat".into(),
+        account: who(&alice).number,
+        app: chat().number,
         kind: key_kind::PLAIN,
         key: plain.clone(),
         block: 3,
@@ -239,8 +251,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     let bytes = vec![7u8; 66];
     // THE FIRST KEY of the account's own in the app: used and remembered, under the published key and with its bytes.
     let Taken::Remember(made) = take_answer(
-        &alice,
-        "chat",
+        who(&alice).number,
+        chat().number,
         &read,
         None,
         None,
@@ -253,8 +265,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     assert_eq!(
         made,
         RememberedAnswer {
-            account: alice.clone(),
-            app: "chat".into(),
+            account: who(&alice).number,
+            app: chat().number,
             kind: key_kind::PLAIN,
             key: plain.clone(),
             first_contact: first.clone(),
@@ -265,8 +277,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     // THE SAME KEY AGAIN (other bytes: another ask's answer): nothing.
     assert_eq!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             None,
             Some(&made),
@@ -278,8 +290,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     );
     // ANOTHER KEY, OR THE SAME BYTES AS ANOTHER KIND: shown, not adopted.
     let Taken::Differs(other) = take_answer(
-        &alice,
-        "chat",
+        who(&alice).number,
+        chat().number,
         &read,
         None,
         Some(&made),
@@ -303,8 +315,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     let stale = answer(&alice, &another, key_kind::EXTENDED, &extended);
     assert!(matches!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             None,
             Some(&stale),
@@ -318,8 +330,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     let with = with_row(&first, key_kind::PLAIN, &plain);
     assert_eq!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &with,
             None,
             None,
@@ -331,8 +343,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     );
     assert!(matches!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &with,
             None,
             None,
@@ -345,16 +357,16 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     // A ROW THIS DEVICE REMEMBERED AND THAT IS GONE FROM THE CHAIN is the key in use until an answer is: the same key
     // said by the account itself becomes the answer in use; another is shown.
     let held = RememberedApp {
-        account: alice.clone(),
-        app: "chat".into(),
+        account: who(&alice).number,
+        app: chat().number,
         kind: key_kind::PLAIN,
         key: plain.clone(),
         block: 3,
     };
     assert!(matches!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             Some(&held),
             None,
@@ -366,8 +378,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     ));
     assert!(matches!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             Some(&held),
             None,
@@ -380,8 +392,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     // WHAT IS NOT A KEY OF ITS KIND, or an account with no published key: nothing, whatever the vault said.
     assert_eq!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             None,
             None,
@@ -393,8 +405,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     );
     assert_eq!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             None,
             None,
@@ -406,8 +418,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     );
     assert_eq!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &read,
             None,
             None,
@@ -418,7 +430,16 @@ fn what_becomes_of_an_answer_the_vault_opened() {
         Taken::Nothing
     );
     assert_eq!(
-        take_answer(&alice, "chat", &read, None, None, 3, &plain, &bytes),
+        take_answer(
+            who(&alice).number,
+            chat().number,
+            &read,
+            None,
+            None,
+            3,
+            &plain,
+            &bytes
+        ),
         Taken::Nothing
     );
     let none = AccountRead {
@@ -427,8 +448,8 @@ fn what_becomes_of_an_answer_the_vault_opened() {
     };
     assert_eq!(
         take_answer(
-            &alice,
-            "chat",
+            who(&alice).number,
+            chat().number,
             &none,
             None,
             None,
@@ -467,8 +488,8 @@ fn a_row_published_after_an_answer_is_compared_with_it() {
     );
     // THE REMEMBERED ROW comes first where there is one; an answer of another published key is not held.
     let row = RememberedApp {
-        account: alice.clone(),
-        app: "chat".into(),
+        account: who(&alice).number,
+        app: chat().number,
         kind: key_kind::EXTENDED,
         key: extended.clone(),
         block: 1,

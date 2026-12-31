@@ -32,7 +32,7 @@ answer) is told to no other app's plugin, no other app's plugin makes the
 device remember anything there, and no plugin has the person asked about a
 key in another app's name.
 
-THE ACCOUNT'S OWN KEY is one row for every app (`AccountKey`): an app
+THE ACCOUNT'S OWN KEY is one row for every app (`AccountKeyByNumber`): an app
 asking about its own app is answered `changed` where that key changed, and
 `review_key` asks the person about it, whichever app finds it. So that the
 one row tells an app nothing more, `key_of` answers an app's plugin or view
@@ -42,6 +42,68 @@ alone.
 
 `roots_of` is open to every plugin: it reads the chain and says nothing of
 this device.
+
+## An account's two texts
+
+`key_of`, `key_reply`, `review_key`, `adopt_key`, `dismiss_key` and
+`roots_of` take an account as EITHER OF ITS TEXTS: its name, or the text of
+its number (for a hashed account `#` and 13 characters, which is not a
+name; a readable account has the one text). Both are one account: what the
+device remembers of it is found under either, an answer names the account
+by the text it was asked under (`KeyOf.account`, `Entry.account`), and the
+panel's list says it by its NAME. Refused, as before: what is no account's
+text, and a numbered account (`name+3`). An APP is named by its name alone.
+
+A text is read to its number once, where the call hands it over, and the
+number is what is handed on. A NAME is needed for three things: the
+directory's service (its queries take a registered name and no other
+text), the host's vault calls (`key_ask`, `key_answer`, `key_answer_open`:
+the host reads the account's published key by the name), and what a person
+is shown.
+
+- A NAME that is handed over is taken as the account's name, and the host
+  is not asked about it. The service refuses a hashed name that is not the
+  registered spelling, in the call that answers about it: that refusal is
+  the one guard against a second spelling of a hashed number.
+- FOR THE TEXT OF A NUMBER the host says the name (`host::account_names`),
+  in one call for a list: all the texts of one `roots_of`, and every page
+  of noted keys where the list of changed keys is made. A name it says is
+  believed only where it is a name of that number. An answer that is not
+  one name for each number asked is refused ("the host answered another
+  number of account names than were asked"), and no name of it is read.
+  With nobody signed in the call fails as `not-signed-in` before the host
+  is asked.
+- A NUMBER THE HOST HAS NO NAME FOR (nobody registered it, or the host has
+  no such call) is `no-account` in `key_of` and `roots_of`, and the
+  directory is not asked. A noted key of such an account is left as it is
+  when the list is made, and is not listed: a note is erased only by what
+  the directory answered about its account.
+
+## The tables on the device
+
+Every key member that names an account is the account's NUMBER, 8 bytes
+(`AccountNumber`), never a text of it. An app is an account and is its
+number too. A row about the account's own published key holds the number 0
+in the app's place (`NO_APP`: no account has it).
+
+| table | key | the row |
+|---|---|---|
+| `AccountKeyByNumber` | account | the account's published key in use |
+| `AppKeyByNumber` | account, app | the account's row in the app, in use |
+| `ChangedKeyByNumber` | account, app or 0 | a key found changed, not yet answered |
+| `AskedByNumber` | app | how many keys the app made the device remember |
+| `AnswerByNumber` | account, app | the account's own answer in use |
+| `DifferingAnswerByNumber` | account, app | an answer that differs, shown |
+| `DismissedAnswerByNumber` | account, app | the last answer dismissed |
+| `AskByNumber` | account, app | the ask made for the account |
+
+These tables were kept before under the names `AccountKey`, `AppKey`,
+`ChangedKey`, `AskedBy`, `Answer`, `DifferingAnswer`, `DismissedAnswer` and
+`Ask`, with a text in the key. No code reads, turns or removes a row under
+one of those names. So on a device that ran the plugin before, what it
+remembered about other accounts' keys and what the person had not yet
+answered starts anew; and a host's store that is not emptied by a version
+step keeps the old rows, unread.
 
 ## The schema
 
