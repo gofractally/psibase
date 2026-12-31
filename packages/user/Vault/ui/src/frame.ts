@@ -59,14 +59,31 @@ const opsInPage = (): PasskeyOps | undefined => (globalThis as unknown as { vaul
 
 /** The load of the passkey operations that is open now; none where none is. */
 let opsLoad: Promise<PasskeyOps> | undefined;
+/** How many requests for the script, each by its address, did not load it in this page. */
+let opsNotLoaded = 0;
+/**
+ * THE ADDRESS THE SCRIPT IS ASKED FOR BY: the plain one until a request by it did not load the script, and after
+ * `notLoaded` such requests the same file with that count as a query, which the node does not read. A browser may
+ * keep a script's failed load by its address for as long as the document lives, and answer each later request for
+ * that address with the kept failure, the network not asked: by another address it asks the network again. (So for
+ * the script's own address; what the script imports is asked for by the addresses written in it.)
+ * (The plain address is written ONCE in this script: the build writes the built file's name over it, vite.config.mts.)
+ */
+const opsAddress = (notLoaded: number): string => PASSKEY_OPS + (notLoaded ? `?again=${notLoaded}` : "");
 /**
  * Loaded by its address, not through the bundler: see passkey/ops-entry.ts. FAILS where the script does not load, and
  * where it loads and leaves no operations. ONE LOAD AT A TIME: whoever asks while a load is open is answered by that
- * load, and once it has ended the next one who finds no operations in the page asks for the script again.
+ * load, and once it has ended the next one who finds no operations in the page asks for the script again: BY ANOTHER
+ * ADDRESS where the request before did not load it (`opsAddress`), and by the same where it loaded and left none, so
+ * that a script that loaded is not loaded a second time. No timer asks: only the next one who needs the operations.
  */
 const passkeyOps = (): Promise<PasskeyOps> =>
     (opsLoad ??= (async () => {
-        if (!opsInPage()) await import(/* @vite-ignore */ PASSKEY_OPS);
+        if (!opsInPage())
+            await import(/* @vite-ignore */ opsAddress(opsNotLoaded)).catch((e: unknown) => {
+                opsNotLoaded += 1;
+                throw e;
+            });
         const ops = opsInPage();
         if (!ops) throw new Error("the passkey operations are not there");
         return ops;
@@ -171,7 +188,8 @@ let runner: HTMLIFrameElement | undefined;
  * from its own host. A dock's sign-out as an account that comes once it has loaded is then taken away first and
  * answered after (`signedOutByPage`); one the worker held, and one that comes while the load is open, follow that
  * same load. A LOAD THAT FAILS HERE IS SAID BY NOBODY and thrown at nobody: a sign-out that waited for it warns of
- * it in its own words, and one that comes later asks for the script again.
+ * it in its own words, and one that comes later asks for the script again, by another address where this request
+ * did not load it (`opsAddress`).
  */
 core.onerror = () => {
     workerFailed = true;

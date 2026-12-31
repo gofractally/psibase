@@ -9,8 +9,11 @@
 // What the passkey door itself does with a request is held where that door is run (passkey/*.test.ts); here it is a
 // stand-in that records what reached it. So is what the dock's sign-out as an account takes away from this place
 // (keystore.ts `leftDockHere`; what signs the account out is held in sign-out-locks.test.ts): a stand-in that records
-// who it was asked for. THREE CASES, the last, run the operations' own script (passkey/ops-entry.ts): over a store
-// that keeps a key, and over stores that keep grants.
+// who it was asked for. THE LAST CASES run the operations' own script (passkey/ops-entry.ts): over a store that keeps
+// a key, and over stores that keep grants.
+//
+// THE OPERATIONS' SCRIPT, where a case has the page load it, is a stand-in at each address the page may ask for it by
+// (`SCRIPT`, `again`): what it does is the case's own.
 //
 // THE COOKIES are the jar of browser.testkit.ts, which takes a cookie out where a script asks it to and can be made to
 // refuse a write: the dock's sign-out removes cookies (the hold secrets, enter/epoch.ts) and writes one.
@@ -58,6 +61,12 @@ let jar: Jar;
 let nodeAsked: { asked: string; outlives: boolean; cookies: string; toldWorker: number; signedOut: string[] }[];
 /** The one request the dock's sign-out as an account makes of the node: to end the host's session, which ends what is in transit at the host (transit.ts `endInTransit`). */
 const ENDS_SESSION = "POST /common/end-session";
+/** The passkey operations' script by its plain address, as the frame's page asks for it first (frame.ts `PASSKEY_OPS`). */
+const SCRIPT = "/passkey-ops.js";
+/** And by the address the page asks by once `notLoaded` requests for the script did not load it (frame.ts `opsAddress`). */
+const again = (notLoaded: number) => `${SCRIPT}?again=${notLoaded}`;
+/** Every address of the script a case here puts a stand-in at. */
+const SCRIPT_ADDRESSES = [SCRIPT, again(1), again(2)];
 /** The frame's worker answers: what it says is handed to the frame's page as the browser hands it. */
 let workerAnswers: (event: { data: Record<string, unknown> }) => void;
 /** The frame's worker fails: what the browser says of it is handed to the frame's page as the browser hands it. */
@@ -191,7 +200,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
-    vi.doUnmock("/passkey-ops.js");
+    for (const address of SCRIPT_ADDRESSES) vi.doUnmock(address);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -600,25 +609,29 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         ["the script loads and leaves no operations", () => ({})],
     ];
     /**
-     * How often the script's stand-in was asked for (`loadWithout`). NOT EVERY REQUEST OF THE FRAME'S PAGE FOR THE
-     * SCRIPT IS COUNTED: the test runner hands a stand-in to one request at a time, and a second one made while the
-     * first is open is answered without the stand-in being asked, or is not answered by it at all. So that the page
-     * made no second request while one was open is not read from this number alone: it is read from whose failure a
-     * sign-out that waited warns of (the case of the load that is open and does not load, below).
+     * THE ADDRESSES THE SCRIPT'S STAND-INS WERE ASKED BY, in order (`loadWithout`): the plain one, and the two the
+     * page asks by after one request and after two did not load the script. NOT EVERY REQUEST OF THE FRAME'S PAGE FOR
+     * THE SCRIPT IS IN THIS LIST: the test runner hands a stand-in to one request at a time, and a second one made
+     * for the same address while the first is open is answered without the stand-in being asked, or is not answered
+     * by it at all; and a stand-in that loaded is kept and not asked a second time, as a browser keeps a script that
+     * loaded. So that the page made no second request while one was open is not read from this list alone: it is
+     * read from whose failure a sign-out that waited warns of (the case of the load that is open and does not load,
+     * below).
      */
-    let scriptAsked = 0;
+    let scriptAsked: string[] = [];
     /**
-     * The frame's page, loaded where the passkey operations are not there yet and their script is `script` (which may
-     * take its time to load). `under`: what the browser lists above the frame; none, and the window above is the page
-     * at the top, where it is not given.
+     * The frame's page, loaded where the passkey operations are not there yet and their script is `script`, which is
+     * handed the address it was asked by (and may take its time to load). `under`: what the browser lists above the
+     * frame; none, and the window above is the page at the top, where it is not given.
      */
-    const loadWithout = async (script: () => Record<string, unknown> | Promise<Record<string, unknown>>, under?: string[]) => {
+    const loadWithout = async (script: (address: string) => Record<string, unknown> | Promise<Record<string, unknown>>, under?: string[]) => {
         delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
-        scriptAsked = 0;
-        vi.doMock("/passkey-ops.js", () => {
-            scriptAsked += 1;
-            return script();
-        });
+        scriptAsked = [];
+        for (const address of SCRIPT_ADDRESSES)
+            vi.doMock(address, () => {
+                scriptAsked.push(address);
+                return script(address);
+            });
         await load(under ? { top: false, ancestors: under } : {});
     };
     /** How often the frame's page looked for the passkey operations in the page while `run` ran. */
@@ -643,6 +656,18 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         });
         hand("2", "supervisor", PASSKEY_DOOR[2][1]);
         await vi.waitFor(() => expect(repliesTo("2")).toEqual([failed("2", OPS_FAILED)]));
+    });
+
+    it("THE PASSKEY OPERATIONS' SCRIPT DOES NOT LOAD BY ITS PLAIN ADDRESS AND LOADS BY ANOTHER: the request that waited for it is answered that they did not load, and the one that comes after ASKS BY THE OTHER ADDRESS and is answered by the door", async () => {
+        await loadWithout((address) => {
+            if (address === SCRIPT) throw new Error("what the browser said of the script");
+            leaveOps();
+            return {};
+        });
+        hand("1", "supervisor", PASSKEY_DOOR[0][1]);
+        await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", OPS_FAILED)]));
+        hand("2", "supervisor", PASSKEY_DOOR[0][1]);
+        expect({ reply: await replyTo("2"), scriptAsked }).toEqual({ reply: { type: "vault-reply", id: "2", ok: true, value: { answered: "pk/keeps-account-key" } }, scriptAsked: [SCRIPT, again(1)] });
     });
 
     describe("THE DOCK'S SIGN-OUT AS AN ACCOUNT, WITH THE WORKER FAILED: the frame's page signs the account out of this place itself, by the passkey operations' script (keystore.ts `leftDockHere`), and the request is answered `failed` in the worker's words: ONCE THAT HAS ENDED where the script is in the page already, and AT ONCE where it is not", () => {
@@ -703,13 +728,13 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             /** Whether `e` is what the stand-in threw at the first request, or was caused by it. */
             const ofFirst = (e: unknown): boolean => e instanceof Error && (e.message === SAID || ofFirst(e.cause));
             await loadWithout(() => {
-                if (scriptAsked === 1) throw new Error(SAID);
+                if (scriptAsked.length === 1) throw new Error(SAID);
                 leaveOps();
                 return {};
             });
             workerFails(FAILURE);
             hand("1", "host", LEFT);
-            await vi.waitFor(() => expect({ scriptAsked, signedOut, warned: warned.mock.calls.map((call) => [call[0], ofFirst(call[1])]) }).toEqual({ scriptAsked: 1, signedOut: [], warned: [[NOT_ALL_TAKEN_AWAY, true]] }));
+            await vi.waitFor(() => expect({ scriptAsked, signedOut, warned: warned.mock.calls.map((call) => [call[0], ofFirst(call[1])]) }).toEqual({ scriptAsked: [SCRIPT], signedOut: [], warned: [[NOT_ALL_TAKEN_AWAY, true]] }));
         });
 
         it("THE SIGN-OUT WAS HANDED TO THE WORKER BEFORE IT FAILED, AND THE SCRIPT IS NOT IN THE PAGE: the sign-out is answered at the failure, at once, while the script's load is open and nobody is signed out here yet. ONCE THE LOAD HAS ENDED the page has the account signed out, and the sign-out still has its one answer", async () => {
@@ -736,7 +761,7 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
                 return {};
             }, [SUPERVISOR, HOME]);
             workerFails(FAILURE);
-            await vi.waitFor(() => expect({ scriptAsked, loaded }).toEqual({ scriptAsked: 1, loaded: true }));
+            await vi.waitFor(() => expect({ scriptAsked, loaded }).toEqual({ scriptAsked: [SCRIPT], loaded: true }));
             let ends: () => void = () => undefined;
             signsOut = () => new Promise<void>((done) => (ends = done));
             hand("1", "host", LEFT);
@@ -746,19 +771,62 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             await vi.waitFor(() => expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]));
         });
 
-        it("THE WORKER FAILS AND THE SCRIPT DOES NOT LOAD, and no sign-out waits: nothing is warned of and nothing is thrown at nobody. A sign-out that comes after that load has ended is answered at once, THE SCRIPT IS ASKED FOR AGAIN, and that it did not load is warned of once, by the account's name", async () => {
+        /** The script is asked for at the worker's failure, no sign-out waiting, and that load has ended: its end reaches the page some turns after the script was asked for. */
+        const firstLoadEnded = async () => {
+            workerFails(FAILURE);
+            await vi.waitFor(() => expect(scriptAsked).toEqual([SCRIPT]));
+            await new Promise((turn) => setImmediate(turn));
+        };
+
+        it("THE WORKER FAILS AND THE SCRIPT DOES NOT LOAD, and no sign-out waits: nothing is warned of and nothing is thrown at nobody. A sign-out that comes after that load has ended is answered at once, THE SCRIPT IS ASKED FOR AGAIN, BY ANOTHER ADDRESS, and that it did not load by that one either is warned of once, by the account's name", async () => {
             const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
             await loadWithout(() => {
                 throw new Error("what the browser said of the script");
             }, [SUPERVISOR, HOME]);
-            workerFails(FAILURE);
-            await vi.waitFor(() => expect(scriptAsked).toBe(1));
-            // (The load's end reaches the page some turns after the script was asked for.)
-            await new Promise((turn) => setImmediate(turn));
+            await firstLoadEnded();
             expect(warned.mock.calls).toEqual([]);
             hand("1", "host", LEFT);
             expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
-            await vi.waitFor(() => expect({ scriptAsked, warned: warned.mock.calls.map((call) => call[0]) }).toEqual({ scriptAsked: 2, warned: [NOT_ALL_TAKEN_AWAY] }));
+            await vi.waitFor(() => expect({ scriptAsked, warned: warned.mock.calls.map((call) => call[0]) }).toEqual({ scriptAsked: [SCRIPT, again(1)], warned: [NOT_ALL_TAKEN_AWAY] }));
+        });
+
+        it("THE SCRIPT DOES NOT LOAD BY ITS PLAIN ADDRESS AND LOADS BY ANOTHER: the sign-out that comes after the failed load asks by the other address, and the page has the account signed out; nothing is warned of. A SCRIPT THAT LOADED IS NOT ASKED FOR AGAIN: the next sign-out finds the operations in the page", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            await loadWithout((address) => {
+                if (address === SCRIPT) throw new Error("what the browser said of the script");
+                leaveOps();
+                return {};
+            }, [SUPERVISOR, HOME]);
+            await firstLoadEnded();
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
+            hand("2", "host", LEFT);
+            await vi.waitFor(() => expect(repliesTo("2")).toEqual([failed("2", WORKER_FAILED)]));
+            expect({ scriptAsked, signedOut, warned: warned.mock.calls }).toEqual({ scriptAsked: [SCRIPT, again(1)], signedOut: ["bob", "bob"], warned: [] });
+        });
+
+        it("TWO REQUESTS DID NOT LOAD THE SCRIPT: the third asks by the address that counts both, and not by one that failed before", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            await loadWithout((address) => {
+                if (address !== again(2)) throw new Error("what the browser said of the script");
+                leaveOps();
+                return {};
+            }, [SUPERVISOR, HOME]);
+            await firstLoadEnded();
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_ALL_TAKEN_AWAY]));
+            hand("2", "host", LEFT);
+            await vi.waitFor(() => expect(signedOut).toEqual(["bob"]));
+            expect(scriptAsked).toEqual([SCRIPT, again(1), again(2)]);
+        });
+
+        it("THE SCRIPT LOADS AND LEAVES NO OPERATIONS: the sign-out that comes after asks by the plain address again, where the script that loaded is kept, AND BY NO OTHER: a script that loaded is not loaded a second time", async () => {
+            const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            await loadWithout(() => ({}), [SUPERVISOR, HOME]);
+            await firstLoadEnded();
+            hand("1", "host", LEFT);
+            await vi.waitFor(() => expect(warned.mock.calls.map((call) => call[0])).toEqual([NOT_ALL_TAKEN_AWAY]));
+            expect({ scriptAsked, signedOut }).toEqual({ scriptAsked: [SCRIPT], signedOut: [] });
         });
 
         it.each(NOT_LOADING)("THE SCRIPT IS NOT IN THE PAGE YET, AND %s: the request is answered at once, in the same words; that not all was taken away is warned of once, by the account's name, and thrown at nobody", async (_what, script) => {
@@ -845,20 +913,25 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
         /**
          * THE OPERATIONS' OWN SCRIPT is what the page loads by its address, over the storage `kept`: it leaves the
          * operations where the page finds them. What the dock's sign-out takes away is the script's own; whether it has
-         * ended, whole, is what this answers.
+         * ended, whole, is what this answers. `at`: the one address the script loads by (its plain one where none is
+         * given); asked for by another, it does not load.
          */
-        const ownScriptOver = (kept: Stored, fails?: Fails): (() => boolean) => {
+        const ownScriptOver = (kept: Stored, fails?: Fails, at: string = SCRIPT): (() => boolean) => {
             vi.stubGlobal("indexedDB", fakeIndexedDB(kept, fails));
             vi.stubGlobal("fetch", async () => new Response(JSON.stringify(bytesToHex(CHAIN))));
             delete (globalThis as { vaultPasskeyOps?: unknown }).vaultPasskeyOps;
             let ended = false;
-            vi.doMock("/passkey-ops.js", async () => {
-                await import("./passkey/ops-entry");
-                const left = (globalThis as unknown as { vaultPasskeyOps: { leftDockHere: (account: string) => Promise<number> } }).vaultPasskeyOps;
-                const own = left.leftDockHere;
-                left.leftDockHere = (account) => own(account).finally(() => void (ended = true));
-                return {};
-            });
+            scriptAsked = [];
+            for (const address of SCRIPT_ADDRESSES)
+                vi.doMock(address, async () => {
+                    scriptAsked.push(address);
+                    if (address !== at) throw new Error("what the browser said of the script");
+                    await import("./passkey/ops-entry");
+                    const left = (globalThis as unknown as { vaultPasskeyOps: { leftDockHere: (account: string) => Promise<number> } }).vaultPasskeyOps;
+                    const own = left.leftDockHere;
+                    left.leftDockHere = (account) => own(account).finally(() => void (ended = true));
+                    return {};
+                });
             return () => ended;
         };
 
@@ -885,6 +958,30 @@ describe("NO REQUEST IS LEFT WITHOUT AN ANSWER where the worker fails or the pas
             expect({ replies: repliesTo("1"), keys: keys(), ended: ended() }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 1, ended: false });
             await vi.waitFor(() => expect(ended()).toBe(true));
             expect({ replies: repliesTo("1"), keys: keys(), signs: await signs() }).toEqual({ replies: [failed("1", WORKER_FAILED)], keys: 0, signs: "no-key" });
+        });
+
+        it("WITH THE OPERATIONS' OWN SCRIPT, WHICH DID NOT LOAD BY ITS PLAIN ADDRESS AS THE WORKER FAILED, over a store that keeps the account's signing key: the sign-out that comes after is answered at once and ASKS FOR THE SCRIPT BY ANOTHER ADDRESS, by which it loads; once it has run the key's record is in the store no longer, and the key store answers a request to sign with that key as it does where no key is kept", async () => {
+            const kept: Stored = new Map();
+            const ended = ownScriptOver(kept, undefined, again(1));
+            jar.rewrite("__Host-VE-bob", "3");
+            await load({ top: false, ancestors: [SUPERVISOR, HOME] });
+            const [keystore, store, { answer }] = [await import("./keystore"), await import("./store"), await import("./answer")];
+            // (The vault's own storage, as in the case above.)
+            await store.putRecord({ id: "own-page", at: 1 });
+            const key: PrivateKey = { curve: "k1", secret: new Uint8Array(32).fill(5) };
+            await keystore.keepAccountKey("bob", key, 3);
+            const keys = () => [...rowsOf(kept, "psibase-vault", "vaults").keys()].filter((id) => id.startsWith("key:")).length;
+            const signs = () =>
+                answer("host", "host", { op: "ks/sign", digest: new Uint8Array(32).fill(0x11), publicKey: publicSpki(key) } as never, {}).then(
+                    () => "signed",
+                    (e: { code?: unknown }) => String(e.code),
+                );
+            await firstLoadEnded();
+            expect({ keys: keys(), signs: await signs() }, "the script did not load: before the sign-out").toEqual({ keys: 1, signs: "signed" });
+            hand("1", "host", LEFT);
+            expect(repliesTo("1")).toEqual([failed("1", WORKER_FAILED)]);
+            await vi.waitFor(() => expect(ended()).toBe(true));
+            expect({ scriptAsked, replies: repliesTo("1"), keys: keys(), signs: await signs() }).toEqual({ scriptAsked: [SCRIPT, again(1)], replies: [failed("1", WORKER_FAILED)], keys: 0, signs: "no-key" });
         });
 
         /** The dock's grant of `account` is kept in this place; `secret`: it carries a vault secret (made up here). */
