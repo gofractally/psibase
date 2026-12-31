@@ -47,7 +47,21 @@ fn now_ms() -> u64 {
 struct State {
     name: String,
     outbox: Vec<Vec<u8>>,
+    /// The bytes of the envelopes in `outbox`, together: added to where
+    /// an envelope is put there, and nothing again where the outbox is
+    /// emptied ([`State::take_outbox`]). So `send` asks a delivery's most
+    /// with one addition and no walk over the outbox.
+    left: usize,
     log: Vec<String>,
+}
+
+impl State {
+    /// Empties the outbox and gives what it held: the next delivery
+    /// starts at nothing.
+    fn take_outbox(&mut self) -> Vec<Vec<u8>> {
+        self.left = 0;
+        std::mem::take(&mut self.outbox)
+    }
 }
 
 fn memory(caller: &mut Caller<'_, State>) -> Result<Memory> {
@@ -83,12 +97,14 @@ fn linker(engine: &Engine) -> Result<Linker<State>> {
             // (`send_bounds`): by the length handed over and the bytes this
             // delivery has left so far. The refusal fails the module's
             // `deliver`, and the broker ends the instance.
-            let left: usize = caller.data().outbox.iter().map(Vec::len).sum();
+            let left = caller.data().left;
             if let Some(why) = send_bounds::refusal(len as usize, left) {
                 bail!("{why}");
             }
             let envelope = bytes(&mut caller, ptr, len)?;
-            caller.data_mut().outbox.push(envelope);
+            let state = caller.data_mut();
+            state.left += envelope.len();
+            state.outbox.push(envelope);
             Ok(())
         },
     )?;
@@ -350,11 +366,11 @@ impl ModuleIo for Running {
         self.flush_log();
         if result.is_err() {
             // What a failed delivery left is nobody's: it is not kept.
-            self.store.data_mut().outbox.clear();
+            self.store.data_mut().take_outbox();
         }
         result?;
         let mut sent = Vec::new();
-        for bytes in std::mem::take(&mut self.store.data_mut().outbox) {
+        for bytes in self.store.data_mut().take_outbox() {
             match psio::from_pssz::<Envelope>(&bytes) {
                 Ok(envelope) => sent.push(envelope),
                 Err(error) => crate::dev_log(&format!(
@@ -693,6 +709,36 @@ mod tests {
             (failed, running.store.data().outbox.len()),
             (Some("an envelope is at most 34603008 bytes".to_string()), 0)
         );
+    }
+
+    /// EACH DELIVERY STARTS AT NOTHING. A module that leaves two envelopes
+    /// of the most at each delivery, together exactly a delivery's most,
+    /// is delivered to twice: both deliveries are taken. What the first
+    /// left is not counted against the second.
+    #[test]
+    fn a_second_delivery_at_the_most_is_taken_after_one_at_the_most() {
+        let most = MAX_ENVELOPE as u32;
+        let mut running = Code::load(
+            &engine().unwrap(),
+            "tiny",
+            &sender(most / PAGE, 0, &[(0, most), (0, most)]),
+            None,
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        let envelope = Envelope {
+            body: vec![1],
+            ..Envelope::default()
+        };
+        let failed: Vec<Option<String>> = (0..2)
+            .map(|_| {
+                ModuleIo::deliver(&mut running, &envelope)
+                    .err()
+                    .map(|why| why.root_cause().to_string())
+            })
+            .collect();
+        assert_eq!(failed, [None, None]);
     }
 
     /// A view that asks its app's plugin one thing when it is started, and
