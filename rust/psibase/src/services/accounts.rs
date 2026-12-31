@@ -14,7 +14,11 @@ pub struct Account {
     /// The sequence of the account's last sequenced transaction
     /// (gofractally/psibase#2512); 0 if none
     pub txSequence: u32,
-    /// Primary name encoded as 24 padded base-38 digits.
+    /// A name encoded as 24 padded base-38 digits. Of a primary account:
+    /// the name it was registered with. Of a sub-account: its own name,
+    /// the label its primary gave it (`setSubName`), and 0 while it has
+    /// none. A sub-account's row does not hold its primary's name: that
+    /// is in the primary's row.
     pub fullName: u128,
     /// Bit 0 ([`HELD`]): the account is held by administration. The
     /// other bits are reserved and 0.
@@ -31,13 +35,54 @@ pub struct Account {
 pub const HELD: u8 = 1;
 
 impl Account {
-    pub fn display_name(&self) -> String {
-        let mut name = crate::unpack_account_name(self.fullName);
+    /// What `fullName` holds, as text: a primary account's registered
+    /// name; a sub-account's label, empty while it has none.
+    pub fn own_name(&self) -> String {
+        crate::unpack_account_name(self.fullName)
+    }
+
+    /// THE NAME THE ACCOUNT'S NUMBER IS WRITTEN AS: a primary account's
+    /// registered name, and for a sub-account its primary's name and `+N`.
+    /// Read back as an account it is this account's number, whatever label
+    /// a sub-account has. `primary` is the row of the account's primary
+    /// account; for a primary account that is the row itself.
+    pub fn numbered_name(&self, primary: &Account) -> String {
+        let mut name = crate::unpack_account_name(primary.fullName);
         if self.accountNum.is_subaccount() {
             name.push('+');
             name.push_str(&self.accountNum.subaccount().to_string());
         }
         name
+    }
+
+    /// HOW THE ACCOUNT IS SHOWN TO A PERSON: a sub-account that has a
+    /// label as its primary's name, `/` and the label; every other account
+    /// by [`Self::numbered_name`]. A label is the primary's to change, so
+    /// this text is for reading only: it is no account's number, and
+    /// nothing is authorised by it. `primary`: as there.
+    pub fn display_name(&self, primary: &Account) -> String {
+        if self.accountNum.is_subaccount() && self.fullName != 0 {
+            let mut name = crate::unpack_account_name(primary.fullName);
+            name.push('/');
+            name.push_str(&self.own_name());
+            name
+        } else {
+            self.numbered_name(primary)
+        }
+    }
+}
+
+/// [`Account::numbered_name`] of an account, asked of `accounts`: the
+/// account's row, and its primary's where it is a sub-account. None where
+/// one of them is not there. For a service; two calls at most.
+pub fn numbered_name(account: AccountNumber) -> Option<String> {
+    use crate::ServiceWrapper;
+    let row = Wrapper::call().getAccount(account)?;
+    if account.is_subaccount() {
+        let primary = Wrapper::call().getAccount(account.base())?;
+        Some(row.numbered_name(&primary))
+    } else {
+        Some(row.numbered_name(&row))
     }
 }
 
@@ -216,6 +261,40 @@ mod service {
     /// staged as it waits for the release.
     #[action]
     fn isRejectSys(sender: AccountNumber, rejecters: Vec<AccountNumber>) -> bool {
+        unimplemented!()
+    }
+
+    /// Gives the sub-account `child` the name `label`, in place of the one
+    /// it has; the empty label leaves it with none. The sender is the
+    /// sub-account's primary account. A label is a name as an account's
+    /// is (1 to 24 of `a` to `z`, `0` to `9` and `-`; no `-` first, last
+    /// or twice in a row), and no two sub-accounts of one primary have
+    /// the same.
+    ///
+    /// Only the name changes: the sub-account's number, its auth service,
+    /// its `authSequence` and its `state` stay, so whatever was signed
+    /// for it stands, and the label it had is free at once. The label it
+    /// already has writes nothing.
+    ///
+    /// Aborts, in this order: `expected subaccount`; `only primary may
+    /// manage subaccount`; `unknown primary account`; `unknown
+    /// subaccount`; `invalid subaccount label`; `invalid subaccount
+    /// index` (the row and the label index do not agree); `subaccount
+    /// label already exists`.
+    #[action]
+    fn setSubName(child: AccountNumber, label: String) {
+        unimplemented!()
+    }
+
+    /// The sub-account of `parent` that has the name `label`, or none
+    /// (none also where `parent` is not an account).
+    ///
+    /// Aborts: `expected primary account` (`parent` is a sub-account, or
+    /// no account's number); `invalid subaccount label`; `invalid
+    /// subaccount index` (the label index names a sub-account that has no
+    /// row, or another label).
+    #[action]
+    fn getSub(parent: AccountNumber, label: String) -> Option<AccountNumber> {
         unimplemented!()
     }
 

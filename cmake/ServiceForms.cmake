@@ -134,7 +134,10 @@ endfunction()
 psibase_service_form(Accounts DEFAULT rust CRATE accounts-service PACKAGE AccountsService
     REFUSED "the C++ form has no action decider, which Transact and the auth services call to"
             "learn who decides for an account, and its freeze swaps the auth service of the"
-            "account for auth-none where the Rust form sets a bit of the row of the account")
+            "account for auth-none where the Rust form sets a bit of the row of the account,"
+            "and it has no action setSubName or getSub and writes the name of the primary"
+            "into the row of a sub-account, where the Rust form keeps the own name of the"
+            "sub-account")
 
 psibase_service_form(AuthAny DEFAULT cpp CRATE auth-any-service PACKAGE AuthAny)
 

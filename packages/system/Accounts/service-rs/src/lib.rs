@@ -1,5 +1,6 @@
 //! The `accounts` service: the accounts of the chain, their auth services,
-//! their transaction sequences, and who decides for each. The C++ form is
+//! their transaction sequences, who decides for each, and the names a
+//! primary account gives its sub-accounts. The C++ form is
 //! `../../src/Accounts.cpp`; what it lacks of this one is listed at its top
 //! (`TODO(cpp-catch-up)`).
 
@@ -43,6 +44,8 @@ pub mod tables {
         pub authService: AccountNumber,
         pub authSequence: u64,
         pub txSequence: u32,
+        // A primary account's name as it was registered. A sub-account's
+        // own name (its label), packed the same way; 0 while it has none.
         pub fullName: u128,
         pub state: u8,
     }
@@ -89,6 +92,15 @@ pub mod service {
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const TRANSACT: AccountNumber = account!("transact");
     const NOT_AN_AUTH_SERVICE: &str = "accounts cannot be an account's auth service";
+    // A sub-account and its label (`setSubName`, `getSub`)
+    const EXPECTED_SUB: &str = "expected subaccount";
+    const EXPECTED_PRIMARY: &str = "expected primary account";
+    const ONLY_PRIMARY: &str = "only primary may manage subaccount";
+    const UNKNOWN_PRIMARY: &str = "unknown primary account";
+    const UNKNOWN_SUB: &str = "unknown subaccount";
+    const BAD_LABEL: &str = "invalid subaccount label";
+    const LABEL_TAKEN: &str = "subaccount label already exists";
+    const BAD_LABEL_INDEX: &str = "invalid subaccount index";
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -154,6 +166,36 @@ pub mod service {
         );
     }
 
+    // THE LABELS OF SUB-ACCOUNTS, table 4: one row for each sub-account
+    // that has a label, and none for one that has not. After the table's
+    // prefix the key is the primary account's number (8 bytes) and the
+    // packed label (16 bytes), each most significant byte first; the
+    // value is one byte, the sub-account's number (1 to 255). `setSubName`
+    // alone writes it, and keeps it the mirror of the rows' `fullName`.
+    fn open_label_index(mode: KvMode) -> KvHandle {
+        let prefix = psio::to_key(&(SERVICE, 4u16, 0u8));
+        KvHandle::new(DbId::Service, &prefix, mode)
+    }
+
+    fn label_key(primary: AccountNumber, label: u128) -> [u8; 24] {
+        let mut key = [0u8; 24];
+        key[..8].copy_from_slice(&primary.value.to_be_bytes());
+        key[8..].copy_from_slice(&label.to_be_bytes());
+        key
+    }
+
+    // A sub-account's own name as its row holds it: 0 for none, or a
+    // label packed as a name is. Anything else is no row of this service's
+    // writing, and nothing is built on it.
+    fn label_of(row: &Account) -> u128 {
+        let label = row.fullName;
+        check(
+            label == 0 || pack_account_name(&unpack_account_name(label)) == label,
+            BAD_LABEL_INDEX,
+        );
+        label
+    }
+
     #[action]
     fn init() {
         let status_table = AccountsStatusTable::read_write();
@@ -191,6 +233,20 @@ pub mod service {
                     account_table.get_index_pk().get(&id).is_none(),
                     "account already exists",
                 );
+                // A sub-account stands under its primary's record, here
+                // too. The code table has a primary before its
+                // sub-accounts, so that record is written by now if the
+                // primary has code. A sub-account starts with no name of
+                // its own.
+                let own_name = if id.is_subaccount() {
+                    check(
+                        account_table.get_index_pk().get(&id.base()).is_some(),
+                        UNKNOWN_PRIMARY,
+                    );
+                    0
+                } else {
+                    pack_account_name(&base)
+                };
                 reserve_name(&names, &name_key(&base, id.subaccount().0));
                 account_table
                     .put(&Account {
@@ -198,7 +254,7 @@ pub mod service {
                         authService: AUTH_DELEGATE,
                         authSequence: 0,
                         txSequence: 0,
-                        fullName: pack_account_name(&base),
+                        fullName: own_name,
                         state: 0,
                     })
                     .unwrap();
@@ -246,7 +302,7 @@ pub mod service {
     fn newAccount(name: AccountNumber, authService: AccountNumber, mode: NewAccountMode) -> bool {
         let base = if name.is_hashed() && name.is_subaccount() {
             let Some(parent) = AccountTable::read().get_index_pk().get(&name.base()) else {
-                abort_message("unknown primary account")
+                abort_message(UNKNOWN_PRIMARY)
             };
             unpack_account_name(parent.fullName)
         } else {
@@ -276,6 +332,8 @@ pub mod service {
             abort_message("not started")
         };
 
+        // `str_name` is the name of the PRIMARY account: `name`'s own
+        // where it is one, its primary's where it is a sub-account.
         let full_name = pack_account_name(&str_name);
         check(
             full_name != 0 && AccountNumber::from_exact(&str_name).ok() == Some(name.base()),
@@ -301,11 +359,24 @@ pub mod service {
             }
         }
 
+        // A SUB-ACCOUNT STANDS UNDER ITS PRIMARY'S RECORD, approved
+        // beforehand or not: no record of the primary, no sub-account. The
+        // name the number is held to is the primary's, in the primary's
+        // row. A sub-account's own `fullName` is its label and is never
+        // read as that name.
+        if name.is_subaccount() {
+            let Some(primary) = account_index.get(&name.base()) else {
+                abort_message(UNKNOWN_PRIMARY)
+            };
+            check(primary.fullName == full_name, "account number collision");
+        }
+
         let names = open_name_index();
         let key = name_key(&str_name, name.subaccount().0);
         if let Some(existing) = account_index.get(&name) {
             check(
-                existing.accountNum == name && existing.fullName == full_name,
+                existing.accountNum == name
+                    && (name.is_subaccount() || existing.fullName == full_name),
                 "account number collision",
             );
             // The full size is returned even at an offset past the end.
@@ -333,7 +404,8 @@ pub mod service {
                 authService,
                 authSequence: 0,
                 txSequence: 0,
-                fullName: full_name,
+                // (a sub-account starts with no name of its own)
+                fullName: if name.is_subaccount() { 0 } else { full_name },
                 state: 0,
             })
             .unwrap();
@@ -509,6 +581,85 @@ pub mod service {
     #[action]
     fn isRejectSys(sender: AccountNumber, rejecters: Vec<AccountNumber>) -> bool {
         false
+    }
+
+    // A SUB-ACCOUNT'S OWN NAME. The primary account gives its sub-account
+    // a label, changes it, or takes it away (the empty label). The label
+    // is in the sub-account's row (`fullName`) and in the label index,
+    // which finds the sub-account by it; no two sub-accounts of one
+    // primary have the same label. The sub-account's number, its auth
+    // service, its `authSequence` and its `state` are not touched, and
+    // nothing is said: whatever was signed for the number stands.
+    //
+    // The checks, in order: the account is a sub-account; the sender is
+    // its primary; both have a row; the label is a name or empty; the
+    // label the row has now is the one the index holds for it.
+    #[action]
+    fn setSubName(child: AccountNumber, label: String) {
+        check(
+            child.is_subaccount() && child.base().value != 0,
+            EXPECTED_SUB,
+        );
+        let primary = child.base();
+        check(get_sender() == primary, ONLY_PRIMARY);
+        let rows = AccountTable::read_write();
+        check(rows.get_index_pk().get(&primary).is_some(), UNKNOWN_PRIMARY);
+        let Some(mut row) = rows.get_index_pk().get(&child) else {
+            abort_message(UNKNOWN_SUB)
+        };
+        let new = pack_account_name(&label);
+        check(label.is_empty() || new != 0, BAD_LABEL);
+
+        let labels = open_label_index(KvMode::ReadWrite);
+        let number = [child.subaccount().0];
+        let old = label_of(&row);
+        if old != 0 {
+            check(
+                kv_get_bytes(&labels, &label_key(primary, old)).as_deref() == Some(&number[..]),
+                BAD_LABEL_INDEX,
+            );
+        }
+        // The label it has already: nothing is written.
+        if new == old {
+            return;
+        }
+        // The new label is taken first, and only if nobody has it; then
+        // the old one is free for whoever asks next.
+        if new != 0 {
+            check(
+                kv_put_new_bytes(&labels, &label_key(primary, new), &number),
+                LABEL_TAKEN,
+            );
+        }
+        if old != 0 {
+            kv_remove_bytes(&labels, &label_key(primary, old));
+        }
+        row.fullName = new;
+        rows.put(&row).unwrap();
+    }
+
+    // The sub-account of `parent` that has this label, or none: none where
+    // the primary has no row, and none where the index has no entry. An
+    // entry that names no such sub-account (a value that is not one
+    // number from 1 to 255, no row, a row with another label) is damage,
+    // and aborts.
+    #[action]
+    fn getSub(parent: AccountNumber, label: String) -> Option<AccountNumber> {
+        check(
+            !parent.is_subaccount() && parent.value != 0,
+            EXPECTED_PRIMARY,
+        );
+        let packed = pack_account_name(&label);
+        check(packed != 0, BAD_LABEL);
+        let rows = AccountTable::read();
+        rows.get_index_pk().get(&parent)?;
+        let found = kv_get_bytes(&open_label_index(KvMode::Read), &label_key(parent, packed))?;
+        check(found.len() == 1 && found[0] != 0, BAD_LABEL_INDEX);
+        let child = parent.with_subaccount(Subaccount(found[0]));
+        match rows.get_index_pk().get(&child) {
+            Some(row) if row.fullName == packed => Some(child),
+            _ => abort_message(BAD_LABEL_INDEX),
+        }
     }
 
     #[event(history)]

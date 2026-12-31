@@ -8,7 +8,12 @@
 // - the auth interface (`checkAuthSys`, `canAuthUserSys`, `getDlgsSys`,
 //   `isAuthSys`, `isRejectSys`), by which `accounts` says no for a held
 //   account;
-// - the refusal of `accounts` as an account's auth service.
+// - the refusal of `accounts` as an account's auth service;
+// - a sub-account's own name (gofractally/psibase#3612): the actions
+//   `setSubName` and `getSub`, the index of labels (table 4), a
+//   sub-account's `fullName` as its own label and 0 at first (this form
+//   writes the primary's name there, `fullName` below), and no
+//   sub-account without its primary's row, at `newAccount` and at `init`.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

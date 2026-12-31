@@ -153,6 +153,13 @@ namespace SystemService
          {
             auto [base, sub] = AccountIndex::decode(key(it));
             auto account = rows.get(AccountNumber{AccountNumber{base}, sub});
+            // TODO(cpp-catch-up): the spelling of the index is the
+            // PRIMARY's. A sub-account's row, as the Rust form of accounts
+            // writes it, holds the sub-account's own label in `fullName`
+            // (0 while it has none), so this check ends the query at the
+            // first sub-account of a page: it has to be made against the
+            // primary's row (gofractally/psibase#3612; see
+            // `Account::displayName`).
             check(account && account->fullName == packAccountName(base), "invalid account name index");
             return present(rows, *account);
          }

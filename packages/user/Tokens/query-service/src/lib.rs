@@ -1291,13 +1291,13 @@ mod service {
         }
 
         /// The name `account` was registered with, or nothing for an
-        /// account nobody registered. An account whose number is a hash
-        /// of its name is told apart from any other name with the same
-        /// hash only by this: the wallet asks before it sends to one.
+        /// account nobody registered: for a sub-account its primary's
+        /// name and `+N`, whatever label it has. An account whose number
+        /// is a hash of its name is told apart from any other name with
+        /// the same hash only by this: the wallet asks before it sends to
+        /// one.
         fn registeredName(&self, account: AccountNumber) -> Option<String> {
-            psibase::services::accounts::Wrapper::call()
-                .getAccount(account)
-                .map(|row| row.display_name())
+            psibase::services::accounts::numbered_name(account)
         }
 
         /// ONE TRANSFER BY ITS NUMBER, with its memo and data: for a party

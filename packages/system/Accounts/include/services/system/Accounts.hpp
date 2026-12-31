@@ -48,6 +48,11 @@ namespace SystemService
       /// size it has.
       std::uint32_t txSequence = 0;
       /// Canonical primary spelling, including for IDs which encode directly.
+      /// TODO(cpp-catch-up): in the rows the Rust form writes, that is a
+      /// primary account's row only. A sub-account's row holds its own
+      /// label there (`setSubName`; 0 while it has none), and its
+      /// primary's spelling is in the primary's row
+      /// (gofractally/psibase#3612).
       psio::uint128 fullName = 0;
       /// Bit 0 (`held`): the account is held by administration (`freeze`
       /// sets it and `unfreeze` clears it). Nothing can be done as the
@@ -57,6 +62,16 @@ namespace SystemService
 
       static constexpr std::uint8_t held = 1;
 
+      // TODO(cpp-catch-up): wrong for a sub-account's row as the Rust form
+      // writes it: the text before `+N` has to be the PRIMARY's spelling,
+      // read from the primary's row, and this reads the row's own
+      // `fullName`, which is the sub-account's label (so `+2`, or `pit+2`,
+      // for `bob+2`). It needs the primary's row beside this one. Its
+      // callers: `RAccounts.cpp` (`spelling`, `present`, `getAccount`,
+      // `accountNames`), `HttpServer.cpp` (`registeredName`, and the host
+      // of a service's own page), `CommonApi.cpp` (`accountExists`),
+      // `XSignup.cpp` (`serveCheckName`), and `AuthSig-test.cpp`
+      // (gofractally/psibase#3612).
       std::string displayName() const
       {
          auto result = psibase::unpackAccountName(fullName);

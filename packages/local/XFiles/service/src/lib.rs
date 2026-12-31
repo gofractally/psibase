@@ -1184,6 +1184,8 @@ pub mod service {
     // The signed records use names. A hash is only a lookup key, so use
     // the head block's Accounts table (index 1, primary key 0) to recover
     // the spelling. Never substitute a debug literal into signed bytes.
+    // The spelling is in the PRIMARY's row: a sub-account's row holds its
+    // own label, which is no part of the name its number is written as.
     fn account_name(id: AccountNumber) -> String {
         if !id.is_hashed() {
             return id.to_string();
@@ -1194,11 +1196,20 @@ pub mod service {
             &psio::to_key(&(accounts::Wrapper::SERVICE, 1u16, 0u8)),
             KvMode::Read,
         );
-        kv_get::<accounts::Account, _>(&accounts, &id)
-            .ok()
-            .flatten()
-            .filter(|row| row.accountNum == id)
-            .map(|row| row.display_name())
+        let row_of = |id: AccountNumber| {
+            kv_get::<accounts::Account, _>(&accounts, &id)
+                .ok()
+                .flatten()
+                .filter(|row| row.accountNum == id)
+        };
+        let Some(row) = row_of(id) else {
+            return String::new();
+        };
+        if !id.is_subaccount() {
+            return row.numbered_name(&row);
+        }
+        row_of(id.base())
+            .map(|primary| row.numbered_name(&primary))
             .unwrap_or_default()
     }
 

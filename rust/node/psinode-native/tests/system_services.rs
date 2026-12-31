@@ -1014,6 +1014,12 @@ fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountN
     })
 }
 
+/// The account's row as `getAccount` answers it, whole.
+fn account_row(chain: &mut Chain, id: AccountNumber) -> Option<Account> {
+    let answer = acc(chain, "alice", "getAccount", psio::to_pssz(&(id,))).unwrap();
+    psio::from_pssz(&answer).unwrap()
+}
+
 /// Whether the accounts service holds `name`: the bit of its row.
 fn account_held(chain: &mut Chain, name: &str) -> bool {
     let answer = acc(
@@ -1154,22 +1160,25 @@ fn register_and_check_name(chain: &mut Chain) -> (&'static str, AccountNumber, S
         )
         .unwrap();
         let row = psio::from_pssz::<Option<Account>>(&data).unwrap().unwrap();
-        assert_eq!(row.display_name(), first);
+        assert_eq!(row.numbered_name(&row), first);
         assert_eq!(row.fullName, psibase::pack_account_name(first));
     }
+    // A sub-account's row does not hold the primary's name: the name its
+    // number is written as is the primary's, from the primary's row, and
+    // its own `fullName` is 0 until the primary names it (`setSubName`).
     let child = format!("{name}+255");
     new_account(chain, name, &child, "auth-any", RequireNew).unwrap();
+    let primary = account_row(chain, account(name)).unwrap();
     for spelling in [name, child.as_str()] {
-        let data = acc(
-            chain,
-            "alice",
-            "getAccount",
-            psio::to_pssz(&(account(spelling),)),
-        )
-        .unwrap();
-        let row = psio::from_pssz::<Option<Account>>(&data).unwrap().unwrap();
-        assert_eq!(row.display_name(), spelling);
-        assert_eq!(row.fullName, psibase::pack_account_name(name));
+        let row = account_row(chain, account(spelling)).unwrap();
+        assert_eq!(row.numbered_name(&primary), spelling);
+        assert_eq!(row.display_name(&primary), spelling);
+        let own = if spelling == name {
+            psibase::pack_account_name(name)
+        } else {
+            0
+        };
+        assert_eq!(row.fullName, own, "{spelling}");
     }
     // A range query can reconstruct both account numbers from keys alone.
     let bc = chain.block();
@@ -1192,6 +1201,12 @@ fn hashed_account_row_and_index() {
 }
 
 /// Run the C++ services on the Rust node with Rust action and row codecs.
+///
+/// TODO(cpp-catch-up): the C++ form of accounts writes the primary's name
+/// into a sub-account's row, and RAccounts reads it there. This test holds
+/// the row to the rule of the Rust form (`register_and_check_name`: a
+/// sub-account's `fullName` is its own label, 0 at first), so it fails at
+/// that line until the two C++ modules follow (gofractally/psibase#3612).
 #[test]
 #[ignore = "set PSIBASE_ACCOUNT_WASM to the CMake directory with Db, Accounts and RAccounts WASM"]
 fn a_hash_is_not_a_registration_and_a_child_inherits_the_spelling() {
@@ -1906,6 +1921,583 @@ fn accounts_answers_many_questions_in_one_transaction() {
     let mut expected = exists.repeat(QUESTIONS as usize);
     expected.extend(auth_of.repeat(QUESTIONS as usize));
     assert!(out == expected, "{out:?}");
+}
+
+// THE NAME A PRIMARY ACCOUNT GIVES A SUB-ACCOUNT (gofractally/psibase#3612).
+// A sub-account is a number under its primary's. Its primary gives it a
+// label (`setSubName`), which is kept in the sub-account's own row
+// (`fullName`) and in an index of labels (table 4) that finds the
+// sub-account by it (`getSub`). The row of a sub-account no longer holds
+// its primary's name, and no sub-account is made without its primary's row.
+
+/// An action of `accounts` sent by the account of this number
+fn acc_as(
+    chain: &mut Chain,
+    sender: AccountNumber,
+    method: &str,
+    args: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    chain.act(
+        DbMode::transaction(),
+        Action {
+            sender,
+            service: account("accounts"),
+            method: MethodNumber::from(method),
+            rawData: args.into(),
+        },
+    )
+}
+
+/// `setSubName`, the action as the library's wrapper of the service packs
+/// it (`psibase::services::accounts`): so the wrapper's declaration is held
+/// to the service's.
+fn set_sub_name(
+    chain: &mut Chain,
+    sender: AccountNumber,
+    child: AccountNumber,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    use psibase::ServiceWrapper;
+    let action =
+        psibase::services::accounts::Wrapper::pack_from(sender).setSubName(child, label.into());
+    chain.act(DbMode::transaction(), action)
+}
+
+/// `getSub`, packed by the wrapper too
+fn get_sub(
+    chain: &mut Chain,
+    parent: AccountNumber,
+    label: &str,
+) -> Result<Option<AccountNumber>, String> {
+    use psibase::ServiceWrapper;
+    let action = psibase::services::accounts::Wrapper::pack_from(account("alice"))
+        .getSub(parent, label.into());
+    chain
+        .act(DbMode::transaction(), action)
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+}
+
+/// A row of the service database put or removed as it lies, in a block of
+/// its own: what no action of a service does (a state a test starts from,
+/// or damage).
+fn put_raw(chain: &mut Chain, key: &[u8], value: Option<&[u8]>) {
+    let bc = chain.block();
+    let session = bc.db.start_write(chain.writer.clone()).unwrap();
+    match value {
+        Some(value) => bc.db.kv_put_raw(DbId::Service, key, value).unwrap(),
+        None => bc.db.kv_remove_raw(DbId::Service, key).unwrap(),
+    }
+    session.commit().unwrap();
+    chain.finish(bc);
+}
+
+/// An account's row put as it lies (table 1 of `accounts`)
+fn put_account_row(chain: &mut Chain, row: &Account) {
+    let key = psio::to_key(&(account("accounts"), 1u16, 0u8, row.accountNum));
+    put_raw(chain, &key, Some(&psio::to_pssz(row)));
+}
+
+/// The table of the index of labels: table 4 of `accounts`
+fn label_table() -> Vec<u8> {
+    psio::to_key(&(account("accounts"), 4u16, 0u8))
+}
+
+/// The key of a label in the index: the table, the primary's number and
+/// the packed label, each most significant byte first
+fn label_key(primary: AccountNumber, label: &str) -> Vec<u8> {
+    let mut key = label_table();
+    key.extend_from_slice(&primary.value.to_be_bytes());
+    key.extend_from_slice(&psibase::pack_account_name(label).to_be_bytes());
+    key
+}
+
+/// Every row the index of labels holds under `primary`, in the order of
+/// their keys: the key, whole, and the value
+fn labels_of(chain: &Chain, primary: AccountNumber) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut under = label_table();
+    under.extend_from_slice(&primary.value.to_be_bytes());
+    let bc = chain.block();
+    let mut rows = Vec::new();
+    let mut from = under.clone();
+    while let Some(row) = bc
+        .db
+        .kv_greater_equal_raw(DbId::Service, &from, under.len())
+        .unwrap()
+    {
+        from = row.key.clone();
+        from.push(0);
+        rows.push((row.key, row.value));
+    }
+    rows
+}
+
+/// A chain with `accounts` started and these primary accounts registered
+/// by name, each under `auth-any`
+fn chain_with_primaries(name: &str, primaries: &[&str]) -> Chain {
+    let mut chain = Chain::new(name);
+    acc(&mut chain, "accounts", "init", Vec::new()).unwrap();
+    for primary in primaries {
+        let args = psio::to_pssz(&(
+            primary.to_string(),
+            account("auth-any"),
+            NewAccountMode::RequireNew,
+        ));
+        assert_eq!(
+            acc(&mut chain, "accounts", "newNamed", args),
+            Ok(psio::to_pssz(&true)),
+            "{primary}"
+        );
+    }
+    chain
+}
+
+/// The primary makes its sub-account of this number, under `auth-any`
+fn new_sub_account(chain: &mut Chain, child: AccountNumber) -> Result<Vec<u8>, String> {
+    let args = psio::to_pssz(&(child, account("auth-any"), NewAccountMode::RequireNew));
+    acc_as(chain, child.base(), "newAccount", args)
+}
+
+/// EVERY CASE OF THE VECTOR FILE (doc/consensus/vectors/sub-accounts.json,
+/// `labels`), through the stored module of `accounts`. A case is one call
+/// of `setSubName` by the primary, on a chain of its own: the primary is
+/// registered by its name, the sub-account is made by `newAccount`, the
+/// label it had is given by the same action, and the byte `state` of its
+/// row is put as the case says (the action that sets its second bit is
+/// not in this service yet). What the file says is held to what the chain
+/// then holds: the row's `fullName`, every row of the index under the
+/// primary, the rest of the row as it was, no event; or the refusal, and
+/// nothing changed.
+#[test]
+fn a_sub_accounts_label_is_as_the_vectors_say() {
+    let file: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../doc/consensus/vectors/sub-accounts.json"
+    ))
+    .unwrap();
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let text = |case: &serde_json::Value, member: &str| case[member].as_str().unwrap().to_string();
+    assert_eq!(file["labelTable"], hex(&label_table()));
+    // The two actions as the wrapper packs them: the number and the
+    // arguments the file states
+    {
+        use psibase::services::accounts::Wrapper;
+        use psibase::ServiceWrapper;
+        let (bob, pit) = (account("bob"), "pit".to_string());
+        let packed: Vec<serde_json::Value> = [
+            (
+                "setSubName",
+                Wrapper::pack().setSubName(account("bob+2"), pit.clone()),
+            ),
+            ("getSub", Wrapper::pack().getSub(bob, pit)),
+        ]
+        .iter()
+        .map(|(name, action)| {
+            serde_json::json!({
+                "action": name,
+                "method": format!("{:016x}", action.method.value),
+                "arguments": hex(&action.rawData),
+            })
+        })
+        .collect();
+        assert_eq!(serde_json::Value::Array(packed), file["calls"]);
+    }
+    let cases = file["labels"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| text(case, "case"))
+            .collect::<Vec<_>>(),
+        [
+            "N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09", "N10", "N11", "NB0",
+            "NB1", "NB2", "NB3", "NB4", "NB5", "NB6"
+        ],
+        "the cases this test is known to run"
+    );
+    let (mut taken, mut refused) = (0, 0);
+    for case in cases {
+        let id = text(case, "case");
+        let name = text(case, "primary");
+        let child = AccountNumber::new(u64::from_str_radix(&text(case, "child"), 16).unwrap());
+        let primary = account(&name);
+        assert_eq!(primary, child.base(), "{id}: the number of the name");
+        let (had, label) = (text(case, "had"), text(case, "label"));
+        let state = u8::try_from(case["state"].as_u64().unwrap()).unwrap();
+
+        let mut chain = chain_with_primaries(&format!("label-{id}"), &[name.as_str()]);
+        if child.is_subaccount() {
+            assert_eq!(new_sub_account(&mut chain, child), Ok(psio::to_pssz(&true)));
+            assert_eq!(
+                set_sub_name(&mut chain, primary, child, &had),
+                Ok(Vec::new()),
+                "{id}: the label it had"
+            );
+            let mut row = account_row(&mut chain, child).unwrap();
+            row.state = state;
+            put_account_row(&mut chain, &row);
+        }
+        let before = (
+            account_row(&mut chain, child).map(|row| psio::to_pssz(&row)),
+            labels_of(&chain, primary),
+        );
+
+        let answer = set_sub_name(&mut chain, primary, child, &label);
+        let said = chain.events.len();
+        let after = (
+            account_row(&mut chain, child).map(|row| psio::to_pssz(&row)),
+            labels_of(&chain, primary),
+        );
+        if let Some(words) = case.get("refused") {
+            refused_by("accounts", answer, words.as_str().unwrap());
+            assert!(after == before, "{id}: a refused call changed something");
+            refused += 1;
+            continue;
+        }
+        assert_eq!(answer, Ok(Vec::new()), "{id}");
+        assert_eq!(said, 0, "{id}: naming a sub-account says nothing");
+        let primary_row = account_row(&mut chain, primary).unwrap();
+        let row = account_row(&mut chain, child).unwrap();
+        assert_eq!(
+            format!("{:032x}", row.fullName),
+            text(case, "fullName"),
+            "{id}"
+        );
+        let index: Vec<serde_json::Value> = after
+            .1
+            .iter()
+            .map(|(key, value)| serde_json::json!([hex(key), hex(value)]))
+            .collect();
+        assert_eq!(
+            serde_json::Value::Array(index),
+            case["index"],
+            "{id}: the rows of the index under the primary"
+        );
+        // Nothing of the row but the name: its auth service, the two
+        // sequences and `state` are what they were.
+        let was: Account = psio::from_pssz(before.0.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            (
+                row.accountNum,
+                row.authService,
+                row.authSequence,
+                row.txSequence,
+                row.state
+            ),
+            (
+                child,
+                was.authService,
+                was.authSequence,
+                was.txSequence,
+                state
+            ),
+            "{id}"
+        );
+        // The primary's row is not touched either
+        assert_eq!(primary_row.fullName, psibase::pack_account_name(&name));
+        // The label finds the sub-account, the one it had finds nobody,
+        // and the names a reader is shown are the label's and the number's
+        let numbered = format!("{name}+{}", child.subaccount().0);
+        assert_eq!(row.numbered_name(&primary_row), numbered, "{id}");
+        assert_eq!(row.own_name(), label, "{id}");
+        if label.is_empty() {
+            assert_eq!(row.display_name(&primary_row), numbered, "{id}");
+        } else {
+            assert_eq!(
+                row.display_name(&primary_row),
+                format!("{name}/{label}"),
+                "{id}"
+            );
+            assert_eq!(
+                get_sub(&mut chain, primary, &label),
+                Ok(Some(child)),
+                "{id}"
+            );
+        }
+        if !had.is_empty() && had != label {
+            assert_eq!(get_sub(&mut chain, primary, &had), Ok(None), "{id}");
+        }
+        taken += 1;
+    }
+    assert_eq!((taken, refused), (10, 8));
+}
+
+/// The rules of the two actions the vector file does not hold: who may
+/// name a sub-account, which rows have to be there, that no two
+/// sub-accounts of one primary have one label, what `getSub` answers, and
+/// what either does where a row and the index do not agree.
+#[test]
+fn accounts_names_a_sub_account_for_its_primary_alone() {
+    let mut chain = chain_with_primaries("accounts-labels", &["alice", "bob"]);
+    let (alice, bob) = (account("alice"), account("bob"));
+    let sub = |name: &str| account(name);
+    for child in ["alice+1", "alice+2", "bob+1"] {
+        assert_eq!(
+            new_sub_account(&mut chain, sub(child)),
+            Ok(psio::to_pssz(&true))
+        );
+    }
+    let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("accounts", result, text);
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let all_rows = |chain: &mut Chain| {
+        let rows: Vec<_> = ["alice", "alice+1", "alice+2", "bob", "bob+1"]
+            .iter()
+            .map(|name| account_row(chain, account(name)).map(|row| psio::to_pssz(&row)))
+            .collect();
+        (
+            rows,
+            labels_of(chain, account("alice")),
+            labels_of(chain, account("bob")),
+        )
+    };
+
+    // setSubName: the checks, in their order. Each refusal is given a
+    // label that is none as well, where the check before the label's
+    // decides.
+    let start = all_rows(&mut chain);
+    // (a primary account, and a sub-account of the account that is none)
+    no(
+        set_sub_name(&mut chain, alice, alice, "-"),
+        "expected subaccount",
+    );
+    no(
+        set_sub_name(&mut chain, alice, AccountNumber::new(7), "pit"),
+        "expected subaccount",
+    );
+    // (anybody but the primary: another account, the sub-account itself,
+    // its sibling, the service)
+    for sender in ["bob", "alice+1", "alice+2", "accounts"] {
+        no(
+            set_sub_name(&mut chain, account(sender), sub("alice+1"), "-"),
+            "only primary may manage subaccount",
+        );
+    }
+    // (a primary that has no row, then a sub-account that has none)
+    no(
+        set_sub_name(&mut chain, account("carol"), sub("carol+1"), "-"),
+        "unknown primary account",
+    );
+    no(
+        set_sub_name(&mut chain, alice, sub("alice+9"), "-"),
+        "unknown subaccount",
+    );
+    no(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "-"),
+        "invalid subaccount label",
+    );
+    assert!(all_rows(&mut chain) == start, "a refused call wrote");
+
+    // One label, one sub-account of a primary; another primary's are
+    // its own.
+    assert_eq!(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "pit"),
+        nothing
+    );
+    no(
+        set_sub_name(&mut chain, alice, sub("alice+2"), "pit"),
+        "subaccount label already exists",
+    );
+    assert_eq!(account_row(&mut chain, sub("alice+2")).unwrap().fullName, 0);
+    assert_eq!(set_sub_name(&mut chain, bob, sub("bob+1"), "pit"), nothing);
+    assert_eq!(get_sub(&mut chain, alice, "pit"), Ok(Some(sub("alice+1"))));
+    assert_eq!(get_sub(&mut chain, bob, "pit"), Ok(Some(sub("bob+1"))));
+    // The label it has, given again: nothing is different
+    let named = all_rows(&mut chain);
+    assert_eq!(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "pit"),
+        nothing
+    );
+    assert!(all_rows(&mut chain) == named);
+    // A label that is given up is free at once: its sibling takes it
+    assert_eq!(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "den"),
+        nothing
+    );
+    assert_eq!(
+        set_sub_name(&mut chain, alice, sub("alice+2"), "pit"),
+        nothing
+    );
+    assert_eq!(get_sub(&mut chain, alice, "pit"), Ok(Some(sub("alice+2"))));
+    assert_eq!(get_sub(&mut chain, alice, "den"), Ok(Some(sub("alice+1"))));
+    assert_eq!(
+        labels_of(&chain, alice),
+        // (in the order of the packed labels: `den` is below `pit`)
+        [
+            (label_key(alice, "den"), vec![1u8]),
+            (label_key(alice, "pit"), vec![2u8])
+        ]
+    );
+    // ... and one taken is not: the refusal leaves both as they were
+    no(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "pit"),
+        "subaccount label already exists",
+    );
+    assert_eq!(get_sub(&mut chain, alice, "den"), Ok(Some(sub("alice+1"))));
+    // Naming moved no account's `authSequence`
+    for name in ["alice", "alice+1", "alice+2", "bob", "bob+1"] {
+        assert_eq!(
+            account_row(&mut chain, account(name)).unwrap().authSequence,
+            0
+        );
+    }
+
+    // getSub: a primary's number and a label, or it is refused; no row of
+    // the primary, or no such label, and the answer is none
+    for parent in [sub("alice+1"), AccountNumber::new(0)] {
+        assert_eq!(
+            get_sub(&mut chain, parent, "pit"),
+            Err("expected primary account".to_string())
+        );
+    }
+    for label in ["", "-a", "Pit", "aaaaaaaaaaaaaaaaaaaaaaaaa"] {
+        assert_eq!(
+            get_sub(&mut chain, alice, label),
+            Err("invalid subaccount label".to_string()),
+            "{label:?}"
+        );
+    }
+    assert_eq!(get_sub(&mut chain, account("carol"), "pit"), Ok(None));
+    assert_eq!(get_sub(&mut chain, alice, "nobody"), Ok(None));
+
+    // WHERE A ROW AND THE INDEX DO NOT AGREE, nothing is built on either.
+    // No action leaves them so: each state here is put as it lies.
+    const DAMAGE: &str = "invalid subaccount index";
+    // (the index names a sub-account that has no row; no sub-account;
+    // more than one byte; a sub-account that has another label)
+    for value in [&[9u8][..], &[0], &[], &[1, 2], &[1]] {
+        put_raw(&mut chain, &label_key(alice, "ghost"), Some(value));
+        assert_eq!(
+            get_sub(&mut chain, alice, "ghost"),
+            Err(DAMAGE.to_string()),
+            "{value:?}"
+        );
+    }
+    put_raw(&mut chain, &label_key(alice, "ghost"), None);
+    // (the row has a label the index does not hold for it: gone, or
+    // another sub-account's)
+    put_raw(&mut chain, &label_key(alice, "den"), None);
+    for label in ["den", "new", ""] {
+        no(
+            set_sub_name(&mut chain, alice, sub("alice+1"), label),
+            DAMAGE,
+        );
+    }
+    put_raw(&mut chain, &label_key(alice, "den"), Some(&[2]));
+    no(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "new"),
+        DAMAGE,
+    );
+    put_raw(&mut chain, &label_key(alice, "den"), Some(&[1]));
+    // (the row's `fullName` is no packed label: a digit after the end)
+    let mut row = account_row(&mut chain, sub("bob+1")).unwrap();
+    let good = row.clone();
+    row.fullName += 5;
+    put_account_row(&mut chain, &row);
+    no(set_sub_name(&mut chain, bob, sub("bob+1"), "new"), DAMAGE);
+    assert_eq!(get_sub(&mut chain, bob, "pit"), Err(DAMAGE.to_string()));
+    put_account_row(&mut chain, &good);
+    // Mended, each is as before
+    assert_eq!(
+        set_sub_name(&mut chain, alice, sub("alice+1"), "new"),
+        nothing
+    );
+    assert_eq!(set_sub_name(&mut chain, bob, sub("bob+1"), ""), nothing);
+    assert!(labels_of(&chain, bob).is_empty());
+    assert_eq!(
+        labels_of(&chain, alice),
+        [
+            (label_key(alice, "new"), vec![1u8]),
+            (label_key(alice, "pit"), vec![2u8])
+        ]
+    );
+}
+
+/// NO SUB-ACCOUNT WITHOUT ITS PRIMARY'S ROW, at `newAccount` and at the
+/// start of a chain, and a sub-account's row begins with no name of its
+/// own. (An approval beforehand changes nothing of it: `preapproveAcc`
+/// takes a sub-account from its primary alone, and the check of the row
+/// comes after what an approval frees a name from.)
+#[test]
+fn accounts_makes_no_sub_account_without_its_primarys_row() {
+    let mut chain = chain_with_primaries("accounts-sub-needs-primary", &["alice"]);
+    // (`carol` sends, and nothing made her: no row)
+    assert_eq!(account_row(&mut chain, account("carol")).map(|_| ()), None);
+    refused_by(
+        "accounts",
+        new_sub_account(&mut chain, account("carol+1")),
+        "unknown primary account",
+    );
+    assert_eq!(
+        account_row(&mut chain, account("carol+1")).map(|_| ()),
+        None
+    );
+    // With the row it is made, and a second asking finds it there
+    assert_eq!(
+        new_sub_account(&mut chain, account("alice+1")),
+        Ok(psio::to_pssz(&true))
+    );
+    let row = account_row(&mut chain, account("alice+1")).unwrap();
+    assert_eq!((row.fullName, row.state, row.authSequence), (0, 0, 0));
+    let again = psio::to_pssz(&(
+        account("alice+1"),
+        account("auth-any"),
+        NewAccountMode::MatchExisting,
+    ));
+    assert_eq!(
+        acc(&mut chain, "alice", "newAccount", again),
+        Ok(psio::to_pssz(&false))
+    );
+    // ... also when it has a label by then: the label is not held to the
+    // primary's name, and asking again takes nothing from the row
+    assert_eq!(
+        set_sub_name(&mut chain, account("alice"), account("alice+1"), "pit"),
+        Ok(Vec::new())
+    );
+    let again = psio::to_pssz(&(
+        account("alice+1"),
+        account("auth-any"),
+        NewAccountMode::KeepExisting,
+    ));
+    assert_eq!(
+        acc(&mut chain, "alice", "newAccount", again),
+        Ok(psio::to_pssz(&false))
+    );
+    assert_eq!(
+        account_row(&mut chain, account("alice+1"))
+            .unwrap()
+            .fullName,
+        psibase::pack_account_name("pit")
+    );
+
+    // The start of a chain: every account with code gets a row. A
+    // sub-account with code under a primary with code begins with no name
+    // of its own, and the primary's row has the primary's name.
+    let chain_with = |name: &str, more: &str| {
+        Chain::with_services(
+            name,
+            wat::parse_str(TRANSACT_WAT).unwrap(),
+            false,
+            vec![(more, 0, AUTH_ANY_WASM.to_vec())],
+            |_| {},
+        )
+    };
+    let mut chain = chain_with("accounts-start-sub", "db+3");
+    assert_eq!(
+        acc(&mut chain, "accounts", "init", Vec::new()),
+        Ok(Vec::new())
+    );
+    let (primary, child) = (
+        account_row(&mut chain, account("db")).unwrap(),
+        account_row(&mut chain, account("db+3")).unwrap(),
+    );
+    assert_eq!(primary.fullName, psibase::pack_account_name("db"));
+    assert_eq!(child.fullName, 0);
+    assert_eq!(child.numbered_name(&primary), "db+3");
+    // A sub-account with code whose primary has none: the chain does not
+    // start
+    let mut chain = chain_with("accounts-start-orphan", "orphan+3");
+    refused_by(
+        "accounts",
+        acc(&mut chain, "accounts", "init", Vec::new()),
+        "unknown primary account",
+    );
 }
 
 #[test]
