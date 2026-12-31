@@ -70,8 +70,14 @@ by the text it was asked under (`KeyOf.account`, `Entry.account`), and the
 panel's list says it by its NAME. Refused, as before: what is no account's
 text, and a numbered account (`name+3`). An APP is named by its name alone,
 and a text that is no app's name is refused by every call that takes an
-app: for the directory's own view with "... is not an app's name"; for an
-app's plugin already by the rule that the app is its own ("Who may ask").
+app. THE DIRECTORY'S OWN VIEW is told "... is not an app's name" by the
+four calls in which it may name an app (`key_of`, `review_key`,
+`adopt_key`, `dismiss_key`), where the call reads the text; `key_reply`,
+which is no call of the view's, refuses it in its own words ("Who may
+ask") whatever is in the app's place, and does not say that the text is
+no name. AN APP'S PLUGIN is refused already by who may ask ("Who may
+ask"): in `key_of`, `review_key` and `key_reply` by the rule that the app
+is its own, and `adopt_key` and `dismiss_key` are that view's alone.
 A call reads every text it was handed before it asks anybody: one that is
 refused for a text has not had the host asked what an account is called.
 The empty text in the app's place is the account's own key, in `adopt_key`

@@ -2028,6 +2028,27 @@ fn key_reply_tells_the_directorys_own_view_by_who_sent_and_not_by_the_app_that_i
     );
 }
 
+#[test]
+fn key_reply_refuses_the_directorys_own_view_whatever_text_is_in_the_apps_place() {
+    let mut host = Host::start();
+    host.account("bob", &published(0));
+    // THE VIEW hands over a text that is no app's name in the app's place. (The four calls in which it may name an
+    // app tell it that the text is no app's name: the case of the texts refused at the edge, above.)
+    let said: Result<Option<Vec<u8>>, String> = host.call(
+        PANEL,
+        "key_reply",
+        (
+            "bob".to_string(),
+            "Not A Name".to_string(),
+            None::<Vec<u8>>,
+            None::<Vec<u8>>,
+        ),
+    );
+    // HERE IT IS REFUSED AS NO APP'S PLUGIN, in the words of any caller that does not hand over for its own app, and
+    // is not told that the text is no name: `key_reply` is no call of the view's, whatever is in the app's place.
+    assert_eq!(said, Err(NOT_ITS_OWN.to_string()));
+}
+
 /// A broker carries a view's request to its own app's plugin and to no other, so no host hands the directory's
 /// plugin a request from `notes/view`: the case holds the plugin's own rule, whatever a host delivers.
 #[test]
