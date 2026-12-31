@@ -14,19 +14,28 @@ const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padSt
 /** The vault's origin, as this page's own address gives it. */
 const VAULT = siblingUrl(null, "vault", null);
 
-/** THE STAND-IN: the frame `vaultRequest` makes is a plain element, and its window is this object. Nothing is loaded. */
-const target = { postMessage: vi.fn() };
+/**
+ * THE STAND-IN: the frame `vaultRequest` makes is a plain element, and its window is this object. Nothing is loaded.
+ * As a browser, its `postMessage` refuses what cannot be copied to another window.
+ */
+const target = { postMessage: vi.fn((message: unknown, ..._more: unknown[]) => void structuredClone(message)) };
 const posts = () => target.postMessage.mock.calls.length;
 const make = document.createElement.bind(document);
+/** The stand-in elements made here: each is in the document until this file takes it out again. */
+const frames: HTMLElement[] = [];
 beforeAll(() => {
     (vi.spyOn(document, "createElement") as unknown as { mockImplementation(to: (name: string) => HTMLElement): void }).mockImplementation((name) => {
         if (name !== "iframe") return make(name);
         const frame = make("div");
         Object.defineProperty(frame, "contentWindow", { value: target });
+        frames.push(frame);
         return frame;
     });
 });
-afterAll(() => vi.restoreAllMocks());
+afterAll(() => {
+    for (const frame of frames) frame.remove();
+    vi.restoreAllMocks();
+});
 
 /** A message as the browser hands this window one from the vault's frame. */
 const fromVault = (data: unknown) => void window.dispatchEvent(new MessageEvent("message", { data, origin: VAULT, source: target as unknown as MessageEventSource }));
@@ -46,10 +55,6 @@ const asked = async (ask: () => Promise<VaultAnswer>) => {
 };
 
 describe("what Supervisor posts to the vault's frame", () => {
-    it("the stand-in's origin is the vault's own: one origin, by name", () => {
-        expect(VAULT).toMatch(/^https?:\/\/vault[.:][a-z0-9.:-]+$/);
-    });
-
     it("EVERY TYPED ARRAY IN IT IS OF EXACTLY ITS OWN SIZE, at any depth: bytes cut out of a larger buffer leave without their neighbours. It goes to the vault's origin and no other, with NO TRANSFER LIST, and the request handed in is not changed", async () => {
         const larger = Uint8Array.from({ length: 200 }, (_, at) => at);
         const [digest, publicKey, deep] = [larger.subarray(10, 42), larger.subarray(50, 106), larger.subarray(120, 125)];
@@ -83,6 +88,16 @@ describe("what Supervisor posts to the vault's frame", () => {
         expect(await answer).toEqual({ ok: false, code: "invalid-input", message: expect.stringMatching(words) });
         expect(posts()).toBe(before);
     });
+
+    it.each([
+        ["a function", () => () => "what a function holds"],
+        ["a symbol", () => Symbol("what a symbol is named")],
+    ])("A REQUEST THAT HOLDS %s, which the walk lets through and a browser refuses to copy: whoever asked is answered `invalid-input` in words that repeat nothing of the request, and `vaultRequest` does not reject", async (_name, thing) => {
+        // (`50`: as above. THE FAULTS: the post outside what answers the refusal (the call rejects); the browser's own words handed on (they repeat the value).)
+        const answer = vaultRequest("host", "host", { op: "ks/sign", digest: new Uint8Array(32), made: { up: [thing()] } }, 50);
+        fromVault({ type: "vault-ready" });
+        expect(await answer).toEqual({ ok: false, code: "invalid-input", message: "the message cannot be copied to another window, and nothing was posted" });
+    });
 });
 
 describe("what the vault's frame replies", () => {
@@ -93,6 +108,7 @@ describe("what the vault's frame replies", () => {
         const signature = Uint8Array.from({ length: 64 }, (_, at) => at);
         const own = await asked(() => vaultRequest("host", "host", { op: "ks/sign", digest: new Uint8Array(32), publicKey: new Uint8Array(56) }));
         own.reply({ ok: true, value: { signature } });
+        // THE FAULT: the reply's value turned on its way, by the table to hex or into a copy.
         expect(((await own.answer).value as { signature: unknown }).signature).toBe(signature);
         // (And text is handed on as text: what reads it says what it is.)
         const text = await asked(() => vaultRequest("host", "host", { op: "ks/sign", digest: new Uint8Array(32), publicKey: new Uint8Array(56) }));

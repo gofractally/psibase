@@ -303,3 +303,11 @@ const walk = (value: unknown, where: string, above: object[]): unknown => {
  * own size. Throws a refusal in words where the message holds what cannot be made so; then nothing of it is posted.
  */
 export const forPost = <T>(message: T): T => walk(message, "the message", []) as T;
+
+/**
+ * THE WORDS FOR A MESSAGE THAT WAS NOT POSTED, for the one who asked. The walk's own refusal is said as it is: it
+ * names the member and never repeats a value. WHERE THE BROWSER REFUSED THE POST the words are this file's: the walk
+ * lets a plain value through, and a function or a symbol is one that no browser copies to another window; what the
+ * browser says of it may repeat the value, and is not passed on.
+ */
+export const notPosted = (refusal: unknown): string => (refusal instanceof WireRefusal ? refusal.message : "the message cannot be copied to another window, and nothing was posted");

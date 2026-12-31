@@ -293,6 +293,41 @@ describe("where no runner can be made", () => {
     });
 });
 
+describe("THE OPENED RECORDS OF A RUN THAT NEVER REACHES THE RUNNER are wiped all the same: the array the run was handed is zeros of its whole size once the run has failed", () => {
+    /** Opened records as a run is handed them (a record's text and the arguments), and whether any byte of them is left. */
+    const opened = () => {
+        const input = pack([text("amount 250")], text("args"));
+        return { input, left: () => input.some((byte) => byte !== 0) };
+    };
+
+    it("where no runner can be made", async () => {
+        client.setRunnerDoor(undefined);
+        const { input, left } = opened();
+        expect(await refusal(client.runModule("00".repeat(32), "echo", input))).toEqual({ said: undefined });
+        expect(left()).toBe(false);
+    });
+
+    it("where the runner never starts", async () => {
+        vi.useFakeTimers();
+        client.setRunnerDoor({ make: () => void made++, drop: () => void dropped++ });
+        const { input, left } = opened();
+        const ran = refusal(client.runModule("00".repeat(32), "echo", input));
+        await vi.advanceTimersByTimeAsync(client.READY_MS + 1);
+        expect(await ran).toEqual({ said: undefined });
+        expect([made, left()]).toEqual([1, false]);
+    });
+
+    it("where the runner is dropped before it started (the person left meanwhile)", async () => {
+        client.setRunnerDoor({ make: () => void made++, drop: () => void dropped++ });
+        const { input, left } = opened();
+        const ran = refusal(client.runModule("00".repeat(32), "echo", input));
+        await vi.waitFor(() => expect(made).toBe(1));
+        client.dropRunner();
+        expect(await ran).toEqual({ said: undefined });
+        expect([dropped, left()]).toEqual([1, false]);
+    });
+});
+
 describe("the libraries of a module, in the runner", () => {
     const library = named({ onlyChangesTheHash: 200 });
     const calling = (mark: number, of = library.hash, from = "tools", module = "prove") => named({ imports: [{ library: libraryName(of, from, module) }], run: CALLS.andAnswersWhatItSaid(0), onlyChangesTheHash: mark });

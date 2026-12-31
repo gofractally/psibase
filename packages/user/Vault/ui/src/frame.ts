@@ -20,7 +20,7 @@ const supervisor = `${location.protocol}//supervisor.${location.host.slice(locat
 import type { PasskeyOps } from "./passkey/ops-entry";
 import { leftDockAs } from "./enter/dock";
 import { epochs, raiseEpoch } from "./enter/epoch";
-import { forPost } from "./keystore-wire";
+import { forPost, notPosted } from "./keystore-wire";
 import { here } from "./place";
 import { RUNNER_PAGE, RUNNER_PORT, type RunnerAsked } from "./sealed/wire";
 
@@ -32,16 +32,17 @@ const PASSKEY_OPS = "/passkey-ops.js";
  * browser copies the WHOLE buffer a typed array is a window onto, and the rest of such a buffer may hold a secret.
  * A message that holds what cannot be made so (a bare ArrayBuffer, a DataView) is NOT POSTED: the one who asked is
  * told that, in words and nothing else, in its place. No transfer list is ever passed.
+ *
+ * THE POST ITSELF IS INSIDE WHAT ANSWERS THAT: a value the walk lets through and the browser refuses to copy (a
+ * function, a symbol) ends the same way, so that no request is left with no answer for Supervisor to wait out.
  */
 const post = (message: { type: string; id?: unknown } & Record<string, unknown>): void => {
-    let out: unknown;
     try {
-        out = forPost(message);
+        window.parent.postMessage(forPost(message), supervisor);
     } catch (e) {
         if (typeof message.id !== "string") return;
-        out = { type: "vault-reply", id: message.id, ok: false, code: "failed", message: e instanceof Error ? e.message : String(e) };
+        window.parent.postMessage({ type: "vault-reply", id: message.id, ok: false, code: "failed", message: notPosted(e) }, supervisor);
     }
-    window.parent.postMessage(out, supervisor);
 };
 
 /** Loaded by its address, not through the bundler: see passkey/ops-entry.ts. */
