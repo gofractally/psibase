@@ -213,7 +213,7 @@ pub async fn deposits(user: &str, tokens: &[u32]) -> Result<Vec<u64>> {
 /// ONE PAGE of what the bridge holds for `user`: at most `size` rows
 /// after the token `after`, each (token, a wrapped token, units). The
 /// service says whether more may follow and where it stopped: it asks
-/// about so many tokens a request, so a page may hold fewer rows than
+/// about so many tokens a page, so a page may hold fewer rows than
 /// asked, or none, and still have a next.
 pub async fn deposits_page(
     user: &str,

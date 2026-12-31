@@ -713,15 +713,16 @@ interface! {
         /// user, ONE PAGE of it, in the order of the tokens' numbers.
         ///
         /// `page`: `first` rows (100 at most) after the cursor `after`;
-        /// a page that names no size is the first 100. The list is read
-        /// forward only: `last` and `before` are refused. Where the answer
-        /// says `has_next_page`, the next page is asked with `after:
-        /// end_cursor`; it goes on with no row twice and none left out.
+        /// a page that names no size is the first 100, and `first: 0` is
+        /// read as 1. The list is read forward only: `last` and `before`
+        /// are refused. Where the answer says `has_next_page`, the next
+        /// page is asked with `after: end_cursor`; it goes on with no row
+        /// twice and none left out.
         /// A cursor is only what an earlier answer handed out.
         ///
         /// A PAGE MAY HOLD FEWER ROWS THAN ASKED, OR NONE, AND STILL SAY
         /// THERE IS MORE: the chain finds an account's deposits by asking
-        /// about each token the bridge can hold, and one request asks
+        /// about each token the bridge can hold, and one page asks
         /// about so many and no more (`bridge+1`'s `MAX_SCAN`).
         ///
         /// The wallet is asked once for each token of the page.
@@ -772,8 +773,8 @@ interface! {
         ///
         /// `page`: as for `deposits`: `first` rows (100 at most) after the
         /// cursor `after`, forward only; a page that names no size is the
-        /// first 100; the next page is asked with `after:
-        /// wrapped.page_info.end_cursor`.
+        /// first 100, and `first: 0` is read as 1; the next page is asked
+        /// with `after: wrapped.page_info.end_cursor`.
         ///
         /// The wallet is asked once for each token of the answer, however
         /// many of its rows name that token.

@@ -409,8 +409,10 @@ impl Known {
 /// THE PAGE A LIST OF THE CHAIN'S IS READ BY: how many rows, and the token
 /// they come after. Such a list is read forward only, from its start
 /// (`first`, `after`). A page that names no size is the first rows, as
-/// many as one page holds at most: never the whole list. A cursor is the
-/// `end_cursor` an earlier answer handed out: a token's number.
+/// many as one page holds at most: never the whole list. A page of no
+/// rows (`first: 0`) is read as a page of one: the service reads it so
+/// too. A cursor is the `end_cursor` an earlier answer handed out: a
+/// token's number.
 fn forward(page: &Page) -> Result<(usize, Option<u32>)> {
     if page.last.is_some() || page.before.is_some() {
         return Err(Error::new(
@@ -441,7 +443,7 @@ fn forward_page<T>(
     after: Option<u32>,
 ) -> Connection<T> {
     // Where more follow: where the service stopped, which need not be a
-    // row (it asks about so many tokens a request). Else the last row's.
+    // row (it asks about so many tokens a page). Else the last row's.
     let last = edges.last().map(|edge| edge.cursor.clone());
     let end_cursor = match (more, end) {
         (true, Some(token)) => Some(token.to_string()),

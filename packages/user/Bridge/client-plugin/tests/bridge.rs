@@ -285,7 +285,7 @@ struct Host {
     /// token here with nothing is one the bridge can hold and the
     /// account has none of: the service asks about it and passes it over.
     deposits: BTreeMap<u32, u64>,
-    /// The most tokens one `deposits` asks about (the service's
+    /// The most tokens one page of `deposits` asks about (the service's
     /// `MAX_SCAN`).
     scan_most: usize,
     /// Tokens a page of `deposits` names on TWO rows: a service that
@@ -402,7 +402,7 @@ impl Host {
             opened: Vec::new(),
             endorsed: vec![there(), third()],
             deposits: BTreeMap::new(),
-            scan_most: 400,
+            scan_most: PLAYED_MAX_SCAN,
             twice: Vec::new(),
             vaults: BTreeMap::new(),
             sent_events: Vec::new(),
@@ -717,7 +717,7 @@ impl Host {
             fields.push(format!(r#""n{i}":{row}"#));
         }
         // The wrapped tokens, as the service gives them: in the order of
-        // their numbers here, at most `first` (101 at most) after `after`.
+        // their numbers here, after `after`, as many as `first` is read as.
         if query.contains("wrappedTokens") {
             let asked = query
                 .split_once("wrappedTokens(")
@@ -729,7 +729,7 @@ impl Host {
                 r#""wrappedTokens":[{}]"#,
                 rows.into_iter()
                     .filter(|row| after.map_or(true, |after| row.2 > after))
-                    .take(first.unwrap_or(101).min(101))
+                    .take(played_rows(first, PLAYED_MAX_WRAPPED))
                     .map(|row| self.home_json(row))
                     .collect::<Vec<_>>()
                     .join(",")
@@ -760,7 +760,7 @@ impl Host {
             // ONE PAGE, by the service's rule: the tokens after `after`
             // in the order of their numbers, one with nothing passed
             // over; it stops at the row after the page's last (a next
-            // page), at the end (none), or at the most tokens one request
+            // page), at the end (none), or at the most tokens one page
             // asks about (there may be one), and says where it stopped.
             let asked = query
                 .split_once(" deposits(")
@@ -770,7 +770,7 @@ impl Host {
                 .next()
                 .unwrap();
             let (first, after) = page_asked(asked);
-            let first = first.unwrap_or(100).clamp(1, 100);
+            let first = played_rows(first, PLAYED_MAX_PAGE);
             let (mut rows, mut more, mut end, mut looked) = (Vec::new(), false, None, 0);
             for (token, units) in self
                 .deposits
@@ -2031,6 +2031,22 @@ impl Host {
             "a refused receive left a transaction open"
         );
     }
+}
+
+/// THE PLAYED SERVICE'S BOUNDS, as the bridge's query service has them
+/// (its `MAX_PAGE`, `MAX_WRAPPED` and `MAX_SCAN`): the most rows of a
+/// page of deposits, the most wrapped tokens of one answer, and the most
+/// tokens one page of deposits asks about. The service is played here, not
+/// run: a test below holds each figure to the service's own source.
+const PLAYED_MAX_PAGE: usize = 100;
+const PLAYED_MAX_WRAPPED: usize = 101;
+const PLAYED_MAX_SCAN: usize = 400;
+
+/// How many rows a played field gives at most for the `first` it was
+/// asked with, by the service's rule (its `rows_asked`): its most where
+/// none or more is named, one where 0 is.
+fn played_rows(first: Option<usize>, most: usize) -> usize {
+    first.map_or(most, |n| n.clamp(1, most))
 }
 
 /// A paged field's `first` and `after`, read out of its arguments.
@@ -5200,7 +5216,7 @@ fn an_empty_list_is_one_empty_last_page_and_a_list_that_ends_with_its_page_has_n
 fn a_page_the_service_cut_short_says_more_may_follow_and_the_next_goes_on_where_it_stopped() {
     let mut host = Host::start_as("bob");
     // Six tokens the bridge can hold. He has something of the fifth
-    // only, and one request asks about four.
+    // only, and one page asks about four.
     for token in 21..=26u32 {
         host.deposits.insert(token, 0);
     }
@@ -5271,6 +5287,126 @@ fn the_chains_lists_are_read_forward_only_and_a_cursor_is_one_they_handed_out() 
     // No rows asked for is one row: a page goes on.
     let one = host.deposits_page(Page::first(0)).unwrap();
     assert_eq!(tokens_of(&one), [7]);
+}
+
+/// The bridge's query service, as it is written: the plugin's tests play
+/// it, and this is where the played one is held to the real one.
+const SERVICE_SOURCE: &str = include_str!("../../query-service/src/lib.rs");
+
+/// A bound the query service declares, by its constant's name.
+fn service_bound(name: &str) -> usize {
+    let declared = format!("pub const {name}: usize = ");
+    let Some((_, rest)) = SERVICE_SOURCE.split_once(&declared) else {
+        panic!("the query service declares no `{name}` as a `pub const … : usize`");
+    };
+    assert!(
+        !rest.contains(&declared),
+        "the query service declares `{name}` twice"
+    );
+    let figure = rest.split(';').next().unwrap().trim();
+    figure
+        .parse()
+        .unwrap_or_else(|_| panic!("`{name}` is not a plain number there: {figure}"))
+}
+
+#[test]
+fn the_played_service_and_the_plugin_keep_the_real_services_bounds() {
+    // THE REAL SERVICE'S FIGURES, read from its source by their names.
+    let page = service_bound("MAX_PAGE");
+    let wrapped = service_bound("MAX_WRAPPED");
+    let scan = service_bound("MAX_SCAN");
+    // THE PLAYED SERVICE has the same three.
+    assert_eq!(PLAYED_MAX_PAGE, page, "the most rows of a page of deposits");
+    assert_eq!(
+        PLAYED_MAX_WRAPPED, wrapped,
+        "the most wrapped tokens of one answer"
+    );
+    assert_eq!(
+        (PLAYED_MAX_SCAN, Host::start().scan_most),
+        (scan, scan),
+        "the most tokens one page of deposits asks about"
+    );
+    // (And one rule for the rows asked for, as the service's `rows_asked`.)
+    assert!(
+        SERVICE_SOURCE.contains("first.map_or(most, |n| (n as usize).clamp(1, most))"),
+        "the service's rule for `first` is no longer the one played here"
+    );
+    // THE PLUGIN'S OWN, as it asks: the most it ever asks the service for
+    // is what the service gives. A page of deposits is the service's
+    // page; a page of the wrapped tokens is asked with one row more, and
+    // the service gives that row (without it no page would say that
+    // another follows).
+    let mut host = Host::start_as("bob");
+    host.chain_asked();
+    host.deposits_page(Page::first(100_000)).unwrap();
+    let asked = host.chain_asked();
+    assert!(
+        asked[0].contains(&format!(" first: {page}) ")),
+        "{}",
+        asked[0]
+    );
+    host.holdings_page(Page::first(100_000)).unwrap();
+    let asked = host.chain_asked();
+    assert!(
+        asked[0].contains(&format!(" wrappedTokens(first: {wrapped}) ")),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(
+        wrapped,
+        psibase_client_plugin::page::MAX_PAGE as usize + 1,
+        "the plugin's page and the one row more"
+    );
+}
+
+#[test]
+fn a_call_that_names_no_page_is_refused_in_words_and_a_page_with_nothing_in_it_is_the_first() {
+    // AS A HAND CALL, A SCRIPT OR A PAGE PACKS IT: the arguments are JSON,
+    // read by the plugin's own schema with the reader every caller's
+    // side uses.
+    let schema: psio::pssz::schema_ir::Schema =
+        psio::from_pssz(&bridge_client_plugin::__schema()).unwrap();
+    let packed = |method: &str, json: &str| {
+        let arguments = schema
+            .get(&format!("bridge.{method}"))
+            .expect("the schema has the method's arguments");
+        psio::pssz_dynamic::json::json_to_pssz::<psio::IJson>(&schema, arguments, json.as_bytes())
+            .map_err(|refusal| refusal.to_string())
+    };
+    let mut host = Host::start_as("bob");
+    for token in 1..=120u32 {
+        host.deposits.insert(token, 5);
+        host.wrapped.push((there(), token, 3000 + token));
+    }
+    for method in ["deposits", "holdings"] {
+        // NO `page` AT ALL (`deposits '{}'`): refused where the call is
+        // packed, in words. Nothing reaches the plugin.
+        let refused = packed(method, "{}").unwrap_err();
+        assert!(
+            refused.contains(r#"missing required member "page""#),
+            "{method}: {refused}"
+        );
+        // Bytes that are no arguments at all, whoever packed them: the
+        // plugin refuses in words.
+        let refused = host.view(method, Vec::new()).unwrap_err();
+        assert!(
+            refused.starts_with(&format!("{method}: bad arguments: ")),
+            "{refused}"
+        );
+    }
+    // A PAGE WITH NOTHING IN IT (`'{"page":{}}'`): the first page, of the
+    // most one page holds.
+    let bytes = packed("deposits", r#"{"page":{}}"#).unwrap();
+    let first: Connection<Deposit> =
+        psio::from_pssz(&host.view("deposits", bytes).unwrap()).unwrap();
+    assert_eq!(first.edges.len(), 100);
+    assert!(first.page_info.has_next_page);
+    assert_eq!(first, host.deposits_page(Page::first(100)).unwrap());
+    let bytes = packed("holdings", r#"{"page":{}}"#).unwrap();
+    let first: Holdings = psio::from_pssz(&host.view("holdings", bytes).unwrap()).unwrap();
+    assert_eq!(first.wrapped.edges.len(), 100);
+    assert!(first.wrapped.page_info.has_next_page);
+    assert_eq!(first, host.holdings_page(Page::first(100)).unwrap());
 }
 
 // ---- a page of this chain and a window of the other ----

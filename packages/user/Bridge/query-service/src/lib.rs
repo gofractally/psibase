@@ -152,29 +152,44 @@ pub struct Held {
     pub wrapped: bool,
 }
 
+// THE BOUNDS BELOW ARE EACH OF ONE FIELD of a request, not of a whole
+// request: a request that names `deposits` or `wrappedTokens` several
+// times (under aliases) is given so much for each. A bound on a whole
+// request is the query server's to keep, not this service's.
+
 /// The most rows one page of `deposits` holds.
 pub const MAX_PAGE: usize = 100;
-/// The most tokens one `deposits` asks the token service about. An
+/// The most tokens one `deposits` field asks the token service about. An
 /// account's deposits are found by asking about each token the bridge can
 /// hold (there is no list of them by account), and a token with nothing
-/// in the deposit is passed over: so a request stops here, says that more
+/// in the deposit is passed over: so the field stops here, says that more
 /// may follow, and names the token to go on after.
 pub const MAX_SCAN: usize = 400;
-/// The most wrapped tokens one `wrappedTokens` gives: a page of 100, and
-/// the one row more by which its reader knows there is a next page.
+/// The most wrapped tokens one `wrappedTokens` field gives: a page of
+/// 100, and the one row more by which its reader knows there is a next
+/// page.
 pub const MAX_WRAPPED: usize = 101;
+
+/// HOW MANY ROWS a paged field gives at most, for the `first` it was
+/// asked with: `most` where none is named and where more is named, and
+/// ONE where 0 is named (a page has a row: the client plugin reads a page
+/// of no rows the same way). The one rule of `wrappedTokens` and of
+/// `deposits`.
+pub fn rows_asked(first: Option<u32>, most: usize) -> usize {
+    first.map_or(most, |n| (n as usize).clamp(1, most))
+}
 
 /// ONE PAGE of what the bridge holds for an account (`deposits`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, async_graphql::SimpleObject)]
 pub struct HeldPage {
     /// In the order of the tokens' numbers. Fewer than were asked for,
-    /// or none, where the request stopped at its most tokens.
+    /// or none, where the field stopped at its most tokens.
     pub rows: Vec<Held>,
     /// More may follow: ask again with `after: endCursor`.
     pub has_next_page: bool,
-    /// The number of the last token this request looked at (it need not
-    /// be a row's): the next page goes on after it. Null: it looked at
-    /// none.
+    /// The token the next page goes on after: the last one this page has
+    /// settled, a row or a token with nothing (so it need not be a
+    /// row's). Null: no token was settled.
     pub end_cursor: Option<u32>,
 }
 
@@ -515,13 +530,15 @@ mod service {
             })
         }
 
-        /// THE WRAPPED TOKENS HERE, in the order of their numbers: at
-        /// most `first` of them (101 at most, and where none is named)
-        /// after the token `after`. A reader that wants pages of 100
-        /// asks for 101: the last row says there is a next page, which
-        /// is asked with `after`: the number of the 100th.
+        /// THE WRAPPED TOKENS HERE, in the order of their numbers: those
+        /// after the token `after`, `first` of them at most. `first` is
+        /// read by [`rows_asked`]: 101 where none is named and where
+        /// more is named, 1 where 0 is named. An answer of fewer rows
+        /// than that is the end of the list. A reader that wants pages
+        /// of 100 asks for 101: the last row says there is a next page,
+        /// which is asked with `after`: the number of the 100th.
         async fn wrapped_tokens(&self, first: Option<u32>, after: Option<u32>) -> Vec<Home> {
-            let first = first.map_or(MAX_WRAPPED, |n| (n as usize).min(MAX_WRAPPED));
+            let first = rows_asked(first, MAX_WRAPPED);
             // (No token has a number after the highest.)
             let Some(from) = after.map_or(Some(0), |after| after.checked_add(1)) else {
                 return Vec::new();
@@ -849,9 +866,10 @@ mod service {
 
         /// WHAT the bridge holds for `user`, ONE PAGE of it: each token
         /// with something in the account's deposit, whoever sent it and
-        /// from whatever device, in the order of the tokens' numbers. At
-        /// most `first` rows (100 at most, and where none is named) after
-        /// the token `after`. The user only.
+        /// from whatever device, in the order of the tokens' numbers:
+        /// those after the token `after`, `first` rows at most. `first`
+        /// is read by [`rows_asked`]: 100 where none is named and where
+        /// more is named, 1 where 0 is named. The user only.
         ///
         /// A deposit is the token service's row, by (account, token, the
         /// bridge, kind 16), and the token service lists a trustee's rows
@@ -861,10 +879,12 @@ mod service {
         /// (the bridge's own two tables, a row a token). One read a
         /// token; nothing is written for a transfer.
         ///
-        /// ONE REQUEST ASKS ABOUT AT MOST 400 TOKENS (`MAX_SCAN`). It
-        /// then answers the rows it found, which may be fewer than
-        /// `first` or none, with `hasNextPage` true and `endCursor` the
-        /// last token it looked at: the next request goes on after it.
+        /// ONE `deposits` FIELD ASKS ABOUT AT MOST 400 TOKENS
+        /// (`MAX_SCAN`). It then answers the rows it found, which may be
+        /// fewer than `first` or none, with `hasNextPage` true and
+        /// `endCursor` the last token it settled: the next page goes on
+        /// after it. (A request that names the field several times asks
+        /// about that many for each.)
         async fn deposits(
             &self,
             user: AccountNumber,
@@ -872,7 +892,7 @@ mod service {
             after: Option<u32>,
         ) -> async_graphql::Result<HeldPage> {
             self.own(user)?;
-            let first = first.map_or(MAX_PAGE, |n| (n as usize).clamp(1, MAX_PAGE));
+            let first = rows_asked(first, MAX_PAGE);
             // (No token has a number after the highest.)
             let Some(from) = after.map_or(Some(0), |after| after.checked_add(1)) else {
                 return Ok(HeldPage::default());
@@ -1010,6 +1030,25 @@ mod tests {
     }
 
     #[test]
+    fn a_field_gives_its_most_rows_where_none_or_more_is_asked_and_one_where_none_is() {
+        for most in [MAX_WRAPPED, MAX_PAGE] {
+            // None named, and more than the most: the most.
+            assert_eq!(rows_asked(None, most), most);
+            assert_eq!(rows_asked(Some(most as u32 + 1), most), most);
+            assert_eq!(rows_asked(Some(u32::MAX), most), most);
+            // What was asked, up to the most.
+            assert_eq!(rows_asked(Some(1), most), 1);
+            assert_eq!(rows_asked(Some(7), most), 7);
+            assert_eq!(rows_asked(Some(most as u32), most), most);
+            // NO ROWS ASKED FOR IS ONE ROW, in both fields alike.
+            assert_eq!(rows_asked(Some(0), most), 1);
+        }
+        // (A page of the wrapped tokens is a page of deposits and the
+        // one row more that says there is a next.)
+        assert_eq!(MAX_WRAPPED, MAX_PAGE + 1);
+    }
+
+    #[test]
     fn the_two_tables_are_read_as_one_list_in_the_order_of_the_tokens() {
         let listed: Vec<(u32, bool)> =
             in_order([3, 7, 12].into_iter(), [1, 7, 9, 40].into_iter()).collect();
@@ -1079,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn one_request_asks_about_so_many_tokens_and_the_next_goes_on_after_them() {
+    fn one_page_asks_about_so_many_tokens_and_the_next_goes_on_after_them() {
         // A thousand tokens the bridge can hold; this account has
         // something of one, far down the list.
         let tokens: Vec<(u32, bool)> = (1..=1000).map(|token| (token, false)).collect();
