@@ -12,6 +12,7 @@
 //! exports:   memory
 //!            alloc(len) -> ptr          where the host writes a request
 //!            call(ptr, len) -> u64      a packed Request in; (ptr << 32) | len of the packed Reply
+//!            form() -> u32              which vault this is: FORM
 //! ```
 //!
 //! What it needs of the world its host hands it in the request: the bytes
@@ -61,6 +62,19 @@ use std::collections::BTreeMap;
 
 /// How many times the passphrase is stretched for a new file.
 pub const ITERATIONS: u32 = 200_000;
+
+/// WHICH VAULT THIS IS, AS ONE NUMBER: raised whenever what a method is
+/// handed or what it answers changes its meaning, and whenever what the
+/// vault's host in a terminal, psicl's vault process, says with it does
+/// (rust/psicl/src/vaultd.rs `VERSION` names each step). 4: what
+/// `app-seal` answers and `app-open` is handed is one packed record
+/// ([`sealing::VaultEnvelope`]).
+///
+/// IT IS WRITTEN HERE AND NOWHERE ELSE. The built module answers it (its
+/// export `form`). A host that runs the module is linked with this crate
+/// and so holds the same constant: it runs a module only if the module
+/// answers this number, and this is the number the host gives for itself.
+pub const FORM: u32 = 4;
 
 pub mod method {
     /// `name`, `passphrase`, `entropy` (60 bytes), and `text`: a key to
@@ -647,6 +661,13 @@ mod wasm {
             let out = out.borrow();
             ((out.as_ptr() as u64) << 32) | out.len() as u64
         })
+    }
+
+    /// Which vault this module is ([`FORM`]): what its host reads before it
+    /// asks anything of it.
+    #[no_mangle]
+    pub extern "C" fn form() -> u32 {
+        FORM
     }
 }
 
