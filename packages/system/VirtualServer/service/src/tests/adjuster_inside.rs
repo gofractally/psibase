@@ -552,8 +552,8 @@ fn the_three_prices_move_as_they_did_without_the_old_service(
 
 // WHAT A PAGE READS STILL ANSWERS, FROM THE ROWS THE SETTERS WRITE: the
 // price of a unit, the thresholds and the rates of bandwidth and of CPU
-// (`networkPricing`, `cpuPricing`: the Resources page, the Config app,
-// the explorer), and the two actions that quote a cost.
+// (`networkPricing`, `cpuPricing`: the Resources page, the explorer), and
+// the two actions that quote a cost.
 #[psibase::test_case(packages("VirtualServer", "StagedTx", "TestStorage"))]
 fn a_price_and_its_settings_are_told_as_the_setters_left_them(
     chain: Chain,

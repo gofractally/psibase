@@ -16,8 +16,8 @@ interface types {
 
 /// This is a library that can be used by some top-level app to interact with the app registry.
 /// To avoid attempting to login and submit transactions as the registry app itself, the top level
-///   app should use the StagedTx plugin to allow the user to propose transactions on behalf of an
-///   app account.
+///   app should let the user propose transactions on behalf of an app account (staged
+///   transactions, the `staged-tx` service).
 interface developer {
     use host:types/types.{error};
     use types.{account-id, app-metadata};

@@ -1072,7 +1072,6 @@ add_rs_component_workspace(packages/:Plugins
     transact
     transact-admin
     transact-query-auth
-    config
 )
 
 include(GNUInstallDirs)
@@ -2154,10 +2153,13 @@ psibase_package(
         SCHEMA ${PRODUCERS_SCHEMA}
         UI_EVENTS ${PRODUCERS_UI_EVENTS}
         # The app's client plugin (packages/system/Producers/client-plugin, one of `ClientPlugins`): what a view
-        # reads the producers and sends their actions by. The app ships a service, a query service and this
-        # plugin. It has no page and no terminal view yet: packages/system/Producers/ui holds only the queries
-        # a page will ask, and no line of the build names it.
+        # reads the producers and sends their actions by. The app ships a service, a query service, this plugin
+        # and its page (packages/system/Producers/ui, a view of the plugin). It has no terminal view yet.
         SITE ${ClientPlugin_FILE_producers} /client/client-plugin.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/ui/dist/* /
+        # The page is used in Home's frame (`_csp`), and each of its addresses is the page (`_spa`).
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/site-settings/_spa /_spa
         FLAGS isPrivileged
         SERVER producers+1
     SERVICE producers+1
@@ -2165,7 +2167,7 @@ psibase_package(
         SCHEMA ${PRODUCERS_QUERY_SCHEMA}
         QUERY_SCHEMA ${PRODUCERS_QUERY_TEXT}
     POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Producers/src/postinstall.json
-    DEPENDS wasm ${PRODUCERS_TARGET} ProducersQueryRust ClientPlugins
+    DEPENDS wasm ${PRODUCERS_TARGET} ProducersQueryRust ClientPlugins ${Producers_js_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AccountsService(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION})" "Ipfs(^${PSIBASE_VERSION}.0)" "StagedTx(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
 )
 
@@ -2304,50 +2306,6 @@ psibase_package(
         EXPORT permissions
     DEPENDS ${Permissions_js_DEP}
     DEPENDS ${Plugins_DEP}
-)
-
-
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/Config.psi
-    NAME Config
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "A dashboard for developers to create and manage apps"
-    PACKAGE_DEPENDS
-        "Branding(^${PSIBASE_VERSION})"
-        "Host(^${PSIBASE_VERSION})"
-        "HttpServer(^${PSIBASE_VERSION})"
-        "Ipfs(^${PSIBASE_VERSION})" "Sites(^${PSIBASE_VERSION})" 
-        "Accounts(^${PSIBASE_VERSION})" 
-        "CommonApi(^${PSIBASE_VERSION})" 
-        "Registry(^${PSIBASE_VERSION})" 
-        "StagedTx(^${PSIBASE_VERSION})" 
-        "Packages(^${PSIBASE_VERSION})"
-        "StagedTx(^${PSIBASE_VERSION})"
-        "Transact(^${PSIBASE_VERSION})"
-        "SetCode(^${PSIBASE_VERSION})"
-        "Tokens(^${PSIBASE_VERSION})"
-        "VirtualServer(^${PSIBASE_VERSION})"
-        "ClientData(^${PSIBASE_VERSION})"
-        "AppStore(^${PSIBASE_VERSION})"
-    SERVICE config
-        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
-        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
-        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/ui/dist/* /
-        SITE ${Plugins_OUTPUT_FILE_config} /plugin.wasm
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_csp /_csp
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_spa /_spa
-        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
-        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
-        # listing/profile.json. An install lists in the postinstall, a boot in the postboot. Listed, Config is an
-        # app Home's dock opens (home.<network>/@config/); `_csp` lets the dock frame it.
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/profile.json /profile.json
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/appstore /appstore
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postinstall.json
-        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postboot.json
-    DEPENDS ${Config_js_DEP}
-    DEPENDS ${Plugins_DEP}
-            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/listing/appstore/img/icon.svg
 )
 
 # The test accounts: what a test boots when it needs accounts that act. A
@@ -2637,7 +2595,7 @@ psibase_package(
     # Roles, MultiAuth (shared accounts, gofractally/psibase#2536):
     # a development chain has them from its boot, as the roles demo does.
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db Merkle Relay
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db Merkle Relay
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
@@ -2661,7 +2619,7 @@ psibase_package(
     # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
     # set already.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore Roles MultiAuth
                     VerifyP384 VerifyP384Listing
@@ -2678,7 +2636,7 @@ psibase_package(
     # SingleProd, which is not part of the base system. Without it this set
     # is ProdDefault less Roles, MultiAuth and the P-384 key type; a private
     # network adds its own setup package to it.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db
                     Docs Events Explorer Host HostLoginPrompt HttpServer Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer Home AppStore
 )
@@ -2690,7 +2648,7 @@ psibase_package(
 # has the standing.
 # No service. As with every package, a boot makes each account on auth-delg and gives it the
 # owner root; a later install makes it the installer's. Where a package of the same set makes
-# the account too (packages and supervisor in Minimal; config, home, explorer, profiles and
+# the account too (packages and supervisor in Minimal; home, explorer, profiles and
 # branding in the larger sets) the two agree: the same auth service and the same owner, and
 # the second newAccount (matchExisting) changes nothing.
 # No look-alike spellings here. The index step gives ReservedNames this package's file with
@@ -2718,9 +2676,10 @@ psibase_package(
     DESCRIPTION "Holds the account names that the base system answers to"
     PACKAGE_DEPENDS Accounts AuthDelegate
     ACCOUNTS
-        # The network's settings app. A caller of this name is let through by the plugins at
+        # The name the network's settings app had (the package Config, which left the tree:
+        # tools/basesdk/removed-paths.txt). No package serves it now, and the name stays held
+        # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/StagedTx/plugin/src/lib.rs:118
         #   packages/system/Transact/plugin/transact/src/lib.rs:301
         #   packages/system/VirtualServer/plugin/src/lib.rs:61
         #   packages/user/Branding/plugin/src/lib.rs:38
@@ -2843,7 +2802,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthSig AuthSigService Base64 BaseNames Branding BrotliSvc ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DynLd Events EventsService KeyRoots Explorer Host HostLoginPrompt Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Relay RelayTest TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault Config
+    Sites SetCode StagedTx Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer Home Vault
     XAdmin XCommonApi XDb XDefault XEvents XFiles XIndex XIntro XHttp XIpfs XKeys XNotify XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2917,7 +2876,6 @@ install(
           ${SERVICE_DIR}/VerifyP384Listing.psi
           ${SERVICE_DIR}/VerifyR1.psi
           ${SERVICE_DIR}/VirtualServer.psi
-          ${SERVICE_DIR}/Config.psi
           ${SERVICE_DIR}/XAdmin.psi
           ${SERVICE_DIR}/XCommonApi.psi
           ${SERVICE_DIR}/XDb.psi

@@ -397,9 +397,9 @@ mod service {
     /// Returns the action's return value, if any.
     ///
     /// This will succeed if any of the following are true:
-    /// * `get_sender() == action.sender's authService`
-    /// * `action.sender` is `get_sender()` or a subaccount of `get_sender()`
-    /// * The auth service of `action.sender` allows `get_sender()` to authorize the action
+    /// * `get_sender()` decides for `action.sender` (`accounts::decider`)
+    /// * `action.sender` is `get_sender()`, or a subaccount of it that is not held
+    /// * The service that decides for `action.sender` allows `get_sender()` to authorize the action
     /// * An existing `runAs` is currently on the call stack, `get_sender()` matches
     ///   `action.service` on that earlier call, and `action` matches
     ///   `allowedActions` from that same earlier call.

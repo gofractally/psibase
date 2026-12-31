@@ -55,7 +55,7 @@ const OTHER_DEFINITIONS = "the service refused the query as compiled for other f
 // IDS, WITH THE SAME TEXTS, as Rust `psibase::schema_handlers()`
 // (rust/psibase/src/schema.rs) and C++ `psibase::psibase_types()`
 // (libraries/psibase/common/src/schema.cpp): a type added there is added
-// here (and in the Config page's table, Config/ui/src/lib/action-arguments.ts).
+// here.
 // The first four are a record of one member on the wire; an amount, a volume,
 // a tag and a transfer's number are their number; a decimal is a record of
 // two members (its quantity, itself a record of one, and its precision).

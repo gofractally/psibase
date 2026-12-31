@@ -23,9 +23,9 @@
 //      then its place as the app has it
 //   7  (v) A FILE'S NAME THAT NAMES NOTHING, under no path the dock's site lists, is still not found:
 //      /assets/nothing.js, as a visit and as a fetch
-//   8  (vi) ANOTHER SINGLE-PAGE SITE of the chain, which lists no routes (OTHER): a place with no ending is its
-//      page, and one that ends like a file and names nothing is still not found. Asked of the chain beside the
-//      pages, as the admin (the keeper's `ask`)
+//   8  (no step: the tree's sets have no other single-page site that lists no routes and has no server of its
+//      own. That site's rule is held on a simulated chain, packages/user/Ipfs/service/src/tests/site.rs, the
+//      test whose name begins `a_single_page_site_lists_the_paths_that_are_routes`)
 //   9  every press was made where the thing is drawn; no request left for a name that is not the chain's
 //
 // NOTHING IS PRESSED FOR ASSURANCE: a reload, a new tab, Back and Forward are the browser's, as a person has them.
@@ -36,7 +36,6 @@
 // step that needs it is to be seen failing by itself. SKIP: steps left out, for the same chain: after a failed
 // reload the window says "Not found" and nothing of Home is left to press, so step 6 is shown there with 3 to 5
 // left out.)
-import { keeper } from "../../../../system/MultiAuth/ui/e2e/chain-lib.mjs";
 import {
     ENGINE, HOME, T, accountMenu, addApp, check, closeBrowser, costs, counted, counts, frameOf, freeName, homeState, inView, notes, person, press, red, reds, refusedNames, shot, signUp, step, tally, until,
     words,
@@ -46,8 +45,6 @@ import {
 const APP = "auth-multi";
 const ROW = "#me-make-shared";
 const FORM = "#new-shared #handle";
-/** Another single-page site of the chain (its package carries `_spa` and no `_routes`), with no server of its own. */
-const OTHER = "config";
 const from = Date.now();
 const stopAt = Number(process.env.STOP ?? 99);
 const skipped = new Set((process.env.SKIP ?? "").split(",").filter(Boolean).map(Number));
@@ -216,26 +213,6 @@ try {
             await shot(one, tab, "7-not-found");
             await tab.close();
             return `a visit: 404 "Not found" (${reply?.fromServiceWorker() ? "the dock's worker" : "the node"}); a fetch: 404 "Not found"`;
-        });
-
-    if (runs(8))
-        await step(one, `8. (vi) ANOTHER SINGLE-PAGE SITE, which lists no routes (${OTHER}): a place with no ending is its page; one that ends like a file and names nothing is not found`, async () => {
-            // (Asked as a browser asks: a site's file that is stored compressed is sent only to who accepts it so.
-            // What is compared is the bytes as they came: the page's, and "Not found".)
-            const ask = (target) => keeper({ cmd: "ask", service: OTHER, target, headers: { "Accept-Encoding": "br" } });
-            const listed = await ask("/_routes");
-            const index = await ask("/");
-            const route = await ask("/some/route");
-            check(index.status === 200 && route.status === 200 && route.text === index.text, `${OTHER} is not a single-page site here: / is ${index.status}, /some/route is ${route.status}`);
-            // (A site with no `_routes`: that path is a place with no ending like any other, and gets the page.)
-            check(listed.status === 200 && listed.text === index.text, `${OTHER} answers /_routes with ${listed.status}: it may have the file`);
-            const answers = [];
-            for (const target of ["/some/nothing.html", "/@app/new.html", "/assets/nothing.js"]) {
-                const said = await ask(target);
-                check(said.status === 404 && words(said.text) === "Not found", `${OTHER} answers ${target} with ${said.status}: "${words(said.text).slice(0, 80)}"`);
-                answers.push(`${target}: ${said.status} "${words(said.text)}"`);
-            }
-            return `/some/route: ${route.status}, its page; ${answers.join("; ")}`;
         });
 } catch (e) {
     if (!e?.stopped) {

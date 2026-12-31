@@ -18,7 +18,6 @@
             "packages/system/MultiAuth/ui/new",
             "packages/user/Supervisor/ui",
             "packages/user/Branding/ui",
-            "packages/user/Config/ui",
             "packages/user/Explorer/ui",
             "packages/user/Tokens/ui",
             "packages/local/XFiles/stores",

@@ -15,7 +15,6 @@ members = [
     "Profiles",
     "Profiles/core",
     "Profiles/service",
-    "Profiles/plugin",
     "Profiles/query-service",
     "Merkle",
     "Merkle/core",
@@ -120,7 +119,6 @@ members = [
     "AppStore/client-plugin/api",
     "Nft",
     "Nft/service",
-    "Nft/plugin",
     "Nft/query-service",
     "Bridge",
     "Bridge/core",
@@ -155,7 +153,6 @@ exclude = [
     "Sites/plugin",
     "Packages/plugin",
     "Permissions/plugin",
-    "Config/plugin",
 ]
 
 [workspace.package]

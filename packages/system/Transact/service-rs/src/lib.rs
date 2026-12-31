@@ -1,7 +1,7 @@
 //! The `transact` service: every transaction of the chain passes through
 //! it. The Rust form of `../../src/Transact.cpp` (the query service,
 //! RTransact.cpp, is not here): the same tables, rows, order of checks and
-//! of calls, and texts.
+//! of calls, and texts, except what that file marks `TODO(cpp-catch-up)`.
 //!
 //! RELIED ON, as the C++ does: one instance of this service for a whole
 //! transaction and a new one for the next. The statics below (the status
@@ -677,10 +677,10 @@ pub mod service {
 
         // (No status row: no check of authority.)
         if transact_status.is_some_and(|status| status.enforceAuth) {
-            let auth_service = accounts().getAuthOf(action.sender);
-            if requester != auth_service
+            let decider = accounts().decider(action.sender);
+            if requester != decider
                 && requester != action.sender
-                && requester != action.sender.base()
+                && (requester != action.sender.base() || decider == services::accounts::SERVICE)
             {
                 let matched =
                     run_as_matches(action.sender, requester, action.service, action.method);
