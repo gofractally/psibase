@@ -22,7 +22,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { HostCall, Outcome } from "./broker";
 import { BLOCK_EVENT_BIT, KIND_UI, eventOf } from "./codec";
 import { NO_LIVE_UPDATES, SIGN_IN_REFUSED } from "./failure";
-import { type Channel, ClientHost, type HostDeps, KEPT_MS, MOST_UNATTENDED, type Payload, fromHex, toHex } from "./host";
+import { ASK_AGAIN, type Channel, ClientHost, type HostDeps, KEPT_MS, MOST_UNATTENDED, type Payload, fromHex, toHex } from "./host";
 import { CLOSE_BETWEEN_HOSTS, CLOSE_BRANCH_SWITCHED } from "../socket-closes";
 import { CLOSE_TOKEN_ENDED } from "../token-ended";
 import * as psio from "../../../../../../external/psio/js/src/index";
@@ -1088,9 +1088,41 @@ describe("what ends an app's record of subscriptions that came to nothing", () =
 // failed, nothing is counted and no record is made (nobody waits for that query); where it succeeded, nothing is sent
 // to the node and nothing is followed (it would be followed with nobody to hear it, and nothing would stop it). One
 // whose plugin still waits is failed and counted, or sent and followed, as ever.
-describe("a subscribe whose query is being made ready when its plugin lets go of it", () => {
-    /** The subscribe calls whose query is being made ready now (host.ts `readying`). */
-    const readying = (h: Made) => [...(h.host as unknown as { readying: Set<number> }).readying];
+//
+// THE SAME FOR EVERY WAIT BETWEEN A SUBSCRIBE CALL AND ITS SENDING, AND FOR EVERY WAY NOBODY WAITS ANY MORE: the
+// floor's wait (a host that was told of the person's own transaction of a moment ago asks for nothing until the
+// node's head is seen there), and a call of an INSTANCE THAT IS OVER (the app's plugin was started anew). When such
+// a wait is over for a call nobody waits for, nothing is sent, nothing is followed, nothing is held and nothing is
+// counted for the instance that follows.
+describe("a subscribe that is still on its way to the socket (its query being made ready, or the floor awaited) when nobody waits for it any more", () => {
+    /** The subscribe calls that are on their way to the socket now (host.ts `readying`). */
+    const readying = (h: Made) => [...(h.host as unknown as { readying: Map<number, string> }).readying.keys()];
+    /** The calls that were held, are passed on and are not answered (host.ts `passedOn`). */
+    const passedOn = (h: Made) => [...(h.host as unknown as { passedOn: Map<number, string> }).passedOn.keys()];
+    /** The instance of the app's plugin is over, as where the host starts its plugin anew: what it held for the instance is dropped. */
+    const instanceOver = (h: Made) => (h.host as unknown as { instanceOver(app: string): void }).instanceOver(APP);
+    /** THE FLOOR, where a test has one: the block of the person's own transaction of a moment ago, above what the node was seen at. */
+    const FLOOR = 50;
+    /**
+     * A page of the app is open and its plugin follows the list (`first`; subscription 1, answered at block 10). The
+     * host is told of the floor, and the plugin subscribes to `request` (`waits`; subscription 2): the floor is
+     * awaited for it, and nothing is sent.
+     */
+    const awaited = async (h: Made, request = WIDER) => {
+        const view = await h.page();
+        const first = h.call("subscribe", LIST);
+        await h.up();
+        h.answers(1, 10, "the list");
+        h.host.notBelow(FLOOR);
+        const waits = h.call("subscribe", request);
+        await turns();
+        return { view, first, waits };
+    };
+    /** The node's head is seen at the floor, and the floor's wait is over. */
+    const reached = async (h: Made) => {
+        h.head(FLOOR);
+        await h.pass(ASK_AGAIN.ms);
+    };
     /** A page of the app is open and its plugin follows the head (subscription 1): the socket is up, so what is sent is sent at once. */
     const headUp = async (h: Made) => {
         await h.page();
@@ -1130,6 +1162,70 @@ describe("a subscribe whose query is being made ready when its plugin lets go of
         if (letsGo) h.dropped(call);
         await turns();
         expect([making, readying(h), h.compiled, h.asked(), followed(h)]).toEqual(letsGo ? [[call], [], ["{ markets }"], [], [1]] : [[call], [], ["{ markets }"], [2], [1, 2]]);
+    });
+
+    it("ONE THAT WAS HELD, IS PASSED ON AND IS BEING MADE READY (waited for as passed on and as on its way, both at once) and that its plugin lets go of then: it is neither any more, and when the making ready succeeds the node is sent nothing and nothing but the head is followed", async () => {
+        const h = made({ compiler: true });
+        const view = await h.page();
+        h.call("subscribe", { request: { content_type: "application/x-psibase-head", body: "" } });
+        await h.up();
+        // (A query that cannot be made ready comes to nothing: the list, asked next, is held before it is made ready.)
+        h.call("subscribe", ask(UNREADY));
+        await turns();
+        const call = h.call("subscribe", LIST);
+        await h.pass(2000);
+        h.host.pageFront(view.channel);
+        const making = [held(h), passedOn(h), readying(h)];
+        h.dropped(call);
+        await turns();
+        expect([making, passedOn(h), readying(h), h.compiled, h.asked(), followed(h)]).toEqual([[[], [call], [call]], [], [], [UNREADY, "{ markets }"], [], [1]]);
+    });
+
+    it("THE FLOOR IS AWAITED FOR A CALL ITS PLUGIN LETS GO OF, and the app has no record: when the node is seen at the floor the plugin subscribes to a newer query, which is asked of the node at once; when the wait is over NOTHING IS SENT for the call that was let go of, and the newer one is followed still, not replaced", async () => {
+        const h = made();
+        const { waits } = await awaited(h);
+        const waiting = readying(h);
+        h.dropped(waits);
+        h.head(FLOOR);
+        const newer = h.call("subscribe", ask("{ markets newer }"));
+        await h.pass(ASK_AGAIN.ms);
+        expect([waiting, readying(h), h.asked(), followed(h), answersOf(h, newer), answersOf(h, waits)]).toEqual([[waits], [], [1, 3], [3], [], []]);
+    });
+
+    it("THE FLOOR IS AWAITED FOR A CALL ITS PLUGIN LETS GO OF, and the app has a record that holds that query (the list, answered and let go of at once): when the wait is over NOTHING IS HELD and the page is told nothing. So the record ends as it would: a wider query, answered after the record and kept, ends it at a head", async () => {
+        const h = made();
+        const { view, first, waits } = await awaited(h, LIST);
+        const at = h.clock();
+        h.dropped(first);
+        const told = view.states().length;
+        h.dropped(waits);
+        await reached(h);
+        const over = [held(h), view.states().slice(told), record(h, at)];
+        h.call("subscribe", WIDER);
+        h.answers(3, FLOOR, "the list and my orders");
+        await h.pass(KEPT_MS);
+        h.head(FLOOR + 1);
+        expect([over, h.asked(), record(h, at)]).toEqual([[[], [], { count: 1, short: 1, at: 0, passed: false }], [1, 3], "none"]);
+    });
+
+    it.each([
+        ["ITS QUERY IS BEING MADE READY, which then succeeds: the node is sent nothing and nothing is followed", true, LIST],
+        ["ITS QUERY IS BEING MADE READY, which then fails: nothing is counted for the instance that follows, no record is made and the call of the instance that is gone is answered nothing", true, ask(UNREADY)],
+        ["THE FLOOR IS AWAITED FOR IT, and then the node is seen there: the node is sent nothing and nothing is followed", false, WIDER],
+    ] as const)("THE INSTANCE OF THE APP'S PLUGIN IS OVER WHILE A SUBSCRIBE CALL OF ITS IS ON ITS WAY: %s", async (_what, compiler, request) => {
+        const h = made({ compiler });
+        const at = h.clock();
+        let call: number;
+        if (compiler) {
+            await headUp(h);
+            call = h.call("subscribe", request);
+        } else call = (await awaited(h, request)).waits;
+        const asked = h.asked();
+        const onItsWay = readying(h);
+        instanceOver(h);
+        if (compiler) await turns();
+        else await reached(h);
+        expect([onItsWay, readying(h), h.asked(), followed(h), record(h, at), answersOf(h, call)]).toEqual([[call], [], asked, [], "none", []]);
     });
 });
 

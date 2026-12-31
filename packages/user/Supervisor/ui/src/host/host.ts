@@ -814,14 +814,18 @@ export class ClientHost {
      */
     private passedOn = new Map<number, string>();
     /**
-     * THE SUBSCRIBE CALLS WHOSE QUERY IS BEING MADE READY (`subscribe`: GraphQL text, compiled for a service that
-     * takes pql, which takes a turn or more): a call is here from where the compiler is asked until that settles, or
-     * until its plugin lets go of it (`cancelled`). Such a call is in neither `held` nor `subs`, and in `passedOn`
-     * only where a moment passed it on: this is what says, when the making ready settles, whether its plugin still
-     * waits for it. FOR ONE THAT IS NO LONGER HERE NOTHING MORE IS DONE: it is not sent to the node and not
-     * followed, and where the making ready failed nothing is counted and no record is made.
+     * THE SUBSCRIBE CALLS THAT ARE ON THEIR WAY TO THE SOCKET THROUGH A WAIT OF MORE THAN ONE TURN (the call → its
+     * app): one whose query is being made ready (`subscribe`: GraphQL text, compiled for a service that takes pql),
+     * and one that waits for the floor (`subscribeWith`). A call is here from where the compiler is asked, or the
+     * floor's wait begins, UNTIL IT IS HANDED TO THE SOCKET (`send`), its making ready fails, its plugin lets go of
+     * it (`cancelled`), or the instance that made it is over (`instanceOver`). While such a wait lasts it is in
+     * neither `held` nor `subs`, and in `passedOn` only where a moment passed it on: this is what says, when the wait
+     * is over, whether anybody still waits for it. (One that the gate holds after its wait is in `held` as well, until
+     * a moment passes it on and it is sent.) FOR ONE THAT IS NO LONGER HERE NOTHING MORE IS DONE: it is not sent to
+     * the node, not followed and not held, and where its making ready failed nothing is counted and no record is
+     * made.
      */
-    private readying = new Set<number>();
+    private readying = new Map<number, string>();
     /**
      * THE APPS WHOSE LAST ANSWER TO A QUERY THIS HOST COMPILED COULD NOT BE READ (the socket's `answer`): an app is
      * here from such an answer until one of its is read, or its plugin's instance is over (`instanceOver`, where its
@@ -1571,7 +1575,9 @@ export class ClientHost {
      * instance is not, it is gone), ITS SUBSCRIPTIONS THAT WERE HELD (`held`: each is a call of the instance that is
      * gone, and with the count dropped below the app's next moment would pass it on: the node asked for what nobody
      * hears), and the counts of its reads and subscriptions that failed (what the one before could not read is no
-     * reason to make its successor wait).
+     * reason to make its successor wait). ITS SUBSCRIBE CALLS THAT ARE STILL ON THEIR WAY TO THE SOCKET (`readying`:
+     * a query being made ready, the floor's wait) go with it: when that wait is over nothing is sent for a call of
+     * the instance that is gone, and a making ready that fails is not counted for its successor.
      *
      * AND WHAT WAS SAID OF THEM (`saysHeld`) IS OVER WITH IT:
      *   - ITS SUBSCRIPTIONS THAT WERE PASSED ON AND ARE NOT ANSWERED (`passedOn`: a page that connects is a moment of
@@ -1591,6 +1597,7 @@ export class ClientHost {
         }
         for (const [id, held] of [...this.held]) if (held.app === app) this.held.delete(id);
         for (const [id, whose] of [...this.passedOn]) if (whose === app) this.passedOn.delete(id);
+        for (const [id, whose] of [...this.readying]) if (whose === app) this.readying.delete(id);
         this.saidHeld.delete(app);
         this.failedSubs.delete(app);
         this.unread.delete(app);
@@ -1987,7 +1994,8 @@ export class ClientHost {
         if (call.method === "cancelled") {
             // (One that is HELD was not asked for, and now never is: `due`. One that was passed on and is not answered
             // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.
-            // One whose query is being made ready is not sent when that is done, and not counted where it fails.)
+            // One that is still on its way to the socket (its query is being made ready, or the floor is awaited:
+            // `readying`) is not sent, followed or held when that wait is over, and not counted where it fails.)
             this.held.delete(id);
             this.passedOn.delete(id);
             this.readying.delete(id);
@@ -3546,13 +3554,14 @@ export class ClientHost {
             // made ready) is failed at once, and a plugin that keeps its subscription up subscribes
             // again at once: not held, that was a loop with a request in it, as fast as the browser
             // could turn (seen 2026-12-10: pql.ts, `ask`).
-            // (A CALL ITS PLUGIN LETS GO OF WHILE ITS QUERY IS MADE READY is waited for by nobody: `readying`. When the
-            // making ready settles, nothing more is done for it: it is not sent, and its failure is not counted.)
+            // (A CALL ITS PLUGIN LETS GO OF WHILE ITS QUERY IS MADE READY, and one of an instance that is over meanwhile,
+            // is waited for by nobody: `readying`. When the making ready settles, nothing more is done for it: it is
+            // not sent, and its failure is not counted. One that is made ready stays there until it is sent.)
             return this.due(call, asks, () => {
-                this.readying.add(call.id);
+                this.readying.set(call.id, call.app);
                 void pql.compile(call.app, text).then(
                     (made) => {
-                        if (!this.readying.delete(call.id) || this.ended) return;
+                        if (!this.readying.has(call.id) || this.ended) return;
                         if (made) {
                             compiled = made;
                             query = made.body;
@@ -3580,6 +3589,8 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
+            // (On its way no longer: from here it is followed, and a let-go finds it in `subs`.)
+            this.readying.delete(call.id);
             this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, request: asks, ...(compiled ? { compiled } : {}) });
             // (COUNTED HERE, where it is handed on, and BEFORE the socket has it: the socket tells of a replacement in
             // this very call, and what a plugin asks on hearing of that comes to the gate with this one counted.)
@@ -3594,7 +3605,16 @@ export class ClientHost {
         // (a host started right after one: the answer would be the state before the user's own write, and
         // a plugin that fills what it shows from it would show that). At most about a block, once; nothing
         // is waited for when the head was already seen there. At the bound it is asked for as it is.
-        if (this.floor > this.seen) void this.reachedFloor().then(begin, begin);
-        else begin();
+        // (A CALL ITS PLUGIN LETS GO OF WHILE THE FLOOR IS AWAITED, and one of an instance that is over meanwhile, is
+        // waited for by nobody: `readying`. When the wait is over nothing is done for it. Begun all the same, it is
+        // sent and followed with no call to answer, in the place of the app's newer subscription; or, where the
+        // app has a record, held: an entry nobody waits for, which keeps the record from ending.)
+        if (this.floor > this.seen) {
+            this.readying.set(call.id, call.app);
+            const reached = () => {
+                if (this.readying.has(call.id)) begin();
+            };
+            void this.reachedFloor().then(reached, reached);
+        } else begin();
     }
 }
