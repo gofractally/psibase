@@ -2677,7 +2677,6 @@ psibase_package(
         # tools/basesdk/removed-paths.txt). No package serves it now, and the name stays held
         # for as long as a caller of it is let through by the plugins at
         #   packages/system/Accounts/plugin/accounts/src/interfaces/admin.rs:94
-        #   packages/system/StagedTx/plugin/src/lib.rs:118
         #   packages/system/Transact/plugin/transact/src/lib.rs:276
         #   packages/system/VirtualServer/plugin/src/lib.rs:61
         #   packages/user/Branding/plugin/src/lib.rs:38
