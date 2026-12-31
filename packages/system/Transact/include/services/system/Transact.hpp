@@ -135,6 +135,20 @@ namespace SystemService
       // takes it that the sub-account acts as its primary account
       // (`accounts::setActAs`, gofractally/psibase#3612). No auth service
       // has to have it: one that does not fails the call.
+      //
+      // TODO(cpp-catch-up): and `isAuthSys` below has one more asker in the
+      // Rust form of Transact. For an action of a transaction whose sender
+      // is a sub-account that acts as its primary account, that form runs
+      // the action as the primary where all of this holds, in this order:
+      // (1) the primary has a row and is not held; (2) the action is not
+      // one of `accounts`, `setcode` or `transact`; (3) who decides for
+      // the sub-account says yes (`checkAuthSys`, about the sub-account);
+      // (4) who decides for the primary (`Accounts::decider`) answers yes
+      // to `isAuthSys(primary, {primary}, the action's service and
+      // method)`: the primary's own word is enough for the action; (5)
+      // after both questions the rows of both accounts are what they were
+      // before the first. An auth service says by its answer to
+      // `isAuthSys` what a sub-account may do as its account.
 
       /// Get the accounts this auth service delegates authority to for a sender.
       ///

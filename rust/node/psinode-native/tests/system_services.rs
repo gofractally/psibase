@@ -3925,6 +3925,16 @@ fn trx_traced(
 /// action of `accounts` is `signOut`, which adds one to the number of the
 /// account it is run as; one of `setcode` and one of `transact` are sent
 /// only where they are refused.
+///
+/// WHAT THE PRIMARY'S AUTH SERVICE SAYS OF THE PRIMARY'S OWN WORD
+/// (`ownWord`: `isAuthSys`, which `auth-any` answers yes) is done by a
+/// service of that kind too, which the primary names as its auth service:
+/// one answers that question no and everything else yes; and two answer
+/// it yes after they had `accounts` add one to a number, the primary's
+/// or the sub-account's. An account's number is moved by its auth service
+/// alone, so the last is the auth service of both accounts. (The auth
+/// services of the tree are asked in
+/// `a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_word_do`.)
 #[test]
 fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     let file = sub_account_vectors();
@@ -3937,6 +3947,7 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
     let ways = texts(&file["ways"]);
     let limited = texts(&file["limited"]);
     assert_eq!(limited, ["accounts", "setcode", "transact"]);
+    let own_words = texts(&file["ownWords"]);
     let cases = file["sends"].as_array().unwrap();
     assert_eq!(
         cases
@@ -3947,7 +3958,8 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
             "T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10", "R01", "R02",
             "F01", "F02", "F03", "C01", "C02", "P01", "P02", "P03", "P04", "P05", "P06", "P07",
             "P08", "P09", "P10", "P11", "P12", "P13", "P14", "X01", "X02", "X03", "X04", "X05",
-            "X06", "X07"
+            "X06", "X07", "W01", "W02", "W03", "W04", "W05", "W06", "W07", "W08", "W09", "W10",
+            "W11"
         ],
         "the cases this test is known to run"
     );
@@ -3960,10 +3972,15 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         file["texts"]["notForOneThatActs"],
         "a sub-account that acts as its primary cannot call accounts, setcode or transact"
     );
+    assert_eq!(
+        file["texts"]["notItsOwnWord"],
+        "the primary's auth service does not let a sub-account do this as the primary"
+    );
     let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
     let tell = MethodNumber::from("tell");
     let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
     let mut used = std::collections::BTreeSet::new();
+    let mut said = std::collections::BTreeSet::new();
     let (mut run, mut refused, mut asked) = (0, 0, 0);
 
     for case in cases {
@@ -3983,10 +4000,24 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         let does = text(case, "authService");
         let primary_is = text(case, "primary");
         let to = text(case, "to");
-        let check = "checkAuthSys";
-        let mover = |whose: AccountNumber| {
+        // (what the primary's auth service says of the primary's own word:
+        // there is one to say it where the sender is a sub-account whose
+        // primary has a row)
+        let own = case.get("ownWord").map(|own| own.as_str().unwrap());
+        assert_eq!(
+            own.is_some(),
+            sender.is_subaccount() && primary_is != "has no row",
+            "{id}"
+        );
+        let own = own.unwrap_or("is enough");
+        assert!(own_words.iter().any(|word| word == own), "{id}: {own}");
+        said.insert(own.to_string());
+        let own_moves = "is enough, said having moved the number of the sub-account";
+        let own_moves_primary = "is enough, said having moved the number of the primary account";
+        let (check, own_word) = ("checkAuthSys", "isAuthSys");
+        let mover = |asked: &str, whose: AccountNumber| {
             let whose = psio::to_pssz(&(whose,));
-            policy(check, 1, Some(("accounts", "incAuthSeq", &whose)))
+            policy(asked, 1, Some(("accounts", "incAuthSeq", &whose)))
         };
         let mut chain = entries_chain(
             &format!("sends-{id}"),
@@ -3994,13 +4025,17 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
                 ("who", 0, tells_its_sender()),
                 ("yea", 0, policy(check, 1, None)),
                 ("naysayer", 0, policy(check, 0, None)),
-                ("mover", 0, mover(sender)),
-                ("moverp", 0, mover(primary)),
+                ("mover", 0, mover(check, sender)),
+                ("moverp", 0, mover(check, primary)),
+                ("nayown", 0, policy(own_word, 0, None)),
+                ("ownmover", 0, mover(own_word, sender)),
+                ("ownmoverp", 0, mover(own_word, primary)),
             ],
         );
 
         // The sender, and its primary, as the case says they are
         let auth = match does.as_str() {
+            "says yes" if own == own_moves => "ownmover",
             "says yes" if acts => "yea",
             "says yes" => "auth-any",
             "says no" => "naysayer",
@@ -4064,13 +4099,26 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
                 if held {
                     hold(&mut chain, sender);
                 }
-                if does == moves_primary {
+                // The primary's auth service: `auth-any`, but where the
+                // case has a service move the primary's number or say
+                // something else of the primary's own word
+                let theirs = match own {
+                    "is enough" if does == moves_primary => Some(auth),
+                    "is enough" => None,
+                    _ if does == moves_primary => panic!("{id}: two services for one primary"),
+                    "is not enough" => Some("nayown"),
+                    own if own == own_moves => Some("ownmover"),
+                    own if own == own_moves_primary => Some("ownmoverp"),
+                    other => panic!("{id}: an answer this test does not know: {other}"),
+                };
+                assert!(theirs.is_none() || sender.is_subaccount(), "{id}");
+                if let Some(theirs) = theirs {
                     assert_eq!(
                         acc_as(
                             &mut chain,
                             primary,
                             "setAuthServ",
-                            psio::to_pssz(&(account(auth),))
+                            psio::to_pssz(&(account(theirs),))
                         ),
                         nothing,
                         "{id}"
@@ -4275,7 +4323,12 @@ fn an_action_sent_as_a_sub_account_is_run_or_refused_as_the_vectors_say() {
         run += 1;
     }
     assert_eq!(used.len(), ways.len(), "every way is the way of some case");
-    assert_eq!((run, refused, asked), (11, 25, 2));
+    assert_eq!(
+        said.len(),
+        own_words.len(),
+        "every answer is the answer of some case"
+    );
+    assert_eq!((run, refused, asked), (13, 33, 3));
 }
 
 /// EVERY CASE OF `actsAs` OF THE VECTOR FILE
@@ -4712,6 +4765,295 @@ fn the_small_services_answer() {
         )
         .unwrap();
     assert_eq!(time.len(), 8);
+}
+
+/// EVERY CASE OF `byAuthService` OF THE VECTOR FILE
+/// (doc/consensus/vectors/sub-accounts.json), THROUGH THE AUTH SERVICES OF
+/// THE TREE and the stored module of `transact`: a sub-account that acts
+/// as its primary sends one action in a transaction, on a chain of its
+/// own, and the action is run as the primary or refused, as the primary's
+/// auth service says the primary's own word is enough for it or not.
+///
+/// The primary is `keyholder`, made under the service the case names: under
+/// `auth-sig` with one key (its owner key and its active key), and paused
+/// by a transaction that key signs (`pause`); under `auth-delg` as an
+/// account that names the owner `theowner`, who is under `auth-sig` and is
+/// paused the same way where the case says so; under `auth-multi` with two
+/// keys as its members, one of them needed. THE SUB-ACCOUNT'S SIDE IS A
+/// STAND-IN: `keyholder+2` is under a service that says yes to everything (and
+/// so to `canActAsSys`, which no auth service of the tree has), and the
+/// primary lets it act as it (`setActAs`).
+///
+/// Before the action is sent, WHO DECIDES FOR THE PRIMARY IS ASKED THE
+/// QUESTION ITSELF, as `transact` asks it (`isAuthSys(primary, [primary],
+/// the service and the action)`), and its answer is held to the case's
+/// `ownWord`: the file states each service's answer, and this is where a
+/// service is held to it. Then the transaction, with no key: it answers
+/// who the service saw as its sender (`who`), or is refused with the
+/// words, and neither account's row is another.
+///
+/// (Of the actions that are refused here, `auth-sig`'s two and
+/// `auth-multi`'s three look at the keys of the transaction themselves and
+/// would refuse in words of their own. `auth-delg`'s `setOwner`, an action
+/// of a paused account and one of an account under `auth-none` have
+/// nothing behind them but this question.)
+#[test]
+fn a_sub_account_acts_as_its_primary_for_what_each_auth_service_lets_its_own_word_do() {
+    let file = sub_account_vectors();
+    let text = |case: &serde_json::Value, member: &str| case[member].as_str().unwrap().to_string();
+    let cases = file["byAuthService"].as_array().unwrap();
+    assert_eq!(
+        cases
+            .iter()
+            .map(|case| text(case, "case"))
+            .collect::<Vec<_>>(),
+        [
+            "Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12",
+            "Q13"
+        ],
+        "the cases this test is known to run"
+    );
+    let refusal = "the primary's auth service does not let a sub-account do this as the primary";
+    assert_eq!(file["texts"]["notItsOwnWord"], refusal);
+    let unders: Vec<String> = file["under"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|under| under.as_str().unwrap().to_string())
+        .collect();
+    let k1 = genesis_hash(VERIFY_K1_WASM);
+    let seen = |by: AccountNumber| by.value.to_le_bytes().to_vec();
+    const OWNER: &str = "theowner";
+    const OTHER: &str = "mallory";
+    let mut used = std::collections::BTreeSet::new();
+    let (mut run, mut refused) = (0, 0);
+
+    for case in cases {
+        let id = text(case, "case");
+        let under = text(case, "under");
+        assert!(unders.contains(&under), "{id}: {under}");
+        used.insert(under.clone());
+        let sub = account(&text(case, "sender"));
+        let primary = sub.base();
+        assert!(sub.is_subaccount(), "{id}");
+        let name = primary.to_string();
+        let (key, second, other) = (k1_key(71), k1_key(72), k1_key(73));
+        let members = vec![key_member(k1, &key.spki), key_member(k1, &second.spki)];
+        let (mut chain, mut now) = multi_chain(
+            &format!("by-auth-service-{id}"),
+            vec![
+                ("who", 0, tells_its_sender()),
+                ("yea", 0, policy("checkAuthSys", 1, None)),
+            ],
+        );
+        let mut nonce = 0u32;
+        plain_account(&mut chain, &mut now, OTHER);
+
+        // The primary, under the auth service the case names
+        let selects = |chain: &mut Chain, now: &mut i64, service: &str| {
+            let selected = action(
+                &name,
+                "accounts",
+                "setAuthServ",
+                psio::to_pssz(&(account(service),)),
+            );
+            assert_eq!(by_itself(chain, now, selected), Ok(Vec::new()), "{id}");
+        };
+        let pauses = |chain: &mut Chain, now: &mut i64, nonce: &mut u32, who: &str| {
+            let pause = action(who, "auth-sig", "pause", Vec::new());
+            assert_eq!(
+                run_naming(chain, now, nonce, k1, pause, &[&key]),
+                (Ok(()), Ok(Vec::new())),
+                "{id}"
+            );
+        };
+        let owned = under.starts_with("auth-delg, of an owner under auth-sig");
+        match under.as_str() {
+            "auth-any" => plain_account(&mut chain, &mut now, &name),
+            "auth-sig" | "auth-sig, paused" => sig_account(&mut chain, &mut now, &name, &key.spki),
+            _ if owned => {
+                sig_account(&mut chain, &mut now, OWNER, &key.spki);
+                plain_account(&mut chain, &mut now, &name);
+                let names_owner = action(
+                    &name,
+                    "auth-delg",
+                    "setOwner",
+                    psio::to_pssz(&(account(OWNER),)),
+                );
+                assert_eq!(
+                    by_itself(&mut chain, &mut now, names_owner),
+                    Ok(Vec::new()),
+                    "{id}"
+                );
+                selects(&mut chain, &mut now, "auth-delg");
+            }
+            "auth-none" => {
+                plain_account(&mut chain, &mut now, &name);
+                selects(&mut chain, &mut now, "auth-none");
+            }
+            "auth-multi" => multi_team(&mut chain, &mut now, &name, &members, 1),
+            other => panic!("{id}: a primary this test does not know: {other}"),
+        }
+
+        // Its sub-account, which acts as it
+        let made = action(
+            &name,
+            "accounts",
+            "newAccount",
+            psio::to_pssz(&(sub, account("yea"), NewAccountMode::RequireNew)),
+        );
+        assert_eq!(
+            by_itself(&mut chain, &mut now, made),
+            Ok(psio::to_pssz(&true)),
+            "{id}"
+        );
+        let row = stored_account_row(&chain, sub).unwrap();
+        let lets = action(
+            &name,
+            "accounts",
+            "setActAs",
+            psio::to_pssz(&(sub, true, row.authService, row.authSequence)),
+        );
+        assert_eq!(
+            by_itself(&mut chain, &mut now, lets),
+            Ok(Vec::new()),
+            "{id}"
+        );
+        match under.as_str() {
+            "auth-sig, paused" => pauses(&mut chain, &mut now, &mut nonce, &name),
+            "auth-delg, of an owner under auth-sig that is paused" => {
+                pauses(&mut chain, &mut now, &mut nonce, OWNER)
+            }
+            _ => {}
+        }
+        let before = stored_account_row(&chain, sub).unwrap();
+        let owner_before = stored_account_row(&chain, primary).unwrap();
+        assert_eq!(
+            (before.authService, before.state),
+            (account("yea"), 2),
+            "{id}"
+        );
+        assert_eq!(owner_before.state, 0, "{id}");
+        assert_eq!(
+            owner_before.authService.to_string(),
+            under.split(',').next().unwrap(),
+            "{id}"
+        );
+
+        // The action
+        let to = text(case, "to");
+        let named = case.get("action").map(|name| name.as_str().unwrap());
+        let (service, method, data): (&str, &str, Vec<u8>) = match (to.as_str(), named) {
+            ("another service", None) => ("who", "tell", Vec::new()),
+            ("auth-sig", Some("setActive")) => {
+                ("auth-sig", "setActive", psio::to_pssz(&(other.spec(),)))
+            }
+            ("auth-sig", Some("requestOwnerChange")) => (
+                "auth-sig",
+                "requestOwnerChange",
+                psio::to_pssz(&(other.spec(), other.spec())),
+            ),
+            ("auth-delg", Some("setOwner")) => {
+                ("auth-delg", "setOwner", psio::to_pssz(&(account(OTHER),)))
+            }
+            ("auth-multi", Some("setRecord")) => (
+                "auth-multi",
+                "setRecord",
+                set_record(&name, &members[..1], 1).rawData.to_vec(),
+            ),
+            ("auth-multi", Some("setDefiner")) => (
+                "auth-multi",
+                "setDefiner",
+                set_definer(&name, &name, Some(OTHER)).rawData.to_vec(),
+            ),
+            ("auth-multi", Some("inviteMembers")) => (
+                "auth-multi",
+                "inviteMembers",
+                psio::to_pssz(&(
+                    primary,
+                    vec![MultiInvite {
+                        person: account(OTHER),
+                        level: 3,
+                        label: String::new(),
+                    }],
+                )),
+            ),
+            other => panic!("{id}: an action this test does not know: {other:?}"),
+        };
+        assert_eq!(
+            service != "who",
+            owner_before.authService == account(service)
+        );
+
+        // What who decides for the primary says of the primary's own word
+        // for it, asked as `transact` asks
+        let enough = match text(case, "ownWord").as_str() {
+            "is enough" => true,
+            "is not enough" => false,
+            other => panic!("{id}: an answer this test does not know: {other}"),
+        };
+        let decider = by_itself(
+            &mut chain,
+            &mut now,
+            action(OTHER, "accounts", "decider", psio::to_pssz(&(primary,))),
+        );
+        assert_eq!(
+            decider,
+            Ok(psio::to_pssz(&owner_before.authService)),
+            "{id}"
+        );
+        let question = action(
+            OTHER,
+            &owner_before.authService.to_string(),
+            "isAuthSys",
+            psio::to_pssz(&(
+                primary,
+                vec![primary],
+                Some(psibase::ServiceMethod {
+                    service: account(service),
+                    method: MethodNumber::from(method),
+                }),
+            )),
+        );
+        assert_eq!(
+            by_itself(&mut chain, &mut now, question),
+            Ok(psio::to_pssz(&enough)),
+            "{id}: the answer of the primary's auth service"
+        );
+
+        // The transaction, which no key signs
+        let sent = Action {
+            sender: sub,
+            service: account(service),
+            method: MethodNumber::from(method),
+            rawData: data.into(),
+        };
+        let (proofs, answer) = run_naming(&mut chain, &mut now, &mut nonce, k1, sent, &[]);
+        assert_eq!(proofs, Ok(()), "{id}");
+        let same = |a: &Account, b: &Account| psio::to_pssz(a) == psio::to_pssz(b);
+        assert!(
+            same(&before, &stored_account_row(&chain, sub).unwrap())
+                && same(&owner_before, &stored_account_row(&chain, primary).unwrap()),
+            "{id}: a row is another"
+        );
+        if let Some(words) = case.get("refused") {
+            assert!(!enough, "{id}");
+            assert_eq!(words, refusal, "{id}");
+            assert_eq!(answer, Err(refusal.to_string()), "{id}");
+            refused += 1;
+            continue;
+        }
+        assert!(enough && service == "who", "{id}");
+        assert_eq!(account(&text(case, "runsAs")), primary, "{id}");
+        assert_eq!(answer, Ok(seen(primary)), "{id}");
+        run += 1;
+    }
+    assert_eq!(
+        used.len(),
+        unders.len(),
+        "every primary is the primary of some case"
+    );
+    assert_eq!((run, refused), (4, 9));
 }
 
 // ---------------------------------------------------------------------

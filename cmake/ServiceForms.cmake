@@ -187,7 +187,9 @@ psibase_service_form(Transact DEFAULT rust CRATE transact-service PACKAGE Transa
             "row changed while its decider was asked, and it runs every action as the account"
             "that sent it, where the Rust form runs the action of a sub-account that acts as"
             "its primary account as the primary and refuses it where the primary is held or"
-            "has no row and where it is an action of accounts or setcode or transact")
+            "has no row and where it is an action of accounts or setcode or transact and"
+            "where the auth service of the primary says that the own word of the primary is"
+            "not enough for the action (isAuthSys)")
 
 psibase_service_form(VerifyBls DEFAULT rust CRATE verify-bls-service PACKAGE VerifyBls)
 

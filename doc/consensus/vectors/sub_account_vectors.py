@@ -311,12 +311,23 @@ def set_act_as(sender, child, enabled, named, auth_sequence, state, primary_stat
 # primary account is asked about once and its row is not read.
 #
 # A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY (bit 1 of `state`) has an action of a transaction run
-# with the primary account as its sender. Who is asked is who decides for the sub-account,
-# about the sub-account. Before the question the action is refused where the primary has no
-# row or is held, and where it is an action of one of the services that say who controls an
-# account (`LIMITED`); after it, where the primary's row is other than before, as the
-# sub-account's. That is of an action of a transaction alone: what the primary has transact
-# run as the sub-account, and a question that runs nothing, are the sub-account's own.
+# with the primary account as its sender, where all of this holds; the first that does not is
+# the refusal:
+#  1. the primary has a row and is not held;
+#  2. the action is not one of the services that say who controls an account (`LIMITED`):
+#     nobody is asked about these;
+#  3. who decides for the sub-account says yes, asked about the sub-account;
+#  4. who decides for the PRIMARY says that the primary's own word is enough for the action
+#     (isAuthSys(primary, [primary], the action's service and method): what the acceptance of
+#     a staged transaction asks, "the account itself stands behind this, by a route that does
+#     not say with which key"). What an auth service keeps for its account's keys is so not
+#     done by a sub-account, and this rule holds no list of such actions: the answer is taken
+#     as it comes;
+#  5. after BOTH questions BOTH rows, the sub-account's and the primary's, are what they were
+#     before the first.
+# That is of an action of a transaction alone: what the primary has transact run as the
+# sub-account, and a question that runs nothing, are the sub-account's own, and nobody is asked
+# about the primary there.
 SUB, PRIMARY = "alice+2", "carol"
 # A sub-account that has a row, of a name nobody registered: its primary has none
 ORPHAN = "dave+2"
@@ -340,6 +351,16 @@ YES, NO, YES_MOVED = "says yes", "says no", "says yes, having moved the number o
 # primary's too)
 YES_MOVED_PRIMARY = "says yes, having moved the number of the primary account"
 
+# What who decides for the primary account answers when it is asked whether the primary's own
+# word is enough for the action
+ENOUGH, NOT_ENOUGH = "is enough", "is not enough"
+# (a service moves the number of an account it is the auth service of: for the first it is
+# the sub-account's auth service too)
+ENOUGH_MOVED = "is enough, said having moved the number of the sub-account"
+ENOUGH_MOVED_PRIMARY = "is enough, said having moved the number of the primary account"
+OWN_WORDS = [ENOUGH, NOT_ENOUGH, ENOUGH_MOVED, ENOUGH_MOVED_PRIMARY]
+NOT_ITS_OWN_WORD = "the primary's auth service does not let a sub-account do this as the primary"
+
 # How the action is sent
 IN_A_TRANSACTION = "an action of a transaction"
 SECOND = "the second action of a transaction"
@@ -352,11 +373,12 @@ WAYS = [IN_A_TRANSACTION, SECOND, SEQUENCED, BY_ITS_PRIMARY, ASKED_FIRST] + \
     sorted(CALLBACKS.values())
 
 
-def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE):
+def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE, own=ENOUGH):
     """What becomes of an action of the service `to` that is sent this way as `sender`, whose
-    row (if it has one) has this `state`, whose auth service does this when it is asked and
-    whose primary account is this: ("runs", the account it is run as), ("asked",) where the
-    question is all there is and the answer is yes, or ("refused", words)."""
+    row (if it has one) has this `state`, whose auth service does this when it is asked, whose
+    primary account is this and has an auth service that says this (`own`) of the primary's
+    own word: ("runs", the account it is run as), ("asked",) where the question is all there
+    is and the answer is yes, or ("refused", words)."""
     sub = "+" in sender
     for kind, how in CALLBACKS.items():
         # A callback is transact's own or nobody's: none is ever sent as an account
@@ -386,11 +408,70 @@ def sent(way, sender, row, state, decider, primary=LIVE, to=ELSEWHERE):
         # A question, and of the sub-account: nothing is run, as anybody
         assert decider == YES
         return ("asked",)
+    if acts and own == NOT_ENOUGH:
+        # Asked after the sub-account's decider, and before either row is read again
+        return ("refused", NOT_ITS_OWN_WORD)
     if decider == YES_MOVED and sub:
         return ("refused", CHANGED)
     if decider == YES_MOVED_PRIMARY and acts:
         return ("refused", CHANGED)
+    if acts and own in (ENOUGH_MOVED, ENOUGH_MOVED_PRIMARY):
+        # Either row, whichever of the two services changed it
+        return ("refused", CHANGED)
     return ("runs", sender.split("+")[0] if acts else sender)
+
+
+# WHAT THE AUTH SERVICES OF THE TREE SAY OF THEIR ACCOUNT'S OWN WORD. The rule above takes the
+# answer of who decides for the primary as it comes. These cases state that answer for a
+# primary account under each auth service, and what follows from it for an action its
+# sub-account sends. The answers are STATED here, not worked out: what an account's own word
+# is enough for is each auth service's own rule, written in that service and in no other
+# place. A test that reads a case holds the service to the stated answer and the transaction
+# to what follows.
+# (names of eight characters and more: auth-sig makes no account of a shorter name for
+# whoever asks)
+THE_PRIMARY, ITS_SUB = "keyholder", "keyholder+2"
+U_ANY, U_SIG, U_SIG_PAUSED = "auth-any", "auth-sig", "auth-sig, paused"
+U_DELG, U_NONE, U_MULTI = "auth-delg, of an owner under auth-sig", "auth-none", "auth-multi"
+U_DELG_PAUSED = "auth-delg, of an owner under auth-sig that is paused"
+UNDER = [U_ANY, U_SIG, U_SIG_PAUSED, U_DELG, U_DELG_PAUSED, U_NONE, U_MULTI]
+STAND_IN = (" The sub-account's own auth service is a stand-in of the test that says yes: no "
+            "auth service of the tree takes it that a sub-account acts as its primary "
+            "(canActAsSys).")
+BY_AUTH_SERVICE = [
+    ("Q01", U_ANY, ELSEWHERE, None, ENOUGH,
+     "auth-any asks nothing of anybody."),
+    ("Q02", U_SIG, ELSEWHERE, None, ENOUGH,
+     "What the active key may do: an action that changes nothing of who controls the "
+     "account, of an account that is not paused or frozen."),
+    ("Q03", U_SIG, "auth-sig", "setActive", NOT_ENOUGH,
+     "The active key is changed by the owner key alone."),
+    ("Q04", U_SIG, "auth-sig", "requestOwnerChange", NOT_ENOUGH,
+     "The owner key is changed by the owner key alone."),
+    ("Q05", U_SIG_PAUSED, ELSEWHERE, None, NOT_ENOUGH,
+     "The account's owner key paused it: nothing is done as it while the pause lasts, an "
+     "action that changes nothing of who controls it either."),
+    ("Q06", U_DELG, ELSEWHERE, None, ENOUGH,
+     "auth-delg has who decides for the owner say what the owner's own word is enough for: "
+     "auth-sig, of an owner that is not paused."),
+    ("Q07", U_DELG, "auth-delg", "setOwner", NOT_ENOUGH,
+     "Who owns the account is not changed by the owner's own word: auth-sig keeps that "
+     "action for the owner's owner key."),
+    ("Q08", U_DELG_PAUSED, ELSEWHERE, None, NOT_ENOUGH,
+     "The owner's owner key paused the owner: nothing is done as the owner while the pause "
+     "lasts, and so nothing as an account it owns."),
+    ("Q09", U_NONE, ELSEWHERE, None, NOT_ENOUGH,
+     "auth-none says no to everything: nobody acts for an account under it."),
+    ("Q10", U_MULTI, ELSEWHERE, None, ENOUGH,
+     "What the approvals of a send may do."),
+    ("Q11", U_MULTI, "auth-multi", "setRecord", NOT_ENOUGH,
+     "The members of the account and the numbers of approvals it needs are changed by its "
+     "control rule alone."),
+    ("Q12", U_MULTI, "auth-multi", "setDefiner", NOT_ENOUGH,
+     "Who defines the members of the account is changed by its control rule alone."),
+    ("Q13", U_MULTI, "auth-multi", "inviteMembers", NOT_ENOUGH,
+     "Who is invited to be a member is said by the account's control rule alone."),
+]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -591,6 +672,27 @@ SENDS = [
     # ... which is of the action run as the primary alone: the sub-account's own is run
     ("X06", IN_A_TRANSACTION, SUB, 1, 0, YES, LIVE, "accounts"),
     ("X07", BY_ITS_PRIMARY, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "accounts"),
+    # An action is run as the primary only where who decides for the primary says that the
+    # primary's own word is enough for it: at any place in a transaction and in a sequenced one
+    ("W01", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
+    ("W02", SECOND, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
+    ("W03", SEQUENCED, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
+    # ... which is asked last: after the primary's hold, the services nobody is asked about
+    # and who decides for the sub-account
+    ("W04", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, PRIMARY_HELD, ELSEWHERE, NOT_ENOUGH),
+    ("W05", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, "accounts", NOT_ENOUGH),
+    ("W06", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, NO, LIVE, ELSEWHERE, NOT_ENOUGH),
+    # Neither account is another after both questions than it was before the first
+    ("W07", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, ENOUGH_MOVED),
+    ("W08", IN_A_TRANSACTION, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE,
+     ENOUGH_MOVED_PRIMARY),
+    # The primary's auth service is asked about an action that would be run as the primary,
+    # and about no other: not the sub-account's own, by its primary or in a transaction, and
+    # not where the question is all there is (so that question is answered yes for a
+    # transaction that is refused when it is applied: W01)
+    ("W09", IN_A_TRANSACTION, SUB, 1, 0, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
+    ("W10", BY_ITS_PRIMARY, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
+    ("W11", ASKED_FIRST, SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, ELSEWHERE, NOT_ENOUGH),
 ]
 
 # The actions as a caller packs them: the action's number, and its arguments (for
@@ -622,7 +724,7 @@ DEFINITION = (
     "becomes of the byte `state` of the row with each. And accounts.setActAs(child, enabled, "
     "expectedAuth, expectedSeq), by which a primary account lets one of its sub-accounts act "
     "as it, or no more. And an action sent as a sub-account: the account transact runs it as, "
-    "or the words it is refused with.")
+    "or the words it is refused with, for a primary account under each auth service too.")
 
 NOTE = [
     "An account's number is written as 16 hexadecimal digits and `fullName` as 32, the most "
@@ -688,11 +790,32 @@ NOTE = [
     "held, or it has no row (the sender is then a sub-account of a name nobody registered, "
     "whose row is put as it lies). `to` is the service whose action is sent: \"another "
     "service\" is any that is none of `limited`. Bit 1 of `state` is set the way it is set: "
-    "by setActAs, which the sender's auth service takes. In "
+    "by setActAs, which the sender's auth service takes. `ownWord` (where the sender is a "
+    "sub-account whose primary has a row) is what who decides for the primary account answers "
+    "when transact asks it whether the primary's own word is enough for the action "
+    "(isAuthSys(primary, [primary], the action's service and method)), one of `ownWords`: it "
+    "is enough, it is not, or it is, said after the service had the accounts service add one "
+    "to the `authSequence` of the sub-account (of which it is then the auth service too) or "
+    "of the primary account. It is asked only where the action would be run as the primary. "
+    "In "
     "the words of a refusal `<sender>` stands for the sender's name as its number is written "
     "and `<action>` for the service and the action the way transact writes them. A primary "
     "account that is run as itself after its auth service moved its number has the number "
     "that was moved: nothing holds it to the number it had.",
+    "A case of `byAuthService` is one action of a transaction sent as the sub-account "
+    "`sender`, which acts as its primary account and whose own auth service says yes, on a "
+    "chain of its own that runs the auth services of the tree. `under` is the auth service "
+    "of the primary account and how the account stands with it, one of `under`: a primary "
+    "under auth-sig has a key; one that is paused was paused by its owner key (auth-sig's "
+    "`pause`); one under auth-delg has an owner that is under auth-sig, and not paused "
+    "unless `under` says that it is; one under auth-multi has two keys as its members and "
+    "needs one of them. `to` and `action` "
+    "are the service and the action that is sent (\"another service\": any action of a "
+    "service that is no auth service and none of `limited`). `ownWord` is what who decides "
+    "for the primary answers to the question of `sends`: stated here for each service, since "
+    "what an account's own word is enough for is that service's rule. The action is then "
+    "run as `runsAs`, or `refused` with these words and nothing is changed. `note` says why "
+    "the service answers so.",
     "A case of `links` is one sub-account from its making on: after each step, `child` is "
     "the sub-account's `authSequence` and `service` that of the service it names as its auth "
     "service, in decimal. A step is a move of `account`, as in `moveSteps`; \"newAccount\" is "
@@ -777,6 +900,8 @@ def file_bytes():
     for name, way, sender, row, state, decider, *more in SENDS:
         primary = more[0] if more else LIVE
         to = more[1] if len(more) > 1 else ELSEWHERE
+        own = more[2] if len(more) > 2 else ENOUGH
+        assert len(more) <= 3 and own in OWN_WORDS
         assert way in WAYS and sender in (SUB, PRIMARY, ORPHAN)
         assert decider in (YES, NO, YES_MOVED, YES_MOVED_PRIMARY)
         assert primary in (LIVE, PRIMARY_HELD, PRIMARY_NO_ROW)
@@ -784,7 +909,13 @@ def file_bytes():
         assert to == ELSEWHERE or to in LIMITED
         case = {"case": name, "way": way, "sender": sender, "row": row, "state": state,
                 "authService": decider, "primary": primary, "to": to}
-        answer = sent(way, sender, row, state, decider, primary, to)
+        if "+" in sender and primary != PRIMARY_NO_ROW:
+            # (a primary that has a row has an auth service; a primary account that sends
+            # has no primary)
+            case["ownWord"] = own
+        else:
+            assert own == ENOUGH
+        answer = sent(way, sender, row, state, decider, primary, to, own)
         if answer[0] == "refused":
             case["refused"] = answer[1].replace("<sender>", sender)
         elif answer[0] == "asked":
@@ -792,9 +923,27 @@ def file_bytes():
         else:
             case["runsAs"] = answer[1]
         sends.append(case)
+    by_service = []
+    for name, under, to, action, own, why in BY_AUTH_SERVICE:
+        assert under in UNDER and own in (ENOUGH, NOT_ENOUGH)
+        assert to not in LIMITED and (to == ELSEWHERE) == (action is None)
+        case = {"case": name, "sender": ITS_SUB, "under": under, "to": to}
+        if action is not None:
+            case["action"] = action
+        case["ownWord"] = own
+        answer = sent(IN_A_TRANSACTION, ITS_SUB, 1, ACTS_AS_PRIMARY, YES, LIVE, to, own)
+        if answer[0] == "refused":
+            case["refused"] = answer[1]
+        else:
+            assert answer == ("runs", THE_PRIMARY)
+            case["runsAs"] = answer[1]
+        case["note"] = why + STAND_IN
+        by_service.append(case)
+    assert {case["under"] for case in by_service} == set(UNDER)
     assert len({case["case"] for case in sends} | {case["case"] for case in moves}
-               | {case["case"] for case in cases} | {case["case"] for case in acts}) \
-        == len(sends) + len(moves) + len(cases) + len(acts)
+               | {case["case"] for case in cases} | {case["case"] for case in acts}
+               | {case["case"] for case in by_service}) \
+        == len(sends) + len(moves) + len(cases) + len(acts) + len(by_service)
     members = [
         ("definition", DEFINITION),
         ("note", NOTE),
@@ -806,7 +955,8 @@ def file_bytes():
                    "authorityChanged": CHANGED,
                    "staleAuthority": STALE, "notAvailable": NOT_AVAILABLE,
                    "notSupported": NOT_SUPPORTED,
-                   "notForOneThatActs": NOT_FOR_ONE_THAT_ACTS}),
+                   "notForOneThatActs": NOT_FOR_ONE_THAT_ACTS,
+                   "notItsOwnWord": NOT_ITS_OWN_WORD}),
         ("calls", [{"action": name, "method": number(method), "arguments": arguments}
                    for name, method, arguments in CALLS]),
         ("labels", cases),
@@ -816,7 +966,10 @@ def file_bytes():
         ("actsAs", acts),
         ("ways", WAYS),
         ("limited", LIMITED),
+        ("ownWords", OWN_WORDS),
         ("sends", sends),
+        ("under", UNDER),
+        ("byAuthService", by_service),
     ]
     lines = ["{"]
     for at, (name, value) in enumerate(members):

@@ -945,6 +945,11 @@ const NOT_AVAILABLE: &str = "delegation unavailable";
 /// is one of a service that says who controls an account
 const NOT_THIS_SERVICE: &str =
     "a sub-account that acts as its primary cannot call accounts, setcode or transact";
+/// ... where its sender, a sub-account, acts as its primary, and who
+/// decides for the primary says that the primary's own word is not enough
+/// for the action
+const NOT_BY_ITS_OWN_WORD: &str =
+    "the primary's auth service does not let a sub-account do this as the primary";
 
 // Whether two readings of an account's row are of the same account for a
 // question of authority: its auth service, its `authSequence` and its
@@ -979,26 +984,46 @@ fn same_authority(before: &Option<accounts::Account>, after: &Option<accounts::A
 /// A SUB-ACCOUNT THAT ACTS AS ITS PRIMARY (bit 1 of `state`, which the
 /// primary sets: `accounts::setActAs`) HAS THE ACTION RUN WITH THE PRIMARY
 /// ACCOUNT AS ITS SENDER. Whoever decides for the sub-account then does
-/// what the primary may do, so, before that decider is asked anything:
+/// what the primary may do, so the action is run only where all of this
+/// holds. THE ORDER is the order of the list; the first that does not hold
+/// is the refusal:
 ///
-/// - the primary has a row and is not held, or the action is refused. A
-///   hold of the primary stops what is done as it, by whatever road;
-/// - the action is not one of `accounts`, `setcode` or `transact`: the
-///   services that say who decides for an account, what code it runs and
-///   who may act as whom. What the primary has can be used; who controls
-///   the primary is not changed this way.
+/// 1. the primary has a row and is not held. A hold of the primary stops
+///    what is done as it, by whatever road;
+/// 2. the action is not one of `accounts`, `setcode` or `transact`: the
+///    services that say who decides for an account, what code it runs and
+///    who may act as whom. What the primary has can be used; who controls
+///    the primary is not changed this way. Nobody is asked about these;
+/// 3. who decides for the sub-account says yes to the action, asked about
+///    the sub-account ([`check_auth`]);
+/// 4. who decides for THE PRIMARY (`decider` again: never the auth service
+///    of the primary's row by itself) says that the primary's own word is
+///    enough for the action: `isAuthSys(primary, [primary], the action's
+///    service and method)`, which is what the acceptance of a staged
+///    transaction asks: the account itself stands behind this, by a route
+///    that does not say with which key. Each auth service has that one
+///    statement of what its account may do with no key shown: `auth-sig`
+///    says no to an action that changes who controls the account, and to
+///    everything while the account is paused or frozen; `auth-delg` asks
+///    who decides for the owner; `auth-none` says no to everything. So
+///    what the primary's auth service keeps for the primary's keys is not
+///    done by a sub-account, and no list of such actions is kept here;
+/// 5. BOTH rows, the sub-account's and the primary's, are what they were
+///    before the first question, read again after BOTH questions: a
+///    service that changes an account while it is asked has decided
+///    nothing, whichever of the two it is and whichever account it changed.
 ///
-/// And after the question the primary's row is read again, and held to
-/// what it was as the sub-account's is.
-///
-/// Who is asked is the sub-account's decider, about the sub-account: the
-/// primary's auth service is not asked. Everything else of the transaction
-/// stays with the account that sent: who pays, the sequence, who is told
-/// that it was applied, the transaction as a service reads it.
+/// What the sub-account's decider is asked about is the sub-account, and
+/// what the primary's is asked about is the primary. Everything else of
+/// the transaction stays with the account that sent: who pays, the
+/// sequence, who is told that it was applied, the transaction as a service
+/// reads it (so the claims are those of the sub-account's transaction).
 ///
 /// ONLY HERE. An action that `runAs` runs, an action another service
-/// calls, and a question (`checkFirstAuth`) name the sub-account and are
-/// of the sub-account.
+/// calls (a staged transaction's among them), a callback and a question
+/// (`checkFirstAuth`) name the sub-account and are of the sub-account:
+/// nobody is asked about the primary there. So the question can be
+/// answered yes for a transaction that is then refused when it is applied.
 ///
 /// `known`: as for [`check_auth`], and used for a primary account only. A
 /// sub-account's decider is asked for here, between the two readings.
@@ -1036,6 +1061,23 @@ fn check_sender(
         );
     }
     check_auth(act, claims, first, false, Some(decider), gateway);
+    if acts {
+        // (the call the walk of `runAs` and the acceptance of a staged
+        // transaction make: three members, the last the action's service
+        // and method; a service that declares two reads the first two)
+        let method = ServiceMethod {
+            service: act.service,
+            method: act.method,
+        };
+        check(
+            AuthWrapper::call_to(accounts().decider(primary)).isAuthSys(
+                primary,
+                vec![primary],
+                Some(method),
+            ),
+            NOT_BY_ITS_OWN_WORD,
+        );
+    }
     check(
         same_authority(&before, &accounts().getAccount(act.sender)),
         AUTHORITY_CHANGED,

@@ -65,17 +65,38 @@ pub struct Gateway {
 ///
 /// A top-level action whose sender is a sub-account that acts as its
 /// primary account (bit 1 of the `state` of its row, set by the primary:
-/// `accounts::setActAs`) is run WITH THE PRIMARY ACCOUNT AS ITS SENDER.
-/// Who is asked is still whoever decides for the sub-account, about the
-/// sub-account: the primary's auth service is not asked. Before the
-/// question, such an action is refused where the primary has no row or
-/// is held ("delegation unavailable"), and where it is an action of
-/// `accounts`, `setcode` or `transact` ("a sub-account that acts as its
-/// primary cannot call accounts, setcode or transact"); after it, where
-/// the primary's row is not what it was ("subaccount authority
-/// changed"). An action that `runAs` runs, an action a service calls and
-/// a question that runs nothing (`checkFirstAuth`) are the sub-account's
-/// own: the primary's name is taken nowhere else.
+/// `accounts::setActAs`) is run WITH THE PRIMARY ACCOUNT AS ITS SENDER,
+/// where all of this holds. The order is the order of the list, and the
+/// first that does not hold is the refusal:
+///
+/// 1. the primary has a row and is not held ("delegation unavailable");
+/// 2. the action is not one of `accounts`, `setcode` or `transact` ("a
+///    sub-account that acts as its primary cannot call accounts, setcode
+///    or transact"): nobody is asked about these;
+/// 3. who decides for the sub-account says yes: `checkAuthSys`, asked
+///    about the sub-account as for every sender;
+/// 4. who decides for the PRIMARY (`accounts::decider`) says that the
+///    primary's own word is enough for the action: `isAuthSys(primary,
+///    [primary], the action's service and method)`, the question the
+///    acceptance of a staged transaction asks ("the primary's auth
+///    service does not let a sub-account do this as the primary"). So an
+///    auth service that answers `isAuthSys` says by that answer, too,
+///    what a sub-account may do as an account of its own: what it keeps
+///    for the account's keys, and everything while it holds the account
+///    back, is a no. The call has three members, as the other callers
+///    of `isAuthSys` make it; a service that declares two reads the
+///    first two and is asked about every action alike;
+/// 5. both rows, the sub-account's and the primary's, are after both
+///    questions what they were before the first ("subaccount authority
+///    changed"), whichever service changed one.
+///
+/// An action that `runAs` runs, an action a service calls (a staged
+/// transaction's among them) and a question that runs nothing
+/// (`checkFirstAuth`) are the sub-account's own: the primary's name is
+/// taken nowhere else, and the primary's auth service is asked nowhere
+/// else. So `checkFirstAuth` can say yes to a transaction of such a
+/// sub-account that is then refused when it is applied: it asks who
+/// decides for the sub-account, and nothing of the list above.
 ///
 /// Any service may become an auth service by implementing
 /// `auth_interface`. Any account may select any service to be
