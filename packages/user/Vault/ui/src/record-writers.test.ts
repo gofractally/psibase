@@ -11,6 +11,9 @@
 // transactions over the vault's records one at a time. WHAT ANOTHER TAB DOES BETWEEN TWO STEPS is started as the
 // record is about to be read for the n-th time (`asItIsRead`), for EVERY read the step under test makes: it then has
 // its turn right after that read, before whatever the step does next.
+//
+// A RECORD KEPT BESIDE THE VAULTS has the same one way where its write depends on what is under its id (store.ts
+// `changeRecord`): the last section. What the key store writes by it is held in kept-key-record.test.ts.
 import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1095,5 +1098,48 @@ describe("A RECORD THAT CARRIES THE MARK OF A NEW ACCOUNT'S MAKING IS WRITTEN NO
         expect({ ended: await make(false, true), made: made() }).toEqual({ ended: 0, made: { mark: true, state: false } });
         rows.clear();
         expect({ ended: await make(true, false), made: made() }).toEqual({ ended: 0, made: { mark: "none", state: true } });
+    });
+});
+
+describe("A RECORD KEPT BESIDE THE VAULTS IS READ AND WRITTEN IN ONE TRANSACTION WHERE ITS WRITE DEPENDS ON WHAT IS THERE (store.ts `changeRecord`)", () => {
+    /** A record of a made-up kind, under an id no vault has. */
+    const AT = "made-up:one";
+    type Row = { id: string; said: string };
+
+    it("ANOTHER WRITER THAT IS STARTED AS THE RECORD IS READ HAS ITS TURN AFTER THE WRITE: each change is made on the record that is really there, and neither is lost", async () => {
+        await store.putRecord<Row>({ id: AT, said: "first" });
+        let other: Promise<unknown> | undefined;
+        reads = (id) => {
+            if (id === AT) other ??= store.changeRecord<Row>(AT, (now) => ({ put: { id: AT, said: `${now?.said}, the other's` } }));
+        };
+        const changed = await store.changeRecord<Row>(AT, (now) => ({ put: { id: AT, said: `${now?.said}, this one's` } }));
+        await other;
+        reads = undefined;
+        expect({ changed, row: rows.get(AT) }).toEqual({ changed: true, row: { id: AT, said: "first, this one's, the other's" } });
+    });
+
+    it("A CHANGE THAT ANSWERS NOTHING LEAVES THE VERY ROW, `remove` TAKES THE RECORD OUT, AND WHERE NOTHING IS UNDER THE ID THE CHANGE IS HANDED NOTHING and what it puts is kept; each says whether it wrote", async () => {
+        await store.putRecord<Row>({ id: AT, said: "first" });
+        const row = rows.get(AT);
+        const left = { changed: await store.changeRecord<Row>(AT, () => undefined), same: rows.get(AT) === row };
+        const removed = { changed: await store.changeRecord<Row>(AT, (now) => (now ? { remove: true } : undefined)), kept: rows.has(AT) };
+        const handed: unknown[] = [];
+        const made = { changed: await store.changeRecord<Row>(AT, (now) => (handed.push(now), { put: { id: AT, said: "anew" } })), row: rows.get(AT) };
+        expect({ left, removed, handed, made }).toEqual({ left: { changed: false, same: true }, removed: { changed: true, kept: false }, handed: [undefined], made: { changed: true, row: { id: AT, said: "anew" } } });
+    });
+
+    it("A CHANGE THAT THROWS WRITES NOTHING, and what it threw is the call's own failure", async () => {
+        await store.putRecord<Row>({ id: AT, said: "first" });
+        const row = rows.get(AT);
+        const fault = new Error("the change's own failure");
+        const thrown = await store
+            .changeRecord<Row>(AT, () => {
+                throw fault;
+            })
+            .then(
+                () => undefined,
+                (e: unknown) => e,
+            );
+        expect({ wentUp: thrown === fault, same: rows.get(AT) === row }).toEqual({ wentUp: true, same: true });
     });
 });

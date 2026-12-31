@@ -3,7 +3,8 @@
 // BOTH ROADS: asked by the app itself (what Supervisor posts for the older plugin interface, `host:vault`), and asked
 // by Supervisor's host for the app's client plugin (`ks/own`). For every member that is bytes, what is NOT that is
 // refused as `invalid-input`, in words that name the member, BEFORE a grant or the vault is opened. So is a request
-// that names no key, and a signing item that has no members.
+// that names no key (none, what has no members, or a key whose sub-seed's name is no text: `{}` and `[]` among them),
+// and a signing item that has no members.
 //
 // The browser here keeps nothing: no vault was ever made in it. So a request that got as far as the vault's keys is
 // answered `locked`, which is what each request below is answered once it is well formed; and what is refused as
@@ -96,14 +97,23 @@ describe.each(ROADS)("IN A BROWSER THAT KEEPS NOTHING, a wallet's request %s", (
     });
 
     const ITEM = SIGN.items[0];
-    /** Requests that name no key: none at all, or what has no members. */
+    /** Requests that name no key: none at all, what has no members, or a key whose sub-seed's name is no text (so `{}` and `[]`). */
     const NO_KEY: [name: string, request: Record<string, unknown>][] = [
         ["public-key with no key", { op: "public-key" }],
         ["public-key whose key is null", { op: "public-key", key: null }],
+        ["public-key whose key is `{}`", { op: "public-key", key: {} }],
+        ["public-key whose key is `[]`", { op: "public-key", key: [] }],
         ["extended-public with no key", { op: "extended-public" }],
         ["extended-public whose key is text", { op: "extended-public", key: "bitcoin" }],
+        ["extended-public whose key is `{}`", { op: "extended-public", key: {} }],
+        ["extended-public whose key is `[]`", { op: "extended-public", key: [] }],
+        ["extended-public whose key names its sub-seed by a number", { op: "extended-public", key: { ...KEY, seed: 7 } }],
+        ["extended-public whose key names no sub-seed beside its suite and path", { op: "extended-public", key: { ...KEY, seed: undefined } }],
         ["sign, the second item with no key", { op: "sign", items: [ITEM, { kind: "schnorr", message: B(32) }] }],
         ["sign, the second item's key null", { op: "sign", items: [ITEM, { kind: "ecdsa", key: null, digest: B(32) }] }],
+        ["sign, the second item's key `{}`", { op: "sign", items: [ITEM, { kind: "ecdsa", key: {}, digest: B(32) }] }],
+        ["sign, the second item's key `[]`", { op: "sign", items: [ITEM, { kind: "schnorr", key: [], message: B(32) }] }],
+        ["sign, the second item's key naming its sub-seed by bytes", { op: "sign", items: [ITEM, { kind: "ecdsa", key: { ...KEY, seed: B(7) }, digest: B(32) }] }],
     ];
     it.each(NO_KEY.filter(([, request]) => has(String(request.op))))("%s: refused before the vault's keys, as `invalid-input` in the reader's own words", async (_name, request) => {
         expect(await ending(ask(request))).toBe("invalid-input: the key is not named");
