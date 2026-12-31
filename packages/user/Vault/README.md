@@ -270,11 +270,13 @@ SEALED BYTES ARE ONE PACKED RECORD (`sealed-data.ts` `VaultEnvelope`, pssz: a
 version byte, 1; the nonce, 12 bytes; the ciphertext with its tag), the same
 bytes the terminal's vault writes (`rust/psibase_vault/src/sealing.rs`), so a
 block sealed by either opens in the other. There is one form and no reader
-of another: what is not that record (JSON text with the nonce and the
-ciphertext in hex, too) is refused as no sealed data, as any block is that
-does not open. At most 256 KiB a call (settings, not files); the name and the
-size are held to their rule before the app's key is made, so what is refused
-for either has no key made for it. Neither asks the person anything: a
+of another. What is not that record (JSON text with the nonce and the
+ciphertext in hex, too) is refused as no sealed data. What is that record and
+does not open (it was sealed for another app, account or name, or it was
+changed) is refused in other words: not sealed for this app and account, or
+changed. At most 256 KiB a call (settings, not files); the name and the size
+are held to their rule before the app's key is made, so what is refused for
+either has no key made for it. Neither asks the person anything: a
 locked vault answers `locked`, and the caller goes on with its device copy
 and tries later (common-lib `settings.ts load`). The operation that returned
 the key to the host (`ks/settings-key`) is removed. WHO NAMES THE APP: only

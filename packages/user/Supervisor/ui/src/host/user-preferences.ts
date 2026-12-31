@@ -20,14 +20,15 @@
 
 import { bytesOfAnySize } from "../../../../Vault/ui/src/keystore-wire";
 import { DOCK_APP } from "./origin";
+import { SEALED_CAP } from "./seal";
 
 /** The dock's settings file's name (Home ui/src/main.ts `takeSettings`; common-lib `settingsPath`). */
 export const PREFERENCES_NAME = "preferences";
 export const PREFERENCES_PATH = `/apps/${DOCK_APP}/${PREFERENCES_NAME}`;
 /** The keys of the dock's settings that are the user's preferences (common-lib preferences.ts `UserPreferences`). */
 export const PREFERENCE_KEYS = ["appearance"] as const;
-/** The most of a file that is fetched for this: a settings file sealed (seal.ts `SEALED_CAP`). */
-const MOST = 2 * 262_144 + 256;
+/** The most of a file that is fetched for this: a settings file sealed, which is a sealed block of the most bytes. */
+const MOST = SEALED_CAP;
 
 /** The preferences in an opened settings document (`{v:1, at, values}`), each key only if it is a short plain value; undefined: not such a document. */
 export const preferencesIn = (text: string): Record<string, unknown> | undefined => {

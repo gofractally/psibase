@@ -301,12 +301,14 @@ impl Wasm {
 /// WHAT THE VAULT PROCESS AND psicl SAY TO EACH OTHER, numbered: raised
 /// whenever an operation's meaning changes (2: `export` is asked the
 /// vault's password every time; 3: `sealed_run`, and a frame that holds
-/// a module). The process outlives the program that
-/// started it, so after psicl is replaced an older process may still run,
-/// with the older rules. psicl does not talk to it: every answer carries
-/// the number, and another number is refused IN WORDS that say what to do
-/// (`VaultClient::ask`). `stop` is the one thing still said to it.
-pub(crate) const VERSION: u32 = 3;
+/// a module; 4: what `app_seal` answers and `app_open` is handed is one
+/// packed record, `psibase_vault::sealing::VaultEnvelope`). The process
+/// outlives the program that started it, so after psicl is replaced an
+/// older process may still run, with the older rules. psicl does not
+/// talk to it: every answer carries the number, and another number is
+/// refused IN WORDS that say what to do (`VaultClient::ask`). `stop` is
+/// the one thing still said to it.
+pub(crate) const VERSION: u32 = 4;
 
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
 
