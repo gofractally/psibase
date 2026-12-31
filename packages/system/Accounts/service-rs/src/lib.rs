@@ -130,6 +130,8 @@ pub mod service {
     const AUTH_DELEGATE: AccountNumber = account!("auth-delg");
     const TRANSACT: AccountNumber = account!("transact");
     const NOT_AN_AUTH_SERVICE: &str = "accounts cannot be an account's auth service";
+    const NOT_A_CHECKER: &str =
+        "the owner's key must name the code a verifier allowed for its type holds now";
 
     fn check(condition: bool, message: &str) {
         if !condition {
@@ -146,6 +148,13 @@ pub mod service {
             "{} is held: nothing can be done as it until the hold is released",
             account
         ))
+    }
+
+    fn not_while_held(account: AccountNumber) {
+        let row = AccountTable::read().get_index_pk().get(&account);
+        if row.is_some_and(|row| row.state & HELD != 0) {
+            is_held(account)
+        }
     }
 
     fn decider_of(row: &Account) -> AccountNumber {
@@ -418,6 +427,12 @@ pub mod service {
     }
 
     fn first_owner(account: AccountNumber, owner: Owner, cause: u8) {
+        if account.is_subaccount() {
+            abort_message(&format!(
+                "{} is a sub-account: it takes no owner; its parent's owner acts through the parent",
+                account
+            ));
+        }
         let Owner::Key(key) = &owner;
         let claims = psibase::services::transact::Wrapper::call()
             .getTransaction()
@@ -426,6 +441,14 @@ pub mod service {
             claims.contains(key),
             "the owner's key is not among the claims of the transaction: a key becomes an owner in a transaction it signs",
         );
+        let Some(code) = allowed_verifiers(&key.rawData)
+            .iter()
+            .filter_map(|verifier| checker_code(*verifier))
+            .find(|code| code.codeHash == key.verifier)
+        else {
+            abort_message(NOT_A_CHECKER)
+        };
+        hold_checker_code(&code);
         let record = OwnerRecord {
             account,
             ownerSequence: 1,
@@ -448,6 +471,7 @@ pub mod service {
     #[action]
     fn claimOwner(owner: Claim) {
         let account = get_sender();
+        not_while_held(account);
         if owner_record(account).is_some() {
             abort_message(&format!(
                 "{} has an owner: only an account with no owner takes one",
@@ -473,10 +497,7 @@ pub mod service {
 
     #[action]
     fn ownerAuth(account: AccountNumber, claims: Vec<Claim>) {
-        let row = AccountTable::read().get_index_pk().get(&account);
-        if row.is_some_and(|row| row.state & HELD != 0) {
-            is_held(account)
-        }
+        not_while_held(account);
         let Some(record) = owner_record(account) else {
             abort_message(&format!(
                 "{} has no owner: nothing is done as its owner",

@@ -157,7 +157,11 @@ mod service {
     /// rule for who may make it, with the key `owner` as its owner
     /// (`ownerSequence` 1, `ownerChanged` with `OWNER_CREATED`). `owner`
     /// must be among the claims of the transaction, so the key has
-    /// signed it.
+    /// signed it, and must name the code that a verifier allowed for its
+    /// type of key holds now. `accounts` holds that code from then on
+    /// (`setcode::holdCode`): the owner goes on signing under it whatever
+    /// the verifier's account is given later. Aborts for the name of a
+    /// sub-account, which takes no owner.
     ///
     /// Answers whether the account was made. An account that exists is
     /// left as it is, its owner too: `mode` decides as for `newAccount`,
@@ -174,12 +178,20 @@ mod service {
 
     /// The sender, an account with no owner, takes the key `owner` as
     /// its owner, at once (`ownerSequence` 1, `ownerChanged` with
-    /// `OWNER_CLAIMED`). It is an action of the account like any other:
-    /// the account's auth service decides whether it is sent. `owner`
-    /// must be among the claims of the transaction, so the key has
-    /// signed it.
+    /// `OWNER_CLAIMED`). The account's auth service decides whether it
+    /// is sent, and it is a change of who controls the account: the
+    /// owner's key replaces the auth service (`setAuthServ` through
+    /// `transact::asOwner`). An auth service that asks more for
+    /// `setAuthServ` than for an ordinary action asks the same for this
+    /// one (`auth-sig`: the owner key; `auth-multi`: the control rule).
+    /// `owner` is held to what `newOwned` holds it to, and its code is
+    /// held the same way.
     ///
-    /// Aborts if the sender has an owner.
+    /// Aborts if the sender has an owner. Aborts if the sender is held,
+    /// whoever calls: a held account takes no owner. Aborts for a
+    /// sub-account, whoever is behind the send: it takes no owner, and
+    /// the owner of its base account acts for it through the base
+    /// account (`asOwner` of `transact::runAs`).
     #[action]
     fn claimOwner(owner: Claim) {
         unimplemented!()

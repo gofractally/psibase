@@ -11,7 +11,8 @@
 
 use super::*;
 use psibase::services::accounts::{NewAccountMode, Owner, Ownership, OWNER_CLAIMED, OWNER_CREATED};
-use psibase::services::transact::CallFrame;
+use psibase::services::setcode;
+use psibase::services::transact::{CallFrame, ServiceMethod};
 use t_definer::Relayed;
 
 /// A second account that runs the test service's code.
@@ -27,6 +28,11 @@ const NOT_SIGNED: &str = "the owner's key is not among the claims of the transac
 /// What the owner's entry is refused with anywhere but in a transaction's
 /// own list of actions.
 const NOT_CALLED: &str = "asOwner is an action of a transaction itself";
+
+/// What a key is refused with as an owner where its claim names other
+/// code than a checker of its type holds now.
+const NOT_A_CHECKER: &str =
+    "the owner's key must name the code a verifier allowed for its type holds now";
 
 /// The owner's key of these tests: no account's manager has it.
 fn owner_key() -> SigningKey {
@@ -66,6 +72,54 @@ fn take_owner(chain: &Chain, account: AccountNumber, manager: &SigningKey, key: 
         vec![accounts::Wrapper::pack_from(account).claimOwner(claim(chain, key))],
         &[manager, key],
     ));
+}
+
+/// An account whose manager is `auth-sig` with two keys: `control` for a
+/// change of who controls the account, `daily` for everything else.
+/// (`auth-sig` calls them its owner key and its active key. Both are the
+/// manager's: neither is the owner the accounts service keeps.)
+fn two_keyed(chain: &Chain, name: AccountNumber, control: &SigningKey, daily: &SigningKey) {
+    chain.new_account(name).unwrap();
+    let spec = |key: &SigningKey| auth_sig::KeySpec::of(public(key).into());
+    ok(push(
+        chain,
+        vec![
+            auth_sig::Wrapper::pack_from(name).setKeys(spec(control), spec(daily)),
+            accounts::Wrapper::pack_from(name).setAuthServ(auth_sig::SERVICE),
+        ],
+        &[],
+    ));
+}
+
+fn auth_service_of(chain: &Chain, account: AccountNumber) -> AccountNumber {
+    accounts::Wrapper::push_from(chain, ASKER)
+        .getAuthOf(account)
+        .get()
+        .unwrap()
+}
+
+/// What an auth service is asked about: an action by its name.
+fn about(service: AccountNumber, method: &str) -> Option<ServiceMethod> {
+    Some(ServiceMethod {
+        service,
+        method: MethodNumber::from(method),
+    })
+}
+
+/// How many holders the `setcode` service counts for `code`: the accounts
+/// that run it and the services that hold it.
+fn holders_of(chain: &Chain, code: &CodeRow) -> u32 {
+    let mut key = psio::to_key(&(setcode::SERVICE, 0u16, 0u8));
+    key.extend_from_slice(&psio::to_key(&(
+        code.codeHash.clone(),
+        code.vmType,
+        code.vmVersion,
+    )));
+    let row = chain
+        .kv_get_bytes(DbId::Service, &key)
+        .expect("the code is counted");
+    let (_, _, _, _, holders): (Checksum256, u8, u8, u32, u32) = psio::from_pssz(&row).unwrap();
+    holders
 }
 
 /// What action `index` of a transaction returned, packed.
@@ -569,22 +623,33 @@ fn the_owners_entry_is_an_action_of_the_transaction_itself(
     Ok(())
 }
 
-// A HELD ACCOUNT HAS NO OWNER'S ENTRY, and takes no owner by a
-// transaction: while the accounts service holds an account
-// (`accounts::freeze`) nothing is done as it, by its owner either. Who
-// its owner is can still be read, and the release gives the entry back.
-// FAULT: the hold stops the manager and not the owner (a held account is
-// emptied through its owner's entry).
+// A HELD ACCOUNT HAS NO OWNER'S ENTRY, AND TAKES NO OWNER: while the
+// accounts service holds an account (`accounts::freeze`) nothing is done
+// as it, by its owner either, and who controls it does not change. It
+// takes no owner by a transaction, and none by its own code, which calls
+// as the account with no auth service asked (the test service, held, is
+// called by somebody else and calls `claimOwner` as itself). Who its
+// owner is can still be read, and the release gives both back. FAULT: the
+// hold stops the manager and not the owner (a held account is emptied
+// through its owner's entry); or a held service takes an owner by its own
+// code (whoever can make it call has, after the release, a key that
+// replaces its manager).
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn a_held_account_has_no_owners_entry(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let [a, b, ..] = four_keyed(&chain);
     let owner = owner_key();
     take_owner(&chain, ALICE, &a, &owner);
     let accounts_service = || accounts::Wrapper::pack_from(accounts::SERVICE);
+    let by_its_own_code = || {
+        t_definer::Wrapper::pack_from(ASKER).relay(
+            accounts::Wrapper::pack_from(DEFINER).claimOwner(claim(&chain, &owner)),
+            false,
+        )
+    };
 
     ok(push(
         &chain,
-        vec![accounts_service().freeze(vec![ALICE, BOB], None)],
+        vec![accounts_service().freeze(vec![ALICE, BOB, DEFINER], None)],
         &[],
     ));
     refused(
@@ -606,15 +671,22 @@ fn a_held_account_has_no_owners_entry(chain: psibase::Chain) -> Result<(), psiba
         "bob is held",
     );
     assert_eq!(owner_of(&chain, BOB), NOBODY);
+    refused(
+        push(&chain, vec![by_its_own_code()], &[&owner]),
+        "t-definer is held",
+    );
+    assert_eq!(owner_of(&chain, DEFINER), NOBODY);
 
     ok(push(
         &chain,
-        vec![accounts_service().unfreeze(vec![ALICE, BOB], None)],
+        vec![accounts_service().unfreeze(vec![ALICE, BOB, DEFINER], None)],
         &[],
     ));
     ok(push(&chain, vec![as_owner(mint(ALICE, 761))], &[&owner]));
     assert_eq!(issuer_of(&chain, 761), Some(ALICE));
     take_owner(&chain, BOB, &b, &owner);
+    ok(push(&chain, vec![by_its_own_code()], &[&owner]));
+    assert_eq!(owner_of(&chain, DEFINER), owned_by(&chain, &owner, 1));
     Ok(())
 }
 
@@ -791,5 +863,497 @@ fn a_service_is_told_what_runs_in_it(chain: psibase::Chain) -> Result<(), psibas
             .get()?,
         vec![neither.clone(), neither]
     );
+    Ok(())
+}
+
+// TAKING AN OWNER IS A CHANGE OF CONTROL, UNDER `auth-sig`. Erin's manager
+// keeps two keys for her. Her daily key sends an ordinary action and is
+// refused a change of her manager (`setAuthServ`). It is refused
+// `claimOwner` the same, beside the key that is to be the owner and
+// wrapped in `runAs`; her control key takes the owner. The same holds for
+// an account erin decides for through `auth-delg`. And a consent that
+// names `claimOwner` is a consent to a change of control: asked outright,
+// as a staged transaction or a `runAs` asks, the manager says no to it
+// where it says yes to an ordinary action. FAULT: the daily key takes an owner
+// (whoever holds it then replaces the manager through the owner's entry,
+// and has the whole account, which that key is refused as `setAuthServ`);
+// or an approval that does not say with which key stands for `claimOwner`.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn taking_an_owner_needs_the_control_key_of_auth_sig(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    open_account(&chain, ASKER);
+    let (control, daily, owner) = (key(6), key(7), owner_key());
+    two_keyed(&chain, ERIN, &control, &daily);
+    let no = no_authority(ERIN);
+    let take = || accounts::Wrapper::pack_from(ERIN).claimOwner(claim(&chain, &owner));
+    let leave = || accounts::Wrapper::pack_from(ERIN).setAuthServ(auth_any::SERVICE);
+
+    ok(push(&chain, vec![mint(ERIN, 801)], &[&daily]));
+    refused(push(&chain, vec![leave()], &[&daily]), &no);
+    refused(push(&chain, vec![take()], &[&daily, &owner]), &no);
+    refused(push(&chain, vec![take()], &[&owner, &daily]), &no);
+    refused(
+        push(
+            &chain,
+            vec![transact::Wrapper::pack_from(ERIN).runAs(take(), vec![])],
+            &[&daily, &owner],
+        ),
+        &no,
+    );
+    assert_eq!(owner_of(&chain, ERIN), NOBODY);
+
+    let stands = |method: Option<ServiceMethod>| {
+        chain.start_block();
+        auth_sig::Wrapper::push_from(&chain, ASKER)
+            .isAuthSys(ERIN, vec![ERIN], method)
+            .get()
+            .unwrap()
+    };
+    assert!(stands(about(nft::SERVICE, "mint")));
+    assert!(stands(about(accounts::SERVICE, "ownerOf")));
+    assert!(!stands(about(accounts::SERVICE, "setAuthServ")));
+    assert!(!stands(about(accounts::SERVICE, "claimOwner")));
+
+    refused(push(&chain, vec![take()], &[&control]), NOT_SIGNED);
+    ok(push(&chain, vec![take()], &[&control, &owner]));
+    assert_eq!(owner_of(&chain, ERIN), owned_by(&chain, &owner, 1));
+
+    // AN ACCOUNT ERIN DECIDES FOR (`auth-delg`): what is sent as it is put
+    // to erin's manager, which holds it to the same.
+    let hers = account!("erins-own");
+    owned_account(&chain, hers, ERIN);
+    let take_for_hers = || accounts::Wrapper::pack_from(hers).claimOwner(claim(&chain, &owner));
+    ok(push(&chain, vec![mint(hers, 802)], &[&daily]));
+    refused(
+        push(&chain, vec![take_for_hers()], &[&daily, &owner]),
+        &no_authority(hers),
+    );
+    ok(push(&chain, vec![take_for_hers()], &[&control, &owner]));
+    assert_eq!(owner_of(&chain, hers), owned_by(&chain, &owner, 1));
+    Ok(())
+}
+
+// TAKING AN OWNER IS A CHANGE OF CONTROL, UNDER `auth-multi`. The board
+// sends with one approval and changes control with two. One member's key
+// is refused `claimOwner` as it is refused `setAuthServ`; two take the
+// owner. Asked outright, what a walk found (a member, the account's own
+// word, two members) stands for an ordinary action and not for
+// `claimOwner`; and a proposal of it is marked a change of control, which
+// one approval does not send. FAULT: one approver takes an owner for the
+// shared account (and then the whole account through the owner's entry,
+// alone, where its record asks two for a change of control).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn taking_an_owner_needs_the_control_rule_of_auth_multi(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, b, ..] = four_keyed(&chain);
+    let owner = owner_key();
+    role_with(&chain, BOARD, approvers(&[ALICE, BOB, CAROL]), 1, 2, false);
+    let no = no_authority(BOARD);
+    let take = || accounts::Wrapper::pack_from(BOARD).claimOwner(claim(&chain, &owner));
+    let leave = || accounts::Wrapper::pack_from(BOARD).setAuthServ(auth_any::SERVICE);
+
+    ok(push(&chain, vec![mint(BOARD, 811)], &[&a]));
+    refused(push(&chain, vec![leave()], &[&a]), &no);
+    refused(push(&chain, vec![take()], &[&a, &owner]), &no);
+    refused(push(&chain, vec![take()], &[&owner, &b]), &no);
+    assert_eq!(owner_of(&chain, BOARD), NOBODY);
+
+    let stands = |who: &[AccountNumber], method: Option<ServiceMethod>| {
+        chain.start_block();
+        Wrapper::push_from(&chain, ASKER)
+            .isAuthSys(BOARD, who.to_vec(), method)
+            .get()
+            .unwrap()
+    };
+    for who in [&[ALICE][..], &[BOARD][..], &[ALICE, BOB][..]] {
+        assert!(stands(who, about(nft::SERVICE, "mint")));
+        assert!(stands(who, about(accounts::SERVICE, "ownerOf")));
+        assert!(!stands(who, about(accounts::SERVICE, "setAuthServ")));
+        assert!(!stands(who, about(accounts::SERVICE, "claimOwner")));
+    }
+
+    // BY A PROPOSAL it is marked a change of control, and the proposer's
+    // one approval does not send it.
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(ALICE).propose(BOARD, vec![take()], "mine".into(), None)],
+        &[&a],
+    ));
+    assert!(stored(&chain, 1).unwrap().control);
+    refused(
+        push(
+            &chain,
+            vec![Wrapper::pack_from(BOARD).sendPreApproved(1)],
+            &[&a],
+        ),
+        &not_approved(1, 2),
+    );
+    assert_eq!(owner_of(&chain, BOARD), NOBODY);
+
+    ok(push(&chain, vec![take()], &[&a, &b, &owner]));
+    assert_eq!(owner_of(&chain, BOARD), owned_by(&chain, &owner, 1));
+    Ok(())
+}
+
+// THE ROAD AROUND THE MANAGER ENDS AT ITS FIRST STEP. The road: whoever
+// may send an ordinary action as an account, and no change of its
+// control, takes an owner for it with a key of their own (`claimOwner`),
+// and with that key puts the account under a manager of their choosing
+// (`asOwner(setAuthServ)`). Walked for erin by her daily key under
+// `auth-sig`, and for the board by one approver where control asks two,
+// step by step and in one transaction: the first step is refused, so the
+// second finds no owner, and the manager is who it was. FAULT: the first
+// step goes through, and the account is the walker's.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_road_around_the_manager_ends_at_its_first_step(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let [a, ..] = four_keyed(&chain);
+    let (control, daily, walkers) = (key(6), key(7), owner_key());
+    two_keyed(&chain, ERIN, &control, &daily);
+    role_with(&chain, BOARD, approvers(&[ALICE, BOB, CAROL]), 1, 2, false);
+
+    for (account, key, manager, id) in [
+        (ERIN, &daily, auth_sig::SERVICE, 821),
+        (BOARD, &a, crate::SERVICE, 822),
+    ] {
+        let first = || accounts::Wrapper::pack_from(account).claimOwner(claim(&chain, &walkers));
+        let second =
+            || as_owner(accounts::Wrapper::pack_from(account).setAuthServ(auth_any::SERVICE));
+        let no = no_authority(account);
+        // The walker does send an ordinary action as the account.
+        ok(push(&chain, vec![mint(account, id)], &[key]));
+
+        refused(push(&chain, vec![first()], &[key, &walkers]), &no);
+        refused(
+            push(&chain, vec![second()], &[&walkers]),
+            &format!("{account} has no owner"),
+        );
+        refused(push(&chain, vec![first(), second()], &[key, &walkers]), &no);
+        assert_eq!(owner_of(&chain, account), NOBODY);
+        assert_eq!(auth_service_of(&chain, account), manager);
+        // Nothing is sent as the account without its manager.
+        refused(push(&chain, vec![mint(account, 823)], &[&walkers]), &no);
+    }
+    Ok(())
+}
+
+// THE ACCOUNTS SERVICE KEEPS THE CODE AN OWNER'S KEY IS CHECKED BY. An
+// owner's claim names its checker's code by hash, and a transaction's
+// claim may name any stored code. So a key becomes an owner only under
+// the code a checker of its type holds at that moment, and the accounts
+// service holds that code from then on: once, however many owners are
+// under it. When the checker's account is given other code (here the
+// same module, stored as other bytes) the first code stays stored and
+// each owner goes on signing with the claim kept with its key. A new
+// owner then names the new code: the first is no checker's any more, and
+// neither is code that says yes to every proof. FAULT: nothing keeps the
+// code (the first new version of a checker leaves every owner unable to
+// sign: the code its claim names is gone); or a key becomes an owner
+// under whatever stored code its claim names (whoever makes an account
+// for somebody names that person's key under code that accepts any
+// proof, and acts as the account's owner without the key).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_code_an_owners_key_is_checked_by_is_kept(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    // (No account here is under a service that stores a key: the accounts
+    // service alone holds code for these keys.)
+    for name in [ALICE, BOB, CAROL, ASKER] {
+        open_account(&chain, name);
+    }
+    let (owner, second, third) = (owner_key(), key(8), key(5));
+    let checker = psibase::verifier_for(&public(&owner)).unwrap();
+    let code_of_checker = || {
+        chain
+            .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(checker))
+            .unwrap()
+            .expect("the checker holds code")
+    };
+    let first_code = code_of_checker();
+    let under_first = |key: &SigningKey| Claim {
+        verifier: first_code.codeHash.clone(),
+        rawData: public(key).into(),
+    };
+    let take = |account: AccountNumber, claim: &Claim| {
+        accounts::Wrapper::pack_from(account).claimOwner(claim.clone())
+    };
+    let holders = holders_of(&chain, &first_code);
+
+    ok(push(
+        &chain,
+        vec![take(ALICE, &under_first(&owner))],
+        &[&owner],
+    ));
+    assert_eq!(holders_of(&chain, &first_code), holders + 1);
+    ok(push(
+        &chain,
+        vec![take(BOB, &under_first(&second))],
+        &[&second],
+    ));
+    assert_eq!(holders_of(&chain, &first_code), holders + 1);
+
+    // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE.
+    let module = module_of(&chain, checker);
+    let other_bytes = [
+        psibase::code_not_compressed(&module),
+        psibase::compress_code_quick(&module),
+    ]
+    .into_iter()
+    .find(|stored| psibase::sha256(stored) != first_code.codeHash)
+    .unwrap();
+    setcode::Wrapper::push_from(&chain, checker)
+        .setCode(checker, 0, 0, module.len() as u32, other_bytes.into())
+        .get()?;
+    assert_ne!(code_of_checker().codeHash, first_code.codeHash);
+    // The account let go of the first code, and the accounts service did
+    // not.
+    assert_eq!(holders_of(&chain, &first_code), holders);
+
+    // EACH OWNER SIGNS WITH THE CLAIM KEPT WITH ITS KEY, and not with a
+    // claim of the code the checker's account holds now.
+    for (account, key, id) in [(ALICE, &owner, 841), (BOB, &second, 842)] {
+        ok(push_claimed(
+            &chain,
+            vec![as_owner(mint(account, id))],
+            vec![under_first(key)],
+            &[key],
+        ));
+        assert_eq!(issuer_of(&chain, id), Some(account));
+    }
+    refused(
+        push(&chain, vec![as_owner(mint(ALICE, 843))], &[&owner]),
+        &no_claim(ALICE),
+    );
+
+    // A NEW OWNER NAMES THE CODE A CHECKER HOLDS NOW. The first code is
+    // stored, and the chain takes a transaction signed under it: it is
+    // the accounts service that refuses the key.
+    let old = under_first(&third);
+    refused(
+        push_claimed(
+            &chain,
+            vec![take(CAROL, &old)],
+            vec![old.clone()],
+            &[&third],
+        ),
+        NOT_A_CHECKER,
+    );
+    let made = accounts::Wrapper::pack_from(ASKER).newOwned(
+        account!("carolina"),
+        auth_any::SERVICE,
+        NewAccountMode::RequireNew,
+        old.clone(),
+    );
+    refused(
+        push_claimed(&chain, vec![made], vec![old], &[&third]),
+        NOT_A_CHECKER,
+    );
+
+    // CODE THAT SAYS YES TO EVERY PROOF IS NO CHECKER. It answers the one
+    // byte 01 to whatever it is called with (wat2wasm):
+    // (module (import "env" "setRetval" (func $setRetval (param i32 i32)))
+    //         (memory (export "memory") 1)
+    //         (data (i32.const 0) "\01")
+    //         (func (export "start") (param i64))
+    //         (func (export "called") (param i64 i64 i64 i32 i32)
+    //           (call $setRetval (i32.const 0) (i32.const 1)))
+    //         (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024))
+    let says_yes_module: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x17, 0x04, 0x60, 0x02, 0x7f, 0x7f,
+        0x00, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x05, 0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x60, 0x01,
+        0x7f, 0x01, 0x7f, 0x02, 0x11, 0x01, 0x03, 0x65, 0x6e, 0x76, 0x09, 0x73, 0x65, 0x74, 0x52,
+        0x65, 0x74, 0x76, 0x61, 0x6c, 0x00, 0x00, 0x03, 0x04, 0x03, 0x01, 0x02, 0x03, 0x05, 0x03,
+        0x01, 0x00, 0x01, 0x07, 0x2b, 0x04, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00,
+        0x05, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x01, 0x06, 0x63, 0x61, 0x6c, 0x6c, 0x65, 0x64,
+        0x00, 0x02, 0x0d, 0x70, 0x73, 0x69, 0x62, 0x61, 0x73, 0x65, 0x5f, 0x61, 0x6c, 0x6c, 0x6f,
+        0x63, 0x00, 0x03, 0x0a, 0x13, 0x03, 0x02, 0x00, 0x0b, 0x08, 0x00, 0x41, 0x00, 0x41, 0x01,
+        0x10, 0x00, 0x0b, 0x05, 0x00, 0x41, 0x80, 0x08, 0x0b, 0x0b, 0x07, 0x01, 0x00, 0x41, 0x00,
+        0x0b, 0x01, 0x01,
+    ];
+    let says_yes = account!("says-yes");
+    chain.new_account(says_yes).unwrap();
+    setcode::Wrapper::push_from(&chain, says_yes)
+        .setCode(
+            says_yes,
+            0,
+            0,
+            says_yes_module.len() as u32,
+            psibase::code_not_compressed(&says_yes_module).into(),
+        )
+        .get()?;
+    let under_yes = Claim {
+        verifier: chain
+            .code_hash_of(says_yes)
+            .expect("the account holds code"),
+        rawData: public(&third).into(),
+    };
+    refused(
+        push_claimed(
+            &chain,
+            vec![take(CAROL, &under_yes)],
+            vec![under_yes.clone()],
+            &[&third],
+        ),
+        NOT_A_CHECKER,
+    );
+    assert_eq!(owner_of(&chain, CAROL), NOBODY);
+    assert_eq!(owner_of(&chain, account!("carolina")), NOBODY);
+
+    ok(push(
+        &chain,
+        vec![take(CAROL, &claim(&chain, &third))],
+        &[&third],
+    ));
+    assert_eq!(owner_of(&chain, CAROL), owned_by(&chain, &third, 1));
+    Ok(())
+}
+
+/// What an owner is refused with for a sub-account.
+fn takes_none(sub: AccountNumber) -> String {
+    format!("{sub} is a sub-account: it takes no owner")
+}
+
+/// Alice with her key, and a sub-account of hers under `auth-any`: its
+/// own auth service lets anything through that is sent as it.
+fn alice_and_her_sub_account(chain: &Chain) -> (SigningKey, AccountNumber) {
+    let [a, ..] = four_keyed(chain);
+    let sub = account!("alice+1");
+    ok(push(
+        chain,
+        vec![accounts::Wrapper::pack_from(ALICE).newAccount(
+            sub,
+            auth_any::SERVICE,
+            NewAccountMode::RequireNew,
+        )],
+        &[&a],
+    ));
+    (a, sub)
+}
+
+/// `action` run as its sender by alice, the sender's base account.
+fn by_its_base(action: Action) -> Action {
+    transact::Wrapper::pack_from(ALICE).runAs(action, vec![])
+}
+
+// A SUB-ACCOUNT TAKES NO OWNER, SENT AS ITSELF. Its own auth service lets
+// `claimOwner` through, and the accounts service refuses it. So it has no
+// owner and no owner's entry: `asOwner` sent as it is refused as for any
+// account with no owner. FAULT: a sub-account takes an owner (what a
+// sub-account is linked to for its sign-in lets `claimOwner` through with
+// a key of its own, and that key then acts as the sub-account through the
+// owner's entry whatever its base account does, which has no action that
+// removes an owner).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_sub_account_takes_no_owner(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (_, sub) = alice_and_her_sub_account(&chain);
+    let owner = owner_key();
+    let take = accounts::Wrapper::pack_from(sub).claimOwner(claim(&chain, &owner));
+
+    refused(push(&chain, vec![take], &[&owner]), &takes_none(sub));
+    assert_eq!(owner_of(&chain, sub), NOBODY);
+    refused(
+        push(&chain, vec![as_owner(mint(sub, 851))], &[&owner]),
+        &format!("{sub} has no owner"),
+    );
+    assert_eq!(issuer_of(&chain, 851), None);
+    // What is sent as it is its own auth service's to allow, as ever.
+    ok(push(&chain, vec![mint(sub, 851)], &[]));
+    Ok(())
+}
+
+// A SUB-ACCOUNT IS GIVEN NO OWNER BY ITS BASE ACCOUNT: alice runs
+// `claimOwner` as her sub-account (`transact::runAs`), with her key and
+// the key that is to be the owner, and it is refused as the sub-account's
+// own send is. FAULT: the refusal is for the sub-account's own send only,
+// and whoever sends as the base account gives the sub-account an owner.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_sub_account_is_given_no_owner_by_its_base_account(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, sub) = alice_and_her_sub_account(&chain);
+    let owner = owner_key();
+    let take = accounts::Wrapper::pack_from(sub).claimOwner(claim(&chain, &owner));
+
+    refused(
+        push(&chain, vec![by_its_base(take)], &[&a, &owner]),
+        &takes_none(sub),
+    );
+    assert_eq!(owner_of(&chain, sub), NOBODY);
+    Ok(())
+}
+
+// A SUB-ACCOUNT IS NOT MADE WITH AN OWNER: `newOwned` for a sub-account's
+// name is refused to its base account, which makes it with `newAccount`,
+// and nothing is made. FAULT: a sub-account that takes no owner is made
+// with one.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_sub_account_is_not_made_with_an_owner(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (a, _) = alice_and_her_sub_account(&chain);
+    let owner = owner_key();
+    let unmade = account!("alice+2");
+    let make = |with_owner: bool| {
+        let as_alice = accounts::Wrapper::pack_from(ALICE);
+        let mode = NewAccountMode::RequireNew;
+        if with_owner {
+            as_alice.newOwned(unmade, auth_any::SERVICE, mode, claim(&chain, &owner))
+        } else {
+            as_alice.newAccount(unmade, auth_any::SERVICE, mode)
+        }
+    };
+    let exists = || {
+        accounts::Wrapper::push_from(&chain, ASKER)
+            .getAccount(unmade)
+            .get()
+            .unwrap()
+            .is_some()
+    };
+
+    refused(
+        push(&chain, vec![make(true)], &[&a, &owner]),
+        &takes_none(unmade),
+    );
+    assert!(!exists());
+    assert_eq!(owner_of(&chain, unmade), NOBODY);
+    ok(push(&chain, vec![make(false)], &[&a]));
+    assert!(exists());
+    Ok(())
+}
+
+// A BASE ACCOUNT RUNS AN ACTION AS ITS SUB-ACCOUNT AS IT DID: alice, by
+// `transact::runAs` with her own key, and no auth service is asked about
+// the sub-account. And the owner of the base account acts for the
+// sub-account through the base account: `asOwner` of that `runAs`, signed
+// by the owner's key alone, with no auth service asked at all. FAULT: the
+// rule that a sub-account takes no owner changes what its base account
+// does as it; or the words of that rule are not so (the base account's
+// owner has no road to the sub-account).
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn a_base_account_runs_as_its_sub_account_as_before(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (a, sub) = alice_and_her_sub_account(&chain);
+    let owner = owner_key();
+
+    let trace = push(&chain, vec![by_its_base(mint(sub, 861))], &[&a]);
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(asked(&trace), 1);
+    assert_eq!(issuer_of(&chain, 861), Some(sub));
+    refused(
+        push(&chain, vec![by_its_base(mint(sub, 862))], &[&owner]),
+        &no_authority(ALICE),
+    );
+
+    take_owner(&chain, ALICE, &a, &owner);
+    let trace = push(
+        &chain,
+        vec![as_owner(by_its_base(mint(sub, 862)))],
+        &[&owner],
+    );
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(asked(&trace), 0);
+    assert_eq!(issuer_of(&chain, 862), Some(sub));
     Ok(())
 }

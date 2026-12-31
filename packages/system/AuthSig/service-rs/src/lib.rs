@@ -360,7 +360,10 @@ pub mod service {
                 .any(|name| action.method == method(name));
         }
         if action.service == ACCOUNTS {
-            return any || action.method == method("setAuthServ");
+            return any
+                || ["setAuthServ", "claimOwner"]
+                    .iter()
+                    .any(|name| action.method == method(name));
         }
         if action.service == TRANSACT {
             return any || action.method == method("runAs");

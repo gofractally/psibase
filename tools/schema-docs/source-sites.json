@@ -197,7 +197,7 @@
   "service": "auth-sig",
   "what": "the emit site (C++): the one UI event of the service leaves here, to readers and never to everybody: the account, then its partner now, then its partner before; the table above the function says which action tells the partners",
   "path": "packages/system/AuthSig/src/AuthSig.cpp",
-  "line": 377,
+  "line": 382,
   "symbol": "void changed(AccountNumber                account,",
   "before": 42,
   "calls": "\\bchanged\\("
@@ -214,7 +214,7 @@
   "service": "auth-sig",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/AuthSig/service-rs/src/lib.rs",
-  "line": 610,
+  "line": 613,
   "symbol": "fn changed(",
   "before": 38,
   "calls": "\\bchanged\\("
@@ -247,7 +247,7 @@
   "service": "accounts",
   "what": "the emit site (C++): the one UI event of the C++ build leaves here, to the account alone and never to everybody; it is called by each write that moves the account's `authSequence`",
   "path": "packages/system/Accounts/src/Accounts.cpp",
-  "line": 217,
+  "line": 221,
   "symbol": "void authSeqMoved(AccountNumber account)",
   "before": 2,
   "calls": "\\bauthSeqMoved\\("
@@ -264,7 +264,7 @@
   "service": "accounts",
   "what": "the same emit site in the Rust implementation",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 512,
+  "line": 533,
   "symbol": "fn auth_seq_moved(account: AccountNumber)",
   "before": 2,
   "calls": "\\bauth_seq_moved\\("
@@ -280,7 +280,7 @@
   "service": "accounts",
   "what": "the emit site of `OwnerChanged` (Rust only): the one write of an account's owner, by `newOwned` and by `claimOwner`; to the account alone, with the history event `ownerChanged` beside it",
   "path": "packages/system/Accounts/service-rs/src/lib.rs",
-  "line": 420,
+  "line": 429,
   "symbol": "fn first_owner(account: AccountNumber, owner: Owner, cause: u8)",
   "before": 0,
   "calls": "\\bfirst_owner\\("

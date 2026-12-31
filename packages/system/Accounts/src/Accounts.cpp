@@ -13,7 +13,11 @@
 //   the owner, which is a key as a claim; the number the FrozenTable has
 //   here, which goes with the hold above), the actions `newOwned`,
 //   `claimOwner`, `ownerOf` and `ownerAuth`, the history event
-//   `ownerChanged` and the UI event `OwnerChanged` (bit 4).
+//   `ownerChanged` and the UI event `OwnerChanged` (bit 4). An owner's
+//   key must name the code a verifier allowed for its type holds when the
+//   owner is set, and the service holds that code (`SetCode::holdCode`);
+//   `claimOwner` is refused while the sender is held. A sub-account
+//   takes no owner, by either action.
 #include <services/system/Accounts.hpp>
 #include <services/system/AccountIndex.hpp>
 

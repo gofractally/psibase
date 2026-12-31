@@ -1,3 +1,7 @@
+// TODO(cpp-catch-up): this C++ form lacks what the Rust form
+// (../service-rs/src/lib.rs) has: `accounts::claimOwner` is a control
+// action beside `accounts::setAuthServ` (isControlPattern below). Only the
+// owner key sends it, and a pattern that can match it is a control pattern.
 #include <services/system/AuthSig.hpp>
 
 #include <algorithm>
@@ -132,6 +136,7 @@ namespace SystemService
                       action.method == requestDelaysMethod || action.method == setKeysMethod ||
                       action.method == pauseMethod || action.method == freezeMethod ||
                       action.method == proposeRecoveryMethod;
+            // TODO(cpp-catch-up): and `claimOwner`
             if (action.service == Accounts::service)
                return any || action.method == MethodNumber{"setAuthServ"};
             if (action.service == Transact::service)
